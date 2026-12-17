@@ -4,10 +4,11 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { clearDerivedDrainWake } from "~/server/db/db-pg-tracing";
 import {
+  DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
   sweepMarker,
+  tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
-import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   repositoryAfterCommit,
@@ -24,6 +25,9 @@ import {
 
 const captureSetting = (value: "off" | "on") =>
   sql.raw(`SELECT set_config('cubby.derived_capture', '${value}', true)`);
+
+const TABLE_PREFIX = tableDirtyCompute("");
+const SWEEP_PREFIX = sweepMarker("");
 
 /**
  * Run a derived publisher's writes with capture off: what they change reaches
@@ -70,9 +74,16 @@ export async function requestDerivedRefresh(
   write: { table: string; ids: readonly string[] },
 ): Promise<void> {
   if (!write.ids.length) return;
+  const compute = tableDirtyCompute(write.table);
   await getDb(db).execute(sql`
-    INSERT INTO "DerivedWrite" ("table", op, ids)
-    VALUES (${write.table}, 'insert', ${uuidArrayParam(write.ids)})`);
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    SELECT ${compute}, id, 'insert', clock_timestamp()
+    FROM unnest(${uuidArrayParam(write.ids)}) AS id
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = 'insert',
+      columns = NULL,
+      version = DEFAULT,
+      "dirtyAt" = clock_timestamp()`);
   await repositoryAfterCommit(
     db,
     async () => {
@@ -84,19 +95,22 @@ export async function requestDerivedRefresh(
 
 const SWEEP = sqlEnumConstant(derivedWriteOpSchema, "sweep");
 
-/** The `DerivedWrite` table name under which a pending sweep of `target` waits. */
-
 /**
- * Hand one declaration to a keyset sweep. The marker keeps its values stale
- * until a sweep that started after it completes, so a request a running
- * sweep absorbs is not lost.
+ * Hand one declaration to a keyset sweep. The coalesced marker keeps its
+ * values stale until a sweep that started after `version` completes, so a
+ * request a running sweep absorbs is not lost.
  */
 export async function requestTargetSweep(
   db: Database,
   target: string,
 ): Promise<void> {
   await getDb(db).execute(sql`
-    INSERT INTO "DerivedWrite" ("table", op) VALUES (${sweepMarker(target)}, ${SWEEP})`);
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    VALUES (${sweepMarker(target)}, ${DERIVED_BROAD_ENTITY_ID}::uuid, ${SWEEP}, clock_timestamp())
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = ${SWEEP},
+      version = DEFAULT,
+      "dirtyAt" = clock_timestamp()`);
   await enqueueBackgroundJob({
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "derived_target_sweep",
@@ -104,50 +118,73 @@ export async function requestTargetSweep(
   });
 }
 
-/** The newest pending sweep marker of `target`, which a starting sweep covers. */
+/** The newest pending sweep marker's monotonic version of `target`. */
 export async function latestSweepMarker(
   db: Database,
   target: string,
 ): Promise<number> {
-  const { rows } = await getDb(db).execute<{ seq: string | null }>(sql`
-    SELECT max(seq)::text AS seq FROM "DerivedWrite" WHERE "table" = ${sweepMarker(target)}`);
-  return Number(rows[0]?.seq ?? 0);
+  const { rows } = await getDb(db).execute<{ version: string | null }>(sql`
+    SELECT coalesce(max(version), 0)::text AS version
+    FROM "DerivedDirtyTarget"
+    WHERE compute = ${sweepMarker(target)}`);
+  return Number(rows[0]?.version ?? 0);
 }
 
-/** Clear the markers a completed sweep covered; newer ones wait for the next sweep. */
+/** Clear the sweep marker if no newer sweep request bumped its `version`. */
 export async function settleSweepMarkers(
   db: Database,
   target: string,
   upTo: number,
 ): Promise<void> {
+  if (upTo <= 0) return;
   await getDb(db).execute(sql`
-    DELETE FROM "DerivedWrite" WHERE "table" = ${sweepMarker(target)} AND seq <= ${upTo}`);
+    DELETE FROM "DerivedDirtyTarget"
+    WHERE compute = ${sweepMarker(target)}
+      AND version <= ${upTo}`);
 }
 
 const capturedRow = z.object({
-  seq: z.coerce.number(),
+  compute: z.string(),
+  entityId: z.string(),
+  version: z.coerce.string(),
   table: z.string(),
   op: derivedWriteOpSchema.exclude(["sweep"]),
   ids: z.array(z.string()).nullable(),
   columns: z.array(z.string()).nullable(),
   previous: z.record(z.string(), z.array(z.string())).nullable(),
-  createdAt: z.coerce.date(),
+  dirtyAt: z.coerce.date(),
 });
 export type CapturedWrite = z.infer<typeof capturedRow>;
 
-/** The oldest pending captured writes. */
+/** The oldest pending captured table dirty targets, ordered by monotonic version. */
 export async function readCapturedWrites(
   db: Database,
   limit: number,
 ): Promise<CapturedWrite[]> {
   const { rows } = await getDb(db).execute<Record<string, unknown>>(sql`
-    SELECT seq, "table", op, ids::text[] AS ids, columns, previous, "createdAt"
-    FROM "DerivedWrite" WHERE op <> ${SWEEP} ORDER BY seq LIMIT ${limit}`);
+    SELECT
+      compute,
+      "entityId"::text AS "entityId",
+      version::text AS version,
+      substr(compute, ${TABLE_PREFIX.length + 1}::integer) AS "table",
+      op,
+      CASE
+        WHEN "entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid THEN NULL
+        ELSE ARRAY["entityId"::text]
+      END AS ids,
+      columns,
+      previous,
+      "dirtyAt"
+    FROM "DerivedDirtyTarget"
+    WHERE compute LIKE ${`${TABLE_PREFIX}%`}
+      AND op <> ${SWEEP}
+    ORDER BY version ASC
+    LIMIT ${limit}`);
   return z.array(capturedRow).parse(rows);
 }
 
 const queueRow = z.object({
-  table: z.string(),
+  compute: z.string(),
   sweep: z.boolean(),
   rows: z.coerce.number(),
   oldestAgeMs: z.coerce.number(),
@@ -161,26 +198,32 @@ export async function readDerivedQueue(db: Database): Promise<{
 }> {
   const [{ rows: queued }, { rows: lease }] = await Promise.all([
     getDb(db).execute<Record<string, unknown>>(sql`
-      SELECT "table", op = ${SWEEP} AS sweep, count(*) AS rows,
-        floor(extract(epoch FROM now() - min("createdAt")) * 1000) AS "oldestAgeMs"
-      FROM "DerivedWrite" GROUP BY 1, 2 ORDER BY 4 DESC`),
+      SELECT compute, op = ${SWEEP} AS sweep, count(*) AS rows,
+        floor(extract(epoch FROM now() - min("dirtyAt")) * 1000) AS "oldestAgeMs"
+      FROM "DerivedDirtyTarget"
+      WHERE compute LIKE ${`${TABLE_PREFIX}%`} OR op = ${SWEEP}
+      GROUP BY 1, 2
+      ORDER BY 4 DESC`),
     getDb(db).execute<{ draining: boolean }>(sql`
       SELECT holder IS NOT NULL AND "leasedUntil" > now() AS draining FROM "DerivedDrain"`),
   ]);
   const rows = z.array(queueRow).parse(queued);
-  const marker = sweepMarker("");
   return {
     pending: rows
       .filter((row) => !row.sweep)
-      .map(({ table, rows: count, oldestAgeMs }) => ({
-        table,
+      .map(({ compute, rows: count, oldestAgeMs }) => ({
+        table: compute.startsWith(TABLE_PREFIX)
+          ? compute.slice(TABLE_PREFIX.length)
+          : compute,
         rows: count,
         oldestAgeMs,
       })),
     sweeps: rows
       .filter((row) => row.sweep)
-      .map(({ table, rows: count, oldestAgeMs }) => ({
-        target: table.slice(marker.length),
+      .map(({ compute, rows: count, oldestAgeMs }) => ({
+        target: compute.startsWith(SWEEP_PREFIX)
+          ? compute.slice(SWEEP_PREFIX.length)
+          : compute,
         requests: count,
         oldestAgeMs,
       })),
@@ -193,11 +236,14 @@ export async function overdueSweepTargets(
   db: Database,
   olderThanMs: number,
 ): Promise<string[]> {
-  const marker = sweepMarker("");
-  const { rows } = await getDb(db).execute<{ table: string }>(sql`
-    SELECT "table" FROM "DerivedWrite" WHERE op = ${SWEEP}
-    GROUP BY "table" HAVING min("createdAt") < now() - make_interval(secs => ${olderThanMs / 1000})`);
-  return rows.map((row) => row.table.slice(marker.length));
+  const { rows } = await getDb(db).execute<{ compute: string }>(sql`
+    SELECT compute FROM "DerivedDirtyTarget" WHERE op = ${SWEEP}
+    GROUP BY compute HAVING min("dirtyAt") < now() - make_interval(secs => ${olderThanMs / 1000})`);
+  return rows.map((row) =>
+    row.compute.startsWith(SWEEP_PREFIX)
+      ? row.compute.slice(SWEEP_PREFIX.length)
+      : row.compute,
+  );
 }
 
 /** The drain's lease lapsed and another drain may hold it: stop without publishing. */
@@ -224,23 +270,42 @@ export async function renewDrainLease(
   if (!rows.length) throw new DrainLeaseLost();
 }
 
-/** Forget exactly the captured writes a drain refreshed, while it holds the lease. */
+/**
+ * Forget exactly the coalesced dirty rows a drain refreshed (only when their
+ * monotonic `version` matches what the drain read), while holding the lease.
+ */
 export async function deleteCapturedWrites(
   db: Database,
-  seqs: readonly number[],
+  rows: readonly Pick<CapturedWrite, "compute" | "entityId" | "version">[],
   fence: (tx: Database) => Promise<void>,
 ): Promise<void> {
-  if (!seqs.length) return;
+  if (!rows.length) return;
+  const seen = rows.map((row) => ({
+    compute: row.compute,
+    entityId: row.entityId,
+    version: row.version,
+  }));
   await repositoryTransactionDatabase(db, async (tx) => {
     await fence(tx);
     await getDb(tx).execute(sql`
-    DELETE FROM "DerivedWrite" WHERE seq = ANY(${columnArrayParam(seqs)})`);
+      DELETE FROM "DerivedDirtyTarget" d
+      USING jsonb_to_recordset(${JSON.stringify(seen)}::jsonb) AS seen(
+        compute text,
+        "entityId" uuid,
+        version bigint
+      )
+      WHERE d.compute = seen.compute
+        AND d."entityId" = seen."entityId"
+        AND d.version = seen.version`);
   });
 }
 
 export async function capturedWritesPending(db: Database): Promise<boolean> {
   const { rows } = await getDb(db).execute<{ pending: boolean }>(sql`
-    SELECT EXISTS (SELECT 1 FROM "DerivedWrite" WHERE op <> ${SWEEP}) AS pending`);
+    SELECT EXISTS (
+      SELECT 1 FROM "DerivedDirtyTarget"
+      WHERE compute LIKE ${`${TABLE_PREFIX}%`} AND op <> ${SWEEP}
+    ) AS pending`);
   return rows[0]?.pending === true;
 }
 
@@ -274,9 +339,9 @@ export async function releaseDrainLease(
 }
 
 /**
- * Merge captured writes into one refresh write per table: an insert or
+ * Merge captured dirty targets into one refresh write per table: an insert or
  * delete counts as a creation (every input of the table reads it), and a
- * statement too large to list its rows marks the table broad.
+ * broad sentinel row marks the table broad.
  */
 export function mergeCapturedWrites(rows: readonly CapturedWrite[]): {
   writes: DerivedWrite[];

@@ -34,41 +34,43 @@ describe("canonical field reads", () => {
     const schema = withFieldEnvelopes(
       z.object({
         id: z.string(),
-        linkState: z.string().nullable(),
+        totals: z.record(z.string(), z.unknown()).nullable(),
         storedProjectionVersions: z
           .record(z.string(), z.string().nullable())
           .optional(),
       }),
-      { linkState: null },
+      { totals: null },
     );
     const root = cached({
-      value: { linkState: "linked", facts: [], purchaseLinks: [] },
+      value: { totalCost: 10 },
     });
     const read = (revision: string | null) =>
       publicFieldEnvelopeRow(
         schema,
-        "email",
+        "recipe",
         {
-          id: "EML-EXAMPLE",
-          linkState: "suggested",
-          storedProjectionVersions: { linkState: revision },
+          id: "RCP-EXAMPLE",
+          totals: { totalCost: 12 },
+          storedProjectionVersions: { totals: revision },
         },
         {
           raw: {},
-          stored: new Map([["relationshipFacts", root]]),
+          stored: new Map([["totals", root]]),
         },
       );
     const matching = read(root.computedAt);
-    expect(matching.fields.linkState.result).toMatchObject({
+    expect(matching.fields.totals.result).toMatchObject({
       kind: "cached",
       computedAt: root.computedAt,
-      decision: { outcome: { kind: "value", value: "suggested" } },
+      decision: { outcome: { kind: "value", value: { totalCost: 12 } } },
     });
     expect(matching).not.toHaveProperty("storedProjectionVersions");
-    expect(read("2026-10-24T20:00:00Z").fields.linkState.result).toEqual({
+    expect(read("2026-10-24T20:00:00Z").fields.totals.result).toEqual({
       kind: "missing",
     });
-    expect(read(null).fields.linkState.result).toEqual({ kind: "missing" });
+    expect(read(null).fields.totals.result).toEqual({
+      kind: "missing",
+    });
   });
 
   it("projects one published revision without turning null, zero or missing into each other", () => {

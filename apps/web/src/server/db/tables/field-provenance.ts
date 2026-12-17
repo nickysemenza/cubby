@@ -4,6 +4,7 @@
  * read. Neither is an entity; both address records by `<entity>:<uuid>`
  * keys, so they hold no foreign keys into entity tables.
  */
+import { entitySchema } from "@cubby/schemas/entity";
 import {
   answerProducer as askProducer,
   decisionActorKind,
@@ -22,6 +23,7 @@ import {
   index,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
@@ -87,24 +89,10 @@ export const decision = pgTable(
       .where(
         sql`${table.value}#>>'{table}' = 'FinancialTransactionAllocation'`,
       ),
-    // An Email link decision's event pointer; Email-scoped link projections read by event.
+    // An Email link decision's event pointer; history projections read by event.
     index("Decision_link_event_idx")
       .on(sql`(${table.value}->>'eventId')`)
       .where(sql`${table.field} LIKE 'link:%'`),
-    // Carried links can name the original under an earlier Email subject.
-    index("Decision_email_link_original_idx")
-      .on(sql`(${table.value}->>'originalId')`)
-      .where(
-        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
-      ),
-    // Purchase-scoped Email reads start from requested identities and their redirects.
-    index("Decision_email_link_purchase_idx")
-      .on(
-        sql`(CASE WHEN ${table.field} LIKE 'link:%' THEN split_part(${table.field}, ':', 2)::uuid END)`,
-      )
-      .where(
-        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subject} LIKE 'email:%' AND ${table.field} LIKE 'link:%'`,
-      ),
     // ImportReviewHistory reads latest assignment decisions per slot without scanning all of Decision.
     index("Decision_importReview_slot_idx")
       .on(table.slot, table.at.desc(), table.id.desc())
@@ -143,6 +131,63 @@ export const decision = pgTable(
     enumCheck("Decision_channel_check", table.channel, decisionChannel),
     enumCheck("Decision_kind_check", table.kind, decisionKind),
     enumCheck("Decision_actorKind_check", table.actorKind, decisionActorKind),
+  ],
+);
+
+/**
+ * Trigger-maintained latest state per `(subject, channel, slot)` from the
+ * append-only `"Decision"` log (ADR 0036). Turns `DISTINCT ON` and `starts_with`
+ * prefix scans into O(1) btree lookups while `"Decision"` remains authoritative
+ * for full audit history.
+ */
+export const decisionCurrentState = pgTable(
+  "DecisionCurrentState",
+  {
+    subject: text("subject").notNull(),
+    channel: text("channel").$type<DecisionChannel>().notNull(),
+    slot: text("slot").notNull(),
+    subjectType: text("subjectType").notNull(),
+    subjectKey: text("subjectKey").notNull(),
+    decisionId: uuid("decisionId")
+      .notNull()
+      .references(() => decision.id, { onDelete: "cascade" }),
+    field: text("field"),
+    kind: text("kind").$type<DecisionKind>().notNull(),
+    value: jsonb("value").$type<KernelJson>(),
+    other: text("other"),
+    actorKind: text("actorKind").$type<DecisionActorKind>().notNull(),
+    actorId: text("actorId"),
+    proposalHash: text("proposalHash"),
+    at: timestamp("at", { mode: "date" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.subject, table.channel, table.slot] }),
+    index("DecisionCurrentState_type_channel_slot_key_idx").on(
+      table.subjectType,
+      table.channel,
+      table.slot,
+      table.subjectKey,
+    ),
+    index("DecisionCurrentState_channel_field_subject_idx").on(
+      table.channel,
+      table.field,
+      table.subject,
+    ),
+    index("DecisionCurrentState_other_idx")
+      .on(table.other)
+      .where(sql`${table.other} IS NOT NULL`),
+    index("DecisionCurrentState_email_link_original_idx")
+      .on(sql`(${table.value}->>'originalId')`)
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subjectType} = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)} AND ${table.field} LIKE 'link:%'`,
+      ),
+    index("DecisionCurrentState_email_link_purchase_idx")
+      .on(
+        sql`(CASE WHEN ${table.field} LIKE 'link:%' THEN split_part(${table.field}, ':', 2)::uuid END)`,
+      )
+      .where(
+        sql`${table.channel} = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)} AND ${table.subjectType} = ${sqlEnumConstant(entitySchema, entitySchema.enum.email)} AND ${table.field} LIKE 'link:%'`,
+      ),
   ],
 );
 

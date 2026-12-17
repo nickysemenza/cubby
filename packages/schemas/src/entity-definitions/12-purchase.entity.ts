@@ -1543,6 +1543,177 @@ export const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
 
+    stored: {
+      readSnapshot: {
+        compute: "purchase.readSnapshot",
+        publishes: "ownTable",
+        rebuildPhase: "facts",
+        inputs: [
+          {
+            table: "Purchase",
+            match: { id: "id" },
+            columns: [
+              "vendorId",
+              "vendorAccountId",
+              "purchaserOverrideId",
+              "runId",
+              "date",
+              "statedTotalMinor",
+              "sourceCurrency",
+              "sourceStatedTotalMinor",
+              "itemizationExpectation",
+              "spendingCategoryId",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "Expense",
+            match: { purchaseId: "id" },
+            columns: [
+              "purchaseId",
+              "date",
+              "costMinor",
+              "sourceCostMinor",
+              "sourceCurrency",
+              "bookingTransactionCode",
+              "lineKind",
+              "lineBasis",
+              "economicRole",
+              "future",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "EntityAttachment",
+            match: { entityId: "id" },
+            where: { entityKind: "purchase" },
+            columns: ["documentKind", "deletedAt"],
+          },
+          {
+            table: "EntityLink",
+            match: { fromEntityId: "id" },
+            where: { kind: "purchaseProduct" },
+            columns: ["deletedAt"],
+          },
+          {
+            table: "SourceOrderObservation",
+            match: { purchaseId: "id" },
+            columns: [
+              "purchaseId",
+              "vendorId",
+              "ledgerPartyId",
+              "extraction",
+              "runId",
+            ],
+          },
+          {
+            table: "FinancialTransactionAllocation",
+            match: { purchaseId: "id" },
+            columns: ["purchaseId", "amountMinor", "deletedAt"],
+          },
+          {
+            table: "FinancialTransaction",
+            match: { id: "id" },
+            columns: [
+              "kind",
+              "status",
+              "transactionDate",
+              "postedDate",
+              "accountId",
+              "deletedAt",
+            ],
+            path: [
+              {
+                table: "FinancialTransactionAllocation",
+                from: "transactionId",
+                to: "purchaseId",
+              },
+            ],
+          },
+          {
+            table: "FinancialAccount",
+            match: { id: "id" },
+            columns: ["primaryCardholderId", "authorizedUsers", "deletedAt"],
+            path: [
+              { table: "FinancialTransaction", from: "accountId", to: "id" },
+              {
+                table: "FinancialTransactionAllocation",
+                from: "transactionId",
+                to: "purchaseId",
+              },
+            ],
+          },
+          {
+            table: "ShopOrder",
+            match: { linkedPurchaseId: "id" },
+            columns: ["linkedPurchaseId", "source", "deletedAt"],
+          },
+          {
+            table: "Shipment",
+            match: { purchaseId: "id" },
+            columns: ["purchaseId", "deletedAt"],
+          },
+          {
+            table: "EmailPurchaseLink",
+            match: { purchaseId: "id" },
+            columns: ["purchaseId", "kind", "ownerEligible"],
+          },
+          {
+            table: "Email",
+            match: { id: "id" },
+            columns: ["ledgerPartyId", "deletedAt"],
+            path: [
+              { table: "EmailPurchaseLink", from: "emailId", to: "purchaseId" },
+            ],
+          },
+          {
+            table: "SpendingCategory",
+            match: { id: "spendingCategoryId" },
+            columns: ["itemizationExpectation", "deletedAt"],
+          },
+          {
+            table: "Run",
+            match: { id: "runId" },
+            columns: [
+              "vendorAccountId",
+              "vendorId",
+              "ledgerPartyId",
+              "status",
+              "purpose",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "LedgerParty",
+            match: { id: "id" },
+            columns: ["kind", "shortcode", "deletedAt"],
+            targetWhere: { deletedAt: null },
+          },
+          {
+            table: "Vendor",
+            match: { id: "vendorId" },
+            columns: [
+              "orderEvidence",
+              "itemizationExpectation",
+              "spendingProfile",
+              "deletedAt",
+            ],
+          },
+          {
+            table: "VendorAccount",
+            match: { id: "vendorAccountId" },
+            columns: ["vendorId", "ledgerPartyId", "deletedAt"],
+          },
+          {
+            table: "DataException",
+            match: { entityId: "id" },
+            where: { entityKind: "purchase" },
+            columns: ["check", "state"],
+          },
+        ],
+      },
+    },
+
     derived: {
       reconciliationGap: { type: "number" },
       // The live vendor's name.

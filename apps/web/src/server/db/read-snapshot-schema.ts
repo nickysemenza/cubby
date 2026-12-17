@@ -1,7 +1,7 @@
 import type { StoredFieldDecision } from "@cubby/schemas/derived-value";
-import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts";
 import type { Entity } from "@cubby/schemas/entity";
 import { expenseBeneficiaryResult } from "@cubby/schemas/expense-beneficiaries";
+import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
 import {
   storedProductOwnership,
   storedInventoryOwnership,
@@ -13,7 +13,10 @@ import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
+  boolean,
   index,
+  integer,
   pgTable,
   uuid,
   text,
@@ -172,19 +175,67 @@ export const expenseReadSnapshot = readSnapshotTable(
   },
 );
 
-/** Disposable email read results with independently published, typed columns. */
-export const emailReadSnapshot = readSnapshotTable(
-  "EmailReadSnapshot",
-  "email",
+/**
+ * Materialized scalar read rollups for each live Purchase: itemization state,
+ * primary document presence, vendor/expense totals, reconciliation status,
+ * latest observation/account proof, effective purchaser, capture blocker, and
+ * source convergence flags. Replaces `candidate_purchases` lateral scans,
+ * correlated Purchase list subqueries, and `observability/purchases.ts` full scans.
+ */
+export const purchaseReadSnapshot = pgTable(
+  "PurchaseReadSnapshot",
   {
-    ...snapshotField(
-      "relationshipFacts",
-      jsonb("relationshipFacts").$type<
-        z.infer<typeof emailRelationshipResult>
-      >(),
-    ),
+    purchaseId: uuid("purchaseId")
+      .primaryKey()
+      .$type<PurchaseId>()
+      .references(() => entityIdentity.id, { onDelete: "cascade" }),
+    hasPrimaryDocument: boolean("hasPrimaryDocument").notNull().default(false),
+    listsItems: boolean("listsItems").notNull().default(false),
+    itemizationExpectation: text("itemizationExpectation").notNull(),
+    vendorAmountMinor: bigint("vendorAmountMinor", { mode: "bigint" })
+      .notNull()
+      .default(0n),
+    pricedExpenseTotalCents: bigint("pricedExpenseTotalCents", {
+      mode: "bigint",
+    })
+      .notNull()
+      .default(0n),
+    expenseCount: integer("expenseCount").notNull().default(0),
+    unpricedExpenseCount: integer("unpricedExpenseCount").notNull().default(0),
+    reconciliationStatus: text("reconciliationStatus").notNull(),
+    reconciliationGapCents: bigint("reconciliationGapCents", {
+      mode: "bigint",
+    }),
+    latestObservationId: uuid("latestObservationId"),
+    latestObservationStatus: text("latestObservationStatus"),
+    latestObservationAt: timestamp("latestObservationAt", { mode: "date" }),
+    accountProofConfirmed: boolean("accountProofConfirmed")
+      .notNull()
+      .default(false),
+    accountProofConflicting: boolean("accountProofConflicting")
+      .notNull()
+      .default(false),
+    effectivePurchaserId: uuid("effectivePurchaserId").$type<LedgerPartyId>(),
+    needsCaptureReason: text("needsCaptureReason"),
+    hasEmail: boolean("hasEmail").notNull().default(false),
+    hasShop: boolean("hasShop").notNull().default(false),
+    shopOriginIndependent: boolean("shopOriginIndependent")
+      .notNull()
+      .default(false),
+    hasBank: boolean("hasBank").notNull().default(false),
+    hasShipment: boolean("hasShipment").notNull().default(false),
+    hasFreight: boolean("hasFreight").notNull().default(false),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
   },
-  "relationshipFacts",
+  (table) => [
+    index("PurchaseReadSnapshot_needs_capture_idx")
+      .on(table.needsCaptureReason, table.purchaseId)
+      .where(sql`${table.needsCaptureReason} IS NOT NULL`),
+    index("PurchaseReadSnapshot_reconciliation_idx").on(
+      table.reconciliationStatus,
+      table.purchaseId,
+    ),
+  ],
 );
 
 /** Disposable shipment read results with independently published, typed columns. */

@@ -101,10 +101,10 @@ export async function mailOutcomeSnapshotFor(input: {
 /** A `target_outcome` carrying a frozen result. */
 export const storedMailOutcome = z.object({ mailOutcome: mailOutcomeSnapshot });
 
-const isMailOutcome = sql`${runOperation.kind} = ${"target_outcome"} AND (${runOperation.result}->'mailOutcome') IS NOT NULL`;
+const isMailOutcome = sql`${runOperation.kind} = ${"target_outcome"} AND ${runOperation.hasMailOutcome} = true`;
 
 export const mailOutcomeOfEmailSql = (emailId: string): SQL =>
-  sql`${isMailOutcome} AND (${runOperation.result} #>> '{target,entityId}') = ${emailId}`;
+  sql`${isMailOutcome} AND ${runOperation.targetEntityId} = ${emailId}::uuid`;
 
 export const mailOutcomeByHandleSql = (id: string): SQL =>
   sql`${isMailOutcome} AND (${runOperation.result} #>> '{mailOutcome,id}') = ${id}`;
@@ -157,6 +157,9 @@ export async function writeMailOutcomeReceipt(
       inputFingerprint: fingerprint,
       startedAt: now,
       completedAt: now,
+      targetEntityId: emailId,
+      targetEntityKind: "email",
+      hasMailOutcome: Boolean(mailOutcome),
       result: {
         ...(mailOutcome ? { mailOutcome } : {}),
         ...runTargetOutcomeReceipt.parse({

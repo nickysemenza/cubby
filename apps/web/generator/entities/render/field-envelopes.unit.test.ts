@@ -108,7 +108,10 @@ describe("recursive field projections", () => {
     const { declarations } = await loadEntityDeclarationBundle();
     const shipment = z
       .looseObject({
-        model: z.looseObject({ derived: z.record(z.string(), z.unknown()) }),
+        model: z.looseObject({
+          derived: z.record(z.string(), z.unknown()),
+          stored: z.record(z.string(), z.unknown()),
+        }),
       })
       .parse(
         declarations.find((declaration) => declaration.key === "shipment"),
@@ -134,35 +137,39 @@ describe("recursive field projections", () => {
     expect(() => project(["firstEventDate"])).toThrow(
       "does not match the declared number projection",
     );
-    const email = z
-      .looseObject({
-        model: z.looseObject({ stored: z.record(z.string(), z.unknown()) }),
-      })
-      .parse(declarations.find((declaration) => declaration.key === "email"));
-    const stored = z
-      .looseObject({ inputs: z.array(z.record(z.string(), z.unknown())) })
-      .parse(email.model.stored.relationshipFacts);
     const selectReference = (array: string[], key: string) =>
       compileEntity(
         {
-          ...email,
+          ...shipment,
           model: {
-            ...email.model,
+            ...shipment.model,
             stored: {
-              ...email.model.stored,
-              relationshipFacts: {
-                ...stored,
-                inputs: stored.inputs.map((input, index) =>
-                  index === 5
-                    ? {
-                        ...input,
-                        selection: {
-                          key: "purchaseEvidence",
-                          retained: { array, key },
-                        },
-                      }
-                    : input,
-                ),
+              ...shipment.model.stored,
+              eventSummary: {
+                ...z
+                  .looseObject({
+                    inputs: z.array(z.record(z.string(), z.unknown())),
+                  })
+                  .parse(shipment.model.stored.eventSummary),
+                resultSchema: z.object({
+                  facts: z.array(
+                    z.object({
+                      purchaseId: z.guid(),
+                      purchaseShortcode: z.string(),
+                    }),
+                  ),
+                }),
+                inputs: [
+                  {
+                    table: "Purchase",
+                    match: { id: "id" },
+                    targetWhere: { deletedAt: null },
+                    selection: {
+                      key: "purchaseEvidence",
+                      retained: { array, key },
+                    },
+                  },
+                ],
               },
             },
           },

@@ -504,9 +504,9 @@ async function currentPurchaserQuestions(
   >
 > {
   if (!emailIds.length) return new Map();
-  const target = sql<string>`${runOperation.result} #>> '{target,entityId}'`;
+  const target = sql<string>`${runOperation.targetEntityId}::text`;
   const rows = await getDb(db)
-    .selectDistinctOn([target], {
+    .selectDistinctOn([runOperation.targetEntityId], {
       target,
       result: runOperation.result,
       completedAt: runOperation.completedAt,
@@ -514,9 +514,13 @@ async function currentPurchaserQuestions(
     .from(runOperation)
     .where(sql`${runOperation.kind} = ${"target_outcome"}
       AND ${runOperation.state} = ${"completed"}
-      AND ${runOperation.result}->'mailOutcome' IS NOT NULL
-      AND (${target}) = ANY(${textArrayParam(emailIds)})`)
-    .orderBy(target, desc(runOperation.completedAt), desc(runOperation.id));
+      AND ${runOperation.hasMailOutcome} = true
+      AND ${runOperation.targetEntityId} = ANY(${textArrayParam(emailIds)}::uuid[])`)
+    .orderBy(
+      runOperation.targetEntityId,
+      desc(runOperation.completedAt),
+      desc(runOperation.id),
+    );
   return new Map(
     rows.flatMap((row) => {
       const outcome = recordedPurchaserQuestion.safeParse(row.result).data

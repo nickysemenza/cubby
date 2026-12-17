@@ -5,6 +5,7 @@ import {
   index,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -16,7 +17,7 @@ import { sqlEnumList } from "~/server/db/sql-enum";
 
 /**
  * The statement kinds `derived_capture` records, plus `sweep`: a pending
- * keyset sweep of one declaration (`table` = `sweep:<target>`), for a write
+ * keyset sweep of one declaration (`compute` = `sweep:<target>`), for a write
  * too broad to refresh by ID.
  */
 export const derivedWriteOpSchema = z.enum([
@@ -26,37 +27,46 @@ export const derivedWriteOpSchema = z.enum([
   "sweep",
 ]);
 
-/**
- * One statement's write to a declared derived input, appended by the
- * `derived_capture` trigger (`tooling/db-ddl/derived-capture-ddl.ts`) in the
- * writer's own transaction and removed once the drain has refreshed what it
- * reaches. A pending row marks every value that reads its table stale.
- */
-/** The `DerivedWrite.table` name a pending sweep of a derived target holds. */
+/** Sentinel entityId for table-wide broad invalidations and sweep markers. */
+export const DERIVED_BROAD_ENTITY_ID =
+  "00000000-0000-0000-0000-000000000000" as const;
+
+/** The `DerivedDirtyTarget.compute` name a pending sweep of a derived target holds. */
 export const sweepMarker = (target: string) => `sweep:${target}`;
 
-export const derivedWrite = pgTable(
-  "DerivedWrite",
+/** The `DerivedDirtyTarget.compute` name a captured input table write holds. */
+export const tableDirtyCompute = (table: string) => `table:${table}`;
+
+/**
+ * PK-coalesced dirty targets for derived projections and input-table capture.
+ * Replaces append-only `DerivedWrite` flooding: repeated writes to the same
+ * `(compute, entityId)` merge in place via `ON CONFLICT DO UPDATE` while
+ * advancing a monotonic identity `version` so drains delete only exact
+ * observed versions and never drop concurrent re-dirtying writes.
+ */
+export const derivedDirtyTarget = pgTable(
+  "DerivedDirtyTarget",
   {
-    seq: bigint("seq", { mode: "number" })
-      .primaryKey()
+    compute: text("compute").notNull(),
+    entityId: uuid("entityId").notNull(),
+    version: bigint("version", { mode: "number" })
+      .notNull()
       .generatedAlwaysAsIdentity(),
-    table: text("table").notNull(),
     op: text("op").$type<z.infer<typeof derivedWriteOpSchema>>().notNull(),
-    /** Written row IDs; NULL when one statement wrote too many to target. */
-    ids: uuid("ids").array(),
-    /** Watched columns an UPDATE changed; NULL for INSERT and DELETE. */
+    /** Watched columns changed by UPDATE; NULL when an INSERT/DELETE/broad write happened. */
     columns: text("columns").array(),
     /** Pre-write values of the table's non-`id` match columns, by column. */
     previous: jsonb("previous").$type<Record<string, string[]>>(),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+    dirtyAt: timestamp("dirtyAt", { mode: "date" }).notNull().defaultNow(),
   },
   (t) => [
+    primaryKey({ columns: [t.compute, t.entityId] }),
     check(
-      "DerivedWrite_op_check",
+      "DerivedDirtyTarget_op_check",
       sql`${t.op} IN (${sqlEnumList(derivedWriteOpSchema)})`,
     ),
-    index("DerivedWrite_table_idx").on(t.table),
+    index("DerivedDirtyTarget_compute_dirtyAt_idx").on(t.compute, t.dirtyAt),
+    index("DerivedDirtyTarget_version_idx").on(t.version),
   ],
 );
 

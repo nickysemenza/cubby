@@ -28,6 +28,10 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import { replaceExpenseAttributionRole } from "~/domains/expense/server/repo/expense-attribution";
+import {
+  refreshExpenseShares,
+  refreshExpenseSharesForPurchases,
+} from "~/domains/expense/server/repo/expense-share-store";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import {
   requireLineRoleClassifier,
@@ -40,6 +44,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import { refreshExpenseContributions } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
@@ -861,6 +866,16 @@ export const updateExpense = defineMutationWriter({
         tx,
         pricesBefore,
       );
+      await refreshExpenseShares(tx, [state.id]);
+      if (
+        state.qualityBefore?.purchaseId &&
+        state.qualityBefore.purchaseId !== nextPurchaseId
+      ) {
+        await refreshExpenseSharesForPurchases(tx, [
+          state.qualityBefore.purchaseId,
+        ]);
+      }
+      await refreshExpenseContributions(tx, [state.id]);
       return readOutput({ ...receipt, priceAffectedProductIds }, async () => ({
         output: await readExpenseById(tx, state.id),
         entityId: state.id,
@@ -1134,6 +1149,11 @@ async function createExpenses(
         ),
       ),
     );
+    if (created.length <= 20) {
+      const createdIds = created.map((row) => row.id);
+      await refreshExpenseShares(tx, createdIds);
+      await refreshExpenseContributions(tx, createdIds);
+    }
     return {
       created,
       priceAffectedProductIds: await syncChangedEffectivePrices(

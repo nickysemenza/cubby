@@ -1378,10 +1378,9 @@ function evaluateCarrierCorrection(input: {
 async function carrierRuled(db: Database, shipmentId: string) {
   const [newest] = z.array(z.object({ kind: z.string() })).parse(
     await getDb(db).execute(
-      sql`SELECT d.kind FROM "Decision" d
+      sql`SELECT d.kind FROM "DecisionCurrentState" d
           WHERE d.channel = ${"assignment"} AND d.subject = ${`shipment:${shipmentId}`}
-            AND d.slot = ${CARRIER_FIELD}
-          ORDER BY d.at DESC, d.id DESC LIMIT 1`,
+            AND d.slot = ${CARRIER_FIELD}`,
       "objects",
     ),
   );

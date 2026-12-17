@@ -1,5 +1,4 @@
 import { buildActorContext } from "@cubby/schemas/context";
-import { emailRelationshipResult } from "@cubby/schemas/email-relationship-facts";
 import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
 import { and, eq, isNull } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -12,6 +11,8 @@ import {
   emailPurchaseChoiceBasis,
   emailInScopeSql,
   emailLinkStateSql,
+  readEmailPurchaseEvidence,
+  readEmailPurchaseLinks,
   cachedEmailLinkedSql,
 } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -22,9 +23,9 @@ import {
 } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
 import {
   email,
+  emailPurchaseLink,
   orderMailEvent,
   financialTransactionAllocation,
   expense,
@@ -76,13 +77,29 @@ describe("Email Purchase link decisions", () => {
     if (!event || !mail) throw new Error("Missing synthetic Email evidence");
     return { party, vendor, purchase, event, mail, checksum, original };
   }
-  async function facts(id: string) {
+  async function facts(id: typeof email.$inferSelect.id) {
     await reconcileEmail(ctx.db, id);
     const [row] = await getDb(ctx.db)
-      .select()
-      .from(emailReadSnapshot)
-      .where(eq(emailReadSnapshot.entityId, id));
-    return emailRelationshipResult.parse(row?.relationshipFacts);
+      .select({
+        id: email.id,
+        ledgerPartyId: email.ledgerPartyId,
+        linkState: email.linkState,
+        funnelLinked: email.funnelLinked,
+        projectionComputedAt: email.projectionComputedAt,
+      })
+      .from(email)
+      .where(eq(email.id, id));
+    if (!row) throw new Error("Email missing");
+    const [evidence, linkMap] = await Promise.all([
+      readEmailPurchaseEvidence(ctx.db, [row.id], null),
+      readEmailPurchaseLinks(ctx.db, [row.id], null),
+    ]);
+    return {
+      linked: row.funnelLinked,
+      linkState: row.linkState,
+      facts: evidence,
+      purchaseLinks: linkMap.get(row.id) ?? [],
+    };
   }
   const command = async (
     f: Awaited<ReturnType<typeof fixture>>,
@@ -129,8 +146,17 @@ describe("Email Purchase link decisions", () => {
         .from(email)
         .where(eq(email.id, f.mail.id));
     await getDb(ctx.db)
-      .delete(emailReadSnapshot)
-      .where(eq(emailReadSnapshot.entityId, f.mail.id));
+      .delete(emailPurchaseLink)
+      .where(eq(emailPurchaseLink.emailId, f.mail.id));
+    await getDb(ctx.db)
+      .update(email)
+      .set({
+        projectionComputedAt: null,
+        linkState: "none",
+        funnelLinked: false,
+        funnelAccepted: false,
+      })
+      .where(eq(email.id, f.mail.id));
     expect(await scoped()).toEqual([
       { matched: null, state: null, linked: null, vendor: true },
     ]);
@@ -336,13 +362,8 @@ describe("Email Purchase link decisions", () => {
       .where(eq(email.id, holder!.id));
     for (const keys of [[holder!.id], [f.mail.id, holder!.id]]) {
       for (const key of keys) await reconcileEmail(ctx.db, key);
-      const [row] = await getDb(ctx.db)
-        .select()
-        .from(emailReadSnapshot)
-        .where(eq(emailReadSnapshot.entityId, holder!.id));
-      expect(
-        emailRelationshipResult.parse(row?.relationshipFacts).purchaseLinks,
-      ).toMatchObject([
+      const linkMap = await readEmailPurchaseLinks(ctx.db, [holder!.id], null);
+      expect(linkMap.get(holder!.id)).toMatchObject([
         {
           purchaseId: f.purchase.shortcode,
           state: "dismissed",

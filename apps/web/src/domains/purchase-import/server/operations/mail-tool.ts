@@ -406,7 +406,7 @@ async function readMailState(db: Database, emailId: EmailId) {
     .where(
       and(
         eq(runOperation.kind, "target_outcome"),
-        sql`${runOperation.result} #>> '{target,entityId}' = ${emailId}::text`,
+        eq(runOperation.targetEntityId, emailId),
       ),
     )
     .orderBy(desc(runOperation.completedAt), desc(runOperation.id))

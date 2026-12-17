@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { and, asc, eq, isNull, lt } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -30,6 +30,7 @@ import {
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import { createLogger } from "~/server/observability/log";
@@ -52,6 +53,139 @@ const MAIL_CAPACITY_BACKOFF_MS = 15_000;
 const MAX_MAIL_CAPACITY_WAITS = 40;
 /** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
+const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
+const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const WATERMARK_OVERLAP_MS = 1_000;
+
+const discoveryWatermarkSchema = z.object({
+  lastSweepAt: z.string(),
+  lastFullVerificationAt: z.string(),
+});
+
+type DiscoveryWatermark = z.infer<typeof discoveryWatermarkSchema>;
+
+async function readDiscoveryWatermark(
+  db: Database,
+): Promise<DiscoveryWatermark | null> {
+  try {
+    const [row] = await repositoryQueries(db)
+      .select({ payload: observabilitySnapshot.payload })
+      .from(observabilitySnapshot)
+      .where(eq(observabilitySnapshot.key, DISCOVERY_WATERMARK_KEY))
+      .limit(1);
+    if (!row) return null;
+    const parsed = discoveryWatermarkSchema.safeParse(row.payload);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeDiscoveryWatermark(
+  db: Database,
+  watermark: DiscoveryWatermark,
+  now: Date,
+): Promise<void> {
+  try {
+    await repositoryQueries(db)
+      .insert(observabilitySnapshot)
+      .values({
+        key: DISCOVERY_WATERMARK_KEY,
+        version: 1,
+        payload: watermark,
+        computedAt: now,
+        dirty: false,
+      })
+      .onConflictDoUpdate({
+        target: observabilitySnapshot.key,
+        set: {
+          version: 1,
+          payload: watermark,
+          computedAt: now,
+          dirty: false,
+        },
+      });
+  } catch (error) {
+    log.warn("purchase_discovery_watermark_write_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Check whether any table feeding a historical convergence phase has been
+ * written since `since`. Unchanged phases short-circuit in O(1) instead of
+ * re-scanning historical rows every sweep; a weekly full verification sweep
+ * runs all phases unconditionally.
+ */
+async function hasPhaseActivitySince(
+  db: Database,
+  phase:
+    | "shipments"
+    | "shop_orders"
+    | "shipment_emails"
+    | "photo_proposals"
+    | "photo_duplicates"
+    | "finance_duplicates"
+    | "p2p_reimbursements"
+    | "refunds",
+  since: Date,
+): Promise<boolean> {
+  // Subtract a 2-minute overlap window so writes from long transactions that
+  // started before the previous watermark and committed later are never skipped.
+  const WATERMARK_OVERLAP_MS = 2 * 60 * 1000;
+  const sinceIso = new Date(
+    Math.max(0, since.getTime() - WATERMARK_OVERLAP_MS),
+  ).toISOString();
+  const tables: readonly string[] = (() => {
+    switch (phase) {
+      case "shipments":
+        return ["Shipment", "Purchase", "Vendor"];
+      case "shop_orders":
+        return ["ShopOrder", "Purchase", "Email"];
+      case "shipment_emails":
+        return ["Shipment", "Email"];
+      case "photo_proposals":
+        return ["Run", "Product"];
+      case "photo_duplicates":
+        return ["Purchase", "Product", "Expense"];
+      case "finance_duplicates":
+        return [
+          "FinancialTransaction",
+          "FinancialTransactionAllocation",
+          "Purchase",
+          "Expense",
+        ];
+      case "p2p_reimbursements":
+        return [
+          "FinancialTransaction",
+          "FinancialTransactionAllocation",
+          "Expense",
+          "LedgerTransfer",
+          "Purchase",
+        ];
+      case "refunds":
+        return [
+          "FinancialTransaction",
+          "FinancialTransactionAllocation",
+          "Purchase",
+          "Expense",
+        ];
+    }
+  })();
+
+  const checks = tables.map((table) => {
+    const quoted = sql.raw(`"${table}"`);
+    if (table === "Email") {
+      return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz OR "projectionComputedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
+    }
+    return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
+  });
+  const res = await repositoryQueries(db).execute<{ active: boolean }>(
+    sql`SELECT (${sql.join(checks, sql` OR `)}) AS active`,
+  );
+  return Boolean(res.rows[0]?.active);
+}
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -156,6 +290,9 @@ const discoveryCursor = z.object({
   retained: retainedAdmissionCursor.nullable().default(null),
   capacityWaits: z.number().int().nonnegative().default(0),
   deferredMail: z.boolean().default(false),
+  sweepStartedAt: z.string().nullable().default(null),
+  watermarkAt: z.string().nullable().default(null),
+  fullVerification: z.boolean().default(false),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
@@ -163,6 +300,10 @@ type DiscoveryCursor = z.infer<typeof discoveryCursor>;
 const startPhase = (
   phase: DiscoveryCursor["phase"],
   deferredMail = false,
+  sweep?: Pick<
+    DiscoveryCursor,
+    "sweepStartedAt" | "watermarkAt" | "fullVerification"
+  >,
 ): DiscoveryCursor => ({
   phase,
   after: null,
@@ -171,7 +312,184 @@ const startPhase = (
   retained: null,
   capacityWaits: 0,
   deferredMail,
+  sweepStartedAt: sweep?.sweepStartedAt ?? null,
+  watermarkAt: sweep?.watermarkAt ?? null,
+  fullVerification: sweep?.fullVerification ?? false,
 });
+
+type SweepMetadata = Pick<
+  DiscoveryCursor,
+  "sweepStartedAt" | "watermarkAt" | "fullVerification"
+>;
+
+type WatermarkedPhase =
+  | "shipments"
+  | "shop_orders"
+  | "shipment_emails"
+  | "photo_proposals"
+  | "photo_duplicates"
+  | "finance_duplicates"
+  | "p2p_reimbursements"
+  | "refunds";
+
+type StepOutcome =
+  | { kind: "continue"; next: DiscoveryCursor }
+  | { kind: "return"; next: DiscoveryCursor | null; availableAt?: Date };
+
+async function runWatermarkedPhase(
+  db: Database,
+  phase: WatermarkedPhase,
+  cursor: DiscoveryCursor,
+  sweep: SweepMetadata,
+  claim: DirectPageClaim,
+  pageSteps: number,
+): Promise<StepOutcome> {
+  const nextPhaseMap: Record<WatermarkedPhase, DiscoveryCursor["phase"]> = {
+    shipments: "shop_orders",
+    shop_orders: "shipment_emails",
+    shipment_emails: "photo_proposals",
+    photo_proposals: "photo_duplicates",
+    photo_duplicates: "finance_duplicates",
+    finance_duplicates: "p2p_reimbursements",
+    p2p_reimbursements: "refunds",
+    refunds: "browser_evidence",
+  };
+  const nextPhase = nextPhaseMap[phase];
+  if (cursor.after === null && cursor.watermarkAt !== null) {
+    const since = new Date(
+      Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
+    );
+    if (!(await hasPhaseActivitySince(db, phase, since))) {
+      return {
+        kind: "continue",
+        next: startPhase(nextPhase, cursor.deferredMail, sweep),
+      };
+    }
+  }
+
+  switch (phase) {
+    case "shipments": {
+      const after = await convergeShipmentsPage(
+        db,
+        cursor.after ? parseEntityId("shipment", cursor.after) : null,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("shipments", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "shop_orders": {
+      const after = await relinkUnlinkedShopOrdersPage(
+        db,
+        cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
+        claim,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("shop_orders", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "shipment_emails": {
+      const after = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+        db,
+        cursor.after ? parseEntityId("email", cursor.after) : null,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("shipment_emails", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "photo_proposals": {
+      const after = await convergeOpenPhotoProposalsPage(
+        db,
+        cursor.after ? parseEntityId("run", cursor.after) : null,
+      );
+      return after
+        ? {
+            kind: "return",
+            next: {
+              ...startPhase("photo_proposals", cursor.deferredMail, sweep),
+              after,
+            },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "photo_duplicates": {
+      const converged = await convergePhotoPurchaseDuplicatesPage(db);
+      return (converged.merged > 0 || converged.questionsOpened > 0) &&
+        converged.remaining > 0
+        ? {
+            kind: "return",
+            next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+    case "finance_duplicates":
+    case "p2p_reimbursements":
+    case "refunds": {
+      if (
+        pageSteps > 0 &&
+        claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+      ) {
+        return {
+          kind: "return",
+          next: startPhase(phase, cursor.deferredMail, sweep),
+        };
+      }
+      const hasMore =
+        phase === "finance_duplicates"
+          ? await convergeFinanceDuplicatesPage(db, { claim }).then(
+              (r) => r.merged > 0 && r.remaining > 0,
+            )
+          : phase === "p2p_reimbursements"
+            ? await convergeP2pReimbursementsPage(db, { claim }).then(
+                (r) => r.booked > 0 && r.remaining > 0,
+              )
+            : await convergeRefundsPage(db, { claim }).then(
+                (r) => r.booked > 0 && r.remaining > 0,
+              );
+      return hasMore
+        ? {
+            kind: "return",
+            next: startPhase(phase, cursor.deferredMail, sweep),
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    }
+  }
+}
 
 /**
  * Mail import admission first (newest `pending` Emails, then the unsettled
@@ -185,6 +503,25 @@ export async function discoverPurchases(
   claim: DirectPageClaim,
 ): Promise<DirectPageResult> {
   let cursor = discoveryCursor.parse(raw ?? {});
+  if (raw === null && cursor.sweepStartedAt === null) {
+    const now = new Date();
+    const existing = await readDiscoveryWatermark(db);
+    const fullVerification =
+      !existing ||
+      now.getTime() - Date.parse(existing.lastFullVerificationAt) >=
+        FULL_VERIFICATION_INTERVAL_MS;
+    cursor = {
+      ...cursor,
+      sweepStartedAt: now.toISOString(),
+      watermarkAt: fullVerification ? null : existing.lastSweepAt,
+      fullVerification,
+    };
+  }
+  const sweep: SweepMetadata = {
+    sweepStartedAt: cursor.sweepStartedAt,
+    watermarkAt: cursor.watermarkAt,
+    fullVerification: cursor.fullVerification,
+  };
   const errors: unknown[] = [];
   const page = (
     next: DiscoveryCursor | null,
@@ -209,7 +546,7 @@ export async function discoverPurchases(
       case "unsettled_emails": {
         if (!gmailOAuthConfigured()) {
           log.info("Gmail discovery skipped: Google OAuth is not configured");
-          cursor = startPhase("shipments");
+          cursor = startPhase("shipments", false, sweep);
           break;
         }
         const mail = await importPendingEmails(db, {
@@ -228,6 +565,7 @@ export async function discoverPurchases(
           retained: mail.resume,
           capacityWaits: 0,
           deferredMail: false,
+          ...sweep,
         };
         if (mail.capacityReached) {
           if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)
@@ -235,117 +573,37 @@ export async function discoverPurchases(
               { ...mailCursor, capacityWaits: cursor.capacityWaits + 1 },
               new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
             );
-          // Convergence runs now; if a slot frees before convergence finishes,
-          // the chain loops back to `pending_emails` once instead of stranding
-          // a wake that arrived while the singleton sweep slot was busy.
           log.info("Mail import capacity stayed full; continuing convergence", {
             waits: cursor.capacityWaits,
           });
-          cursor = startPhase("shipments", true);
+          cursor = startPhase("shipments", true, sweep);
           break;
         }
         if (mail.after || mail.resume || !mail.pending.done)
           return page(mailCursor);
-        cursor = startPhase("shipments");
+        cursor = startPhase("shipments", false, sweep);
         break;
       }
-      case "shipments": {
-        const after = await convergeShipmentsPage(
-          db,
-          cursor.after ? parseEntityId("shipment", cursor.after) : null,
-        );
-        if (after)
-          return page({
-            ...startPhase("shipments", cursor.deferredMail),
-            after,
-          });
-        cursor = startPhase("shop_orders", cursor.deferredMail);
-        break;
-      }
-      case "shop_orders": {
-        const after = await relinkUnlinkedShopOrdersPage(
-          db,
-          cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
-          claim,
-        );
-        if (after)
-          return page({
-            ...startPhase("shop_orders", cursor.deferredMail),
-            after,
-          });
-        cursor = startPhase("shipment_emails", cursor.deferredMail);
-        break;
-      }
-      case "shipment_emails": {
-        const after = await dirtyUnsettledEmailsForLinkedShipmentsPage(
-          db,
-          cursor.after ? parseEntityId("email", cursor.after) : null,
-        );
-        if (after)
-          return page({
-            ...startPhase("shipment_emails", cursor.deferredMail),
-            after,
-          });
-        cursor = startPhase("photo_proposals", cursor.deferredMail);
-        break;
-      }
-      case "photo_proposals": {
-        const after = await convergeOpenPhotoProposalsPage(
-          db,
-          cursor.after ? parseEntityId("run", cursor.after) : null,
-        );
-        if (after)
-          return page({
-            ...startPhase("photo_proposals", cursor.deferredMail),
-            after,
-          });
-        cursor = startPhase("photo_duplicates", cursor.deferredMail);
-        break;
-      }
-      case "photo_duplicates": {
-        const converged = await convergePhotoPurchaseDuplicatesPage(db);
-        if (
-          (converged.merged > 0 || converged.questionsOpened > 0) &&
-          converged.remaining > 0
-        )
-          return page(startPhase("photo_duplicates", cursor.deferredMail));
-        cursor = startPhase("finance_duplicates", cursor.deferredMail);
-        break;
-      }
-      case "finance_duplicates": {
-        if (
-          pageSteps > 0 &&
-          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
-        )
-          return page(startPhase("finance_duplicates", cursor.deferredMail));
-        const finance = await convergeFinanceDuplicatesPage(db, { claim });
-        if (finance.merged > 0 && finance.remaining > 0)
-          return page(startPhase("finance_duplicates", cursor.deferredMail));
-        cursor = startPhase("p2p_reimbursements", cursor.deferredMail);
-        break;
-      }
-      case "p2p_reimbursements": {
-        if (
-          pageSteps > 0 &&
-          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
-        )
-          return page(startPhase("p2p_reimbursements", cursor.deferredMail));
-        const p2p = await convergeP2pReimbursementsPage(db, { claim });
-        if (p2p.booked > 0 && p2p.remaining > 0)
-          return page(startPhase("p2p_reimbursements", cursor.deferredMail));
-        cursor = startPhase("refunds", cursor.deferredMail);
-        break;
-      }
+      case "shipments":
+      case "shop_orders":
+      case "shipment_emails":
+      case "photo_proposals":
+      case "photo_duplicates":
+      case "finance_duplicates":
+      case "p2p_reimbursements":
       case "refunds": {
-        if (
-          pageSteps > 0 &&
-          claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
-        )
-          return page(startPhase("refunds", cursor.deferredMail));
-        const refunds = await convergeRefundsPage(db, { claim });
-        if (refunds.booked > 0 && refunds.remaining > 0)
-          return page(startPhase("refunds", cursor.deferredMail));
-        cursor = startPhase("browser_evidence", cursor.deferredMail);
+        const outcome = await runWatermarkedPhase(
+          db,
+          cursor.phase,
+          cursor,
+          sweep,
+          claim,
+          pageSteps,
+        );
+        if (outcome.kind === "return") {
+          return page(outcome.next, outcome.availableAt);
+        }
+        cursor = outcome.next;
         break;
       }
       case "browser_evidence": {
@@ -356,7 +614,21 @@ export async function discoverPurchases(
           (await hasEmailReadyForMailImport(db)) &&
           (await hasMailImportRunCapacity(db))
         )
-          return page(startPhase("pending_emails", false));
+          return page(startPhase("pending_emails", false, sweep));
+        if (cursor.sweepStartedAt) {
+          const now = new Date();
+          const prev = await readDiscoveryWatermark(db);
+          await writeDiscoveryWatermark(
+            db,
+            {
+              lastSweepAt: cursor.sweepStartedAt,
+              lastFullVerificationAt: cursor.fullVerification
+                ? cursor.sweepStartedAt
+                : (prev?.lastFullVerificationAt ?? cursor.sweepStartedAt),
+            },
+            now,
+          );
+        }
         return page(null);
       }
       default: {
@@ -365,8 +637,6 @@ export async function discoverPurchases(
       }
     }
     pageSteps += 1;
-    // A finished pass hands the rest of the chain to the next page once
-    // this page's budget is spent.
     if (Date.now() >= claim.deadline.getTime()) return page(cursor);
   }
 }

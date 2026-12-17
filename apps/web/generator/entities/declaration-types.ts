@@ -306,13 +306,14 @@ export type EntityTableColumn = Readonly<{
   kind:
     | "text"
     | "text-array"
+    | "boolean"
     | "identifier"
     | "integer"
     | "timestamp"
     | "timestamptz"
     | "json";
   notNull: boolean;
-  defaultValue: string | null;
+  defaultValue: string | boolean | null;
   /** An entity key, or `user`. */
   reference: string | null;
   type: SourceRef | null;

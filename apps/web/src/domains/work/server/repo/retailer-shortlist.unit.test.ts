@@ -66,23 +66,24 @@ afterEach(() => {
 });
 
 describe("Engineering retailer shortlist", () => {
-  it("filters only the latest observation before proof and amount reads", async () => {
+  it("reads from PurchaseReadSnapshot with dirty-only live recomputation", async () => {
     await readRetailerShortlist(
       db,
       retailerShortlistInput.parse({ lane: "engineering" }),
     );
     const query = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
-    expect(query.sql).toMatch(/extraction_candidates AS MATERIALIZED/u);
+    expect(query.sql).toMatch(/WITH dirty_ids AS MATERIALIZED/u);
+    expect(query.sql).toMatch(/FROM "PurchaseReadSnapshot" snap/u);
     expect(query.sql).toMatch(
-      /WHERE o\."purchaseId" = p\.id AND o\."vendorId" = p\."vendorId"\s+ORDER BY o\."createdAt" DESC, o\.id DESC\s+LIMIT 1\s+\) latest ON latest\.status IN/u,
+      /AND snap\."purchaseId" NOT IN \(SELECT id FROM dirty_ids\)/u,
     );
-    expect(query.sql).toMatch(
-      /FROM extraction_candidates candidate JOIN "Purchase" p/u,
-    );
-    expect(query.sql).toMatch(/proof\.confirmed AND NOT proof\.conflicting/u);
-    expect(query.sql).toMatch(/ORDER BY d\.at DESC,d\.id DESC LIMIT 1/u);
+    expect(query.sql).toMatch(/FROM "DecisionCurrentState" d/u);
     expect(query.params).toEqual(
-      expect.arrayContaining(["needs_review", "unreadable"]),
+      expect.arrayContaining([
+        "review_extraction",
+        "needs_review",
+        "unreadable",
+      ]),
     );
     expect(query.sql).not.toMatch(/array_agg\(o\.extraction/u);
     expect(query.sql).toMatch(

@@ -52,7 +52,7 @@ describe("project rollups follow member writes", () => {
       columns: string[] | null;
       previous: Record<string, string[]> | null;
     }>(
-      sql`SELECT op, columns, previous FROM "DerivedWrite" WHERE "table" = ${table} ORDER BY seq`,
+      sql`SELECT op, columns, previous FROM "DerivedDirtyTarget" WHERE compute = ${`table:${table}`} ORDER BY "dirtyAt"`,
     );
     return rows;
   };

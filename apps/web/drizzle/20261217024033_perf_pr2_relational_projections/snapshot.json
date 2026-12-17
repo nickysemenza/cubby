@@ -1,0 +1,4027 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "80d32a85-8ef7-4539-8e0a-c14dad2630e2",
+  "prevIds": [
+    "cdb5b779-5940-4668-a6c4-218953b22cae"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "DecisionCurrentState"
+      ],
+      "writes": [
+        "s|tbl|public.DecisionCurrentState",
+        "n|tbl|public.DecisionCurrentState",
+        "e|tbl|public.DecisionCurrentState",
+        "n|rel|public.DecisionCurrentState",
+        "n|type|public.DecisionCurrentState",
+        "n|rel|public.DecisionCurrentState_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "DerivedDirtyTarget"
+      ],
+      "writes": [
+        "s|tbl|public.DerivedDirtyTarget",
+        "n|tbl|public.DerivedDirtyTarget",
+        "e|tbl|public.DerivedDirtyTarget",
+        "n|rel|public.DerivedDirtyTarget",
+        "n|type|public.DerivedDirtyTarget",
+        "n|rel|public.DerivedDirtyTarget_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailPurchaseLink"
+      ],
+      "writes": [
+        "s|tbl|public.EmailPurchaseLink",
+        "n|tbl|public.EmailPurchaseLink",
+        "e|tbl|public.EmailPurchaseLink",
+        "n|rel|public.EmailPurchaseLink",
+        "n|type|public.EmailPurchaseLink",
+        "n|rel|public.EmailPurchaseLink_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailTrackingRef"
+      ],
+      "writes": [
+        "s|tbl|public.EmailTrackingRef",
+        "n|tbl|public.EmailTrackingRef",
+        "e|tbl|public.EmailTrackingRef",
+        "n|rel|public.EmailTrackingRef",
+        "n|type|public.EmailTrackingRef",
+        "n|rel|public.EmailTrackingRef_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ExpenseContribution"
+      ],
+      "writes": [
+        "s|tbl|public.ExpenseContribution",
+        "n|tbl|public.ExpenseContribution",
+        "e|tbl|public.ExpenseContribution",
+        "n|rel|public.ExpenseContribution",
+        "n|type|public.ExpenseContribution",
+        "n|rel|public.ExpenseContribution_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ExpenseShare"
+      ],
+      "writes": [
+        "s|tbl|public.ExpenseShare",
+        "n|tbl|public.ExpenseShare",
+        "e|tbl|public.ExpenseShare",
+        "n|rel|public.ExpenseShare",
+        "n|type|public.ExpenseShare",
+        "n|rel|public.ExpenseShare_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ObservabilitySnapshot"
+      ],
+      "writes": [
+        "s|tbl|public.ObservabilitySnapshot",
+        "n|tbl|public.ObservabilitySnapshot",
+        "e|tbl|public.ObservabilitySnapshot",
+        "n|rel|public.ObservabilitySnapshot",
+        "n|type|public.ObservabilitySnapshot",
+        "n|rel|public.ObservabilitySnapshot_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "PurchaseReadSnapshot"
+      ],
+      "writes": [
+        "s|tbl|public.PurchaseReadSnapshot",
+        "n|tbl|public.PurchaseReadSnapshot",
+        "e|tbl|public.PurchaseReadSnapshot",
+        "n|rel|public.PurchaseReadSnapshot",
+        "n|type|public.PurchaseReadSnapshot",
+        "n|rel|public.PurchaseReadSnapshot_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "DerivedWrite"
+      ],
+      "writes": [
+        "s|tbl|public.DerivedWrite",
+        "n|tbl|public.DerivedWrite",
+        "e|tbl|public.DerivedWrite",
+        "n|rel|public.DerivedWrite",
+        "n|type|public.DerivedWrite"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailReadSnapshot"
+      ],
+      "writes": [
+        "s|tbl|public.EmailReadSnapshot",
+        "n|tbl|public.EmailReadSnapshot",
+        "e|tbl|public.EmailReadSnapshot",
+        "n|rel|public.EmailReadSnapshot",
+        "n|type|public.EmailReadSnapshot"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_outcome_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_outcome_email_idx",
+        "n|idx|public.RunOperation_mail_outcome_email_idx",
+        "e|idx|public.RunOperation_mail_outcome_email_idx",
+        "n|rel|public.RunOperation_mail_outcome_email_idx"
+      ],
+      "reads": [
+        "e|tbl|public.RunOperation",
+        "n|sch|public",
+        "e|col|public.RunOperation.completedAt"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_completed_target_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_completed_target_idx",
+        "n|idx|public.RunOperation_completed_target_idx",
+        "e|idx|public.RunOperation_completed_target_idx",
+        "n|rel|public.RunOperation_completed_target_idx"
+      ],
+      "reads": [
+        "e|tbl|public.RunOperation",
+        "n|sch|public",
+        "e|col|public.RunOperation.runId"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_email_link_original_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_email_link_original_idx",
+        "n|idx|public.Decision_email_link_original_idx",
+        "e|idx|public.Decision_email_link_original_idx",
+        "n|rel|public.Decision_email_link_original_idx"
+      ],
+      "reads": [
+        "e|tbl|public.Decision",
+        "n|sch|public"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Decision",
+        "Decision_email_link_purchase_idx"
+      ],
+      "writes": [
+        "s|idx|public.Decision_email_link_purchase_idx",
+        "n|idx|public.Decision_email_link_purchase_idx",
+        "e|idx|public.Decision_email_link_purchase_idx",
+        "n|rel|public.Decision_email_link_purchase_idx"
+      ],
+      "reads": [
+        "e|tbl|public.Decision",
+        "n|sch|public"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "attributedVendorId"
+      ],
+      "writes": [
+        "s|col|public.Email.attributedVendorId",
+        "n|col|public.Email.attributedVendorId",
+        "e|col|public.Email.attributedVendorId"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "linkState"
+      ],
+      "writes": [
+        "s|col|public.Email.linkState",
+        "n|col|public.Email.linkState",
+        "e|col|public.Email.linkState"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "funnelAccepted"
+      ],
+      "writes": [
+        "s|col|public.Email.funnelAccepted",
+        "n|col|public.Email.funnelAccepted",
+        "e|col|public.Email.funnelAccepted"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "funnelLinked"
+      ],
+      "writes": [
+        "s|col|public.Email.funnelLinked",
+        "n|col|public.Email.funnelLinked",
+        "e|col|public.Email.funnelLinked"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "funnelFailed"
+      ],
+      "writes": [
+        "s|col|public.Email.funnelFailed",
+        "n|col|public.Email.funnelFailed",
+        "e|col|public.Email.funnelFailed"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "funnelPreviewState"
+      ],
+      "writes": [
+        "s|col|public.Email.funnelPreviewState",
+        "n|col|public.Email.funnelPreviewState",
+        "e|col|public.Email.funnelPreviewState"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "latestOutcome"
+      ],
+      "writes": [
+        "s|col|public.Email.latestOutcome",
+        "n|col|public.Email.latestOutcome",
+        "e|col|public.Email.latestOutcome"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "latestOutcomeDetail"
+      ],
+      "writes": [
+        "s|col|public.Email.latestOutcomeDetail",
+        "n|col|public.Email.latestOutcomeDetail",
+        "e|col|public.Email.latestOutcomeDetail"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Email",
+        "projectionComputedAt"
+      ],
+      "writes": [
+        "s|col|public.Email.projectionComputedAt",
+        "n|col|public.Email.projectionComputedAt",
+        "e|col|public.Email.projectionComputedAt"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "targetEntityId"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.targetEntityId",
+        "e|col|public.RunOperation.targetEntityId"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "targetEntityKind"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.targetEntityKind",
+        "n|col|public.RunOperation.targetEntityKind",
+        "e|col|public.RunOperation.targetEntityKind"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "RunOperation",
+        "hasMailOutcome"
+      ],
+      "writes": [
+        "s|col|public.RunOperation.hasMailOutcome",
+        "n|col|public.RunOperation.hasMailOutcome",
+        "e|col|public.RunOperation.hasMailOutcome"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_purchaser_outcome_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "n|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "e|idx|public.RunOperation_mail_purchaser_outcome_idx",
+        "n|rel|public.RunOperation_mail_purchaser_outcome_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityId"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "a539aec95c2cb2e5"
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_outcome_id_key"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_outcome_id_key",
+        "n|idx|public.RunOperation_mail_outcome_id_key",
+        "e|idx|public.RunOperation_mail_outcome_id_key",
+        "n|rel|public.RunOperation_mail_outcome_id_key"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "27d1896f660a4f91"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_attributedVendor_live_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_attributedVendor_live_idx",
+        "n|idx|public.Email_attributedVendor_live_idx",
+        "e|idx|public.Email_attributedVendor_live_idx",
+        "n|rel|public.Email_attributedVendor_live_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public",
+        "n|col|public.Email.attributedVendorId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_linkState_receivedAt_live_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_linkState_receivedAt_live_idx",
+        "n|idx|public.Email_linkState_receivedAt_live_idx",
+        "e|idx|public.Email_linkState_receivedAt_live_idx",
+        "n|rel|public.Email_linkState_receivedAt_live_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public",
+        "n|col|public.Email.linkState",
+        "n|col|public.Email.receivedAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DecisionCurrentState",
+        "DecisionCurrentState_type_channel_slot_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.DecisionCurrentState_type_channel_slot_key_idx",
+        "n|idx|public.DecisionCurrentState_type_channel_slot_key_idx",
+        "e|idx|public.DecisionCurrentState_type_channel_slot_key_idx",
+        "n|rel|public.DecisionCurrentState_type_channel_slot_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public",
+        "n|col|public.DecisionCurrentState.subjectType",
+        "n|col|public.DecisionCurrentState.channel",
+        "n|col|public.DecisionCurrentState.slot",
+        "n|col|public.DecisionCurrentState.subjectKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DecisionCurrentState",
+        "DecisionCurrentState_channel_field_subject_idx"
+      ],
+      "writes": [
+        "s|idx|public.DecisionCurrentState_channel_field_subject_idx",
+        "n|idx|public.DecisionCurrentState_channel_field_subject_idx",
+        "e|idx|public.DecisionCurrentState_channel_field_subject_idx",
+        "n|rel|public.DecisionCurrentState_channel_field_subject_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public",
+        "n|col|public.DecisionCurrentState.channel",
+        "n|col|public.DecisionCurrentState.field",
+        "n|col|public.DecisionCurrentState.subject"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DecisionCurrentState",
+        "DecisionCurrentState_other_idx"
+      ],
+      "writes": [
+        "s|idx|public.DecisionCurrentState_other_idx",
+        "n|idx|public.DecisionCurrentState_other_idx",
+        "e|idx|public.DecisionCurrentState_other_idx",
+        "n|rel|public.DecisionCurrentState_other_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public",
+        "n|col|public.DecisionCurrentState.other"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DecisionCurrentState",
+        "DecisionCurrentState_email_link_original_idx"
+      ],
+      "writes": [
+        "s|idx|public.DecisionCurrentState_email_link_original_idx",
+        "n|idx|public.DecisionCurrentState_email_link_original_idx",
+        "e|idx|public.DecisionCurrentState_email_link_original_idx",
+        "n|rel|public.DecisionCurrentState_email_link_original_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DecisionCurrentState",
+        "DecisionCurrentState_email_link_purchase_idx"
+      ],
+      "writes": [
+        "s|idx|public.DecisionCurrentState_email_link_purchase_idx",
+        "n|idx|public.DecisionCurrentState_email_link_purchase_idx",
+        "e|idx|public.DecisionCurrentState_email_link_purchase_idx",
+        "n|rel|public.DecisionCurrentState_email_link_purchase_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DerivedDirtyTarget",
+        "DerivedDirtyTarget_compute_dirtyAt_idx"
+      ],
+      "writes": [
+        "s|idx|public.DerivedDirtyTarget_compute_dirtyAt_idx",
+        "n|idx|public.DerivedDirtyTarget_compute_dirtyAt_idx",
+        "e|idx|public.DerivedDirtyTarget_compute_dirtyAt_idx",
+        "n|rel|public.DerivedDirtyTarget_compute_dirtyAt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DerivedDirtyTarget",
+        "n|sch|public",
+        "n|col|public.DerivedDirtyTarget.compute",
+        "n|col|public.DerivedDirtyTarget.dirtyAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "DerivedDirtyTarget",
+        "DerivedDirtyTarget_version_idx"
+      ],
+      "writes": [
+        "s|idx|public.DerivedDirtyTarget_version_idx",
+        "n|idx|public.DerivedDirtyTarget_version_idx",
+        "e|idx|public.DerivedDirtyTarget_version_idx",
+        "n|rel|public.DerivedDirtyTarget_version_idx"
+      ],
+      "reads": [
+        "n|tbl|public.DerivedDirtyTarget",
+        "n|sch|public",
+        "n|col|public.DerivedDirtyTarget.version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailPurchaseLink",
+        "EmailPurchaseLink_email_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailPurchaseLink_email_kind_idx",
+        "n|idx|public.EmailPurchaseLink_email_kind_idx",
+        "e|idx|public.EmailPurchaseLink_email_kind_idx",
+        "n|rel|public.EmailPurchaseLink_email_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EmailPurchaseLink",
+        "n|sch|public",
+        "n|col|public.EmailPurchaseLink.emailId",
+        "n|col|public.EmailPurchaseLink.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailPurchaseLink",
+        "EmailPurchaseLink_purchase_kind_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailPurchaseLink_purchase_kind_email_idx",
+        "n|idx|public.EmailPurchaseLink_purchase_kind_email_idx",
+        "e|idx|public.EmailPurchaseLink_purchase_kind_email_idx",
+        "n|rel|public.EmailPurchaseLink_purchase_kind_email_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EmailPurchaseLink",
+        "n|sch|public",
+        "n|col|public.EmailPurchaseLink.purchaseId",
+        "n|col|public.EmailPurchaseLink.kind",
+        "n|col|public.EmailPurchaseLink.emailId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailTrackingRef",
+        "EmailTrackingRef_number_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailTrackingRef_number_email_idx",
+        "n|idx|public.EmailTrackingRef_number_email_idx",
+        "e|idx|public.EmailTrackingRef_number_email_idx",
+        "n|rel|public.EmailTrackingRef_number_email_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EmailTrackingRef",
+        "n|sch|public",
+        "n|col|public.EmailTrackingRef.normalizedNumber",
+        "n|col|public.EmailTrackingRef.emailId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseContribution",
+        "ExpenseContribution_purchase_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseContribution_purchase_idx",
+        "n|idx|public.ExpenseContribution_purchase_idx",
+        "e|idx|public.ExpenseContribution_purchase_idx",
+        "n|rel|public.ExpenseContribution_purchase_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseContribution",
+        "n|sch|public",
+        "n|col|public.ExpenseContribution.purchaseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseContribution",
+        "ExpenseContribution_party_role_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseContribution_party_role_idx",
+        "n|idx|public.ExpenseContribution_party_role_idx",
+        "e|idx|public.ExpenseContribution_party_role_idx",
+        "n|rel|public.ExpenseContribution_party_role_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseContribution",
+        "n|sch|public",
+        "n|col|public.ExpenseContribution.ledgerPartyId",
+        "n|col|public.ExpenseContribution.role",
+        "n|col|public.ExpenseContribution.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseContribution",
+        "ExpenseContribution_project_role_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseContribution_project_role_idx",
+        "n|idx|public.ExpenseContribution_project_role_idx",
+        "e|idx|public.ExpenseContribution_project_role_idx",
+        "n|rel|public.ExpenseContribution_project_role_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseContribution",
+        "n|sch|public",
+        "n|col|public.ExpenseContribution.projectId",
+        "n|col|public.ExpenseContribution.role",
+        "n|col|public.ExpenseContribution.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseShare",
+        "ExpenseShare_purchase_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseShare_purchase_idx",
+        "n|idx|public.ExpenseShare_purchase_idx",
+        "e|idx|public.ExpenseShare_purchase_idx",
+        "n|rel|public.ExpenseShare_purchase_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseShare",
+        "n|sch|public",
+        "n|col|public.ExpenseShare.purchaseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseShare",
+        "ExpenseShare_project_expense_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseShare_project_expense_idx",
+        "n|idx|public.ExpenseShare_project_expense_idx",
+        "e|idx|public.ExpenseShare_project_expense_idx",
+        "n|rel|public.ExpenseShare_project_expense_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseShare",
+        "n|sch|public",
+        "n|col|public.ExpenseShare.projectId",
+        "n|col|public.ExpenseShare.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseShare",
+        "ExpenseShare_spending_category_expense_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseShare_spending_category_expense_idx",
+        "n|idx|public.ExpenseShare_spending_category_expense_idx",
+        "e|idx|public.ExpenseShare_spending_category_expense_idx",
+        "n|rel|public.ExpenseShare_spending_category_expense_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseShare",
+        "n|sch|public",
+        "n|col|public.ExpenseShare.spendingCategoryId",
+        "n|col|public.ExpenseShare.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ExpenseShare",
+        "ExpenseShare_product_category_expense_idx"
+      ],
+      "writes": [
+        "s|idx|public.ExpenseShare_product_category_expense_idx",
+        "n|idx|public.ExpenseShare_product_category_expense_idx",
+        "e|idx|public.ExpenseShare_product_category_expense_idx",
+        "n|rel|public.ExpenseShare_product_category_expense_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseShare",
+        "n|sch|public",
+        "n|col|public.ExpenseShare.productCategoryId",
+        "n|col|public.ExpenseShare.expenseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_mail_outcome_target_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_mail_outcome_target_idx",
+        "n|idx|public.RunOperation_mail_outcome_target_idx",
+        "e|idx|public.RunOperation_mail_outcome_target_idx",
+        "n|rel|public.RunOperation_mail_outcome_target_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.completedAt",
+        "n|col|public.RunOperation.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RunOperation",
+        "RunOperation_completed_target_typed_idx"
+      ],
+      "writes": [
+        "s|idx|public.RunOperation_completed_target_typed_idx",
+        "n|idx|public.RunOperation_completed_target_typed_idx",
+        "e|idx|public.RunOperation_completed_target_typed_idx",
+        "n|rel|public.RunOperation_completed_target_typed_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RunOperation",
+        "n|sch|public",
+        "n|col|public.RunOperation.targetEntityKind",
+        "n|col|public.RunOperation.targetEntityId",
+        "n|col|public.RunOperation.runId",
+        "n|col|public.RunOperation.completedAt",
+        "n|col|public.RunOperation.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "PurchaseReadSnapshot",
+        "PurchaseReadSnapshot_needs_capture_idx"
+      ],
+      "writes": [
+        "s|idx|public.PurchaseReadSnapshot_needs_capture_idx",
+        "n|idx|public.PurchaseReadSnapshot_needs_capture_idx",
+        "e|idx|public.PurchaseReadSnapshot_needs_capture_idx",
+        "n|rel|public.PurchaseReadSnapshot_needs_capture_idx"
+      ],
+      "reads": [
+        "n|tbl|public.PurchaseReadSnapshot",
+        "n|sch|public",
+        "n|col|public.PurchaseReadSnapshot.needsCaptureReason",
+        "n|col|public.PurchaseReadSnapshot.purchaseId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "PurchaseReadSnapshot",
+        "PurchaseReadSnapshot_reconciliation_idx"
+      ],
+      "writes": [
+        "s|idx|public.PurchaseReadSnapshot_reconciliation_idx",
+        "n|idx|public.PurchaseReadSnapshot_reconciliation_idx",
+        "e|idx|public.PurchaseReadSnapshot_reconciliation_idx",
+        "n|rel|public.PurchaseReadSnapshot_reconciliation_idx"
+      ],
+      "reads": [
+        "n|tbl|public.PurchaseReadSnapshot",
+        "n|sch|public",
+        "n|col|public.PurchaseReadSnapshot.reconciliationStatus",
+        "n|col|public.PurchaseReadSnapshot.purchaseId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "DecisionCurrentState"
+      ],
+      "writes": [
+        "s|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "n|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "e|fk|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey",
+        "n|con|public.DecisionCurrentState.DecisionCurrentState_decisionId_Decision_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.DecisionCurrentState",
+        "n|sch|public",
+        "n|tbl|public.Decision",
+        "n|sch|public",
+        "n|col|public.DecisionCurrentState.decisionId",
+        "n|col|public.Decision.id",
+        "e|uniqueness|public.Decision.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailPurchaseLink"
+      ],
+      "writes": [
+        "s|fk|public.EmailPurchaseLink.EmailPurchaseLink_emailId_Entity_id_fkey",
+        "n|fk|public.EmailPurchaseLink.EmailPurchaseLink_emailId_Entity_id_fkey",
+        "e|fk|public.EmailPurchaseLink.EmailPurchaseLink_emailId_Entity_id_fkey",
+        "n|con|public.EmailPurchaseLink.EmailPurchaseLink_emailId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.EmailPurchaseLink",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.EmailPurchaseLink.emailId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailPurchaseLink"
+      ],
+      "writes": [
+        "s|fk|public.EmailPurchaseLink.EmailPurchaseLink_purchaseId_Entity_id_fkey",
+        "n|fk|public.EmailPurchaseLink.EmailPurchaseLink_purchaseId_Entity_id_fkey",
+        "e|fk|public.EmailPurchaseLink.EmailPurchaseLink_purchaseId_Entity_id_fkey",
+        "n|con|public.EmailPurchaseLink.EmailPurchaseLink_purchaseId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.EmailPurchaseLink",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.EmailPurchaseLink.purchaseId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "EmailTrackingRef"
+      ],
+      "writes": [
+        "s|fk|public.EmailTrackingRef.EmailTrackingRef_emailId_Entity_id_fkey",
+        "n|fk|public.EmailTrackingRef.EmailTrackingRef_emailId_Entity_id_fkey",
+        "e|fk|public.EmailTrackingRef.EmailTrackingRef_emailId_Entity_id_fkey",
+        "n|con|public.EmailTrackingRef.EmailTrackingRef_emailId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.EmailTrackingRef",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.EmailTrackingRef.emailId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ExpenseContribution"
+      ],
+      "writes": [
+        "s|fk|public.ExpenseContribution.ExpenseContribution_expenseId_Entity_id_fkey",
+        "n|fk|public.ExpenseContribution.ExpenseContribution_expenseId_Entity_id_fkey",
+        "e|fk|public.ExpenseContribution.ExpenseContribution_expenseId_Entity_id_fkey",
+        "n|con|public.ExpenseContribution.ExpenseContribution_expenseId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseContribution",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ExpenseContribution.expenseId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ExpenseShare"
+      ],
+      "writes": [
+        "s|fk|public.ExpenseShare.ExpenseShare_expenseId_Entity_id_fkey",
+        "n|fk|public.ExpenseShare.ExpenseShare_expenseId_Entity_id_fkey",
+        "e|fk|public.ExpenseShare.ExpenseShare_expenseId_Entity_id_fkey",
+        "n|con|public.ExpenseShare.ExpenseShare_expenseId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.ExpenseShare",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.ExpenseShare.expenseId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "PurchaseReadSnapshot"
+      ],
+      "writes": [
+        "s|fk|public.PurchaseReadSnapshot.PurchaseReadSnapshot_purchaseId_Entity_id_fkey",
+        "n|fk|public.PurchaseReadSnapshot.PurchaseReadSnapshot_purchaseId_Entity_id_fkey",
+        "e|fk|public.PurchaseReadSnapshot.PurchaseReadSnapshot_purchaseId_Entity_id_fkey",
+        "n|con|public.PurchaseReadSnapshot.PurchaseReadSnapshot_purchaseId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.PurchaseReadSnapshot",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.PurchaseReadSnapshot.purchaseId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "DecisionCurrentState",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "DerivedDirtyTarget",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EmailPurchaseLink",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EmailTrackingRef",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ExpenseContribution",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ExpenseShare",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ObservabilitySnapshot",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "PurchaseReadSnapshot",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "attributedVendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "linkState",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'none'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "funnelAccepted",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "funnelLinked",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "funnelFailed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "funnelPreviewState",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "latestOutcome",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "latestOutcomeDetail",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "projectionComputedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "subject",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "channel",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "slot",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "subjectType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "subjectKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "decisionId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "field",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "value",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "other",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "actorKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "actorId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "proposalHash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "compute",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "entityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "version",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": {
+          "type": "always",
+          "name": "DerivedDirtyTarget_version_seq",
+          "increment": "1",
+          "startWith": "1",
+          "minValue": "1",
+          "maxValue": "9223372036854775807",
+          "cache": 1,
+          "cycle": false
+        },
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "op",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "columns",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 1,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "previous",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "dirtyAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "emailId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "purchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "sourceOrderId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "eventId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "decisionId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "acceptedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "changed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "ownerEligible",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "emailId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "normalizedNumber",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "carrier",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "expenseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "allocationKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "purchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "projectId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "partyDeleted",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "basis",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "weight",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "amountCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "expenseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "rowKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "purchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "principalExpenseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "projectId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "spendingCategoryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "productCategoryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "productCategoryRemainder",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "trade",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "costType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "basis",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "incomplete",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "categoryIncomplete",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "sourceCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "attributedCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "computedAt",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "dirty",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunOperation",
+        "name": "targetEntityId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunOperation",
+        "name": "targetEntityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunOperation",
+        "name": "hasMailOutcome",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "purchaseId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasPrimaryDocument",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "listsItems",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "itemizationExpectation",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "vendorAmountMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "pricedExpenseTotalCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "expenseCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "unpricedExpenseCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "reconciliationStatus",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "reconciliationGapCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "latestObservationId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "latestObservationStatus",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "latestObservationAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "accountProofConfirmed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "accountProofConflicting",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "effectivePurchaserId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "needsCaptureReason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasEmail",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasShop",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "shopOriginIndependent",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasBank",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasShipment",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "hasFreight",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "Email_attributedVendor_live_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "attributedVendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Email",
+        "name": "Email_linkState_receivedAt_live_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "linkState",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "receivedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_type_channel_slot_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "subjectType",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "channel",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slot",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subjectKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_channel_field_subject_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "channel",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "field",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "subject",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_other_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "other",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"other\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_email_link_original_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(\"value\"->>'originalId')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel\" = 'assignment' AND \"subjectType\" = 'email' AND \"field\" LIKE 'link:%'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_email_link_purchase_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "(CASE WHEN \"field\" LIKE 'link:%' THEN split_part(\"field\", ':', 2)::uuid END)",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"channel\" = 'assignment' AND \"subjectType\" = 'email' AND \"field\" LIKE 'link:%'",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "DerivedDirtyTarget_compute_dirtyAt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "compute",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "dirtyAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "DerivedDirtyTarget_version_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "EmailPurchaseLink_email_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "emailId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "EmailPurchaseLink_purchase_kind_email_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "purchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "emailId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "EmailTrackingRef_number_email_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "normalizedNumber",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "emailId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ExpenseContribution_purchase_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "purchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ExpenseContribution_party_role_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "role",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ExpenseContribution_project_role_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "projectId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "role",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_purchase_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "purchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_project_expense_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "projectId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_spending_category_expense_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "spendingCategoryId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_product_category_expense_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productCategoryId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expenseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunOperation",
+        "name": "RunOperation_mail_outcome_target_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "targetEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "completedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"kind\" = 'target_outcome' AND \"hasMailOutcome\" = true AND \"targetEntityId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RunOperation",
+        "name": "RunOperation_completed_target_typed_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "targetEntityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "targetEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "runId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "completedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"kind\" = 'target_outcome' AND \"state\" = 'completed' AND \"targetEntityId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "PurchaseReadSnapshot_needs_capture_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "needsCaptureReason",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "purchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"needsCaptureReason\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "PurchaseReadSnapshot_reconciliation_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "reconciliationStatus",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "purchaseId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_decisionId_Decision_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "decisionId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Decision",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "EmailPurchaseLink_emailId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "emailId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "EmailPurchaseLink_purchaseId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "purchaseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "EmailTrackingRef_emailId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "emailId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ExpenseContribution_expenseId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "expenseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_expenseId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "expenseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "PurchaseReadSnapshot_purchaseId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "purchaseId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DecisionCurrentState",
+        "name": "DecisionCurrentState_pkey",
+        "columns": [
+          "subject",
+          "channel",
+          "slot"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "DerivedDirtyTarget_pkey",
+        "columns": [
+          "compute",
+          "entityId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailTrackingRef",
+        "name": "EmailTrackingRef_pkey",
+        "columns": [
+          "emailId",
+          "normalizedNumber"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseContribution",
+        "name": "ExpenseContribution_pkey",
+        "columns": [
+          "expenseId",
+          "role",
+          "allocationKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ExpenseShare",
+        "name": "ExpenseShare_pkey",
+        "columns": [
+          "expenseId",
+          "rowKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailPurchaseLink",
+        "name": "EmailPurchaseLink_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ObservabilitySnapshot",
+        "name": "ObservabilitySnapshot_pkey",
+        "columns": [
+          "key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "PurchaseReadSnapshot",
+        "name": "PurchaseReadSnapshot_pkey",
+        "columns": [
+          "purchaseId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DerivedDirtyTarget",
+        "name": "DerivedDirtyTarget_op_check",
+        "value": "\"op\" IN ('insert', 'update', 'delete', 'sweep')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"DerivedWrite\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"EmailReadSnapshot\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"seq\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"table\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"op\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"ids\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"columns\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"previous\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"DerivedWrite\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"relationshipFacts\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"relationshipFactsDecision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"relationshipFactsComputedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"EmailReadSnapshot\",\"relationshipFactsSort\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Decision_email_link_original_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"Decision_email_link_purchase_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"DerivedWrite_table_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunOperation_mail_outcome_email_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"RunOperation_completed_target_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"EmailReadSnapshot_facts_gin_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"EmailReadSnapshot\",\"EmailReadSnapshot_entityId_kind_Entity_id_kind_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"DerivedWrite\",\"DerivedWrite_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"EmailReadSnapshot\",\"EmailReadSnapshot_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"DerivedWrite\",\"DerivedWrite_op_check\"]"
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"RunOperation_mail_purchaser_outcome_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "targetEntityId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "where": "\"kind\" = 'target_outcome' AND \"targetEntityId\" IS NOT NULL AND (\"result\" #> '{mailOutcome,purchaserGroup}' IS NOT NULL OR \"result\" #>> '{mailOutcome,judgment,question}' = 'purchaser')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"RunOperation_mail_outcome_id_key\"]",
+      "set": {
+        "where": "\"kind\" = 'target_outcome' AND \"hasMailOutcome\" = true"
+      }
+    }
+  ]
+}

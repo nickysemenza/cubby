@@ -4,10 +4,7 @@ import {
   MAIL_IMPORT_GAP_EXECUTOR,
   MAIL_IMPORT_GAP_OUTCOME,
 } from "@cubby/schemas/email-fields";
-import {
-  emailPurchaseFact,
-  emailRelationshipResult,
-} from "@cubby/schemas/email-relationship-facts";
+import { emailPurchaseFact } from "@cubby/schemas/email-relationship-facts";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
   emailStatus,
@@ -44,21 +41,27 @@ import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/st
 import { loadVendorAccountOwners } from "~/domains/vendor-account/server/repo/vendor-account-owners";
 import { householdLocalDate } from "~/lib/household-date";
 import { distinctSenderDomain } from "~/lib/vendor/domains";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { emailReadSnapshot } from "~/server/db/read-snapshot-schema";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   email,
+  emailCandidateObservation,
   emailClassificationObservation,
+  emailPurchaseLink,
   ledgerParty,
+  orderMail,
   purchase,
   run,
   runOperation,
   sourceOrderObservation,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 
 /** A missing fact is worth asking for from `$250`, as on an assumed bank booking. */
 export const MISSING_FACT_SINGLE_ROW_MIN_MINOR = 25_000n;
@@ -153,9 +156,11 @@ function purchaserPromptSubject(
  * classification field taking precedence (`none` clears it). A member's
  * classification is an Email resolution.
  */
+type CurrentDecisionRow = typeof decisionCurrentState.$inferSelect;
+
 function resolveEmailClassification(
   row: typeof email.$inferSelect,
-  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>,
+  latestBySlot: ReadonlyMap<string, CurrentDecisionRow>,
   predictions: readonly (typeof emailClassificationObservation.$inferSelect)[],
 ) {
   const prediction = predictions.find(
@@ -264,7 +269,7 @@ function recordedMailOutcomes(
 /** A member's outcome choice for this checksum, unless a later recorded outcome supersedes it. */
 function chosenMailOutcome(
   row: typeof email.$inferSelect,
-  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>,
+  latestBySlot: ReadonlyMap<string, CurrentDecisionRow>,
   recorded: RecordedOutcome | undefined,
 ) {
   const checksumOutcome = latestBySlot.get(
@@ -362,7 +367,7 @@ function outcomeReferenceIds(
 
 /** Which import outcome an Email shows before its waiting details apply. */
 function importOutcomeKind(input: {
-  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>;
+  latestBySlot: ReadonlyMap<string, CurrentDecisionRow>;
   prediction: typeof emailClassificationObservation.$inferSelect | undefined;
   holder: HoldingRun | undefined;
   recorded: RecordedOutcome | undefined;
@@ -405,7 +410,7 @@ function importOutcomeKind(input: {
  */
 function emailOutcomeDetail(input: {
   row: typeof email.$inferSelect;
-  latestBySlot: ReadonlyMap<string, typeof decision.$inferSelect>;
+  latestBySlot: ReadonlyMap<string, CurrentDecisionRow>;
   prediction: typeof emailClassificationObservation.$inferSelect | undefined;
   recorded: readonly RecordedOutcome[];
   holder: (HoldingRun & { shortcode: string }) | undefined;
@@ -763,8 +768,8 @@ async function loadOutcomeContext(
       .where(
         and(
           eq(runOperation.kind, "target_outcome"),
-          sql`${runOperation.result}->'mailOutcome' IS NOT NULL`,
-          sql`${runOperation.result} #>> '{target,entityId}' = ${row.id}::text`,
+          eq(runOperation.hasMailOutcome, true),
+          eq(runOperation.targetEntityId, row.id),
         ),
       )
       .orderBy(
@@ -852,33 +857,170 @@ async function appendSuggestedPurchaseEvidence(
 /**
  * Direct transactional replacement for `emailState` reconciler (ADR 0036).
  * Collapses email state reconciliation to direct updates of `Email`,
- * `EmailReadSnapshot`, and `NeedsYouQuestion` (strict 3-item contract).
+ * `EmailPurchaseLink`, and `NeedsYouQuestion`.
  */
-export async function reconcileEmail(
-  db: Database,
-  emailId: string,
-  options?: {
-    askPurchaser?: boolean;
-    ambiguousPurchaseIds?: readonly string[];
+type EmailLinkRowInput = {
+  purchaseId: typeof purchase.$inferSelect.id;
+  kind: EmailPurchaseFact["kind"];
+  sourceOrderId: string | null;
+  eventId: string | null;
+  decisionId: string | null;
+  source: EmailPurchaseFact["proposedBy"];
+  acceptedAt: Date | null;
+  changed: boolean;
+  ownerEligible: boolean;
+};
+
+const normalizeLinkKey = (item: {
+  purchaseId: string;
+  kind: string;
+  sourceOrderId: string | null;
+  eventId: string | null;
+  decisionId: string | null;
+  source: string | null;
+  changed: boolean;
+  ownerEligible: boolean;
+}) =>
+  [
+    item.purchaseId,
+    item.kind,
+    item.sourceOrderId ?? "",
+    item.eventId ?? "",
+    item.decisionId ?? "",
+    item.source ?? "",
+    item.changed ? "1" : "0",
+    item.ownerEligible ? "1" : "0",
+  ].join("\u001f");
+
+async function persistEmailReconcileResult(
+  q: ReturnType<typeof repositoryQueries>,
+  params: {
+    row: typeof email.$inferSelect;
+    existingLinks: Array<{
+      purchaseId: string;
+      kind: string;
+      sourceOrderId: string | null;
+      eventId: string | null;
+      decisionId: string | null;
+      source: string | null;
+      changed: boolean;
+      ownerEligible: boolean;
+    }>;
+    nextLinkRows: EmailLinkRowInput[];
+    nextClassification: typeof email.$inferSelect.classification;
+    nextStage: typeof email.$inferSelect.classificationStage;
+    nextReason: typeof email.$inferSelect.classificationReason;
+    nextVersion: typeof email.$inferSelect.classificationVersion;
+    nextStatus: typeof email.$inferSelect.status;
+    nextAttributedVendorId: typeof email.$inferSelect.attributedVendorId;
+    nextLinkState: typeof email.$inferSelect.linkState;
+    nextFunnelAccepted: boolean;
+    nextFunnelLinked: boolean;
+    nextFunnelFailed: boolean;
+    nextFunnelPreviewState: typeof email.$inferSelect.funnelPreviewState;
+    nextLatestOutcome: typeof email.$inferSelect.latestOutcome;
+    outcomeDetail: typeof email.$inferSelect.latestOutcomeDetail;
   },
-): Promise<ReconcileEmailResult> {
-  const q = repositoryQueries(db);
-  const id = parseEntityId("email", emailId);
-  const [row] = await q
-    .select()
-    .from(email)
-    .where(and(eq(email.id, id), notDeleted(email)))
-    .limit(1);
+) {
+  const { row, existingLinks, nextLinkRows } = params;
+  const existingKeys = existingLinks.map(normalizeLinkKey).sort();
+  const nextKeys = nextLinkRows.map(normalizeLinkKey).sort();
+  const linksChanged = !isEqual(existingKeys, nextKeys);
 
-  if (!row) return { kind: "missing" };
+  const now = new Date();
+  if (linksChanged) {
+    await q
+      .delete(emailPurchaseLink)
+      .where(eq(emailPurchaseLink.emailId, row.id));
+    if (nextLinkRows.length > 0) {
+      await q.insert(emailPurchaseLink).values(
+        nextLinkRows.map((link) => ({
+          emailId: row.id,
+          purchaseId: link.purchaseId,
+          kind: link.kind,
+          sourceOrderId: link.sourceOrderId,
+          eventId: link.eventId,
+          decisionId: link.decisionId,
+          source: link.source,
+          acceptedAt: link.acceptedAt,
+          changed: link.changed,
+          ownerEligible: link.ownerEligible,
+          updatedAt: now,
+        })),
+      );
+    }
+  }
 
+  const coreChanged =
+    params.nextClassification !== row.classification ||
+    params.nextStage !== row.classificationStage ||
+    params.nextReason !== row.classificationReason ||
+    params.nextVersion !== row.classificationVersion ||
+    params.nextStatus !== row.status;
+
+  const projectionChanged =
+    linksChanged ||
+    row.projectionComputedAt === null ||
+    params.nextAttributedVendorId !== row.attributedVendorId ||
+    params.nextLinkState !== row.linkState ||
+    params.nextFunnelAccepted !== row.funnelAccepted ||
+    params.nextFunnelLinked !== row.funnelLinked ||
+    params.nextFunnelFailed !== row.funnelFailed ||
+    params.nextFunnelPreviewState !== row.funnelPreviewState ||
+    params.nextLatestOutcome !== row.latestOutcome ||
+    !isEqual(row.latestOutcomeDetail, params.outcomeDetail);
+
+  if (coreChanged || projectionChanged) {
+    await q
+      .update(email)
+      .set({
+        ...(coreChanged
+          ? {
+              classification: params.nextClassification,
+              classificationStage: params.nextStage,
+              classificationReason: params.nextReason,
+              classificationVersion: params.nextVersion,
+              status: params.nextStatus,
+              updatedAt: now,
+            }
+          : {
+              // Projection-only updates must not bump updatedAt (Drizzle's $onUpdate
+              // would otherwise advance it past RunOperation.completedAt and break
+              // mail-import readmission checks).
+              updatedAt: sql`${email.updatedAt}`,
+            }),
+        ...(projectionChanged
+          ? {
+              attributedVendorId: params.nextAttributedVendorId,
+              linkState: params.nextLinkState,
+              funnelAccepted: params.nextFunnelAccepted,
+              funnelLinked: params.nextFunnelLinked,
+              funnelFailed: params.nextFunnelFailed,
+              funnelPreviewState: params.nextFunnelPreviewState,
+              latestOutcome: params.nextLatestOutcome,
+              latestOutcomeDetail: params.outcomeDetail,
+              projectionComputedAt: now,
+            }
+          : {}),
+      })
+      .where(eq(email.id, row.id));
+  }
+}
+
+async function loadEmailReconcileInputs(
+  db: Database,
+  q: ReturnType<typeof repositoryQueries>,
+  row: typeof email.$inferSelect,
+) {
   const subjectKey = `email:${row.id}`;
   const [
     predictions,
     decisions,
     observations,
     shipmentLinksMap,
-    existingSnapshots,
+    existingLinks,
+    originals,
+    latestPreviews,
   ] = await Promise.all([
     q
       .select()
@@ -897,25 +1039,114 @@ export async function reconcileEmail(
       .limit(1),
     q
       .select()
-      .from(decision)
-      .where(eq(decision.subject, subjectKey))
-      .orderBy(desc(decision.at), desc(decision.id)),
+      .from(decisionCurrentState)
+      .where(eq(decisionCurrentState.subject, subjectKey)),
     q
       .select()
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.emailId, row.id)),
     findPurchasesForEmailViaShipment(db, [row.id]),
     q
-      .select()
-      .from(emailReadSnapshot)
-      .where(eq(emailReadSnapshot.entityId, row.id))
+      .select({
+        purchaseId: emailPurchaseLink.purchaseId,
+        kind: emailPurchaseLink.kind,
+        sourceOrderId: emailPurchaseLink.sourceOrderId,
+        eventId: emailPurchaseLink.eventId,
+        decisionId: emailPurchaseLink.decisionId,
+        source: emailPurchaseLink.source,
+        changed: emailPurchaseLink.changed,
+        ownerEligible: emailPurchaseLink.ownerEligible,
+      })
+      .from(emailPurchaseLink)
+      .where(eq(emailPurchaseLink.emailId, row.id)),
+    row.orderMailId
+      ? q
+          .select({ vendorId: orderMail.vendorId })
+          .from(orderMail)
+          .where(
+            and(
+              eq(orderMail.id, row.orderMailId),
+              eq(orderMail.ledgerPartyId, row.ledgerPartyId),
+            ),
+          )
+          .limit(1)
+      : Promise.resolve([]),
+    q
+      .select({
+        status: sql<
+          string | null
+        >`${emailCandidateObservation.preview}->>'status'`,
+      })
+      .from(emailCandidateObservation)
+      .where(
+        and(
+          eq(emailCandidateObservation.emailId, row.id),
+          sql`${emailCandidateObservation.preview}->>'checksum' = ${row.checksum}`,
+        ),
+      )
+      .orderBy(
+        desc(emailCandidateObservation.createdAt),
+        desc(emailCandidateObservation.id),
+      )
       .limit(1),
   ]);
+  return {
+    predictions,
+    decisions,
+    observations,
+    shipmentLinksMap,
+    existingLinks,
+    originals,
+    latestPreviews,
+  };
+}
 
-  const latestBySlot = new Map<string, typeof decision.$inferSelect>();
+export async function reconcileEmail(
+  db: Database,
+  emailId: string,
+  options?: {
+    askPurchaser?: boolean;
+    ambiguousPurchaseIds?: readonly string[];
+  },
+): Promise<ReconcileEmailResult> {
+  const id = parseEntityId("email", emailId);
+  return repositoryTransactionDatabase(db, async (txDb) => {
+    const q = repositoryQueries(txDb);
+    await advisoryXactLock(q, "email-reconcile", id);
+    return reconcileEmailLocked(txDb, q, id, options);
+  });
+}
+
+async function reconcileEmailLocked(
+  db: Database,
+  q: ReturnType<typeof repositoryQueries>,
+  id: ReturnType<typeof parseEntityId<"email">>,
+  options?: {
+    askPurchaser?: boolean;
+    ambiguousPurchaseIds?: readonly string[];
+  },
+): Promise<ReconcileEmailResult> {
+  const [row] = await q
+    .select()
+    .from(email)
+    .where(and(eq(email.id, id), notDeleted(email)))
+    .limit(1);
+
+  if (!row) return { kind: "missing" };
+
+  const {
+    predictions,
+    decisions,
+    observations,
+    shipmentLinksMap,
+    existingLinks,
+    originals,
+    latestPreviews,
+  } = await loadEmailReconcileInputs(db, q, row);
+
+  const latestBySlot = new Map<string, CurrentDecisionRow>();
   for (const d of decisions) {
-    const k = `${d.channel}:${d.slot}`;
-    if (!latestBySlot.has(k)) latestBySlot.set(k, d);
+    latestBySlot.set(`${d.channel}:${d.slot}`, d);
   }
 
   // 1. Resolve classification (member override wins over latest prediction).
@@ -929,15 +1160,17 @@ export async function reconcileEmail(
   const nextReason = resolvedClass.reason;
   const nextVersion = resolvedClass.version;
 
-  // 2. Gather Purchase links from SourceOrderObservation, Decision link:*, and Shipments.
+  // 2. Gather Purchase links from SourceOrderObservation, DecisionCurrentState link:*, and Shipments.
   const linkedPurchaseIds = new Set<string>();
   const factInputs: Array<{
     purchaseId: string;
+    sourceOrderId?: string | null;
     eventId: string | null;
     decisionId: string | null;
     kind: EmailPurchaseFact["kind"];
     changed: boolean;
     proposedBy: EmailPurchaseFact["proposedBy"];
+    acceptedAt?: Date | null;
   }> = [];
 
   for (const obs of observations) {
@@ -945,11 +1178,13 @@ export async function reconcileEmail(
     linkedPurchaseIds.add(obs.purchaseId);
     factInputs.push({
       purchaseId: obs.purchaseId,
+      sourceOrderId: obs.id,
       eventId: null,
       decisionId: null,
       kind: "accepted",
       changed: false,
       proposedBy: "import",
+      acceptedAt: obs.createdAt,
     });
   }
 
@@ -964,7 +1199,7 @@ export async function reconcileEmail(
     factInputs.push({
       purchaseId,
       eventId: eventId || null,
-      decisionId: d.id,
+      decisionId: d.decisionId,
       kind: parsed.data.decision,
       changed:
         parsed.data.evidenceChecksum != null &&
@@ -1049,24 +1284,6 @@ export async function reconcileEmail(
     purchaseRows.map((p) => p.vendorAccountId),
   );
 
-  const facts: EmailPurchaseFact[] = [];
-  for (const f of factInputs) {
-    const p = purchaseById.get(parseEntityId("purchase", f.purchaseId));
-    if (!p) continue;
-    facts.push(
-      emailPurchaseFact.parse({
-        purchaseId: p.id,
-        purchaseShortcode: p.shortcode,
-        vendorId: p.vendorId,
-        eventId: f.eventId,
-        decisionId: f.decisionId,
-        kind: f.kind,
-        changed: f.changed,
-        proposedBy: f.proposedBy,
-      }),
-    );
-  }
-
   const gates = new Map(
     purchaseRows.map((p) => [
       p.id,
@@ -1082,6 +1299,38 @@ export async function reconcileEmail(
     ]),
   );
 
+  const facts: EmailPurchaseFact[] = [];
+  const nextLinkRows: EmailLinkRowInput[] = [];
+  for (const f of factInputs) {
+    const p = purchaseById.get(parseEntityId("purchase", f.purchaseId));
+    if (!p) continue;
+    const parsedFact = emailPurchaseFact.parse({
+      purchaseId: p.id,
+      purchaseShortcode: p.shortcode,
+      vendorId: p.vendorId,
+      eventId: f.eventId,
+      decisionId: f.decisionId,
+      kind: f.kind,
+      changed: f.changed,
+      proposedBy: f.proposedBy,
+    });
+    facts.push(parsedFact);
+    const gate = gates.get(p.id);
+    nextLinkRows.push({
+      purchaseId: p.id,
+      kind: parsedFact.kind,
+      sourceOrderId: f.sourceOrderId ?? null,
+      eventId: parsedFact.eventId,
+      decisionId: parsedFact.decisionId ?? null,
+      source: parsedFact.proposedBy,
+      acceptedAt: f.acceptedAt ?? null,
+      changed: parsedFact.changed,
+      ownerEligible:
+        gate !== undefined &&
+        (gate.ownerId === null || gate.ownerId === row.ledgerPartyId),
+    });
+  }
+
   const links = foldScopedEmailPurchaseFacts({
     facts,
     emailId: row.id,
@@ -1092,10 +1341,6 @@ export async function reconcileEmail(
   const linked = links.some((l) => l.state === "linked");
 
   // 3. Determine Email status and dismiss/open NeedsYouQuestion.
-  // Import operations own an Email's status; reconciliation only settles an
-  // `unsettled` import once its outcome is linked, and a `pending` Email that
-  // a correction or prediction reclassified `unrelated` (ingest completes
-  // unrelated mail on arrival, so pending would strand it outside every queue).
   const nextStatus =
     (row.status === emailStatus.enum.unsettled && linked) ||
     (row.status === emailStatus.enum.pending &&
@@ -1123,28 +1368,7 @@ export async function reconcileEmail(
   });
   await syncEmailNeedsYou(db, row, needsYouPlan);
 
-  // 4. Persist Email updates if changed.
-  if (
-    nextClassification !== row.classification ||
-    nextStage !== row.classificationStage ||
-    nextReason !== row.classificationReason ||
-    nextVersion !== row.classificationVersion ||
-    nextStatus !== row.status
-  ) {
-    await q
-      .update(email)
-      .set({
-        classification: nextClassification,
-        classificationStage: nextStage,
-        classificationReason: nextReason,
-        classificationVersion: nextVersion,
-        status: nextStatus,
-        updatedAt: new Date(),
-      })
-      .where(eq(email.id, row.id));
-  }
-
-  // 5. Refresh EmailReadSnapshot.relationshipFacts directly.
+  // 4. Compute outcome and relational projection / funnel fields.
   const { recorded, holder, codeOf } = await loadOutcomeContext(q, row);
   const outcomeDetail = emailOutcomeDetail({
     row,
@@ -1159,52 +1383,32 @@ export async function reconcileEmail(
     askingPurchaser: needsYouPlan.kind === "ask_purchaser",
   });
 
-  const relationshipFacts = emailRelationshipResult.parse({
-    facts,
-    evidence: facts.map((fact) => ({
-      purchaseId: fact.purchaseShortcode,
-      kind: fact.kind,
-      changed: fact.changed,
-      proposedBy: fact.proposedBy,
-    })),
-    linked,
-    linkState: strongestLinkState(links),
-    purchaseLinks: links,
-    outcome: outcomeDetail,
+  const nextAttributedVendorId = originals[0]?.vendorId ?? null;
+  const nextLinkState = strongestLinkState(links);
+  const nextFunnelAccepted = links.some((l) => l.accepted);
+  const nextFunnelLinked = linked;
+  const nextFunnelFailed = outcomeDetail.outcome === "failed";
+  const nextFunnelPreviewState = latestPreviews[0]?.status ?? null;
+  const nextLatestOutcome = outcomeDetail.outcome;
+
+  await persistEmailReconcileResult(q, {
+    row,
+    existingLinks,
+    nextLinkRows,
+    nextClassification,
+    nextStage,
+    nextReason,
+    nextVersion,
+    nextStatus,
+    nextAttributedVendorId,
+    nextLinkState,
+    nextFunnelAccepted,
+    nextFunnelLinked,
+    nextFunnelFailed,
+    nextFunnelPreviewState,
+    nextLatestOutcome,
+    outcomeDetail,
   });
-
-  const now = new Date();
-  const existingSnapshot = existingSnapshots[0];
-  const computedAt =
-    existingSnapshot &&
-    isEqual(existingSnapshot.relationshipFacts, relationshipFacts)
-      ? existingSnapshot.relationshipFactsComputedAt
-      : now;
-
-  await q
-    .insert(emailReadSnapshot)
-    .values({
-      entityId: row.id,
-      relationshipFacts,
-      relationshipFactsComputedAt: computedAt,
-      relationshipFactsDecision: {
-        outcome: { kind: "value" },
-        provenance: { kind: "computed" },
-      },
-      relationshipFactsSort: null,
-    })
-    .onConflictDoUpdate({
-      target: emailReadSnapshot.entityId,
-      set: {
-        relationshipFacts,
-        relationshipFactsComputedAt: computedAt,
-        relationshipFactsDecision: {
-          outcome: { kind: "value" },
-          provenance: { kind: "computed" },
-        },
-        relationshipFactsSort: null,
-      },
-    });
 
   return {
     kind: "reconciled",
@@ -1214,4 +1418,39 @@ export async function reconcileEmail(
     status: nextStatus,
     linked,
   };
+}
+
+/**
+ * Reconciles a set of Emails with bounded concurrency, skipping duplicates and
+ * soft-deleted rows up front so `derived.drain` batches stay pool-safe.
+ */
+export async function reconcileEmails(
+  db: Database,
+  emailIds: readonly string[],
+  concurrency = 4,
+): Promise<ReconcileEmailResult[]> {
+  const uniqueIds = [...new Set(emailIds)];
+  if (uniqueIds.length === 0) return [];
+  const liveRows = await repositoryQueries(db)
+    .select({ id: email.id })
+    .from(email)
+    .where(
+      and(
+        inArray(
+          email.id,
+          uniqueIds.map((id) => parseEntityId("email", id)),
+        ),
+        notDeleted(email),
+      ),
+    );
+  const liveIds = liveRows.map((r) => r.id);
+  const results: ReconcileEmailResult[] = [];
+  for (let start = 0; start < liveIds.length; start += concurrency) {
+    const batch = liveIds.slice(start, start + concurrency);
+    const batchResults = await Promise.all(
+      batch.map((id) => reconcileEmail(db, id)),
+    );
+    results.push(...batchResults);
+  }
+  return results;
 }

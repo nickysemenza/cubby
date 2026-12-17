@@ -1,18 +1,42 @@
 import { derivedCaptureTables } from "../../src/server/db/derived-capture";
+import { DERIVED_BROAD_ENTITY_ID } from "../../src/server/db/derived-write-schema";
 
 /** Past this many rows one statement records its table broadly instead of by ID. */
 const DERIVED_CAPTURE_MAX_IDS = 1000;
 
 /**
  * Statement-level capture of writes to declared derived inputs. Each
- * statement that changes a watched column appends one `DerivedWrite` row in
- * the writer's own transaction, so a write commits with the record of the
- * refresh it owes, whichever code path made it. The derived publishers turn
- * capture off for their own transaction (`cubby.derived_capture`); every
- * value they change is reached through `dependsOn` instead.
+ * statement that changes a watched column coalesces dirty targets into
+ * `"DerivedDirtyTarget"` by PK `(compute, entityId)` in the writer's own
+ * transaction, preventing append-only queue flooding while retaining merged
+ * changed-column lists and prior match-column values for reparenting.
+ * Derived publishers turn capture off (`cubby.derived_capture = 'off'`);
+ * every value they change is reached through `dependsOn` instead.
  */
 const captureFunctionDdl =
-  () => `CREATE OR REPLACE FUNCTION derived_capture() RETURNS trigger
+  () => `CREATE OR REPLACE FUNCTION derived_merge_previous(a jsonb, b jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN a IS NULL THEN b
+    WHEN b IS NULL THEN a
+    ELSE (
+      SELECT jsonb_object_agg(k, merged_vals)
+      FROM (
+        SELECT k, jsonb_agg(DISTINCT elem) AS merged_vals
+        FROM (
+          SELECT j.key AS k, arr.elem AS elem
+          FROM jsonb_each(a) AS j(key, val) CROSS JOIN LATERAL jsonb_array_elements(j.val) AS arr(elem)
+          UNION ALL
+          SELECT j.key AS k, arr.elem AS elem
+          FROM jsonb_each(b) AS j(key, val) CROSS JOIN LATERAL jsonb_array_elements(j.val) AS arr(elem)
+        ) combined
+        GROUP BY k
+      ) grouped
+    )
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION derived_capture() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   watched text[] := CASE WHEN TG_ARGV[0] = '*' THEN NULL ELSE TG_ARGV[0]::text[] END;
@@ -21,14 +45,16 @@ DECLARE
   written uuid[];
   changed text[];
   prior jsonb;
+  target_compute text := 'table:' || TG_TABLE_NAME;
+  write_op text := lower(TG_OP);
 BEGIN
   IF current_setting('cubby.derived_capture', true) = 'off' THEN
     RETURN NULL;
   END IF;
   IF TG_OP = 'INSERT' THEN
-    SELECT array_agg(n.id) INTO written FROM derived_new n;
+    SELECT array_agg(DISTINCT n.id) INTO written FROM derived_new n;
   ELSIF TG_OP = 'DELETE' THEN
-    SELECT array_agg(o.id) INTO written FROM derived_old o;
+    SELECT array_agg(DISTINCT o.id) INTO written FROM derived_old o;
   ELSE
     WITH pairs AS MATERIALIZED (
       SELECT n.id, to_jsonb(n) AS after, to_jsonb(o) AS before
@@ -56,14 +82,45 @@ BEGIN
       GROUP BY m.key
     ) seen;
   END IF;
-  INSERT INTO "DerivedWrite" ("table", op, ids, columns, previous)
-  VALUES (
-    TG_TABLE_NAME,
-    lower(TG_OP),
-    CASE WHEN cardinality(written) > ${DERIVED_CAPTURE_MAX_IDS} THEN NULL ELSE written END,
-    changed,
-    prior
-  );
+  IF cardinality(written) > ${DERIVED_CAPTURE_MAX_IDS} THEN
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, previous, "dirtyAt")
+    VALUES (
+      target_compute,
+      '${DERIVED_BROAD_ENTITY_ID}'::uuid,
+      write_op,
+      changed,
+      prior,
+      clock_timestamp()
+    )
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = CASE WHEN "DerivedDirtyTarget".op = 'insert' OR EXCLUDED.op = 'insert' THEN 'insert' ELSE EXCLUDED.op END,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL OR EXCLUDED.columns IS NULL THEN NULL
+        ELSE ARRAY(SELECT DISTINCT unnest("DerivedDirtyTarget".columns || EXCLUDED.columns))
+      END,
+      previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
+      version = DEFAULT,
+      "dirtyAt" = clock_timestamp();
+  ELSE
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, previous, "dirtyAt")
+    SELECT
+      target_compute,
+      id,
+      write_op,
+      changed,
+      prior,
+      clock_timestamp()
+    FROM unnest(written) AS id
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = CASE WHEN "DerivedDirtyTarget".op = 'insert' OR EXCLUDED.op = 'insert' THEN 'insert' ELSE EXCLUDED.op END,
+      columns = CASE
+        WHEN "DerivedDirtyTarget".columns IS NULL OR EXCLUDED.columns IS NULL THEN NULL
+        ELSE ARRAY(SELECT DISTINCT unnest("DerivedDirtyTarget".columns || EXCLUDED.columns))
+      END,
+      previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
+      version = DEFAULT,
+      "dirtyAt" = clock_timestamp();
+  END IF;
   RAISE NOTICE 'cubby.derived_write';
   RETURN NULL;
 END $$;`;

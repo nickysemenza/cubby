@@ -20,7 +20,6 @@ import {
 import {
   expenseAllocationScopeConditionSql,
   eligiblePrincipalWeightSql,
-  expenseJointAllocationSql,
   expenseSelectionConditionSql,
   expenseSelectionIdsSql,
   parseExpenseJointAllocationRows,
@@ -32,6 +31,7 @@ import {
   type ExpenseProjectAllocationRow,
   type ExpenseScopeSet,
 } from "./expense-project-allocation";
+import { expenseSharesStoredOrLiveSql } from "./expense-share-store";
 
 /** Each read declares its allocation dimensions before execution. Scope is
  * applied to rounded output shares, never to the complete sibling denominator.
@@ -105,7 +105,7 @@ export function expenseDerivedReadSql(
   }
   const source =
     preparedSource ??
-    expenseJointAllocationSql(
+    expenseSharesStoredOrLiveSql(
       expenseAllocationSelection(expenseIds, scope),
       draft,
       {
@@ -546,7 +546,7 @@ export function expenseDerivedBatchesSql<
     ];
   });
   return sql`
-    WITH expense_derived_allocation AS MATERIALIZED (${expenseJointAllocationSql(expenseIds)}),
+    WITH expense_derived_allocation AS MATERIALIZED (${expenseSharesStoredOrLiveSql(expenseIds)}),
       ${sql.join(relations, sql`, `)}
     SELECT ${sql.join(columns, sql`, `)}
   `;

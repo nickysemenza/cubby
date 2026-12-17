@@ -7,7 +7,6 @@ import {
   timestampField,
 } from "./field-policy";
 import { withQuiet } from "./select-control-options.js";
-import { emailRelationshipResult } from "../email-relationship-facts";
 import { EMAIL_RELATIONSHIP_INPUTS } from "./email-relationship-inputs";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
@@ -662,9 +661,6 @@ const { definition, readSchemas } = defineEntityModel({
       },
       {
         key: "linked",
-        storedKey: "relationshipFacts",
-        storedPath: ["linked"],
-        storedProjection: true,
         kind: "boolean",
         explanation: {
           ruleId: "email.purchase-association",
@@ -672,8 +668,8 @@ const { definition, readSchemas } = defineEntityModel({
             "Accepted import sources or reviewed links associate this Email with a live Purchase. Current account ownership gates the published candidate facts; suggestions and dismissals alone are not associations.",
           sourceDependencies: [
             {
-              path: "storedResult.evidence",
-              label: "Published facts before current account-owner gates",
+              path: "purchaseLinks",
+              label: "Eligible Purchase links",
             },
           ],
         },
@@ -702,15 +698,11 @@ const { definition, readSchemas } = defineEntityModel({
             "The strongest eligible Purchase pair in the requested list scope determines this state. All eligible pairs are folded before narrowing the scope so replacement warnings remain visible.",
           sourceDependencies: [
             {
-              path: "storedResult.evidence",
-              label:
-                "Published unscoped facts before current eligibility and scope",
+              path: "purchaseLinks",
+              label: "Eligible Purchase links in scope",
             },
           ],
         },
-        storedKey: "relationshipFacts",
-        storedPath: ["linkState"],
-        storedProjection: true,
         kind: "enum",
         label: "Link",
         control: { kind: "select", options: linkStateOptions },
@@ -749,15 +741,11 @@ const { definition, readSchemas } = defineEntityModel({
             "Published relationship facts are folded with current Purchase and account-owner eligibility, then narrowed to the requested list scope. Replacement warnings retain evidence from the complete eligible set.",
           sourceDependencies: [
             {
-              path: "storedResult.evidence",
-              label:
-                "Published unscoped facts before current eligibility and scope",
+              path: "purchaseLinks",
+              label: "Eligible Purchase links in scope",
             },
           ],
         },
-        storedKey: "relationshipFacts",
-        storedPath: ["purchaseLinks"],
-        storedProjection: true,
         kind: "json",
         label: "Purchases",
         provenance: {
@@ -811,8 +799,6 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       {
         key: "importOutcome",
-        storedKey: "relationshipFacts",
-        storedProjection: true,
         kind: "enum",
         label: "Import",
         control: { kind: "select", options: [...importOutcomeOptions] },
@@ -822,8 +808,12 @@ const { definition, readSchemas } = defineEntityModel({
             "Accepted import source facts mean Imported. Otherwise the newest import outcome recorded for the Email's current checksum decides: Linked, Unrelated, or an unresolved gap routed by who settles it (Waiting when Cubby re-runs it by itself, Needs research for an agent, Needs you for the member). Without an outcome, the holding Run supplies Importing while it runs and Import failed once it ended. No Run, outcome or source means Not imported only when published facts confirm no accepted source; otherwise the outcome remains unavailable.",
           sourceDependencies: [
             {
-              path: "storedResult.evidence",
-              label: "Published facts before current account-owner gates",
+              path: "importOutcomeDetail",
+              label: "Recorded import outcome detail",
+            },
+            {
+              path: "purchaseLinks",
+              label: "Eligible Purchase links",
             },
             {
               path: "runId",
@@ -873,19 +863,10 @@ const { definition, readSchemas } = defineEntityModel({
     ],
 
     stored: {
-      relationshipFacts: {
-        compute: "email.relationshipFacts",
+      emailProjection: {
+        compute: "email.projection",
         reconciler: "emailState",
-        snapshotSource: {
-          table: "EmailReadSnapshot",
-          value: "relationshipFacts",
-          computedAt: "relationshipFactsComputedAt",
-          decidedBy: "relationshipFactsDecision",
-          storage: "json",
-          sort: "relationshipFactsSort",
-        },
-        publishes: "derivedValue",
-        resultSchema: emailRelationshipResult,
+        publishes: "ownTable",
         inputs: EMAIL_RELATIONSHIP_INPUTS,
       },
     },
@@ -914,40 +895,33 @@ const { definition, readSchemas } = defineEntityModel({
       scopeLinkState: {
         type: "enum",
         options: [...emailLinkState.options],
-        requiresResult: "relationshipFacts",
       },
-      linked: { type: "boolean", requiresResult: "relationshipFacts" },
+      linked: { type: "boolean" },
       // The pipeline stage disagrees with a review decision.
       reviewConflict: { type: "boolean" },
       importOutcome: { type: "enum", options: [...emailImportOutcome.options] },
       purchaseId: {
         predicate: "idMulti",
         reason: EMAIL_SCOPE_REASON,
-        requiresResult: "relationshipFacts",
       },
       vendorId: {
         predicate: "idMulti",
         reason: EMAIL_SCOPE_REASON,
-        requiresResult: "relationshipFacts",
       },
       vendorAccountId: {
         predicate: "idMulti",
         reason: EMAIL_SCOPE_REASON,
-        requiresResult: "relationshipFacts",
       },
       // Scoped to the Purchases behind a Product's or Expense's lines, or
       // behind another Email (#2264).
       productId: {
         via: "scopeSubjects.product",
-        requiresResult: "relationshipFacts",
       },
       expenseId: {
         via: "scopeSubjects.expense",
-        requiresResult: "relationshipFacts",
       },
       samePurchaseEmailId: {
         via: "scopeSubjects.email",
-        requiresResult: "relationshipFacts",
       },
     },
     sort: {
@@ -1036,6 +1010,62 @@ const { definition, readSchemas } = defineEntityModel({
       },
       // Gmail label IDs observed at sync (e.g. INBOX, SENT, DRAFT, SPAM, TRASH).
       { key: "labelIds", kind: "text-array" },
+      // Relational email projection & funnel rollups maintained by reconcileEmail
+      // alongside EmailPurchaseLink, replacing EmailReadSnapshot.relationshipFacts.
+      {
+        key: "attributedVendorId",
+        kind: "identifier",
+        type: {
+          module: "@cubby/schemas/identifiers",
+          export: "VendorId",
+        },
+      },
+      {
+        key: "linkState",
+        kind: "text",
+        notNull: true,
+        defaultValue: "none",
+        type: {
+          module: "@cubby/schemas/email-fields",
+          export: "EmailLinkState",
+        },
+      },
+      {
+        key: "funnelAccepted",
+        kind: "boolean",
+        notNull: true,
+        defaultValue: false,
+      },
+      {
+        key: "funnelLinked",
+        kind: "boolean",
+        notNull: true,
+        defaultValue: false,
+      },
+      {
+        key: "funnelFailed",
+        kind: "boolean",
+        notNull: true,
+        defaultValue: false,
+      },
+      { key: "funnelPreviewState", kind: "text" },
+      {
+        key: "latestOutcome",
+        kind: "text",
+        type: {
+          module: "@cubby/schemas/email-fields",
+          export: "EmailImportOutcome",
+        },
+      },
+      {
+        key: "latestOutcomeDetail",
+        kind: "json",
+        type: {
+          module: "@cubby/schemas/email-fields",
+          export: "EmailImportOutcomeDetail",
+        },
+      },
+      { key: "projectionComputedAt", kind: "timestamp" },
     ],
     relations: {
       content: { one: "orderMail", field: "orderMailId", references: "id" },
@@ -1087,6 +1117,16 @@ const { definition, readSchemas } = defineEntityModel({
         // Compact partial index for live Email count(*) Index-Only Scans (dashboard.counts).
         name: "Email_live_id_idx",
         on: ["id"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        name: "Email_attributedVendor_live_idx",
+        on: ["attributedVendorId"],
+        where: "{deletedAt} IS NULL",
+      },
+      {
+        name: "Email_linkState_receivedAt_live_idx",
+        on: ["linkState", { column: "receivedAt", desc: true }],
         where: "{deletedAt} IS NULL",
       },
       {

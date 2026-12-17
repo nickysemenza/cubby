@@ -1,3 +1,4 @@
+import { emailLinkState } from "@cubby/schemas/email-fields";
 import {
   type ProductId,
   parseEntityId,
@@ -34,6 +35,7 @@ import {
   product,
   project,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   type DerivedAdapter,
   derivedSink,
@@ -353,9 +355,13 @@ describe("deterministic cache rebuild", () => {
         ),
       ].sort(),
     ).toEqual([
+      "contributions",
       "conversionCoverage",
       "dataQuality",
+      "emailProjection",
+      "readSnapshot",
       "searchDocument",
+      "shares",
       "totals",
     ]);
     expect(incremental.coverage.length).toBeGreaterThan(0);
@@ -376,6 +382,13 @@ describe("deterministic cache rebuild", () => {
     // Rebuild into fresh search indexes as well as an empty search table.
     await getDb(ctx.db).execute(sql`TRUNCATE "SearchDocument"`);
     await getDb(ctx.db).execute(sql`DELETE FROM "ProductConversionCoverage"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "ExpenseShare"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "ExpenseContribution"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "PurchaseReadSnapshot"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "EmailPurchaseLink"`);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Email" SET "linkState" = ${sqlEnumConstant(emailLinkState, emailLinkState.enum.none)}, "funnelAccepted" = false, "funnelLinked" = false, "funnelFailed" = false, "latestOutcome" = NULL, "latestOutcomeDetail" = NULL, "projectionComputedAt" = NULL`,
+    );
     await getDb(ctx.db).execute(
       sql`UPDATE "Recipe" SET totals = NULL, "totalsComputedAt" = NULL`,
     );

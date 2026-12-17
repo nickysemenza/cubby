@@ -44,21 +44,19 @@ const assignmentChoices = (
   alias: string,
 ): SQL => {
   const name = sql.identifier(alias);
+  const subjectType = prefix.endsWith(":") ? prefix.slice(0, -1) : prefix;
   return scope === "point"
     ? sql`LEFT JOIN LATERAL (
-    SELECT jsonb_object_agg(field,value) AS values, max(at) AS "updatedAt" FROM (
-      SELECT DISTINCT ON (slot) field,value,at FROM "Decision"
-      WHERE subject=${prefix}::text || ${owner} AND channel=${"assignment"}
-      ORDER BY slot,at DESC,id DESC
-    ) choices
+    SELECT jsonb_object_agg(d.field, d.value) AS values, max(d.at) AS "updatedAt"
+    FROM "DecisionCurrentState" d
+    WHERE d.subject = ${prefix}::text || ${owner} AND d.channel = ${"assignment"}
   ) ${name} ON true`
     : sql`LEFT JOIN (
-    SELECT subject, jsonb_object_agg(field,value) AS values, max(at) AS "updatedAt" FROM (
-      SELECT DISTINCT ON (subject,slot) subject,field,value,at FROM "Decision"
-      WHERE starts_with(subject, ${prefix}::text) AND channel=${"assignment"}
-      ORDER BY subject,slot,at DESC,id DESC
-    ) choices GROUP BY subject
-  ) ${name} ON ${name}.subject=${prefix}::text || ${owner}`;
+    SELECT d.subject, jsonb_object_agg(d.field, d.value) AS values, max(d.at) AS "updatedAt"
+    FROM "DecisionCurrentState" d
+    WHERE d."subjectType" = ${subjectType}::text AND d.channel = ${"assignment"}
+    GROUP BY d.subject
+  ) ${name} ON ${name}.subject = ${prefix}::text || ${owner}`;
 };
 
 /** Read projection only. Observation facts never inherit another observation's decisions. */
