@@ -179,7 +179,12 @@ export function headerLinesOf<E extends GenericDetailEntity>(
   queryClient: QueryClient,
   entity: E,
   record: DetailRecordOf<E>,
-): { label: string; value: ReactNode; figure: boolean }[] {
+): {
+  label: string;
+  icon: CrossPlatformIconName;
+  value: ReactNode;
+  figure: boolean;
+}[] {
   const { detail }: CompiledEntityPresentation = entityMetadata(
     queryClient,
     entity,
@@ -191,6 +196,7 @@ export function headerLinesOf<E extends GenericDetailEntity>(
       ? [
           {
             label: line.label,
+            icon: field.icon,
             value: lineValue(queryClient, entity, record, field),
             figure: field.kind === "number",
           },

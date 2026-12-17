@@ -251,7 +251,12 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
           {b.stats.map((s) => (
             <div key={s.label} className="flex min-w-0 flex-col">
-              <SectionLabel>{s.label}</SectionLabel>
+              <SectionLabel>
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  {s.icon}
+                  <span className="truncate">{s.label}</span>
+                </span>
+              </SectionLabel>
               <span className="truncate text-xs font-medium tabular-nums">
                 {s.value}
               </span>

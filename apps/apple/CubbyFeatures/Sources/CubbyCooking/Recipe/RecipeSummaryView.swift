@@ -303,10 +303,11 @@ private struct RecipeFormulaView: View {
         HeroFigureStripView(
             hero: SummaryFigure(
                 "Weigh-out", value: RecipeSummaryModel.massLabel(model.totalGrams, factor: factor),
-                isFloor: model.massIsPartial),
+                isFloor: model.massIsPartial, icon: .weight),
             secondary: [
-                SummaryFigure("Cost", amount: model.cost.scaled(by: factor), style: .currency),
-                SummaryFigure("Energy", amount: model.calories.scaled(by: factor), style: .calories),
+                SummaryFigure("Cost", amount: model.cost.scaled(by: factor), style: .currency, icon: .money),
+                SummaryFigure(
+                    "Energy", amount: model.calories.scaled(by: factor), style: .calories, icon: .calories),
             ].compactMap { $0 }
         )
     }

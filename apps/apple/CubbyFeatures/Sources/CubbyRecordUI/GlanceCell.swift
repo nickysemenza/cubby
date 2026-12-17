@@ -19,10 +19,10 @@ package struct GlanceCellWide: PreferenceKey {
 /// The glance cell frame: a quiet label over its content.
 package struct GlanceCell<Content: View>: View {
     let label: String
-    let icon: CubbyIcon?
+    let icon: CubbyIcon
     @ViewBuilder let content: Content
 
-    package init(label: String, icon: CubbyIcon? = nil, @ViewBuilder content: () -> Content) {
+    package init(label: String, icon: CubbyIcon, @ViewBuilder content: () -> Content) {
         self.label = label
         self.icon = icon
         self.content = content()

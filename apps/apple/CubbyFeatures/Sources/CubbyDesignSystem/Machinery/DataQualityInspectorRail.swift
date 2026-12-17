@@ -19,9 +19,9 @@ package struct InspectorFact: Identifiable, Hashable {
     package var id: String { label }
     package let label: String
     package let value: String
-    package let icon: CubbyIcon?
+    package let icon: CubbyIcon
 
-    package init(label: String, value: String, icon: CubbyIcon? = nil) {
+    package init(label: String, value: String, icon: CubbyIcon) {
         self.label = label
         self.value = value
         self.icon = icon

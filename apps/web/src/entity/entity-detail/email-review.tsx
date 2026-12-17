@@ -11,8 +11,16 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatSmallCurrency } from "~/lib/number-format";
 import { formatOrderExportAmount } from "~/lib/order-export-amount";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { Picker } from "~/ui/forms/picker";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { DebugIcon } from "~/ui/icons/debug.gen";
+import { DocumentIcon } from "~/ui/icons/document.gen";
+import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -20,6 +28,14 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import type { DetailRecordOf } from "./detail-record";
 import { EntityReportSlot } from "./report-slot";
+
+// Review fact glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  ai: AiIcon,
+  debug: DebugIcon,
+  document: DocumentIcon,
+  time: TimeIcon,
+});
 
 const models = [
   { value: "live", label: "Live model split" },
@@ -112,20 +128,24 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                     facts={[
                       {
                         label: "Classification reason",
+                        icon: <AttributeIcon name="info" />,
                         value: result.reason,
                       },
                       {
                         label: "Decision model",
+                        icon: <AttributeIcon name="ai" />,
                         value: `${result.triage.model ?? "No model call"}: ${result.triage.classification}`,
                       },
                       {
                         label: "Decision view",
+                        icon: <AttributeIcon name="document" />,
                         value: result.view
                           ? `${result.view.bytes} bytes; ${result.view.incompleteReasons.join(", ") || "complete"}`
                           : "Unavailable",
                       },
                       {
                         label: "Luna fallback",
+                        icon: <AttributeIcon name="agent" />,
                         value: result.relevance
                           ? `${result.imageEvidence?.rawClassification ?? "No model call"} → ${result.relevance.classification}`
                           : "Not needed",
@@ -134,14 +154,17 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                         ? [
                             {
                               label: "Image evidence",
+                              icon: <AttributeIcon name="photos" />,
                               value: `${result.imageEvidence.supplied}/${result.imageEvidence.candidates} images supplied; ${result.imageEvidence.sourceBytes} source bytes; ${result.imageEvidence.requestBytes} request bytes`,
                             },
                             {
                               label: "Readability",
+                              icon: <AttributeIcon name="quality" />,
                               value: `${result.imageEvidence.imageReadability ?? "Not reported"}; ${result.imageEvidence.complete ? "complete evidence" : "omitted evidence"}; detail retry ${result.imageEvidence.detailRetried ? "used" : "not used"}`,
                             },
                             {
                               label: "Image diagnostics",
+                              icon: <AttributeIcon name="debug" />,
                               value:
                                 result.imageEvidence.failures.join("; ") ||
                                 "None",
@@ -150,14 +173,17 @@ export function EmailReview({ record }: { record: DetailRecordOf<"email"> }) {
                         : []),
                       {
                         label: "Model calls / elapsed",
+                        icon: <AttributeIcon name="time" />,
                         value: `${result.usage.calls} / ${result.usage.elapsedMs} ms`,
                       },
                       {
                         label: "Catalog / charged cost",
+                        icon: <AttributeIcon name="money" />,
                         value: `${result.usage.standardCost === null ? "Unknown" : formatSmallCurrency(result.usage.standardCost)} / ${result.usage.chargedCost === null ? "Unknown" : formatSmallCurrency(result.usage.chargedCost)}${result.usage.accountingPending ? " (accounting pending)" : ""}`,
                       },
                       {
                         label: "Diagnostic Run",
+                        icon: <AttributeIcon name="run" />,
                         value: <EntityRefLink entity="run" id={result.runId} />,
                       },
                     ]}

@@ -8,6 +8,7 @@ import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import { entityAttachmentRead } from "@cubby/schemas/entity-read-media";
 import { imageOut, partitionEntityFiles } from "@cubby/schemas/image";
 import { publicOriginalImageUrl } from "@cubby/schemas/image-summary";
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { z } from "zod";
@@ -122,6 +123,7 @@ export function RecordStatus<E extends GenericDetailEntity>({
 interface SummaryFact {
   key: string;
   label: string;
+  icon: CrossPlatformIconName;
   value: ReactNode;
   figure: boolean;
 }
@@ -168,6 +170,7 @@ function useSummaryModel<E extends GenericDetailEntity>(
       {
         key: field.key,
         label: slot.title,
+        icon: field.icon,
         value: valueOf(field),
         figure: isFigureField(field),
       },
@@ -229,6 +232,7 @@ function useSummaryModel<E extends GenericDetailEntity>(
       facts.push({
         key,
         label: field.label,
+        icon: field.icon,
         value: valueOf(field),
         figure: isFigureField(field),
       });
@@ -256,7 +260,14 @@ function useSummaryModel<E extends GenericDetailEntity>(
 
   // Every recorded calendar day the record carries, for the season arc.
   const dates = model.flatMap(
-    (field): { key: string; label: string; day: string }[] => {
+    (
+      field,
+    ): {
+      key: string;
+      label: string;
+      icon: CrossPlatformIconName;
+      day: string;
+    }[] => {
       if (SYSTEM_FIELDS.has(field.key)) return [];
       const raw = readPathValue(
         record,
@@ -264,7 +275,7 @@ function useSummaryModel<E extends GenericDetailEntity>(
       );
       if (field.kind === "date")
         return typeof raw === "string" && PLAIN_DATE.test(raw)
-          ? [{ key: field.key, label: field.label, day: raw }]
+          ? [{ key: field.key, label: field.label, icon: field.icon, day: raw }]
           : [];
       if (field.kind === "dateRange" && field.dateRange) {
         const range = z
@@ -281,6 +292,7 @@ function useSummaryModel<E extends GenericDetailEntity>(
                 {
                   key: edge.key,
                   label: fieldOf(edge.key)?.label ?? field.label,
+                  icon: fieldOf(edge.key)?.icon ?? field.icon,
                   day: edge.day,
                 },
               ]
@@ -337,6 +349,7 @@ function SeasonArc({ dates }: { dates: SummaryModel["dates"] }) {
   const nodes: MilestoneNode[] = ordered.map((date, index) => ({
     id: date.key,
     label: date.label,
+    icon: date.icon,
     detail: formatCalendarDay(date.day, "monthDay"),
     state:
       index >= past
@@ -376,6 +389,7 @@ const toLines = (facts: readonly SummaryFact[]): ReceiptLine[] =>
   facts.map((fact) => ({
     id: fact.key,
     label: fact.label,
+    icon: fact.icon,
     value: fact.figure ? (
       fact.value
     ) : (
@@ -386,6 +400,7 @@ const toLines = (facts: readonly SummaryFact[]): ReceiptLine[] =>
 const toFigure = (fact: SummaryFact): SummaryFigure => ({
   id: fact.key,
   label: fact.label,
+  icon: fact.icon,
   value: fact.value,
 });
 
@@ -393,6 +408,7 @@ const toMeta = (facts: readonly SummaryFact[]): SummaryMetaItem[] =>
   facts.map((fact) => ({
     id: fact.key,
     label: fact.label,
+    icon: fact.icon,
     value: fact.value,
     figure: fact.figure,
   }));

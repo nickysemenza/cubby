@@ -178,7 +178,7 @@ interface TableGroupChoice {
   columnId: string;
   label: string;
   /** The choice's cross-platform attribute icon. */
-  icon?: CrossPlatformIconName;
+  icon: CrossPlatformIconName;
 }
 
 export interface ServerTotals {

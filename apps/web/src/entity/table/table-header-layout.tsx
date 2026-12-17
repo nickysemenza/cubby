@@ -156,7 +156,11 @@ function headerContent<TData extends RowData>(
       ? short
       : flexRender(header.column.columnDef.header, header.getContext());
   const entityTarget = columnEntityTarget(meta);
-  if (!entityTarget && !meta?.presentation?.icon) return label;
+  if (
+    meta?.entityColumnRole === "image" ||
+    (!entityTarget && !meta?.presentation?.icon)
+  )
+    return label;
   return (
     <>
       <span

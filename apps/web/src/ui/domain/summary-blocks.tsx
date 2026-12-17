@@ -1,7 +1,9 @@
+import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
 
 import { formatCount, formatPercent } from "~/lib/number-format";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -107,6 +109,8 @@ export function SummarySection({
 export interface SummaryMetaItem {
   id: string;
   label?: ReactNode;
+  /** The item's attribute glyph, leading its label. */
+  icon?: CrossPlatformIconName;
   value: ReactNode;
   /** A figure: SF Mono tabular. */
   figure?: boolean;
@@ -181,6 +185,12 @@ export function SummaryMasthead({
           ) : null}
           {meta.map((item) => (
             <span key={item.id} className="min-w-0">
+              {item.icon ? (
+                <AttributeIcon
+                  name={item.icon}
+                  className="mr-1 inline-block align-[-0.125em]"
+                />
+              ) : null}
               {item.label ? <>{item.label} </> : null}
               <span
                 className={cn(
@@ -210,6 +220,8 @@ interface SummarySplitSegment {
 export interface SummaryFigure {
   id: string;
   label: ReactNode;
+  /** The figure's attribute glyph, leading its label. */
+  icon: CrossPlatformIconName;
   value: ReactNode;
   /** One quiet line under the figure. */
   context?: ReactNode;
@@ -302,7 +314,10 @@ export function HeroFigureStrip({
       <dl className="flex min-w-0 flex-wrap items-end gap-x-6 gap-y-4">
         {hero ? (
           <div className="flex min-w-0 flex-col gap-1">
-            <dt className="text-xs text-muted-foreground">{hero.label}</dt>
+            <dt className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+              <AttributeIcon name={hero.icon} />
+              {hero.label}
+            </dt>
             <dd className="min-w-0">
               <FigureValue
                 figure={hero}
@@ -334,7 +349,8 @@ export function HeroFigureStrip({
                   index > 0 && "border-l border-border pl-5",
                 )}
               >
-                <dt className="text-xs text-muted-foreground">
+                <dt className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                  <AttributeIcon name={figure.icon} />
                   {figure.label}
                 </dt>
                 <dd className="min-w-0">
@@ -554,6 +570,8 @@ export function NarrativeBlock({
 export interface MilestoneNode {
   id: string;
   label: string;
+  /** The milestone's attribute glyph, leading its label. */
+  icon: CrossPlatformIconName;
   /** The node's date or detail under its label. */
   detail?: ReactNode;
   state: "completed" | "active" | "upcoming";
@@ -656,6 +674,10 @@ export function MilestoneArc({
                       : "text-muted-foreground",
                 )}
               >
+                <AttributeIcon
+                  name={node.icon}
+                  className="mr-1 inline-block align-[-0.125em]"
+                />
                 {node.label}
                 <span className="sr-only">
                   {`, ${MILESTONE_STATE_TEXT[node.state]}`}
@@ -812,6 +834,8 @@ export function StackedBreakdown({
 export interface ReceiptLine {
   id: string;
   label: ReactNode;
+  /** The line's attribute glyph, leading its label. */
+  icon?: CrossPlatformIconName;
   value: ReactNode;
 }
 
@@ -837,6 +861,12 @@ export function ReceiptLedger({
             className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-baseline gap-x-2 py-1 text-[0.8125rem] leading-5 pointer-coarse:py-1.5"
           >
             <dt className="min-w-0 wrap-anywhere text-muted-foreground">
+              {line.icon ? (
+                <AttributeIcon
+                  name={line.icon}
+                  className="mr-1.5 inline-block align-[-0.125em]"
+                />
+              ) : null}
               {line.label}
             </dt>
             <dd className="min-w-0 text-right font-mono [overflow-wrap:anywhere] text-foreground tabular-nums">

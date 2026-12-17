@@ -16,8 +16,17 @@ import { copyTextWithToast } from "~/lib/clipboard";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { type Fact, Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { ActivityIcon } from "~/ui/icons/activity.gen";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { HealthIcon } from "~/ui/icons/health.gen";
+import { LockIcon } from "~/ui/icons/lock.gen";
+import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { Button } from "~/ui/primitives/button";
 import { ActionFailureNotice } from "~/ui/primitives/load-failure";
 import { Pill } from "~/ui/primitives/pill";
@@ -32,6 +41,15 @@ import {
   verdictReason,
 } from "./run-health-model";
 import { humanizeKey } from "./run-view-model";
+
+// Run health fact glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  activity: ActivityIcon,
+  ai: AiIcon,
+  health: HealthIcon,
+  lock: LockIcon,
+  scheduled: ScheduledIcon,
+});
 
 /** Where "Inspect last tool call" lands, first present wins; the debug drawer is the fallback. */
 const TRANSCRIPT_SECTIONS = [
@@ -149,12 +167,14 @@ function livenessFacts(
     {
       id: "work",
       label: "Work",
+      icon: <AttributeIcon name="work" />,
       value: work ?? undefined,
       className: mono,
     },
     {
       id: "heartbeat",
       label: "Heartbeat",
+      icon: <AttributeIcon name="health" />,
       value:
         health.heartbeatAgeS === null
           ? undefined
@@ -165,6 +185,7 @@ function livenessFacts(
     {
       id: "progress",
       label: "Last progress",
+      icon: <AttributeIcon name="activity" />,
       value:
         health.lastProgressAgeS === null
           ? undefined
@@ -175,6 +196,7 @@ function livenessFacts(
     {
       id: "lease",
       label: "Lease",
+      icon: <AttributeIcon name="lock" />,
       value: health.lease
         ? `${health.lease.executor ?? "Unknown executor"}${
             health.lease.deadline
@@ -190,6 +212,7 @@ function livenessFacts(
     {
       id: "wake",
       label: "Next wake",
+      icon: <AttributeIcon name="scheduled" />,
       value: health.nextWakeAt
         ? `${clockTime(health.nextWakeAt)} (${formatCountdown(Date.parse(health.nextWakeAt), now)})${
             health.wakeSource ? ` · ${health.wakeSource}` : ""
@@ -235,18 +258,21 @@ function RunCostStrip({ cost }: { cost: RunHealth["cost"] }) {
         {
           id: "cost",
           label: "AI cost",
+          icon: <AttributeIcon name="money" />,
           value: machineryCostLabel(cost.micros),
           className: "font-mono tabular-nums",
         },
         {
           id: "tokens",
           label: "Tokens",
+          icon: <AttributeIcon name="number" />,
           value: `${formatCount(cost.tokensIn)} in · ${formatCount(cost.tokensOut)} out`,
           className: "font-mono tabular-nums",
         },
         ...tiers.map(([tier, micros]) => ({
           id: `tier:${tier}`,
           label: humanizeKey(tier),
+          icon: <AttributeIcon name="ai" />,
           value: machineryCostLabel(micros),
           className: "font-mono tabular-nums",
         })),

@@ -76,6 +76,7 @@ export function CalendarFilterBar({
             columnId: CALENDAR_MEMBERS_FILTER,
             kind: "multiselect",
             label: "Members",
+            icon: "person" as const,
             placeholder: "Filter by member...",
             options: [
               ...householdMembers.map((member) => ({

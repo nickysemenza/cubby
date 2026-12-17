@@ -75,7 +75,7 @@ struct GlanceSpendCell: View {
     @State private var showingTrend = false
 
     var body: some View {
-        GlanceCell(label: label) {
+        GlanceCell(label: label, icon: .money) {
             if let points {
                 GlanceFigure(figure: ValueFormat.currency(points.reduce(0) { $0 + ($1.value ?? 0) }))
                 PeriodSeriesChart(points: points, mark: .bar, label: label, selection: $selection)

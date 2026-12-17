@@ -74,7 +74,7 @@ export type SchemaEntity = {
   };
   filters: Pick<
     EntityKernelFacts["filterDescriptors"][number],
-    "urlKey" | "kind" | "field" | "label"
+    "urlKey" | "kind" | "field" | "label" | "icon"
   >[];
   savedViews: Pick<EntitySummary["list"]["savedViews"][number], "label">[];
   relationships: (Pick<

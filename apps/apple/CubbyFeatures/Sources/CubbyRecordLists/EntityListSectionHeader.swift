@@ -95,13 +95,19 @@ package struct EntityListSectionHeader: View {
                     .frame(width: chevronWidth)
                     .accessibilityHidden(true)
             }
-            AttributeLabel(section.label, icon: icon)
-                .font(
-                    section.isParentGroup
-                        ? .subheadline.weight(.bold)
-                        : section.depth > 0 ? .subheadline.weight(.medium) : .subheadline.weight(.semibold)
-                )
-                .foregroundStyle(Color.primary)
+            Group {
+                if let icon {
+                    AttributeLabel(section.label, icon: icon)
+                } else {
+                    Text(section.label)
+                }
+            }
+            .font(
+                section.isParentGroup
+                    ? .subheadline.weight(.bold)
+                    : section.depth > 0 ? .subheadline.weight(.medium) : .subheadline.weight(.semibold)
+            )
+            .foregroundStyle(Color.primary)
             Text(ValueFormat.count(section.count))
                 .font(.caption)
                 .monospacedDigit()

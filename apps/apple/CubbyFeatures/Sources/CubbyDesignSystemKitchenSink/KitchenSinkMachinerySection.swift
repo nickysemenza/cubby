@@ -209,9 +209,11 @@ private struct DataQualityInspectorRailSpecimen: View {
                 ],
                 tally: "5 of 7",
                 provenance: [
-                    InspectorFact(label: "Source", value: "EML-7F2A"),
-                    InspectorFact(label: "Updated", value: "2h ago"),
-                    InspectorFact(label: "Score checks", value: config.worstCase ? "5 of 12" : "10 of 12"),
+                    InspectorFact(label: "Source", value: "EML-7F2A", icon: .sources),
+                    InspectorFact(label: "Updated", value: "2h ago", icon: .history),
+                    InspectorFact(
+                        label: "Score checks", value: config.worstCase ? "5 of 12" : "10 of 12",
+                        icon: .verified),
                 ],
                 isLoading: false,
                 error: config.worstCase ? "Last enrichment check timed out (HTTP 504)." : nil,

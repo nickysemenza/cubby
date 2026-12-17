@@ -147,23 +147,21 @@ struct DetailGlanceGrid: View {
                 descriptor.field(key).flatMap { NativePresentationCoverage.detailHandoff($0) }
             }).first {
                 GlanceCell(
-                    label: slot.title,
-                    icon: keys.count == 1 ? keys.first.flatMap(descriptor.field)?.icon : nil
+                    label: slot.title, icon: keys.first.flatMap(descriptor.field)?.icon ?? descriptor.icon
                 ) {
                     OpenOnWebButton(
                         target: handoff.target(key: descriptor.key, id: row.id), label: handoff.label)
                 }
             } else if descriptor.key == .usdaFood {
-                GlanceCell(
-                    label: slot.title,
-                    icon: keys.count == 1 ? keys.first.flatMap(descriptor.field)?.icon : nil
-                ) {
+                GlanceCell(label: slot.title, icon: .usdaFood) {
                     USDASummaryFields(descriptor: descriptor, row: row, keys: keys)
                 }
             } else if keys.count == 1, let field = descriptor.field(keys[0]) {
                 GlanceFieldCell(label: slot.title, field: field, row: row, subject: subject)
             } else {
-                GlanceCell(label: slot.title) {
+                GlanceCell(
+                    label: slot.title, icon: keys.first.flatMap(descriptor.field)?.icon ?? descriptor.icon
+                ) {
                     FieldsSectionView(descriptor: descriptor, row: row, keys: keys, summary: true)
                 }
             }
@@ -298,14 +296,15 @@ private struct GlanceRecordsCell: View {
         }
     }
 
-    private var noun: String {
-        let target = EntityCatalog[source.entity].presentation.connectedViews
-            .first { $0.key == viewKey }?.target
-        return target.map { EntityCatalog[$0].plural.lowercased() } ?? "records"
+    private var targetDescriptor: EntityDescriptor? {
+        EntityCatalog[source.entity].presentation.connectedViews
+            .first { $0.key == viewKey }.map { EntityCatalog[$0.target] }
     }
 
+    private var noun: String { targetDescriptor?.plural.lowercased() ?? "records" }
+
     var body: some View {
-        GlanceCell(label: label) {
+        GlanceCell(label: label, icon: targetDescriptor?.icon ?? .records) {
             if let page {
                 if page.totalCount == 0 {
                     GlanceFigure(figure: "None", muted: true)

@@ -77,7 +77,10 @@ function LoadedGraphRecordFacts({
     <dl className="graph-record-facts nodrag nopan">
       {facts.slice(0, limit).map((fact) => (
         <div key={fact.label}>
-          <dt>{fact.label}</dt>
+          <dt className="flex items-center gap-1">
+            {fact.icon}
+            <span className="truncate">{fact.label}</span>
+          </dt>
           <dd>{fact.value}</dd>
         </div>
       ))}

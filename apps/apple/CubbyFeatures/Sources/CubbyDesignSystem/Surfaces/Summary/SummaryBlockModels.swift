@@ -39,7 +39,7 @@ package enum SummaryTone: Hashable {
 package struct SummaryFigure: Identifiable, Hashable {
     package let id: String
     package let label: String
-    package let icon: CubbyIcon?
+    package let icon: CubbyIcon
     package let value: String
     package var context: String?
     package var tone: SummaryTone?
@@ -50,7 +50,7 @@ package struct SummaryFigure: Identifiable, Hashable {
 
     package init(
         _ label: String, value: String, context: String? = nil, tone: SummaryTone? = nil,
-        isFloor: Bool = false, spokenValue: String? = nil, id: String? = nil, icon: CubbyIcon? = nil
+        isFloor: Bool = false, spokenValue: String? = nil, id: String? = nil, icon: CubbyIcon
     ) {
         self.id = id ?? label
         self.label = label

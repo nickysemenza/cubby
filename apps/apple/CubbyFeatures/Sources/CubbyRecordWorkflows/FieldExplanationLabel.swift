@@ -35,24 +35,30 @@ package struct FieldExplanationLabel: View {
 
     package var body: some View {
         let displayed = raw.flatMap { FieldEnvelope.of($0, field: field) }
-        AttributeLabel(iconOnly ? "" : (labelOverride ?? field.label), icon: iconOnly ? nil : field.icon)
-            .foregroundStyle(emptyLabel ? .secondary : .primary)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier(
-                "field.explanation.\(subject.entity.rawValue).\(subject.id).\(field.key)"
+        Group {
+            if iconOnly {
+                Text("")
+            } else {
+                AttributeLabel(labelOverride ?? field.label, icon: field.icon)
+            }
+        }
+        .foregroundStyle(emptyLabel ? .secondary : .primary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier(
+            "field.explanation.\(subject.entity.rawValue).\(subject.id).\(field.key)"
+        )
+        #if os(macOS)
+            .modifier(
+                FieldExplanationPresenter(
+                    field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
+                    displayed: displayed)
             )
-            #if os(macOS)
-                .modifier(
-                    FieldExplanationPresenter(
-                        field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
-                        displayed: displayed)
-                )
-                .help(reading)
-            #else
-                .modifier(
-                    FieldExplanationPresenter(
-                        field: field, subject: subject, surface: surface, displayed: displayed))
-            #endif
+            .help(reading)
+        #else
+            .modifier(
+                FieldExplanationPresenter(
+                    field: field, subject: subject, surface: surface, displayed: displayed))
+        #endif
     }
 
     /// The actual value, who decided it, then what the field means.

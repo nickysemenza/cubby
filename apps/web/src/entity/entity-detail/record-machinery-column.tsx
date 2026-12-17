@@ -29,8 +29,13 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
+import {
+  AttributeIcon,
+  registerAttributeIcons,
+} from "~/ui/domain/attribute-icon";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -47,6 +52,11 @@ import {
 import { RecordConnectedPills } from "./record-relations";
 import { declaredNeedsOf, useNeedsYou } from "./record-signals";
 import { RecordTraceStrip } from "./record-trace-strip";
+
+// Machinery fact glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  integration: IntegrationIcon,
+});
 
 type AuditEntry = AuditLogListOut["entries"][number];
 
@@ -170,12 +180,22 @@ function ProvenanceFacts({
   const facts: Fact[] = [
     {
       label: "Created",
+      icon: <AttributeIcon name="created" />,
       value: created ? <DateDisplay timestamp={created} /> : undefined,
     },
-    { label: "Created by", value: origin ? writerOf(origin) : undefined },
-    { label: "Source", value: source },
+    {
+      label: "Created by",
+      icon: <AttributeIcon name="person" />,
+      value: origin ? writerOf(origin) : undefined,
+    },
+    {
+      label: "Source",
+      icon: <AttributeIcon name="integration" />,
+      value: source,
+    },
     {
       label: "Changed",
+      icon: <AttributeIcon name="history" />,
       value: latest ? <ChangedLink entry={latest} /> : undefined,
     },
   ].filter((fact) => fact.value != null);
@@ -504,11 +524,13 @@ function TechnicalFacts<E extends GenericDetailEntity>({
   const techFacts: Fact[] = [
     {
       label: "ID",
+      icon: <AttributeIcon name="identifier" />,
       value: record.id,
       className: "font-mono tabular-nums",
     },
     {
       label: "Updated",
+      icon: <AttributeIcon name="date" />,
       value: updatedAt ? <DateDisplay timestamp={updatedAt} /> : undefined,
     },
   ].filter((fact) => fact.value != null);

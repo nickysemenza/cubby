@@ -509,6 +509,7 @@ export type EntityFilterDescriptorMetadata = {
   field: string | null;
   urlKey: string;
   kind: string;
+  icon: CrossPlatformIconName;
   placeholder: string;
 
   options: readonly EntityFilterOptionMetadata[] | null;

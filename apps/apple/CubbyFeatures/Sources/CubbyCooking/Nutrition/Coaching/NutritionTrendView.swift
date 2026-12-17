@@ -424,13 +424,13 @@ package struct NutritionTrendView: View {
             value: overview.todayTarget.map { CoachingFormat.kcal($0.kcal) } ?? "—",
             context: overview.todayTarget.map { "P \(CoachingFormat.grams($0.proteinG))" }
                 ?? (overview.program == nil ? "No program set" : "Pending target"),
-            tone: overview.todayTarget == nil ? .neutral : nil
+            tone: overview.todayTarget == nil ? .neutral : nil, icon: .target
         )
 
         let expenditureFigure = SummaryFigure(
             "Expenditure",
             value: CoachingFormat.kcal(latest?.expenditureKcal),
-            tone: overview.expenditureStatus == .active ? nil : .neutral
+            tone: overview.expenditureStatus == .active ? nil : .neutral, icon: .energyExpenditure
         )
 
         let coverage = overview.coverageSummary
@@ -440,7 +440,7 @@ package struct NutritionTrendView: View {
                     hero: SummaryFigure(
                         "Trend weight",
                         value: CoachingFormat.weight(latest?.trendWeightKg),
-                        context: trendContext
+                        context: trendContext, icon: .weight
                     ),
                     secondary: [expenditureFigure, targetFigure]
                 )

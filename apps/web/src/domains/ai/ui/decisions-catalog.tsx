@@ -17,7 +17,10 @@ import {
   useLocalGrouping,
 } from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { Facts } from "~/ui/domain/facts";
+import { AiIcon } from "~/ui/icons/ai.gen";
+import { RecordsIcon } from "~/ui/icons/records.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { PayloadBlock } from "~/ui/primitives/code-block";
 import { Description } from "~/ui/primitives/description";
@@ -26,6 +29,12 @@ import { QuerySection } from "~/ui/primitives/query-section";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
+
+// Grouping glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  records: RecordsIcon,
+  ai: AiIcon,
+});
 
 const helper = createCubbyColumnHelper<DecisionCatalogRow>();
 const decisionRowId = (row: DecisionCatalogRow) => row.key;
@@ -147,6 +156,7 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
     {
       key: "entity",
       label: "Entity",
+      icon: "records",
       value: (row) => row.entity ?? "feature",
       groupLabel: (_value, row) => decisionScope(row),
       noValueLabel: "Feature",
@@ -168,12 +178,14 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogRow>[] =
     {
       key: "mode",
       label: "Mode",
+      icon: "choice",
       value: (row) =>
         row.roster ? `${row.choiceKind} · roster` : row.choiceKind,
     },
     {
       key: "model",
       label: "Model",
+      icon: "ai",
       value: (row) => row.model,
     },
   ];

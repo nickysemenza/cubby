@@ -14,8 +14,11 @@ import {
   useLocalGrouping,
 } from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { FilterChipGroup } from "~/ui/domain/filter-chips";
 import { KindTag } from "~/ui/domain/kind-tag";
+import { RecordsIcon } from "~/ui/icons/records.gen";
+import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -30,6 +33,12 @@ import {
   type QualityData,
   share,
 } from "./shared";
+
+// Grouping glyphs outside the eager core and entity sets.
+registerAttributeIcons({
+  records: RecordsIcon,
+  sources: SourcesIcon,
+});
 
 type MatrixRow = QualityData["externalIdMatrix"][number];
 type Evidence = QualityData["typedEvidence"][number];
@@ -238,17 +247,20 @@ function IdMatrix({
       {
         key: "entityType",
         label: "Entity",
+        icon: "records",
         value: (row) => row.entityType,
         groupLabel: (value) => labelFor(value),
       },
       {
         key: "kind",
         label: "Kind",
+        icon: "identifier",
         value: (row) => row.kind,
       },
       {
         key: "source",
         label: "Source",
+        icon: "sources",
         value: (row) => row.source,
       },
     ],

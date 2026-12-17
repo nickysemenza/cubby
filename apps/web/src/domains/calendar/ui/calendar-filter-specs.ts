@@ -42,6 +42,7 @@ export function calendarEntityFilterSpecs(
             kind: "text" as const,
             placeholder: primary.placeholder,
             label: "Search",
+            icon: "search" as const,
           },
         ]
       : []),
@@ -57,6 +58,7 @@ const calendarFilterSpecs = (
     columnId: CALENDAR_KINDS_FILTER,
     kind: "multiselect",
     label: "Show",
+    icon: "kind" as const,
     placeholder: "Filter by item kind...",
     options: calendarKinds.map((kind) => ({
       value: kind,

@@ -297,6 +297,7 @@ export const workQueueList = defineRelationList({
     unsupportedGroupChoice({
       key: "amount",
       label: "Amount",
+      icon: "money",
       reason: "Amounts have no sections; sort by Amount instead.",
     }),
   ],

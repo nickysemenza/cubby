@@ -84,7 +84,7 @@ type UnsupportedChoice<K extends string> = GeneratedGroupChoice & {
 export const relationGroupChoice = <const K extends string>(choice: {
   key: K;
   label: string;
-  icon?: CrossPlatformIconName;
+  icon: CrossPlatformIconName;
   section?: AttributeSection;
   column?: string;
   noValueLabel?: string;
@@ -94,7 +94,7 @@ export const relationGroupChoice = <const K extends string>(choice: {
   key: choice.key,
   listed: true,
   label: choice.label,
-  icon: choice.icon ?? "choice",
+  icon: choice.icon,
   section: choice.section ?? "core",
   noValueLabel: choice.noValueLabel ?? "None",
   reason: null,
@@ -115,14 +115,14 @@ export const relationGroupChoice = <const K extends string>(choice: {
 export const unsupportedGroupChoice = <const K extends string>(choice: {
   key: K;
   label: string;
-  icon?: CrossPlatformIconName;
+  icon: CrossPlatformIconName;
   section?: AttributeSection;
   reason: string;
 }): UnsupportedChoice<K> => ({
   key: choice.key,
   listed: true,
   label: choice.label,
-  icon: choice.icon ?? "choice",
+  icon: choice.icon,
   section: choice.section ?? "core",
   noValueLabel: "None",
   reason: choice.reason,
