@@ -244,14 +244,19 @@ export async function findLexicalSearchCandidates(
   const offset = Math.max(0, input.offset ?? 0);
   const paged = input.offset !== undefined;
   const fuzzyDirectThreshold = paged ? offset + limit : Math.min(limit, 12);
+  const ftsLimit = Math.min(Math.max((offset + limit) * 20, 600), 2000);
   const fuzzyLimit = paged
     ? Math.min((offset + limit) * 2, 200)
     : Math.min(limit * 2, 60);
   const entityKinds = searchEntityScope(input);
   const matchTerms = textArray(searchTerms(input.query));
-  // Direct index arms run first; GiST trigram fuzzy matching runs only when
-  // direct matches do not fill the requested window, and caps its GiST probe
-  // so paged reads never scan the entire SearchDocument table.
+  const titlePrefixMatch = /[%_\\]/u.test(normalized)
+    ? sql`(lower(sd.title) = ${normalized} OR lower(sd.title) LIKE ${`${normalized}%`})`
+    : sql`lower(sd.title) LIKE ${`${normalized}%`}`;
+  // Bounded index-driven UNION arms: high-tier exact/prefix arms run first and
+  // short-circuit the full-text GIN arm whenever they already fill the requested
+  // window. The FTS arm is capped before `ts_rank_cd` and `Entity` joins, and
+  // GiST trigram fuzzy matching runs only when direct matches fall short.
   const rows = await withTrace(
     TraceNames.service("search", "lexicalCandidates"),
     async (span) => {
@@ -260,22 +265,39 @@ export async function findLexicalSearchCandidates(
         projectedCandidateRowSchema,
         sql`
     WITH q AS (SELECT ${buildLexicalTsQuerySql(input.query)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix),
-    direct AS MATERIALIZED (
+    prefix_hits AS MATERIALIZED (
       SELECT sd.id
-      FROM "SearchDocument" sd CROSS JOIN q
+      FROM "SearchDocument" sd
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND (
-          ${exactCodeMatch(normalized)}
-          OR lower(sd.title) = ${normalized}
-          OR lower(sd.title) LIKE ${`${normalized}%`}
-          OR sd."searchVector" @@ q.query
-        )
+        AND ${exactCodeMatch(normalized)}
       UNION
-      SELECT sd.id FROM "SearchDocument" sd
+      SELECT sd.id
+      FROM "SearchDocument" sd
+      WHERE ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND ${titlePrefixMatch}
+      UNION
+      SELECT sd.id
+      FROM "SearchDocument" sd
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
         AND ${indexedSearchArrayMatch(sql`sd.aliases || sd.keywords`, normalized)}
+    ),
+    fts_hits AS MATERIALIZED (
+      SELECT sd.id
+      FROM "SearchDocument" sd CROSS JOIN q
+      WHERE (SELECT count(*) FROM prefix_hits) < ${offset + limit}
+        AND ${liveAliasSql("sd")}
+        AND ${searchDocumentKindsSql("sd", entityKinds)}
+        AND sd."searchVector" @@ q.query
+      ORDER BY ts_rank_cd(sd."searchVector", q.query) DESC, sd."updatedAt" DESC
+      LIMIT ${ftsLimit}
+    ),
+    direct AS MATERIALIZED (
+      SELECT id FROM prefix_hits
+      UNION
+      SELECT id FROM fts_hits
     ),
     fuzzy AS (
       SELECT sd.id

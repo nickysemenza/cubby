@@ -588,6 +588,100 @@ export const { definition, readSchemas } = defineEntityModel(
         // is complete.
         mappingGap: { type: "boolean" },
       },
+      stored: {
+        readSnapshot: {
+          compute: "ingredient.readSnapshot",
+          publishes: "ownTable",
+          rebuildPhase: "facts",
+          inputs: [
+            {
+              table: "Ingredient",
+              match: { id: "id" },
+              columns: ["deletedAt"],
+            },
+            {
+              table: "Product",
+              match: { ingredientId: "id" },
+              columns: ["ingredientId", "deletedAt"],
+            },
+            {
+              table: "RecipeSectionIngredient",
+              match: { ingredientId: "id" },
+              columns: ["ingredientId", "recipeSectionId", "deletedAt"],
+            },
+            {
+              table: "RecipeSectionIngredientOption",
+              match: { ingredientId: "id" },
+              columns: [
+                "ingredientId",
+                "recipeSectionIngredientId",
+                "deletedAt",
+              ],
+            },
+            {
+              table: "RecipeSection",
+              match: { id: "id" },
+              columns: ["recipeId", "deletedAt"],
+              paths: [
+                [
+                  {
+                    table: "RecipeSectionIngredient",
+                    from: "recipeSectionId",
+                    to: "ingredientId",
+                  },
+                ],
+                [
+                  {
+                    table: "RecipeSectionIngredient",
+                    from: "recipeSectionId",
+                    to: "id",
+                  },
+                  {
+                    table: "RecipeSectionIngredientOption",
+                    from: "recipeSectionIngredientId",
+                    to: "ingredientId",
+                  },
+                ],
+              ],
+            },
+            {
+              table: "Recipe",
+              match: { id: "id" },
+              columns: ["name", "shortcode", "cookbookId", "deletedAt"],
+              paths: [
+                [
+                  { table: "RecipeSection", from: "recipeId", to: "id" },
+                  {
+                    table: "RecipeSectionIngredient",
+                    from: "recipeSectionId",
+                    to: "ingredientId",
+                  },
+                ],
+                [
+                  { table: "RecipeSection", from: "recipeId", to: "id" },
+                  {
+                    table: "RecipeSectionIngredient",
+                    from: "recipeSectionId",
+                    to: "id",
+                  },
+                  {
+                    table: "RecipeSectionIngredientOption",
+                    from: "recipeSectionIngredientId",
+                    to: "ingredientId",
+                  },
+                ],
+              ],
+            },
+          ],
+          dependsOn: [
+            {
+              entity: "product",
+              key: "conversionCoverage",
+              path: [{ table: "Product", from: "id", to: "ingredientId" }],
+            },
+          ],
+        },
+      },
       sort: {
         fields: [
           "createdAt",

@@ -1,7 +1,12 @@
 import type { StoredFieldDecision } from "@cubby/schemas/derived-value";
 import type { Entity } from "@cubby/schemas/entity";
 import { expenseBeneficiaryResult } from "@cubby/schemas/expense-beneficiaries";
-import type { LedgerPartyId, PurchaseId } from "@cubby/schemas/identifiers";
+import type {
+  IngredientId,
+  LedgerPartyId,
+  PurchaseId,
+  VendorId,
+} from "@cubby/schemas/identifiers";
 import {
   storedProductOwnership,
   storedInventoryOwnership,
@@ -9,6 +14,7 @@ import {
 import { locationValuation } from "@cubby/schemas/location-fields";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { projectRollupResult } from "@cubby/schemas/project-output-fields";
+import type { RecipeRef } from "@cubby/schemas/recipe";
 import { shipmentEventSummarySchema } from "@cubby/schemas/shipment-fields";
 import { foodSummary } from "@cubby/schemas/usda-food";
 import { sql } from "drizzle-orm";
@@ -119,6 +125,15 @@ export const productReadSnapshot = readSnapshotTable(
       "ownership",
       jsonb("ownership").$type<z.infer<typeof storedProductOwnership>>(),
     ),
+    // Materialized list rollups replacing per-row correlated list subqueries on GET /products.
+    expenseTotalCents: bigint("expenseTotalCents", { mode: "bigint" }),
+    expenseCount: integer("expenseCount").notNull().default(0),
+    primaryGtin: text("primaryGtin"),
+    locationName: text("locationName"),
+    latestPurchaseDate: text("latestPurchaseDate"),
+    quantityVarianceState: text("quantityVarianceState"),
+    componentCount: integer("componentCount").notNull().default(0),
+    listFactsComputedAt: timestamp("listFactsComputedAt", { mode: "date" }),
   },
 );
 
@@ -249,3 +264,51 @@ export const shipmentReadSnapshot = readSnapshotTable(
     ),
   },
 );
+
+/**
+ * Materialized recipe & product rollups for each live Ingredient.
+ * Eliminates correlated `appearsInRecipes`/`ownRecipeCount`/`product` subqueries
+ * on `GET /ingredients`.
+ */
+export const ingredientReadSnapshot = pgTable("IngredientReadSnapshot", {
+  ingredientId: uuid("ingredientId")
+    .primaryKey()
+    .$type<IngredientId>()
+    .references(() => entityIdentity.id, { onDelete: "cascade" }),
+  appearsInRecipesCount: integer("appearsInRecipesCount").notNull().default(0),
+  appearsInRecipesRefs: jsonb("appearsInRecipesRefs")
+    .notNull()
+    .default(sql`'[]'::jsonb`)
+    .$type<RecipeRef[]>(),
+  ownRecipeCount: integer("ownRecipeCount").notNull().default(0),
+  liveProductCount: integer("liveProductCount").notNull().default(0),
+  hasCompleteProduct: boolean("hasCompleteProduct").notNull().default(false),
+  updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+});
+
+/**
+ * Materialized brand spend, purchase documentation, and mail-search rollups
+ * for each live Vendor. Eliminates per-row correlated `brand_spend`/purchase
+ * subplans on `GET /vendors`.
+ */
+export const vendorReadSnapshot = pgTable("VendorReadSnapshot", {
+  vendorId: uuid("vendorId")
+    .primaryKey()
+    .$type<VendorId>()
+    .references(() => entityIdentity.id, { onDelete: "cascade" }),
+  brandSpendCents: bigint("brandSpendCents", { mode: "bigint" })
+    .notNull()
+    .default(0n),
+  brandCategoryCount: integer("brandCategoryCount").notNull().default(0),
+  purchasedBrandProductCount: integer("purchasedBrandProductCount")
+    .notNull()
+    .default(0),
+  documentedPurchaseCount: integer("documentedPurchaseCount")
+    .notNull()
+    .default(0),
+  missingItemizationCount: integer("missingItemizationCount")
+    .notNull()
+    .default(0),
+  latestPurchaseDate: text("latestPurchaseDate"),
+  updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+});

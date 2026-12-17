@@ -24,11 +24,13 @@ import {
   type PgTableExtraConfigValue,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -493,6 +495,34 @@ export const shipmentTrackingRegistration = pgTable(
     check(
       "ShipmentTrackingRegistration_lastParcelStatusCode_check",
       sql`${table.lastParcelStatusCode} IS NULL OR ${table.lastParcelStatusCode} BETWEEN 0 AND 8`,
+    ),
+  ],
+);
+
+/**
+ * Trigger-maintained reverse index from normalized tracking key to live Shipment
+ * and its source-event day window. Lets `shipment_identity_candidates()` probe
+ * by btree index in <5ms instead of scanning every live Shipment + JSONB array.
+ */
+export const shipmentTrackingKey = pgTable(
+  "ShipmentTrackingKey",
+  {
+    shipmentId: uuid("shipmentId").notNull().$type<ShipmentId>(),
+    trackingKey: text("trackingKey").notNull(),
+    carrierKey: text("carrierKey"),
+    firstDay: date("firstDay", { mode: "string" }),
+    lastDay: date("lastDay", { mode: "string" }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.shipmentId, table.trackingKey] }),
+    foreignKey({
+      name: "ShipmentTrackingKey_shipmentId_Shipment_id_fk",
+      columns: [table.shipmentId],
+      foreignColumns: [shipment.id],
+    }).onDelete("cascade"),
+    index("ShipmentTrackingKey_trackingKey_shipment_idx").on(
+      table.trackingKey,
+      table.shipmentId,
     ),
   ],
 );

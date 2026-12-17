@@ -182,6 +182,13 @@ export const emailClassificationObservation = pgTable(
     index("EmailClassificationObservation_usageId_idx")
       .on(table.usageId)
       .where(sql`${table.usageId} IS NOT NULL`),
+    // Review feed (`purchaseImport.emailDecisions`): pages applied/unverified
+    // classifications newest-first without scanning 240k+ rows.
+    index("EmailClassificationObservation_decision_created_idx")
+      .on(table.createdAt.desc(), table.id.desc())
+      .where(
+        sql`${table.application} IN (${sqlEnumList(emailClassificationApplication, ["applied", "unverified"])})`,
+      ),
     check(
       "EmailClassificationObservation_operation_check",
       sql`${table.operation} IN (${sqlEnumList(emailClassificationOperation)})`,

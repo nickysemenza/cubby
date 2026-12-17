@@ -2360,6 +2360,99 @@ Rules:
             { table: "ProductUnitMapping", match: { productId: "id" } },
           ],
         },
+        listFacts: {
+          compute: "product.listFacts",
+          publishes: "ownTable",
+          rebuildPhase: "facts",
+          inputs: [
+            {
+              table: "Product",
+              match: { id: "id" },
+              columns: [
+                "expectedQuantity",
+                "stockTracked",
+                "categoryId",
+                "deletedAt",
+              ],
+            },
+            {
+              table: "ProductCategory",
+              match: { id: "id" },
+              columns: ["parentId", "feature", "deletedAt"],
+              targetWhere: { deletedAt: null },
+            },
+            {
+              table: "Expense",
+              match: { productId: "id" },
+              columns: [
+                "productId",
+                "purchaseId",
+                "cost",
+                "productQuantity",
+                "lineKind",
+                "date",
+                "future",
+                "deletedAt",
+              ],
+            },
+            {
+              table: "Purchase",
+              match: { id: "id" },
+              columns: ["date", "lifecycleDisposition", "deletedAt"],
+              path: [{ table: "Expense", from: "purchaseId", to: "productId" }],
+            },
+            {
+              table: "EntityExternalId",
+              match: { entityId: "id" },
+              where: { entityKind: "product" },
+              columns: [
+                "source",
+                "kind",
+                "externalId",
+                "isPrimary",
+                "deletedAt",
+              ],
+            },
+            {
+              table: "InventoryEntry",
+              match: { productId: "id" },
+            },
+            {
+              table: "Location",
+              match: { id: "id" },
+              columns: ["name", "deletedAt"],
+              path: [
+                {
+                  table: "InventoryEntry",
+                  from: "locationId",
+                  to: "productId",
+                },
+              ],
+            },
+            {
+              table: "Location",
+              match: { productId: "id" },
+              columns: ["productId", "deletedAt"],
+            },
+            {
+              table: "EntityLink",
+              match: { fromEntityId: "id" },
+              where: { kind: "productComponent" },
+            },
+            {
+              table: "EntityLink",
+              match: { toEntityId: "id" },
+              where: { kind: "productComponent" },
+            },
+          ],
+          dependsOn: [
+            {
+              entity: "product",
+              key: "listFacts",
+              through: KIT_COMPONENT_LINK,
+            },
+          ],
+        },
       },
       derived: {
         brandId: { type: "text" },

@@ -19,6 +19,7 @@ const { definition, readSchemas } = defineEntityModel({
       "CoachingCheckIn",
       "CoachingDailyState",
       "CoachingDiaryDay",
+      "CoachingReplayState",
       "CoachingHistoryRecord",
       "CoachingHistoryBatch",
     ].map((table, index) =>

@@ -1,0 +1,1884 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "8819ab63-5f2d-4d78-9ea3-7936e3687eab",
+  "prevIds": [
+    "80d32a85-8ef7-4539-8e0a-c14dad2630e2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityKindCount"
+      ],
+      "writes": [
+        "s|tbl|public.EntityKindCount",
+        "n|tbl|public.EntityKindCount",
+        "e|tbl|public.EntityKindCount",
+        "n|rel|public.EntityKindCount",
+        "n|type|public.EntityKindCount",
+        "n|rel|public.EntityKindCount_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityKindCountDelta"
+      ],
+      "writes": [
+        "s|tbl|public.EntityKindCountDelta",
+        "n|tbl|public.EntityKindCountDelta",
+        "e|tbl|public.EntityKindCountDelta",
+        "n|rel|public.EntityKindCountDelta",
+        "n|type|public.EntityKindCountDelta",
+        "n|rel|public.EntityKindCountDelta_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "CoachingReplayState"
+      ],
+      "writes": [
+        "s|tbl|public.CoachingReplayState",
+        "n|tbl|public.CoachingReplayState",
+        "e|tbl|public.CoachingReplayState",
+        "n|rel|public.CoachingReplayState",
+        "n|type|public.CoachingReplayState",
+        "n|rel|public.CoachingReplayState_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthDay"
+      ],
+      "writes": [
+        "s|tbl|public.HealthDay",
+        "n|tbl|public.HealthDay",
+        "e|tbl|public.HealthDay",
+        "n|rel|public.HealthDay",
+        "n|type|public.HealthDay",
+        "n|rel|public.HealthDay_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentTrackingKey"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentTrackingKey",
+        "n|tbl|public.ShipmentTrackingKey",
+        "e|tbl|public.ShipmentTrackingKey",
+        "n|rel|public.ShipmentTrackingKey",
+        "n|type|public.ShipmentTrackingKey",
+        "n|rel|public.ShipmentTrackingKey_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "IngredientReadSnapshot"
+      ],
+      "writes": [
+        "s|tbl|public.IngredientReadSnapshot",
+        "n|tbl|public.IngredientReadSnapshot",
+        "e|tbl|public.IngredientReadSnapshot",
+        "n|rel|public.IngredientReadSnapshot",
+        "n|type|public.IngredientReadSnapshot",
+        "n|rel|public.IngredientReadSnapshot_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "VendorReadSnapshot"
+      ],
+      "writes": [
+        "s|tbl|public.VendorReadSnapshot",
+        "n|tbl|public.VendorReadSnapshot",
+        "e|tbl|public.VendorReadSnapshot",
+        "n|rel|public.VendorReadSnapshot",
+        "n|type|public.VendorReadSnapshot",
+        "n|rel|public.VendorReadSnapshot_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Shipment",
+        "resolvedSellerVendorId"
+      ],
+      "writes": [
+        "s|col|public.Shipment.resolvedSellerVendorId",
+        "n|col|public.Shipment.resolvedSellerVendorId",
+        "e|col|public.Shipment.resolvedSellerVendorId"
+      ],
+      "reads": [
+        "n|tbl|public.Shipment",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "CoachingDailyState",
+        "revision"
+      ],
+      "writes": [
+        "s|col|public.CoachingDailyState.revision",
+        "n|col|public.CoachingDailyState.revision",
+        "e|col|public.CoachingDailyState.revision"
+      ],
+      "reads": [
+        "n|tbl|public.CoachingDailyState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "CoachingDailyState",
+        "payload"
+      ],
+      "writes": [
+        "s|col|public.CoachingDailyState.payload",
+        "n|col|public.CoachingDailyState.payload",
+        "e|col|public.CoachingDailyState.payload"
+      ],
+      "reads": [
+        "n|tbl|public.CoachingDailyState",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "HealthStream",
+        "daysRolledUp"
+      ],
+      "writes": [
+        "s|col|public.HealthStream.daysRolledUp",
+        "n|col|public.HealthStream.daysRolledUp",
+        "e|col|public.HealthStream.daysRolledUp"
+      ],
+      "reads": [
+        "n|tbl|public.HealthStream",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "expenseTotalCents"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.expenseTotalCents",
+        "n|col|public.ProductReadSnapshot.expenseTotalCents",
+        "e|col|public.ProductReadSnapshot.expenseTotalCents"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "expenseCount"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.expenseCount",
+        "n|col|public.ProductReadSnapshot.expenseCount",
+        "e|col|public.ProductReadSnapshot.expenseCount"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "primaryGtin"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.primaryGtin",
+        "n|col|public.ProductReadSnapshot.primaryGtin",
+        "e|col|public.ProductReadSnapshot.primaryGtin"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "locationName"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.locationName",
+        "n|col|public.ProductReadSnapshot.locationName",
+        "e|col|public.ProductReadSnapshot.locationName"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "latestPurchaseDate"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.latestPurchaseDate",
+        "n|col|public.ProductReadSnapshot.latestPurchaseDate",
+        "e|col|public.ProductReadSnapshot.latestPurchaseDate"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "quantityVarianceState"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.quantityVarianceState",
+        "n|col|public.ProductReadSnapshot.quantityVarianceState",
+        "e|col|public.ProductReadSnapshot.quantityVarianceState"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "componentCount"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.componentCount",
+        "n|col|public.ProductReadSnapshot.componentCount",
+        "e|col|public.ProductReadSnapshot.componentCount"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductReadSnapshot",
+        "listFactsComputedAt"
+      ],
+      "writes": [
+        "s|col|public.ProductReadSnapshot.listFactsComputedAt",
+        "n|col|public.ProductReadSnapshot.listFactsComputedAt",
+        "e|col|public.ProductReadSnapshot.listFactsComputedAt"
+      ],
+      "reads": [
+        "n|tbl|public.ProductReadSnapshot",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_embedding_pending_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_embedding_pending_idx",
+        "n|idx|public.SearchDocument_embedding_pending_idx",
+        "e|idx|public.SearchDocument_embedding_pending_idx",
+        "n|rel|public.SearchDocument_embedding_pending_idx"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public",
+        "n|col|public.SearchDocument.updatedAt",
+        "n|col|public.SearchDocument.id"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "86b4605ff96ecea6"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Shipment",
+        "Shipment_resolvedSellerVendor_idx"
+      ],
+      "writes": [
+        "s|idx|public.Shipment_resolvedSellerVendor_idx",
+        "n|idx|public.Shipment_resolvedSellerVendor_idx",
+        "e|idx|public.Shipment_resolvedSellerVendor_idx",
+        "n|rel|public.Shipment_resolvedSellerVendor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.Shipment.resolvedSellerVendorId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Shipment",
+        "Shipment_unlinked_unreviewed_idx"
+      ],
+      "writes": [
+        "s|idx|public.Shipment_unlinked_unreviewed_idx",
+        "n|idx|public.Shipment_unlinked_unreviewed_idx",
+        "e|idx|public.Shipment_unlinked_unreviewed_idx",
+        "n|rel|public.Shipment_unlinked_unreviewed_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.Shipment.updatedAt",
+        "n|col|public.Shipment.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EntityKindCountDelta",
+        "EntityKindCountDelta_kind_idx"
+      ],
+      "writes": [
+        "s|idx|public.EntityKindCountDelta_kind_idx",
+        "n|idx|public.EntityKindCountDelta_kind_idx",
+        "e|idx|public.EntityKindCountDelta_kind_idx",
+        "n|rel|public.EntityKindCountDelta_kind_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EntityKindCountDelta",
+        "n|sch|public",
+        "n|col|public.EntityKindCountDelta.kind"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthReading",
+        "HealthReading_stream_range_gist_idx"
+      ],
+      "writes": [
+        "s|idx|public.HealthReading_stream_range_gist_idx",
+        "n|idx|public.HealthReading_stream_range_gist_idx",
+        "e|idx|public.HealthReading_stream_range_gist_idx",
+        "n|rel|public.HealthReading_stream_range_gist_idx"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReading",
+        "n|sch|public",
+        "n|col|public.HealthReading.streamId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "EmailClassificationObservation",
+        "EmailClassificationObservation_decision_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.EmailClassificationObservation_decision_created_idx",
+        "n|idx|public.EmailClassificationObservation_decision_created_idx",
+        "e|idx|public.EmailClassificationObservation_decision_created_idx",
+        "n|rel|public.EmailClassificationObservation_decision_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.EmailClassificationObservation",
+        "n|sch|public",
+        "n|col|public.EmailClassificationObservation.createdAt",
+        "n|col|public.EmailClassificationObservation.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "ShipmentTrackingKey",
+        "ShipmentTrackingKey_trackingKey_shipment_idx"
+      ],
+      "writes": [
+        "s|idx|public.ShipmentTrackingKey_trackingKey_shipment_idx",
+        "n|idx|public.ShipmentTrackingKey_trackingKey_shipment_idx",
+        "e|idx|public.ShipmentTrackingKey_trackingKey_shipment_idx",
+        "n|rel|public.ShipmentTrackingKey_trackingKey_shipment_idx"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentTrackingKey",
+        "n|sch|public",
+        "n|col|public.ShipmentTrackingKey.trackingKey",
+        "n|col|public.ShipmentTrackingKey.shipmentId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "CoachingReplayState"
+      ],
+      "writes": [
+        "s|fk|public.CoachingReplayState.CoachingReplayState_memberId_LedgerParty_id_fk",
+        "n|fk|public.CoachingReplayState.CoachingReplayState_memberId_LedgerParty_id_fk",
+        "e|fk|public.CoachingReplayState.CoachingReplayState_memberId_LedgerParty_id_fk",
+        "n|con|public.CoachingReplayState.CoachingReplayState_memberId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.CoachingReplayState",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.CoachingReplayState.memberId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthDay"
+      ],
+      "writes": [
+        "s|fk|public.HealthDay.HealthDay_streamId_HealthStream_id_fkey",
+        "n|fk|public.HealthDay.HealthDay_streamId_HealthStream_id_fkey",
+        "e|fk|public.HealthDay.HealthDay_streamId_HealthStream_id_fkey",
+        "n|con|public.HealthDay.HealthDay_streamId_HealthStream_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.HealthDay",
+        "n|sch|public",
+        "n|tbl|public.HealthStream",
+        "n|sch|public",
+        "n|col|public.HealthDay.streamId",
+        "n|col|public.HealthStream.id",
+        "e|uniqueness|public.HealthStream.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentTrackingKey"
+      ],
+      "writes": [
+        "s|fk|public.ShipmentTrackingKey.ShipmentTrackingKey_shipmentId_Shipment_id_fk",
+        "n|fk|public.ShipmentTrackingKey.ShipmentTrackingKey_shipmentId_Shipment_id_fk",
+        "e|fk|public.ShipmentTrackingKey.ShipmentTrackingKey_shipmentId_Shipment_id_fk",
+        "n|con|public.ShipmentTrackingKey.ShipmentTrackingKey_shipmentId_Shipment_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.ShipmentTrackingKey",
+        "n|sch|public",
+        "n|tbl|public.Shipment",
+        "n|sch|public",
+        "n|col|public.ShipmentTrackingKey.shipmentId",
+        "n|col|public.Shipment.id",
+        "e|uniqueness|public.Shipment.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "IngredientReadSnapshot"
+      ],
+      "writes": [
+        "s|fk|public.IngredientReadSnapshot.IngredientReadSnapshot_ingredientId_Entity_id_fkey",
+        "n|fk|public.IngredientReadSnapshot.IngredientReadSnapshot_ingredientId_Entity_id_fkey",
+        "e|fk|public.IngredientReadSnapshot.IngredientReadSnapshot_ingredientId_Entity_id_fkey",
+        "n|con|public.IngredientReadSnapshot.IngredientReadSnapshot_ingredientId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.IngredientReadSnapshot",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.IngredientReadSnapshot.ingredientId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "VendorReadSnapshot"
+      ],
+      "writes": [
+        "s|fk|public.VendorReadSnapshot.VendorReadSnapshot_vendorId_Entity_id_fkey",
+        "n|fk|public.VendorReadSnapshot.VendorReadSnapshot_vendorId_Entity_id_fkey",
+        "e|fk|public.VendorReadSnapshot.VendorReadSnapshot_vendorId_Entity_id_fkey",
+        "n|con|public.VendorReadSnapshot.VendorReadSnapshot_vendorId_Entity_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.VendorReadSnapshot",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.VendorReadSnapshot.vendorId",
+        "n|col|public.Entity.id",
+        "e|uniqueness|public.Entity.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EntityKindCount",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "EntityKindCountDelta",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "CoachingReplayState",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "HealthDay",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "ShipmentTrackingKey",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "IngredientReadSnapshot",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "VendorReadSnapshot",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Shipment",
+        "name": "resolvedSellerVendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCount",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCount",
+        "name": "liveCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCountDelta",
+        "name": "id",
+        "type": "bigserial",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCountDelta",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCountDelta",
+        "name": "delta",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDailyState",
+        "name": "revision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingDailyState",
+        "name": "payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "memberId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "algorithmVersion",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "lastComputedRevision",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "computedThroughDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "earliestDirtyDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "streamId",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "date",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "sum",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "min",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "max",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "stages",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthStream",
+        "name": "daysRolledUp",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "shipmentId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "trackingKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "carrierKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "firstDay",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "lastDay",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "ingredientId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "appearsInRecipesCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "appearsInRecipesRefs",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "ownRecipeCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "liveProductCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "hasCompleteProduct",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "expenseTotalCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "expenseCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "primaryGtin",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "locationName",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "latestPurchaseDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "quantityVarianceState",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "componentCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductReadSnapshot",
+        "name": "listFactsComputedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "vendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "brandSpendCents",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "brandCategoryCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "purchasedBrandProductCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "documentedPurchaseCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "missingItemizationCount",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "latestPurchaseDate",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Shipment",
+        "name": "Shipment_resolvedSellerVendor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "resolvedSellerVendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"resolvedSellerVendorId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Shipment",
+        "name": "Shipment_unlinked_unreviewed_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deletedAt\" IS NULL AND \"purchaseId\" IS NULL AND \"purchaseAssociationReviewed\" = false",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCountDelta",
+        "name": "EntityKindCountDelta_kind_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "kind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthReading",
+        "name": "HealthReading_stream_range_gist_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "tsrange(\"start\", \"end\", '[]')",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"start\" IS NOT NULL AND \"end\" IS NOT NULL AND \"start\" <= \"end\"",
+        "with": "",
+        "method": "gist",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EmailClassificationObservation",
+        "name": "EmailClassificationObservation_decision_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"application\" IN ('applied', 'unverified')",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "ShipmentTrackingKey_trackingKey_shipment_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "trackingKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shipmentId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "CoachingReplayState_memberId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "memberId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "HealthDay_streamId_HealthStream_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "streamId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "HealthStream",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "ShipmentTrackingKey_shipmentId_Shipment_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "shipmentId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Shipment",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "IngredientReadSnapshot_ingredientId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "ingredientId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "VendorReadSnapshot_vendorId_Entity_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "vendorId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthDay",
+        "name": "HealthDay_pkey",
+        "columns": [
+          "streamId",
+          "date"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ShipmentTrackingKey",
+        "name": "ShipmentTrackingKey_pkey",
+        "columns": [
+          "shipmentId",
+          "trackingKey"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCount",
+        "name": "EntityKindCount_pkey",
+        "columns": [
+          "kind"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityKindCountDelta",
+        "name": "EntityKindCountDelta_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "CoachingReplayState",
+        "name": "CoachingReplayState_pkey",
+        "columns": [
+          "memberId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "IngredientReadSnapshot",
+        "name": "IngredientReadSnapshot_pkey",
+        "columns": [
+          "ingredientId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "VendorReadSnapshot",
+        "name": "VendorReadSnapshot_pkey",
+        "columns": [
+          "vendorId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_embedding_pending_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "updatedAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "where": "\"deletedAt\" IS NULL AND \"entityKind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'project', 'task', 'vendor', 'financialAccount', 'image', 'planting', 'gardenEntry', 'plant') AND (\"embeddedTextHash\" IS NULL OR (\"embeddingTextHash\" IS NOT NULL AND \"embeddedTextHash\" <> \"embeddingTextHash\"))"
+      }
+    }
+  ]
+}

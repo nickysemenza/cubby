@@ -310,6 +310,32 @@ describe("deterministic cache rebuild", () => {
           SELECT id::text, totals FROM "Recipe" WHERE "deletedAt" IS NULL ORDER BY "Recipe".id`,
         "objects",
       ),
+      ingredientSnapshots: await getDb(ctx.db).execute(
+        sql`
+          SELECT to_jsonb(s) - 'updatedAt' AS value
+          FROM "IngredientReadSnapshot" s ORDER BY "ingredientId"`,
+        "objects",
+      ),
+      vendorSnapshots: await getDb(ctx.db).execute(
+        sql`
+          SELECT to_jsonb(s) - 'updatedAt' AS value
+          FROM "VendorReadSnapshot" s ORDER BY "vendorId"`,
+        "objects",
+      ),
+      productListFacts: await getDb(ctx.db).execute(
+        sql`
+          SELECT "entityId"::text, "expenseTotalCents", "expenseCount",
+            "primaryGtin", "locationName", "latestPurchaseDate",
+            "quantityVarianceState", "componentCount"
+          FROM "ProductReadSnapshot" ORDER BY "entityId"`,
+        "objects",
+      ),
+      shipments: await getDb(ctx.db).execute(
+        sql`
+          SELECT id::text, "resolvedSellerVendorId"::text
+          FROM "Shipment" WHERE "deletedAt" IS NULL ORDER BY "Shipment".id`,
+        "objects",
+      ),
     });
     await drain();
     const incremental = await snapshot();
@@ -359,8 +385,10 @@ describe("deterministic cache rebuild", () => {
       "conversionCoverage",
       "dataQuality",
       "emailProjection",
+      "listFacts",
       "readSnapshot",
       "searchDocument",
+      "seller",
       "shares",
       "totals",
     ]);
@@ -385,6 +413,11 @@ describe("deterministic cache rebuild", () => {
     await getDb(ctx.db).execute(sql`DELETE FROM "ExpenseShare"`);
     await getDb(ctx.db).execute(sql`DELETE FROM "ExpenseContribution"`);
     await getDb(ctx.db).execute(sql`DELETE FROM "PurchaseReadSnapshot"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "IngredientReadSnapshot"`);
+    await getDb(ctx.db).execute(sql`DELETE FROM "VendorReadSnapshot"`);
+    await getDb(ctx.db).execute(
+      sql`UPDATE "Shipment" SET "resolvedSellerVendorId" = NULL`,
+    );
     await getDb(ctx.db).execute(sql`DELETE FROM "EmailPurchaseLink"`);
     await getDb(ctx.db).execute(
       sql`UPDATE "Email" SET "linkState" = ${sqlEnumConstant(emailLinkState, emailLinkState.enum.none)}, "funnelAccepted" = false, "funnelLinked" = false, "funnelFailed" = false, "latestOutcome" = NULL, "latestOutcomeDetail" = NULL, "projectionComputedAt" = NULL`,

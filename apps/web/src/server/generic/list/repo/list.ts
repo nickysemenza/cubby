@@ -5,7 +5,7 @@
  * dates, lexical search, the generated sort roster and paging.
  */
 import { scoredEntities } from "@cubby/schemas/data-quality";
-import type { Entity } from "@cubby/schemas/entity";
+import { entitySchema, type Entity } from "@cubby/schemas/entity";
 import { PHASE_GROUPING_KEY } from "@cubby/schemas/entity-definitions/definition-constants";
 import {
   buildFiltersFromManifest,
@@ -97,6 +97,7 @@ import {
   repositoryQueries,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { parseInput } from "~/server/errors/parse-input";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
@@ -2560,17 +2561,40 @@ export function listScaffold<
         storedMeta?.catch(() => undefined); // Hydration surfaces the rejection.
         prefetched = spec.prefetch?.(ids, projection, storedMeta);
       };
+      const useEntityKindCount =
+        includeCount &&
+        !("where" in spec) &&
+        !spec.count &&
+        scaffold.countsAllLiveRows(request.filters);
+      const entityKindSql = sqlEnumConstant(entitySchema, entity);
+      const entityKindCountSql = sql<number>`GREATEST(0, (
+        coalesce((SELECT "liveCount" FROM "EntityKindCount" WHERE kind = ${entityKindSql}), 0)
+        + coalesce((SELECT sum(delta)::int FROM "EntityKindCountDelta" WHERE kind = ${entityKindSql}), 0)
+      ))::int`;
+      const readEntityKindCount = () =>
+        unwrapDb(db)
+          .execute<{ count: number }>(
+            sql`SELECT ${entityKindCountSql} AS count`,
+          )
+          .then((res) => res.rows[0]?.count ?? 0);
       const readLoadedPage =
         loadIds && !spec.count
           ? () =>
               traceListPageWithCount(async (span) => {
-                // Uncounted pages select only a bounded id page. The lookahead id
-                // establishes continuation and never reaches hydration or bindings.
+                // Uncounted pages and unfiltered pages using O(1) EntityKindCount
+                // select only a bounded id window so Postgres can short-circuit
+                // via the sort index instead of computing `count(*) OVER ()`.
+                // Embedding `entityKindCountSql` as an uncorrelated scalar
+                // InitPlan keeps the page read to a single SQL statement.
                 const ids = await unwrapDb(db)
                   .select({
                     id: sql<string>`${table.id}`,
                     ...(includeCount
-                      ? { total: sql<number>`count(*) OVER ()::int` }
+                      ? {
+                          total: useEntityKindCount
+                            ? entityKindCountSql
+                            : sql<number>`count(*) OVER ()::int`,
+                        }
                       : {}),
                   })
                   .from(source)
@@ -2584,7 +2608,9 @@ export function listScaffold<
                   ? (ids[0]?.total ??
                     (page.offset === 0 && page.limit > 0
                       ? 0
-                      : await countWhere(db, table, where, source)))
+                      : useEntityKindCount
+                        ? await readEntityKindCount()
+                        : await countWhere(db, table, where, source)))
                   : undefined;
                 const hasNextPage =
                   count === undefined
@@ -2715,7 +2741,9 @@ export function listScaffold<
                         rows: () => selectRows(page, projection),
                         count:
                           spec.count ??
-                          (() => countWhere(db, table, where, source)),
+                          (useEntityKindCount
+                            ? readEntityKindCount
+                            : () => countWhere(db, table, where, source)),
                       });
               const { data, count } = result;
               const hasNextPage =

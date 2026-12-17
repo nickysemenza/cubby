@@ -50,6 +50,7 @@ import { z } from "zod";
 
 import {
   createPostgresCoachingRepository,
+  listDirtyCoachingMembers,
   type CoachingCheckInRow,
   type CoachingDailyStateRow,
   type CoachingDayReviewRow,
@@ -358,7 +359,9 @@ function persistedStateKey(
     | "holdReason"
     | "confidence"
     | "inputFingerprint"
-  >,
+  > & {
+    hasPayload?: boolean;
+  },
 ): string {
   return JSON.stringify([
     state.algorithmVersion,
@@ -381,7 +384,49 @@ function persistedStateKey(
     state.holdReason,
     state.confidence,
     state.inputFingerprint,
+    state.hasPayload ?? true,
   ]);
+}
+
+function dailyStateFromRow(
+  row: CoachingDailyStateRow,
+): ComputedDayState | null {
+  if (!row.payload || row.algorithmVersion !== COACHING_ALGORITHM_VERSION) {
+    return null;
+  }
+  return {
+    date: row.date,
+    algorithmVersion: row.algorithmVersion,
+    scaleWeightKg: row.scaleWeightKg,
+    weightSource: row.weightSource,
+    trendWeightKg: row.trendWeightKg,
+    weightVelocityKgPerWeek: row.weightVelocityKgPerWeek,
+    intakeKcal: row.intakeKcal,
+    intakeProteinG: row.intakeProteinG,
+    intakeCarbsG: row.intakeCarbsG,
+    intakeFatG: row.intakeFatG,
+    intakeFiberG: row.intakeFiberG,
+    intakeSource: row.intakeSource,
+    dayCompleteness: row.dayCompleteness,
+    completenessSource: row.completenessSource,
+    hasEstimates: row.hasEstimates,
+    needsReview: row.payload.needsReview,
+    reviewReason: row.payload.reviewReason,
+    eatenFoodCount: row.payload.eatenFoodCount,
+    plannedFoodCount: row.payload.plannedFoodCount,
+    skippedFoodCount: row.payload.skippedFoodCount,
+    expenditureKcal: row.expenditureKcal,
+    expenditureUncertaintyKcal: row.expenditureUncertaintyKcal,
+    isHeld: row.isHeld,
+    holdReason: row.holdReason,
+    confidence: row.confidence,
+    expenditureStatus: row.payload.expenditureStatus,
+    lastExpenditureUpdateDate: row.payload.lastExpenditureUpdateDate,
+    updateBreakdown: row.payload.updateBreakdown,
+    wasInnovationClipped: row.payload.wasInnovationClipped,
+    benchmarks: row.payload.benchmarks,
+    inputFingerprint: row.inputFingerprint,
+  };
 }
 
 function toProgramConfig(row: CoachingProgramRow): CoachingProgramConfig {
@@ -839,10 +884,17 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   async function persistReplay(
     member: ResolvedCoachingMember,
     from: string,
-    options: { forceDiaryFrom?: string; to?: string } = {},
+    options: {
+      forceDiaryFrom?: string;
+      to?: string;
+      persistAll?: boolean;
+    } = {},
   ): Promise<number> {
     const today = getToday();
     const to = options.to ?? (today >= from ? today : from);
+    const priorReplayState = deps.repo.getReplayState
+      ? await deps.repo.getReplayState(member.id)
+      : null;
     const computed = await replay({
       member,
       requestedFrom: from,
@@ -850,14 +902,43 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       forceDiaryFrom: options.forceDiaryFrom,
     });
     if (computed.nutritionStale) return 0;
-    const existing = await deps.repo.listDailyStates(member.id, from, to);
-    const existingKey = new Map(
-      existing.map((row) => [row.date, persistedStateKey(row)]),
+    const persistAll = options.persistAll === true;
+    const trackPayload = deps.repo.getReplayState != null;
+    const existing = await deps.repo.listDailyStates(
+      member.id,
+      persistAll ? "0001-01-01" : from,
+      to,
     );
-    const changed = computed.requestedStates.filter(
+    const existingKey = new Map(
+      existing.map((row) => [
+        row.date,
+        persistedStateKey({
+          ...row,
+          hasPayload: trackPayload ? row.payload != null : true,
+        }),
+      ]),
+    );
+    const toPersist =
+      persistAll && computed.allStates.length
+        ? computed.allStates
+        : computed.requestedStates;
+    const changed = toPersist.filter(
       (state) => existingKey.get(state.date) !== persistedStateKey(state),
     );
     await deps.repo.upsertDailyStates(member.id, changed, computed.revision);
+    if (deps.repo.upsertReplayState) {
+      const clearFrom = persistAll
+        ? (computed.allStates[0]?.date ?? from)
+        : from;
+      await deps.repo.upsertReplayState(member.id, {
+        algorithmVersion: COACHING_ALGORITHM_VERSION,
+        lastComputedRevision: computed.revision,
+        computedThroughDate: to,
+        earliestDirtyDate: null,
+        clearFrom,
+        expectedUpdatedAt: priorReplayState?.updatedAt ?? null,
+      });
+    }
     return computed.requestedStates.length;
   }
 
@@ -928,14 +1009,138 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       const member = await deps.repo.resolveMember(actor, input.memberId);
       await deps.requireHealthAccess(actor, member.id, "read");
 
-      const asOfDate = input.asOfDate ?? getToday();
+      const asOf = getNow();
+      const today = householdLocalDate(asOf);
+      const asOfDate = input.asOfDate ?? today;
       const from = shiftPlainDate(asOfDate, -(input.rangeDays - 1));
 
-      const computed = await replay({
-        member,
-        requestedFrom: from,
-        toDate: asOfDate,
-      });
+      // Fast path: serve persisted CoachingDailyState directly without running
+      // live Diary/Health replay when the member's replay state is clean through `asOfDate`.
+      let computed: {
+        today: string;
+        nutritionStale: boolean;
+        allStates: ComputedDayState[];
+        requestedStates: ComputedDayState[];
+        rawPrograms: readonly CoachingProgramRow[];
+        programs: readonly CoachingProgramRow[];
+        checkIns: readonly CoachingCheckInRow[];
+        historySummary: CoachingHistorySummaryOut;
+      } | null = null;
+
+      let priorReplayUpdatedAt: Date | null | undefined;
+      if (deps.repo.getReplayState) {
+        const [replayState, revision, hasPending] = await Promise.all([
+          deps.repo.getReplayState(member.id),
+          deps.repo.getReplayRevision(member.id),
+          deps.repo.hasPendingCoachingInputs
+            ? deps.repo.hasPendingCoachingInputs(member.id, asOf)
+            : Promise.resolve(false),
+        ]);
+        priorReplayUpdatedAt = replayState?.updatedAt ?? null;
+        const fresh =
+          !hasPending &&
+          replayState != null &&
+          replayState.algorithmVersion === COACHING_ALGORITHM_VERSION &&
+          replayState.computedThroughDate != null &&
+          replayState.computedThroughDate >= asOfDate &&
+          (replayState.earliestDirtyDate == null ||
+            replayState.earliestDirtyDate > asOfDate) &&
+          (revision == null || replayState.lastComputedRevision === revision);
+        if (fresh) {
+          const [rawPrograms, checkIns, historySummary, storedRows] =
+            await Promise.all([
+              deps.repo.listPrograms(member.id),
+              deps.repo.listCheckIns(member.id),
+              deps.repo.getHistorySummary(member.id),
+              deps.repo.listDailyStates(member.id, "0001-01-01", asOfDate),
+            ]);
+          const hydrated = storedRows
+            .map(dailyStateFromRow)
+            .filter((s): s is ComputedDayState => s !== null);
+          if (hydrated.length === storedRows.length && hydrated.length > 0) {
+            const programs = targetTimeline(rawPrograms, checkIns);
+            const storedByDate = new Map(hydrated.map((s) => [s.date, s]));
+            const firstStoredDate = hydrated[0]!.date;
+            if (from >= firstStoredDate) {
+              const requestedStates = hydrated.filter(
+                (s) => s.date >= from && s.date <= asOfDate,
+              );
+              const expectedDays = plainDateDaysBetween(from, asOfDate) + 1;
+              if (
+                requestedStates.length === expectedDays &&
+                storedByDate.has(asOfDate)
+              ) {
+                computed = {
+                  today,
+                  nutritionStale: false,
+                  allStates: hydrated,
+                  requestedStates,
+                  rawPrograms,
+                  programs,
+                  checkIns,
+                  historySummary,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      if (!computed) {
+        const replayed = await replay({
+          member,
+          requestedFrom: from,
+          toDate: asOfDate,
+        });
+        computed = replayed;
+        // Persist best-effort after cold/dirty replay so subsequent overview
+        // and plot reads serve directly from CoachingDailyState.
+        if (
+          !replayed.nutritionStale &&
+          deps.repo.upsertReplayState &&
+          replayed.allStates.length > 0
+        ) {
+          try {
+            const existing = await deps.repo.listDailyStates(
+              member.id,
+              "0001-01-01",
+              asOfDate,
+            );
+            const existingKey = new Map(
+              existing.map((row) => [
+                row.date,
+                persistedStateKey({ ...row, hasPayload: row.payload != null }),
+              ]),
+            );
+            const changed = replayed.allStates.filter(
+              (state) =>
+                existingKey.get(state.date) !== persistedStateKey(state),
+            );
+            const persistRevision =
+              replayed.revision ??
+              (await deps.repo.getReplayRevision(member.id));
+            if (changed.length > 0) {
+              await deps.repo.upsertDailyStates(
+                member.id,
+                changed,
+                persistRevision,
+              );
+            }
+            await deps.repo.upsertReplayState(member.id, {
+              algorithmVersion: COACHING_ALGORITHM_VERSION,
+              lastComputedRevision: persistRevision,
+              computedThroughDate: asOfDate,
+              earliestDirtyDate: null,
+              clearFrom: replayed.allStates[0]?.date ?? from,
+              ...(priorReplayUpdatedAt !== undefined
+                ? { expectedUpdatedAt: priorReplayUpdatedAt }
+                : {}),
+            });
+          } catch {
+            // SILENT: best-effort persistence; next read or derived drain retries.
+          }
+        }
+      }
       const recentCheckIns = computed.checkIns.slice(0, 12);
 
       const activeProgramRow = programRowOn(computed.programs, asOfDate);
@@ -1908,7 +2113,33 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         recomputedDays,
       };
     },
+
+    /** Recompute and persist `CoachingDailyState` for a member off the request path. */
+    async refreshMemberState(
+      member: ResolvedCoachingMember,
+      from?: string,
+    ): Promise<number> {
+      const today = getToday();
+      return persistReplay(member, from ?? today, {
+        to: today,
+        persistAll: true,
+      });
+    },
   };
+}
+
+export async function refreshDirtyCoachingMembers(
+  db: Database,
+  usdaClient: UsdaFoodBatchPort,
+): Promise<number> {
+  const dirtyMembers = await listDirtyCoachingMembers(db);
+  if (dirtyMembers.length === 0) return 0;
+  const service = createDefaultCoachingService(db, usdaClient);
+  let refreshed = 0;
+  for (const member of dirtyMembers) {
+    refreshed += await service.refreshMemberState(member);
+  }
+  return refreshed;
 }
 
 export function createDefaultCoachingService(

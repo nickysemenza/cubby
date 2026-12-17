@@ -740,8 +740,16 @@ async function runBackgroundJobV4(
                 write,
                 broadTables.includes(write.table),
               );
+            const { markCoachingReplayDirtyForTables } =
+              await import("~/domains/coaching/server/repo/coaching");
+            const coachingDirty = await markCoachingReplayDirtyForTables(
+              db,
+              writes,
+              broadTables,
+            );
             if (
               stale > 0 ||
+              coachingDirty ||
               writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table))
             )
               await requestDerivedCatchUp(db);
@@ -755,6 +763,11 @@ async function runBackgroundJobV4(
           rows: outcome.drained,
           refreshed: outcome.refreshed,
         });
+      if (!outcome.skipped) {
+        const { compactEntityKindCounts } =
+          await import("~/domains/dashboard/server/repo/dashboard");
+        await compactEntityKindCounts(db);
+      }
       if (outcome.more)
         await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
       else if (!outcome.skipped) {
@@ -828,22 +841,50 @@ async function runBackgroundJobV4(
               processed: 0,
             }
           : null);
+      let catchUpDone = false;
       await runSingletonSweepPage(
         db,
         "derived_catch_up",
         initialCursor,
-        async (claim) =>
-          catchUpDerivedPage(
+        async (claim) => {
+          const page = await catchUpDerivedPage(
             db,
             await loadDerivedComputes(),
             initialCursor,
             claim,
-          ),
+          );
+          catchUpDone = page.done;
+          return page;
+        },
         {
           allowWhenActive: initialCursor !== null,
           ...singletonSweep("derived_catch_up"),
         },
       );
+      if (catchUpDone) {
+        const [
+          { refreshDirtyCoachingMembers },
+          { USDAClient },
+          { requestUsdaRelease },
+          { backfillPendingHealthDays },
+        ] = await Promise.all([
+          import("~/domains/coaching/server/service/coaching.service"),
+          import("~/server/clients/usda"),
+          import("~/domains/usda-release/server/service/client"),
+          import("~/domains/health/server/repo/archive"),
+        ]);
+        await refreshDirtyCoachingMembers(
+          db,
+          new USDAClient(requestUsdaRelease()),
+        );
+        const healthBackfill = await backfillPendingHealthDays(db);
+        if (healthBackfill.more) {
+          await enqueueBackgroundJob({
+            version: 4,
+            kind: "derived_catch_up",
+          });
+        }
+      }
       return;
     }
     case "embedding_sync":
