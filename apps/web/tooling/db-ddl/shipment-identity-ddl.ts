@@ -203,8 +203,8 @@ BEGIN
         IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN
         RETURN NEW;
       END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -370,8 +370,8 @@ BEGIN
     IF TG_TABLE_NAME = 'Shipment' THEN
       IF (NEW."carrierId", NEW."trackingNumber", NEW."extraTrackingNumbers", NEW."deletedAt")
         IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN RETURN NULL; END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN RETURN NULL; END IF;
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN RETURN NULL; END IF;
   END IF;
   IF TG_TABLE_NAME = 'Shipment' THEN ids := ARRAY[NEW.id];
   ELSIF TG_OP = 'UPDATE' THEN ids := ARRAY[NEW."shipmentId", OLD."shipmentId"];
@@ -403,7 +403,7 @@ CREATE TRIGGER "Shipment_identity_lock_stmt"
   FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock_stmt" ON "ShipmentObservation";
 CREATE TRIGGER "ShipmentObservation_identity_lock_stmt"
-  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById" OR DELETE ON "ShipmentObservation"
+  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById", "sourceCaptureId" OR DELETE ON "ShipmentObservation"
   FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 DROP TRIGGER IF EXISTS "Shipment_identity_lock" ON "Shipment";
 CREATE TRIGGER "Shipment_identity_lock" BEFORE INSERT OR UPDATE OR DELETE ON "Shipment"

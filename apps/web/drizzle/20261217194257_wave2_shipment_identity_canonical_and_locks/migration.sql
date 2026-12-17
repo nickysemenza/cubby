@@ -135,8 +135,8 @@ BEGIN
         IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN
         RETURN NEW;
       END IF;
-    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById")
-      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById") THEN
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN
       RETURN NEW;
     END IF;
   END IF;
@@ -292,6 +292,43 @@ BEGIN
   RETURN NEW;
 END $$;
 --> statement-breakpoint
+CREATE OR REPLACE FUNCTION shipment_identity_check() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE p_id uuid; ids uuid[]; refs jsonb; w record; other record;
+BEGIN
+  -- Metadata edits and unchanged replays cannot introduce another identity.
+  -- Legacy evidence remains correctable without freezing Purchase/purpose/notes.
+  IF TG_OP = 'UPDATE' THEN
+    IF TG_TABLE_NAME = 'Shipment' THEN
+      IF (NEW."carrierId", NEW."trackingNumber", NEW."extraTrackingNumbers", NEW."deletedAt")
+        IS NOT DISTINCT FROM (OLD."carrierId", OLD."trackingNumber", OLD."extraTrackingNumbers", OLD."deletedAt") THEN RETURN NULL; END IF;
+    ELSIF (NEW.event, NEW."shipmentId", NEW."supersededById", NEW."sourceCaptureId")
+      IS NOT DISTINCT FROM (OLD.event, OLD."shipmentId", OLD."supersededById", OLD."sourceCaptureId") THEN RETURN NULL; END IF;
+  END IF;
+  IF TG_TABLE_NAME = 'Shipment' THEN ids := ARRAY[NEW.id];
+  ELSIF TG_OP = 'UPDATE' THEN ids := ARRAY[NEW."shipmentId", OLD."shipmentId"];
+  ELSIF TG_OP = 'DELETE' THEN ids := ARRAY[OLD."shipmentId"];
+  ELSE ids := ARRAY[NEW."shipmentId"]; END IF;
+  FOR p_id IN SELECT DISTINCT value FROM unnest(ids) value
+  LOOP
+    IF NOT EXISTS (SELECT 1 FROM "Shipment" s WHERE s.id = p_id AND s."deletedAt" IS NULL) THEN CONTINUE; END IF;
+    refs := shipment_tracking_refs(p_id);
+    IF jsonb_array_length(refs) = 0 THEN CONTINUE; END IF;
+    SELECT * INTO w FROM shipment_identity_window(p_id);
+    IF w.first_day IS NULL OR w.last_day - w.first_day > 60 THEN
+      RAISE EXCEPTION 'Shipment tracking identity requires source-event dates within 60 days'
+        USING ERRCODE = '23514', CONSTRAINT = 'Shipment_tracking_period_check';
+    END IF;
+    SELECT * INTO other FROM shipment_identity_candidates(refs, w.first_day, w.last_day)
+      WHERE id <> p_id AND NOT carrier_conflict LIMIT 1;
+    IF FOUND THEN
+      RAISE EXCEPTION 'Shipment tracking identity conflicts with %; resolve or merge its retained evidence', other.shortcode
+        USING ERRCODE = '23505', CONSTRAINT = 'Shipment_tracking_period_unique';
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
 DROP TRIGGER IF EXISTS "Shipment_identity_lock_stmt" ON "Shipment";
 --> statement-breakpoint
 CREATE TRIGGER "Shipment_identity_lock_stmt"
@@ -301,7 +338,7 @@ CREATE TRIGGER "Shipment_identity_lock_stmt"
 DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock_stmt" ON "ShipmentObservation";
 --> statement-breakpoint
 CREATE TRIGGER "ShipmentObservation_identity_lock_stmt"
-  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById" OR DELETE ON "ShipmentObservation"
+  BEFORE INSERT OR UPDATE OF event, "shipmentId", "supersededById", "sourceCaptureId" OR DELETE ON "ShipmentObservation"
   FOR EACH STATEMENT EXECUTE FUNCTION shipment_identity_lock();
 --> statement-breakpoint
 DROP TRIGGER IF EXISTS "ShipmentObservation_tracking_key_sync" ON "ShipmentObservation";
