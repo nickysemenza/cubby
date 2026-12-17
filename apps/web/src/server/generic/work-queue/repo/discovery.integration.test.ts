@@ -12,6 +12,7 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import { shipment, shipmentItem, task } from "~/server/db/schema";
+import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 
 import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 
@@ -311,6 +312,23 @@ describe("household Work discovery", () => {
       `purchase-missing-items:${order.shortcode}`,
     );
 
+    await setDataException(
+      ctx.db,
+      {
+        entityId: order.shortcode,
+        check: "purchase_itemization",
+        reason: "history_expired",
+        note: "The synthetic archive expired.",
+      },
+      ctx.actor,
+    );
+    const parked = await readRecordWorkQueueWith(ctx.db, composition, {
+      ...viewer,
+      id: order.shortcode,
+    });
+    expect(parked.items.map((item) => item.key)).not.toContain(
+      `purchase-missing-items:${order.shortcode}`,
+    );
     await getDb(ctx.db)
       .update(task)
       .set({ status: "done" })

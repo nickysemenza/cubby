@@ -1,5 +1,6 @@
 import {
   dataCheckMessage,
+  dataCheckFacet,
   dataChecksByEntity,
   scoredEntities,
   type ScoredEntity,
@@ -187,25 +188,41 @@ export function qualityWorkSources(
       amount: facts?.amount,
       date: facts?.date,
     };
-    const source: WorkSource = {
-      ...common,
-      id: "quality:" + entity,
-      executor: entity === "deviceInstall" ? "external" : "agent",
-      inputLabel: label + " quality checks",
-      reasons: checks.map((check) => ({
-        key: check,
-        check,
-        label: dataCheckMessage[check],
-      })),
-      candidates: async (db, scope) =>
-        selectWorkGapCandidates(db, source, {
-          table,
-          readGap: qualityPublicationRead(scope, entity, checks),
-          where: and(liveQualityRow(table), recordScope(scope, id)),
-          ctes,
-          columns: fields,
-        }),
+    // A source owner can research their receipt. Reconciling the payment
+    // also requires authority over every account funding that order.
+    const scopedSource = (
+      keys: typeof checks,
+      tender: boolean,
+    ): WorkSource[] => {
+      if (!keys.length) return [];
+      const source: WorkSource = {
+        ...common,
+        id: (tender ? "quality-settlement:" : "quality:") + entity,
+        executor: entity === "deviceInstall" ? "external" : "agent",
+        inputLabel: label + " quality checks",
+        reasons: keys.map((check) => ({
+          key: check,
+          check,
+          label: dataCheckMessage[check],
+        })),
+        candidates: async (db, scope) =>
+          selectWorkGapCandidates(db, source, {
+            table,
+            readGap: qualityPublicationRead(scope, entity, keys),
+            where: and(liveQualityRow(table), recordScope(scope, id)),
+            ctes,
+            columns: tender
+              ? {
+                  ...fields,
+                  owners: workRecordOwners.purchase.tender(sql`${table.id}`),
+                }
+              : fields,
+          }),
+      };
+      return [source];
     };
+    const settlement = (check: (typeof checks)[number]) =>
+      entity === "purchase" && dataCheckFacet[check] === "settlement";
     // One waiting row per record, even when several searches ended together.
     // Drive from the small receipt set instead of rescanning the whole catalog.
     const waiting: WorkSource = {
@@ -268,7 +285,11 @@ export function qualityWorkSources(
       },
     };
     return [
-      ...(checks.length ? [source] : []),
+      ...scopedSource(
+        checks.filter((check) => !settlement(check)),
+        false,
+      ),
+      ...scopedSource(checks.filter(settlement), true),
       ...(parked.length ? [waiting] : []),
     ];
   });

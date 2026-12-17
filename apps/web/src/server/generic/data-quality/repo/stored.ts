@@ -242,6 +242,7 @@ export async function publishQualitySnapshots(
         ).rows.map(({ id }) => id)
       : [],
   );
+  const { table } = storedEntryFor(kind);
   const covered = ids.filter((id) => !superseded.has(id));
   if (!covered.length) return [];
   // A batch can prepare before a session writes its research outcome.
@@ -291,7 +292,9 @@ export async function publishQualitySnapshots(
         AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
       DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
-        AND (NOT EXISTS (SELECT 1 FROM input i WHERE i."entityId" = q."entityId")
+        -- A missing preparation row may predate a restore and a newer
+          -- publication. Only remove a snapshot if the record is still gone.
+        AND (NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id}=q."entityId" AND ${liveQualityRow(table)})
           OR NOT EXISTS (SELECT 1 FROM "Entity" live WHERE live.id = q."entityId" AND ${notDeleted("live")}))
       RETURNING q."entityId"
     ), written AS (

@@ -12,7 +12,7 @@ import { qualityCheck } from "~/server/generic/data-quality/repo/builders";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const LEDGER_TRANSFER_QUALITY_RULES_VERSION = 2;
+const LEDGER_TRANSFER_QUALITY_RULES_VERSION = 3;
 
 type LedgerTransferQualityRecord = Awaited<
   ReturnType<typeof loadLedgerTransferQualityRecords>

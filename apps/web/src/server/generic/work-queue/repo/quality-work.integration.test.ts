@@ -17,6 +17,7 @@ import {
   qualitySnapshot,
 } from "~/server/db/schema";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
+import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
 import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
@@ -56,7 +57,9 @@ describe("Work quality coverage", () => {
     const composition = await workQueueComposition();
     const sources = composition.sources.filter(
       (source) =>
-        source.id.startsWith("quality:") || source.id.startsWith("waiting:"),
+        source.id.startsWith("quality-settlement:") ||
+        source.id.startsWith("quality:") ||
+        source.id.startsWith("waiting:"),
     );
     const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic member",
@@ -289,6 +292,14 @@ describe("Work quality coverage", () => {
       .set({ rulesVersion: 2 })
       .where(eq(qualitySnapshot.entityId, rows[0]!.id));
     await claim.fenced(next.publish);
+    // A delayed tombstone page can reach the writer after restoration.
+    expect(
+      await publishQualitySnapshots(ctx.db, {
+        kind: "planting",
+        ids: [rows[0]!.id],
+        rows: [],
+      }),
+    ).toEqual([]);
     expect((await page()).causes[0]?.count).toBeNull();
     expect((await refresh()).cursor).toMatchObject({ processed: 0 });
     for (const daily of [true, false]) {

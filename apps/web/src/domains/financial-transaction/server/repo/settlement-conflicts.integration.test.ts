@@ -16,6 +16,7 @@ import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/ser
 import { readPurchase as readPurchaseByShortcode } from "~/domains/purchase/server/repo/purchase";
 import { purchasePaymentAccountsRelationAdapter } from "~/domains/purchase/server/repo/purchase-payment-accounts";
 import { listPurchaseSettlementCandidates } from "~/domains/purchase/server/repo/purchase-settlement-candidates";
+import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
@@ -29,6 +30,7 @@ import {
   sourceOrderObservation,
   vendorAccount,
 } from "~/server/db/schema";
+import { readRecordWorkQueueWith } from "~/server/generic/work-queue/repo/work-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 
 import { updateFinancialTransaction } from "./financial-transaction";
@@ -133,6 +135,27 @@ describe("settlement conflicts", () => {
       }),
       ctx.actor,
     );
+
+  it("requires source and payment authority for settlement Work", async () => {
+    const { buyer, otherCard, order, charge } = await world();
+    const wrong = await charge(otherCard.id, 13.59);
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: wrong.id,
+      purchaseId: order.id,
+      amountMinor: moneyToMinor(13.59),
+    });
+    const composition = await workQueueComposition();
+    const check = async (memberOnly: boolean) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, {
+          id: order.shortcode,
+          memberPartyId: buyer.id,
+          memberOnly,
+        })
+      ).items.flatMap((row) => row.reasonKeys);
+    expect(await check(false)).toContain("settlement_party_conflict");
+    expect(await check(true)).not.toContain("settlement_party_conflict");
+  });
 
   it("refuses another member's charge, and an acknowledged allocation records the exception", async () => {
     const { otherCard, order, charge } = await world();

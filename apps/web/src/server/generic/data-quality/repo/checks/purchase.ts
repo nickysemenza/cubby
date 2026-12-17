@@ -20,7 +20,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 10;
+const PURCHASE_QUALITY_RULES_VERSION = 11;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];

@@ -240,7 +240,11 @@ export function liveQualityGap(
   );
 }
 
-function liveWaiver(entity: ScoredEntity, check: DataCheck, t: ScoredTable) {
+export function liveWaiver(
+  entity: ScoredEntity,
+  check: DataCheck,
+  t: ScoredTable,
+) {
   if (!dataCheckExemptible[check]) return sql`false`;
   return sql`EXISTS (
     SELECT FROM ${dataExceptionRecord}
