@@ -102,7 +102,6 @@ package struct SegmentedScoreBar: View {
     private let label: String
     private let selection: Binding<MarkSelection>?
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 8
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let gap: CGFloat = 2
 
     package init(segments: [ScoreSegment], label: String, selection: Binding<MarkSelection>? = nil) {
@@ -159,7 +158,6 @@ package struct SegmentedScoreBar: View {
                 draw(segment.state, in: rect, context: &layer)
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: segments)
     }
 
     private func draw(_ state: ScoreSegment.State, in rect: CGRect, context: inout GraphicsContext) {

@@ -31,27 +31,28 @@ package struct AllocationBar: View {
     }
 
     package var body: some View {
-        Canvas { context, size in
-            context.fill(
-                Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 2),
-                with: .color(CubbyTokens.hairline))
-            for (segment, frame) in zip(segments, frames(size.width)) {
-                let dimmed = selection.active != nil && selection.active != segment.id
-                context.fill(
-                    Path(
-                        CGRect(
-                            x: frame.lowerBound, y: 0, width: frame.upperBound - frame.lowerBound,
-                            height: size.height)),
-                    with: .color(segment.tone.color.opacity(dimmed ? 0.35 : 1)))
-            }
-            if let marker, scale > 0 {
-                let x = min(max(size.width * marker / scale, 1), size.width - 1)
-                context.fill(
-                    Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)),
-                    with: .color(CubbyTokens.foreground))
+        // Each part is its own view, so a live or filtered change slides to its new width.
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            ZStack(alignment: .topLeading) {
+                CubbyTokens.hairline
+                ForEach(Array(zip(segments, frames(width))), id: \.0.id) { segment, frame in
+                    Rectangle()
+                        .fill(segment.tone.color)
+                        .frame(width: frame.upperBound - frame.lowerBound)
+                        .offset(x: frame.lowerBound)
+                        .opacity(selection.active == nil || selection.active == segment.id ? 1 : 0.35)
+                }
+                if let marker, scale > 0 {
+                    Rectangle()
+                        .fill(CubbyTokens.foreground)
+                        .frame(width: 2)
+                        .offset(x: min(max(width * marker / scale - 1, 0), width - 2))
+                }
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: segments)
+        .clipShape(RoundedRectangle(cornerRadius: 2))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: segments)
         .frame(height: height)
         .frame(minHeight: CubbyTokens.hitTarget)
         .markReading(
@@ -102,6 +103,7 @@ package struct RankedBarRow: View {
     private let linked: Bool
     @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 6
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(bar: RankedBar, domain: ClosedRange<Double>, linked: Bool = false) {
         self.bar = bar
@@ -138,29 +140,32 @@ package struct RankedBarRow: View {
     }
 
     private var track: some View {
-        Canvas { context, size in
+        GeometryReader { geometry in
             let span = domain.upperBound - domain.lowerBound
-            guard span > 0 else { return }
-            let x = { (value: Double) in size.width * (value - domain.lowerBound) / span }
+            let x = { (value: Double) in
+                span > 0 ? geometry.size.width * (value - domain.lowerBound) / span : 0
+            }
             let start = x(min(bar.value, 0))
             let end = x(max(bar.value, 0))
-            context.fill(
-                Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)),
-                with: .color(CubbyTokens.hairline))
-            if end > start {
-                context.fill(
-                    Path(
-                        roundedRect: CGRect(x: start, y: 0, width: max(end - start, 1), height: size.height),
-                        cornerRadius: 1),
-                    with: .color(bar.color))
-            }
-            if domain.lowerBound < 0 {
-                context.fill(
-                    Path(CGRect(x: x(0) - 0.5, y: 0, width: 1, height: size.height)),
-                    with: .color(CubbyTokens.hairlineStrong))
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(CubbyTokens.hairline)
+                    .frame(height: 1)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                if end > start {
+                    RoundedRectangle(cornerRadius: 1).fill(bar.color)
+                        .frame(width: max(end - start, 1))
+                        .offset(x: start)
+                }
+                if domain.lowerBound < 0 {
+                    Rectangle().fill(CubbyTokens.hairlineStrong)
+                        .frame(width: 1)
+                        .offset(x: x(0) - 0.5)
+                }
             }
         }
         .frame(height: height)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: domain)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bar.value)
         .accessibilityHidden(true)
     }
 }

@@ -904,6 +904,7 @@ struct DisplayImageChainStack: View {
                 level in
                 let rawLevel = chain.levels[level.index]
                 let images = rawLevel.images
+                DisplayImageRule(level: rawLevel)
                 SourceStackImageStrip(
                     label: level.title,
                     images: images.map { item in
@@ -917,6 +918,8 @@ struct DisplayImageChainStack: View {
                             if case .value(let date) = item.observedAt { date } else { nil }
                         let deviceLabel: String? =
                             if case .value(let device) = item.captureDeviceLabel { device } else { nil }
+                        let caption: String? =
+                            if case .value(let text) = item.caption { text } else { nil }
                         let displayURL = DisplayMediaRepresentation.url(
                             original: original,
                             transparent: transparent,
@@ -934,10 +937,40 @@ struct DisplayImageChainStack: View {
                             ownerID: owner?.id,
                             ownerLabel: ownerLabel,
                             observedAt: observedAt,
-                            captureDeviceLabel: deviceLabel)
+                            captureDeviceLabel: deviceLabel,
+                            marks: [
+                                item.pinned == true ? "Pinned" : nil, item.hidden == true ? "Hidden" : nil,
+                            ].compactMap { $0 },
+                            caption: caption)
                     },
                     subject: subject)
             }
+        }
+    }
+}
+
+/// Why a level's images are candidates at all: the record they came through and the rule's id.
+private struct DisplayImageRule: View {
+    let level: ImageChainExplanationLevelsItem
+
+    private var via: EntityRef? {
+        if case .value(let ref) = level.via { ref } else { nil }
+    }
+    private var ruleID: String? {
+        if case .value(let id) = level.ruleId { id } else { nil }
+    }
+
+    var body: some View {
+        if via != nil || ruleID != nil {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                if let via {
+                    Text("Through")
+                    RecordReferenceLink(ref: RecordReference(entity: via.entity, id: via.id))
+                }
+                if let ruleID { Text(ruleID).monospaced().textSelection(.enabled) }
+            }
+            .font(.caption)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 }
