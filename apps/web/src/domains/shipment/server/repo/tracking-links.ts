@@ -1,3 +1,4 @@
+import type { EmailStructuredSignals } from "@cubby/schemas/email-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   ACTIVE_TRACKING_REGISTRATION_STATUSES,
@@ -473,4 +474,87 @@ async function orderShipmentAnchor(
         purchaseId: match.shipment.purchaseId,
       }
     : none;
+}
+
+export async function purchaseCode(db: Database, purchaseId: string) {
+  const [row] = await getDb(db)
+    .select({ shortcode: purchase.shortcode })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", purchaseId)),
+        notDeleted(purchase),
+      ),
+    )
+    .limit(1);
+  return row ? parseShortcodeFor("purchase", row.shortcode) : null;
+}
+
+export async function readTrackingMessage(db: Database, emailId: string) {
+  const [message] = await getDb(db)
+    .select({
+      shortcode: email.shortcode,
+      sender: email.sender,
+      orderKeys: email.orderKeys,
+      signals: email.structuredSignals,
+      orderMailId: email.orderMailId,
+      ledgerPartyId: email.ledgerPartyId,
+    })
+    .from(email)
+    .where(
+      and(eq(email.id, parseEntityId("email", emailId)), notDeleted(email)),
+    )
+    .limit(1);
+  return message;
+}
+
+export async function readDiscoveredTrackingMessage(
+  db: Database,
+  input: { ledgerPartyId: string; orderMailId: string },
+) {
+  const [row] = await getDb(db)
+    .select({
+      id: email.id,
+      signals: email.structuredSignals,
+      receivedAt: email.receivedAt,
+    })
+    .from(email)
+    .where(
+      and(
+        eq(email.orderMailId, input.orderMailId),
+        eq(
+          email.ledgerPartyId,
+          parseEntityId("ledgerParty", input.ledgerPartyId),
+        ),
+        notDeleted(email),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+export async function storeResolvedTracking(
+  db: Database,
+  emailId: string,
+  checksum: string,
+  signals: EmailStructuredSignals,
+  proofs: NonNullable<EmailStructuredSignals["resolvedTracking"]>,
+) {
+  await getDb(db)
+    .update(email)
+    .set({
+      structuredSignals: {
+        ...signals,
+        resolvedTracking: proofs,
+      },
+      updatedAt: sql`${email.updatedAt}`,
+    })
+    .where(
+      and(
+        eq(email.id, parseEntityId("email", emailId)),
+        eq(email.checksum, checksum),
+        eq(email.mailKeysChecksum, checksum),
+        eq(email.structuredSignals, signals),
+        notDeleted(email),
+      ),
+    );
 }

@@ -36,6 +36,7 @@ import {
   type StepContext,
   type StepDriver,
 } from "~/domains/run/server/service/step-driver";
+import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/service/tracking-links";
 import { getAppOrigin } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
@@ -830,7 +831,11 @@ export function maintenanceStepDrivers(
           .uuid()
           .nullable()
           .parse(step.cursor ?? null);
-        const page = await refreshStaleMailKeysPage(db, afterId);
+        const page = await refreshStaleMailKeysPage(
+          db,
+          afterId,
+          registerDiscoveredTrackingLinks,
+        );
         return {
           kind: "progress",
           delta: { done: page.refreshed },

@@ -1,6 +1,7 @@
 import { auditEntitySchema, auditLogActionSchema } from "@cubby/schemas/audit";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   parseEntityId,
   type EmailId,
@@ -680,15 +681,17 @@ async function resolveCarrierOnlyPurchase(
     }
     ${
       input.mirrorOwner &&
-      !input.requiredEmailId &&
-      !input.checkoutId &&
       (!family || family === "USPS") &&
       /^9[0-9]{19,25}$/u.test(number)
         ? sql`
       UNION ALL
       -- A purchased postal label proves direction for a tracking-only mirror.
       -- No carrier inbox, checkout, conflicting receipt or member edit may be overridden.
-      SELECT DISTINCT p.id, true, true
+      SELECT DISTINCT p.id, true,
+        NOT EXISTS (SELECT 1 FROM candidates)
+        AND ${!input.requiredEmailId && !input.checkoutId}::boolean
+        AND NOT EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = ${"shipment:" + input.shipmentId}
+          AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purpose')
       FROM "SourceOrderObservation" so
       JOIN "Purchase" p ON p.id = so."purchaseId" AND p."vendorId" = so."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
@@ -707,7 +710,6 @@ async function resolveCarrierOnlyPurchase(
         AND so.extraction#>>'{candidate,orderId}' = p."orderId"
         AND so.extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
           'lineKind',${expenseLineKindSchema.enum.shipping}::text,'title',${"USPS shipping label " + number}::text))
-        AND NOT EXISTS (SELECT 1 FROM candidates)
         AND NOT EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."entityKind" = ${auditEntitySchema.enum.shipment}
           AND a."entityId" = ${input.shipmentId}::uuid AND a.action = ${auditLogActionSchema.enum.update} AND a.changes ? 'purpose')
         AND NOT EXISTS (SELECT 1 FROM shipment_identity_candidates(

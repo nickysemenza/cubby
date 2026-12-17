@@ -122,7 +122,8 @@ export const emailStructuredSignals = z.object({
   /** A carrier digest that lists only letters or mailpieces, no parcel. */
   letterOnly: z.boolean(),
   trackingLinks: z.array(emailTrackingLinkCandidate).max(20),
-  /** External order tracker evidence. Never treat these as printed mail keys. */
+  trackingIndexVersion: z.literal(2).optional(),
+  /** Order-bound tracker evidence. Never treat these as printed mail keys. */
   resolvedTracking: z
     .array(
       z.object({

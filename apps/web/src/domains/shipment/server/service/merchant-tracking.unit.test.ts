@@ -24,7 +24,10 @@ describe("merchant tracking evidence", () => {
       <img src="https://example.test/shop/trackingimg/FEDEX?tracking_numbers=333333333333&amp;order_number=${order}">`,
       },
     });
-    expect(evidence.trackingKeys).toEqual([{ number, carrier: "FedEx" }]);
+    expect(evidence.trackingKeys).toEqual([]);
+    expect(evidence.structuredSignals.resolvedTracking).toEqual([
+      { order, number, carrier: "FedEx" },
+    ]);
   });
   it("indexes tracking beyond the bounded read, including long USPS links", () => {
     const code = "9400111899223856928499";

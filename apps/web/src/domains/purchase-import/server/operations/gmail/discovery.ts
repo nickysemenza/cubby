@@ -83,7 +83,7 @@ import {
   runPassWorking,
 } from "~/domains/run/server/repo/run-execution";
 import { recordRunProgress } from "~/domains/run/server/repo/run-progress";
-import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/operations/tracking-links";
+import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/service/tracking-links";
 import type { UnparsedError } from "~/lib/error-utils";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -1238,10 +1238,8 @@ export async function saveMailDiscoveryBatch(
       relevance: ports.relevance,
       settleClassifiedLink: settleClassifiedMailLink,
       settleFastPath: settleDiscoveredMailFastPath,
-      // Backfilled history is past its tracking pages' useful life.
-      registerTrackingLinks: page.broad
-        ? undefined
-        : registerDiscoveredTrackingLinks,
+      // A history page can include recent mail. Registration checks each original's age.
+      registerTrackingLinks: registerDiscoveredTrackingLinks,
       storage: ports.storage,
     });
     const scope = claimed.progress.discoveryScope;

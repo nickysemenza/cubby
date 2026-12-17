@@ -10,7 +10,7 @@ import { executeBackgroundJobV4 } from "./dispatch-v4";
 const { pollDueTrackingLinks } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
 }));
-vi.mock("~/domains/shipment/server/operations/tracking-links", () => ({
+vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
   pollDueTrackingLinks,
 }));
 

@@ -342,6 +342,7 @@ export function retainedMailEvidence(
       if (!found.has(key.number)) found.set(key.number, key);
     }
   }
+  const images: NonNullable<EmailStructuredSignals["resolvedTracking"]> = [];
   for (const { src } of compact?.images ?? []) {
     if (
       !/^https:\/\/prod\.narvar\.com\/[^/]+\/trackingimg\/[a-z0-9_-]+\?/iu.test(
@@ -351,13 +352,19 @@ export function retainedMailEvidence(
       continue;
     const url = new URL(src);
     const order = url.searchParams.get("order_number");
-    if (!order || !keys.orderKeys.includes(normalizeOrderKey(order))) continue;
+    if (
+      !order ||
+      url.searchParams.getAll("order_number").length !== 1 ||
+      !keys.orderKeys.includes(normalizeOrderKey(order))
+    )
+      continue;
     for (const raw of url.searchParams
       .getAll("tracking_numbers")
       .flatMap((value) => value.split(","))) {
       const number = trackingIdentityNumber(normalizeTrackingNumber(raw));
       const carrier = carrierFromNumberInContext(number, url.pathname);
-      if (carrier && !found.has(number)) found.set(number, { number, carrier });
+      if (carrier && !found.has(number))
+        images.push({ order: normalizeOrderKey(order), number, carrier });
     }
   }
   return {
@@ -365,14 +372,22 @@ export function retainedMailEvidence(
       (key) => !found.has(normalizeTrackingNumber(key)),
     ),
     trackingKeys: [...found.values()],
-    structuredSignals: extractStructuredSignals({
-      sender: mail.sender ?? mail.content.headers?.from ?? null,
-      subject: mail.subject,
-      html: mail.content.bodyHtml,
-      text,
-      links,
-      receivedDay: mail.receivedAt ? householdLocalDate(mail.receivedAt) : null,
-    }),
+    structuredSignals: {
+      trackingIndexVersion: 2,
+      ...(images.length && images.length <= 50
+        ? { resolvedTracking: images }
+        : {}),
+      ...extractStructuredSignals({
+        sender: mail.sender ?? mail.content.headers?.from ?? null,
+        subject: mail.subject,
+        html: mail.content.bodyHtml,
+        text,
+        links,
+        receivedDay: mail.receivedAt
+          ? householdLocalDate(mail.receivedAt)
+          : null,
+      }),
+    },
   };
 }
 
@@ -419,20 +434,24 @@ export async function readEmailStructuredSignals(
 const MAIL_KEYS_REFRESH_PAGE = 50;
 
 /**
- * Recompute one page of stored keys that went stale while the Email's original
- * is still retained: keyed once, then invalidated (`mailKeysChecksum` no longer
- * the Email's checksum). A change to the key extractor ships a migration that
- * clears `mailKeysChecksum` on the keys it would change; the maintenance pass
- * then rewrites them here instead of waiting for each Email to be read again.
- * Older related mail may have settled before indexing. Include those originals
- * too, leaving unrelated mail lazy and disposed originals untouched.
+ * Refresh stale originals and previously unindexed related mail. Revisit older
+ * shipment notices once per tracking index revision, even at the same checksum.
+ * Only related mail is eligible for external tracking link registration.
  */
 export async function refreshStaleMailKeysPage(
   db: Database,
   afterId: string | null,
+  register?: (
+    db: Database,
+    input: { ledgerPartyId: string; orderMailId: string },
+  ) => Promise<void>,
 ): Promise<{ refreshed: number; nextAfterId: string | null }> {
   const rows = await getDb(db)
-    .select({ id: orderMail.id, ledgerPartyId: orderMail.ledgerPartyId })
+    .select({
+      id: orderMail.id,
+      ledgerPartyId: orderMail.ledgerPartyId,
+      classification: emailTable.classification,
+    })
     .from(emailTable)
     .innerJoin(orderMail, retainedMailJoin)
     .where(
@@ -443,7 +462,14 @@ export async function refreshStaleMailKeysPage(
           isNotNull(emailTable.orderKeys),
           eq(emailTable.classification, "related"),
         ),
-        sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+        or(
+          sql`${emailTable.mailKeysChecksum} IS DISTINCT FROM ${emailTable.checksum}`,
+          and(
+            eq(emailTable.classification, "related"),
+            sql`${emailTable.structuredSignals}->>'trackingIndexVersion' IS NULL`,
+            sql`(${emailTable.subject} ~* '(ship|deliver|track|package|parcel|your way|arriv)' OR ${emailTable.sender} ~* '@(order.homedepot|sendcutsend|mail.route)[.]com')`,
+          ),
+        ),
         isNotNull(orderMail.contentObjectKey),
         eq(orderMail.rawChecksum, emailTable.checksum),
         afterId ? gt(orderMail.id, afterId) : undefined,
@@ -456,7 +482,20 @@ export async function refreshStaleMailKeysPage(
     ledgerPartyIds: [...new Set(rows.map((row) => row.ledgerPartyId))],
     orderMailIds: rows.map((row) => row.id),
   });
-  await readMailEvidenceForMails(db, mails);
+  const indexed = await readMailEvidenceForMails(db, mails);
+  if (register)
+    for (const mail of mails) {
+      if (
+        rows.some(
+          (row) => row.id === mail.id && row.classification === "related",
+        ) &&
+        indexed.get(mail.id)?.structuredSignals.trackingLinks.length
+      )
+        await register(db, {
+          ledgerPartyId: mail.ledgerPartyId,
+          orderMailId: mail.id,
+        });
+    }
   return {
     refreshed: mails.length,
     nextAfterId:
@@ -514,6 +553,7 @@ async function readMailEvidenceForMails(
       row?.orderKeys &&
       row.trackingKeys &&
       signals.success &&
+      signals.data.trackingIndexVersion === 2 &&
       row.checksum === mail.rawChecksum
     ) {
       keys.set(mail.id, {
@@ -524,6 +564,17 @@ async function readMailEvidenceForMails(
       continue;
     }
     const computed = retainedMailEvidence(mail);
+    if (
+      row?.checksum === mail.rawChecksum &&
+      signals.success &&
+      signals.data.resolvedTracking?.length
+    ) {
+      const merged = [
+        ...signals.data.resolvedTracking,
+        ...(computed.structuredSignals.resolvedTracking ?? []),
+      ];
+      computed.structuredSignals.resolvedTracking = merged.slice(0, 50);
+    }
     await getDb(db)
       .update(emailTable)
       .set({
