@@ -1038,7 +1038,9 @@ async function proveOrderHistory(
     },
   );
   message.textContent = {
-    updated: existing ? "Order checks resumed." : "Order checks enabled.",
+    updated: existing
+      ? "Account verified for eligible checks."
+      : "Order checks enabled.",
     enrolled: "This account is already enrolled.",
     limit: "You can enable checks for up to 20 accounts.",
     changed,

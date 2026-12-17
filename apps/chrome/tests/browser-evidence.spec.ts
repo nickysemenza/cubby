@@ -1398,6 +1398,14 @@ for (const legacy of [false, true]) {
         .toEqual([{ kind: "refused", reason: "identity" }]);
       const report = fixture.requests.find((r) => r.action === "report");
       expect(report?.profilePaused).toBe(legacy ? undefined : true);
+      await expect
+        .poll(() =>
+          fixture.harness.worker.evaluate(async () => {
+            const { activity } = await chrome.storage.local.get("activity");
+            return Array.isArray(activity) ? activity[0]?.detail : undefined;
+          }),
+        )
+        .toContain("could not confirm this report");
       expect(
         await fixture.harness.worker.evaluate(
           async (keys) => chrome.storage.local.get(keys),

@@ -1,5 +1,6 @@
 import {
   browserHistoryProfile,
+  previousProfileSites,
   BROWSER_EVIDENCE_APPROVAL_MS,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-repair";
@@ -716,7 +717,10 @@ export async function enabledCarriers(grantId: string) {
   );
 }
 
-export async function orderProfile(grantId: string, site: "amazon" | "ebay") {
+export async function orderProfile(
+  grantId: string,
+  site: (typeof previousProfileSites)[number],
+) {
   const key = site + ":" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
@@ -734,7 +738,7 @@ type PreviousProfile = {
 export type OrderEnrollment = BrowserHistoryProfile | PreviousProfile;
 async function previousProfiles(grantId: string) {
   const profiles: PreviousProfile[] = [];
-  for (const site of ["amazon", "ebay"] as const) {
+  for (const site of previousProfileSites) {
     const digest = await orderProfile(grantId, site);
     if (digest)
       profiles.push({

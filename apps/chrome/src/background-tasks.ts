@@ -72,6 +72,7 @@ import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   orderProfile,
+  orderEnrollments,
   orderHistoryProfiles,
   observedHistoryPages,
   rememberHistoryPage,
@@ -2427,25 +2428,13 @@ async function executeEvidenceClaim(
       stillOwnsTab()
     );
   };
-  const outcome = { acknowledged: false, verified: false };
+  const outcome = { acknowledged: false, verified: false, localNotice: false };
+  let paused = false;
   const report = async (
     result: Exclude<BrowserEvidenceResult, { kind: "carrier_tracking" }>,
     explanation?: string,
   ) => {
-    if (!(await localGrant()) || (!handedOff && !stillOwnsTab())) return;
-    const paused =
-      !!claim.automatic &&
-      result.kind === "refused" &&
-      (result.reason === "permission" ||
-        result.reason === "challenge" ||
-        (!!order && result.reason === "identity"));
-    // Stop the profile even when the network loses the refusal or its acknowledgment.
-    if (paused) {
-      await chrome.storage.local.set({
-        [evidencePauseKey(grantId, scope)]: true,
-      });
-      if (!(await localGrant(true))) return;
-    }
+    if (!(await localGrant(paused)) || (!handedOff && !stillOwnsTab())) return;
     const ack = await exchangeEvidence(connection, grantId, {
       ...lease,
       action: "report",
@@ -2454,7 +2443,27 @@ async function executeEvidenceClaim(
         capabilities.profilePause === true && { profilePaused: true as const }),
       result,
     });
-    if (ack?.action !== "report" || !ack.accepted) return;
+    if (ack?.action !== "report" || !ack.accepted) {
+      if (paused && order && (await localGrant(true))) {
+        const detail =
+          "Order checks paused. Cubby could not confirm this report. Verify the account in Capture settings.";
+        await appendActivity(
+          connection,
+          {
+            key: "evidence:" + claim.run,
+            kind: "background",
+            at: new Date().toISOString(),
+            title: displayDomain(url) + " · " + detail,
+            outcome: "needs_human",
+            detail,
+            entityShortcode: claim.run,
+          },
+          grantId,
+        );
+        outcome.localNotice = true;
+      }
+      return;
+    }
     outcome.acknowledged = true;
     if (!(await localGrant(paused))) return;
     const receipt =
@@ -2471,28 +2480,36 @@ async function executeEvidenceClaim(
       result.kind !== "refused" &&
       (result.kind !== "parcel_page" || !!ack.verifiedStatus);
     const detail =
-      result.kind === "refused" && result.reason === "permission"
-        ? "Check site access in Capture settings."
-        : result.kind === "parcel_page"
-          ? (ack.verifiedStatus?.replaceAll("_", " ") ??
-            "Couldn’t verify the current parcel status")
-          : paused
-            ? order
-              ? "Order checks paused. Open order history, then choose Verify this account."
-              : "Tracking paused. " +
+      paused && order
+        ? "Order checks paused. " +
+          (result.kind === "refused" && result.reason === "permission"
+            ? "Restore site access. "
+            : "") +
+          (ack.retryAfter
+            ? "Verify this account to retry this order after " +
+              new Date(ack.retryAfter).toLocaleTimeString() +
+              "."
+            : "This check ended. Verify this account for future checks.")
+        : result.kind === "refused" && result.reason === "permission"
+          ? "Check site access in Capture settings."
+          : result.kind === "parcel_page"
+            ? (ack.verifiedStatus?.replaceAll("_", " ") ??
+              "Couldn’t verify the current parcel status")
+            : paused
+              ? "Tracking paused. " +
                 (explanation ?? "Check site access") +
                 ". Resume after verification."
-            : result.kind === "refused"
-              ? "Check stopped: " + (explanation ?? result.reason)
-              : result.orderFound
-                ? receipt
-                  ? "Receipt preview"
-                  : "Order found"
-                : scanLimit
-                  ? "History scan limit reached. Order still unresolved."
-                  : result.hasNextPage
-                    ? "Checking more orders"
-                    : "Not found on the pages checked";
+              : result.kind === "refused"
+                ? "Check stopped: " + (explanation ?? result.reason)
+                : result.orderFound
+                  ? receipt
+                    ? "Receipt preview"
+                    : "Order found"
+                  : scanLimit
+                    ? "History scan limit reached. Order still unresolved."
+                    : result.hasNextPage
+                      ? "Checking more orders"
+                      : "Not found on the pages checked";
     await appendActivity(
       connection,
       {
@@ -2542,10 +2559,23 @@ async function executeEvidenceClaim(
     reason: Extract<BrowserEvidenceResult, { kind: "refused" }>["reason"],
     explanation?: string,
   ) => {
+    // Persist the pause before relinquishing the tab or sending the report.
+    if (
+      claim.automatic &&
+      (reason === "challenge" ||
+        reason === "permission" ||
+        (order && reason === "identity"))
+    ) {
+      if (!(await localGrant()) || !stillOwnsTab()) return;
+      await chrome.storage.local.set({
+        [evidencePauseKey(grantId, scope)]: true,
+      });
+      paused = true;
+    }
     if (
       reason === "challenge" &&
       ownedTab !== undefined &&
-      (await localGrant()) &&
+      (await localGrant(paused)) &&
       owns(ownedTab)
     ) {
       const tab = await chrome.tabs.get(ownedTab).catch(() => null);
@@ -2902,13 +2932,18 @@ async function evidenceScope(
   grantId: string,
   state: Awaited<ReturnType<typeof readState>>,
 ) {
-  const profile = await orderProfile(grantId, "amazon");
-  const ebayProfile = await orderProfile(grantId, "ebay");
+  const previous: Partial<
+    Record<`${Parameters<typeof orderProfile>[1]}Profile`, string>
+  > = {};
   const histories = [];
-  for (const entry of await orderHistoryProfiles(grantId)) {
+  for (const entry of await orderEnrollments(grantId)) {
+    if (await evidencePaused(grantId, entry.accountIdentityDigest)) continue;
+    if ("site" in entry) {
+      previous[`${entry.site}Profile`] = entry.accountIdentityDigest;
+      continue;
+    }
     if (
       !isDenied(entry.historyUrl, state) &&
-      !(await evidencePaused(grantId, entry.accountIdentityDigest)) &&
       (await hasHostPermission(entry.historyUrl))
     )
       histories.push({
@@ -2931,14 +2966,7 @@ async function evidenceScope(
     )
       carriers.push(site);
   }
-  const active = async (digest?: string) =>
-    digest && !(await evidencePaused(grantId, digest)) ? digest : undefined;
-  return {
-    histories,
-    carriers,
-    amazonProfile: await active(profile),
-    ebayProfile: await active(ebayProfile),
-  };
+  return { histories, carriers, previous };
 }
 
 function dispatchEvidence(
@@ -2993,7 +3021,7 @@ export async function runAgentCommands(
   const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
   let discoveryDue =
     requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
-  let acknowledged = 0;
+  let reported = 0;
 
   for (let i = 0; i < limit; i += 1) {
     const next = await navigator.locks.request(
@@ -3024,8 +3052,7 @@ export async function runAgentCommands(
           Boolean(
             scope.histories.length ||
             scope.carriers.length ||
-            scope.amazonProfile ||
-            scope.ebayProfile,
+            Object.keys(scope.previous).length,
           );
         const discover = discoveryDue && authorized;
         if (slot !== undefined) busyEvidenceSlots.add(slot);
@@ -3039,8 +3066,7 @@ export async function runAgentCommands(
               : authorized &&
                 scope && {
                   carriers: scope.carriers,
-                  amazonProfile: scope.amazonProfile,
-                  ebayProfile: scope.ebayProfile,
+                  ...scope.previous,
                 }),
           };
           const pendingOnly =
@@ -3109,18 +3135,18 @@ export async function runAgentCommands(
     );
     if (!next) break;
     if (next.kind === "command") {
-      if (next.acknowledged) acknowledged += 1;
+      if (next.acknowledged) reported += 1;
       if (!next.more) break;
       continue;
     }
     const outcome = await next.done;
-    if (outcome?.acknowledged) acknowledged += 1;
+    if (outcome?.acknowledged || outcome?.localNotice) reported += 1;
     if (!outcome?.verified || resumeParcel) break;
     if (next.discover)
       await chrome.storage.local.set({ [lastKey]: Date.now() });
     discoveryDue = false;
   }
-  return acknowledged;
+  return reported;
 }
 
 let burstTimer: ReturnType<typeof setTimeout> | null = null;

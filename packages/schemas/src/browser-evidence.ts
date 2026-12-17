@@ -265,6 +265,18 @@ const browserEvidenceResult = z.discriminatedUnion("kind", [
 export type BrowserEvidenceResult = z.infer<typeof browserEvidenceResult>;
 
 const protocol = z.literal(BROWSER_EVIDENCE_VERSION);
+// The previous protocol named each digest field after its local storage key.
+// Only these historical fields can read an old grant.
+const previousProfileFields = {
+  amazonProfile: identityDigest.optional(),
+  ebayProfile: identityDigest.optional(),
+};
+export const previousProfileSites = Object.keys(previousProfileFields).map(
+  (field) =>
+    field.slice(0, -"Profile".length) as NonNullable<
+      ReturnType<typeof browserEvidenceOrderRetailer>
+    >,
+);
 export const evidenceClaimRequest = z.strictObject({
   action: z.literal("claim"),
   version: protocol,
@@ -272,8 +284,7 @@ export const evidenceClaimRequest = z.strictObject({
   pendingOnly: z.literal(true).optional(),
   parcelLinks: z.literal(true).optional(),
   histories: z.array(historyEnrollment).max(20).optional(),
-  amazonProfile: identityDigest.optional(),
-  ebayProfile: identityDigest.optional(),
+  ...previousProfileFields,
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
   resumeParcel: runShortcode.optional(),
 });
@@ -347,6 +358,7 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     version: protocol,
     accepted: z.boolean(),
     verifiedStatus: browserTrackingStatus.nullable().optional(),
+    retryAfter: z.iso.datetime().optional(),
   }),
   z.strictObject({
     action: z.literal("approve"),

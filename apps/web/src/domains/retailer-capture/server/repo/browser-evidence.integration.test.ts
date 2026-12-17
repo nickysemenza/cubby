@@ -564,7 +564,13 @@ describe("browser evidence acquisition", () => {
         profilePaused: true,
         result: { kind: "refused", reason },
       } as const;
-      expect(await send(report, now)).toMatchObject({ accepted: true });
+      const ack = await send(report, now);
+      expect(ack).toMatchObject({ accepted: true });
+      expect(ack.action === "report" ? ack.retryAfter : null).toBe(
+        next === "30"
+          ? undefined
+          : at(`2026-12-15T18:${next}:00Z`).toISOString(),
+      );
       expect(await send(report, now)).toMatchObject({ accepted: false });
       expect(await send(request, now)).toMatchObject({ claim: null });
       const later = at(`2026-12-15T18:${next}:00Z`);
