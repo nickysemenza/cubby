@@ -386,17 +386,15 @@ async function runSingletonSweepPage(
   }
 }
 
-const sweepContinuation =
-  (kind: SingletonSweepPool) =>
-  (cursor: PageJson | null): BackgroundJobMessage => ({
-    version: 4,
-    kind,
-    cursor,
-  });
-
-const singletonSweep = (pool: SingletonSweepPool) => ({
+const singletonSweep = (pool: SingletonSweepPool, manual = false) => ({
   passName: SWEEP_PASS_NAMES[pool],
-  next: sweepContinuation(pool),
+  next: (cursor: PageJson | null): BackgroundJobMessage => ({
+    version: 4,
+    kind: pool,
+    cursor,
+    // Carry the member request through every page, including across quiet hours.
+    ...(pool === "derived_snapshot" && manual ? { reason: "manual" } : {}),
+  }),
 });
 
 function makeDirectClaim(db: Database): DirectPageClaim {
@@ -642,7 +640,7 @@ async function runScheduledJob(
           null,
           async (claim) =>
             rebuildSnapshotPage(db, await loadDerivedComputes(), null, claim),
-          singletonSweep("derived_snapshot"),
+          singletonSweep("derived_snapshot", manual),
         );
         break;
       default: {
@@ -718,7 +716,7 @@ async function runBackgroundJobV4(
             message.cursor ?? null,
             claim,
           ),
-        singletonSweep("derived_snapshot"),
+        singletonSweep("derived_snapshot", message.reason === "manual"),
       );
       return;
     case "derived_drain": {

@@ -584,13 +584,13 @@ export const { definition, readSchemas } = defineEntityModel(
             kind: "derived",
             sources: [
               { label: "Inventory amount" },
-              { label: "Current product price and unit mappings" },
+              { label: "Acquisition costs and unit mappings" },
             ],
           },
           explanation: {
             ruleId: "inventory.valuation",
             description:
-              "Published from the inventory amount and its product's conversion graph. The unit price uses the manually entered valuation price when set, otherwise the expense-derived acquisition price. A manual valuation price can record replacement cost.",
+              "Cubby values the remaining quantity using its receipt, then the average paid for this product, then its share of a purchased kit. A manual price estimates replacement cost separately.",
             resolver: "productValuation",
             readPath: "valuation",
             sourceDependencies: [
