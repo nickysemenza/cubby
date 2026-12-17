@@ -7,15 +7,20 @@
  *   distinct affected `(subject, channel, slot)` keys from transition tables,
  *   sorts them by their 64-bit advisory lock key ascending, acquires every
  *   slot's transaction advisory lock in that global order, and refreshes each
- *   slot unconditionally via `ON CONFLICT (subject, channel, slot) DO UPDATE`.
+ *   slot unconditionally via `UPDATE`-then-`INSERT ... ON CONFLICT DO UPDATE`.
+ * - For `INSERT ... ON CONFLICT DO UPDATE` statements, PostgreSQL executes
+ *   `BEFORE INSERT`, then `AFTER UPDATE`, then `AFTER INSERT`. Tracking insert
+ *   depth in transaction-local GUCs lets `AFTER UPDATE` defer its affected
+ *   slots to `AFTER INSERT` so the entire upsert acquires all updated and
+ *   inserted slot locks in ONE globally sorted pass (eliminating opposing
+ *   upsert deadlocks).
  * - Because `"DecisionCurrentState"."decisionId"` holds no FK constraint back
  *   to `"Decision"(id)`, refreshing a slot after deleting its winner never
  *   takes a `FOR KEY SHARE` lock on a runner-up row that a concurrent
  *   transaction may already be deleting.
- * - Unconditional `ON CONFLICT DO UPDATE` (and `DELETE` when empty) touches the
- *   slot's `"DecisionCurrentState"` tuple even on losing inserts, fencing
- *   `REPEATABLE READ` transactions with `40001` instead of committing stale
- *   projection state.
+ * - `AFTER TRUNCATE` executes `TRUNCATE TABLE "DecisionCurrentState"` (rather
+ *   than MVCC `DELETE`) so a `REPEATABLE READ` truncate never leaves behind
+ *   concurrently committed projection rows.
  */
 export function decisionCurrentStateDdl(): string {
   return `CREATE OR REPLACE FUNCTION decision_current_state_slot_lock_key(
@@ -96,18 +101,42 @@ BEGIN
   END IF;
 END $$;
 
+CREATE OR REPLACE FUNCTION decision_current_state_before_insert() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  depth integer := coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 0);
+BEGIN
+  PERFORM set_config('cubby.decision_insert_depth', (depth + 1)::text, true);
+  RETURN NULL;
+END $$;
+
 CREATE OR REPLACE FUNCTION decision_current_state_after_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  depth integer := greatest(
+    coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 1) - 1,
+    0
+  );
+  pending jsonb := '[]'::jsonb;
   rec record;
 BEGIN
+  PERFORM set_config('cubby.decision_insert_depth', depth::text, true);
+  IF depth = 0 THEN
+    pending := coalesce(nullif(current_setting('cubby.decision_pending_slots', true), '')::jsonb, '[]'::jsonb);
+    PERFORM set_config('cubby.decision_pending_slots', '[]', true);
+  END IF;
   FOR rec IN
     SELECT DISTINCT
       subject,
       channel,
       slot,
       decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
-    FROM new_rows
+    FROM (
+      SELECT subject, channel, slot FROM new_rows
+      UNION
+      SELECT elem->>'s' AS subject, elem->>'c' AS channel, elem->>'k' AS slot
+      FROM jsonb_array_elements(pending) AS elem
+    ) affected
     ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
   LOOP
     PERFORM pg_advisory_xact_lock(rec.lock_key);
@@ -118,7 +147,12 @@ BEGIN
       channel,
       slot,
       decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
-    FROM new_rows
+    FROM (
+      SELECT subject, channel, slot FROM new_rows
+      UNION
+      SELECT elem->>'s' AS subject, elem->>'c' AS channel, elem->>'k' AS slot
+      FROM jsonb_array_elements(pending) AS elem
+    ) affected
     ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
   LOOP
     PERFORM decision_current_state_refresh_slot(rec.subject, rec.channel, rec.slot);
@@ -129,8 +163,23 @@ END $$;
 CREATE OR REPLACE FUNCTION decision_current_state_after_update() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  depth integer := coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 0);
+  pending jsonb;
+  extra jsonb;
   rec record;
 BEGIN
+  IF depth > 0 THEN
+    pending := coalesce(nullif(current_setting('cubby.decision_pending_slots', true), '')::jsonb, '[]'::jsonb);
+    SELECT coalesce(jsonb_agg(jsonb_build_object('s', subject, 'c', channel, 'k', slot)), '[]'::jsonb)
+    INTO extra
+    FROM (
+      SELECT subject, channel, slot FROM old_rows
+      UNION
+      SELECT subject, channel, slot FROM new_rows
+    ) affected;
+    PERFORM set_config('cubby.decision_pending_slots', (pending || extra)::text, true);
+    RETURN NULL;
+  END IF;
   FOR rec IN
     SELECT DISTINCT
       subject,
@@ -197,9 +246,13 @@ END $$;
 CREATE OR REPLACE FUNCTION decision_current_state_after_truncate() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  DELETE FROM "DecisionCurrentState";
+  TRUNCATE TABLE "DecisionCurrentState";
   RETURN NULL;
 END $$;
+
+CREATE OR REPLACE TRIGGER "Decision_current_state_before_insert"
+  BEFORE INSERT ON "Decision"
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_before_insert();
 
 CREATE OR REPLACE TRIGGER "Decision_current_state_insert"
   AFTER INSERT ON "Decision"

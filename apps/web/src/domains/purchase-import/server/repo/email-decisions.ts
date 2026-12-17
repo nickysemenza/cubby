@@ -400,28 +400,30 @@ export async function listEmailDecisions(
     const keyBranches = enabledKinds.map((kind) =>
       keyBuilders[kind](scope, input.reviewStatus, viewerParties, branchLimit),
     );
-    const countNeedsReviews =
-      enabledKinds.includes("email_relevance") || input.reviewStatus !== "all";
 
-    const total = await client.execute<{ count: number }>(sql`
-      ${countNeedsReviews ? sql`WITH ${memberReviewsCtes}` : sql``}
-      SELECT COALESCE(SUM(cnt), 0)::int AS count
-      FROM (${sql.join(countBranches, sql` UNION ALL `)}) counts
-    `);
-    const rows = await client.execute<{
-      id: string;
-      records: unknown;
-      kind: string;
-      judgment: unknown;
-      checksum: string | null;
-      fingerprint: string | null;
-      createdAt: string | Date;
-      reviewedAt: string | Date | null;
-      verdict: unknown;
-      applicationVerified: boolean;
+    // Execute totalCount and hydrated page in one SQL statement so both share a
+    // single MVCC snapshot even when invoked inside a caller's READ COMMITTED transaction.
+    const [page] = await client.execute<{
+      totalCount: number;
+      items: Array<{
+        id: string;
+        records: unknown;
+        kind: string;
+        judgment: unknown;
+        checksum: string | null;
+        fingerprint: string | null;
+        createdAt: string | Date;
+        reviewedAt: string | Date | null;
+        verdict: unknown;
+        applicationVerified: boolean;
+      }>;
     }>(
       sql`
         WITH ${memberReviewsCtes},
+        total_count AS MATERIALIZED (
+          SELECT COALESCE(SUM(cnt), 0)::int AS count
+          FROM (${sql.join(countBranches, sql` UNION ALL `)}) counts
+        ),
         page_keys AS MATERIALIZED (
           SELECT id, "rowId", kind, "createdAt"
           FROM (${sql.join(keyBranches, sql` UNION ALL `)}) combined
@@ -484,36 +486,43 @@ export async function listEmailDecisions(
             }
           LEFT JOIN "RunOperation" op
             ON pk.kind = ${"mail_import_outcome"} AND op.id = pk."rowId"
+        ),
+        page_rows AS (
+          SELECT
+            h.id,
+            h.kind,
+            h.judgment,
+            h."createdAt",
+            h.fingerprint,
+            h.checksum,
+            h."applicationVerified",
+            h.verdict,
+            h."reviewedAt",
+            ARRAY(
+              SELECT jsonb_build_object('entity', e.kind, 'id', e.shortcode)
+              FROM jsonb_array_elements(h.refs) WITH ORDINALITY ref(value, position)
+              JOIN "Entity" e ON e.kind = ref.value->>'entity' AND e.id = (ref.value->>'id')::uuid
+              WHERE e.shortcode IS NOT NULL ORDER BY ref.position
+            ) AS records
+          FROM hydrated h
         )
         SELECT
-          h.id,
-          h.kind,
-          h.judgment,
-          h."createdAt",
-          h.fingerprint,
-          h.checksum,
-          h."applicationVerified",
-          h.verdict,
-          h."reviewedAt",
-          ARRAY(
-            SELECT jsonb_build_object('entity', e.kind, 'id', e.shortcode)
-            FROM jsonb_array_elements(h.refs) WITH ORDINALITY ref(value, position)
-            JOIN "Entity" e ON e.kind = ref.value->>'entity' AND e.id = (ref.value->>'id')::uuid
-            WHERE e.shortcode IS NOT NULL ORDER BY ref.position
-          ) AS records
-        FROM hydrated h
-        ORDER BY h."createdAt" DESC, h.id DESC
+          (SELECT count FROM total_count) AS "totalCount",
+          COALESCE(
+            (SELECT jsonb_agg(to_jsonb(r) ORDER BY r."createdAt" DESC, r.id DESC) FROM page_rows r),
+            '[]'::jsonb
+          ) AS items
       `,
       "objects",
     );
-    const items = rows.map((row) => ({
+    const items = (page?.items ?? []).map((row) => ({
       ...row,
       createdAt: new Date(row.createdAt).toISOString(),
       reviewedAt: row.reviewedAt
         ? new Date(row.reviewedAt).toISOString()
         : null,
     }));
-    const totalCount = total.rows[0]?.count ?? 0;
+    const totalCount = page?.totalCount ?? 0;
     return emailDecisionsOut.parse({
       items,
       totalCount,

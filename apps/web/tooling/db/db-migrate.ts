@@ -282,12 +282,14 @@ async function lockPendingTables(
 async function withLockDiagnostics(
   db: NodePgDatabase,
   migratePending: Parameters<NodePgDatabase["transaction"]>[0],
+  options: { remainingBudgetMs: () => number; timeoutMs: number },
 ) {
   const stop = new AbortController();
   let sample: Promise<void> | undefined;
   let blockers: object[] = [];
   let diagnosticError: unknown;
   let contention = false;
+  let timedOut = false;
   async function observe(pid: number) {
     while (!stop.signal.aborted) {
       await delay(5000, undefined, { signal: stop.signal });
@@ -304,21 +306,66 @@ async function withLockDiagnostics(
       if (snapshot.length) blockers = snapshot;
     }
   }
-  try {
-    await db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ pid: number }>(
-        sql`SELECT pg_backend_pid() AS pid`,
+  const budgetMs = options.remainingBudgetMs();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(
+        new Error(
+          `Migration timed out after ${options.timeoutMs}ms overall budget.`,
+        ),
       );
-      if (rows[0])
-        sample = observe(rows[0].pid).catch((error: unknown) => {
-          if (!stop.signal.aborted) diagnosticError = error;
-        });
-      await migratePending(tx);
-    });
+    }, budgetMs);
+  });
+  const txPromise = db.transaction(async (tx) => {
+    // Pool checkout + BEGIN succeeded: clear the checkout timer so server-side
+    // statement_timeout / transaction_timeout cancel cleanly and Drizzle's
+    // ROLLBACK finishes before rejecting the caller.
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (timedOut) {
+      throw new Error(
+        `Migration timed out after ${options.timeoutMs}ms overall budget.`,
+      );
+    }
+    const initialRemainingMs = options.remainingBudgetMs();
+    await tx.execute(
+      sql.raw(
+        `SET LOCAL lock_timeout = '${Math.min(2_000, initialRemainingMs)}ms'`,
+      ),
+    );
+    await tx.execute(
+      sql.raw(`SET LOCAL statement_timeout = '${initialRemainingMs}ms'`),
+    );
+    await tx.execute(
+      sql.raw(
+        `SET LOCAL transaction_timeout = '${initialRemainingMs + 250}ms'`,
+      ),
+    );
+    const { rows } = await tx.execute<{ pid: number }>(
+      sql`SELECT pg_backend_pid() AS pid`,
+    );
+    if (rows[0])
+      sample = observe(rows[0].pid).catch((error: unknown) => {
+        if (!stop.signal.aborted) diagnosticError = error;
+      });
+    await migratePending(tx);
+  });
+  // If pool checkout times out first, avoid an unhandled rejection when txPromise
+  // later resolves/rejects upon client release.
+  txPromise.catch(() => {
+    // SILENT: timeoutPromise already rejected the caller; rollback finishes in background.
+  });
+  try {
+    await Promise.race([txPromise, timeoutPromise]);
   } catch (error) {
     contention = isLockContention(error);
     throw error;
   } finally {
+    if (timer) clearTimeout(timer);
     stop.abort();
     await sample;
     if (contention)
@@ -361,7 +408,9 @@ export async function flushDeferredConstraints(
     FROM pg_constraint c
     JOIN pg_namespace n ON n.oid = c.connamespace
     WHERE c.condeferrable
-      AND n.nspname = ANY(current_schemas(false))
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_temp_%'
+      AND n.nspname NOT LIKE 'pg_toast%'
       AND has_schema_privilege(n.oid, 'USAGE')
     GROUP BY n.nspname, c.conname
     ORDER BY 1`);
@@ -429,132 +478,118 @@ export async function migrateDatabase(
   await retryWithBackoff(
     () => {
       remainingBudgetMs();
-      return withLockDiagnostics(db, async (tx) => {
-        const initialRemainingMs = remainingBudgetMs();
-        await tx.execute(
-          sql.raw(
-            `SET LOCAL lock_timeout = '${Math.min(2_000, initialRemainingMs)}ms'`,
-          ),
-        );
-        await tx.execute(
-          sql.raw(`SET LOCAL statement_timeout = '${initialRemainingMs}ms'`),
-        );
-        // Keep transaction_timeout slightly past statement_timeout so a single
-        // long statement cancels cleanly with 57014 (without dropping the
-        // session) while multi-statement or idle loops still hit the hard
-        // server-side transaction cap.
-        await tx.execute(
-          sql.raw(
-            `SET LOCAL transaction_timeout = '${initialRemainingMs + 250}ms'`,
-          ),
-        );
-        const applied = new Set(
-          await assertMigrationBookkeeping(tx, migrations, migrationsFolder),
-        );
-        if (
-          migrations
-            .slice(boundary + 1)
-            .some((entry) => applied.has(entry.name))
-        )
-          throw new Error(
-            `Refusing to migrate: database is already beyond --through=${options.through}. No migrations were applied.`,
+      return withLockDiagnostics(
+        db,
+        async (tx) => {
+          const applied = new Set(
+            await assertMigrationBookkeeping(tx, migrations, migrationsFolder),
           );
-        await ensureDbExtensions(tx);
-        // SAFETY: the native migrator accepts the node-postgres transaction HKT.
-        const migrationDb = tx as Parameters<typeof migrate>[1];
-        await migrate(
-          migrations.filter((entry) => applied.has(entry.name)),
-          migrationDb,
-          { migrationsFolder },
-        );
-        const pending = migrations
-          .slice(0, boundary + 1)
-          .filter((entry) => !applied.has(entry.name));
-        if (!pending.length) return;
-        const lateIndexDrops = pending
-          .flatMap((entry) => entry.sql)
-          .filter((statement) =>
-            statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
-          );
-        for (const statement of lateIndexDrops) {
           if (
-            !new RegExp(
-              String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
-              "i",
-            ).test(statement)
+            migrations
+              .slice(boundary + 1)
+              .some((entry) => applied.has(entry.name))
           )
             throw new Error(
-              "A late index drop must contain one DROP INDEX statement.",
+              `Refusing to migrate: database is already beyond --through=${options.through}. No migrations were applied.`,
             );
-        }
-        // Background work touches these tables continuously, so a short wait
-        // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
-        // new lockers and is granted once the in-flight statements finish.
-        // Tighten timeouts to the remaining monotonic budget before pending DDL.
-        const pendingRemainingMs = remainingBudgetMs();
-        await tx.execute(
-          sql.raw(
-            `SET LOCAL lock_timeout = '${Math.min(PENDING_LOCK_TIMEOUT_MS, pendingRemainingMs)}ms'`,
-          ),
-        );
-        await tx.execute(
-          sql.raw(`SET LOCAL statement_timeout = '${pendingRemainingMs}ms'`),
-        );
-        await tx.execute(
-          sql.raw(
-            `SET LOCAL transaction_timeout = '${pendingRemainingMs + 250}ms'`,
-          ),
-        );
-        await lockPendingTables(
-          tx,
-          pending
-            .flatMap((migration) => migration.sql)
-            .filter((statement) => !lateIndexDrops.includes(statement)),
-        );
-        for (const migration of pending) {
-          for (const source of migration.sql) {
-            if (lateIndexDrops.includes(source)) continue;
-            remainingBudgetMs();
-            const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
-            if (source.includes("-- cubby:outside-transaction")) {
-              const { rows } = await tx.execute<{ name: string }>(sql`
+          await ensureDbExtensions(tx);
+          // SAFETY: the native migrator accepts the node-postgres transaction HKT.
+          const migrationDb = tx as Parameters<typeof migrate>[1];
+          await migrate(
+            migrations.filter((entry) => applied.has(entry.name)),
+            migrationDb,
+            { migrationsFolder },
+          );
+          const pending = migrations
+            .slice(0, boundary + 1)
+            .filter((entry) => !applied.has(entry.name));
+          if (!pending.length) return;
+          const lateIndexDrops = pending
+            .flatMap((entry) => entry.sql)
+            .filter((statement) =>
+              statement.trimStart().startsWith("-- cubby:late-index-drop\n"),
+            );
+          for (const statement of lateIndexDrops) {
+            if (
+              !new RegExp(
+                String.raw`^\s*-- cubby:late-index-drop\s+DROP INDEX ${NAME};\s*$`,
+                "i",
+              ).test(statement)
+            )
+              throw new Error(
+                "A late index drop must contain one DROP INDEX statement.",
+              );
+          }
+          // Background work touches these tables continuously, so a short wait
+          // never finds them idle. A queued ACCESS EXCLUSIVE request holds back
+          // new lockers and is granted once the in-flight statements finish.
+          // Tighten timeouts to the remaining monotonic budget before pending DDL.
+          const pendingRemainingMs = remainingBudgetMs();
+          await tx.execute(
+            sql.raw(
+              `SET LOCAL lock_timeout = '${Math.min(PENDING_LOCK_TIMEOUT_MS, pendingRemainingMs)}ms'`,
+            ),
+          );
+          await tx.execute(
+            sql.raw(`SET LOCAL statement_timeout = '${pendingRemainingMs}ms'`),
+          );
+          await tx.execute(
+            sql.raw(
+              `SET LOCAL transaction_timeout = '${pendingRemainingMs + 250}ms'`,
+            ),
+          );
+          await lockPendingTables(
+            tx,
+            pending
+              .flatMap((migration) => migration.sql)
+              .filter((statement) => !lateIndexDrops.includes(statement)),
+          );
+          for (const migration of pending) {
+            for (const source of migration.sql) {
+              if (lateIndexDrops.includes(source)) continue;
+              remainingBudgetMs();
+              const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
+              if (source.includes("-- cubby:outside-transaction")) {
+                const { rows } = await tx.execute<{ name: string }>(sql`
               SELECT c.relname AS name FROM pg_index i
               JOIN pg_class c ON c.oid = i.indexrelid
               JOIN pg_namespace n ON n.oid = c.relnamespace
               WHERE NOT i.indisvalid AND n.nspname = current_schema()`);
-              for (const { name } of rows)
-                if (statement.includes(`"${name}"`))
-                  await tx.execute(
-                    sql.raw(`DROP INDEX "${name.replaceAll('"', '""')}"`),
-                  );
+                for (const { name } of rows)
+                  if (statement.includes(`"${name}"`))
+                    await tx.execute(
+                      sql.raw(`DROP INDEX "${name.replaceAll('"', '""')}"`),
+                    );
+              }
+              let remaining: boolean;
+              do {
+                remainingBudgetMs();
+                const result = await tx.execute<{ remaining: boolean }>(
+                  sql.raw(statement),
+                );
+                remaining = source.includes("-- cubby:repeat-batch")
+                  ? z.object({ remaining: z.boolean() }).parse(result.rows[0])
+                      .remaining
+                  : false;
+              } while (remaining);
             }
-            let remaining: boolean;
-            do {
-              remainingBudgetMs();
-              const result = await tx.execute<{ remaining: boolean }>(
-                sql.raw(statement),
-              );
-              remaining = source.includes("-- cubby:repeat-batch")
-                ? z.object({ remaining: z.boolean() }).parse(result.rows[0])
-                    .remaining
-                : false;
-            } while (remaining);
+            remainingBudgetMs();
+            await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
+          VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
+            // Flush deferred constraint triggers between migrations so a later
+            // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006,
+            // then restore those exact constraints back to DEFERRED.
+            await flushDeferredConstraints(tx);
+            remainingBudgetMs();
+          }
+          for (const statement of lateIndexDrops.sort()) {
+            remainingBudgetMs();
+            await tx.execute(sql.raw(statement));
           }
           remainingBudgetMs();
-          await tx.execute(sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at, name)
-          VALUES (${migration.hash}, ${migration.folderMillis}, ${migration.name})`);
-          // Flush deferred constraint triggers between migrations so a later
-          // migration's CREATE INDEX / ALTER TABLE never trips SQLSTATE 55006,
-          // then restore those exact constraints back to DEFERRED.
-          await flushDeferredConstraints(tx);
-          remainingBudgetMs();
-        }
-        for (const statement of lateIndexDrops.sort()) {
-          remainingBudgetMs();
-          await tx.execute(sql.raw(statement));
-        }
-        remainingBudgetMs();
-      });
+        },
+        { remainingBudgetMs, timeoutMs },
+      );
     },
     {
       delayFor: (outcome, attempt) => {

@@ -78,18 +78,42 @@ BEGIN
   END IF;
 END $$;
 --> statement-breakpoint
+CREATE OR REPLACE FUNCTION decision_current_state_before_insert() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  depth integer := coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 0);
+BEGIN
+  PERFORM set_config('cubby.decision_insert_depth', (depth + 1)::text, true);
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION decision_current_state_after_insert() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  depth integer := greatest(
+    coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 1) - 1,
+    0
+  );
+  pending jsonb := '[]'::jsonb;
   rec record;
 BEGIN
+  PERFORM set_config('cubby.decision_insert_depth', depth::text, true);
+  IF depth = 0 THEN
+    pending := coalesce(nullif(current_setting('cubby.decision_pending_slots', true), '')::jsonb, '[]'::jsonb);
+    PERFORM set_config('cubby.decision_pending_slots', '[]', true);
+  END IF;
   FOR rec IN
     SELECT DISTINCT
       subject,
       channel,
       slot,
       decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
-    FROM new_rows
+    FROM (
+      SELECT subject, channel, slot FROM new_rows
+      UNION
+      SELECT elem->>'s' AS subject, elem->>'c' AS channel, elem->>'k' AS slot
+      FROM jsonb_array_elements(pending) AS elem
+    ) affected
     ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
   LOOP
     PERFORM pg_advisory_xact_lock(rec.lock_key);
@@ -100,7 +124,12 @@ BEGIN
       channel,
       slot,
       decision_current_state_slot_lock_key(subject, channel, slot) AS lock_key
-    FROM new_rows
+    FROM (
+      SELECT subject, channel, slot FROM new_rows
+      UNION
+      SELECT elem->>'s' AS subject, elem->>'c' AS channel, elem->>'k' AS slot
+      FROM jsonb_array_elements(pending) AS elem
+    ) affected
     ORDER BY lock_key ASC, subject ASC, channel ASC, slot ASC
   LOOP
     PERFORM decision_current_state_refresh_slot(rec.subject, rec.channel, rec.slot);
@@ -111,8 +140,23 @@ END $$;
 CREATE OR REPLACE FUNCTION decision_current_state_after_update() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
+  depth integer := coalesce(nullif(current_setting('cubby.decision_insert_depth', true), '')::integer, 0);
+  pending jsonb;
+  extra jsonb;
   rec record;
 BEGIN
+  IF depth > 0 THEN
+    pending := coalesce(nullif(current_setting('cubby.decision_pending_slots', true), '')::jsonb, '[]'::jsonb);
+    SELECT coalesce(jsonb_agg(jsonb_build_object('s', subject, 'c', channel, 'k', slot)), '[]'::jsonb)
+    INTO extra
+    FROM (
+      SELECT subject, channel, slot FROM old_rows
+      UNION
+      SELECT subject, channel, slot FROM new_rows
+    ) affected;
+    PERFORM set_config('cubby.decision_pending_slots', (pending || extra)::text, true);
+    RETURN NULL;
+  END IF;
   FOR rec IN
     SELECT DISTINCT
       subject,
@@ -179,9 +223,13 @@ END $$;
 CREATE OR REPLACE FUNCTION decision_current_state_after_truncate() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  DELETE FROM "DecisionCurrentState";
+  TRUNCATE TABLE "DecisionCurrentState";
   RETURN NULL;
 END $$;
+--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "Decision_current_state_before_insert"
+  BEFORE INSERT ON "Decision"
+  FOR EACH STATEMENT EXECUTE FUNCTION decision_current_state_before_insert();
 --> statement-breakpoint
 CREATE OR REPLACE TRIGGER "Decision_current_state_insert"
   AFTER INSERT ON "Decision"
@@ -238,11 +286,12 @@ CREATE OR REPLACE TRIGGER "ShipmentSourceCapture_derived_capture_delete"
   REFERENCING OLD TABLE AS derived_old
   FOR EACH STATEMENT EXECUTE FUNCTION derived_capture('{"checksum","emailId","searchText","shopOrderId","source"}', '{}', '{}');
 --> statement-breakpoint
-INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, "dirtyAt")
 SELECT
-  'purchase.readSnapshot',
+  'table:Purchase',
   prs."purchaseId",
   'update',
+  ARRAY['purchaserOverrideId']::text[],
   now()
 FROM "PurchaseReadSnapshot" prs
 JOIN "Purchase" p ON p.id = prs."purchaseId" AND p."deletedAt" IS NULL
@@ -259,5 +308,8 @@ WHERE prs."hasEmail" IS DISTINCT FROM EXISTS (
     )
 )
 ON CONFLICT (compute, "entityId") DO UPDATE SET
-  op = 'update',
-  "dirtyAt" = now();
+  columns = CASE
+    WHEN "DerivedDirtyTarget".columns IS NULL THEN NULL
+    ELSE ARRAY(SELECT DISTINCT c FROM unnest("DerivedDirtyTarget".columns || EXCLUDED.columns) c)
+  END,
+  "dirtyAt" = LEAST("DerivedDirtyTarget"."dirtyAt", EXCLUDED."dirtyAt");

@@ -831,6 +831,81 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         stored: null,
         live: null,
       });
+
+      // Restore proof1's searchText so seller resolves again, then supersede proof1's observation!
+      await q
+        .update(shipmentSourceCapture)
+        .set({
+          searchText:
+            "FEDEX:APACKAGEFROMACMEGOODSWASDELIVEREDFEDEX.COM/T/100000000001/",
+        })
+        .where(eq(shipmentSourceCapture.id, proof1.cap.id));
+      await drainDerivedRefreshFrontier(db);
+      expect(await readSeller(peer.sh.id)).toEqual({
+        stored: seller.id,
+        live: seller.id,
+      });
+
+      // Supersede proof1's FedEx observation with a non-FedEx observation without editing the FedEx capture or bridge row!
+      const [obsRow] = await q
+        .select({
+          id: shipmentObservation.id,
+          sourcePackageId: shipmentObservation.sourcePackageId,
+        })
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.shipmentId, proof1.sh.id))
+        .limit(1);
+      const nonFedexSourceKey = `syn:other:${randomUUID()}`;
+      const [otherCap] = await q
+        .insert(shipmentSourceCapture)
+        .values({
+          sourceKey: nonFedexSourceKey,
+          source: {
+            kind: "sms_message",
+            externalKey: "msg-non-fedex-replacement",
+            sender: "99999",
+            sentAt: { kind: "date", value: "2026-06-10" },
+            capturedAt: "2026-06-10T11:00:00.000Z",
+            content: "Non-FedEx replacement event",
+          },
+          checksum: "chk-non-fedex-replacement",
+          actorUserId: ctx.actor.userId,
+          searchText: "OTHERCARRIEREVENT",
+        })
+        .returning({ id: shipmentSourceCapture.id });
+      const [replacementObs] = await q
+        .insert(shipmentObservation)
+        .values({
+          shipmentId: proof1.sh.id,
+          sourceCaptureId: otherCap!.id,
+          sourceKey: nonFedexSourceKey,
+          sourcePackageId: obsRow!.sourcePackageId,
+          occurrenceKey: "occ-replacement-1",
+          fingerprint: "fp-replacement-1",
+          event: {
+            sourceEventKey: null,
+            kind: "delivered",
+            time: { kind: "date", value: "2026-06-10" },
+            timeBasis: "stated_event",
+            rawStatus: "Delivered",
+            location: null,
+            carrierId: null,
+            carrierName: null,
+            trackingNumber: "100000000001",
+          },
+          firstSeenAt: new Date("2026-06-10T11:00:00Z"),
+          lastSeenAt: new Date("2026-06-10T11:00:00Z"),
+        })
+        .returning({ id: shipmentObservation.id });
+      await q
+        .update(shipmentObservation)
+        .set({ supersededById: replacementObs!.id })
+        .where(eq(shipmentObservation.id, obsRow!.id));
+      await drainDerivedRefreshFrontier(db);
+      expect(await readSeller(peer.sh.id)).toEqual({
+        stored: null,
+        live: null,
+      });
     });
   });
 
@@ -1239,12 +1314,11 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         emailId: staleUnsettled.id,
         normalizedNumber: "1Z999AA10123456784",
       });
-      const cursor = await dirtyUnsettledEmailsForLinkedShipmentsPage(
-        db,
-        null,
-        { limit: 1 },
-      );
-      expect(cursor).toBe(staleUnsettled.id);
+      const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(db, null, {
+        limit: 1,
+      });
+      expect(page.emailIds).toEqual([staleUnsettled.id]);
+      expect(page.nextAfter).toBe(staleUnsettled.id);
     });
   });
 
@@ -1379,6 +1453,122 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         expect(await canonicalWinner(db, subject, channel, slot)).toBeNull();
       } finally {
         await Promise.all([setup.end(), t1.end(), t2.end()]);
+      }
+    });
+
+    it("serializes opposing multi-row ON CONFLICT DO UPDATE upserts without deadlock and handles update-only upserts", async () => {
+      const slotA = `upsert-a-${randomUUID()}`;
+      const slotB = `upsert-b-${randomUUID()}`;
+      const subject = `product:${randomUUID()}`;
+      const channel = "assignment";
+      const seedA = randomUUID();
+      const seedB = randomUUID();
+
+      const setup = new Client({ connectionString: ctx.databaseUrl });
+      const t1 = new Client({ connectionString: ctx.databaseUrl });
+      const t2 = new Client({ connectionString: ctx.databaseUrl });
+      await Promise.all([setup.connect(), t1.connect(), t2.connect()]);
+      try {
+        await setup.query(
+          `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES
+             ($1::uuid, $3, $4, $5, $5, 'set', '"init-a"'::jsonb, 'agent', '2026-06-01T00:00:00Z'),
+             ($2::uuid, $3, $4, $6, $6, 'set', '"init-b"'::jsonb, 'agent', '2026-06-01T00:00:00Z')`,
+          [seedA, seedB, subject, channel, slotA, slotB],
+        );
+
+        // Update-only ON CONFLICT DO UPDATE (0 inserted rows, 1 updated row) must still flush pending slots!
+        await setup.query(
+          `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES ($1::uuid, $2, $3, $4, $4, 'set', '"updated-only"'::jsonb, 'agent', '2026-06-02T00:00:00Z')
+           ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, at = EXCLUDED.at`,
+          [seedA, subject, channel, slotA],
+        );
+        const db = getDb(ctx.db);
+        expect(
+          (await projectedWinner(db, subject, channel, slotA))?.value,
+        ).toBe("updated-only");
+
+        // Opposing multi-row upserts: T1 updates seedA (slot A) + inserts slot B;
+        // T2 updates seedB (slot B) + inserts slot A.
+        for (let round = 0; round < 10; round++) {
+          const ts = new Date(
+            Date.parse("2026-06-05T00:00:00Z") + round * 1000,
+          ).toISOString();
+          const r1 = t1.query(
+            `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+             VALUES
+               ($1::uuid, $2, $3, $4, $4, 'set', $6::jsonb, 'agent', $7::timestamp),
+               (gen_random_uuid(), $2, $3, $5, $5, 'set', $6::jsonb, 'agent', $7::timestamp)
+             ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, at = EXCLUDED.at`,
+            [
+              seedA,
+              subject,
+              channel,
+              slotA,
+              slotB,
+              JSON.stringify(`t1-${round}`),
+              ts,
+            ],
+          );
+          const r2 = t2.query(
+            `INSERT INTO "Decision" (id, subject, channel, slot, field, kind, value, "actorKind", at)
+             VALUES
+               ($1::uuid, $2, $3, $5, $5, 'set', $6::jsonb, 'agent', $7::timestamp),
+               (gen_random_uuid(), $2, $3, $4, $4, 'set', $6::jsonb, 'agent', $7::timestamp)
+             ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, at = EXCLUDED.at`,
+            [
+              seedB,
+              subject,
+              channel,
+              slotA,
+              slotB,
+              JSON.stringify(`t2-${round}`),
+              ts,
+            ],
+          );
+          await Promise.all([r1, r2]);
+        }
+
+        for (const s of [slotA, slotB]) {
+          expect(await projectedWinner(db, subject, channel, s)).toEqual(
+            await canonicalWinner(db, subject, channel, s),
+          );
+        }
+      } finally {
+        await Promise.all([setup.end(), t1.end(), t2.end()]);
+      }
+    });
+
+    it("clears DecisionCurrentState completely on TRUNCATE Decision even under REPEATABLE READ", async () => {
+      const subject = `product:${randomUUID()}`;
+      const channel = "assignment";
+      const slot = "rr-truncate-slot";
+      const t1 = new Client({ connectionString: ctx.databaseUrl });
+      const t2 = new Client({ connectionString: ctx.databaseUrl });
+      await Promise.all([t1.connect(), t2.connect()]);
+      try {
+        await t1.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        // Establish T1's snapshot before T2 inserts.
+        await t1.query("SELECT 1");
+
+        // T2 inserts into a previously empty slot and commits.
+        await t2.query(
+          `INSERT INTO "Decision" (subject, channel, slot, field, kind, value, "actorKind", at)
+           VALUES ($1, $2, $3, $3, 'set', '"from-t2"'::jsonb, 'agent', now())`,
+          [subject, channel, slot],
+        );
+
+        // T1 truncates Decision under its older REPEATABLE READ snapshot.
+        await t1.query(`TRUNCATE "Decision"`);
+        await t1.query("COMMIT");
+
+        const { rows } = await t2.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM "DecisionCurrentState"`,
+        );
+        expect(rows[0]?.cnt).toBe(0);
+      } finally {
+        await Promise.all([t1.end(), t2.end()]);
       }
     });
   });

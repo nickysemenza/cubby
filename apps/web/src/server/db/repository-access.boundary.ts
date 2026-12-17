@@ -15,6 +15,7 @@ import {
   runAfterCommit,
 } from "~/server/db/helpers/core";
 import {
+  activeMoneyLockOwner,
   instrumentTransactionForMoneyLock,
   MoneyLockUpgradeError,
   noteDirectMoneyLockHold,
@@ -137,7 +138,10 @@ export function repositoryMoneyLockEntry(
   db: MoneyLockHandle,
 ): MoneyLockEntry | undefined {
   const seen = new Set<object>();
-  for (let client: object | undefined = moneyLockClient(db); client;) {
+  for (
+    let client: object | undefined = activeMoneyLockOwner(moneyLockClient(db));
+    client;
+  ) {
     if (seen.has(client)) return undefined;
     seen.add(client);
     const entry = readDirectMoneyLockEntry(client);

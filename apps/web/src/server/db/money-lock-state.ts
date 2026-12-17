@@ -3,9 +3,10 @@
  * (savepoint release lifecycle) and `repository-access.boundary.ts` (lock
  * acquisition and lookup). Keeping this state in a leaf module avoids an
  * import cycle while ensuring every money lock acquired inside a savepoint
- * (including native `tx.transaction()` savepoints) propagates to its parent
- * transaction upon successful release without mutating `withTransaction`'s
- * `afterCommit` ancestry.
+ * (including native `tx.transaction()` savepoints and outer handles invoked
+ * while a child savepoint is active on the same connection) mirrors
+ * PostgreSQL's subtransaction lock ownership without mutating
+ * `withTransaction`'s `afterCommit` ancestry.
  */
 
 /**
@@ -58,6 +59,14 @@ const moneyLockEntries = new WeakMap<object, MoneyLockEntry>();
  */
 const moneyLockParents = new WeakMap<object, object>();
 
+/**
+ * Parent -> currently executing child savepoint on the same underlying
+ * PostgreSQL connection. Because Drizzle's parent and child handles share one
+ * connection, any lock SQL issued on `parent` while `child` is open runs inside
+ * `child`'s savepoint and is rolled back by PostgreSQL if `child` aborts.
+ */
+const activeSavepointChildren = new WeakMap<object, object>();
+
 const instrumentedTransactions = new WeakSet<object>();
 
 const isNativeTransaction = (client: object): boolean => "rollback" in client;
@@ -75,6 +84,23 @@ const mergeMoneyLockHolds = (
     };
   return next;
 };
+
+/**
+ * Resolve the innermost active savepoint executing on `client`'s connection,
+ * so locks acquired via an outer handle while a savepoint is open are bound to
+ * the savepoint that PostgreSQL will actually roll back or release.
+ */
+export function activeMoneyLockOwner(client: object): object {
+  if (!isNativeTransaction(client)) return client;
+  const seen = new Set<object>();
+  let owner = client;
+  while (activeSavepointChildren.has(owner)) {
+    if (seen.has(owner)) break;
+    seen.add(owner);
+    owner = activeSavepointChildren.get(owner)!;
+  }
+  return owner;
+}
 
 export function readDirectMoneyLockEntry(
   client: object,
@@ -101,7 +127,8 @@ function trackMoneyLockParent(
 /**
  * Wrap a native transaction client's `.transaction()` savepoint method once so
  * even direct `outer.transaction(child => ...)` savepoints inherit ancestor
- * money lock checks and promote acquired locks to `outer` on release.
+ * money lock checks, bind outer-handle lock SQL to the active savepoint, and
+ * promote acquired locks to `outer` only on release.
  */
 export function instrumentTransactionForMoneyLock(client: object): void {
   if (!isNativeTransaction(client) || instrumentedTransactions.has(client))
@@ -124,9 +151,13 @@ export function instrumentTransactionForMoneyLock(client: object): void {
       childTx = tx;
       instrumentTransactionForMoneyLock(tx);
       const untrack = trackMoneyLockParent(tx, client);
+      const previousActive = activeSavepointChildren.get(client);
+      activeSavepointChildren.set(client, tx);
       try {
         return await run(tx);
       } finally {
+        if (previousActive) activeSavepointChildren.set(client, previousActive);
+        else activeSavepointChildren.delete(client);
         untrack();
       }
     }, config);
@@ -141,9 +172,10 @@ export function noteDirectMoneyLockHold(
   hold: MoneyLockHold,
 ): void {
   if (!isNativeTransaction(client)) return;
-  instrumentTransactionForMoneyLock(client);
-  const current = moneyLockEntries.get(client);
-  moneyLockEntries.set(client, {
+  const owner = activeMoneyLockOwner(client);
+  instrumentTransactionForMoneyLock(owner);
+  const current = moneyLockEntries.get(owner);
+  moneyLockEntries.set(owner, {
     hold: mergeMoneyLockHolds(current?.hold, hold),
   });
 }
@@ -154,10 +186,11 @@ export type MoneyLockReservation = {
 };
 
 /**
- * Synchronously reserve a money lock hold on `client` BEFORE issuing the SQL
- * advisory lock call, closing the concurrent bare-acquire race on one
- * transaction. Call `commit()` once PostgreSQL grants the lock, or `cancel(err)`
- * if the lock statement rejects so the hold is rolled back cleanly.
+ * Synchronously reserve a money lock hold on `client`'s active PostgreSQL
+ * subtransaction BEFORE issuing the SQL advisory lock call, closing the
+ * concurrent bare-acquire race on one transaction. Call `commit()` once
+ * PostgreSQL grants the lock, or `cancel(err)` if the lock statement rejects
+ * so the hold is rolled back cleanly.
  */
 export function reserveMoneyLockHold(
   client: object,
@@ -166,8 +199,9 @@ export function reserveMoneyLockHold(
   if (!isNativeTransaction(client)) {
     return { commit: () => {}, cancel: () => {} };
   }
-  instrumentTransactionForMoneyLock(client);
-  const previous = moneyLockEntries.get(client);
+  const owner = activeMoneyLockOwner(client);
+  instrumentTransactionForMoneyLock(owner);
+  const previous = moneyLockEntries.get(owner);
   let resolvePending!: () => void;
   let rejectPending!: (error: unknown) => void;
   const pending = new Promise<void>((resolve, reject) => {
@@ -181,24 +215,24 @@ export function reserveMoneyLockHold(
     hold: mergeMoneyLockHolds(previous?.hold, hold),
     pending,
   };
-  moneyLockEntries.set(client, entry);
+  moneyLockEntries.set(owner, entry);
   let settled = false;
   return {
     commit: () => {
       if (settled) return;
       settled = true;
-      const current = moneyLockEntries.get(client);
+      const current = moneyLockEntries.get(owner);
       if (current === entry) {
-        moneyLockEntries.set(client, { hold: entry.hold });
+        moneyLockEntries.set(owner, { hold: entry.hold });
       }
       resolvePending();
     },
     cancel: (error: unknown) => {
       if (settled) return;
       settled = true;
-      if (moneyLockEntries.get(client) === entry) {
-        if (previous) moneyLockEntries.set(client, previous);
-        else moneyLockEntries.delete(client);
+      if (moneyLockEntries.get(owner) === entry) {
+        if (previous) moneyLockEntries.set(owner, previous);
+        else moneyLockEntries.delete(owner);
       }
       rejectPending(error);
     },

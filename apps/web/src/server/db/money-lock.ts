@@ -232,8 +232,12 @@ async function withMoneyHold<T>(
       const q = repositoryQueries(tx);
       if (options.limits === "queued") await q.execute(queuedWriteLimits);
       requestedAt = performance.now();
-      if (heldEntry) {
-        if (heldEntry.pending) await heldEntry.pending;
+      // Re-check inside the open transaction/savepoint so a concurrent bare
+      // acquire on the outer handle while the savepoint was opening is observed
+      // before issuing SQL (preventing shared-to-exclusive upgrades).
+      const activeEntry = joinsMoneyLockRequest(tx, request);
+      if (activeEntry) {
+        if (activeEntry.pending) await activeEntry.pending;
       } else {
         const reservation = repositoryReserveMoneyLockHold(q, hold);
         try {

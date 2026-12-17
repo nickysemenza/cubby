@@ -696,6 +696,19 @@ const { definition, readSchemas } = defineEntityModel({
             columns: ["shipmentId", "sourceCaptureId", "supersededById"],
           },
           {
+            // Superseding or reassigning a FedEx proof observation on a
+            // purchase-linked shipment can establish or revoke seller proof for
+            // peer unlinked incoming shipments.
+            table: "ShipmentObservation",
+            match: { id: "id" },
+            columns: ["shipmentId", "supersededById"],
+            targetWhere: {
+              deletedAt: null,
+              purchaseId: null,
+              purpose: "incoming",
+            },
+          },
+          {
             table: "Purchase",
             match: { id: "purchaseId" },
             columns: ["vendorId", "deletedAt"],

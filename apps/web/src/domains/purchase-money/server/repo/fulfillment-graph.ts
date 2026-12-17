@@ -1443,7 +1443,7 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
   db: Database,
   after: EmailId | null,
   options: { limit?: number } = {},
-): Promise<EmailId | null> {
+): Promise<{ emailIds: EmailId[]; nextAfter: EmailId | null }> {
   const limit = Math.max(1, Math.min(options.limit ?? 50, 100));
   const q = repositoryQueries(db);
   const afterFilter = after ? sql`AND e.id > ${after}::uuid` : sql``;
@@ -1513,7 +1513,11 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     LIMIT ${limit}
   `);
 
-  if (rows.rows.length === 0) return null;
+  if (rows.rows.length === 0) return { emailIds: [], nextAfter: null };
   const emailIds = rows.rows.map((row) => parseEntityId("email", row.id));
-  return rows.rows.length === limit ? emailIds[emailIds.length - 1]! : null;
+  return {
+    emailIds,
+    nextAfter:
+      rows.rows.length === limit ? emailIds[emailIds.length - 1]! : null,
+  };
 }

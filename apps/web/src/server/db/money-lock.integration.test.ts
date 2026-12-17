@@ -166,5 +166,24 @@ describe("two-tier money lock", () => {
       "After-commit work requires a transaction opened with withTransaction",
     );
     expect(ran).toBe(false);
+
+    // 4. Calling acquireMoneyLock(outer) while a child savepoint is active binds
+    //    the hold to the child savepoint: if the child rolls back, outer must NOT
+    //    claim the lock PostgreSQL released!
+    await withTransaction(ctx.db, async (outer) => {
+      await expect(
+        outer.transaction(async () => {
+          await acquireMoneyLock(outer);
+          expect(await probe("exclusive")).toBe("55P03");
+          throw new Error("rollback outer-acquired child savepoint");
+        }),
+      ).rejects.toThrow("rollback outer-acquired child savepoint");
+      // PostgreSQL released the lock on ROLLBACK TO SAVEPOINT -> probe succeeds!
+      expect(await probe("exclusive")).toBe("acquired");
+      // Calling acquireMoneyLock(outer) now must genuinely re-acquire in Postgres!
+      await acquireMoneyLock(outer);
+      expect(await probe("exclusive")).toBe("55P03");
+    });
+    expect(await probe("exclusive")).toBe("acquired");
   });
 });

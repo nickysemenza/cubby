@@ -3,6 +3,7 @@ import { runStatus } from "@cubby/schemas/run-fields";
 import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
 import {
   convergeFinanceDuplicatesPage,
   convergeP2pReimbursementsPage,
@@ -412,10 +413,14 @@ async function runWatermarkedPhase(
           };
     }
     case "shipment_emails": {
-      const after = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+      const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
         db,
         cursor.after ? parseEntityId("email", cursor.after) : null,
       );
+      if (page.emailIds.length > 0) {
+        await reconcileEmails(db, page.emailIds);
+      }
+      const after = page.nextAfter;
       return after
         ? {
             kind: "return",

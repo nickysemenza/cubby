@@ -252,15 +252,23 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
       ]);
 
       await withMigrationDatabase(async (client) => {
-        // Also create an unrelated schema with a deferred FK that is NOT on search_path.
+        // Also create an accessible schema NOT on search_path with a deferred FK,
+        // and verify flushing clears queued events there too (no 55006).
         await client.query(`
-          CREATE SCHEMA restricted_other;
-          CREATE TABLE restricted_other.p (id int PRIMARY KEY);
-          CREATE TABLE restricted_other.c (
+          CREATE SCHEMA aux_other;
+          CREATE TABLE aux_other.p (id int PRIMARY KEY);
+          CREATE TABLE aux_other.c (
             id int PRIMARY KEY,
-            pid int REFERENCES restricted_other.p(id) DEFERRABLE INITIALLY DEFERRED
+            pid int REFERENCES aux_other.p(id) DEFERRABLE INITIALLY DEFERRED
           );
         `);
+        writeCustomMigration(dir, "20261218000032_aux_schema_deferred", [
+          `INSERT INTO aux_other.c (id, pid) VALUES (1, 900);`,
+          `INSERT INTO aux_other.p (id) VALUES (900);`,
+        ]);
+        writeCustomMigration(dir, "20261218000033_aux_schema_alter", [
+          `ALTER TABLE aux_other.c ADD COLUMN label text;`,
+        ]);
 
         const db = drizzle({ client, paramsInErrors: true });
         await migrateDatabase(db, {
@@ -272,6 +280,31 @@ describe("db-migrate Wave 1 safety (#5293, #5257)", () => {
           `SELECT count(*)::int AS cnt FROM mix_def_child`,
         );
         expect(rows[0]?.cnt).toBe(1);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds pool checkout wait with the migration deadline when all pool clients are busy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cubby-migrate-pool-timeout-"));
+    try {
+      writeCustomMigration(dir, "20261218000040_noop", [`SELECT 1;`]);
+      await withMigrationDatabase(async (client) => {
+        const fakeBusyPoolDb = {
+          transaction: () => new Promise(() => {}),
+        } as unknown as Parameters<typeof migrateDatabase>[0];
+        const started = performance.now();
+        await expect(
+          migrateDatabase(fakeBusyPoolDb, {
+            migrationsFolder: dir,
+            timeoutMs: 120,
+            lockRetryDelayMs: 0,
+          }),
+        ).rejects.toThrow(/timed out/i);
+        expect(performance.now() - started).toBeLessThan(1000);
+        // Keep client referenced cleanly.
+        expect(client).toBeDefined();
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
