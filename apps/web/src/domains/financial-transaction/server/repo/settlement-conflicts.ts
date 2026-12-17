@@ -44,12 +44,8 @@ import { inArray, type SQL, sql } from "drizzle-orm";
 import { purchaseMailPartiesSql } from "~/domains/email/server/repo/email-sql";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
-import type {
-  RepositoryQueryClient as DrizzleClient,
-  RepositoryQueryTransaction as DrizzleTransaction,
-} from "~/server/db/repository-access.boundary";
+import type { RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { purchase } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -282,52 +278,6 @@ export const settlementConflictSql = (
     AND coalesce(NOT (${account}.id = ANY((${purchasePayingAccountIdsSql(aliases.purchase)})::uuid[])), false))`;
 };
 
-/**
- * Conflicts an allocation of one charge onto each purchase would carry, for
- * write guards and candidate ranking. Purchases with none are omitted.
- */
-export async function findSettlementConflicts(
-  dbc: DrizzleClient | DrizzleTransaction,
-  input: {
-    accountId: FinancialAccountId;
-    kind: FinancialTransactionKind;
-    transactionDate: string | null;
-    purchaseIds: readonly PurchaseId[];
-  },
-): Promise<Map<PurchaseId, SettlementConflictKind[]>> {
-  const conflicts = new Map<PurchaseId, SettlementConflictKind[]>();
-  if (input.purchaseIds.length === 0) return conflicts;
-  const aliases = {
-    purchase: "candidate_purchase",
-    account: "charge_account",
-    transaction: "charge",
-  };
-  const rows = await dbc.execute<{
-    purchaseId: PurchaseId;
-    party: boolean;
-    tender: boolean;
-  }>(sql`
-    WITH charge AS (
-      SELECT ${input.kind}::text AS kind,
-        ${input.transactionDate}::date AS "transactionDate",
-        NULL::date AS "postedDate"
-    )
-    SELECT candidate_purchase.id AS "purchaseId",
-      ${settlementConflictSql("party", aliases)} AS party,
-      ${settlementConflictSql("tender", aliases)} AS tender
-    FROM "Purchase" candidate_purchase
-    CROSS JOIN charge
-    JOIN "FinancialAccount" charge_account ON charge_account.id = ${input.accountId}::uuid
-    WHERE candidate_purchase.id = ANY(${uuidArrayParam(input.purchaseIds)})
-  `);
-  for (const row of rows.rows) {
-    const kinds = settlementConflictKinds.filter((kind) => row[kind]);
-    if (kinds.length > 0) conflicts.set(row.purchaseId, kinds);
-  }
-  return conflicts;
-}
-
-/** `findSettlementConflicts` for an existing transaction's account, kind and date. */
 export async function transactionSettlementConflicts(
   tx: DrizzleTransaction,
   input: {
@@ -346,11 +296,16 @@ export async function transactionSettlementConflicts(
  * Conflicts each stored charge's allocation onto each named Purchase would
  * carry, read in one statement; charges and Purchases with none are omitted.
  */
-async function transactionsSettlementConflicts(
+export async function transactionsSettlementConflicts(
   tx: DrizzleTransaction,
   inputs: readonly {
     transactionId: FinancialTransactionId;
     purchaseIds: readonly PurchaseId[];
+    prior?: {
+      accountId: FinancialAccountId;
+      kind: FinancialTransactionKind;
+      transactionDate: string | null;
+    };
   }[],
 ) {
   const found = new Map<
@@ -361,6 +316,9 @@ async function transactionsSettlementConflicts(
     input.purchaseIds.map((purchaseId) => ({
       transactionId: input.transactionId,
       purchaseId,
+      accountId: input.prior?.accountId ?? null,
+      kind: input.prior?.kind ?? null,
+      transactionDate: input.prior?.transactionDate ?? null,
     })),
   );
   if (!pairs.length) return found;
@@ -371,7 +329,13 @@ async function transactionsSettlementConflicts(
   };
   const pair = requestedRows(
     pairs,
-    { transactionId: "uuid", purchaseId: "uuid" },
+    {
+      transactionId: "uuid",
+      purchaseId: "uuid",
+      accountId: "uuid",
+      kind: "text",
+      transactionDate: "text",
+    },
     "pair",
   );
   const rows = await tx.execute<{
@@ -387,12 +351,13 @@ async function transactionsSettlementConflicts(
     FROM ${pair.from}
     JOIN "FinancialTransaction" conflict_charge_row ON conflict_charge_row.id = ${pair.col("transactionId")}
     CROSS JOIN LATERAL (
-      SELECT conflict_charge_row.kind::text AS kind,
-        coalesce(conflict_charge_row."transactionDate", conflict_charge_row."postedDate") AS "transactionDate",
+      SELECT coalesce(pair.kind,conflict_charge_row.kind::text) AS kind,
+        CASE WHEN pair."accountId" IS NOT NULL THEN pair."transactionDate"::date
+        ELSE coalesce(conflict_charge_row."transactionDate", conflict_charge_row."postedDate") END AS "transactionDate",
         NULL::date AS "postedDate"
     ) charge
     JOIN "Purchase" candidate_purchase ON candidate_purchase.id = ${pair.col("purchaseId")}
-    JOIN "FinancialAccount" charge_account ON charge_account.id = conflict_charge_row."accountId"
+    JOIN "FinancialAccount" charge_account ON charge_account.id = coalesce(pair."accountId", conflict_charge_row."accountId")
   `);
   for (const row of rows.rows) {
     const kinds = settlementConflictKinds.filter((kind) => row[kind]);
@@ -424,6 +389,7 @@ export async function refuseSettlementConflictsFor(
   inputs: readonly {
     transactionId: FinancialTransactionId;
     purchaseIds: readonly PurchaseId[];
+    shortcode?: string;
     existing?: ReadonlyMap<PurchaseId, readonly SettlementConflictKind[]>;
   }[],
 ): Promise<void> {
@@ -437,6 +403,7 @@ export async function refuseSettlementConflictsFor(
 async function refuseNewConflicts(
   tx: DrizzleTransaction,
   input: {
+    shortcode?: string;
     existing?: ReadonlyMap<PurchaseId, readonly SettlementConflictKind[]>;
   },
   conflicts: Map<PurchaseId, SettlementConflictKind[]>,
@@ -463,6 +430,6 @@ async function refuseNewConflicts(
     .join(". ");
   throw createAppError(
     "CONSTRAINT_VIOLATION",
-    `This charge cannot settle ${detail}.${conflicts.size > 50 ? " Showing 50 conflicts; additional affected Purchases also conflict." : ""} Allocate it to the order its account paid, link the paying account to the order, or use finance.allocate_settlement with acknowledgeConflicts and a note.`,
+    `${input.shortcode ? input.shortcode + ": " : ""}This charge cannot settle ${detail}.${conflicts.size > 50 ? " Showing 50 conflicts; additional affected Purchases also conflict." : ""} Allocate it to the order its account paid, link the paying account to the order, or use finance.allocate_settlement with acknowledgeConflicts and a note.`,
   );
 }

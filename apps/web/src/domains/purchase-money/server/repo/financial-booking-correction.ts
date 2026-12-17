@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import {
   deleteExpenses,
-  updateExpense,
+  updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
@@ -284,13 +284,15 @@ export async function commitFinancialBookingCorrection(
       review.transactionId,
     );
     if (review.action.kind === "attach_reimbursement") {
-      for (const line of review.lines)
-        await updateExpense(
-          txDb,
-          line.expenseId,
-          { purchaseId: review.action.purchaseId },
-          actor,
-        );
+      const { purchaseId } = review.action;
+      await updateExpenses(
+        txDb,
+        review.lines.map((line) => ({
+          id: line.expenseId,
+          data: { purchaseId },
+        })),
+        actor,
+      );
       await updateFinancialTransaction(
         txDb,
         review.transactionId,

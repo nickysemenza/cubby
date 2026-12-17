@@ -13,7 +13,10 @@ import {
   mergeFinancialTransactionsInput,
   mergeFinancialTransactionsOut,
 } from "@cubby/schemas/financial-transaction";
-import { descriptorProcessors } from "@cubby/schemas/financial-transaction-fields";
+import {
+  descriptorProcessors,
+  purchaseSettlementKinds,
+} from "@cubby/schemas/financial-transaction-fields";
 import {
   type FinancialTransactionId,
   type FinancialTransactionShortcode,
@@ -22,7 +25,7 @@ import {
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, getTableColumns, inArray, isNotNull, sql } from "drizzle-orm";
 import { capitalize, sortBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -67,7 +70,7 @@ import {
 } from "~/domains/financial-transaction/server/repo/merge-financial-transactions";
 import { financialTransactionSearch } from "~/domains/financial-transaction/server/repo/search-read-financial-transaction";
 import {
-  findSettlementConflicts,
+  transactionsSettlementConflicts,
   refuseSettlementConflictsFor,
 } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import type { FinancialTransactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
@@ -86,6 +89,7 @@ import {
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { sourceTransactionSettlements } from "~/server/db/computed/source-transaction-settlement-sql";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   getDb,
@@ -117,13 +121,19 @@ import {
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
 import { WriteLayer } from "~/server/entity-kernel/repo/write-layer";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+
+import {
+  distinctRuns,
+  moneyPatchSql,
+  rethrowMoneyRefusal,
+} from "./money-patches";
 
 const accountName = sql<string | null>`(
   SELECT fa.name FROM "FinancialAccount" fa
@@ -704,6 +714,7 @@ const requestedUpdateAllocations = (
 };
 
 type AllocationUpdate = {
+  shortcode?: string;
   id: FinancialTransactionId;
   data: FinancialTransactionUpdateData;
   state: ReturnType<typeof deriveUpdatedTransactionState>;
@@ -717,7 +728,10 @@ const applyUpdatedAllocations = async (
   actor: ActorContext,
   options: FinancialTransactionUpdateOptions,
   /** Read and share-locked by the caller in this transaction. */
-  prepared?: { before: AllocationSnapshot; resolved: AllocationInput[] },
+  prepared?: {
+    before: Awaited<ReturnType<typeof readAllocations>>;
+    resolved: AllocationInput[];
+  },
 ) => {
   if (!updates.length) return;
   const ids = updates.map(({ id }) => id);
@@ -742,17 +756,21 @@ const applyUpdatedAllocations = async (
       tx,
       nexts.flatMap((next) => next?.map((row) => row.purchaseId) ?? []),
     );
-  for (const [index, { id, state, priorCharge }] of updates.entries()) {
-    const next =
-      nexts[index] ??
-      (state.nextKind !== priorCharge.kind ? before.get(id) : undefined);
-    if (next)
-      assertAllocationSetValid({
-        transactionAmount: state.nextAmount,
-        kind: financialTransactionKind.parse(state.nextKind),
-        next,
-      });
-  }
+  await checkEachTransaction(
+    updates,
+    ({ id, state, priorCharge }, index) => {
+      const next =
+        nexts[index] ??
+        (state.nextKind !== priorCharge.kind ? before.get(id) : undefined);
+      if (next)
+        assertAllocationSetValid({
+          transactionAmount: state.nextAmount,
+          kind: financialTransactionKind.parse(state.nextKind),
+          next,
+        });
+    },
+    true,
+  );
   await writeAllocationSets(
     tx,
     updates.flatMap(({ id }, index) => {
@@ -769,8 +787,21 @@ const applyUpdatedAllocations = async (
   // write (a statement re-import touching an already-wrong allocation) is
   // not new and stays visible through the Purchase conflict checks instead.
   if (!options.acknowledgeSettlementConflicts) {
+    const existing = await transactionsSettlementConflicts(
+      tx,
+      updates.map(({ id, priorCharge }) => ({
+        transactionId: id,
+        purchaseIds: (before.get(id) ?? []).map((row) => row.purchaseId),
+        prior: {
+          accountId: priorCharge.accountId,
+          kind: financialTransactionKind.parse(priorCharge.kind),
+          transactionDate:
+            priorCharge.transactionDate ?? priorCharge.postedDate,
+        },
+      })),
+    );
     const checks = [];
-    for (const [index, { id, data, priorCharge }] of updates.entries()) {
+    for (const [index, { id, data }] of updates.entries()) {
       const held = (before.get(id) ?? []).map((row) => row.purchaseId);
       const chargeChanged = (
         ["accountId", "kind", "transactionDate", "postedDate"] as const
@@ -781,13 +812,8 @@ const applyUpdatedAllocations = async (
         purchaseIds: chargeChanged
           ? nextNamed
           : nextNamed.filter((purchaseId) => !held.includes(purchaseId)),
-        existing: await findSettlementConflicts(tx, {
-          accountId: priorCharge.accountId,
-          kind: financialTransactionKind.parse(priorCharge.kind),
-          transactionDate:
-            priorCharge.transactionDate ?? priorCharge.postedDate,
-          purchaseIds: held,
-        }),
+        existing: existing.get(id),
+        shortcode: updates[index]!.shortcode,
       });
     }
     await refuseSettlementConflictsFor(tx, checks);
@@ -966,27 +992,17 @@ export const updateFinancialTransaction = defineMutationWriter({
 const transactionColumns = Object.keys(getTableColumns(financialTransaction));
 
 /** Run each record's checks in order; a refused batch names its record. */
-async function checkEachTransaction<T>(
-  updates: readonly {
-    shortcode: FinancialTransactionShortcode;
-    data: FinancialTransactionUpdateData;
-  }[],
-  check: (update: (typeof updates)[number], index: number) => T | Promise<T>,
+async function checkEachTransaction<U extends { shortcode?: string }, T>(
+  updates: readonly U[],
+  check: (update: U, index: number) => T | Promise<T>,
+  batch = updates.length > 1,
 ): Promise<T[]> {
   const results: T[] = [];
   for (const [index, update] of updates.entries()) {
     try {
       results.push(await check(update, index));
     } catch (error) {
-      if (updates.length === 1 || !(error instanceof AppError)) throw error;
-      throw new AppError({
-        code: error.code,
-        reason: error.reason,
-        blockers: error.blockers,
-        blockersIncomplete: error.blockersIncomplete,
-        message: `${update.shortcode}: ${error.message}`,
-        cause: error,
-      });
+      rethrowMoneyRefusal(batch ? update.shortcode : undefined, error);
     }
   }
   return results;
@@ -1100,35 +1116,34 @@ export async function updateFinancialTransactions(
         );
       return before;
     });
-    await checkEachTransaction(updates, async ({ shortcode, data }, index) => {
+    const nonSpending = updates.flatMap(({ shortcode, data }) =>
+      data.kind !== undefined &&
+      !purchaseSettlementKinds.some((kind) => kind === data.kind)
+        ? [shortcode]
+        : [],
+    );
+    const booked = new Set(
+      nonSpending.length
+        ? (
+            await tx
+              .selectDistinct({ code: expense.bookingTransactionCode })
+              .from(expense)
+              .where(
+                and(
+                  sql`${expense.bookingTransactionCode} = ANY(${textArrayParam(nonSpending)})`,
+                  notDeleted(expense),
+                ),
+              )
+          ).map((row) => row.code)
+        : [],
+    );
+    await checkEachTransaction(updates, ({ shortcode, data }, index) => {
       assertLedgerTransferUpdateAllowed(befores[index]!, data);
-      if (
-        data.kind !== undefined &&
-        ![
-          "purchase",
-          "refund",
-          "adjustment",
-          "fee",
-          "interest",
-          "income",
-        ].includes(data.kind)
-      ) {
-        const [liveBooking] = await tx
-          .select()
-          .from(expense)
-          .where(
-            and(
-              eq(expense.bookingTransactionCode, shortcode),
-              notDeleted(expense),
-            ),
-          )
-          .limit(1);
-        if (liveBooking)
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "This transaction has booked Expenses. Review its spending correction before changing it to a non-spending kind.",
-          );
-      }
+      if (booked.has(shortcode))
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This transaction has booked Expenses. Review its spending correction before changing it to a non-spending kind.",
+        );
     });
     const accountCodes = updates.flatMap(({ data }) =>
       data.accountId === undefined ? [] : [data.accountId],
@@ -1153,7 +1168,14 @@ export async function updateFinancialTransactions(
       updates.flatMap(({ data }, index) =>
         data.sourceRefs === undefined
           ? []
-          : [{ refs: data.sourceRefs, exceptTransactionId: ids[index]! }],
+          : [
+              {
+                refs: data.sourceRefs,
+                exceptTransactionId: ids[index]!,
+                shortcode:
+                  updates.length > 1 ? updates[index]!.shortcode : undefined,
+              },
+            ],
       ),
     );
 
@@ -1207,29 +1229,37 @@ export async function updateFinancialTransactions(
       })),
       actor,
     );
-    for (const [index, values] of columnValues.entries()) {
+    const metadata = columnValues.flatMap((values, index) => {
       const ordinary = Object.fromEntries(
         Object.entries(values).filter(
           ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
         ),
       );
-      if (Object.keys(ordinary).length)
-        await tx
-          .update(financialTransaction)
-          .set(ordinary)
-          .where(
-            and(
-              inArray(financialTransaction.id, [ids[index]!]),
-              notDeleted(financialTransaction),
-            ),
-          );
-    }
+      return Object.keys(ordinary).length
+        ? [{ id: ids[index]!, values: { ...ordinary, updatedAt: new Date() } }]
+        : [];
+    });
+    for (const run of distinctRuns(metadata))
+      await tx.execute(
+        moneyPatchSql(
+          financialTransaction,
+          run,
+          notDeleted(financialTransaction),
+        ),
+      );
     const acceptedSourceChanges = await replaceFinancialSourceRefsFor(
       tx,
       updates.flatMap(({ data }, index) =>
         data.sourceRefs === undefined
           ? []
-          : [{ transactionId: ids[index]!, refs: data.sourceRefs }],
+          : [
+              {
+                transactionId: ids[index]!,
+                refs: data.sourceRefs,
+                shortcode:
+                  updates.length > 1 ? updates[index]!.shortcode : undefined,
+              },
+            ],
       ),
     );
     const audits = evidenceAuditEntries(
@@ -1288,7 +1318,16 @@ export async function updateFinancialTransactions(
       updates.flatMap(({ data }, index) => {
         const state = states[index];
         return state
-          ? [{ id: ids[index]!, data, state, priorCharge: befores[index]! }]
+          ? [
+              {
+                id: ids[index]!,
+                data,
+                state,
+                priorCharge: befores[index]!,
+                shortcode:
+                  updates.length > 1 ? updates[index]!.shortcode : undefined,
+              },
+            ]
           : [];
       }),
       actor,

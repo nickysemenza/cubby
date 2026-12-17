@@ -15,6 +15,8 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { financialSourceRefsFor } from "~/domains/financial-transaction/server/repo/financial-source-evidence";
+import { updateFinancialTransactions } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
@@ -22,6 +24,7 @@ import {
   executeEntityAs,
   executeEntityUpdates,
 } from "~/server/entity-kernel/execute";
+import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { entityBulkUpdateResultSchema } from "./contracts";
@@ -57,7 +60,7 @@ describe("set-based entity updates", () => {
     );
   };
 
-  const transactions = async (count: number) => {
+  const transactions = async (count: number, linked?: PurchaseShortcode[]) => {
     const account = await createRepoEntity(ctx, "financialAccount", {
       name: "Synthetic set account",
       identity: { kind: "credit_card", network: "visa" },
@@ -72,6 +75,10 @@ describe("set-based entity updates", () => {
           status: "posted",
           postedDate: "2026-04-01",
           amount: 4 + index,
+          sourceRefs: [
+            { source: "statement", externalId: `synthetic-set-${index}` },
+          ],
+          purchaseId: linked?.[index],
         }),
       );
     return created.map((transaction) => transaction.output.id);
@@ -198,34 +205,106 @@ describe("set-based entity updates", () => {
     );
   });
 
-  it("keeps a financial-transaction bulk update's statements per set", async () => {
-    const ids = await transactions(12);
-    const small = await statements(() =>
-      executeEntityAs(context(), "bulkUpdate", {
-        entity: "financialTransaction",
-        ids: ids.slice(0, 2),
-        data: { itemizationExpectation: "not_expected" },
-      }),
-    );
-    const large = await statements(() =>
-      executeEntityAs(context(), "bulkUpdate", {
-        entity: "financialTransaction",
-        ids,
-        data: { itemizationExpectation: "not_expected" },
-      }),
-    );
+  it.each([
+    { notes: "Synthetic note" },
+    { kind: "other" },
+    { proofTier: "member_pinned" },
+    { itemizationExpectation: "not_expected" },
+  ] as const)("keeps bank statements flat for %j", async (data) => {
+    const ids = await transactions(19);
+    const run = (selected: string[]) =>
+      statements(() =>
+        executeEntityAs(context(), "bulkUpdate", {
+          entity: "financialTransaction",
+          ids: selected,
+          data,
+        }),
+      );
+    const small = await run(ids.slice(0, 3));
+    const large = await run(ids.slice(3));
     expect(entityBulkUpdateResultSchema.parse(large.value)).toMatchObject({
-      updatedReferences: ids.map((id) => ({
-        entity: "financialTransaction",
-        id,
-      })),
+      updatedReferences: ids
+        .slice(3)
+        .map((id) => ({ entity: "financialTransaction", id })),
       skipped: [],
     });
-    // Only the bank writer's own per-row Decision, UPDATE and AuditLog
-    // statements grow with the set; locks, reads and checks run once.
-    expect(large.count - small.count).toBeLessThanOrEqual(10 * 4);
+    expect(large.count).toBe(small.count);
   });
 
+  it("retires source aliases for a command set in one statement", async () => {
+    const ids = await transactions(19);
+    const run = (selected: string[]) =>
+      statements(() =>
+        executeEntityUpdates(
+          context(),
+          selected.map((id) => ({
+            action: "update" as const,
+            entity: "financialTransaction" as const,
+            id: parseShortcodeFor("financialTransaction", id),
+            data: { sourceRefs: [] },
+          })),
+          "reference",
+        ),
+      );
+    const small = await run(ids.slice(0, 3));
+    const large = await run(ids.slice(3));
+    expect(large.value?.filter((result) => result.ok)).toHaveLength(16);
+    expect(large.count).toBe(small.count);
+  });
+  it("names the second transaction competing for a fresh alias and rolls back the set", async () => {
+    const ids = await transactions(3);
+    const data = {
+      sourceRefs: [{ source: "statement", externalId: "synthetic-shared" }],
+      notes: "must roll back",
+    };
+    await expect(
+      updateFinancialTransactions(
+        ctx.db,
+        ids.map((id) => ({
+          shortcode: parseShortcodeFor("financialTransaction", id),
+          data,
+        })),
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({
+      reason: "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+      message: expect.stringContaining(ids[1]!),
+    });
+    const internalIds = await resolveAllOrThrow(
+      ctx.db,
+      "financialTransaction",
+      ids,
+    );
+    const refs = await financialSourceRefsFor(ctx.db, internalIds);
+    for (const [index, id] of ids.entries()) {
+      const { item } = await executeEntityAs(context(), "get", {
+        entity: "financialTransaction",
+        id,
+        missing: "error",
+      });
+      expect(item!.notes).not.toBe(data.notes);
+      expect(refs.get(internalIds[index]!)).toEqual([
+        { source: "statement", externalId: `synthetic-set-${index}` },
+      ]);
+    }
+  });
+  it("batches allocation changes and releases across existing settlements", async () => {
+    const ids = await transactions(19, await purchases(19));
+    for (const data of [{ amount: 42.75 }, { purchaseId: null }] as const) {
+      const run = (selected: string[]) =>
+        statements(() =>
+          executeEntityAs(context(), "bulkUpdate", {
+            entity: "financialTransaction",
+            ids: selected,
+            data,
+          }),
+        );
+      const small = await run(ids.slice(0, 3));
+      const large = await run(ids.slice(3));
+      expect(large.value.updatedReferences).toHaveLength(16);
+      expect(large.count).toBe(small.count);
+    }
+  });
   it("writes twelve purchase updates in fewer statements than twelve commands", async () => {
     const ids = await purchases(24);
     const commands = (selected: typeof ids) =>

@@ -6,6 +6,7 @@ import {
   createExpense,
   deleteExpensesWithPurchaseEffects,
   updateExpense,
+  updateExpenses,
 } from "./crud";
 import { expenseScaffold } from "./lookup";
 
@@ -44,6 +45,15 @@ export const expenseRepository = defineRepository("expense", {
     );
     return result;
   },
+  updateMany: (ctx, edits) =>
+    updateExpenses(ctx.db, edits, ctx.actorContext, (db, ids) =>
+      recomputeRecipesForPriceAffectedProducts(
+        db,
+        ctx.services.recipeCosting.bindTo(db),
+        ids,
+        "expense.update",
+      ),
+    ),
   delete: async (ctx, ids) => {
     const { priceAffectedProductIds, result } =
       await deleteExpensesWithPurchaseEffects(ctx.db, ids, ctx.actorContext);

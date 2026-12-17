@@ -13,11 +13,13 @@ import { uniq } from "es-toolkit";
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { updatePurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -63,14 +65,19 @@ export type AllocationSnapshot = Map<FinancialTransactionId, AllocationRow[]>;
 const allocationAuditSlice = (row: AllocationRow | undefined) =>
   row && `${row.purchaseShortcode}:${row.amount.toFixed(2)}`;
 
+type StoredAllocations = Map<
+  FinancialTransactionId,
+  (AllocationRow & { id: string })[]
+>;
 export async function readAllocations(
   tx: DrizzleTransaction,
   transactionIds: readonly FinancialTransactionId[],
-): Promise<AllocationSnapshot> {
-  const snapshot: AllocationSnapshot = new Map();
+): Promise<StoredAllocations> {
+  const snapshot: StoredAllocations = new Map();
   if (transactionIds.length === 0) return snapshot;
   const rows = await tx
     .select({
+      id: financialTransactionAllocation.id,
       transactionId: financialTransactionAllocation.transactionId,
       purchaseId: financialTransactionAllocation.purchaseId,
       purchaseShortcode: purchase.shortcode,
@@ -96,6 +103,7 @@ export async function readAllocations(
   for (const row of rows) {
     const list = snapshot.get(row.transactionId) ?? [];
     list.push({
+      id: row.id,
       purchaseId: row.purchaseId,
       purchaseShortcode: parseShortcodeFor("purchase", row.purchaseShortcode),
       amount: Number(row.amount),
@@ -317,19 +325,67 @@ export async function writeAllocationSets(
     transactionId: FinancialTransactionId;
     next: readonly AllocationInput[];
   }[],
-  before: AllocationSnapshot,
+  before: StoredAllocations,
   actor: ActorContext,
 ): Promise<void> {
   const inserts: (typeof financialTransactionAllocation.$inferInsert)[] = [];
-  for (const { transactionId, next } of sets)
-    inserts.push(
-      ...(await writeChangedAllocations(
-        tx,
-        transactionId,
-        next,
-        before,
-        actor,
-      )),
+  const retire: string[] = [];
+  const changes = [];
+  for (const { transactionId, next } of sets) {
+    const existing = before.get(transactionId) ?? [];
+    const nextByPurchase = new Map(next.map((row) => [row.purchaseId, row]));
+    const removed = existing.filter(
+      (row) => !nextByPurchase.has(row.purchaseId),
+    );
+
+    retire.push(...removed.map((row) => row.id));
+    const existingByPurchase = new Map(
+      existing.map((row) => [row.purchaseId, row]),
+    );
+    for (const row of next) {
+      const prior = existingByPurchase.get(row.purchaseId);
+      const confirmsMerchant = allocationConfirmsMerchant(prior, row, actor);
+      if (!prior) {
+        inserts.push({
+          transactionId,
+          purchaseId: row.purchaseId,
+          amountMinor: moneyToMinor(row.amount),
+          confirmsMerchant,
+        });
+        continue;
+      }
+      if (
+        moneyToMinor(prior.amount) !== moneyToMinor(row.amount) ||
+        prior.confirmsMerchant !== confirmsMerchant
+      )
+        changes.push({
+          id: prior.id,
+          values: {
+            amountMinor: moneyToMinor(row.amount),
+            confirmsMerchant,
+            updatedAt: new Date(),
+          },
+        });
+    }
+  }
+  if (retire.length)
+    await rejectPurchaseEventWhere(
+      tx,
+      "FinancialTransactionAllocation",
+      and(
+        sql`${financialTransactionAllocation.id} = ANY(${uuidArrayParam(retire)})`,
+        notDeleted(financialTransactionAllocation),
+      ),
+      actor,
+    );
+  // Each complete next set was validated before any slice was changed.
+  if (changes.length)
+    await updatePurchaseEventRecords(
+      databaseForTransaction(tx),
+      "FinancialTransactionAllocation",
+      changes,
+      actor,
+      { skipConservationCheck: true },
     );
   if (inserts.length)
     await createPurchaseEventRecords(
@@ -338,73 +394,6 @@ export async function writeAllocationSets(
       inserts,
       actor,
     );
-}
-
-/** Applies removals and changed slices; returns the new slices to insert. */
-async function writeChangedAllocations(
-  tx: DrizzleTransaction,
-  transactionId: FinancialTransactionId,
-  next: readonly AllocationInput[],
-  before: AllocationSnapshot,
-  actor: ActorContext,
-) {
-  const inserts: (typeof financialTransactionAllocation.$inferInsert)[] = [];
-  const existing = before.get(transactionId) ?? [];
-  const nextByPurchase = new Map(next.map((row) => [row.purchaseId, row]));
-  const removed = existing.filter((row) => !nextByPurchase.has(row.purchaseId));
-
-  if (removed.length > 0)
-    await rejectPurchaseEventWhere(
-      tx,
-      "FinancialTransactionAllocation",
-      and(
-        eq(financialTransactionAllocation.transactionId, transactionId),
-        inArray(
-          financialTransactionAllocation.purchaseId,
-          removed.map((row) => row.purchaseId),
-        ),
-        notDeleted(financialTransactionAllocation),
-      ),
-      actor,
-    );
-
-  const existingByPurchase = new Map(
-    existing.map((row) => [row.purchaseId, row]),
-  );
-  for (const row of next) {
-    const prior = existingByPurchase.get(row.purchaseId);
-    const confirmsMerchant = allocationConfirmsMerchant(prior, row, actor);
-    if (!prior) {
-      inserts.push({
-        transactionId,
-        purchaseId: row.purchaseId,
-        amountMinor: moneyToMinor(row.amount),
-        confirmsMerchant,
-      });
-      continue;
-    }
-    if (
-      moneyToMinor(prior.amount) !== moneyToMinor(row.amount) ||
-      prior.confirmsMerchant !== confirmsMerchant
-    )
-      await updatePurchaseEventWhere(
-        tx,
-        "FinancialTransactionAllocation",
-        {
-          amountMinor: moneyToMinor(row.amount),
-          confirmsMerchant,
-          updatedAt: new Date(),
-        },
-        and(
-          eq(financialTransactionAllocation.transactionId, transactionId),
-          eq(financialTransactionAllocation.purchaseId, row.purchaseId),
-          notDeleted(financialTransactionAllocation),
-        ),
-        actor,
-        { skipConservationCheck: true },
-      );
-  }
-  return inserts;
 }
 
 /** Automation preserves independent confirmation but cannot create it by default. */

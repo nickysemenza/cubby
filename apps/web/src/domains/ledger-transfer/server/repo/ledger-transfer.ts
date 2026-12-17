@@ -7,14 +7,18 @@ import { ledgerTransferRawOut as rawLedgerTransferOut } from "@cubby/schemas/ent
 import type { LedgerTransferShortcode } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { LedgerSourceClaimOut } from "@cubby/schemas/ledger-transfer-fields";
-import { and, eq, sql } from "drizzle-orm";
+import { minorToMoney } from "@cubby/schemas/values/money";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { financialEvidenceAmountMinor } from "~/domains/financial-transaction/server/repo/financial-evidence";
+import { rethrowMoneyRefusal } from "~/domains/financial-transaction/server/repo/money-patches";
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
+  replaceLedgerSourceClaimSets,
 } from "~/domains/ledger-party/server/repo/ledger-source-claim";
 import {
   ledgerTransferRepositoryReadSchema,
@@ -22,6 +26,7 @@ import {
 } from "~/entity/generated/entity-schema-bindings.ledgerTransfer.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { minorToDollarsSql } from "~/server/db/computed/money";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   withTransaction,
@@ -39,13 +44,13 @@ import {
   type MutationReceipt,
   readMutationById,
 } from "~/server/entity-kernel/repo/mutation-writer";
-import { defineMutationWriter } from "~/server/entity-kernel/repo/repository";
 import {
   asActor,
+  createEntityCrud,
+  defineMutationWriter,
   defineRepository,
 } from "~/server/entity-kernel/repo/repository";
-import { createEntityCrud } from "~/server/entity-kernel/repo/repository";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
@@ -56,8 +61,12 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { updateTransferEvent } from "./transfer-mutations";
-import { createTransferEvent } from "./transfer-mutations";
+import {
+  assertTransferLegs,
+  createTransferEvent,
+  loadTransferLegs,
+  writeTransferEvents,
+} from "./transfer-mutations";
 
 const transferSourceClaimsSql = sql<LedgerSourceClaimRow[]>`COALESCE((
   SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -96,6 +105,31 @@ const toParty = transferParty(ledgerTransfer.toPartyId);
 /** The transfer's title names both ends: "From → To". */
 const transferTitleSql = sql<string>`(${fromParty.value<string>((party) => party.name)} || ' → ' || ${toParty.value<string>((party) => party.name)})`;
 
+function parseTransferClaims(value: unknown) {
+  return rawLedgerTransferOut.shape.sourceClaims.parse(
+    z
+      .array(z.looseObject({ createdAt: z.string(), updatedAt: z.string() }))
+      .parse(value)
+      .map((claim) => ({
+        ...claim,
+        createdAt: new Date(claim.createdAt),
+        updatedAt: new Date(claim.updatedAt),
+      })),
+  );
+}
+
+function parseTransferEvidence(value: unknown) {
+  return z
+    .array(z.string())
+    .parse(value)
+    .map((id) => parseShortcodeFor("financialTransaction", id));
+}
+
+const nestedTransferColumns = {
+  sourceClaims: transferSourceClaimsSql,
+  evidenceTransactionIds: transferEvidenceIdsSql,
+};
+
 const partyKind = z.enum(["member", "guest", "household"]);
 
 const ledgerTransferScaffold = listScaffold("ledgerTransfer", ledgerTransfer, {
@@ -111,8 +145,7 @@ const ledgerTransferScaffold = listScaffold("ledgerTransfer", ledgerTransfer, {
       displayName: transferTitleSql,
       fromPartyName: fromParty.value<string>((party) => party.name),
       toPartyName: toParty.value<string>((party) => party.name),
-      sourceClaims: transferSourceClaimsSql,
-      evidenceTransactionIds: transferEvidenceIdsSql,
+      ...nestedTransferColumns,
       fromPartyShortcode: fromParty.value<string>((party) => party.shortcode),
       toPartyShortcode: toParty.value<string>((party) => party.shortcode),
       fromPartyKind: fromParty.value<string>((party) => party.kind),
@@ -134,26 +167,14 @@ const ledgerTransferScaffold = listScaffold("ledgerTransfer", ledgerTransfer, {
       ),
       // The aggregate carries claim timestamps as JSON strings.
       bind(rawLedgerTransferOut.pick({ sourceClaims: true }), (row) => ({
-        sourceClaims: rawLedgerTransferOut.shape.sourceClaims.parse(
-          z
-            .array(
-              z.looseObject({ createdAt: z.string(), updatedAt: z.string() }),
-            )
-            .parse(row.sourceClaims)
-            .map((claim) => ({
-              ...claim,
-              createdAt: new Date(claim.createdAt),
-              updatedAt: new Date(claim.updatedAt),
-            })),
-        ),
+        sourceClaims: parseTransferClaims(row.sourceClaims),
       })),
       bind(
         rawLedgerTransferOut.pick({ evidenceTransactionIds: true }),
         (row) => ({
-          evidenceTransactionIds: z
-            .array(z.string())
-            .parse(row.evidenceTransactionIds)
-            .map((id) => parseShortcodeFor("financialTransaction", id)),
+          evidenceTransactionIds: parseTransferEvidence(
+            row.evidenceTransactionIds,
+          ),
         }),
       ),
       bind(rawLedgerTransferOut.pick({ classification: true }), (row) => {
@@ -288,6 +309,292 @@ export const createLedgerTransfer = defineMutationWriter({
   },
 });
 
+type TransferEdit = {
+  id: LedgerTransferShortcode;
+  data: LedgerTransferUpdateData;
+};
+
+class DependentTransferEdits extends Error {}
+
+async function writeLedgerTransferSet(
+  tx: DrizzleTransaction,
+  updates: readonly TransferEdit[],
+  actor: ActorContext,
+  nameRefusals = updates.length > 1,
+) {
+  const db = databaseForTransaction(tx);
+  const codes = updates.map(({ id }) =>
+    parseShortcodeFor("ledgerTransfer", id),
+  );
+  if (new Set(codes).size !== updates.length)
+    throw new DependentTransferEdits();
+
+  const rows = await tx
+    .select({
+      ...getTableColumns(ledgerTransfer),
+      ...nestedTransferColumns,
+      fromCode: fromParty.value<string>((party) => party.shortcode),
+      toCode: toParty.value<string>((party) => party.shortcode),
+    })
+    .from(ledgerTransfer)
+    .where(
+      and(
+        sql`${ledgerTransfer.shortcode} = ANY(${columnArrayParam(codes)})`,
+        notDeleted(ledgerTransfer),
+      ),
+    )
+    .orderBy(ledgerTransfer.id)
+    .for("update");
+  const byCode = new Map(rows.map((row) => [row.shortcode, row]));
+  const inputs = [];
+  for (const [index, { id, data }] of updates.entries()) {
+    const shortcode = codes[index]!;
+    const current = byCode.get(shortcode);
+    if (!current) {
+      try {
+        await resolveOrThrow(tx, "ledgerTransfer", id);
+        throw createAppError(
+          "LEDGER_TRANSFER_NOT_FOUND",
+          `Ledger transfer not found: ${id}`,
+        );
+      } catch (error) {
+        rethrowMoneyRefusal(nameRefusals ? id : undefined, error);
+      }
+    }
+    const parties =
+      data.fromPartyId !== undefined || data.toPartyId !== undefined
+        ? ([
+            parseShortcodeFor(
+              "ledgerParty",
+              data.fromPartyId ?? current.fromCode,
+            ),
+            parseShortcodeFor("ledgerParty", data.toPartyId ?? current.toCode),
+          ] as const)
+        : undefined;
+    const evidence =
+      data.evidenceTransactionIds === undefined
+        ? undefined
+        : (data.evidenceTransactionIds ?? []).map((code) =>
+            parseShortcodeFor("financialTransaction", code),
+          );
+    inputs.push({ shortcode, current, data, parties, evidence });
+  }
+
+  const partyCodes = inputs.flatMap(({ parties }) => parties ?? []);
+  const partyByCode = new Map(
+    partyCodes.length
+      ? (
+          await tx
+            .select({ id: ledgerParty.id, shortcode: ledgerParty.shortcode })
+            .from(ledgerParty)
+            .where(
+              and(
+                sql`${ledgerParty.shortcode} = ANY(${columnArrayParam(partyCodes)})`,
+                notDeleted(ledgerParty),
+              ),
+            )
+            .orderBy(ledgerParty.id)
+            .for("key share")
+        ).map((row) => [row.shortcode, row.id])
+      : [],
+  );
+
+  const evidenceOwners = inputs.flatMap(({ current, evidence }) =>
+    evidence === undefined ? [] : [current.id],
+  );
+  const ownerSet = new Set(evidenceOwners);
+  const legs = await loadTransferLegs(
+    db,
+    inputs.flatMap(({ evidence }) => evidence ?? []),
+    evidenceOwners,
+    "shortcode",
+  );
+  const legByCode = new Map(legs.map((leg) => [leg.shortcode, leg]));
+  const legsByOwner = groupBy(legs, (leg) => leg.ledgerTransferId ?? "");
+  const usedLegs = new Set<string>();
+  const edits = [];
+  const claims = [];
+  for (const { shortcode, current, data, parties, evidence } of inputs) {
+    try {
+      const {
+        sourceClaims,
+        evidenceTransactionIds: _evidence,
+        fromPartyId: _from,
+        toPartyId: _to,
+        amount,
+        ...columns
+      } = data;
+      const previousAmount = minorToMoney(current.amount);
+      if (
+        sourceClaims === undefined &&
+        amount !== undefined &&
+        amount !== previousAmount &&
+        current.sourceClaims.length
+      )
+        await assertExplicitSourceClaimsForAmountChange(
+          tx,
+          { ledgerTransferId: current.id },
+          previousAmount,
+          amount,
+          sourceClaims,
+        );
+
+      const values = {
+        ...columns,
+        ...(parties
+          ? {
+              fromPartyId: partyByCode.get(parties[0]),
+              toPartyId: partyByCode.get(parties[1]),
+            }
+          : {}),
+        ...(amount === undefined
+          ? {}
+          : { amount: financialEvidenceAmountMinor(amount) }),
+      };
+      if (parties && (!values.fromPartyId || !values.toPartyId))
+        Object.assign(
+          values,
+          await resolvePartyIds(tx, {
+            fromPartyId: parties[0],
+            toPartyId: parties[1],
+          }),
+        );
+
+      let evidenceEdit;
+      if (evidence !== undefined) {
+        const distinct = [...new Set(evidence)];
+        const admitted = distinct.flatMap((code) => {
+          const leg = legByCode.get(code);
+          return leg ? [leg] : [];
+        });
+        if (admitted.length !== distinct.length)
+          await resolveAllOrThrow(tx, "financialTransaction", evidence);
+
+        for (const leg of admitted) {
+          if (
+            usedLegs.has(leg.id) ||
+            (leg.ledgerTransferId !== null &&
+              leg.ledgerTransferId !== current.id &&
+              ownerSet.has(leg.ledgerTransferId))
+          )
+            throw new DependentTransferEdits();
+          usedLegs.add(leg.id);
+        }
+        assertTransferLegs(
+          admitted,
+          distinct.length,
+          {
+            fromPartyId: values.fromPartyId ?? current.fromPartyId,
+            toPartyId: values.toPartyId ?? current.toPartyId,
+            amount: values.amount ?? current.amount,
+          },
+          current.id,
+        );
+        evidenceEdit = {
+          admitted,
+          existing: legsByOwner[current.id] ?? [],
+        };
+      }
+
+      edits.push({ current, values, legs: evidenceEdit });
+      if (sourceClaims !== undefined)
+        claims.push({
+          owner: {
+            ledgerTransferId: current.id,
+            targetAmount: amount ?? previousAmount,
+          },
+          claims: sourceClaims ?? [],
+          shortcode: nameRefusals ? shortcode : undefined,
+        });
+    } catch (error) {
+      rethrowMoneyRefusal(nameRefusals ? shortcode : undefined, error);
+    }
+  }
+
+  await writeTransferEvents(db, edits, actor);
+  await replaceLedgerSourceClaimSets(tx, claims);
+  const nestedInputs = inputs.filter(
+    ({ data, evidence }) =>
+      data.sourceClaims !== undefined || evidence !== undefined,
+  );
+  if (nestedInputs.length) {
+    const after = await tx
+      .select({ id: ledgerTransfer.id, ...nestedTransferColumns })
+      .from(ledgerTransfer)
+      .where(
+        sql`${ledgerTransfer.id} = ANY(${columnArrayParam(nestedInputs.map(({ current }) => current.id))})`,
+      );
+    const afterById = new Map(after.map((row) => [row.id, row]));
+    await logAuditEntries(
+      tx,
+      actor,
+      nestedInputs.flatMap(({ current }) => {
+        const saved = afterById.get(current.id)!;
+        const changes = computeChanges(
+          {
+            evidenceTransactionIds: parseTransferEvidence(
+              current.evidenceTransactionIds,
+            ),
+            sourceClaims: parseTransferClaims(current.sourceClaims),
+          },
+          {
+            evidenceTransactionIds: parseTransferEvidence(
+              saved.evidenceTransactionIds,
+            ),
+            sourceClaims: parseTransferClaims(saved.sourceClaims),
+          },
+          ["sourceClaims", "evidenceTransactionIds"],
+        );
+        return changes
+          ? [
+              {
+                entityKind: "ledgerTransfer",
+                entityId: current.id,
+                action: "update",
+                changes,
+              },
+            ]
+          : [];
+      }),
+    );
+  }
+
+  return inputs.map(({ current, shortcode }) => ({
+    entityId: current.id,
+    shortcode,
+  }));
+}
+
+async function updateLedgerTransfers(
+  db: Database,
+  updates: readonly TransferEdit[],
+  actor: ActorContext,
+) {
+  if (!updates.length) return [];
+  return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    if (updates.length === 1) return writeLedgerTransferSet(tx, updates, actor);
+    try {
+      return await withTransaction(databaseForTransaction(tx), (savepoint) =>
+        writeLedgerTransferSet(savepoint, updates, actor),
+      );
+    } catch (error) {
+      // Replay dependencies and refusals in request order. In particular, an
+      // earlier claim refusal must win over a later evidence or reference error.
+      if (!(
+        error instanceof DependentTransferEdits || error instanceof AppError
+      ))
+        throw error;
+      const receipts = [];
+      for (const update of updates)
+        receipts.push(
+          ...(await writeLedgerTransferSet(tx, [update], actor, true)),
+        );
+      return receipts;
+    }
+  });
+}
+
 export const updateLedgerTransfer = defineMutationWriter({
   entity: "ledgerTransfer",
   read: async (
@@ -304,98 +611,12 @@ export const updateLedgerTransfer = defineMutationWriter({
     data: LedgerTransferUpdateData,
     actor: ActorContext,
   ) => {
-    const id = await resolveOrThrow(db, "ledgerTransfer", shortcode);
-    // The gate before the transfer row: the entity writer below takes it.
-    await withTransaction(db, async (tx) => {
-      await acquireMoneyLock(tx);
-      const [locked] = await tx
-        .select({
-          id: ledgerTransfer.id,
-          fromPartyId: ledgerTransfer.fromPartyId,
-          toPartyId: ledgerTransfer.toPartyId,
-        })
-        .from(ledgerTransfer)
-        .where(and(eq(ledgerTransfer.id, id), notDeleted(ledgerTransfer)))
-        .for("update")
-        .limit(1);
-      if (!locked)
-        throw createAppError(
-          "LEDGER_TRANSFER_NOT_FOUND",
-          `Ledger transfer not found: ${shortcode}`,
-        );
-      const before = await crud.getByIDOrNull(tx, id);
-      if (!before)
-        throw createAppError(
-          "LEDGER_TRANSFER_NOT_FOUND",
-          `Ledger transfer not found: ${shortcode}`,
-        );
-      await assertExplicitSourceClaimsForAmountChange(
-        tx,
-        { ledgerTransferId: id },
-        before.amount,
-        data.amount ?? before.amount,
-        data.sourceClaims,
-      );
-      const {
-        sourceClaims,
-        evidenceTransactionIds,
-        fromPartyId,
-        toPartyId,
-        amount,
-        ...columns
-      } = data;
-      const parties =
-        fromPartyId === undefined && toPartyId === undefined
-          ? {}
-          : await resolvePartyIds(tx, {
-              fromPartyId: fromPartyId ?? before.fromPartyId,
-              toPartyId: toPartyId ?? before.toPartyId,
-            });
-      const evidence =
-        evidenceTransactionIds === undefined
-          ? undefined
-          : await resolveAllOrThrow(
-              tx,
-              "financialTransaction",
-              evidenceTransactionIds ?? [],
-            );
-      await updateTransferEvent(
-        databaseForTransaction(tx),
-        id,
-        {
-          ...columns,
-          ...parties,
-          ...(amount === undefined
-            ? {}
-            : { amount: financialEvidenceAmountMinor(amount) }),
-        },
-        evidence,
-        actor,
-      );
-      if (sourceClaims !== undefined)
-        await replaceLedgerSourceClaims(
-          tx,
-          { ledgerTransferId: id, targetAmount: amount ?? before.amount },
-          sourceClaims ?? [],
-        );
-      const after = await crud.getByIDOrNull(tx, id);
-      if (after) {
-        const changes = computeChanges(before, after, [
-          "sourceClaims",
-          "evidenceTransactionIds",
-        ]);
-        if (changes)
-          await logAuditEntries(tx, actor, [
-            {
-              entityKind: "ledgerTransfer",
-              entityId: id,
-              action: "update",
-              changes,
-            },
-          ]);
-      }
-    });
-    return readOutput({ entityId: id });
+    const [receipt] = await updateLedgerTransfers(
+      db,
+      [{ id: shortcode, data }],
+      actor,
+    );
+    return readOutput(receipt!);
   },
 });
 
@@ -404,4 +625,6 @@ export const ledgerTransferRepository = defineRepository("ledgerTransfer", {
   scaffold: ledgerTransferScaffold,
   create: asActor(createLedgerTransfer.read),
   update: asActor(updateLedgerTransfer.read),
+  updateMany: (ctx, updates) =>
+    updateLedgerTransfers(ctx.db, updates, ctx.actorContext),
 });

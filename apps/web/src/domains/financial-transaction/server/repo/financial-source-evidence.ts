@@ -6,7 +6,7 @@ import {
   shortcodeSchema,
   type FinancialTransactionId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { uniq, uniqBy } from "es-toolkit";
 
 import {
@@ -37,10 +37,18 @@ type SourceRef = FinancialTransactionSourceRef;
 const refKey = (ref: SourceRef) => JSON.stringify([ref.source, ref.externalId]);
 const occurrenceCode = (ref: SourceRef) =>
   shortcodeSchema("sourceTransactionRecord").safeParse(ref.externalId);
-export const refuseFinancialSource = (message: string): never => {
-  throw createAppError("FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT", message);
+export const refuseFinancialSource = (
+  message: string,
+  shortcode?: string,
+): never => {
+  throw createAppError(
+    "FINANCIAL_TRANSACTION_SOURCE_REF_CONFLICT",
+    shortcode ? `${shortcode}: ${message}` : message,
+  );
 };
 
+const ALIAS_CONFLICT =
+  "Another transaction accepted this explicit reference while the reviewed write was waiting.";
 const UNAVAILABLE_OCCURRENCE =
   "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.";
 const UNRESOLVED_HISTORY =
@@ -196,6 +204,7 @@ export async function assertFinancialSourceRefsAvailableFor(
   entries: readonly {
     refs: readonly SourceRef[];
     exceptTransactionId?: string;
+    shortcode?: string;
   }[],
 ): Promise<void> {
   const query = repositoryQueries(db);
@@ -277,7 +286,7 @@ export async function assertFinancialSourceRefsAvailableFor(
       : []
     ).map(refKey),
   );
-  for (const { refs, exceptTransactionId } of entries) {
+  for (const { refs, exceptTransactionId, shortcode } of entries) {
     const have = retainedKeys(exceptTransactionId);
     for (const ref of refs) {
       const code = occurrenceCode(ref);
@@ -296,7 +305,7 @@ export async function assertFinancialSourceRefsAvailableFor(
           owner && history.get(owner.id),
           exceptTransactionId,
         );
-        if (refusal) refuseFinancialSource(refusal);
+        if (refusal) refuseFinancialSource(refusal, shortcode);
         continue;
       }
       if (have.has(refKey(ref))) continue;
@@ -304,6 +313,7 @@ export async function assertFinancialSourceRefsAvailableFor(
       if (aliased.has(refKey(ref)) || /^v[123]:/.test(ref.externalId))
         refuseFinancialSource(
           "Retained source evidence requires an explicit identity and ownership review before it can authorize a new transaction.",
+          shortcode,
         );
     }
   }
@@ -323,7 +333,11 @@ type AcceptedSourceChanges = {
  */
 export async function replaceFinancialSourceRefsFor(
   tx: RepositoryQueryTransaction,
-  entries: readonly { transactionId: string; refs: readonly SourceRef[] }[],
+  entries: readonly {
+    transactionId: string;
+    refs: readonly SourceRef[];
+    shortcode?: string;
+  }[],
 ): Promise<AcceptedSourceChanges> {
   if (!entries.length) return { before: [], after: [], aliasIds: [] };
   const query = repositoryQueries(tx);
@@ -365,6 +379,7 @@ export async function replaceFinancialSourceRefsFor(
       if (ownerOf.has(code))
         refuseFinancialSource(
           "The proven occurrence is unavailable or has a different accepted owner. Refresh its source review.",
+          entries[index]!.shortcode,
         );
       ownerOf.set(code, ids[index]!);
     }
@@ -408,6 +423,7 @@ export async function replaceFinancialSourceRefsFor(
     )
       refuseFinancialSource(
         "The current source amount or resolved account differs from the accepted transaction. Review the current facts.",
+        entries[ids.indexOf(transaction.id)]?.shortcode,
       );
   }
   await assertFinancialSourceRefsAvailableFor(
@@ -415,6 +431,7 @@ export async function replaceFinancialSourceRefsFor(
     entries.map((entry) => ({
       refs: entry.refs,
       exceptTransactionId: entry.transactionId,
+      shortcode: entry.shortcode,
     })),
   );
   const previousOwners = await query
@@ -478,8 +495,13 @@ export async function replaceFinancialSourceRefsFor(
     refuseFinancialSource(
       "Accepted source ownership changed while applying the review; refresh and retry.",
     );
+  const addedKeys = new Set<string>();
   const added: { ref: SourceRef; id: (typeof ids)[number] }[] = [];
-  const retiredAliases: string[] = [];
+  const retire: {
+    transactionId: FinancialTransactionId;
+    source: string;
+    value: string;
+  }[] = [];
   let refsDropped = false;
   for (const [index, entry] of entries.entries()) {
     const id = ids[index]!;
@@ -489,25 +511,39 @@ export async function replaceFinancialSourceRefsFor(
     for (const removed of current.filter(
       (ref) => !wanted.has(refKey(ref)) && !occurrenceCode(ref).success,
     )) {
-      const retired = await query
+      retire.push({
+        transactionId: id,
+        source: removed.source,
+        value: removed.externalId,
+      });
+    }
+    for (const ref of entry.refs)
+      if (!have.has(refKey(ref)) && !occurrenceCode(ref).success) {
+        if (addedKeys.has(refKey(ref)))
+          refuseFinancialSource(ALIAS_CONFLICT, entry.shortcode);
+        addedKeys.add(refKey(ref));
+        added.push({ ref, id });
+      }
+    if (current.some((ref) => !wanted.has(refKey(ref)))) refsDropped = true;
+  }
+  const removed = requestedRows(
+    retire,
+    { transactionId: "uuid", source: "text", value: "text" },
+    "removed",
+  );
+  const retiredAliases = retire.length
+    ? await query
         .update(financialEvidenceAlias)
         .set({ deletedAt: new Date() })
         .where(
           and(
-            eq(financialEvidenceAlias.historicalTransactionId, id),
-            eq(financialEvidenceAlias.source, removed.source),
-            eq(financialEvidenceAlias.value, removed.externalId),
+            sql`(${financialEvidenceAlias.historicalTransactionId}, ${financialEvidenceAlias.source}, ${financialEvidenceAlias.value})
+               IN (SELECT ${removed.col("transactionId")}, ${removed.col("source")}, ${removed.col("value")} FROM ${removed.from})`,
             notDeleted(financialEvidenceAlias),
           ),
         )
-        .returning({ id: financialEvidenceAlias.id });
-      retiredAliases.push(...retired.map(({ id }) => id));
-    }
-    for (const ref of entry.refs)
-      if (!have.has(refKey(ref)) && !occurrenceCode(ref).success)
-        added.push({ ref, id });
-    if (current.some((ref) => !wanted.has(refKey(ref)))) refsDropped = true;
-  }
+        .returning({ id: financialEvidenceAlias.id })
+    : [];
   const inserted = added.length
     ? await insertTransactionRefAliases(tx, added)
     : [];
@@ -519,7 +555,7 @@ export async function replaceFinancialSourceRefsFor(
   return {
     before: [...removedOwners, ...addedOwners],
     after: [...released, ...admitted],
-    aliasIds: [...retiredAliases, ...inserted],
+    aliasIds: [...retiredAliases.map((row) => row.id), ...inserted],
   };
 }
 
@@ -553,9 +589,7 @@ async function insertTransactionRefAliases(
       findPgError(error)?.constraint ===
       "FinancialEvidenceAlias_live_manual_reference_key"
     )
-      refuseFinancialSource(
-        "Another transaction accepted this explicit reference while the reviewed write was waiting.",
-      );
+      refuseFinancialSource(ALIAS_CONFLICT);
     throw error;
   }
 }

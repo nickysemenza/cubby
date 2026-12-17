@@ -37,7 +37,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 
-import { updateExpense } from "~/domains/expense/server/repo/crud";
+import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import { createProductRecord } from "~/domains/product/server/repo/crud";
 import {
   bookConnectedOrder,
@@ -631,6 +631,7 @@ async function healUnlinkedShopLines(
     paired.map(({ line }) => line),
   );
   let createdSource = false;
+  const productLinks: Parameters<typeof updateExpenses>[1][number][] = [];
   for (const { expenseRow, line } of paired) {
     if (!line.sku) continue;
     const owner = owners.get(line.sku);
@@ -685,13 +686,12 @@ async function healUnlinkedShopLines(
         name: line.title,
       });
     }
-    await updateExpense(
-      tx,
-      parseShortcodeFor("expense", expenseRow.shortcode),
-      { productId: productCode, productQuantity: line.quantity },
-      actor,
-    );
+    productLinks.push({
+      id: parseShortcodeFor("expense", expenseRow.shortcode),
+      data: { productId: productCode, productQuantity: line.quantity },
+    });
   }
+  await updateExpenses(tx, productLinks, actor);
 }
 
 /**

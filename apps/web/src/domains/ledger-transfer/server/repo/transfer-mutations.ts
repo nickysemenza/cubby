@@ -1,12 +1,20 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
+import {
+  moneyPatchSql,
+  type MoneyPatch,
+} from "~/domains/financial-transaction/server/repo/money-patches";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
-import { dismissNeedsYouByDedupeKey } from "~/domains/needs-you/server/repo/needs-you";
+import {
+  dismissNeedsYouByDedupeKey,
+  dismissNeedsYouByDedupeKeys,
+} from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db";
+import { columnArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
@@ -14,7 +22,6 @@ import {
   repositoryTransaction,
 } from "~/server/db/repository-access.boundary";
 import {
-  expense,
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
@@ -23,28 +30,69 @@ import {
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createAppError } from "~/server/errors/app-error";
 import {
+  type AuditEntryInput,
   computeChanges,
+  logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 
-async function admitTransferLegs(
+type TransferRow = typeof ledgerTransfer.$inferSelect;
+type TransferValues = Partial<typeof ledgerTransfer.$inferInsert>;
+type BankRow = typeof financialTransaction.$inferSelect;
+
+export async function loadTransferLegs(
   db: Database,
-  ids: readonly string[],
-  actor: ActorContext,
-  transfer: Pick<
-    typeof ledgerTransfer.$inferSelect,
-    "fromPartyId" | "toPartyId" | "amount"
-  >,
+  requested: readonly string[],
+  owners: readonly string[],
+  key: "id" | "shortcode" = "id",
+) {
+  if (!requested.length && !owners.length) return [];
+  const rows = await repositoryQueries(db)
+    .select({
+      bank: financialTransaction,
+      accountDeletedAt: financialAccount.deletedAt,
+      accountPartyId: financialAccount.ledgerPartyId,
+      hasAllocation: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${financialTransactionAllocation}
+        WHERE ${financialTransactionAllocation.transactionId} = ${financialTransaction.id}
+          AND ${notDeleted(financialTransactionAllocation)}
+      )`,
+      hasBooking: sql<boolean>`EXISTS (
+        SELECT 1 FROM "Expense" booked_expense
+        WHERE booked_expense."bookingTransactionCode" = ${financialTransaction.shortcode}
+          AND ${notDeleted("booked_expense")}
+      )`,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .where(
+      and(
+        notDeleted(financialTransaction),
+        or(
+          requested.length
+            ? sql`${financialTransaction[key]} = ANY(${columnArrayParam(requested)})`
+            : undefined,
+          owners.length
+            ? sql`${financialTransaction.ledgerTransferId} = ANY(${columnArrayParam(owners)})`
+            : undefined,
+        ),
+      ),
+    );
+  return rows.map(({ bank, ...admission }) => ({ ...bank, ...admission }));
+}
+
+type TransferLeg = Awaited<ReturnType<typeof loadTransferLegs>>[number];
+
+export function assertTransferLegs(
+  rows: readonly TransferLeg[],
+  count: number,
+  transfer: Pick<TransferRow, "fromPartyId" | "toPartyId" | "amount">,
   existingTransferId?: string,
 ) {
-  if (!ids.length) return [];
-  const q = repositoryQueries(db);
-  const parsedIds = ids.map((id) => parseEntityId("financialTransaction", id));
-  const rows = await q
-    .select()
-    .from(financialTransaction)
-    .where(inArray(financialTransaction.id, parsedIds));
-  if (rows.length !== new Set(ids).size || rows.some((row) => row.deletedAt))
+  if (rows.length !== count)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Transfer evidence must name live bank events.",
@@ -60,15 +108,6 @@ async function admitTransferLegs(
       "CONSTRAINT_VIOLATION",
       "Transfer evidence is already linked to another ledger transfer.",
     );
-  const accounts = await q
-    .select()
-    .from(financialAccount)
-    .where(
-      inArray(
-        financialAccount.id,
-        rows.map((row) => row.accountId),
-      ),
-    );
   if (
     rows.some(
       (row) =>
@@ -81,15 +120,12 @@ async function admitTransferLegs(
       "Transfer evidence must have observed, pending, or posted status and match the transfer amount.",
     );
   if (
-    rows.some((row) => {
-      const account = accounts.find((value) => value.id === row.accountId);
-      return (
-        !account ||
-        account.deletedAt ||
-        account.ledgerPartyId !==
-          (row.amount > 0n ? transfer.fromPartyId : transfer.toPartyId)
-      );
-    })
+    rows.some(
+      (row) =>
+        row.accountDeletedAt !== null ||
+        row.accountPartyId !==
+          (row.amount > 0n ? transfer.fromPartyId : transfer.toPartyId),
+    )
   )
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -105,49 +141,28 @@ async function admitTransferLegs(
       "CONSTRAINT_VIOLATION",
       "Two-sided transfer evidence must use distinct financial accounts.",
     );
-  const [slices, lines] = await Promise.all([
-    q
-      .select({ id: financialTransactionAllocation.id })
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(
-            financialTransactionAllocation.transactionId,
-            rows.map((row) => row.id),
-          ),
-          isNull(financialTransactionAllocation.deletedAt),
-        ),
-      ),
-    q
-      .select({ id: expense.id })
-      .from(expense)
-      .where(
-        and(
-          inArray(
-            expense.bookingTransactionCode,
-            rows.map((row) => row.shortcode),
-          ),
-          isNull(expense.deletedAt),
-        ),
-      ),
-  ]);
-  if (slices.length || lines.length)
+  if (rows.some((row) => row.hasAllocation || row.hasBooking))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Transfer evidence must be unallocated and have no live booked Expenses. Review recorded spending before using it as transfer evidence.",
     );
-  const changed = rows.filter((row) => !isTransferPairKind(row.kind));
-  if (changed.length) {
-    await updateBankTransactions(
-      db,
-      changed.map((row) => ({
+}
+
+async function classifyLegs(
+  db: Database,
+  legs: readonly BankRow[],
+  actor: ActorContext,
+) {
+  await updateBankTransactions(
+    db,
+    legs
+      .filter((row) => !isTransferPairKind(row.kind))
+      .map((row) => ({
         id: row.id,
         values: { kind: "account_transfer" },
       })),
-      actor,
-    );
-  }
-  return rows;
+    actor,
+  );
 }
 
 export async function createTransferEvent(
@@ -161,7 +176,12 @@ export async function createTransferEvent(
 ) {
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
-    const legs = await admitTransferLegs(tx, transactionIds, actor, values);
+    const ids = transactionIds.map((id) =>
+      parseEntityId("financialTransaction", id),
+    );
+    const legs = await loadTransferLegs(tx, ids, []);
+    assertTransferLegs(legs, new Set(ids).size, values);
+    await classifyLegs(tx, legs, actor);
 
     const created = await repositoryTransaction(tx, async (innerTx) =>
       insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
@@ -220,142 +240,151 @@ export async function createTransferEvent(
   });
 }
 
+type TransferEventEdit = {
+  current: TransferRow;
+  values: TransferValues;
+  legs?: { existing: BankRow[]; admitted: TransferLeg[] };
+};
+
+const serializeForAudit = (value: unknown) =>
+  typeof value === "bigint"
+    ? value.toString()
+    : value instanceof Date
+      ? value.toISOString()
+      : value;
+
+/** Writes already admitted edits with independent leg sets under the money gate. */
+export async function writeTransferEvents(
+  db: Database,
+  edits: readonly TransferEventEdit[],
+  actor: ActorContext,
+) {
+  await classifyLegs(
+    db,
+    edits.flatMap(({ legs }) => legs?.admitted ?? []),
+    actor,
+  );
+  const now = new Date();
+  const transfers: MoneyPatch[] = [];
+  const detach: MoneyPatch[] = [];
+  const attach: MoneyPatch[] = [];
+  const audits: AuditEntryInput[] = [];
+  for (const { current, values, legs } of edits) {
+    const entries = Object.entries(values).filter(
+      ([, value]) => value !== undefined,
+    );
+    const previous = new Map(Object.entries(current));
+    const before = Object.fromEntries(
+      entries.map(([field]) => [field, serializeForAudit(previous.get(field))]),
+    );
+    const after = Object.fromEntries(
+      entries.map(([field, value]) => [field, serializeForAudit(value)]),
+    );
+    const changes = computeChanges(before, after, Object.keys(after));
+    if (changes) {
+      transfers.push({
+        id: current.id,
+        values: { ...Object.fromEntries(entries), updatedAt: now },
+      });
+      audits.push({
+        entityKind: "ledgerTransfer",
+        entityId: current.id,
+        action: "update",
+        changes,
+      });
+    }
+    if (!legs) continue;
+
+    const next = new Set(legs.admitted.map((leg) => leg.id));
+    const existing = new Set(legs.existing.map((leg) => leg.id));
+    for (const leg of legs.existing) {
+      if (next.has(leg.id)) continue;
+      detach.push({
+        id: leg.id,
+        values: { ledgerTransferId: null, updatedAt: now },
+      });
+      audits.push(attachmentAudit(leg, null));
+    }
+    for (const leg of legs.admitted) {
+      if (existing.has(leg.id)) continue;
+      attach.push({
+        id: leg.id,
+        values: { ledgerTransferId: current.id, updatedAt: now },
+      });
+      audits.push(attachmentAudit(leg, current.id));
+    }
+  }
+
+  const q = repositoryQueries(db);
+  if (transfers.length)
+    await q.execute(moneyPatchSql(ledgerTransfer, transfers));
+  // Release occupied sign slots before filling them. The indexes are immediate.
+  if (detach.length)
+    await q.execute(moneyPatchSql(financialTransaction, detach));
+  if (attach.length)
+    await q.execute(moneyPatchSql(financialTransaction, attach));
+  await logAuditEntries(db, actor, audits);
+  if (attach.length)
+    await dismissNeedsYouByDedupeKeys(
+      db,
+      attach.map(({ id }) => `duplicate:transfer:${id}`),
+    );
+}
+
+function attachmentAudit(
+  leg: BankRow,
+  owner: TransferRow["id"] | null,
+): AuditEntryInput {
+  return {
+    entityKind: "financialTransaction",
+    entityId: leg.id,
+    action: "update",
+    changes: { ledgerTransferId: { from: leg.ledgerTransferId, to: owner } },
+  };
+}
+
 export async function updateTransferEvent(
   db: Database,
   id: string,
-  values: Partial<typeof ledgerTransfer.$inferInsert>,
+  values: TransferValues,
   transactions: readonly string[] | undefined,
   actor: ActorContext,
 ) {
   return withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    const transferId = parseEntityId("ledgerTransfer", id);
-    const [current] = await q
+    const [current] = await repositoryQueries(tx)
       .select()
       .from(ledgerTransfer)
-      .where(and(eq(ledgerTransfer.id, transferId), notDeleted(ledgerTransfer)))
+      .where(
+        and(
+          eq(ledgerTransfer.id, parseEntityId("ledgerTransfer", id)),
+          notDeleted(ledgerTransfer),
+        ),
+      )
       .limit(1);
-    if (!current) {
+    if (!current)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "Transfer is no longer live.",
       );
+
+    let legs: TransferEventEdit["legs"];
+    if (transactions !== undefined) {
+      const ids = new Set(
+        transactions.map((code) => parseEntityId("financialTransaction", code)),
+      );
+      const rows = await loadTransferLegs(tx, [...ids], [current.id]);
+      const admitted = rows.filter((row) => ids.has(row.id));
+      assertTransferLegs(
+        admitted,
+        ids.size,
+        { ...current, ...values },
+        current.id,
+      );
+      legs = {
+        admitted,
+        existing: rows.filter((row) => row.ledgerTransferId === current.id),
+      };
     }
-
-    const admittedLegs =
-      transactions !== undefined
-        ? await admitTransferLegs(
-            tx,
-            transactions,
-            actor,
-            { ...current, ...values },
-            current.id,
-          )
-        : undefined;
-
-    const patchEntries = Object.entries(values).filter(
-      ([, value]) => value !== undefined,
-    );
-    const now = new Date();
-    if (patchEntries.length > 0) {
-      // SAFETY: `patchEntries` comes directly from `Object.entries(values)` where `values` is `Partial<typeof ledgerTransfer.$inferInsert>`.
-      const patch = Object.fromEntries(patchEntries) as Partial<
-        typeof ledgerTransfer.$inferInsert
-      >;
-      const serializeForAudit = (val: unknown) =>
-        typeof val === "bigint"
-          ? val.toString()
-          : val instanceof Date
-            ? val.toISOString()
-            : val;
-      const currentEntries = new Map<string, unknown>(Object.entries(current));
-      const beforeAudit: Record<string, unknown> = {};
-      const afterAudit: Record<string, unknown> = {};
-      const fields: string[] = [];
-      for (const [field, value] of patchEntries) {
-        fields.push(field);
-        beforeAudit[field] = serializeForAudit(currentEntries.get(field));
-        afterAudit[field] = serializeForAudit(value);
-      }
-      const changes = computeChanges(beforeAudit, afterAudit, fields);
-      if (changes) {
-        await q
-          .update(ledgerTransfer)
-          .set({ ...patch, updatedAt: now })
-          .where(eq(ledgerTransfer.id, current.id));
-        await logAuditEntry(tx, actor, {
-          entityKind: "ledgerTransfer",
-          entityId: current.id,
-          action: "update",
-          changes,
-        });
-      }
-    }
-
-    if (admittedLegs !== undefined) {
-      const existingLegs = await q
-        .select({
-          id: financialTransaction.id,
-          ledgerTransferId: financialTransaction.ledgerTransferId,
-        })
-        .from(financialTransaction)
-        .where(
-          and(
-            eq(financialTransaction.ledgerTransferId, current.id),
-            notDeleted(financialTransaction),
-          ),
-        );
-
-      const nextSet = new Set(admittedLegs.map((leg) => leg.id));
-      const existingSet = new Set(existingLegs.map((leg) => leg.id));
-
-      const toUnlink = existingLegs.filter((leg) => !nextSet.has(leg.id));
-      const toLink = admittedLegs.filter((leg) => !existingSet.has(leg.id));
-
-      if (toUnlink.length > 0) {
-        await q
-          .update(financialTransaction)
-          .set({ ledgerTransferId: null, updatedAt: now })
-          .where(
-            inArray(
-              financialTransaction.id,
-              toUnlink.map((leg) => leg.id),
-            ),
-          );
-        for (const leg of toUnlink) {
-          await logAuditEntry(tx, actor, {
-            entityKind: "financialTransaction",
-            entityId: leg.id,
-            action: "update",
-            changes: {
-              ledgerTransferId: { from: current.id, to: null },
-            },
-          });
-        }
-      }
-
-      if (toLink.length > 0) {
-        await q
-          .update(financialTransaction)
-          .set({ ledgerTransferId: current.id, updatedAt: now })
-          .where(
-            inArray(
-              financialTransaction.id,
-              toLink.map((leg) => leg.id),
-            ),
-          );
-        for (const leg of toLink) {
-          await logAuditEntry(tx, actor, {
-            entityKind: "financialTransaction",
-            entityId: leg.id,
-            action: "update",
-            changes: {
-              ledgerTransferId: { from: leg.ledgerTransferId, to: current.id },
-            },
-          });
-          await dismissNeedsYouByDedupeKey(tx, `duplicate:transfer:${leg.id}`);
-        }
-      }
-    }
+    await writeTransferEvents(tx, [{ current, values, legs }], actor);
   });
 }

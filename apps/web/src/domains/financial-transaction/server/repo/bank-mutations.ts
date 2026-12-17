@@ -3,11 +3,12 @@ import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-t
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
-import { dismissNeedsYouByDedupeKey } from "~/domains/needs-you/server/repo/needs-you";
+import { dismissNeedsYouByDedupeKeys } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db/database";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -24,8 +25,17 @@ import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
+  logAuditEntries,
+  type AuditEntryInput,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
+
+import {
+  distinctRuns,
+  insertMoneyAssignments,
+  moneyPatchSql,
+  type MoneyPatch,
+} from "./money-patches";
 
 export const BANK_TRANSACTION_COLUMNS = [
   "accountId",
@@ -279,7 +289,9 @@ export async function updateBankTransactions(
     const existingRows = await q
       .select()
       .from(financialTransaction)
-      .where(inArray(financialTransaction.id, ids));
+      .where(
+        sql`${financialTransaction.id} = ANY(${textArrayParam(ids)}::uuid[])`,
+      );
     const rowById = new Map(existingRows.map((row) => [row.id, row]));
 
     for (const id of ids) {
@@ -295,76 +307,83 @@ export async function updateBankTransactions(
       actor.channel === "system" || actor.runId ? "system" : "member";
     const now = new Date();
 
-    for (const change of changes) {
-      const id = parseEntityId("financialTransaction", change.id);
-      const before = rowById.get(id)!;
-      const definedEntries = Object.entries(change.values).filter(
-        ([, value]) => value !== undefined,
-      );
-      if (definedEntries.length === 0) continue;
+    for (const run of distinctRuns(changes)) {
+      const assignments: (typeof decision.$inferInsert)[] = [];
+      const patches: MoneyPatch[] = [];
+      const audits: AuditEntryInput[] = [];
+      const dismiss: string[] = [];
+      for (const change of run) {
+        const id = parseEntityId("financialTransaction", change.id);
+        const before = rowById.get(id)!;
+        const definedEntries = Object.entries(change.values).filter(
+          ([, value]) => value !== undefined,
+        );
+        if (definedEntries.length === 0) continue;
 
-      // SAFETY: `definedEntries` comes from `Object.entries(change.values)` (`Partial<typeof financialTransaction.$inferInsert>`).
-      const patch = Object.fromEntries(definedEntries) as Partial<
-        typeof financialTransaction.$inferInsert
-      >;
-      if (
-        before.proofTier === "assumed" &&
-        actorKind === "member" &&
-        patch.kind !== undefined &&
-        patch.proofTier === undefined
-      ) {
-        patch.proofTier = "member_pinned";
-      }
-      const patchEntries = Object.entries(patch);
+        // SAFETY: `definedEntries` comes from `Object.entries(change.values)` (`Partial<typeof financialTransaction.$inferInsert>`).
+        const patch = Object.fromEntries(definedEntries) as Partial<
+          typeof financialTransaction.$inferInsert
+        >;
+        if (
+          before.proofTier === "assumed" &&
+          actorKind === "member" &&
+          patch.kind !== undefined &&
+          patch.proofTier === undefined
+        ) {
+          patch.proofTier = "member_pinned";
+        }
+        const patchEntries = Object.entries(patch);
 
-      for (const [field, value] of definedEntries) {
-        if (!isBankTransactionColumn(field)) continue;
-        await q.insert(decision).values({
-          channel: "assignment",
-          subject: `financialTransaction:${id}`,
-          slot: field,
-          field,
-          kind: value === null ? "none" : "set",
-          value: jsonSnapshot.parse(serializeAuditValue(value)),
-          actorKind,
-          actorId: actor.userId,
+        for (const [field, value] of definedEntries) {
+          if (!isBankTransactionColumn(field)) continue;
+          assignments.push({
+            channel: "assignment",
+            subject: `financialTransaction:${id}`,
+            slot: field,
+            field,
+            kind: value === null ? "none" : "set",
+            value: jsonSnapshot.parse(serializeAuditValue(value)),
+            actorKind,
+            actorId: actor.userId,
+          });
+        }
+
+        const beforeEntries = new Map<string, unknown>(Object.entries(before));
+        const beforeAudit: Record<string, unknown> = {};
+        const afterAudit: Record<string, unknown> = {};
+        const auditFields: string[] = [];
+        for (const [field, value] of patchEntries) {
+          auditFields.push(field);
+          beforeAudit[field] = serializeAuditValue(beforeEntries.get(field));
+          afterAudit[field] = serializeAuditValue(value);
+        }
+        const diff = computeChanges(beforeAudit, afterAudit, auditFields);
+        if (!diff) continue;
+
+        patches.push({ id, values: { ...patch, updatedAt: now } });
+        audits.push({
+          entityKind: "financialTransaction",
+          entityId: id,
+          action: "update",
+          changes: diff,
         });
+
+        const nextProofTier = patch.proofTier ?? before.proofTier;
+        if (before.proofTier === "assumed" && nextProofTier !== "assumed") {
+          dismiss.push(
+            `anomaly:large_assumed_charge:${id}`,
+            `missing-fact:row:${id}`,
+          );
+        }
+
+        // Keep local snapshot fresh in case the same transaction appears twice in `changes`.
+        rowById.set(id, { ...before, ...patch, updatedAt: now });
       }
-
-      const beforeEntries = new Map<string, unknown>(Object.entries(before));
-      const beforeAudit: Record<string, unknown> = {};
-      const afterAudit: Record<string, unknown> = {};
-      const auditFields: string[] = [];
-      for (const [field, value] of patchEntries) {
-        auditFields.push(field);
-        beforeAudit[field] = serializeAuditValue(beforeEntries.get(field));
-        afterAudit[field] = serializeAuditValue(value);
-      }
-      const diff = computeChanges(beforeAudit, afterAudit, auditFields);
-      if (!diff) continue;
-
-      await q
-        .update(financialTransaction)
-        .set({ ...patch, updatedAt: now })
-        .where(eq(financialTransaction.id, id));
-
-      await logAuditEntry(tx, actor, {
-        entityKind: "financialTransaction",
-        entityId: id,
-        action: "update",
-        changes: diff,
-      });
-
-      const nextProofTier = patch.proofTier ?? before.proofTier;
-      if (before.proofTier === "assumed" && nextProofTier !== "assumed") {
-        await Promise.all([
-          dismissNeedsYouByDedupeKey(tx, `anomaly:large_assumed_charge:${id}`),
-          dismissNeedsYouByDedupeKey(tx, `missing-fact:row:${id}`),
-        ]);
-      }
-
-      // Keep local snapshot fresh in case the same transaction appears twice in `changes`.
-      rowById.set(id, { ...before, ...patch, updatedAt: now });
+      await insertMoneyAssignments(tx, assignments);
+      if (patches.length)
+        await q.execute(moneyPatchSql(financialTransaction, patches));
+      await logAuditEntries(tx, actor, audits);
+      if (dismiss.length) await dismissNeedsYouByDedupeKeys(tx, dismiss);
     }
   });
 }
