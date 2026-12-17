@@ -24,6 +24,12 @@ const shareSchema = <Input extends z.ZodType, Output extends z.ZodType>(
   };
 };
 
+// Share the check while preserving each value schema's identity for JSON Schema.
+const fieldValuePresent = z.refine(
+  (value) => value !== null && value !== undefined,
+  { error: "A field value must use an explicit empty outcome instead of null" },
+);
+
 /** Null/absence is represented by an intent or outcome, never a value arm. */
 function fieldValueSchema<S extends z.ZodType>(
   schema: S,
@@ -60,9 +66,7 @@ function fieldValueSchema(schema: z.ZodType): z.ZodType {
     schema instanceof z.ZodVoid
   )
     return z.never();
-  return schema.refine((value) => value !== null && value !== undefined, {
-    error: "A field value must use an explicit empty outcome instead of null",
-  });
+  return schema.check(fieldValuePresent);
 }
 
 /** Public sources retain their label without importing the generated manifest. */
@@ -192,35 +196,7 @@ export const computedFieldEnvelope = <V extends z.ZodType>(effective: V) =>
 
 type StoredFieldSchemas = Readonly<Record<string, z.ZodType | null>>;
 
-// Projections often reuse the same stored/effective schemas. Share their
-// validation graph, not record values, so nested list/detail/MCP reads do not
-// allocate another controls/result graph for every occurrence of a field.
-const computedEnvelopeSchemas = new WeakMap<z.ZodType, z.ZodType>();
-const assignedEnvelopeSchemas = new WeakMap<
-  z.ZodType,
-  WeakMap<z.ZodType, z.ZodType>
->();
-
-const envelopeSchema = (stored: z.ZodType | null, effective: z.ZodType) => {
-  let schemas = computedEnvelopeSchemas;
-  if (stored !== null) {
-    schemas = assignedEnvelopeSchemas.get(stored) ?? new WeakMap();
-    assignedEnvelopeSchemas.set(stored, schemas);
-  }
-  let schema = schemas.get(effective);
-  if (schema === undefined) {
-    schema =
-      stored === null
-        ? computedFieldEnvelope(effective)
-        : fieldEnvelope(stored, effective);
-    schemas.set(effective, schema);
-  }
-  return schema;
-};
-
-// The lazy wrapper is shared too: the same stored/effective pair reaches every
-// projection that reads it, so the wrapper adds one object per pair, not per
-// read schema.
+// Each stored/effective pair shares one wrapper across its read projections.
 const lazyEnvelopeTargets = new WeakMap<z.ZodType, () => z.ZodType>();
 const lazyComputedEnvelopes = new WeakMap<z.ZodType, z.ZodType>();
 const lazyAssignedEnvelopes = new WeakMap<
@@ -242,7 +218,12 @@ const lazyEnvelopeSchema = (stored: z.ZodType | null, effective: z.ZodType) => {
   }
   let schema = schemas.get(effective);
   if (schema === undefined) {
-    const build = () => envelopeSchema(stored, effective);
+    let envelope: z.ZodType | undefined;
+    const build = () =>
+      (envelope ??=
+        stored === null
+          ? computedFieldEnvelope(effective)
+          : fieldEnvelope(stored, effective));
     schema = z.lazy(build);
     schemas.set(effective, schema);
     lazyEnvelopeTargets.set(schema, build);
@@ -364,7 +345,7 @@ export function withFieldEnvelopes(
       )
       .map(([key, value]) => [key, publicReadFields[key] ?? value]),
   );
-  return z.object(ordinaryFields).extend({ fields: z.object(fields) });
+  return z.object({ ...ordinaryFields, fields: z.object(fields) });
 }
 
 export type FieldEnvelope<S extends z.ZodType, V extends z.ZodType> = z.output<
