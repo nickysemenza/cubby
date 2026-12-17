@@ -4,11 +4,13 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
+import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
@@ -25,6 +27,7 @@ import {
   sourceOrderObservation,
   orderMailEvent,
 } from "~/server/db/schema";
+import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import {
   memberImport,
@@ -262,6 +265,77 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
+  it("offers one actionable choice for an ambiguous receipt and enriches only the selected purchase", async () => {
+    const w = await world(null);
+    const orders: (typeof purchase.$inferSelect)[] = [];
+    for (const day of ["01", "02"]) {
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: w.vendor.id,
+        purchaserOverrideId: w.party.id,
+        date: "2026-09-" + day,
+        statedTotal: 4000n,
+      });
+      orders.push(order);
+      await insertSettlementTransaction(ctx.db, {
+        purchaseId: order.id,
+        accountId: w.card.id,
+        kind: "purchase",
+        status: "posted",
+        amount: 40,
+        transactionDate: order.date,
+        postedDate: order.date,
+        merchant: "SYNTHETIC WORKSHOP",
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.id,
+        name: "Synthetic unitemized debit",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+        cost: 4000n,
+        date: order.date,
+        costType: "services",
+      });
+    }
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: w.party.id,
+        vendorId: w.vendor.id,
+        sourceKind: "vendor_export",
+        sourceExternalKey: "synthetic:ambiguous",
+        orderKey: "synthetic:ambiguous",
+        checksum: "c".repeat(64),
+        contentFingerprint: "c".repeat(64),
+        productBindings: [],
+        extraction: { status: "ready", candidate: confirmation },
+      });
+    await w.converge();
+    const db = getDb(ctx.db);
+    const cards = await db.select().from(needsYouQuestion);
+    expect(cards).toHaveLength(1);
+    const card = cards[0]!;
+    const selected = orders[1]!;
+    const action = card.actions.find((a) =>
+      a.label.includes(selected.shortcode),
+    )!;
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: card.id,
+      actionId: action.id,
+    });
+    await w.converge();
+    expect(
+      (await db.select().from(sourceOrderObservation)).map((o) => o.purchaseId),
+    ).toEqual([selected.id]);
+    const after = await w.state();
+    expect(after.purchases).toHaveLength(2);
+    expect(
+      after.expenses.filter((e) => e.purchaseId === selected.id),
+    ).toHaveLength(2);
+    expect(
+      after.expenses.filter((e) => e.purchaseId === orders[0]!.id),
+    ).toHaveLength(1);
+  });
   it("waits for posting before restoring a cancelled purchase without creating a competing lump", async () => {
     const w = await world(null);
     await w.mail("confirm", confirmation);

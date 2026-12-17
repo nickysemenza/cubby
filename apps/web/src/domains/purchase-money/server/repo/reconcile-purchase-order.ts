@@ -59,6 +59,7 @@ import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/poli
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import {
   dismissNeedsYouForRecord,
+  dismissNeedsYouByDedupeKey,
   upsertNeedsYouQuestion,
 } from "~/domains/needs-you/server/repo/needs-you";
 import {
@@ -304,6 +305,7 @@ export type ReconcilePurchaseOrderResult =
       kind: "ambiguous";
       candidatePurchaseIds: string[];
       settlementReviewKey?: string;
+      orderChoice?: { key: string };
       transactionId?: string;
       observationId?: string;
     }
@@ -3102,6 +3104,7 @@ async function linkObservationToPurchase(
       .set({ purchaseId })
       .where(eq(sourceOrderObservation.id, observation.id));
     observation.purchaseId = purchaseId;
+    await dismissNeedsYouByDedupeKey(tx, `order:purchase:${observation.id}`);
   }
   await syncObservationFactKeys(tx, observation, {
     effectiveVendorId: effectiveVendorId ?? observation.vendorId,
@@ -7081,7 +7084,11 @@ async function loadObservationReconcileContext(
       .then((rows) => rows[0] ?? null),
     observation.emailId
       ? q
-          .select({ id: email.id, receivedAt: email.receivedAt })
+          .select({
+            id: email.id,
+            shortcode: email.shortcode,
+            receivedAt: email.receivedAt,
+          })
           .from(email)
           .where(and(eq(email.id, observation.emailId), notDeleted(email)))
           .limit(1)
@@ -7509,6 +7516,80 @@ async function reconcileOrderObservationTarget(
   );
 }
 
+async function reviewOrderMatch(
+  tx: Database,
+  observation: typeof sourceOrderObservation.$inferSelect,
+  ctx: Extract<
+    Awaited<ReturnType<typeof loadObservationReconcileContext>>,
+    { kind: "ready" }
+  >,
+  purchaserId: LedgerPartyId | null,
+  match: Extract<OrderMatchDecision, { kind: "ambiguous" }>,
+): Promise<ReconcilePurchaseOrderResult> {
+  const { linkedEmail, vendorRow, eventKey } = ctx;
+  // Observations are immutable internal evidence, without member-facing shortcodes.
+  // Anchor the choice to the source Email or Vendor, never an arbitrary candidate.
+  const dedupeKey = `order:purchase:${observation.id}`;
+  const choices = match.candidates.toSorted((a, b) => a.id.localeCompare(b.id));
+  const key = digestValue({
+    observation: observation.id,
+    checksum: observation.checksum,
+    eventKey,
+    fingerprint: observation.contentFingerprint,
+    reason: match.reason,
+    choices: choices.map((c) => [
+      c.id,
+      c.purchaserId,
+      c.vendorId,
+      c.vendorAccountId,
+      c.date,
+      c.orderId,
+      c.statedTotal?.toString(),
+      c.lumpCostMinor?.toString(),
+      c.itemizedTotalMinor?.toString(),
+      c.settledMinor.toString(),
+      [...c.allocationTransactionIds].sort(),
+    ]),
+  });
+  await upsertNeedsYouQuestion(tx, {
+    dedupeKey,
+    clusterKey: dedupeKey,
+    kind: "duplicate_or_conflict",
+    primaryEntity: linkedEmail ? "email" : "vendor",
+    primaryEntityId: linkedEmail?.id ?? vendorRow.id,
+    primaryShortcode: linkedEmail?.shortcode ?? vendorRow.shortcode,
+    memberPartyId: observation.ledgerPartyId ?? purchaserId,
+    prompt:
+      "Which purchase does this order describe? The others will stay separate.",
+    actions: choices.map((row) => ({
+      id: `order:${row.shortcode}:${key}`,
+      kind: "merge_same" as const,
+      label: `Use ${row.shortcode}`,
+      payload: {
+        observationId: observation.id,
+        secondaryEntity: "purchase",
+        secondaryId: row.id,
+        secondaryShortcode: row.shortcode,
+      },
+    })),
+    metadata: {
+      orderChoiceKey: key,
+      candidates: choices.map((row) => ({
+        entity: "purchase",
+        id: row.id,
+        shortcode: row.shortcode,
+        label: row.date,
+      })),
+    },
+  });
+  return {
+    kind: "ambiguous",
+    orderChoice: { key },
+    observationId: observation.id,
+    candidatePurchaseIds: choices.map((row) => row.id),
+  };
+}
+
 async function reconcileRegularOrderObservationTarget(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -7636,11 +7717,7 @@ async function reconcileRegularOrderObservationTarget(
   }
   const { match, purchaserId, purchaserOverrideId, vendorAccountId } = target;
   if (match.kind === "ambiguous")
-    return {
-      kind: "ambiguous",
-      observationId: observation.id,
-      candidatePurchaseIds: match.candidates.map((row) => row.id),
-    };
+    return reviewOrderMatch(tx, observation, ctx, purchaserId, match);
 
   // Recompute booking once matched Purchase is known so existingPurchase.date
   // takes precedence over email receipt time fallback.

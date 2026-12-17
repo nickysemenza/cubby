@@ -672,6 +672,56 @@ async function applyPairAction(
   const parsed = pairPayloadSchema.parse(action.payload);
   const q = repositoryQueries(tx);
 
+  if (
+    question.metadata?.orderChoiceKey &&
+    parsed.observationId &&
+    parsed.secondaryId
+  ) {
+    const order = {
+      kind: "order",
+      observationId: parsed.observationId,
+    } as const;
+    const current = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      current.kind !== "ambiguous" ||
+      !current.orderChoice ||
+      current.orderChoice.key !== question.metadata.orderChoiceKey ||
+      !current.candidatePurchaseIds.includes(parsed.secondaryId)
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The order evidence changed. Refresh this choice.",
+      );
+    // Record the comparison on this immutable observation alone. An explicit
+    // receipt attachment has a different contract and forbids lump replacement.
+    for (const id of current.candidatePurchaseIds) {
+      const [subject, other] = [
+        `orderObservation:${parsed.observationId}`,
+        `purchase:${id}`,
+      ].sort();
+      await recordMemberDecision(tx, actor, {
+        channel: "identity",
+        subject: subject!,
+        slot: other!,
+        field: other!,
+        kind: id === parsed.secondaryId ? "same" : "distinct",
+        other: other!,
+      });
+    }
+    const result = await reconcilePurchaseOrder(tx, order, { actor });
+    if (
+      result.kind === "ambiguous" ||
+      result.kind === "conflict" ||
+      result.kind === "conservation_mismatch" ||
+      result.purchaseId !== parsed.secondaryId
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected purchase could not accept this order.",
+      );
+    return `Linked the order to ${parsed.secondaryShortcode}.`;
+  }
+
   if (action.kind === "keep_distinct") {
     const targets = keepDistinctTargets(question, parsed);
     if (targets.length === 0)
