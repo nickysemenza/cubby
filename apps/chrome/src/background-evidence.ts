@@ -107,9 +107,60 @@ export async function readEvidenceDocument(
   if (target.kind === "inspect_access") return { kind: "access", badge };
   if (target.kind === "missing_order" || target.kind === "enroll_order") {
     const amazon = expected.origin === "https://www.amazon.com";
+    // Preserve the digest namespace of existing opt-ins. New markers
+    // bind the full HTTPS origin and an explicit, self-identified profile.
+    const previousNamespace = amazon
+      ? "amazon"
+      : expected.origin === "https://www.ebay.com"
+        ? "ebay"
+        : null;
+    const accountMarkers = () => {
+      const paths = new Set<string>();
+      if (
+        expected.protocol !== "https:" ||
+        expected.username ||
+        expected.password
+      )
+        return paths;
+      for (const link of document.querySelectorAll<HTMLAnchorElement>(
+        'nav a[rel~="me"][href],[role=navigation] a[rel~="me"][href]',
+      )) {
+        const nav = link.closest("nav,[role=navigation]");
+        if (
+          !nav ||
+          !/^(?:my|your) account$/iu.test(
+            nav.getAttribute("aria-label")?.trim() ?? "",
+          ) ||
+          nav.closest(
+            "main,article,aside,footer,[role=main],[role=article],[contenteditable]",
+          ) ||
+          !show(link) ||
+          link.closest("[hidden],[inert],[aria-hidden=true]")
+        )
+          continue;
+        const url = URL.parse(link.href);
+        const id = nav.getAttribute("data-account-id");
+        if (
+          !url ||
+          url.origin !== expected.origin ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          !id ||
+          !/^[a-zA-Z0-9_-]{4,100}$/u.test(id) ||
+          !/^\/[a-zA-Z0-9_/-]+$/u.test(url.pathname) ||
+          url.pathname.split("/").at(-1) !== id
+        )
+          return new Set<string>();
+        paths.add(url.pathname);
+      }
+      return paths;
+    };
     // The signed-in account menu owns the stable profile link. Names and
     // customer links elsewhere in the document never establish identity.
     const readAccountIds = () => {
+      if (!previousNamespace) return accountMarkers();
       // On current Your Orders pages the signed-in navigation publishes
       // customerId in its own configuration instead of a public profile link.
       const profiles = new Set(
@@ -153,7 +204,11 @@ export async function readEvidenceDocument(
       return { kind: "refused", reason: "identity" };
     const digest = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(`${amazon ? "amazon" : "ebay"}:${account}`),
+      new TextEncoder().encode(
+        previousNamespace
+          ? previousNamespace + ":" + account
+          : JSON.stringify([expected.origin, account]),
+      ),
     );
     const identity = [...new Uint8Array(digest)]
       .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -170,10 +225,7 @@ export async function readEvidenceDocument(
     )
       return { kind: "refused", reason: "identity" };
 
-    if (target.kind === "enroll_order")
-      return amazon || expected.origin === "https://www.ebay.com"
-        ? { kind: "profile", identity }
-        : { kind: "refused", reason: "identity" };
+    if (target.kind === "enroll_order") return { kind: "profile", identity };
     const orderNumber = target.orderNumber;
     const readReceipt = (history: Element): Receipt | undefined => {
       const record = (value: unknown) =>
@@ -903,10 +955,11 @@ export async function readEvidenceDocument(
 
 /** Diagnostic for the page already authorized for inspection. Never report
  * frame URLs, account digests or form contents. */
-export async function inspectEvidenceAccess(tabId: number, url: string) {
-  const store = ["https://www.amazon.com", "https://www.ebay.com"].includes(
-    new URL(url).origin,
-  );
+export async function inspectEvidenceAccess(
+  tabId: number,
+  url: string,
+  store: boolean,
+) {
   const [read] = await chrome.scripting
     .executeScript({
       target: { tabId },

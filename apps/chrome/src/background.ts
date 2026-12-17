@@ -754,7 +754,11 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const bundle = await readBundle(tabId, false).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
-  const evidenceAccess = await inspectEvidenceAccess(tabId, tab.url);
+  const evidenceAccess = await inspectEvidenceAccess(
+    tabId,
+    tab.url,
+    inspection.kind === "order_list" || inspection.kind === "order",
+  );
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
   const docImages = bundle.evidenceDoc?.images ?? [];
