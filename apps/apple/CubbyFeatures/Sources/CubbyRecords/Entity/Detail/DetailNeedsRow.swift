@@ -59,7 +59,8 @@ struct DetailNeedsRow: View {
     private func open(_ check: DetailQualityModel.Check) {
         guard let field = descriptor.field(DetailQualityModel.fieldKey) else { return }
         let inspection = FieldInspection(
-            field: field, subject: EntityRef(entity: descriptor.key, id: row.id))
+            field: field, subject: EntityRef(entity: descriptor.key, id: row.id),
+            displayed: FieldEnvelope.of(row.raw, field: field))
         inspection.pick(check: check.id)
         opened = InspectionTrail.open(inspection, dock: dock)
     }

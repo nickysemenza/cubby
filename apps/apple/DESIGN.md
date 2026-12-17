@@ -2,6 +2,14 @@
 
 The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web, in Light and Warm Dark. There is no cool-vs-warm split between platforms: every colour is a generated asset from `packages/design-tokens/tokens.json` (`pnpm generate` writes the `.colorset`s and `Tokens/CubbyMetrics.swift`), read through `CubbyTokens`. Navigation, controls, Dynamic Type and accessibility stay native SwiftUI; Sunroom supplies the surfaces, ink and colour grammar around them.
 
+## Reading and comparing records
+
+Use the shared Orchard colours in both appearances. Terminal density means aligned values, monospaced digits and short labels. Keep units beside numbers. Let text wrap and move values below labels at accessibility sizes. Keep touch targets at least 44 points.
+
+A field opens an inspection trail. Pin keeps the trail beside a record when space permits. Back returns to the previous source. Use the same field on the next record when available. Pass the displayed envelope so a newer result can explain a difference. A published quality score and current field values can have different dates. Keep diagnostic checks outside the denominator. Show the affected records and any preserved overrides before Save.
+
+Use calendar dates to compare chart readings. Keep missing periods empty. A tap locks a reading and reveals available sources. Escape releases it. Provide an adjustable VoiceOver value or named controls for stepping through observations. Respect Reduce Motion. Receipt prices and current inventory valuations answer different questions and need separate labels.
+
 ## Design system: six layers
 
 `CubbyFeatures/Sources/CubbyDesignSystem/` mirrors web's six `ui/` layers. Add new shared UI to the layer that owns its job; never re-create a flat root file. It is the package's bottom module, so it imports only CubbyKit and Nuke, and it declares anything another module, the app or its tests read as `package`. A shared view that needs `AppModel` or record navigation lives in the lowest module that has them instead: `OpenOnWebButton` in CubbyAppCore, `EntityRefPill` and `NativePresentationCoverage` in CubbyRecordUI, `CubbyCommands` in the app target.

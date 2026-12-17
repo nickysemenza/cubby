@@ -28,7 +28,9 @@ struct EntityInspectorRail: View {
         }
         return {
             opened = InspectionTrail(
-                FieldInspection(field: field, subject: EntityRef(entity: descriptor.key, id: row.id)))
+                FieldInspection(
+                    field: field, subject: EntityRef(entity: descriptor.key, id: row.id), surface: "list",
+                    displayed: FieldEnvelope.of(row.raw, field: field)))
         }
     }
 

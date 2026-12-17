@@ -25,6 +25,24 @@ package final class FieldInspection: Identifiable {
     package let subject: EntityRef
     package let surface: String
     package let scope: EntityRef?
+    private let displayedResult: FieldExplanationInputDisplayedResult?
+
+    /// Send only the result shown by the opener. Assignments and controls always come from the fresh read.
+    private static func snapshot(_ envelope: FieldEnvelope) -> FieldExplanationInputDisplayedResult? {
+        guard let result = envelope.raw["result"] else { return nil }
+        switch envelope.result {
+        case .missing: return .missing(.init())
+        case .live:
+            guard let decision = result["decision"] else { return nil }
+            return .live(.init(decision: decision))
+        case .cached:
+            guard let decision = result["decision"], let timestamp = result["computedAt"],
+                let date = try? timestamp.decoded(Date.self)
+            else { return nil }
+            return .cached(.init(computedAt: date, decision: decision))
+        case .unsupported: return nil
+        }
+    }
     /// False where an open editor already owns staging; the explanation is then read-only.
     package let allowsActions: Bool
 
@@ -53,8 +71,9 @@ package final class FieldInspection: Identifiable {
 
     package init(
         field: FieldDescriptor, subject: EntityRef, surface: String = "detail", scope: EntityRef? = nil,
-        allowsActions: Bool = true
+        allowsActions: Bool = true, displayed: FieldEnvelope? = nil
     ) {
+        self.displayedResult = displayed.flatMap(Self.snapshot)
         self.field = field
         self.subject = subject
         self.surface = surface
@@ -65,7 +84,8 @@ package final class FieldInspection: Identifiable {
     /// An entity without declared checks has nothing to ask the server.
     var notAssessed: Bool { field.key == DetailQualityModel.fieldKey && field.readKey == nil }
 
-    var hasDraft: Bool { !exceptionDrafts.isEmpty }
+    var categoryDraft = false
+    var hasDraft: Bool { categoryDraft || !exceptionDrafts.isEmpty }
 
     /// Opens the quality breakdown on one check.
     package func pick(check id: String) { check.lock(id) }
@@ -96,7 +116,8 @@ package final class FieldInspection: Identifiable {
         defer { if request == generation { isLoading = false } }
         do {
             let result = try await appModel.client.fieldExplanationWithRaw(
-                subject: subject, field: field.key, surface: surface, scope: scope)
+                subject: subject, field: field.key, surface: surface, scope: scope,
+                displayedResult: displayedResult)
             try Task.checkCancellation()
             guard request == generation else { return }
             explanation = result.explanation

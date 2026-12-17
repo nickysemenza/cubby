@@ -94,12 +94,14 @@ public actor CubbyClient {
     }
 
     public func fieldExplanationWithRaw(
-        subject: EntityRef, field: String, surface: String = "detail", scope: EntityRef? = nil
+        subject: EntityRef, field: String, surface: String = "detail", scope: EntityRef? = nil,
+        displayedResult: FieldExplanationInputDisplayedResult? = nil
     ) async throws -> (explanation: FieldExplanationOutput, raw: JSONValue) {
         let raw: JSONValue = try await request(
             "fieldExplanation.explain",
             body: FieldExplanationInput(
                 entityKind: subject.entity, entityId: subject.id, field: field,
+                displayedResult: displayedResult,
                 scope: scope.map { EntityRefInput(entityKind: $0.entity, entityId: $0.id) },
                 surface: .init(rawValue: surface)))
         return (try raw.decoded(), raw)

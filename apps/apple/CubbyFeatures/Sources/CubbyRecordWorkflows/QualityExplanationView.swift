@@ -201,6 +201,11 @@ private struct QualityCheckRow: View {
             .accessibilityHint(isOpen ? "Hides the details" : "Shows the details")
             .accessibilityAddTraits(isOpen ? .isSelected : [])
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                if let reading = inspection.explanation?.currentQualityValues?.first(where: {
+                    $0.check == check.check
+                }) {
+                    CurrentCheckValue(reading: reading, inspection: inspection, expanded: isOpen)
+                }
                 if isOpen || check.state == .gap {
                     Text(check.description).font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -250,7 +255,14 @@ private struct QualityCheckRow: View {
         .contentShape(Rectangle())
     }
 
-    private var symbol: CubbyIcon { check.scoreState?.symbol ?? (check.state == .gap ? .info : .success) }
+    private var symbol: CubbyIcon {
+        switch check.state {
+        case .satisfied: .check
+        case .gap: .warning
+        case .excepted: .excluded
+        case .unrecognized: .info
+        }
+    }
     private var ink: Color { check.scoreState?.ink ?? CubbyTokens.graphiteSecondary }
 }
 
@@ -355,5 +367,75 @@ struct InspectorSectionLabel: View {
         Text(text.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6)
             .foregroundStyle(CubbyTokens.graphiteSecondary)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Live values are supplied independently of the published score. Never infer an edit from a gap.
+private struct CurrentCheckValue: View {
+    let reading: FieldExplanationOutputCurrentQualityValuesItem
+    let inspection: FieldInspection
+    let expanded: Bool
+    @Environment(AppModel.self) private var appModel
+    @State private var expense: EntityRow?
+    @State private var failure: String?
+    @State private var attempt = 0
+
+    private var envelope: FieldEnvelope? { reading.envelope.flatMap(FieldEnvelope.init) }
+    private var source: String? {
+        switch envelope?.result.decision?.provenance {
+        case .own: "This record"
+        case .inherited(let ref): ref.name.map { "From " + $0 } ?? "Inherited"
+        case .default(let ref): ref?.name.map { "Default · " + $0 } ?? "Default"
+        case .allocated: "Allocated"
+        case .computed: "Calculated"
+        default: nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            if !reading.references.isEmpty {
+                ForEach(reading.references, id: \.entityId) { ref in
+                    RecordReferenceLink(
+                        ref: RecordReference(entity: ref.entityKind, id: ref.entityId, title: ref.name),
+                        hasMenu: false)
+                }
+            } else if let field = EntityCatalog[inspection.subject.entity].field(reading.field),
+                let text = EntityFieldValue.text(reading.value, field: field)
+            {
+                Text(text).monospacedDigit().textSelection(.enabled)
+            }
+            if let source { Text(source).font(.caption).foregroundStyle(.secondary) }
+            if reading.truncated { Text("Partial value").font(.caption) }
+            if case .cached(_, _, .stale) = envelope?.result {
+                Text(FieldEnvelopePresentation.staleLabel).font(.caption)
+            }
+            if inspection.allowsActions, inspection.subject.entity == .expense,
+                reading.field == "spendingCategoryId", case .editable = envelope?.controls,
+                expanded || inspection.categoryDraft
+            {
+                if let expense {
+                    SpendingImpactReview(expense: expense, inspection: inspection)
+                } else {
+                    if let failure { Text(failure).foregroundStyle(CubbyTokens.destructive) }
+                    Button(failure == nil ? "Review spending category" : "Retry category") {
+                        attempt += 1
+                    }
+                    .task(id: attempt) {
+                        guard attempt > 0 else { return }
+                        do {
+                            let row = try await appModel.client.row(
+                                EntityCatalog[.expense], id: inspection.subject.id)
+                            try Task.checkCancellation()
+                            expense = row
+                            if row == nil { failure = "Expense unavailable" }
+                        } catch {
+                            if !Task.isCancelled { failure = error.userMessage }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.callout)
     }
 }

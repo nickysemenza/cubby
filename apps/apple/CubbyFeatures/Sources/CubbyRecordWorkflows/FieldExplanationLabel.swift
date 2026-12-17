@@ -34,6 +34,7 @@ package struct FieldExplanationLabel: View {
     }
 
     package var body: some View {
+        let displayed = raw.flatMap { FieldEnvelope.of($0, field: field) }
         Text(iconOnly ? "" : (labelOverride ?? field.label))
             .foregroundStyle(emptyLabel ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
@@ -43,11 +44,14 @@ package struct FieldExplanationLabel: View {
             #if os(macOS)
                 .modifier(
                     FieldExplanationPresenter(
-                        field: field, subject: subject, surface: surface, opensOnClick: opensOnClick)
+                        field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
+                        displayed: displayed)
                 )
                 .help(reading)
             #else
-                .modifier(FieldExplanationPresenter(field: field, subject: subject, surface: surface))
+                .modifier(
+                    FieldExplanationPresenter(
+                        field: field, subject: subject, surface: surface, displayed: displayed))
             #endif
     }
 

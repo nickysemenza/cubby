@@ -53,8 +53,8 @@ package extension ScoreSegment.State {
 
     var symbol: CubbyIcon {
         switch self {
-        case .pass: .success
-        case .gap: .notStarted
+        case .pass: .check
+        case .gap: .warning
         case .defect: .warning
         case .exempt: .excluded
         }

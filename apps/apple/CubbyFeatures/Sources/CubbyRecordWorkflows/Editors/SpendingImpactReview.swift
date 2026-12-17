@@ -8,6 +8,7 @@ import SwiftUI
 /// The submitted request stays paired with the fingerprint returned for that exact scope.
 package struct SpendingImpactReview: View {
     let expense: EntityRow
+    private let inspection: FieldInspection?
     @Environment(AppModel.self) private var appModel
     @State private var open = false
     @State private var picker = false
@@ -20,7 +21,11 @@ package struct SpendingImpactReview: View {
     @State private var failure: String?
     @State private var saved: String?
 
-    package init(expense: EntityRow) { self.expense = expense }
+    package init(expense: EntityRow, inspection: FieldInspection? = nil) {
+        self.expense = expense
+        self.inspection = inspection
+        _open = State(initialValue: inspection != nil)
+    }
 
     private var request: SpendingClassificationReviewInputRequest {
         if upstream, let purchase {
@@ -75,6 +80,11 @@ package struct SpendingImpactReview: View {
                             }
                         }
                     }
+                    if category != nil || review != nil {
+                        Button("Cancel review") {
+                            category = nil; resetReview()
+                        }
+                    }
                     if let saved { Text(saved).font(.caption) }
                     if let inverse, review == nil {
                         Button("Undo last change") { Task { await apply(inverse, undo: true) } }
@@ -90,6 +100,10 @@ package struct SpendingImpactReview: View {
                     }
                 }
             }
+            .onChange(of: busy || category != nil || review != nil, initial: true) { _, dirty in
+                inspection?.categoryDraft = dirty
+            }
+            .onDisappear { inspection?.categoryDraft = false }
             .task(id: open) {
                 guard open, purchase == nil, let id = expense.raw.recordValue("purchaseId")?.stringValue
                 else { return }

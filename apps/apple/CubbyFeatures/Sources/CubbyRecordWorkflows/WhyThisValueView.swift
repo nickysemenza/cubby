@@ -22,6 +22,7 @@ package struct FieldExplanationPresenter: ViewModifier {
     var allowsActions = true
     /// A pointer click on the content opens the explanation (Mac field labels).
     var opensOnClick = false
+    var displayed: FieldEnvelope?
     @Environment(\.fieldExplanationListFilters) private var listFilters
     @Environment(InspectorDock.self) private var dock: InspectorDock?
     @Environment(InspectionTrail.self) private var trail: InspectionTrail?
@@ -39,7 +40,7 @@ package struct FieldExplanationPresenter: ViewModifier {
 
     package init(
         field: FieldDescriptor, subject: EntityRef, surface: String = "detail", menuActions: AnyView? = nil,
-        allowsActions: Bool = true, opensOnClick: Bool = false
+        allowsActions: Bool = true, opensOnClick: Bool = false, displayed: FieldEnvelope? = nil
     ) {
         self.field = field
         self.subject = subject
@@ -47,6 +48,7 @@ package struct FieldExplanationPresenter: ViewModifier {
         self.menuActions = menuActions
         self.allowsActions = allowsActions
         self.opensOnClick = opensOnClick
+        self.displayed = displayed
     }
 
     package func body(content: Content) -> some View {
@@ -82,7 +84,7 @@ package struct FieldExplanationPresenter: ViewModifier {
         opened = InspectionTrail.open(
             FieldInspection(
                 field: field, subject: subject, surface: surface, scope: explanationScope,
-                allowsActions: allowsActions),
+                allowsActions: allowsActions, displayed: displayed),
             from: trail, dock: dock)
     }
 }
