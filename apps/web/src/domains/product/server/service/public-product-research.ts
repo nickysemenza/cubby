@@ -12,6 +12,7 @@ import { ExternalFetchError } from "~/server/external-fetch";
 import {
   fetchWebResource,
   type WebFetchPorts,
+  type WebFetchResult,
 } from "~/server/generic/web-fetch/service/gateway";
 
 type ResearchTarget = {
@@ -96,16 +97,41 @@ function citationUrl(raw: string): URL | null {
   return url;
 }
 
+// The accessibility tree can corroborate a public quote but cannot prove
+// structured identity. Keep the entire excerpt on one label.
+function matchesLabel(text: string, quote: string, gtin: string) {
+  const headings = [...text.matchAll(/^# (.+)$/gmu)];
+  const title = headings[0]?.[1]?.trim();
+  const codes = [...text.matchAll(/\b\d{8,14}\b/gu)];
+  const code = codes[0]?.[0];
+  return (
+    headings.length === 1 &&
+    title &&
+    quote.startsWith(title) &&
+    codes.length === 1 &&
+    code &&
+    normalizeGtin(code) === gtin &&
+    quote.includes(code) &&
+    compact(text).includes("# " + quote)
+  );
+}
+
 async function verifyPublicProductSources(
   expected: NonNullable<Awaited<ReturnType<typeof exactTarget>>>,
   sources: WebResearchAnswer["sources"],
   ports?: WebFetchPorts,
+  previous?: ProductResearchResult,
 ): Promise<ProductResearchResult> {
   // Explain the closest candidate even if the next citation was less useful.
   let readable = false;
   let single = false;
   let exact = false;
   const seen = new Set<string>();
+  let preview: Extract<
+    ProductResearchResult,
+    { status: "unverified" }
+  >["preview"];
+  let rendered = false;
   for (const source of sources.slice(0, 2)) {
     const url = citationUrl(source.url);
     if (!url || seen.has(url.href)) continue;
@@ -113,11 +139,19 @@ async function verifyPublicProductSources(
     const quote = compact(source.quote);
     if (quote.length < 12 || quote.length > 300) continue;
 
-    const response = await fetchWebResource(
+    if (
+      previous?.status === "unverified" &&
+      previous.preview?.sourceUrl === url.href
+    ) {
+      readable = true;
+      preview = previous.preview;
+      continue;
+    }
+    const response: WebFetchResult | null = await fetchWebResource(
       {
         url,
         caller: "product_enrichment",
-        useBrowser: false,
+        useBrowser: rendered ? false : "js_shell",
         onRedirect: (redirect) => {
           const allowed = citationUrl(redirect.href);
           if (
@@ -136,10 +170,16 @@ async function verifyPublicProductSources(
       if (error instanceof ExternalFetchError) return null;
       throw error;
     });
+    rendered ||= !!response?.browser.attempted;
     const page = response?.document;
     if (response?.outcome !== "ok" || !page) continue;
     const final = citationUrl(page.finalUrl);
-    if (!final) continue;
+    if (
+      !final ||
+      final.hostname.replace(/^www\./u, "") !==
+        url.hostname.replace(/^www\./u, "")
+    )
+      continue;
 
     readable = true;
     const products = page.structured?.jsonLdProducts;
@@ -148,6 +188,16 @@ async function verifyPublicProductSources(
     // together in visible source text. A GTIN identifies the packaged trade
     // item, including its pack variant. Keep unproven model, units, pack count
     // and seller identity out of the returned facts.
+    if (page.tier === "browser_run") {
+      if (!preview && matchesLabel(page.markdown, quote, expected.gtin)) {
+        preview = {
+          sourceUrl: final.href,
+          excerpt: quote,
+          observedAt: new Date().toISOString(),
+        };
+      }
+      continue;
+    }
     if (products?.length !== 1) continue;
     single = true;
     const candidate = products[0];
@@ -185,6 +235,7 @@ async function verifyPublicProductSources(
   return {
     status: "unverified",
     reason: "source_unverified",
+    ...(preview && { preview }),
     citationFailure: exact
       ? "quote"
       : single
@@ -269,7 +320,12 @@ export function publicProductResearchService(
       if (active.attempt.result) return active.attempt.result;
       const result = fundingRefused
         ? unverified("funding_unavailable")
-        : await verifyPublicProductSources(active.exact, sources, ports);
+        : await verifyPublicProductSources(
+            active.exact,
+            sources,
+            ports,
+            active.previous,
+          );
       return (
         (await host.withTarget(call.generation, async (tx) => {
           const current = await check(tx);
@@ -299,5 +355,13 @@ async function findAttempt(
       entry.ownerRunId === tx.ownerRunId &&
       entry.grantId === tx.grantId,
   );
-  return attempt ? { exact, attempt } : null;
+  return attempt
+    ? {
+        exact,
+        attempt,
+        previous:
+          attempts.find((entry) => entry.focus !== call.focus)?.result ??
+          undefined,
+      }
+    : null;
 }

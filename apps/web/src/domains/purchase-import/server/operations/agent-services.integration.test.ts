@@ -386,6 +386,22 @@ describe("non-agent host service authority", () => {
       aiSummary: null,
     });
     await db
+      .update(runOperation)
+      .set({
+        result: sql`jsonb_set(${runOperation.result}, '{result,preview}', '{"sourceUrl":"https://example.com/item","observedAt":"2026-01-01T00:00:00Z","excerpt":"Synthetic Kettle 00036000291452"}'::jsonb)`,
+      })
+      .where(
+        and(
+          eq(runOperation.runId, completed.id),
+          eq(runOperation.kind, "public_product_research_reuse"),
+        ),
+      );
+    expect(
+      (await getRunHeaderByShortcode(ctx.db, replay.runShortcode))?.outcomeLine,
+    ).toBe(
+      "Listing (reused) · barcode and title found · product match unverified",
+    );
+    await db
       .update(run)
       .set({ dispatchEventId: crypto.randomUUID() })
       .where(eq(run.id, completed.id));

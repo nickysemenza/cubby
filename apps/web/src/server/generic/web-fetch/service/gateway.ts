@@ -40,6 +40,7 @@ import {
   type HtmlStructuredMetadata,
   htmlToReadableMarkdown,
   isChallengeShellText,
+  isMinimalScriptPage,
 } from "~/server/generic/web-fetch/service/readable-markdown";
 import {
   isUntokenizedUrl,
@@ -182,7 +183,7 @@ export type WebFetchRequest = {
   /** Manual probes ignore the daily budget and host cooldowns. */
   bypassBudget?: boolean;
   /** False keeps the fetch on the direct tier. */
-  useBrowser?: boolean;
+  useBrowser?: boolean | "js_shell";
   /** Wall-clock budget across both tiers; defaults per caller, else unbounded. */
   wallTimeoutMs?: number;
   /** Abandons the fetch: the direct request is aborted and Browser Run is cut short. */
@@ -668,6 +669,9 @@ async function runBrowserTier(
         null,
       )
     : null;
+  if (!budget && request.useBrowser === "js_shell") {
+    return finish(run, "budget_exceeded", "Could not reserve browser time");
+  }
   if (budget && !budget.allowed) {
     result.browser.failure = `Daily Browser Run budget spent (${budget.calls}/${budget.callLimit} calls, ${Math.round(budget.browserMs / 1000)}s/${Math.round(budget.browserMsLimit / 1000)}s)`;
     result.tiers.push({
@@ -679,14 +683,19 @@ async function runBrowserTier(
     });
     return finish(run, "budget_exceeded", result.browser.failure);
   }
-  const action = request.browserAction ?? "markdown";
+  const action =
+    request.useBrowser === "js_shell"
+      ? "accessibilityTree"
+      : (request.browserAction ?? "markdown");
   const tierStarted = Date.now();
   result.browser.attempted = true;
   try {
     const rendered = await runBrowserQuickAction(
       browser,
       action,
-      run.validated,
+      action === "accessibilityTree"
+        ? result.direct.document!.finalUrl
+        : run.validated,
       Math.max(
         1,
         Math.min(
@@ -701,8 +710,8 @@ async function runBrowserTier(
       tier: "browser_run",
       finalUrl: rendered.finalUrl,
       status: rendered.status,
-      contentType: action === "markdown" ? "text/markdown" : "text/html",
-      format: action === "markdown" ? "markdown" : "html",
+      contentType: action === "content" ? "text/html" : "text/markdown",
+      format: action === "content" ? "html" : "markdown",
       body: rendered.content,
       title: rendered.title,
       browserMsUsed: rendered.browserMsUsed,
@@ -774,6 +783,7 @@ async function climbLadder(run: FetchRun): Promise<WebFetchResult> {
     }
   }
   const browserFirst =
+    run.request.useBrowser !== "js_shell" &&
     run.tierChoice === "auto" &&
     run.spa?.browserFirst === true &&
     run.browser !== null &&
@@ -784,6 +794,17 @@ async function climbLadder(run: FetchRun): Promise<WebFetchResult> {
     if (!result.direct.failureKind) return finish(run, "ok", null);
   }
   if (!escalate) return directOutcome(run);
+  if (run.request.useBrowser === "js_shell") {
+    const page = result.direct.document;
+    if (
+      !page ||
+      page.format !== "html" ||
+      result.direct.failureKind !== "rejected" ||
+      /<iframe\b|captcha|challenge-platform|security check/iu.test(page.body) ||
+      !isMinimalScriptPage(page.markdown, page.body)
+    )
+      return directOutcome(run);
+  }
   if (!run.browser || run.browserRefused) {
     result.browser.failure = run.browserRefused
       ? `${host} refuses automated browsers`

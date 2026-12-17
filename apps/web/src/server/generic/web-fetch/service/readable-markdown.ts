@@ -95,6 +95,16 @@ export function htmlToReadableMarkdown(html: string): {
   return { title, markdown: text };
 }
 
+export function isMinimalScriptPage(markdown: string, html: string) {
+  const length = markdown.replace(/\s+/gu, "").length;
+  return (
+    length > 0 &&
+    length < MIN_DIRECT_HTML_TEXT_CHARS &&
+    /<script\b/iu.test(html) &&
+    !isChallengeShellText(markdown)
+  );
+}
+
 export function detectJsShellOrChallenge(
   markdown: string,
   rawHtml: string,
@@ -109,10 +119,7 @@ export function detectJsShellOrChallenge(
   ) {
     return "direct fetch returned a JavaScript or bot-challenge shell";
   }
-  if (
-    nonWhitespaceLength < MIN_DIRECT_HTML_TEXT_CHARS &&
-    /<script\b/iu.test(rawHtml)
-  ) {
+  if (isMinimalScriptPage(markdown, rawHtml)) {
     return `direct fetch returned a minimal JS shell (${nonWhitespaceLength} chars)`;
   }
   return null;
