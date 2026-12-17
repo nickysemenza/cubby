@@ -270,6 +270,17 @@ export const recoverMailTrackingOutSchema = z.object({
   /** Shipments that gained ShipmentItems from Shop parcel lines. */
   shopItems: recoveryStepSchema.extend({
     nextAfterShipment: shipmentShortcode.nullable().optional(),
+    /** Independent per-parcel decisions on dry runs. Sibling claims can compete. */
+    preview: z
+      .object({
+        eligible: z.int().nonnegative(),
+        protected: z.int().nonnegative(),
+        repeatedProduct: z.int().nonnegative(),
+        ambiguous: z.int().nonnegative(),
+        unresolved: z.int().nonnegative(),
+        quantityConflict: z.int().nonnegative(),
+      })
+      .optional(),
   }),
   /** Shipments whose derived snapshots were queued to refresh. */
   staleSnapshots: recoveryStepSchema,

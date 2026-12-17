@@ -16,6 +16,7 @@ import { retainedMailFixture } from "~/domains/purchase-import/server/operations
 import { admitMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { readRun } from "~/domains/run/server/repo/run";
+import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   admissionClockOffset,
@@ -958,109 +959,127 @@ describe("browser evidence acquisition", () => {
         ctx.actor,
       );
   }
-  it("uses only an intact tracking link on the owned Shop order and approved carrier origin", async () => {
-    const { db, vendor, account, send, party, now } = await setup();
-    const buy = await insert(db, "purchase", {
-      displayLabel: "Fixture order",
-      date: householdLocalDate(),
-      vendorId: vendor.id,
-      vendorAccountId: account.id,
-    });
-    const carrier = await insert(db, "vendor", { name: "UPS" });
-    const number = "1Z0000000000000000";
-    const recordParcels = parcelFixture(db, buy, carrier);
-    await recordParcels([number], false);
-    const url = "https://www.ups.com/tracking?number=" + number;
-    const payload = (tracking_url: string) => ({
-      fulfillment: { events: [{ tracking_number: number, tracking_url }] },
-    });
-    const source = await insert(db, "shopOrder", {
-      ledgerPartyId: party.id,
-      linkedPurchaseId: buy.id,
-      source: "shopify",
-      shopOrderId: "source-fixture",
-      displayName: "Synthetic shipment",
-      rawPayload: payload(url),
-    });
-    const other = await insert(db, "ledgerParty", {
-      name: "Separate buyer",
-      kind: "guest",
-    });
-    await insert(db, "shopOrder", {
-      ledgerPartyId: other.id,
-      linkedPurchaseId: buy.id,
-      source: "shopify",
-      shopOrderId: "foreign-fixture",
-      displayName: "Unrelated shipment",
-      rawPayload: payload("https://www.ups.com/tracking?code=" + number),
-    });
-    const got = await send({
-      action: "claim",
-      version,
-      carriers: ["ups"],
-      parcelLinks: true,
-    });
-    if (got.action !== "claim" || !got.claim)
-      throw new Error("Expected carrier claim");
-    expect(browserEvidenceDestination(got.claim.target)?.href).toBe(url);
-    const check: BrowserEvidenceRequest = {
-      action: "check" as const,
-      version,
-      run: got.claim.run,
-      lease: got.claim.lease,
-    };
-    const [saved] = await repositoryQueries(db)
-      .select({ dispatch: run.dispatchEventId })
-      .from(run)
-      .where(eq(run.shortcode, check.run));
-    if (!saved?.dispatch) throw new Error("Missing dispatch");
-    expect(saved.dispatch).not.toEqual(check.lease);
-    expect(await send({ ...check, lease: saved.dispatch })).toMatchObject({
-      accepted: false,
-    });
-    expect(await send({ ...check, lease: crypto.randomUUID() })).toMatchObject({
-      accepted: false,
-    });
-    expect(await send(check)).toMatchObject({ accepted: true });
-    await repositoryQueries(db)
-      .update(shopOrder)
-      .set({ rawPayload: { tracking_number: number, tracking_url: url } })
-      .where(eq(shopOrder.id, source.id));
-    expect(await send(check)).toMatchObject({ accepted: true });
-    await repositoryQueries(db)
-      .update(shopOrder)
-      .set({ rawPayload: payload(url + "&token=hidden") })
-      .where(eq(shopOrder.id, source.id));
-    expect(await send(check)).toMatchObject({ accepted: false });
-    await repositoryQueries(db)
-      .update(shopOrder)
-      .set({ rawPayload: payload(url) })
-      .where(eq(shopOrder.id, source.id));
-    expect(
-      await send({
-        ...check,
-        action: "report",
-        result: { kind: "refused", reason: "unavailable" },
-      }),
-    ).toMatchObject({ accepted: true });
-    const retry = await send(
-      {
+  it.each(["unavailable", "redirect"] as const)(
+    "checks saved links on the owned Shop order and retries %s on the canonical route",
+    async (reason) => {
+      const { db, vendor, account, send, party, now } = await setup();
+      const buy = await insert(db, "purchase", {
+        displayLabel: "Fixture order",
+        date: householdLocalDate(),
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+      });
+      const carrier = await insert(db, "vendor", { name: "UPS" });
+      const number = "1Z0000000000000000";
+      const recordParcels = parcelFixture(db, buy, carrier);
+      await recordParcels([number], false);
+      const url = "https://www.ups.com/tracking?number=" + number;
+      const payload = (tracking_url: string) => ({
+        fulfillment: { events: [{ tracking_number: number, tracking_url }] },
+      });
+      const source = await insert(db, "shopOrder", {
+        ledgerPartyId: party.id,
+        linkedPurchaseId: buy.id,
+        source: "shopify",
+        shopOrderId: "source-fixture",
+        displayName: "Synthetic shipment",
+        rawPayload: payload(url),
+      });
+      const other = await insert(db, "ledgerParty", {
+        name: "Separate buyer",
+        kind: "guest",
+      });
+      await insert(db, "shopOrder", {
+        ledgerPartyId: other.id,
+        linkedPurchaseId: buy.id,
+        source: "shopify",
+        shopOrderId: "foreign-fixture",
+        displayName: "Unrelated shipment",
+        rawPayload: payload("https://www.ups.com/tracking?code=" + number),
+      });
+      const got = await send({
         action: "claim",
         version,
         carriers: ["ups"],
-        pendingOnly: true,
         parcelLinks: true,
-      },
-      new Date(now.getTime() + 301000),
-    );
-    if (retry.action !== "claim" || !retry.claim)
-      throw new Error("Expected canonical retry");
-    expect(retry.claim.run).toEqual(check.run);
-    expect(retry.claim.target).not.toHaveProperty("sourceUrl");
-    expect(browserEvidenceDestination(retry.claim.target)?.href).toEqual(
-      "https://www.ups.com/track?tracknum=" + number,
-    );
-  });
+      });
+      if (got.action !== "claim" || !got.claim)
+        throw new Error("Expected carrier claim");
+      expect(browserEvidenceDestination(got.claim.target)?.href).toBe(url);
+      const check: BrowserEvidenceRequest = {
+        action: "check" as const,
+        version,
+        run: got.claim.run,
+        lease: got.claim.lease,
+      };
+      const [saved] = await repositoryQueries(db)
+        .select({ dispatch: run.dispatchEventId })
+        .from(run)
+        .where(eq(run.shortcode, check.run));
+      if (!saved?.dispatch) throw new Error("Missing dispatch");
+      expect((await loadRunDetail(db, check.run)).dispatch.eventId).toBeNull();
+      expect(saved.dispatch).not.toEqual(check.lease);
+      expect(await send({ ...check, lease: saved.dispatch })).toMatchObject({
+        accepted: false,
+      });
+      expect(
+        await send({ ...check, lease: crypto.randomUUID() }),
+      ).toMatchObject({
+        accepted: false,
+      });
+      expect(await send(check)).toMatchObject({ accepted: true });
+      await repositoryQueries(db)
+        .update(shopOrder)
+        .set({ rawPayload: { tracking_number: number, tracking_url: url } })
+        .where(eq(shopOrder.id, source.id));
+      expect(await send(check)).toMatchObject({ accepted: true });
+      await repositoryQueries(db)
+        .update(shopOrder)
+        .set({ rawPayload: payload(url + "&token=hidden") })
+        .where(eq(shopOrder.id, source.id));
+      expect(await send(check)).toMatchObject({ accepted: false });
+      await repositoryQueries(db)
+        .update(shopOrder)
+        .set({ rawPayload: payload(url) })
+        .where(eq(shopOrder.id, source.id));
+      expect(
+        await send({
+          ...check,
+          action: "report",
+          result: { kind: "refused", reason },
+        }),
+      ).toMatchObject({ accepted: true });
+      const retry = await send(
+        {
+          action: "claim",
+          version,
+          carriers: ["ups"],
+          pendingOnly: true,
+          parcelLinks: true,
+        },
+        new Date(now.getTime() + 301000),
+      );
+      if (retry.action !== "claim" || !retry.claim)
+        throw new Error("Expected canonical retry");
+      expect(retry.claim.run).toEqual(check.run);
+      expect(retry.claim.target).not.toHaveProperty("sourceUrl");
+      expect(browserEvidenceDestination(retry.claim.target)?.href).toEqual(
+        "https://www.ups.com/track?tracknum=" + number,
+      );
+      const [canonical] = await repositoryQueries(db)
+        .select({ dispatch: run.dispatchEventId })
+        .from(run)
+        .where(eq(run.shortcode, check.run));
+      if (!canonical?.dispatch) throw new Error("Missing retry dispatch");
+      const later = new Date(now.getTime() + 302000);
+      expect(
+        await send({ ...check, lease: canonical.dispatch }, later),
+      ).toMatchObject({ accepted: false });
+      expect(
+        await send({ ...check, lease: retry.claim.lease }, later),
+      ).toMatchObject({ accepted: true });
+    },
+  );
   it("retains matching carrier evidence without changing shipments or money", async () => {
     const {
       db,

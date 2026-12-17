@@ -20,7 +20,10 @@ import {
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { CARRIER_FIELD } from "~/domains/shipment/server/repo/packet-gaps";
 import { shopShipmentLineItems } from "~/domains/shop/server/policy/shipments";
-import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
+import {
+  attachShopParcelItems,
+  previewShopParcelItems,
+} from "~/domains/shop/server/repo/shop-parcel-items";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -304,19 +307,27 @@ export async function backfillShopParcelItems(
     remaining,
     nextAfterShipment,
   };
-  if (input.dryRun) return result;
+  const preview = {
+    eligible: 0,
+    protected: 0,
+    repeatedProduct: 0,
+    ambiguous: 0,
+    unresolved: 0,
+    quantityConflict: 0,
+  };
   let applied = 0;
-  for (const parcel of parcels)
-    if (
-      (await attachShopParcelItems(db, {
-        shipmentCode: parcel.shipmentCode,
-        purchaseId: parcel.purchaseId
-          ? parseEntityId("purchase", parcel.purchaseId)
-          : null,
-        items: parcel.items,
-      })) > 0
-    )
-      applied += 1;
+  for (const parcel of parcels) {
+    const candidate = {
+      shipmentCode: parcel.shipmentCode,
+      purchaseId: parcel.purchaseId
+        ? parseEntityId("purchase", parcel.purchaseId)
+        : null,
+      items: parcel.items,
+    };
+    if (input.dryRun) preview[await previewShopParcelItems(db, candidate)]++;
+    else if ((await attachShopParcelItems(db, candidate)) > 0) applied++;
+  }
+  if (input.dryRun) return { ...result, preview };
   if (applied)
     await recordChange(db, { kind: "source", categories: ["shipment"] });
   return { ...result, applied };

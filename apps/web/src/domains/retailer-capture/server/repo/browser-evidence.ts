@@ -691,16 +691,17 @@ async function approveBrowserEvidence(
   };
 }
 
-// Existing leases are random v4 UUIDs. For a saved link, store a v8
-// name-based UUID derived from the random lease and the exact link. The
-// dispatch ID is visible in Run detail and cannot itself authorize a report.
+// Give Chrome a random v4 lease. Persist a v8 UUID derived from the
+// lease and the exact saved link when one was used. The dispatch ID
+// cannot itself authorize a report.
 // Older Workers can still read the Run and retry after lease expiry.
 async function evidenceDispatchId(
   lease: string,
-  target: BrowserEvidenceTarget,
+  target?: BrowserEvidenceTarget,
 ) {
-  if (target.kind !== "carrier_tracking" || !target.sourceUrl) return lease;
-  const hash = await sha256Hex(JSON.stringify([lease, target.sourceUrl]));
+  const source =
+    target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
+  const hash = await sha256Hex(JSON.stringify([lease, source ?? null]));
   return [
     hash.slice(0, 8),
     hash.slice(8, 12),
@@ -1316,8 +1317,15 @@ async function transition(
       elapsed(input.leaseUntil, now)
     )
       return { action, version, accepted: false };
-    const sourceLease = row.dispatchEventId[14] === "8";
-    if (!sourceLease && row.dispatchEventId !== request.lease)
+    // Only a pre-upgrade claim stores the v4 lease directly. New claims
+    // without saved links can validate without any Shop lookup.
+    const legacy = row.dispatchEventId[14] === "4";
+    if (legacy && row.dispatchEventId !== request.lease)
+      return { action, version, accepted: false };
+    const sourceLease =
+      !legacy &&
+      (await evidenceDispatchId(request.lease)) !== row.dispatchEventId;
+    if (sourceLease && input.approval.kind !== "carrier_tracking")
       return { action, version, accepted: false };
     const target = await authorizedTarget(tx, grant, input, sourceLease);
     if (
@@ -1344,7 +1352,7 @@ async function transition(
         // Keep the same approval, profile, scope and finite retry budget.
         const transient =
           result.reason === "timeout" ||
-          (result.reason === "unavailable" &&
+          ((result.reason === "unavailable" || result.reason === "redirect") &&
             target.kind === "carrier_tracking" &&
             target.sourceUrl !== undefined &&
             target.sourceUrl !==
@@ -1390,7 +1398,6 @@ async function transition(
           })
           .where(eq(run.id, row.id));
         internal.reserved.id = row.id;
-
         return { action, version, accepted: true };
       }
       if (
