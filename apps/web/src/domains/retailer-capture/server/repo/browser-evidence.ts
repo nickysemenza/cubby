@@ -459,6 +459,52 @@ function manualOrderFollowup(
   return "join";
 }
 
+// A newly retained original or purchase can supersede an exhausted load.
+// Profile switches, manual decisions and safety refusals never reset retries.
+async function freshOrderSource(
+  tx: Database,
+  prior: RunRow,
+  input: BrowserEvidenceRunInput,
+  grant: ActiveGrant,
+  approval: BrowserEvidenceApproval,
+  binding: string,
+) {
+  const before = input.approval;
+  if (
+    approval.kind !== "missing_order" ||
+    before.kind !== "missing_order" ||
+    !input.automatic ||
+    prior.status !== "failed" ||
+    input.result?.kind !== "refused" ||
+    !["timeout", "unavailable"].includes(input.result.reason) ||
+    input.binding === binding ||
+    input.grantId !== grant.grantId ||
+    before.vendorAccount !== approval.vendorAccount ||
+    before.orderNumber !== approval.orderNumber ||
+    before.accountIdentityDigest !== approval.accountIdentityDigest ||
+    before.history?.origin !== approval.history?.origin ||
+    before.history?.key !== approval.history?.key
+  )
+    return false;
+  // A source can become current again after a later source disappears.
+  // Its original budget remains spent, including across predecessor Runs.
+  const [seen] = await repositoryQueries(tx)
+    .select({ id: run.id })
+    .from(run)
+    .where(
+      and(
+        eq(run.actorUserId, grant.member.userId),
+        eq(run.ledgerPartyId, grant.member.ledgerPartyId),
+        sql`${run.input}->>'kind'=${KIND}`,
+        sql`${run.input}->'approval'->>'vendorAccount'=${approval.vendorAccount}`,
+        sql`${run.input}->'approval'->>'orderNumber'=${approval.orderNumber}`,
+        sql`${run.input}->>'binding'=${binding}`,
+      ),
+    )
+    .limit(1);
+  return !seen;
+}
+
 async function approveBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
@@ -510,19 +556,28 @@ async function approveBrowserEvidence(
   let predecessorRunId = null;
   if (prior) {
     const input = browserEvidenceRunInput.safeParse(prior.input);
-    const shouldRevisit = async () =>
-      automatic &&
-      input.success &&
-      input.data.binding === target.binding &&
-      ((reviewingParcel &&
-        (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
+    const shouldRevisit = async () => {
+      if (!automatic || !input.success) return false;
+      if (approval.kind === "missing_order")
+        return freshOrderSource(
+          tx,
+          prior,
+          input.data,
+          grant,
+          approval,
+          target.binding,
+        );
+      if (input.data.binding !== target.binding) return false;
+      return (
+        (reviewingParcel &&
+          (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
         (canonicalTracking &&
-          approval.kind === "carrier_tracking" &&
-          recoverableRedirect(prior, input.data, grant, target.binding)));
+          recoverableRedirect(prior, input.data, grant, target.binding))
+      );
+    };
     const repeatReview = !!resumeParcel || (await shouldRevisit());
     if (repeatReview) predecessorRunId = prior.id;
-    // One automatic order search across all profiles, including after a
-    // refusal or cancellation. Only a member may start another attempt.
+    // Changing profiles alone cannot reopen an automatic order search.
     if (
       automatic &&
       !predecessorRunId &&
@@ -793,7 +848,10 @@ async function discoverOrders(
         and ${run.ledgerPartyId}=${grant.member.ledgerPartyId}
         and ${run.input}->>'kind'='browser_evidence'
         and ${run.input}->'approval'->>'vendorAccount'=${account.vendorAccountShortcode}
-        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId})`,
+        and ${run.input}->'approval'->>'orderNumber'=${purchase.orderId}
+        and not coalesce((${eq(run.status, "failed")}
+          and ${run.input}->>'automatic'='true'
+          and ${run.input}->'result'->>'reason' in (${browserEvidenceRefusal.enum.timeout},${browserEvidenceRefusal.enum.unavailable})),false))`,
       ),
     )
     .orderBy(sql`${purchase.date} desc`, asc(purchase.id));

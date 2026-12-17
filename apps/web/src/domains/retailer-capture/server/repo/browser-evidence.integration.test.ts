@@ -755,8 +755,9 @@ describe("browser evidence acquisition", () => {
     expect(await send(request)).toMatchObject({ claim: null });
   });
 
-  it("retries an unavailable automatic history in the same case within its attempt budget", async () => {
-    const { send, request } = await missingOrder();
+  it("exhausts a transient history once per source and follows new purchase evidence on the same profile", async () => {
+    const { db, q, vendor, account, send, request, orderId } =
+      await missingOrder();
     const first = await send(request);
     if (first.action !== "claim" || !first.claim)
       throw new Error("Missing history claim");
@@ -792,6 +793,63 @@ describe("browser evidence acquisition", () => {
       expect(retry.claim.lease).not.toBe(lease);
       lease = retry.claim.lease;
     }
+    const later = at("2026-12-15T19:00:00Z");
+    expect(await send(request, later)).toMatchObject({ claim: null });
+    const added = await insert(db, "purchase", {
+      displayLabel: "New unitemized order",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId,
+    });
+    expect(
+      await send({ ...request, amazonProfile: "b".repeat(64) }, later),
+    ).toMatchObject({ claim: null });
+    const successor = await send(request, later);
+    if (successor.action !== "claim" || !successor.claim)
+      throw new Error("Expected fresh purchase check");
+    expect(successor.claim.run).not.toBe(code);
+    const [prior] = await q.select().from(run).where(eq(run.shortcode, code));
+    const [next] = await q
+      .select()
+      .from(run)
+      .where(eq(run.shortcode, successor.claim.run));
+    expect(prior).toMatchObject({ status: "failed", clientKey: null });
+    expect(next).toMatchObject({
+      predecessorRunId: prior!.id,
+      input: { attempts: 1 },
+    });
+    expect(await send(request, later)).toMatchObject({ claim: null });
+    // Reverting to the original mail wait cannot grant another budget.
+    let current = successor.claim;
+    for (const minute of [0, 6, 17]) {
+      const time = new Date(later.getTime() + minute * 60000);
+      if (minute) {
+        const resumed = await send(drain, time);
+        if (resumed.action !== "claim" || !resumed.claim)
+          throw new Error("Expected purchase retry");
+        current = resumed.claim;
+      }
+      expect(
+        await send(
+          {
+            action: "report",
+            version,
+            run: current.run,
+            lease: current.lease,
+            result: { kind: "refused", reason: "timeout" },
+          },
+          time,
+        ),
+      ).toMatchObject({ accepted: true });
+    }
+    await q
+      .update(purchase)
+      .set({ orderId: null })
+      .where(eq(purchase.id, added.id));
+    expect(await send(request, at("2026-12-15T20:00:00Z"))).toMatchObject({
+      claim: null,
+    });
   });
 
   it("does not retry a refused mail lookup by alternating enrolled profiles", async () => {
