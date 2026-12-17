@@ -10,10 +10,7 @@ import {
   resolveDatabaseRuntime,
 } from "~/server/db/database-runtime";
 import { notifyDatabaseChanges } from "~/server/db/freshness/client";
-import {
-  instrumentTransactionForMoneyLock,
-  promoteMoneyLockHold,
-} from "~/server/db/money-lock-state";
+import { instrumentTransactionForMoneyLock } from "~/server/db/money-lock-state";
 import type { RepositoryQueryTransaction } from "~/server/db/repository-access.boundary";
 import {
   isTransactionTimeout,
@@ -342,10 +339,9 @@ export const withTransaction = async <T>(
   const result = await withTrace(TraceNames.db("transaction"), async (span) => {
     let timeout: { error: unknown } | undefined;
     const client = getDb(db);
+    if (isTransaction(client)) instrumentTransactionForMoneyLock(client);
     let admission: ReturnType<typeof transactionGateAdmissions.get>;
-    let childTx: DrizzleTransaction | undefined;
     const transaction = client.transaction(async (tx) => {
-      childTx = tx;
       instrumentTransactionForMoneyLock(tx);
       afterCommitQueues.set(tx, pending);
       committedChanges.set(tx, changes);
@@ -379,9 +375,9 @@ export const withTransaction = async <T>(
     }, config);
     try {
       const result = await transaction;
-      // Locks acquired under a released savepoint belong to its parent until commit.
+      // Money-lock savepoint promotion is owned exclusively by the instrumented
+      // transaction wrapper (`money-lock-state.ts`); mirror gate admission here.
       if (isTransaction(client)) {
-        if (childTx) promoteMoneyLockHold(childTx, client);
         if (admission?.acquiredAt != null) {
           transactionGateAdmissions.set(client, admission);
           admission = undefined;

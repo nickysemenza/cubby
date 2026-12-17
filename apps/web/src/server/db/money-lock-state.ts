@@ -47,9 +47,20 @@ export class MoneyLockUpgradeError extends Error {
  * Internal savepoint frame token created synchronously BEFORE Drizzle sends
  * `SAVEPOINT`, so even lock queries queued on an outer handle before the child
  * callback enters bind to the savepoint that PostgreSQL will roll back or
- * release.
+ * release. Once the child Drizzle transaction handle `tx` arrives, it is
+ * stored on the frame so nested `outer.transaction()` calls delegate to `tx`
+ * (using monotonically increasing Drizzle savepoint names `sp2`, `sp3`, ...)
+ * rather than reusing `outer`'s `sp1`.
  */
-type SavepointFrame = { readonly __moneyLockFrame: true };
+type SavepointFrame = {
+  readonly __moneyLockFrame: true;
+  tx?: {
+    transaction?: <R>(
+      run: (tx: object) => Promise<R>,
+      config?: unknown,
+    ) => Promise<R>;
+  };
+};
 
 const isSavepointFrame = (value: object): value is SavepointFrame =>
   "__moneyLockFrame" in value;
@@ -155,6 +166,20 @@ export function instrumentTransactionForMoneyLock(client: object): void {
     config?: unknown,
   ): Promise<R> => {
     const parentOwner = activeMoneyLockOwner(client);
+    // If an inner savepoint is already active on this connection, delegate to
+    // its live Drizzle transaction handle so PostgreSQL receives distinct
+    // nested savepoint names (sp2, sp3, ...) instead of reusing outer's sp1.
+    if (
+      isSavepointFrame(parentOwner) &&
+      parentOwner !== transactionFrames.get(client)
+    ) {
+      if (typeof parentOwner.tx?.transaction === "function") {
+        return parentOwner.tx.transaction(run, config);
+      }
+      throw new Error(
+        "Cannot open a concurrent savepoint on a transaction while another savepoint is still starting.",
+      );
+    }
     const frame: SavepointFrame = { __moneyLockFrame: true };
     const previousActive = activeSavepointChildren.get(parentOwner);
     activeSavepointChildren.set(parentOwner, frame);
@@ -162,6 +187,7 @@ export function instrumentTransactionForMoneyLock(client: object): void {
     let succeeded = false;
     try {
       const result = await originalTransaction(async (tx: object) => {
+        frame.tx = tx as SavepointFrame["tx"];
         transactionFrames.set(tx, frame);
         instrumentTransactionForMoneyLock(tx);
         return await run(tx);
@@ -169,6 +195,7 @@ export function instrumentTransactionForMoneyLock(client: object): void {
       succeeded = true;
       return result;
     } finally {
+      frame.tx = undefined;
       if (previousActive)
         activeSavepointChildren.set(parentOwner, previousActive);
       else activeSavepointChildren.delete(parentOwner);
@@ -259,10 +286,7 @@ export function reserveMoneyLockHold(
  * transfer once the child savepoint succeeds; never promote on rollback,
  * commit failure, or onto a non-transaction pool client.
  */
-export function promoteMoneyLockHold(
-  childClient: object,
-  parentClient: object,
-): void {
+function promoteMoneyLockHold(childClient: object, parentClient: object): void {
   if (!isNativeTransaction(parentClient)) return;
   const childOwner = transactionFrames.get(childClient) ?? childClient;
   const entry = moneyLockEntries.get(childOwner);

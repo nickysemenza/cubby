@@ -655,7 +655,7 @@ async function main(): Promise<void> {
       `[db-migrate] ${values.target} database is current${values.through === undefined ? "" : ` through ${values.through}`}`,
     );
   } finally {
-    await pool.end();
+    await Promise.race([pool.end(), delay(5_000)]);
   }
 }
 

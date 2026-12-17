@@ -1356,23 +1356,13 @@ export async function findPurchasesForEmailViaShipment(
         END
       ) AS tk(entry)
       JOIN "Shipment" s_tk
-        ON upper(regexp_replace(coalesce(s_tk."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g'))
-           = upper(regexp_replace(coalesce(tk.entry->>'number', ''), '[^A-Za-z0-9]', '', 'g'))
+        ON shipment_tracking_key(s_tk."trackingNumber")
+           = shipment_tracking_key(NULLIF(BTRIM(tk.entry->>'number'), ''))
        AND ${notDeleted("s_tk")}
       WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
         AND ${notDeleted("e_tk")}
-        AND NULLIF(upper(regexp_replace(coalesce(tk.entry->>'number', ''), '[^A-Za-z0-9]', '', 'g')), '') IS NOT NULL
-      UNION
-      SELECT DISTINCT
-        etr."emailId",
-        s_tk.id AS "shipmentId"
-      FROM "EmailTrackingRef" etr
-      JOIN "Email" e_tk ON e_tk.id = etr."emailId" AND ${notDeleted("e_tk")}
-      JOIN "Shipment" s_tk
-        ON upper(regexp_replace(coalesce(s_tk."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g')) = etr."normalizedNumber"
-       AND ${notDeleted("s_tk")}
-      WHERE etr."emailId" = ANY(${uuidArrayParam(uniqueIds)})
-        AND NULLIF(etr."normalizedNumber", '') IS NOT NULL
+        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
+        AND NULLIF(BTRIM(s_tk."trackingNumber"), '') IS NOT NULL
     ),
     shipment_shop_orders AS (
       SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
@@ -1478,9 +1468,15 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
     WITH candidate_emails AS (
       SELECT DISTINCT e.id
       FROM "Email" e
-      JOIN "EmailTrackingRef" etr ON etr."emailId" = e.id
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(e."trackingKeys") = 'array' THEN e."trackingKeys"
+          ELSE '[]'::jsonb
+        END
+      ) AS tk(entry)
       JOIN "Shipment" s
-        ON upper(regexp_replace(coalesce(s."trackingNumber", ''), '[^A-Za-z0-9]', '', 'g')) = etr."normalizedNumber"
+        ON shipment_tracking_key(s."trackingNumber")
+           = shipment_tracking_key(NULLIF(BTRIM(tk.entry->>'number'), ''))
        AND ${notDeleted("s")}
        AND s."purchaseId" IS NOT NULL
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
@@ -1488,6 +1484,8 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
+        AND NULLIF(BTRIM(tk.entry->>'number'), '') IS NOT NULL
+        AND NULLIF(BTRIM(s."trackingNumber"), '') IS NOT NULL
         ${notLiveLinkedFilter}
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({

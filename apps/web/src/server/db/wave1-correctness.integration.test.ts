@@ -26,7 +26,6 @@ import {
   decisionCurrentState,
   emailClassificationObservation,
   emailPurchaseLink,
-  emailTrackingRef,
   orderMail,
   purchase,
   runOperation,
@@ -1297,7 +1296,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
       });
       await withRawPg(ctx.databaseUrl, (client) =>
         client.query(
-          `UPDATE "Email" SET status = 'unsettled', "funnelLinked" = true WHERE id = $1::uuid`,
+          `UPDATE "Email" SET status = 'unsettled', "funnelLinked" = true, "trackingKeys" = '[{"number":"1Z999AA10123456784","carrier":null}]'::jsonb WHERE id = $1::uuid`,
           [staleUnsettled.id],
         ),
       );
@@ -1309,10 +1308,6 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
         source: null,
         changed: false,
         ownerEligible: true,
-      });
-      await q.insert(emailTrackingRef).values({
-        emailId: staleUnsettled.id,
-        normalizedNumber: "1Z999AA10123456784",
       });
       const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(db, null, {
         limit: 1,
