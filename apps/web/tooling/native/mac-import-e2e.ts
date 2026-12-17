@@ -179,8 +179,12 @@ async function verifyTable(productId: string) {
   for (const visible of [!initiallyVisible, initiallyVisible]) {
     openColumns();
     driver.click('within=browse.product.columns role=menuitem label="Brand"');
+    // Only the table header has no identifier. The open detail has a Brand button too.
     await driver.wait(
-      [`id=${brand} contains="Synthetic Works"`, 'role=button label="Brand"'],
+      [
+        `id=${brand} contains="Synthetic Works"`,
+        'role=button label="Brand" id=""',
+      ],
       visible,
     );
     if (visible) driver.screenshot("entity-table");

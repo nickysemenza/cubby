@@ -340,7 +340,7 @@ export class MacImportDriver {
               this.ancestor(node, (entry) => entry.identifier === value) != null
             );
           case "id":
-            return node.identifier === value;
+            return (node.identifier ?? "") === value;
           case "text":
           case "label":
             return node.label === value || node.value === value;
