@@ -408,7 +408,15 @@ describe("one order from two source documents", () => {
         ),
       ).rejects.toThrow(/every booked line/);
       expect(await liveCents()).toBe(2250 + tax * 100);
-      await mergePurchases(ctx.db, { ...base, reviewedDocuments }, ctx.actor);
+      await mergePurchases(
+        ctx.db,
+        { ...base, reviewedDocuments },
+        {
+          ...ctx.actor,
+          channel: "mcp",
+          agentId: "member-session:synthetic-mcp",
+        },
+      );
       expect(await book(notice, "PO-3")).toBe(keepId);
       const later = await retainedMailFixture(ctx.db, {
         ledgerPartyId: party.id,
@@ -525,7 +533,7 @@ describe("one order from two source documents", () => {
           ],
         },
       },
-      ctx.actor,
+      { ...ctx.actor, channel: "mcp", agentId: "member-session:synthetic-mcp" },
     );
     expect(await liveCents()).toBe(1000);
     expect(await livePurchases()).toHaveLength(1);
