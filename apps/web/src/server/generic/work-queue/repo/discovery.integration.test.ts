@@ -1,10 +1,13 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { testUserId } from "@cubby/schemas/testing";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { workQueueComposition } from "~/domains/work/server/service/work-queue-composition";
 import { householdDaysAgo } from "~/lib/household-date";
@@ -329,6 +332,49 @@ describe("household Work discovery", () => {
     expect(parked.items.map((item) => item.key)).not.toContain(
       `purchase-missing-items:${order.shortcode}`,
     );
+    const bank = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic tender",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: other.id,
+    });
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: bank.id,
+      kind: "purchase",
+      status: "pending",
+      amount: moneyToMinor(10),
+      postedDate: null,
+      transactionDate: day,
+      merchant: "Unrelated payment",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: moneyToMinor(10),
+    });
+
+    await setDataException(
+      ctx.db,
+      {
+        entityId: order.shortcode,
+        check: "settlement_reference",
+        reason: "insufficient_detail",
+        note: "Synthetic pending charge",
+      },
+      ctx.actor,
+    );
+    const waitReasons = async (memberOnly: boolean) =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, {
+          ...viewer,
+          memberOnly,
+          id: order.shortcode,
+        })
+      ).items
+        .filter((row) => row.key.startsWith("waiting:"))
+        .flatMap((row) => row.reasonKeys);
+    expect(await waitReasons(false)).toContain("settlement_reference");
+    expect(await waitReasons(true)).not.toContain("settlement_reference");
+    expect(await waitReasons(true)).toContain("purchase_itemization");
     await getDb(ctx.db)
       .update(task)
       .set({ status: "done" })

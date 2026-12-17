@@ -190,6 +190,13 @@ export function qualityWorkSources(
     };
     // A source owner can research their receipt. Reconciling the payment
     // also requires authority over every account funding that order.
+    const scopedFields = (tender: boolean) =>
+      tender
+        ? {
+            ...fields,
+            owners: workRecordOwners.purchase.tender(sql`${table.id}`),
+          }
+        : fields;
     const scopedSource = (
       keys: typeof checks,
       tender: boolean,
@@ -211,78 +218,81 @@ export function qualityWorkSources(
             readGap: qualityPublicationRead(scope, entity, keys),
             where: and(liveQualityRow(table), recordScope(scope, id)),
             ctes,
-            columns: tender
-              ? {
-                  ...fields,
-                  owners: workRecordOwners.purchase.tender(sql`${table.id}`),
-                }
-              : fields,
+            columns: scopedFields(tender),
           }),
       };
       return [source];
     };
     const settlement = (check: (typeof checks)[number]) =>
       entity === "purchase" && dataCheckFacet[check] === "settlement";
-    // One waiting row per record, even when several searches ended together.
-    // Drive from the small receipt set instead of rescanning the whole catalog.
-    const waiting: WorkSource = {
-      ...common,
-      id: "waiting:" + entity,
-      executor: "external",
-      preserveReason: true,
-      inputLabel: label + " awaiting evidence",
-      reasons: parked.map((check) => ({
-        key: check,
-        check,
-        label: dataCheckMessage[check],
-      })),
-      candidates: async (db, scope) => {
-        if (scope.memberWorkOnly) return null;
-        const live = scope.record?.quality
-          ? [...waitingRecordChecks(scope)]
-          : undefined;
-        if (live && !live.length) return null;
-        // Live checks can reopen before the derived publisher runs. Use their
-        // evidence fence here too or the same check appears in both states.
-        const entry = storedEntryFor(entity);
-        const predicates = entry.liveChecks?.(table);
-        const cases = parked.flatMap((check) => {
-          const verdict = predicates?.[check];
-          return verdict
-            ? [
-                sql`WHEN ${check} THEN (${verdict})=${entityQualityCheckState.enum.gap}`,
-              ]
-            : [];
-        });
-        const published = sql`q."rulesVersion"=${entry.rulesVersion} AND q.checks->>"DataException"."check"=${entityQualityCheckState.enum.waived}`;
-        const waitingNow = cases.length
-          ? sql`CASE WHEN "DataException"."check"=ANY(${textArrayParam(parked.filter((check) => predicates?.[check]))})
+    // Group waits only within one authority. A source owner may see
+    // the itemization wait without seeing a different payer's evidence.
+    const waitingSource = (
+      keys: typeof parked,
+      tender: boolean,
+    ): WorkSource[] => {
+      if (!keys.length) return [];
+      const waiting: WorkSource = {
+        ...common,
+        id: (tender ? "waiting:settlement:" : "waiting:") + entity,
+        executor: "external",
+        preserveReason: true,
+        inputLabel: label + " awaiting evidence",
+        reasons: keys.map((check) => ({
+          key: check,
+          check,
+          label: dataCheckMessage[check],
+        })),
+        candidates: async (db, scope) => {
+          if (scope.memberWorkOnly) return null;
+          const active = waitingRecordChecks(scope);
+          const live = scope.record?.quality
+            ? keys.filter((check) => active.has(check))
+            : undefined;
+          if (live && !live.length) return null;
+          // Live checks can reopen before the derived publisher runs. Use their
+          // evidence fence here too or the same check appears in both states.
+          const entry = storedEntryFor(entity);
+          const predicates = entry.liveChecks?.(table);
+          const cases = keys.flatMap((check) => {
+            const verdict = predicates?.[check];
+            return verdict
+              ? [
+                  sql`WHEN ${check} THEN (${verdict})=${entityQualityCheckState.enum.gap}`,
+                ]
+              : [];
+          });
+          const published = sql`q."rulesVersion"=${entry.rulesVersion} AND q.checks->>"DataException"."check"=${entityQualityCheckState.enum.waived}`;
+          const waitingNow = cases.length
+            ? sql`CASE WHEN "DataException"."check"=ANY(${textArrayParam(keys.filter((check) => predicates?.[check]))})
             THEN ${currentQualityException()} AND CASE "DataException"."check" ${sql.join(cases, sql` `)} ELSE false END
             ELSE ${published} END`
-          : published;
-        const receipts = sql`(
+            : published;
+          const receipts = sql`(
           SELECT "DataException"."entityId", array_agg("DataException"."check" ORDER BY "DataException"."check") AS checks
           FROM "DataException"
           ${!live && cases.length ? sql`JOIN ${table} ON ${table.id}="DataException"."entityId"` : sql``}
           ${live ? sql`` : sql`LEFT JOIN "QualitySnapshot" q ON q."entityId"="DataException"."entityId" AND q.kind="DataException"."entityKind"`}
           WHERE "DataException"."entityKind"=${entity} AND ${waitingQualitySql(sql`"DataException"`)}
-          AND "DataException"."check"=ANY(${textArrayParam(live ?? parked)})
+          AND "DataException"."check"=ANY(${textArrayParam(live ?? keys)})
           AND ${live ? sql`"DataException"."entityId"=${scope.record?.entityId}::uuid` : waitingNow}
           GROUP BY "DataException"."entityId"
         ) AS parked`;
-        return {
-          ctes,
-          query: selectWorkCandidates(db, waiting, {
-            ...fields,
-            reason:
-              "Waiting for new evidence or a decision before researching again.",
-            reasonKeys: sql`parked.checks`,
-          })
-            .from(table)
-            .innerJoin(receipts, sql`parked."entityId"=${table.id}`)
-            .where(and(liveQualityRow(table), recordScope(scope, id))),
-        };
-      },
+          return {
+            ctes,
+            query: selectWorkCandidates(db, waiting, {
+              ...scopedFields(tender),
+              reason:
+                "Waiting for new evidence or a decision before researching again.",
+              reasonKeys: sql`parked.checks`,
+            })
+              .from(table)
+              .innerJoin(receipts, sql`parked."entityId"=${table.id}`)
+              .where(and(liveQualityRow(table), recordScope(scope, id))),
+          };
+        },
+      };
+      return [waiting];
     };
     return [
       ...scopedSource(
@@ -290,7 +300,11 @@ export function qualityWorkSources(
         false,
       ),
       ...scopedSource(checks.filter(settlement), true),
-      ...(parked.length ? [waiting] : []),
+      ...waitingSource(
+        parked.filter((check) => !settlement(check)),
+        false,
+      ),
+      ...waitingSource(parked.filter(settlement), true),
     ];
   });
 }
