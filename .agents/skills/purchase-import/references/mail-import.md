@@ -32,8 +32,8 @@ recovery when Code Mode is unavailable.
    (Vendor, order number and the notice's day; no Expense, money or stock) and
    links the notice and its package to it; the order's confirmation later
    itemizes that same Purchase. Other related lifecycle and duplicate confirmation Emails
-   reach you even when their Purchase is already itemized: inspect and record
-   their package evidence before resolving them.
+   reach you even when their Purchase is already itemized. Distinguish an
+   order update from evidence identifying a particular package.
    Check `known.pendingQuestion` first. For `purchase_link`, skip extraction,
    prepare and escalation. Use `purchase_import.mail_resolve` to link a proven
    target. A pending question is not an answer. Retry the link when the sole
@@ -174,17 +174,45 @@ recovery when Code Mode is unavailable.
      accepts alone) and that attachment's `checksum`). Then `commit` it with a
      resolution for every principal line.
 
-   - **Package observations** (vendor, carrier or Shop): retain each package
-     with `shipments.record`, using the read's EML- `id` and checksum and a
-     supported Purchase or null. Follow
-     [shipment intake](order-mail.md#record-shipment-evidence) and
-     [package extraction](extraction.md#package-observations). Then resolve the
-     Email using the applicable disposition below. A package whose notice
-     prints no order number stays retained without a Purchase; no priced line
-     or stock receipt is ever invented. Package evidence never waits on a
-     receipt: a notice matching one Shipment by number or order
-     (`known.shipments` `via: "order"`) records now, `purchaseId: null`, with
-     that `shipmentId` when no number prints.
+   - **Order update only.** Check the original, links and attachments for
+     package evidence. If a shipping or delivery notice proves one order
+     but identifies neither a tracking number nor an open Shipment, link the
+     Email directly. Skip `shipments.record` and omit
+     `shipments`. For a unique verified seller and order match in
+     `known.purchases` with `basis: "order_id"`, use this published
+     `purchase_import` call without a schema lookup. Substitute the claimed
+     Email fields, matched Purchase ID and actual event. Keep unmatched
+     parcel details in the original. Cubby still checks delivery evidence.
+
+     ```json
+     {
+       "action": "mail_resolve",
+       "input": {
+         "mailboxId": "…",
+         "messageId": "…",
+         "checksum": "…",
+         "disposition": {
+           "kind": "linked",
+           "purchaseIds": ["PUR-…"],
+           "event": "shipped"
+         }
+       }
+     }
+     ```
+
+   - **Identifiable packages** (vendor, carrier or Shop). Use the printed
+     tracking number and omit `shipmentId`, even if `known.shipments` is
+     empty. Without a number, use `shipmentId` only when named items pick
+     one open box or only one remains with nothing else to ship.
+     `known.shipments` via `order` lists candidates. Distinct package
+     wording alone cannot create a trackingless Shipment in this Run.
+     When both order and packages are proved, include
+     `disposition.shipments: [{purchaseId, shipments: [...]}]` in the
+     linked call above instead of recording twice. Otherwise record through
+     `shipments.record` with the read's EML- `id`, checksum and
+     `purchaseId: null` unless already linked, then resolve the Email.
+     Follow [shipment intake](order-mail.md#record-shipment-evidence) and
+     [package extraction](extraction.md#package-observations).
    - **A lifecycle Email about an existing Purchase** (shipped, delivered,
      cancelled, refunded, or another event): take that Purchase from
      `known.purchases`, or find it by order id and Vendor, then `mail`
@@ -198,8 +226,9 @@ recovery when Code Mode is unavailable.
      When that Purchase is not itemized yet (`known.purchases[].imported` is
      false), link the notice and itemize from the order confirmation. Import an
      eligible held or supporting confirmation first if the Purchase is absent.
-     When the confirmation is not available, record the package with a null
-     Purchase and resolve the notice as an Evidence wait: `unresolved`,
+     When neither Purchase nor confirmation is available, retain any
+     identifiable package with a null Purchase and resolve the notice as
+     an Evidence wait: `unresolved`,
      category `missing_evidence`, `waitingOn`
      `{"kind":"order","orderId":"…","vendorId":"VEN-…"}` (the sender's
      Vendor). The order's Purchase, created or imported later, reopens it.
@@ -262,8 +291,7 @@ recovery when Code Mode is unavailable.
    Claim the next Email after recording the outcome. One unreadable original
    does not end the batch. Use `stop_import_run_for_review` with
    `provider_failure` only when the same provider failure blocks two
-   consecutive Emails. For a notice with multiple packages record each
-   package before resolving its Email.
+   consecutive Emails.
 
 Reuse an existing Product before creating one: compare Brand identity, model,
 size, color, bundle contents and other distinguishing attributes. A related
