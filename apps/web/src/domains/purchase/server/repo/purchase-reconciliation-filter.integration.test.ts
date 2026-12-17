@@ -40,6 +40,7 @@ import {
   splitExpense,
   updatePurchase,
 } from "./purchase";
+import { purchaseOperatorReport } from "./report-purchase-operator";
 
 // The `purchasesNotReconciling` Problem filters `reconciliation=mismatch`. That
 // worklist must be the `paperwork_mismatch` gap (declared binding), so a
@@ -314,6 +315,46 @@ describe("vendor paperwork and household reimbursements", () => {
     await publishQualityFixtures(ctx.db, "purchase");
     return readDataQualities(...args);
   };
+  it("does not report pending allocations as posted settlement", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Pending vendor",
+    });
+    const account = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+      statedTotal: moneyToMinor(10),
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: purchase.id,
+      name: "Pending item",
+      cost: moneyToMinor(10),
+      date: "2026-09-01",
+      lineKind: "principal",
+      economicRole: "vendor",
+      costType: "services",
+      trade: "other",
+    });
+    const pending = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      kind: "purchase",
+      status: "pending",
+      transactionDate: "2026-09-01",
+      amount: moneyToMinor(10),
+    });
+    await createPurchaseEventRecord(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: pending.id,
+      purchaseId: purchase.id,
+      amountMinor: moneyToMinor(10),
+    });
+    const inspector = await purchaseOperatorReport(ctx.db, purchase.shortcode);
+    expect(inspector.operator?.summary).toContain("Awaiting settlement");
+    const stats = inspector.blocks.find((block) => block.kind === "stats");
+    expect(stats?.figures.find((f) => f.label === "Settled")?.value).toBeNull();
+  });
   it("keeps the receipt at 120 and net spending at 80 across reads and filters", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Paperwork fixture restaurant",
@@ -344,6 +385,8 @@ describe("vendor paperwork and household reimbursements", () => {
       statedTotal: 120,
       reconciliation: "match",
     });
+    const inspector = await purchaseOperatorReport(ctx.db, detail.id);
+    expect(inspector.operator?.summary).not.toContain("Money not conserved");
     const list = await purchaseScaffold.read(ctx.db, {
       filters: { reconciliation: "match" },
       sorts: [],

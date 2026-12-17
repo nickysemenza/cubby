@@ -5,13 +5,13 @@ import type {
   ReportBlock,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { retailerShortlistInput } from "@cubby/schemas/retailer-capture";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { purchaseAssociatedEmailsSql } from "~/domains/email/server/repo/email-sql";
+import { settlementTransactionSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { loadPurchaseEffectiveDeliveryStatuses } from "~/domains/shipment/server/repo/delivery-state";
 import { readRetailerShortlist } from "~/domains/work/server/repo/retailer-shortlist";
 import { formatCurrency } from "~/lib/number-format";
@@ -24,18 +24,10 @@ import {
   operatorRows,
 } from "~/server/generic/entity-report/repo/operator-baseline";
 
-/** A posted charge this far off the Purchase's lines is a conservation failure, not rounding. */
-const TOLERANCE_MINOR = 1;
+import { readPurchaseById } from "./purchase";
 
 const purchaseRow = z.object({
   id: z.uuid(),
-  shortcode: z.string(),
-  orderId: z.string().nullable(),
-  date: z.string().nullable(),
-  statedMinor: z.number().nullable(),
-  linesMinor: z.number().nullable(),
-  lineCount: z.number(),
-  settledMinor: z.number().nullable(),
   importRun: z.string().nullable(),
 });
 
@@ -77,16 +69,10 @@ export async function purchaseOperatorReport(
   db: Database,
   code: string,
 ): Promise<EntityReportOut> {
-  const lines = expenseLineKindSchema.enum;
   const [purchase] = await operatorRows(
     db,
     purchaseRow,
-    sql`SELECT p.id::text AS id, p.shortcode, p."orderId", p.date::text AS date,
-      p."statedTotalMinor"::float8 AS "statedMinor",
-      (SELECT sum(e."costMinor")::float8 FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")}) AS "linesMinor",
-      (SELECT count(*)::int FROM "Expense" e WHERE e."purchaseId" = p.id AND ${notDeleted("e")} AND e."lineKind" IN (${lines.principal}, ${lines.unclassified})) AS "lineCount",
-      (SELECT sum(fa."amountMinor")::float8 FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id = fa."transactionId" AND ${notDeleted("f")}
-        WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}) AS "settledMinor",
+    sql`SELECT p.id::text AS id,
       r.shortcode AS "importRun"
     FROM "Purchase" p LEFT JOIN "Run" r ON r.id = p."runId"
     WHERE p.shortcode = ${code} AND ${notDeleted("p")} LIMIT 1`,
@@ -97,11 +83,13 @@ export async function purchaseOperatorReport(
         { kind: "note", text: "This Purchase is deleted.", tone: "muted" },
       ],
     };
-  const [sources, settlements, shipments, delivery] = await Promise.all([
-    operatorRows(
-      db,
-      sourceRow,
-      sql`SELECT ${entitySchema.enum.email}::text AS kind, m.shortcode AS code, NULL::text AS title, false AS accepted, ${isoText(sql`m."receivedAt"`)} AS at
+  const [detail, sources, settlements, shipments, delivery] = await Promise.all(
+    [
+      readPurchaseById(db, parseEntityId("purchase", purchase.id)),
+      operatorRows(
+        db,
+        sourceRow,
+        sql`SELECT ${entitySchema.enum.email}::text AS kind, m.shortcode AS code, NULL::text AS title, false AS accepted, ${isoText(sql`m."receivedAt"`)} AS at
         FROM (${purchaseAssociatedEmailsSql(sql`${purchase.id}::uuid`)}) m
       UNION ALL
       SELECT ${entitySchema.enum.shopOrder}::text, so.shortcode, so."displayName", false, ${isoText(sql`so."lastSyncedAt"`)}
@@ -111,29 +99,31 @@ export async function purchaseOperatorReport(
         FROM "AuditLog" a JOIN "Run" r ON r.id = a."runId" AND ${notDeleted("r")}
         WHERE a."entityId" = ${purchase.id}::uuid
       LIMIT 40`,
-    ),
-    operatorRows(
-      db,
-      settlementRow,
-      sql`SELECT f.shortcode AS transaction, f.merchant, a.shortcode AS account, a.name AS "accountName",
+      ),
+      operatorRows(
+        db,
+        settlementRow,
+        sql`SELECT f.shortcode AS transaction, f.merchant, a.shortcode AS account, a.name AS "accountName",
         fa."amountMinor"::float8 AS "allocatedMinor", f."amountMinor"::float8 AS "amountMinor", f."transactionDate"::text AS date, f.status
-      FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id = fa."transactionId" AND ${notDeleted("f")}
+      FROM "FinancialTransactionAllocation" fa JOIN "FinancialTransaction" f ON f.id = fa."transactionId" AND ${settlementTransactionSql(sql`f`)}
       LEFT JOIN "FinancialAccount" a ON a.id = f."accountId"
-      WHERE fa."purchaseId" = ${purchase.id}::uuid AND ${notDeleted("fa")} ORDER BY f."transactionDate", f.shortcode LIMIT 20`,
-    ),
-    repositoryQueries(db)
-      .select({ shortcode: shipment.shortcode, name: shipment.name })
-      .from(shipment)
-      .where(
-        and(
-          eq(shipment.purchaseId, parseEntityId("purchase", purchase.id)),
-          notDeleted(shipment),
-        ),
-      )
-      .orderBy(shipment.shortcode)
-      .limit(20),
-    loadPurchaseEffectiveDeliveryStatuses(db, [purchase.id]),
-  ]);
+      WHERE fa."purchaseId" = ${purchase.id}::uuid AND ${notDeleted("fa")}
+      ORDER BY f."transactionDate", f.shortcode LIMIT 20`,
+      ),
+      repositoryQueries(db)
+        .select({ shortcode: shipment.shortcode, name: shipment.name })
+        .from(shipment)
+        .where(
+          and(
+            eq(shipment.purchaseId, parseEntityId("purchase", purchase.id)),
+            notDeleted(shipment),
+          ),
+        )
+        .orderBy(shipment.shortcode)
+        .limit(20),
+      loadPurchaseEffectiveDeliveryStatuses(db, [purchase.id]),
+    ],
+  );
   const effective = delivery.get(purchase.id) ?? null;
   const importRun = purchase.importRun;
   const ranked = sources
@@ -148,31 +138,18 @@ export async function purchaseOperatorReport(
         (b.at ?? "").localeCompare(a.at ?? ""),
     );
 
-  const stated = purchase.statedMinor;
-  const linesTotal = purchase.linesMinor;
-  const settled = purchase.settledMinor;
-  const linesOff =
-    stated !== null &&
-    linesTotal !== null &&
-    Math.abs(stated - linesTotal) > TOLERANCE_MINOR;
-  const settlementOff =
-    settled !== null &&
-    linesTotal !== null &&
-    Math.abs(Math.abs(settled) - linesTotal) > TOLERANCE_MINOR;
-  const unsettled = settled === null && (linesTotal ?? 0) > 0;
-
-  let health: OperatorHealth = "ok";
+  // Receipt reconciliation excludes reimbursements. Settlement uses signed,
+  // posted allocations and keeps pending evidence separate from payment.
+  const financial = detail.financialReconciliation;
+  const linesOff = detail.reconciliation === "mismatch";
+  const settlementOff = financial.status === "mismatch";
+  const unsettled =
+    financial.status === "pending" || financial.status === "partly_settled";
+  let health: OperatorHealth = linesOff || settlementOff ? "warning" : "ok";
   const notes: string[] = [];
-  if (linesOff) {
-    health = "warning";
-    notes.push(`Lines ${money(linesTotal)} vs stated ${money(stated)}`);
-  }
-  if (settlementOff) {
-    health = "warning";
-    notes.push(
-      `Settled ${money(settled === null ? null : Math.abs(settled))} vs lines ${money(linesTotal)}`,
-    );
-  }
+  if (linesOff) notes.push("Vendor lines disagree with the receipt");
+  if (settlementOff)
+    notes.push("Settlement disagrees with the booked evidence");
   if (effective === "exception" || effective === "delayed") {
     health = "warning";
     notes.push(`Delivery ${effective}`);
@@ -182,7 +159,9 @@ export async function purchaseOperatorReport(
       ? "Money not conserved"
       : unsettled
         ? "Awaiting settlement"
-        : "Money conserved",
+        : financial.status === "unknown" && detail.reconciliation !== "match"
+          ? "Insufficient evidence"
+          : "Money conserved",
     effective ? `Delivery ${effective.replaceAll("_", " ")}` : null,
     ...notes,
   ]
@@ -222,22 +201,24 @@ export async function purchaseOperatorReport(
       figures: [
         {
           label: "Stated total",
-          value: stated === null ? null : stated / 100,
+          value: detail.statedTotal,
+          tone: linesOff ? "warning" : undefined,
           format: "money",
         },
         {
-          label: "SUM(Expense)",
-          value: linesTotal === null ? null : linesTotal / 100,
+          label: "Net spending",
+          value: detail.expenseTotal,
           format: "money",
-          tone: linesOff ? "warning" : undefined,
         },
         {
           label: "Settled",
-          value: settled === null ? null : Math.abs(settled) / 100,
+          value: financial.postedTransactionCount
+            ? financial.postedTotal
+            : null,
           format: "money",
           tone: settlementOff ? "warning" : undefined,
         },
-        { label: "Lines", value: purchase.lineCount, format: "count" },
+        { label: "Lines", value: detail.expenseCount, format: "count" },
       ],
     },
     {
