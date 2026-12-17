@@ -35,6 +35,8 @@ export const workStatus = z.object({
   stuckGroups: z.array(stuckGroup).default([]),
   stuckCount: z.number().int().nonnegative().default(0),
   sources: healthSources,
+  /** Priority alerts visible to the member, shared with the Apple badge. */
+  alertCount: z.number().int().nonnegative().nullable(),
   /** Open Needs you questions, across urgency bands, visible to the member. */
   needsYouCount: z.number().int().nonnegative().nullable(),
 });

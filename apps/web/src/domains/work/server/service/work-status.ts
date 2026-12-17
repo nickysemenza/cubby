@@ -15,6 +15,7 @@ export async function readWorkStatus(
   ]);
   return {
     ...health,
+    alertCount: needsYou?.alertCount ?? null,
     needsYouCount: needsYou?.totalCount ?? null,
   };
 }

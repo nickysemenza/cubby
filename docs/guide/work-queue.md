@@ -4,9 +4,9 @@
 groups unresolved orders by verified retailer account. **Engineering**
 (`/work?tab=engineering`) shows extraction failures and stuck work.
 **Handled** (`/work/handled`) and **Rules** (`/work/standing-rules`) remain available.
-Operator machinery lives in **System** (`/system`). The Needs you badge reads
-`needsYouCount` and the System badge reads `stuckCount` from `workQueue.status`
-in one query. Today on web and Apple shows the first five groups from the same
+`workQueue.status` gives Work its Priority badge (`alertCount`, as on Apple)
+and System its stuck badge (`stuckCount`) and full question count (`needsYouCount`).
+Today on web and Apple shows the first five groups from the same
 Needs you digest. A group opens its records, evidence and current answer
 actions in place. Stuck work shows one calm line on Needs you and its
 diagnostics, retry and give-up actions in System → Pipelines.
