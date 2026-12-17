@@ -76,7 +76,11 @@ describe("Work causes MCP", () => {
       );
     const output = workQueueContract.ops.causes.output;
     // A summary can have no record rows at all and still need a next page.
-    const overview = output.parse((await read({})).structuredContent);
+    const raw = (await read({})).structuredContent;
+    // The portal can truncate a response before nextCursor if every page
+    // repeats the full dictionary of reasons from unrelated sources.
+    expect(raw).not.toHaveProperty("reasons");
+    const overview = output.parse(raw);
     expect(overview.nextCursor).toBeTruthy();
     expect(overview.totalCount).toBeUndefined();
     const allKeys = new Set<string>();
@@ -113,7 +117,13 @@ describe("Work causes MCP", () => {
     });
 
     const page = { ...filter, cause: group.key, pageSize: 1 };
-    const first = output.parse((await read(page)).structuredContent);
+    const detail = (await read(page)).structuredContent;
+    expect(detail).not.toHaveProperty("reasons");
+    const first = output.parse(detail);
+    expect(first.items[0]?.gaps).toContainEqual({
+      check: "vendoraccount_display_image",
+      message: expect.any(String),
+    });
     expect(first.items).toMatchObject([
       { entity: "vendorAccount", displayImages: [] },
     ]);

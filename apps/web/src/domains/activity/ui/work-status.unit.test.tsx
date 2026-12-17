@@ -59,7 +59,6 @@ function renderWork({
       "workQueue.status": status,
       "workQueue.causes": {
         coverage: {},
-        reasons: [],
         causes: [
           {
             key: "shipment-order-gap///evidence_wait",
