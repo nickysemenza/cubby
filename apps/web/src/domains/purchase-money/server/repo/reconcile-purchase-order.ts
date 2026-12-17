@@ -69,6 +69,7 @@ import {
   planLineMatch,
   restatesRecordedLines,
 } from "~/domains/purchase-money/server/policy/accepted-source";
+import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import {
   originalItemFacts,
   sameLineTitle,
@@ -856,12 +857,12 @@ async function restoreCancelledPurchaseIfBankProven(
   if (!merchantMatchesNames(ft.merchant, ft.rawDescription, merchantNames)) {
     return false;
   }
-  const offsetExpenses = liveExpenses.filter((e) =>
-    e.name.endsWith(" — cancelled"),
+  if (ft.status !== "posted" || !hasCompleteCancellationOffsets(liveExpenses))
+    return false;
+  const offsetExpenses = liveExpenses.filter(
+    (e) => e.offsetsExpenseId !== null,
   );
-  const originalExpenses = liveExpenses.filter(
-    (e) => !e.name.endsWith(" — cancelled"),
-  );
+  const originalExpenses = liveExpenses.filter((e) => !e.offsetsExpenseId);
   const restoredTotal = sumMinor(
     originalExpenses
       .filter(
@@ -4474,41 +4475,6 @@ async function healReplayExpenseProducts(
   });
 }
 
-// A zero balance alone can hide unrelated credits. Require the entire booking
-// to consist of original vendor lines and their distinct cancellation offsets.
-export function hasCompleteCancellationOffsets(
-  rows: readonly (typeof expense.$inferSelect)[],
-) {
-  if (
-    rows.some(
-      (row) =>
-        row.future ||
-        row.economicRole !== "vendor" ||
-        row.cost === null ||
-        row.bookingTransactionCode,
-    )
-  )
-    return false;
-  const offsets = rows.filter((row) => row.name.endsWith(" — cancelled"));
-  if (!offsets.length) return false;
-  for (const row of rows) {
-    if (row.name.endsWith(" — cancelled")) continue;
-    if (row.cost === 0n && !row.productQuantity) continue;
-    const index = offsets.findIndex(
-      (offset) =>
-        offset.name === row.name + " — cancelled" &&
-        offset.lineKind === row.lineKind &&
-        offset.cost === -row.cost! &&
-        offset.productId === row.productId &&
-        offset.productQuantity ===
-          (row.productQuantity ? -row.productQuantity : null),
-    );
-    if (index < 0) return false;
-    offsets.splice(index, 1);
-  }
-  return offsets.length === 0;
-}
-
 async function handleOrderCancellation(
   tx: Database,
   input: {
@@ -4556,7 +4522,12 @@ async function handleOrderCancellation(
   );
   const alreadyCancelled =
     existingRow.lifecycleDisposition === "cancelled" ||
-    existingExpenses.some((e) => e.name.endsWith(" — cancelled"));
+    existingExpenses.some((e) => e.offsetsExpenseId !== null);
+
+  const invalidOffsets =
+    alreadyCancelled &&
+    existingExpenses.length > 0 &&
+    !hasCompleteCancellationOffsets(existingExpenses);
 
   // Retraction hold checks:
   // 1. Any live bank allocation or refund observation holds cancellation for refund accounting.
@@ -4662,6 +4633,7 @@ async function handleOrderCancellation(
   });
 
   if (
+    invalidOffsets ||
     shipRows.length > 0 ||
     existingExpenses.some((e) => e.economicRole === "reimbursement") ||
     blockingMemberDecision
@@ -4672,8 +4644,9 @@ async function handleOrderCancellation(
       existingRow.id,
       effectiveVendorId,
     );
-    const msg =
-      "the merchant cancelled this order, and its booking carries member decisions";
+    const msg = invalidOffsets
+      ? "the cancellation does not have a complete set of verified reversals"
+      : "the merchant cancelled this order, and its booking carries member decisions";
     return {
       kind: "conflict",
       reason: msg,
@@ -4691,10 +4664,7 @@ async function handleOrderCancellation(
 
   // Verify partial vs whole-order cancellation when lines are supplied on cancellation.
   const originalLines = existingExpenses.filter(
-    (e) =>
-      !e.name.endsWith(" — cancelled") &&
-      e.economicRole === "vendor" &&
-      !e.future,
+    (e) => !e.offsetsExpenseId && e.economicRole === "vendor" && !e.future,
   );
   if (candidate.lines.length > 0 && originalLines.length > 0) {
     const cancelTotal =
@@ -4773,13 +4743,9 @@ async function handleOrderCancellation(
     );
   }
 
-  const existingOffsets = existingExpenses.filter((e) =>
-    e.name.endsWith(" — cancelled"),
-  );
-  const usedOffsets = new Set<string>();
   const createdOffsets: (typeof expense.$inferSelect)[] = [];
   await repositoryTransaction(tx, async (innerTx) => {
-    if (lifecycleOnly) return;
+    if (lifecycleOnly || alreadyCancelled) return;
     for (const row of originalLines) {
       const offsetCost = row.cost !== null ? -row.cost : null;
       const offsetProductId =
@@ -4797,17 +4763,6 @@ async function handleOrderCancellation(
         continue;
       }
       const offsetName = `${row.name} — cancelled`.slice(0, 200);
-      const alreadyOffset = existingOffsets.find(
-        (o) =>
-          !usedOffsets.has(o.id) &&
-          o.name === offsetName &&
-          o.cost === offsetCost &&
-          o.lineKind === row.lineKind,
-      );
-      if (alreadyOffset) {
-        usedOffsets.add(alreadyOffset.id);
-        continue;
-      }
       const inserted = await insertPayloadWithIdentity(
         innerTx,
         expense,
@@ -4816,6 +4771,7 @@ async function handleOrderCancellation(
           shortcode: generateShortcode("expense"),
           purchaseId: existingRow.id,
           name: offsetName,
+          offsetsExpenseId: row.id,
           cost: offsetCost,
           date: booking.date ?? row.date,
           lineKind: row.lineKind,
@@ -4845,12 +4801,21 @@ async function handleOrderCancellation(
           {
             purchaseId: offsetRow.purchaseId,
             name: offsetRow.name,
+            offsetsExpenseId: offsetRow.offsetsExpenseId,
             cost: offsetRow.cost?.toString() ?? null,
             date: offsetRow.date,
             lineKind: offsetRow.lineKind,
             lineBasis: offsetRow.lineBasis,
           },
-          ["purchaseId", "name", "cost", "date", "lineKind", "lineBasis"],
+          [
+            "purchaseId",
+            "offsetsExpenseId",
+            "name",
+            "cost",
+            "date",
+            "lineKind",
+            "lineBasis",
+          ],
         ),
       }),
     );
@@ -6481,14 +6446,14 @@ async function handleExistingOrderPurchase(
     (e) =>
       e.lineBasis === "allocation" &&
       e.economicRole !== "reimbursement" &&
-      !e.name.endsWith(" — cancelled"),
+      !e.offsetsExpenseId,
   );
   const existingItemLines = grossExpenses.filter(
     (e) =>
       e.lineBasis === "item_line" &&
       !e.future &&
       e.economicRole === "vendor" &&
-      !e.name.endsWith(" — cancelled"),
+      !e.offsetsExpenseId,
   );
   if (recordedLump && existingItemLines.length === 0) {
     return handleAggregateLumpExistingOrderPurchase(

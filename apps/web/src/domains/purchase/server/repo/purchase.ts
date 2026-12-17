@@ -124,6 +124,7 @@ import {
 import { dismissNeedsYouForRecord } from "~/domains/needs-you/server/repo/needs-you";
 import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
+import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { awaitingOrderDetailsSql } from "~/domains/purchase-money/server/repo/notice-purchase";
 import {
@@ -135,7 +136,6 @@ import {
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   preparePurchasePairMerge,
-  hasCompleteCancellationOffsets,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {

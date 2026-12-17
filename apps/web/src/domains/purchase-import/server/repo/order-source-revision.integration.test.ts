@@ -262,6 +262,32 @@ describe("order source retraction and revision", () => {
     sourceEvent: "cancelled",
   };
 
+  it("replays and restores a cancellation after truncation and a renamed offset", async () => {
+    const w = await world(null);
+    const lines = [
+      { title: "A".repeat(200), amount: 40, lineKind: "principal" as const },
+    ];
+    await w.mail("confirm", { ...confirmation, lines });
+    const original = (await w.state()).expenses[0]!;
+    expect(original.name).toHaveLength(200);
+    await w.mail("cancel", { ...cancellation, lines });
+    const reversed = await w.state();
+    expect(reversed.expenses).toHaveLength(2);
+    const offset = reversed.expenses.find((e) => e.id !== original.id)!;
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ name: "Reviewed reversal" })
+      .where(eq(expense.id, offset.id));
+    await w.mail("second-cancellation", { ...cancellation, lines });
+    await w.converge();
+    expect((await w.state()).expenses).toHaveLength(2);
+    await w.charge(40);
+    const restored = await w.state();
+    expect(restored.expenses).toEqual([original]);
+    expect(restored.purchases[0]?.lifecycleDisposition).toBe("active");
+    expect(restored.allocations).toHaveLength(1);
+  });
+
   it("retains an unsettled cancelled order with product-linked offsets and cancelled disposition on replay", async () => {
     const forward = await world(null);
     const linkedProduct = await insertWithShortcode(ctx.db, "product", {
@@ -392,9 +418,10 @@ describe("order source retraction and revision", () => {
         scenario === "extra offset"
           ? [...before.expenses, before.expenses[0]!]
           : before.expenses;
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const offset = await insertWithShortcode(ctx.db, "expense", {
           name: line.name + " — cancelled",
+          offsetsExpenseId: index < before.expenses.length ? line.id : null,
           costType: "materials",
           purchaseId: order.id,
           date: "2026-09-01",
