@@ -16,6 +16,7 @@ struct IngredientNutritionComparison {
         let upperFor: Set<String>
         let referenceFDCID: Int?
         let servingWeight: MeasuredAmount?
+        let servingNutrition: JSONValue?
 
         init?(_ raw: JSONValue) {
             guard let id = raw["productId"]?.stringValue else { return nil }
@@ -28,18 +29,42 @@ struct IngredientNutritionComparison {
             upperFor = Set(raw["upperFor"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             referenceFDCID = raw["referenceFdcId"]?.doubleValue.flatMap { Int(exactly: $0) }
             servingWeight = raw["weight"].map { MeasuredAmount(json: $0) }
+            servingNutrition = raw["nutrition"]
         }
 
         func source(for nutrient: String) -> String? {
             switch display?["source"]?.stringValue {
             case "usda": return "USDA"
             case "label":
-                let row = display?["rows"]?.arrayValue?.first { $0["key"]?.stringValue == nutrient }
-                if row?["inferred"]?.boolValue == true { return "Zero inferred from package label" }
-                if row?["label"]?.stringValue?.hasSuffix(" · USDA") == true { return "USDA supplement" }
+                guard let row = displayRow(for: nutrient) else { return nil }
+                if row["inferred"]?.boolValue == true { return "Zero inferred from package label" }
+                if row["label"]?.stringValue?.hasSuffix(" · USDA") == true { return "USDA supplement" }
                 return "Package label"
             default: return nil
             }
+        }
+
+        private func displayRow(for nutrient: String) -> JSONValue? {
+            display?["rows"]?.arrayValue?.first { $0["key"]?.stringValue == nutrient }
+        }
+
+        func amount(_ key: String, quantity: Double, unit: String) -> MeasuredAmount {
+            let serving = servingNutrition?[key].map { MeasuredAmount(json: $0) } ?? .missing
+            if unit == "serving" { return serving.scaled(by: quantity) }
+
+            // USDA publishes its own density basis, including foods measured in mL.
+            // A label's serving can only be normalized by mass when its weight is known.
+            if unit == "g", display?["source"]?.stringValue == "label",
+                let weight = servingWeight, let bounds = weight.bounds,
+                bounds.isPoint, bounds.lower > 0, !weight.isPartial
+            {
+                return serving.scaled(by: quantity / bounds.lower)
+            }
+            let basis = unit == "ml" ? "Per 100 mL" : "Per 100 g"
+            guard display?["basis"]?.stringValue == basis,
+                let value = displayRow(for: key)?["amount"]?.doubleValue
+            else { return .missing }
+            return MeasuredAmount(known: value).scaled(by: quantity / 100)
         }
     }
 
@@ -72,7 +97,18 @@ struct IngredientNutritionComparison {
             (servingBasis ? unit == "serving" : ["g", "ml"].contains(unit)),
             case .object(let estimates) = raw["per100"] ?? .null
         else { return nil }
-        let products = (raw["products"]?.arrayValue ?? []).compactMap(Product.init)
+        let servingRows = servingBasis ? [] : raw["serving"]?["products"]?.arrayValue ?? []
+        let servingsByID = Dictionary(
+            servingRows.compactMap { row in row["productId"]?.stringValue.map { ($0, row) } },
+            uniquingKeysWith: { first, _ in first })
+        let products = (raw["products"]?.arrayValue ?? []).compactMap { raw -> Product? in
+            guard case .object(var fields) = raw else { return nil }
+            if let id = raw["productId"]?.stringValue, let serving = servingsByID[id] {
+                fields["nutrition"] = serving["nutrition"]
+                fields["weight"] = serving["weight"]
+            }
+            return Product(.object(fields))
+        }
         guard !products.isEmpty else { return nil }
         self.unit = unit
         servingRaw = raw["serving"]
@@ -196,6 +232,7 @@ struct IngredientNutritionComparisonView: View {
     var recipeQuantity: Double?
 
     @State private var quantityOverride: String?
+    @State private var usesServing = false
 
     private var defaultQuantity: Double { recipeQuantity ?? 100 }
     private var quantityText: String { quantityOverride ?? quantityLabel(defaultQuantity) }
@@ -208,34 +245,23 @@ struct IngredientNutritionComparisonView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            quantityField
-            if let quantity {
-                IngredientNutritionFacts(comparison: comparison, quantity: quantity)
+        let serving = comparison.comparison(for: "serving")
+        let active = (usesServing ? serving : nil) ?? comparison
+        let isServing = active.unit == "serving"
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            if serving != nil {
+                Picker("Comparison basis", selection: $usesServing) {
+                    Text("By \(comparison.unitLabel)").tag(false)
+                    Text("Per serving").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            if !isServing { quantityField }
+            if let amount = isServing ? 1 : quantity {
+                IngredientNutritionFacts(comparison: active, quantity: amount)
+                IngredientProductComparisonPicker(comparison: active, quantity: amount)
             } else {
                 Text("Enter an amount above zero.").font(.caption).foregroundStyle(.secondary)
-            }
-            DisclosureGroup(comparison.products.count == 1 ? "Product and source" : "Compare products") {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ForEach(comparison.products) { product in
-                        DisclosureGroup {
-                            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                                ProductNutritionFacts(display: product.display)
-                                NavigationLink(value: Route.entityDetail(.product, id: product.id)) {
-                                    Text("Open product").frame(minHeight: CubbyTokens.hitTarget)
-                                }
-                            }
-                            .padding(.top, CubbyTokens.Space.xs)
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                                Text(product.name)
-                                if product.isStocked { StatusPill(text: "In stock", tone: .positive) }
-                            }
-                            .font(.subheadline)
-                        }
-                    }
-                }
-                .padding(.top, CubbyTokens.Space.xs)
             }
         }
     }
