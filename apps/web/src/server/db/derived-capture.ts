@@ -8,6 +8,11 @@ import {
   type StoredInput,
 } from "~/server/db/derived-declarations";
 
+/** A membership has no id. Coalesce changes by observation, retaining
+ * every affected import even after the membership has disappeared. */
+export const membershipKey = (table: string) =>
+  table === "TransactionImportRecord" ? "statementRowId" : undefined;
+
 export type DerivedCaptureTable = {
   /** Columns whose change a reader declares; null means every column. */
   readonly watched: readonly string[] | null;

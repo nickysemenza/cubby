@@ -2,6 +2,7 @@ import {
   dataChecksByEntity,
   scoredEntities,
 } from "@cubby/schemas/data-quality";
+import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -29,6 +30,7 @@ import { readRecordWorkQueueWith, readWorkCausesWith } from "./work-queue";
 describe("Work quality coverage", () => {
   const ctx = withTestDb();
   it("routes each open evaluator check once for its owning entity", async () => {
+    expect(new Set(scoredEntities)).toEqual(new Set(shortcodeEntities));
     const { sources } = await workQueueComposition();
     for (const entity of scoredEntities) {
       const declared = sources

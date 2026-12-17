@@ -1,4 +1,7 @@
-import { derivedCaptureTables } from "../../src/server/db/derived-capture";
+import {
+  derivedCaptureTables,
+  membershipKey,
+} from "../../src/server/db/derived-capture";
 import { DERIVED_BROAD_ENTITY_ID } from "../../src/server/db/derived-write-schema";
 
 /** Past this many rows one statement records its table broadly instead of by ID. */
@@ -128,12 +131,76 @@ END $$;`;
 const textArray = (values: readonly string[]) =>
   `{${values.map((value) => `"${value}"`).join(",")}}`;
 
+// Both ends of a changed membership matter. The normal row trigger joins
+// old and new on id, which would lose one side of a repointed composite key.
+const membershipDdl = (table: string, key: string) => {
+  const events = [
+    [
+      "insert",
+      "INSERT",
+      "NEW TABLE AS derived_new",
+      "SELECT * FROM derived_new",
+    ],
+    [
+      "delete",
+      "DELETE",
+      "OLD TABLE AS derived_old",
+      "SELECT * FROM derived_old",
+    ],
+    [
+      "update",
+      "UPDATE",
+      "OLD TABLE AS derived_old NEW TABLE AS derived_new",
+      "SELECT * FROM derived_old UNION ALL SELECT * FROM derived_new",
+    ],
+  ] as const;
+  return events
+    .map(
+      ([
+        suffix,
+        event,
+        refs,
+        rows,
+      ]) => `CREATE OR REPLACE FUNCTION derived_membership_${suffix}() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('cubby.derived_capture', true) = 'off' THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, previous, "dirtyAt")
+  WITH affected AS MATERIALIZED (
+    SELECT DISTINCT "${key}", "importId" FROM (${rows}) changed
+  ), bounded AS (
+    SELECT count(*) <= ${DERIVED_CAPTURE_MAX_IDS} AS narrow FROM affected
+  )
+  SELECT 'table:' || TG_TABLE_NAME, "${key}", 'insert',
+    jsonb_build_object('importId', jsonb_agg(DISTINCT "importId")), clock_timestamp()
+  FROM affected, bounded WHERE narrow
+  GROUP BY "${key}"
+  UNION ALL
+  SELECT 'table:' || TG_TABLE_NAME, '${DERIVED_BROAD_ENTITY_ID}'::uuid, 'insert',
+    NULL::jsonb, clock_timestamp() FROM bounded WHERE NOT narrow
+  ORDER BY 2
+  ON CONFLICT (compute, "entityId") DO UPDATE SET
+    op = 'insert', columns = NULL, version = DEFAULT,
+    previous = derived_merge_previous("DerivedDirtyTarget".previous, EXCLUDED.previous),
+    "dirtyAt" = clock_timestamp();
+  IF FOUND THEN RAISE NOTICE 'cubby.derived_write'; END IF;
+  RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER "${table}_derived_capture_${suffix}" AFTER ${event} ON "${table}" REFERENCING ${refs} FOR EACH STATEMENT EXECUTE FUNCTION derived_membership_${suffix}();`,
+    )
+    .join("\n");
+};
+
 const triggerDdl = (
   table: string,
   watched: readonly string[] | null,
   ignored: readonly string[],
   previous: readonly string[],
 ) => {
+  const key = membershipKey(table);
+  if (key) return membershipDdl(table, key);
   const args = `'${watched ? textArray(watched) : "*"}', '${textArray(ignored)}', '${textArray(previous)}'`;
   const events = [
     ["insert", "INSERT", "NEW TABLE AS derived_new"],

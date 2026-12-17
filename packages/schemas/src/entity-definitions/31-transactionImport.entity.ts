@@ -7,6 +7,18 @@ import { dateTime } from "../codec";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { shortcodeSchema } from "../identifier-fields";
 import { statementDateKind } from "../source-transaction-record-fields";
+// Coverage is immutable for an import. Follow a retry back to just the
+// attempts for that window, even if a retained row later disappears.
+const sameWindow = {
+  table: "TransactionImport",
+  from: "id",
+  to: "coverage",
+} as const;
+const membership = {
+  table: "TransactionImportRecord",
+  from: "statementRowId",
+  to: "importId",
+} as const;
 export const { definition, readSchemas } = defineEntityModel({
   key: "transactionImport",
   edges: [
@@ -363,6 +375,46 @@ export const { definition, readSchemas } = defineEntityModel({
   search: "lexical",
   capabilities: {
     images: { storage: false },
+    dataQuality: {
+      displayImage: false,
+      inputs: [
+        { table: "TransactionImportRecord", match: { importId: "id" } },
+        {
+          table: "SourceTransactionRecord",
+          match: { id: "id" },
+          columns: ["deletedAt"],
+          path: [membership],
+        },
+        {
+          table: "TransactionImport",
+          match: { id: "coverage" },
+          columns: ["completedAt", "rowCountDeclared", "deletedAt"],
+          path: [sameWindow],
+        },
+        {
+          table: "TransactionImportRecord",
+          match: { importId: "coverage" },
+          path: [sameWindow],
+        },
+        {
+          table: "SourceTransactionRecord",
+          match: { id: "coverage" },
+          columns: ["deletedAt"],
+          path: [membership, sameWindow],
+        },
+      ],
+      checks: [
+        {
+          id: "transaction_import_coverage",
+          facet: "integrity",
+          label: "Statement coverage",
+          placement: { field: "rowCountStored" },
+          satisfiedLabel: "Declared statement coverage retained",
+          message:
+            "The import is missing declared rows or an unfinished statement window needs a retry.",
+        },
+      ],
+    },
     delete: null,
     merge: false,
     lifecycle: "readOnly",

@@ -405,7 +405,7 @@ async function queryRecordWork(
 /** Each row carries its record's quality score, and a gap row states its own
  * gaps (an Email's missing original) as check ids with messages. */
 async function stateRowQuality<
-  E extends ScoredEntity & ShortcodeEntity,
+  E extends ScoredEntity,
   Row extends WorkQualityRow,
 >(
   db: Database,

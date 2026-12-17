@@ -18,7 +18,7 @@ import { transactionImportRecord } from "~/server/db/retained-tables";
  */
 export const incompleteTransactionImportsSql = sql`
   SELECT
-    si.id,
+    si.id, si.shortcode,
     si.source,
     si.label,
     si.fingerprint,

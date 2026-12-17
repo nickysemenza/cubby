@@ -10,6 +10,7 @@ import { researchChecks } from "@cubby/schemas/work-queue-policy";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
+import { statementWorkOwners } from "~/domains/transaction-import/server/repo/work-sources";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -60,12 +61,15 @@ const visibility = {
   shipment: "purchase",
   ledgerParty: "self",
   device: "owner",
+  transactionImport: "statement",
+  sourceTransactionRecord: "statement",
   deviceInstall: "install",
   shopOrder: "owner",
   ledgerTransfer: "parties",
 } as const satisfies Record<
   ScoredEntity,
   | "shared"
+  | "statement"
   | "install"
   | "self"
   | "owner"
@@ -78,6 +82,15 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
   if (authority === "shared")
     return { shared: true, owners: sql`ARRAY[]::uuid[]` };
   if (authority === "self") return { owners: sql`ARRAY[${id}]` };
+  if (authority === "statement")
+    return {
+      owners: statementWorkOwners(
+        entity === "transactionImport"
+          ? "transactionImport"
+          : "sourceTransactionRecord",
+        id,
+      ),
+    };
   if (authority === "install")
     return {
       owners: sql`ARRAY[(SELECT d."ledgerPartyId" FROM "Device" d WHERE d.id="DeviceInstall"."deviceId" AND ${notDeleted("d")})]`,
