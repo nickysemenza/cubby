@@ -192,7 +192,7 @@ export const withMacros = (totals: StoredNutritionTotals): NutritionTotals => ({
  * all eligible alternatives covered. Ranges and incomplete estimates use
  * their full estimate display instead of an arbitrary scalar.
  */
-const estimateFigure = (
+export const estimateFigure = (
   estimate: MeasureEstimate | undefined,
   digits: number,
 ): number | null =>
