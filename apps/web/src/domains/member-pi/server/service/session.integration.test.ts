@@ -116,6 +116,27 @@ describe("member Pi sessions", () => {
     return (answer.value.item as { name: string }).name;
   }
 
+  it("limits direct text reads to the same selected roots as Code Mode", async () => {
+    const id = await chore("Selected chore");
+    const other = await chore("Unselected chore");
+    const { run } = await startPiSession(ctx.db, ctx.actor, [id]);
+    const get = (root: string) => ({
+      tool: "entity_read",
+      action: "get",
+      input: { entity: "task", id: root, fields: ["name"] },
+    });
+    const { port } = ports([step([get(id), get(other)])]);
+    const result = await sendPiMessage(context(), run, "Read the chore", port);
+    const replies = result.messages
+      .filter((message) => message.role === "tool")
+      .map((message) => message.text);
+    expect(replies).toEqual([
+      expect.stringContaining("Selected chore"),
+      expect.stringContaining("refused"),
+    ]);
+    expect(JSON.stringify(result.messages)).not.toContain("Unselected chore");
+  });
+
   it("traces only leased roots without returning record text", async () => {
     const id = await chore("Private text");
     const other = await chore("Another private task");

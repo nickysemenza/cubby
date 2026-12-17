@@ -67,17 +67,9 @@ const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
 /** Whether a read returns text from outside the household. */
-function untrustedRead(
-  facts: MemberPiCallFacts,
-  session: MemberPiSessionFacts,
-): boolean {
+function untrustedRead(facts: MemberPiCallFacts): boolean {
   if (facts.name === "entity_graph_read.trace")
-    return (
-      facts.openWorld ||
-      facts.args.referencesOnly !== true ||
-      typeof facts.args.id !== "string" ||
-      !session.leased.has(facts.args.id)
-    );
+    return facts.openWorld || facts.args.referencesOnly !== true;
   if (facts.openWorld || facts.name !== MCP_PI_POLICY.directRead) return true;
   const { entity, fields } = facts.args;
   return (
@@ -172,14 +164,25 @@ export function classifyMemberPiCall(
       "declared",
       `${facts.name} stays with the member; do it in Cubby directly.`,
     );
-  if (facts.kind === "query")
-    return untrustedRead(facts, session)
+  if (facts.kind === "query") {
+    if (
+      (facts.name === MCP_PI_POLICY.directRead ||
+        facts.name === "entity_graph_read.trace") &&
+      (typeof facts.args.id !== "string" || !session.leased.has(facts.args.id))
+    )
+      return decide(
+        "never",
+        "outside_session",
+        "Select this record in the session before reading it.",
+      );
+    return untrustedRead(facts)
       ? decide(
           "never",
           "untrusted_read",
           `${facts.name} returns untrusted text. Ask the extractor for the fields you need instead.`,
         )
       : decide("auto", "read", "Reads run at once.");
+  }
   const kernel: { risk: string; reason: MemberPiRiskReason } | undefined =
     MCP_PI_POLICY.kernel[facts.name as keyof typeof MCP_PI_POLICY.kernel];
   if (kernel) {
