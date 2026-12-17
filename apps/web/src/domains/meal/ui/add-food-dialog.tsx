@@ -15,7 +15,7 @@ import {
 import type { MealKind } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -23,6 +23,7 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
 import { Picker } from "~/entity/picker/picker";
+import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { calculateFoodAmount } from "~/lib/meal-food-nutrition";
 import {
@@ -38,10 +39,12 @@ import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { scaleFoodNutrients } from "./diary-model";
 import {
   FoodAmountEditor,
   foodAmountUnits,
   nutritionDisplaySource,
+  productFoodDefault,
 } from "./food-amount-editor";
 import { MEAL_MEASURE_ICONS } from "./meal-measurement";
 
@@ -92,9 +95,7 @@ function FoodEntryForm({
     setEaterId,
     productItem,
     ingredientItem,
-    amount,
     name,
-    nutrients,
     isEstimate,
   } = draft;
   const [error, setError] = useState<string | null>(null);
@@ -113,7 +114,8 @@ function FoodEntryForm({
   const options = eaterOptions?.filter((p) => p.kind !== "household");
   const selectedEater =
     eaterId == null ? options?.[0] : options?.find((p) => p.id === eaterId);
-  const calculation = useFoodAmount(draft);
+  const calculation = useFoodAmount(draft, selectedEater?.id);
+  const { amount } = calculation;
   const save = useMutation(
     meal.saveFood.mutationOptions({
       onSuccess: () => {
@@ -124,7 +126,9 @@ function FoodEntryForm({
     }),
   );
   const submit = () => {
-    if (!draft.amountIsValid) {
+    if (
+      !(draft.amountEdited ? draft.amountIsValid : kind === "manual" || amount)
+    ) {
       setError(
         kind === "manual"
           ? "Enter a valid serving amount or leave it blank."
@@ -158,7 +162,12 @@ function FoodEntryForm({
               sourceKind: "manual",
               name,
               amount,
-              nutrients: draftNutrients(original, nutrients),
+              expectedRevision:
+                original?.sourceKind === "manual" &&
+                selectedEater?.id === editing?.eaterId
+                  ? original.revision
+                  : undefined,
+              nutrients: draftNutrients(original, draft.nutrients, amount),
             };
     const parsed = saveMealFoodInput.safeParse(data);
     if (!parsed.success) {
@@ -187,6 +196,7 @@ function FoodEntryForm({
               pending: save.isPending,
               disabled:
                 !selectedEater ||
+                calculation.waitingForProductDefault ||
                 (kind === "product" && !productItem) ||
                 (kind === "ingredient" && !ingredientItem),
               onClick: submit,
@@ -376,19 +386,6 @@ function initialAmountIsValid(original: EditableFood | undefined): boolean {
   );
 }
 
-function initialNutrients(
-  original: EditableFood | undefined,
-): Partial<Record<(typeof MACRO_FIELDS)[number]["key"], string>> {
-  return Object.fromEntries(
-    MACRO_FIELDS.map(({ key }) => [
-      key,
-      original?.sourceKind === "manual"
-        ? (original.nutrients[key]?.toString() ?? "")
-        : "",
-    ]),
-  );
-}
-
 function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
   const original = editing?.food;
   const [kind, setKind] = useState<FoodKind>(original?.sourceKind ?? "product");
@@ -399,12 +396,19 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
   const [eaterId, setEaterId] = useState<LedgerPartyShortcode | null>(
     editing?.eaterId ?? null,
   );
-  const [amount, setAmount] = useState(initialAmount(original));
+  const [amount, setDraftAmount] = useState(initialAmount(original));
+  const [amountEdited, setAmountEdited] = useState(original != null);
+  const setAmount = (next: typeof amount) => {
+    setAmountEdited(true);
+    setDraftAmount(next);
+  };
   const [amountIsValid, setAmountIsValid] = useState(
     initialAmountIsValid(original),
   );
   const [name, setName] = useState(original?.name ?? "");
-  const [nutrients, setNutrients] = useState(initialNutrients(original));
+  const [nutrients, setNutrients] = useState<
+    Partial<Record<(typeof MACRO_FIELDS)[number]["key"], string>>
+  >({});
   const [isEstimate, setIsEstimate] = useState(original?.isEstimate ?? false);
   const [estimateTouched, setEstimateTouched] = useState(original != null);
 
@@ -413,12 +417,19 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
     kind,
     setKind,
     productItem,
-    setProductItem,
+    setProductItem: (item: typeof productItem) => {
+      setProductItem(item);
+      if (!original && item?.id !== productItem?.id) {
+        setAmountEdited(false);
+        setDraftAmount(null);
+      }
+    },
     ingredientItem,
     setIngredientItem,
     eaterId,
     setEaterId,
     amount,
+    amountEdited,
     setAmount,
     amountIsValid,
     setAmountIsValid,
@@ -432,7 +443,10 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
     setEstimateTouched,
   };
 }
-function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
+function useFoodAmount(
+  draft: ReturnType<typeof useFoodDraft>,
+  eaterId: LedgerPartyShortcode | undefined,
+) {
   const product = useQuery(
     entityDetailFor("product").queryOptions(draft.productItem?.id ?? "", {
       enabled: draft.kind === "product" && draft.productItem != null,
@@ -443,6 +457,23 @@ function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
       enabled: draft.kind === "ingredient" && draft.ingredientItem != null,
     }),
   );
+  const usualInput =
+    draft.kind === "product" && draft.productItem && eaterId && !draft.original
+      ? {
+          subjects: [
+            { kind: "product" as const, productId: draft.productItem.id },
+          ],
+          ledgerPartyIds: [eaterId],
+        }
+      : null;
+  const usual = useQuery({
+    queryKey: usualInput
+      ? diary.usualAmounts.queryKey(usualInput)
+      : ["operation", diary.usualAmounts.id, "empty"],
+    queryFn: usualInput
+      ? ({ signal }) => diary.usualAmounts.call(usualInput, { signal })
+      : skipToken,
+  });
   const source = useMemo(
     () =>
       draft.kind === "product" && product.data
@@ -469,10 +500,15 @@ function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
           : draft.kind === "manual"
             ? ({
                 kind: "manual",
-                nutrients: draftNutrients(draft.original, draft.nutrients),
+                nutrients: draftNutrients(
+                  draft.original,
+                  draft.nutrients,
+                  draft.amount,
+                ),
               } as const)
             : null,
     [
+      draft.amount,
       draft.kind,
       draft.nutrients,
       draft.original,
@@ -480,30 +516,59 @@ function useFoodAmount(draft: ReturnType<typeof useFoodDraft>) {
       product.data,
     ],
   );
-  const estimate =
-    draft.amount && source ? calculateFoodAmount(draft.amount, source) : null;
-  const suggestedUnits = useMemo(
+  const mappings = useMemo(
     () =>
       source?.kind === "product"
-        ? foodAmountUnits(getAllUnitMappingsFromProduct(source.product))
+        ? getAllUnitMappingsFromProduct(source.product)
         : source?.kind === "ingredient"
-          ? foodAmountUnits(getIngredientMappings(source.ingredient))
-          : NO_SUGGESTED_UNITS,
+          ? getIngredientMappings(source.ingredient)
+          : [],
     [source],
   );
-
-  return { product, ingredient, estimate, suggestedUnits };
+  const amount =
+    source?.kind === "product" && !draft.amountEdited
+      ? productFoodDefault(
+          usual.data?.amounts[0]?.lastConfirmedAmount,
+          mappings,
+          source.product.food,
+        )
+      : draft.amount;
+  const estimate =
+    amount && source ? calculateFoodAmount(amount, source) : null;
+  return {
+    amount,
+    product,
+    ingredient,
+    estimate,
+    mappings,
+    suggestedUnits: mappings.length
+      ? foodAmountUnits(mappings)
+      : NO_SUGGESTED_UNITS,
+    waitingForProductDefault:
+      !!usualInput &&
+      !draft.amountEdited &&
+      (usual.isLoading || product.isLoading),
+  };
 }
+
 function draftNutrients(
   original: EditableFood | undefined,
   values: ReturnType<typeof useFoodDraft>["nutrients"],
+  amount: ReturnType<typeof initialAmount>,
 ): MealFoodNutrients {
   let result: MealFoodNutrients = {};
-  if (original?.sourceKind === "manual") result = { ...original.nutrients };
+  if (original?.sourceKind === "manual") {
+    const base = initialAmount(original);
+    const scale =
+      base && amount && base.unit === amount.unit
+        ? amount.value / base.value
+        : 1;
+    result = { ...scaleFoodNutrients(original.nutrients, scale) };
+  }
   for (const { key } of MACRO_FIELDS) {
     const text = values[key];
     if (text?.trim()) result[key] = Number(text);
-    else delete result[key];
+    else if (text != null) delete result[key];
   }
   return result;
 }
@@ -573,13 +638,14 @@ function ProductFields({
         </p>
       )}
       <FoodAmountEditor
-        amount={draft.amount}
+        amount={calculation.amount}
         onChange={draft.setAmount}
         onValidityChange={draft.setAmountIsValid}
         sourceKind="product"
         key={draft.productItem?.id}
         food={product.data && fieldValueOf(product.data.fields.food)}
         suggestedUnits={suggestedUnits}
+        mappings={calculation.mappings}
         estimate={estimate}
         nutritionProvenance={nutritionDisplaySource(
           product.data?.nutritionDisplay,
@@ -624,11 +690,12 @@ function IngredientFields({
         </p>
       )}
       <FoodAmountEditor
-        amount={draft.amount}
+        amount={calculation.amount}
         onChange={draft.setAmount}
         onValidityChange={draft.setAmountIsValid}
         sourceKind="ingredient"
         suggestedUnits={calculation.suggestedUnits}
+        mappings={calculation.mappings}
         estimate={calculation.estimate}
         calories={
           ingredient && ingredient.product.length > 1
@@ -673,11 +740,26 @@ function ManualFields({
         placeholder="e.g. Yogurt with fruit"
       />
       <FoodAmountEditor
-        amount={draft.amount}
+        amount={calculation.amount}
         onChange={draft.setAmount}
         onValidityChange={draft.setAmountIsValid}
-        sourceKind="manual"
-        nutritionProvenance={{ source: "manual", detail: null, usda: null }}
+        sourceKind={
+          draft.original?.sourceKind === "manual" && draft.original.usda
+            ? "usda"
+            : "manual"
+        }
+        basisUnit={
+          draft.original?.sourceKind === "manual"
+            ? draft.original.usda?.basis.unit
+            : undefined
+        }
+        nutritionProvenance={
+          draft.original?.nutritionProvenance ?? {
+            source: "manual",
+            detail: null,
+            usda: null,
+          }
+        }
         estimate={calculation.estimate}
         label="Serving amount"
         required={false}
@@ -691,7 +773,15 @@ function ManualFields({
             key={key}
             label={label}
             icon={MEAL_MEASURE_ICONS[key]}
-            value={draft.nutrients[key] ?? ""}
+            value={
+              draft.nutrients[key] ??
+              draftNutrients(
+                draft.original,
+                draft.nutrients,
+                calculation.amount,
+              )[key]?.toString() ??
+              ""
+            }
             onChange={(value) =>
               draft.setNutrients((current) => ({ ...current, [key]: value }))
             }

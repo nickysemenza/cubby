@@ -1,6 +1,6 @@
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import { brandedFoodInfo } from "@cubby/schemas/usda-food";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -50,7 +50,7 @@ describe("FoodAmountEditor", () => {
     expect(change).toHaveBeenCalledWith({ value: 125, unit: "g" });
   });
 
-  it("starts with one named portion and logs the mass of the edited count", () => {
+  it("preserves mass when choosing named portions and logs an edited count", async () => {
     function PortionHarness() {
       const [amount, setAmount] = useState<MealFoodAmount | null>({
         value: 100,
@@ -86,20 +86,29 @@ describe("FoodAmountEditor", () => {
 
     render(<PortionHarness />);
     const amount = screen.getByLabelText("Amount");
-    const unit = screen.getByLabelText("Unit");
-    fireEvent.change(unit, { target: { value: "slice (large) · 166 g" } });
-    expect(amount).toHaveValue("1");
-    expect(screen.getByTestId("amount")).toHaveTextContent("166:g");
+    const unit = screen.getByRole("combobox", { name: "Unit" });
+    const chooseUnit = async (name: string) => {
+      unit.focus();
+      fireEvent.keyDown(unit, { key: "ArrowDown" });
+      const option = await screen.findByRole("option", { name });
+      fireEvent.pointerDown(option, { pointerType: "mouse" });
+      fireEvent.click(option);
+      await waitFor(() => expect(unit).toHaveTextContent(name));
+    };
+    await chooseUnit("slice (large) · 166 g");
+    expect(Number((amount as HTMLInputElement).value)).toBeCloseTo(100 / 166);
+    expect(screen.getByTestId("amount")).toHaveTextContent("100:g");
 
     fireEvent.focus(amount);
     fireEvent.change(amount, { target: { value: "1 1/2" } });
     fireEvent.blur(amount);
     expect(screen.getByTestId("amount")).toHaveTextContent("249:g");
 
-    fireEvent.change(unit, { target: { value: "slice (small) · 42.25 g" } });
-    expect(amount).toHaveValue("1 1/2");
-    expect(unit).toHaveValue("slice (small) · 42.25 g");
-    expect(screen.getByTestId("amount")).toHaveTextContent("63.375:g");
+    await chooseUnit("slice (small) · 42.25 g");
+    expect(Number((amount as HTMLInputElement).value)).toBeCloseTo(249 / 42.25);
+    expect(screen.getByTestId("amount")).toHaveTextContent("249:g");
+    await chooseUnit("g");
+    expect(amount).toHaveValue("249");
   });
 
   it("shows the coverage of a calorie range across packages", () => {
@@ -127,7 +136,9 @@ describe("FoodAmountEditor", () => {
   it("defaults to grams and parses typed fractions", () => {
     render(<EditorHarness />);
 
-    expect(screen.getByLabelText("Unit")).toHaveValue("g");
+    expect(screen.getByRole("combobox", { name: "Unit" })).toHaveTextContent(
+      "g",
+    );
     fireEvent.change(screen.getByLabelText("Amount"), {
       target: { value: "1 1/2" },
     });

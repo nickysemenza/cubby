@@ -175,9 +175,10 @@ export function refreshedUsdaNutrients(
   });
   for (const key of TIER1_NUTRIENT_KEYS) {
     const previous = stored[key];
-    if (previous == null) continue;
     const original = getNutrientValueByKey(nutrients, key);
+    if (previous == null && original == null) continue;
     if (
+      previous == null ||
       original == null ||
       Math.abs(previous - original * (value / saved.basis.value)) > 1e-8
     )
@@ -228,27 +229,6 @@ type NewMealFood = DiaryLogInput["entries"][number] & {
 };
 type FoodSource = SaveMealFoodInput | NewMealFood;
 
-/** Older clients name a USDA food on a manual entry; save it as a USDA portion. */
-function asUsdaPortion<Input extends FoodSource>(
-  input: Input,
-): Input | Extract<Input, { sourceKind: "usda" }> {
-  if (input.sourceKind !== "manual" || !input.fdcId) return input;
-  const { amount } = input;
-  if (!amount || (amount.unit !== "g" && amount.unit !== "ml"))
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Choose grams or milliliters for a USDA food.",
-    );
-  // SAFETY: both unions pair every manual option with a USDA option that
-  // shares its common fields.
-  return {
-    ...input,
-    sourceKind: "usda",
-    fdcId: input.fdcId,
-    amount: { value: amount.value, unit: amount.unit },
-  } as unknown as Extract<Input, { sourceKind: "usda" }>;
-}
-
 /** Source columns of one direct food; the caller has locked any catalog row. */
 function foodSourceValues(
   input: FoodSource,
@@ -256,9 +236,25 @@ function foodSourceValues(
   usdaSources: ReadonlyMap<number, FoodSummary>,
 ) {
   const usdaFood =
-    input.sourceKind === "usda" ? usdaSources.get(input.fdcId) : undefined;
-  if (input.sourceKind === "usda" && !usdaFood)
+    (input.sourceKind === "usda" || input.sourceKind === "manual") &&
+    input.fdcId
+      ? usdaSources.get(input.fdcId)
+      : undefined;
+  if (
+    (input.sourceKind === "usda" ||
+      (input.sourceKind === "manual" && input.fdcId)) &&
+    !usdaFood
+  )
     throw new Error("Missing resolved USDA diary food");
+  if (
+    input.sourceKind === "manual" &&
+    usdaFood &&
+    input.amount?.unit !== servingBasisUnit(usdaFood)
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `This USDA food uses ${servingBasisUnit(usdaFood)}. Enter an amount in ${servingBasisUnit(usdaFood)}.`,
+    );
   return {
     ...ids,
     sourceKind:
@@ -270,7 +266,12 @@ function foodSourceValues(
         : (usdaFood?.foodInfo.description ?? null),
     nutrients:
       input.sourceKind === "manual"
-        ? input.nutrients
+        ? {
+            ...input.nutrients,
+            ...(usdaFood
+              ? { usda: usdaSnapshot(usdaFood, input.portionDescription) }
+              : {}),
+          }
         : input.sourceKind === "usda" && usdaFood
           ? usdaFoodNutrients(usdaFood, input.amount, input.portionDescription)
           : null,
@@ -357,16 +358,15 @@ export async function insertMealFoodsTx(
   usdaSources: ReadonlyMap<number, FoodSummary>,
 ): Promise<MealFoodEntryId[]> {
   if (foods.length === 0) return [];
-  const inputs = foods.map((food) => asUsdaPortion(food));
   const eaters = await lockLedgerPartiesForReference(
     tx,
-    inputs.map((input) => input.ledgerPartyId),
+    foods.map((input) => input.ledgerPartyId),
   );
   eaters.forEach(assertEater);
-  const productCodes = inputs.flatMap((input) =>
+  const productCodes = foods.flatMap((input) =>
     input.sourceKind === "product" ? [input.productId] : [],
   );
-  const ingredientCodes = inputs.flatMap((input) =>
+  const ingredientCodes = foods.flatMap((input) =>
     input.sourceKind === "ingredient" ? [input.ingredientId] : [],
   );
   const productIds = await resolveAllOrThrow(tx, "product", productCodes);
@@ -385,7 +385,7 @@ export async function insertMealFoodsTx(
   );
   const now = new Date();
   const defaultIntent = defaultIntakeIntentForDate(target.date, now);
-  const rows = inputs.map((input, index) => ({
+  const rows = foods.map((input, index) => ({
     // Assigned here: RETURNING does not promise insert order.
     id: mealFoodEntryId.parse(crypto.randomUUID()),
     mealId: target.id,
@@ -421,11 +421,10 @@ export async function insertMealFoodsTx(
 
 async function writeFood(
   tx: DrizzleTransaction,
-  submitted: SaveMealFoodInput,
+  input: SaveMealFoodInput,
   actor: ActorContext,
   usdaSources: Map<number, FoodSummary>,
 ) {
-  const input = asUsdaPortion(submitted);
   const [eater] = await lockLedgerPartiesForReference(tx, [
     input.ledgerPartyId,
   ]);
@@ -474,9 +473,9 @@ async function writeFood(
       "This food entry is no longer available. Refresh the meal.",
     );
   if (
-    submitted.sourceKind === "manual" &&
-    submitted.expectedRevision !== undefined &&
-    (existing.updatedAt.toISOString() !== submitted.expectedRevision ||
+    input.sourceKind === "manual" &&
+    input.expectedRevision !== undefined &&
+    (existing.updatedAt.toISOString() !== input.expectedRevision ||
       existing.sourceKind !== "manual" ||
       existing.ledgerPartyId !== eater!.id)
   )
@@ -494,29 +493,28 @@ async function writeFood(
       baseValues,
       optionalAmountToColumns(optionalAmountFromColumns(existing)),
     );
-  // Older clients save USDA entries through the manual editor. Preserve
-  // the verified source only while the submitted nutrient values still match.
-  if (input.sourceKind === "manual") {
-    const previous = existing.nutrients;
-    const submittedNutrients = input.nutrients;
-    const sameNutrients =
-      previous?.usda &&
-      TIER1_NUTRIENT_KEYS.every(
-        (key) =>
-          submittedNutrients[key] == null ||
-          previous[key] === submittedNutrients[key],
-      );
-    const previousAmount = optionalAmountFromColumns(existing);
+  // The manual editor submits portion totals, including explicit overrides.
+  // Keep the USDA snapshot alongside those values when editing the same food.
+  if (
+    input.sourceKind === "manual" &&
+    existing.nutrients?.usda &&
+    baseValues.nutrients &&
+    (input.fdcId === undefined ||
+      input.fdcId === existing.nutrients.usda.food.fdcId)
+  ) {
+    const previous = optionalAmountFromColumns(existing);
+    const next = optionalAmountFromColumns(baseValues);
     const sameAmount =
-      input.amount === undefined ||
-      (input.amount !== null &&
-        previousAmount?.value === input.amount.value &&
-        previousAmount.unit === input.amount.unit);
-    if (previous?.usda && sameNutrients && sameAmount) {
-      baseValues.nutrients = { ...previous, ...submittedNutrients };
-      if (!input.amount && previousAmount)
-        Object.assign(baseValues, optionalAmountToColumns(previousAmount));
-    }
+      previous?.value === next?.value && previous?.unit === next?.unit;
+    baseValues.nutrients = {
+      ...baseValues.nutrients,
+      usda: {
+        ...existing.nutrients.usda,
+        portionDescription: sameAmount
+          ? existing.nutrients.usda.portionDescription
+          : undefined,
+      },
+    };
   }
   const kept =
     existing.sourceKind !== "manual" &&

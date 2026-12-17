@@ -16,6 +16,10 @@ import {
   mealTypeRank,
   type MealType,
 } from "@cubby/schemas/meal-classification";
+import type {
+  MealEntryEvidenceInput,
+  MealEntryEvidenceOut,
+} from "@cubby/schemas/meal-fields";
 import {
   hasKnownEstimate,
   type MeasureEstimate,
@@ -326,6 +330,7 @@ export type RecentFoodItem =
       productId: ProductShortcode;
       name: string;
       amount: MealFoodAmount | null;
+      evidence?: MealEntryEvidenceOut | null;
       isEstimate: boolean;
       count: number;
       lastDate: string;
@@ -337,6 +342,7 @@ export type RecentFoodItem =
       ingredientId: IngredientShortcode;
       name: string;
       amount: MealFoodAmount | null;
+      evidence?: MealEntryEvidenceOut | null;
       isEstimate: boolean;
       count: number;
       lastDate: string;
@@ -346,6 +352,8 @@ export type RecentFoodItem =
       key: string;
       sourceKind: "manual";
       fdcId?: number;
+      portionDescription?: string;
+      evidence?: MealEntryEvidenceOut | null;
       name: string;
       amount: MealFoodAmount | null;
       nutrients: MealFoodNutrients;
@@ -395,6 +403,7 @@ export function extractRecentAndFrequentFoods(
           productId: entry.productId,
           name: entry.name,
           amount: entry.amount,
+          evidence: entry.evidence,
           isEstimate: entry.isEstimate,
           count: 1,
           lastDate: m.date,
@@ -408,6 +417,7 @@ export function extractRecentAndFrequentFoods(
           ingredientId: entry.ingredientId,
           name: entry.name,
           amount: entry.amount,
+          evidence: entry.evidence,
           isEstimate: entry.isEstimate,
           count: 1,
           lastDate: m.date,
@@ -420,7 +430,13 @@ export function extractRecentAndFrequentFoods(
         candidate = {
           key,
           sourceKind: "manual",
-          ...(entry.usda ? { fdcId: entry.usda.fdcId } : {}),
+          ...(entry.usda
+            ? {
+                fdcId: entry.usda.fdcId,
+                portionDescription: entry.evidence?.serving?.unit,
+              }
+            : {}),
+          evidence: entry.evidence,
           name: entry.name.trim(),
           amount: entry.amount,
           nutrients: entry.nutrients,
@@ -450,7 +466,12 @@ export function extractRecentAndFrequentFoods(
           !hadPreferredBefore &&
           existing.sourceKind === candidate.sourceKind
         ) {
-          existing.amount = entry.amount;
+          byKey.set(key, {
+            ...candidate,
+            count: existing.count,
+            lastDate: existing.lastDate,
+            eaterIds: existing.eaterIds,
+          });
         }
       }
     }
@@ -495,6 +516,39 @@ export function extractRecentAndFrequentFoods(
   });
 
   return { recent, frequent };
+}
+
+export function repeatFoodEvidence(
+  evidence: MealEntryEvidenceOut | null | undefined,
+  sameAmount: boolean,
+): MealEntryEvidenceInput | undefined {
+  if (!evidence) return undefined;
+  const {
+    usda,
+    localTime: _time,
+    grams,
+    nutrients,
+    serving,
+    ...identity
+  } = evidence;
+  const facts = {
+    ...identity,
+    ...(usda ? { fdcId: usda.fdcId } : {}),
+    ...(sameAmount ? { grams, nutrients, serving } : {}),
+  };
+  return Object.values(facts).some((value) => value !== undefined)
+    ? facts
+    : undefined;
+}
+
+export function scaleFoodNutrients(
+  nutrients: MealFoodNutrients,
+  scale: number,
+): MealFoodNutrients {
+  if (scale === 1) return nutrients;
+  return Object.fromEntries(
+    Object.entries(nutrients).map(([key, value]) => [key, value * scale]),
+  );
 }
 
 // ── Voice / natural-text food estimate parser ────────────────────────────────
@@ -715,6 +769,7 @@ export type BudgetDelta = {
   kcal: MeasureEstimate;
   protein: MeasureEstimate;
   rough?: boolean;
+  stale?: boolean;
 };
 
 export function pointDelta(
@@ -742,6 +797,7 @@ export function deltaFromTotals(
     kcal: totals.nutrition.kcal,
     protein: totals.nutrition.protein,
     rough,
+    stale: totals.stale,
   };
 }
 
@@ -762,6 +818,7 @@ export function computeBudgetImpact(
     const entries = before.projectedFoods.map((food) => ({
       estimate: food.totals.nutrition[key],
       rough: food.isEstimate,
+      stale: food.totals.stale,
     }));
     const source = added[key];
     const scaled = scale === 1 ? source : scaleEstimate(source, scale);
@@ -779,7 +836,7 @@ export function computeBudgetImpact(
             },
           }
         : scaled;
-    entries.push({ estimate, rough: added.rough ?? false });
+    entries.push({ estimate, rough: added.rough ?? false, stale: added.stale });
     const projected = aggregateEstimates(
       entries.map((entry) => entry.estimate),
     );

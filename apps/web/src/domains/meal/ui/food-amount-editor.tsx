@@ -12,7 +12,7 @@ import {
 } from "@cubby/schemas/nutrition";
 import type { ProductNutritionDisplay } from "@cubby/schemas/product-read-fields";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCount, formatServingSize } from "~/lib/number-format";
@@ -46,8 +46,8 @@ export type FoodAmountSourceKind =
   | "usda";
 
 const BASE_UNIT_SUGGESTIONS = {
-  product: ["g", "serving", "oz", "kg", "lb"],
-  ingredient: ["g", "serving", "oz", "kg", "lb", "cup", "tbsp", "tsp"],
+  product: ["g", "oz", "kg", "lb"],
+  ingredient: ["g", "oz", "kg", "lb"],
   recipe: ["g", "serving", "batch", "oz", "kg", "lb"],
   manual: ["g", "oz", "kg", "lb"],
   usda: [],
@@ -268,6 +268,8 @@ export function FoodAmountEditor({
   sourceKind,
   suggestedUnits = NO_SUGGESTED_UNITS,
   food,
+  mappings,
+  basisUnit,
   estimate = null,
   calories,
   onValidityChange,
@@ -283,6 +285,8 @@ export function FoodAmountEditor({
   sourceKind: FoodAmountSourceKind;
   suggestedUnits?: readonly string[];
   food?: Parameters<typeof toWFoodInput>[0] | null;
+  mappings?: Parameters<typeof wasm.conv_amount_to_kind>[0];
+  basisUnit?: "g" | "ml";
   estimate?: FoodAmountEstimate | null;
   calories?: MeasureEstimate;
   onValidityChange?: (valid: boolean) => void;
@@ -301,11 +305,17 @@ export function FoodAmountEditor({
   const [unit, setUnit] = useState(amount?.unit ?? "g");
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const emitted = useRef(amount);
   const directUsda = sourceKind === "usda";
-  const basis = directUsda ? servingBasisUnit(food) : null;
+  const chooseUnit =
+    directUsda || sourceKind === "product" || sourceKind === "ingredient";
+  const basis = directUsda ? (basisUnit ?? servingBasisUnit(food)) : null;
   // The editor keeps the portion count while the draft stores its resolved amount.
   const portions = useMemo(() => {
-    const options = food ? wasm.food_portion_options(toWFoodInput(food)) : [];
+    const options =
+      food && basis !== "ml"
+        ? wasm.food_portion_options(toWFoodInput(food))
+        : [];
     const resolved = new Map(
       options.map(({ label, grams }) => [
         `${label} · ${formatServingSize(grams)}`,
@@ -333,62 +343,144 @@ export function FoodAmountEditor({
     [sourceKind, suggestedUnits],
   );
 
+  const canonical = (value: MealFoodAmount, kind: "weight" | "volume") => {
+    try {
+      return wasm.conv_amount_to_kind(mappings ?? [], kind, value);
+    } catch {
+      // A unit can lack a conversion for this food.
+      return null;
+    }
+  };
+  const resolve = (value: number, selectedUnit: string): MealFoodAmount => {
+    const portion = portions.get(selectedUnit);
+    if (portion) return { value: value * portion.value, unit: portion.unit };
+    if (basis) {
+      const converted = canonical(
+        { value, unit: selectedUnit },
+        basis === "g" ? "weight" : "volume",
+      );
+      if (converted?.unit === basis)
+        return { value: converted.value, unit: basis };
+    }
+    return { value, unit: selectedUnit };
+  };
+
   useEffect(() => {
-    if (focused || invalid) return;
-    if (amount && portions.get(unit)?.unit === amount.unit) return;
+    if (focused || invalid || emitted.current === amount) return;
     setValueText(amount ? wasm.format_quantity(amount.value) : "");
     if (amount) setUnit(amount.unit);
-  }, [amount, focused, invalid, portions, unit]);
+  }, [amount, focused, invalid]);
+
+  const commit = (
+    next: MealFoodAmount | null,
+    valid: boolean,
+    portion?: MealFoodAmount,
+  ) => {
+    emitted.current = next;
+    setInvalid(false);
+    onValidityChange?.(valid);
+    if (portion) onChange(next, portion);
+    else onChange(next);
+  };
 
   const parse = (nextValue: string, nextUnit: string) => {
     const trimmedValue = nextValue.trim();
     const trimmedUnit = nextUnit.trim();
     if (!trimmedValue) {
-      setInvalid(false);
-      onValidityChange?.(!required);
-      onChange(null);
+      commit(null, !required);
       return;
     }
     try {
       const count = wasm.parse_quantity(trimmedValue);
-      const portion = portions.get(trimmedUnit);
-      const value = portion ? count * portion.value : count;
+      const resolved = resolve(count, trimmedUnit);
       if (
-        !Number.isFinite(value) ||
-        !(value > 0) ||
+        !Number.isFinite(resolved.value) ||
+        resolved.value <= 0 ||
         !trimmedUnit ||
-        (basis && (portion?.unit ?? trimmedUnit) !== basis)
+        (basis && resolved.unit !== basis)
       )
         throw new Error("invalid amount");
-      setInvalid(false);
-      onValidityChange?.(true);
-      const resolved = { value, unit: portion?.unit ?? trimmedUnit };
-      if (directUsda && portion) {
-        onChange(resolved, { value: count, unit: portion.label });
-      } else {
-        onChange(resolved);
-      }
+      const portion = portions.get(trimmedUnit);
+      commit(
+        resolved,
+        true,
+        directUsda && portion
+          ? { value: count, unit: portion.label }
+          : undefined,
+      );
     } catch {
-      // SILENT: user is still typing an amount; invalid input is expected
-      // mid-edit and is surfaced via the field's own invalid state, not a toast.
+      // SILENT: Keep incomplete input visible while the member edits it.
+      commit(null, false);
       setInvalid(true);
-      onValidityChange?.(false);
-      onChange(null);
     }
   };
 
+  const standardUnits =
+    basis === "g" ? BASE_UNIT_SUGGESTIONS.product : basis ? [basis] : units;
+  const reference = amount ?? resolve(1, unit);
+  const referenceWeight = canonical(reference, "weight");
+  const referenceVolume = canonical(reference, "volume");
+  const unitOptions = [...new Set([...portions.keys(), ...standardUnits, unit])]
+    .filter(Boolean)
+    .flatMap((option) => {
+      const resolved = resolve(1, option);
+      const weight = canonical(resolved, "weight");
+      const volume = canonical(resolved, "volume");
+      if (
+        chooseUnit &&
+        option !== unit &&
+        (!(weight || volume) ||
+          ((referenceWeight || referenceVolume) &&
+            !(referenceWeight && weight) &&
+            !(referenceVolume && volume)))
+      )
+        return [];
+      const equivalent = weight ?? volume;
+      return [
+        {
+          value: option,
+          label:
+            !portions.has(option) &&
+            equivalent &&
+            (equivalent.unit !== option || equivalent.value !== 1)
+              ? `${option} · ${formatServingSize(equivalent.value, equivalent.unit)}`
+              : option,
+        },
+      ];
+    });
+
   const changeUnit = (next: string) => {
-    let nextValue = valueText;
-    if (portions.has(next) && !portions.has(unit)) nextValue = "1";
-    if (basis === next && portions.has(unit) && amount)
-      nextValue = String(amount.value);
+    if (chooseUnit && amount && next !== unit) {
+      const target = resolve(1, next);
+      const kinds = ["weight", "volume"] as const;
+      for (const kind of kinds) {
+        const from = canonical(amount, kind);
+        const to = canonical(target, kind);
+        if (!from || !to || from.unit !== to.unit || to.value <= 0) continue;
+        const count = from.value / to.value;
+        const portion = portions.get(next);
+        setUnit(next);
+        setValueText(String(count));
+        commit(
+          target.unit === from.unit
+            ? { value: from.value, unit: from.unit }
+            : resolve(count, next),
+          true,
+          directUsda && portion
+            ? { value: count, unit: portion.label }
+            : undefined,
+        );
+        return;
+      }
+      // A legacy amount may use a unit whose conversion has been removed.
+      setUnit(next);
+      setValueText("");
+      commit(null, !required);
+      return;
+    }
     setUnit(next);
-    setValueText(nextValue);
-    parse(nextValue, next);
+    parse(valueText, next);
   };
-  const unitOptions = [...portions.keys(), ...(basis ? [basis] : units)].map(
-    (option) => ({ value: option, label: option }),
-  );
 
   return (
     <Stack gap="xs">
@@ -418,13 +510,19 @@ export function FoodAmountEditor({
           <Label htmlFor={`${fieldId}-unit`} className="sr-only">
             Unit
           </Label>
-          {directUsda ? (
+          {chooseUnit ? (
             <Picker
               mode="choose"
               inputId={`${fieldId}-unit`}
               label="Unit"
               options={unitOptions}
               value={unit}
+              clearable={false}
+              renderItem={(item) => (
+                <span className="wrap-anywhere whitespace-normal">
+                  {item.name}
+                </span>
+              )}
               onValueChange={(next) => {
                 if (next) changeUnit(next);
               }}
@@ -451,13 +549,11 @@ export function FoodAmountEditor({
             {formatFoodAmount(amount)}
           </Description>
         )
-      ) : (
+      ) : !chooseUnit ? (
         <Description size="xs">
-          {portions.has(unit)
-            ? `USDA · ${unit}`
-            : `Suggested: ${units.join(", ")}. Other units are kept as entered.`}
+          Suggested: {units.join(", ")}. Other units are kept as entered.
         </Description>
-      )}
+      ) : null}
       {calories && hasKnownEstimate(calories) && (
         <Description size="xs" aria-live="polite">
           {mealEstimateText(calories, "kcal", "kcal").text}

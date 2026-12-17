@@ -12,6 +12,7 @@ import { fieldValueFixture } from "~/entity/fields/field-envelope.fixtures";
 
 import {
   computeBudgetImpact,
+  deltaFromTotals,
   pointDelta,
   computeDiaryPersonBudget,
   extractRecentAndFrequentFoods,
@@ -300,6 +301,47 @@ describe("diary-model", () => {
     });
     expect(impact.kcal.goal?.headroom).toEqual({ lower: 1850, upper: 1850 });
     expect(impact.protein.goal?.headroom).toEqual({ lower: 118, upper: 118 });
+  });
+
+  it("keeps last-good numbers while excluding stale intake from supported headroom", () => {
+    const totals = {
+      ...completeTotals({ kcal: 500, protein: 20, carbs: 30, fat: 15 }),
+      stale: true,
+    };
+    const food: MealNutritionFood = {
+      intakeState: "logged",
+      intakeIntent: null,
+      intakeSource: "explicit",
+      nextTransitionAt: null,
+      sourceKind: "manual",
+      id: MFE_2,
+      meal: makeMealRef(MEAL_LUNCH, "2026-06-15", "lunch"),
+      name: "Synthetic meal",
+      amount: null,
+      grams: null,
+      weight: { status: "unavailable", reason: "no_data" },
+      batchShare: { status: "unavailable", reason: "no_data" },
+      totals,
+      isEstimate: false,
+      nutrients: { kcal: 500, protein: 20 },
+    };
+    const prior = computeDiaryPersonBudget({ foods: [food] }, ALEX, undefined);
+    const impact = computeBudgetImpact(prior, pointDelta(100, 10));
+    expect(impact.kcal.estimate).toMatchObject({ lower: 600 });
+    expect(impact.kcal.evidence).toMatchObject({
+      fullySupported: false,
+      supportedLower: 100,
+    });
+    const added = computeBudgetImpact(
+      computeDiaryPersonBudget(null, ALEX, undefined),
+      deltaFromTotals(totals),
+      2,
+    );
+    expect(added.kcal.estimate).toMatchObject({ lower: 1000 });
+    expect(added.kcal.evidence).toMatchObject({
+      fullySupported: false,
+      supportedLower: null,
+    });
   });
 
   it("extracts recent and frequent foods deduplicated across meals", () => {
