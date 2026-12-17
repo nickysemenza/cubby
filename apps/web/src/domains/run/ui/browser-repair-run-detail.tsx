@@ -396,6 +396,14 @@ function EvidenceDrawer({
               {command.source} · {command.kind} · {command.host} ·{" "}
               {command.status}
               {command.deviceLabel ? " · " + command.deviceLabel : ""}
+              {command.elapsedMs !== undefined &&
+                (command.pickupMs === undefined
+                  ? " · " + formatDuration(command.elapsedMs) + " total"
+                  : " · " +
+                    formatDuration(command.pickupMs) +
+                    " to claim · " +
+                    formatDuration(command.elapsedMs - command.pickupMs) +
+                    " to report")}
             </div>
           ))}
           {browserState.visitedPages.length > 0 ? (
@@ -851,6 +859,7 @@ function deriveBrowserRepairModel(
     proposal?.applyResult?.decisionSource === "mixed";
   const screenshots = browserState.screenshots ?? [];
   const hasEvidence =
+    Boolean(browserState.browserCommands?.length) ||
     browserState.visitedPages.length > 0 ||
     stagedEntries.length > 0 ||
     screenshots.length > 0 ||
