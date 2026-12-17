@@ -29,6 +29,7 @@ import { createIntakeClock } from "~/lib/meal-intake";
 import { formatServingSize } from "~/lib/number-format";
 import { toWFoodInput } from "~/lib/unit-mapping-utils";
 import type { Database } from "~/server/db";
+import { isRecurringProduct } from "~/server/db/computed/product-recurrence";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -51,6 +52,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { wasm } from "~/server/wasm";
 
+import { catalogEvidence } from "./catalog-visibility";
 import { nutritionImpact } from "./nutrition-impact";
 import { labelEvidence } from "./nutrition-label-evidence";
 import {
@@ -123,7 +125,7 @@ type CatalogFoodLookup = FoodLookup & { suggestForProduct: SuggestForProduct };
 
 async function candidateRows(
   db: Database,
-  catalog?: { after?: CatalogCursor; limit: number },
+  catalog?: { after?: CatalogCursor; limit: number; party?: string },
 ) {
   const database = getDb(db);
   const today = catalog?.after?.today ?? createIntakeClock().today;
@@ -261,8 +263,37 @@ async function candidateRows(
     exists(recentEntry(false)),
     and(exists(stocked), recentIngredientUse),
   )!;
+  // Count logged days, not entries or servings. A recipe or a related
+  // ingredient alone never proves which package was eaten.
+  const recurring = inArray(
+    product.id,
+    database
+      .select({ id: mealFoodEntry.productId })
+      .from(mealFoodEntry)
+      .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
+      .where(
+        and(
+          notDeleted(mealFoodEntry),
+          eq(mealFoodEntry.intakeIntent, "logged"),
+          sql`${mealFoodEntry.productId} IS NOT NULL`,
+          gte(meal.date, shiftPlainDate(today, -364)),
+          lt(meal.date, today),
+        ),
+      )
+      .groupBy(mealFoodEntry.productId)
+      .having(sql`count(distinct ${meal.date}) >= 2`),
+  );
+  const visibility = catalogEvidence(catalog?.party);
+  const acquiredAgain = catalog?.party
+    ? sql`${product.id} in (with ${sql.join(
+        visibility.ctes.map(
+          (cte) => sql`${sql.identifier(cte.name)} AS (${cte.sql})`,
+        ),
+        sql`, `,
+      )} select catalog.id from "Product" catalog where catalog."ingredientId" IS NOT NULL AND ${notDeleted("catalog")} AND ${isRecurringProduct(sql`catalog.id`, visibility.visiblePurchase)} )`
+    : sql`false`;
   const priority = sql<number>`CAST(CASE
-    WHEN ${recentProductUse} THEN 0 WHEN ${exists(stocked)} THEN 1
+    WHEN ${recentProductUse} THEN 0 WHEN ${exists(stocked)} OR ${recurring} OR ${acquiredAgain} THEN 1
     WHEN ${exists(recipeUse)} THEN 2 ELSE 3 END AS integer)`;
   const cursor = catalog?.after;
   const rows = await database
@@ -276,6 +307,8 @@ async function candidateRows(
       needsLabel: sql<boolean>`${product.labelNutrition} IS NULL AND ${hasLabel}`,
       productId: product.shortcode,
       name: product.name,
+      recurringMeals: catalog ? recurring : sql<boolean>`false`,
+      stocked: catalog ? exists(stocked) : sql<boolean>`false`,
       priority: catalog ? priority : sql<number>`0`,
       ingredientRowId: ingredient.id,
     })
@@ -437,7 +470,7 @@ export async function discoverNutritionRepairs(db: Database, usda: FoodLookup) {
 export async function previewNutritionCatalogPage(
   db: Database,
   usda: CatalogFoodLookup,
-  options: { after?: CatalogCursor; batchSize?: number } = {},
+  options: { after?: CatalogCursor; batchSize?: number; party?: string } = {},
 ) {
   const limit = options.batchSize ?? MAX_CATALOG_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CATALOG_PAGE)
@@ -446,6 +479,7 @@ export async function previewNutritionCatalogPage(
     );
   const { rows: window, today } = await candidateRows(db, {
     after: options.after,
+    party: options.party,
     limit,
   });
   const rows = window.slice(0, limit);
@@ -486,7 +520,16 @@ export async function previewNutritionCatalogPage(
         name: row.name,
         use:
           (
-            ["recent meals", "in stock", "used in recipes", "inactive"] as const
+            [
+              "recent meals",
+              row.stocked
+                ? "in stock"
+                : row.recurringMeals
+                  ? "recurring meals"
+                  : "repeat purchases",
+              "used in recipes",
+              "inactive",
+            ] as const
           )[row.priority] ?? "inactive",
         existingServing,
         namedPortionCount: food?.food
@@ -499,7 +542,8 @@ export async function previewNutritionCatalogPage(
           (row.fdc || change.source.startsWith(BRANDED_REVIEW_PREFIX)),
         ),
         candidateFdcIds,
-        requestPackageLabel: inUse && candidateFdcIds.length > 0,
+        requestPackageLabel:
+          inUse && !change?.label && candidateFdcIds.length > 0,
         gaps: [
           !food?.labelNutrition &&
           !Object.keys(food?.food?.nutritionInfo.nutrientsPer100 ?? {}).length

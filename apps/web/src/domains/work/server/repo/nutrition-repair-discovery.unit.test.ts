@@ -66,6 +66,8 @@ beforeEach(() => {
     from: vi.fn(),
     innerJoin: vi.fn(),
     where: vi.fn(),
+    groupBy: vi.fn(),
+    having: vi.fn(),
     orderBy: vi.fn(),
     limit,
   };
@@ -74,6 +76,8 @@ beforeEach(() => {
     query.from,
     query.innerJoin,
     query.where,
+    query.groupBy,
+    query.having,
     query.orderBy,
   ])
     method.mockReturnValue(query);
@@ -166,6 +170,25 @@ describe("catalog package-label questions", () => {
     expect(remainingQuestion.metadata?.products).toEqual([
       { id: second.productId, name: second.name, candidateFdcIds: [3, 4] },
     ]);
+  });
+
+  it("keeps conflicting matches visible but does not ask again for a label already proposed from a photo", async () => {
+    vi.mocked(reviewBrandedFood).mockResolvedValue({ conflict: [1, 2] });
+    const label = {
+      servingGrams: 35,
+      nutrients: { kcal: 125 },
+      source: "Package label example",
+    };
+    vi.mocked(labelEvidence).mockResolvedValueOnce(
+      new Map([[first.rowId, label]]),
+    );
+    limit.mockResolvedValue([{ ...first, needsLabel: true }]);
+    const page = await previewNutritionCatalogPage(db, catalog);
+    expect(page.ingredients[0]?.products[0]).toMatchObject({
+      change: { label },
+      candidateFdcIds: [1, 2],
+      requestPackageLabel: false,
+    });
   });
 
   it("carries an off-page legacy question forward without reopening dismissed products", async () => {

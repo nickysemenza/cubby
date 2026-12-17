@@ -343,6 +343,19 @@ for (const [site, route, menu, path, id] of [
         name: "Verify this account",
       });
       await expect(verify).toBeVisible();
+      // Refresh the enrollment list while its old controls are still painted.
+      // Once a listener is detached its button must stop accepting clicks.
+      const retired = await verify.elementHandle();
+      await harness.worker.evaluate(
+        async (key) => chrome.storage.local.set({ [key]: true }),
+        pause + "-other",
+      );
+      await expect
+        .poll(() => retired.evaluate((node) => node.isConnected))
+        .toBe(false);
+      expect(await retired.evaluate((node) => node.matches(":disabled"))).toBe(
+        true,
+      );
       await verify.click();
       await expect(section.getByRole("status")).toHaveText(
         "Sign in to the original store account to resume.",

@@ -8,7 +8,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ingredient, product } from "~/server/db/schema";
-import { needsYouQuestion } from "~/server/db/tables/needs-you";
 
 import { capturedLabel } from "../policy/captured-label";
 
@@ -45,17 +44,6 @@ export function stageListingReview(
     if (!row) return false;
     const ids = (await loadAllGtins(tx, [row.id])).get(row.id);
     if (!ids?.includes(label.gtin)) return false;
-    const [open] = await q
-      .select({ id: needsYouQuestion.id })
-      .from(needsYouQuestion)
-      .where(
-        and(
-          eq(needsYouQuestion.clusterKey, "nutrition-repair:" + row.ingredient),
-          eq(needsYouQuestion.status, "open"),
-        ),
-      )
-      .limit(1);
-    if (open) return false;
     const source = [
       "Captured listing " + label.gtin,
       label.variant,

@@ -1,8 +1,10 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { foodSummary } from "@cubby/schemas/usda-food";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { addRecipeToMeal } from "~/domains/meal/server/repo/crud";
 import { markNeedsYouAnswered } from "~/domains/needs-you/server/repo/needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
@@ -92,6 +94,134 @@ describe("nutrition repair review", () => {
     expect(questions).toMatchObject({ items: [] });
   });
 
+  it("uses only the member's own booked purchases to establish recurrence", async () => {
+    const buyer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Example buyer",
+      kind: "member",
+    });
+    const viewer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Example viewer",
+      kind: "member",
+    });
+    const bank = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Example checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: buyer.id,
+    });
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example grain" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Example cereal", ingredientId: ing.id }),
+      ctx.actor,
+    );
+    const read = async (party: string) =>
+      (
+        await previewNutritionCatalogPage(
+          ctx.db,
+          { ...usda, suggestForProduct: async () => ({ candidates: [] }) },
+          { party },
+        )
+      ).ingredients[0]?.products[0]?.use;
+    const ranks = [];
+    for (const days of [80, 24]) {
+      const day = shiftPlainDate(createIntakeClock().today, -days);
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: bank.id,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(4),
+        postedDate: day,
+        transactionDate: day,
+        merchant: "Example market",
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Example cereal",
+        cost: moneyToMinor(4),
+        date: day,
+        bookingTransactionCode: charge.shortcode,
+        productQuantity: 1,
+        productId: item.entityId,
+        lineKind: "principal",
+        costType: "materials",
+        future: false,
+      });
+      ranks.push(await read(buyer.id));
+    }
+    expect(await read(viewer.id)).toBe("inactive");
+    expect(ranks).toEqual(["inactive", "repeat purchases"]);
+  });
+  it("ranks distinct logged days after recent meals without inferring use from a sibling package", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example grain" },
+      ctx.actor,
+    );
+    const make = (name: string) =>
+      createProductFixture(
+        ctx.db,
+        makeProductInput({ name, ingredientId: ing.id }),
+        ctx.actor,
+      );
+    const recent = await make("Current flakes"),
+      recurring = await make("Seasonal flakes"),
+      once = await make("Sample flakes");
+    const eater = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Example",
+      kind: "member",
+    });
+    const log = async (
+      item: typeof recent,
+      days: number,
+      intakeIntent: "logged" | "skipped" = "logged",
+    ) => {
+      const meal = await insertFieldsFixture(ctx.db, "meal", {
+        date: shiftPlainDate(createIntakeClock().today, -days),
+      });
+      await insertAndReturn(ctx.db, mealFoodEntry, {
+        mealId: meal.id,
+        ledgerPartyId: eater.id,
+        productId: item.entityId,
+        sourceKind: "product",
+        amountValue: 20,
+        amountUnit: "g",
+        intakeIntent,
+      });
+    };
+    await log(once, 100);
+    await log(once, 100);
+    await log(once, 120, "skipped");
+    await log(once, 366);
+    await log(recurring, 110);
+    await log(recurring, 240);
+    await log(recent, 2);
+    const catalog = {
+      ...usda,
+      suggestForProduct: async () => ({ candidates: [] }),
+    };
+    let page = await previewNutritionCatalogPage(ctx.db, catalog, {
+      batchSize: 1,
+    });
+    for (const [item, use] of [
+      [recent, "recent meals"],
+      [recurring, "recurring meals"],
+      [once, "inactive"],
+    ] as const) {
+      expect(page.ingredients[0]?.products[0]).toMatchObject({
+        id: item.id,
+        use,
+      });
+      if (page.nextBatch)
+        page = await previewNutritionCatalogPage(ctx.db, catalog, {
+          batchSize: 1,
+          after: page.nextBatch,
+        });
+    }
+    expect(page.nextBatch).toBeNull();
+  });
   it("keeps packages without meal history out of daily review", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
@@ -344,6 +474,66 @@ describe("nutrition repair review", () => {
     );
     expect((await another("Frozen Blackberries")).fdc_id).toBeNull();
     expect((await another("Blackberries 6 oz", 654321)).fdc_id).toBe(654321);
+  });
+  it("keeps exact listing reviews for sibling packages together without replacing an open variant", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Example cereal" },
+      ctx.actor,
+    );
+    const item = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Example flakes",
+        ingredientId: ing.id,
+        barcode: "012345678905",
+      }),
+      ctx.actor,
+    );
+    const listing = {
+      "@type": "Product",
+      name: "Example flakes",
+      gtin12: "012345678905",
+      weight: "350 g",
+      ingredients: "Oats, salt",
+      nutrition: { servingSize: "35 g", calories: "120 kcal" },
+    };
+    const other = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Example other flakes",
+        ingredientId: ing.id,
+        barcode: "036000291452",
+      }),
+      ctx.actor,
+    );
+    expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(true);
+    expect(
+      await stageCapturedLabel(ctx.db, item.id, [
+        {
+          ...listing,
+          nutrition: { servingSize: "35 g", calories: "150 kcal" },
+        },
+      ]),
+    ).toBe(false);
+    expect(
+      await stageCapturedLabel(ctx.db, other.id, [
+        { ...listing, name: "Example other flakes", gtin12: "036000291452" },
+      ]),
+    ).toBe(true);
+    const list = await readNeedsYouQuestions(ctx.db, {
+      clusterKey: "nutrition-repair:" + ing.id,
+    });
+    expect(list.items).toHaveLength(1);
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: list.items[0]!.id,
+    });
+    expect(preview.products).toHaveLength(2);
+    for (const p of preview.products)
+      expect(p).toMatchObject({
+        deliberateSelection: true,
+        change: { label: { nutrients: { kcal: 120 } } },
+      });
   });
   it("stages a single captured label for deliberate review only on the exact barcode", async () => {
     const ing = await createIngredientFixture(

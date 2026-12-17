@@ -406,10 +406,16 @@ function catalogLookup(
   };
 }
 export const productHandlers = implementOperationDomain(productContract, {
-  nutritionCatalogPreview: (context, input) =>
-    previewNutritionCatalogPage(context.db, catalogLookup(context), input),
-  stageNutritionCatalog: (context, input) =>
-    stageNutritionCatalogPage(context.db, catalogLookup(context), input),
+  nutritionCatalogPreview: async (context, input) =>
+    previewNutritionCatalogPage(context.db, catalogLookup(context), {
+      ...input,
+      party: (await context.currentParty())?.id,
+    }),
+  stageNutritionCatalog: async (context, input) =>
+    stageNutritionCatalogPage(context.db, catalogLookup(context), {
+      ...input,
+      party: (await context.currentParty())?.id,
+    }),
   stageNutritionRepair: (context, input) =>
     stageNutritionRepair(context.db, input, context.usdaClient),
   nutritionRepairPreview: (context, input) =>

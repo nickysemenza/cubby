@@ -415,6 +415,20 @@ export async function stageNutritionRepair(
     // Never carry evidence across a change to the underlying foods.
     const incoming = { ...requested, products };
     const current = await inputs(tx, incoming, usda, listingGtins);
+    // Append sibling listings only to an unchanged listing review. Capture
+    // cannot adjudicate a competing panel or refresh a USDA proposal.
+    if (
+      open &&
+      Object.keys(listingGtins).length &&
+      (!openMetadata ||
+        openMetadata.foodStamp !== current.foodStamp ||
+        openMetadata.proposal.products.some(
+          (prior) =>
+            !openMetadata.listingGtins?.[prior.id] ||
+            products.some((change) => change.id === prior.id),
+        ))
+    )
+      return { staged: false };
     const requestedFacts = JSON.stringify(products);
     if (
       openMetadata &&
