@@ -1,8 +1,11 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import {
+  browserOrderKey,
+  browserOrderFacts,
+} from "@cubby/schemas/values/browser-order";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
-import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { captureWasm } from "~/server/wasm-capture";
 
 const structuredOrder = z.object({
@@ -17,6 +20,12 @@ function documentOrder(page: BrowserCommandObservation) {
   if (summary) {
     try {
       const parsed: unknown = JSON.parse(summary);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "orderEvidenceIncomplete" in parsed
+      )
+        return null;
       jsonLd = Array.isArray(parsed) ? parsed : [parsed];
     } catch {
       // SILENT: The capture limit can cut JSON mid-token. Never parse a partial order.
@@ -36,13 +45,13 @@ function documentOrder(page: BrowserCommandObservation) {
     jsonLd,
   });
   const dates = new Set<string>();
-  for (const entry of jsonLd) {
+  for (const entry of browserOrderFacts(jsonLd)) {
     const result = structuredOrder.safeParse(entry);
     if (!result.success) continue;
     if (
       !proof.orderId ||
-      normalizeOrderKey(result.data.orderNumber) !==
-        normalizeOrderKey(proof.orderId)
+      browserOrderKey(result.data.orderNumber) !==
+        browserOrderKey(proof.orderId)
     )
       return null;
     const value = result.data.orderDate;
@@ -62,7 +71,7 @@ function documentOrder(page: BrowserCommandObservation) {
   return {
     key:
       proof.orderId && !proof.conflictingOrderIds
-        ? normalizeOrderKey(proof.orderId)
+        ? browserOrderKey(proof.orderId)
         : null,
     dates,
   };
@@ -75,26 +84,30 @@ export function supportsOrderFinding(
   source: string,
   finding: { orderId: string; orderDate?: string },
 ) {
-  const expected = normalizeOrderKey(finding.orderId);
+  const expected = browserOrderKey(finding.orderId);
   if (!expected) return false;
   let paired = false;
   let detail = false;
   for (const page of pages) {
     const landed = verifiedPageUrl(page.finalUrl);
-    if (page.incomplete || page.challenge.detected || !landed) {
-      if (landed === source || verifiedPageUrl(page.url) === source)
-        return false;
-      continue;
-    }
+    if (page.incomplete || page.challenge.detected || !landed) continue;
     if (landed !== source && verifiedPageUrl(page.url) === source) return false;
     if (page.kind === "order_list") {
       for (const row of page.visibleOrders ?? []) {
         const links = page.links.filter((link) => link.ref === row.linkRef);
         if (!links.some((link) => verifiedPageUrl(link.href) === source))
           continue;
-        if (links.length !== 1 || normalizeOrderKey(row.orderId) !== expected)
+        if (links.length !== 1 || browserOrderKey(row.orderId) !== expected)
           return false;
-        paired = true;
+        // An opaque URL path can be a navigation hint. Require the
+        // full printed number in the retained document as well.
+        if (
+          page.text
+            .toUpperCase()
+            .split(/[^A-Z0-9_.-]+/u)
+            .includes(expected)
+        )
+          paired = true;
       }
     }
     if (landed !== source) continue;

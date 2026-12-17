@@ -13,6 +13,7 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import {
@@ -66,7 +67,7 @@ import {
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
-import { inspectBundle, showsOrder } from "./inspect.ts";
+import { inspectBundle, showsOrder, orderKey } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -1698,8 +1699,8 @@ function pairVisibleOrderLinks(
   for (const row of inspection.visibleOrders) {
     const cleanHref = canonicalAgentHref(row.detailUrl, pageUrl, extraDenied);
     if (!cleanHref || isDenied(cleanHref, postState)) continue;
-    const orderId = row.orderId.slice(0, 64);
-    const normKey = orderId.trim().toUpperCase();
+    const orderId = row.orderId;
+    const normKey = orderKey(orderId);
     if (!normKey) continue;
     const set = orderIdsByHref.get(cleanHref) ?? new Set<string>();
     set.add(normKey);
@@ -1714,8 +1715,8 @@ function pairVisibleOrderLinks(
   for (const { orderId, cleanHref } of candidates) {
     if (visibleOrders.length >= 60) break;
     if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
-    const normKey = orderId.trim().toUpperCase();
-    if (seenOrders.has(normKey)) continue;
+    const normKey = orderKey(orderId);
+    if (orderId.length > 64 || seenOrders.has(normKey)) continue;
     seenOrders.add(normKey);
     let ref = refByHref.get(cleanHref);
     if (!ref && links.length < 40) {
@@ -2028,10 +2029,10 @@ async function observeAgentPage(
     const postState = await readState();
     const inspection = await inspectBundle(bundle);
     const fullText = bundle.compactText ?? "";
-    const jsonLdSummary =
-      bundle.jsonLd.length > 0
-        ? JSON.stringify(bundle.jsonLd).slice(0, 8_000)
-        : undefined;
+    const jsonLdSummary = browserJsonLdSummary(
+      bundle.jsonLd,
+      inspection.kind === "order",
+    );
     const denied = deniedDomains(postState.config?.config);
     const links = agentLinksFromBundle(bundle, denied);
     const visibleOrders = pairVisibleOrderLinks(
@@ -2243,10 +2244,10 @@ export async function buildSeedObservationForTab(
   }
   const inspection = await inspectBundle(bundle);
   const fullText = bundle.compactText ?? "";
-  const jsonLdSummary =
-    bundle.jsonLd.length > 0
-      ? JSON.stringify(bundle.jsonLd).slice(0, 8_000)
-      : undefined;
+  const jsonLdSummary = browserJsonLdSummary(
+    bundle.jsonLd,
+    inspection.kind === "order",
+  );
   const denied = deniedDomains(postState.config?.config);
   const links = agentLinksFromBundle(bundle, denied);
   const visibleOrders = pairVisibleOrderLinks(

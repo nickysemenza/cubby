@@ -1,4 +1,5 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { it, expect } from "vite-plus/test";
 
 import { supportsOrderFinding } from "./order-finding";
@@ -25,7 +26,7 @@ const history: BrowserCommandObservation = {
   ...detail,
   url: "https://shop.example/orders",
   kind: "order_list",
-  text: "Order history",
+  text: "Order history\n#SYN-12345",
   finalUrl: "https://shop.example/orders",
   links: [{ ref: "l1", kind: "order", href: source, label: "Details" }],
   visibleOrders: [{ orderId: order.orderId, linkRef: "l1" }],
@@ -36,6 +37,8 @@ it("requires the exact order at the final URL or a unique observed row binding",
   expect(supportsOrderFinding([detail], source, order)).toBe(true);
   for (const page of [
     { ...history, visibleOrders: [] },
+    { ...history, text: "Order history" },
+    { ...history, text: "Order #SYN-12345-2" },
     { ...history, visibleOrders: [{ orderId: "SYN-12345-2", linkRef: "l1" }] },
     { ...history, links: [...history.links, ...history.links] },
     { ...detail, finalUrl: history.finalUrl },
@@ -107,6 +110,69 @@ it("keeps the seller calendar date and refuses conflicting or incomplete evidenc
   expect(
     supportsOrderFinding(
       [history, { ...detail, finalUrl: history.finalUrl }],
+      source,
+      order,
+    ),
+  ).toBe(false);
+});
+
+it("recovers from an unfinished read and keeps the importer's exact number", () => {
+  const pending = {
+    ...detail,
+    incomplete: {
+      reason: "loading",
+      retryable: true,
+      textChars: 0,
+      linkCount: 0,
+    },
+  };
+  expect(supportsOrderFinding([pending], source, order)).toBe(false);
+  expect(supportsOrderFinding([pending, detail], source, order)).toBe(true);
+  expect(
+    supportsOrderFinding([detail], source, { orderId: "Order #SYN-12345" }),
+  ).toBe(false);
+});
+
+it("retains order identity and date conflicts across nested and oversized structured evidence", () => {
+  const dated = { ...order, orderDate: "2026-01-14" };
+  const node = {
+    "@type": "Order",
+    orderNumber: order.orderId,
+    orderDate: "2026-01-15",
+  };
+  for (const size of [0, 9000]) {
+    const jsonLdSummary = browserJsonLdSummary(
+      [{ description: "x".repeat(size), "@graph": [{ mainEntity: node }] }],
+      true,
+    );
+    expect(
+      supportsOrderFinding([{ ...detail, jsonLdSummary }], source, dated),
+    ).toBe(false);
+    expect(
+      supportsOrderFinding([{ ...detail, text: "", jsonLdSummary }], source, {
+        ...order,
+        orderDate: node.orderDate,
+      }),
+    ).toBe(true);
+  }
+  const unrelated = browserJsonLdSummary(
+    [{ description: "x".repeat(9000) }],
+    true,
+  );
+  expect(
+    supportsOrderFinding(
+      [{ ...detail, jsonLdSummary: unrelated }],
+      source,
+      dated,
+    ),
+  ).toBe(true);
+  const oversized = browserJsonLdSummary(
+    Array.from({ length: 500 }, () => ({ ...node })),
+    true,
+  );
+  expect(
+    supportsOrderFinding(
+      [{ ...detail, jsonLdSummary: oversized }],
       source,
       order,
     ),
