@@ -378,6 +378,17 @@ test("reads an order path only with an independently printed matching number", a
       kind: "refused",
       reason: "unavailable",
     });
+  const exact = '<a href="/orders/PO-8321">Order #PO-8321</a>';
+  for (const incomplete of [
+    '<div aria-busy="true">Updating account</div>',
+    '<nav><span aria-current="page">2</span></nav>',
+    '<nav><span aria-current="page">1</span><span aria-current="page">2</span></nav>',
+  ]) {
+    expect(await observe(exact + incomplete), incomplete).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
+  }
   for (const pending of [
     '<button aria-label="Go to next page"></button>',
     '<button title="Next page">…</button>',
@@ -418,4 +429,92 @@ test("reads an order path only with an independently printed matching number", a
   expect(
     await observe('<a href="/account/orders/PO-8321">Order #PO-8321</a>'),
   ).toEqual({ kind: "order", identity, orderFound: true, nextPageUrl: null });
+  const readRegion = async (html: string) => {
+    await page.locator("#mount").evaluate((el, content) => {
+      el.innerHTML = content;
+    }, html);
+    return page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+    );
+  };
+  await page.locator("main").evaluate((el) => {
+    el.outerHTML = '<div id="mount"></div>';
+  });
+  const region = `<section role="region"><h2>Order history</h2>${exact}</section>`;
+  const siblingPager =
+    '<nav aria-label="Pagination"><span aria-current="page">1</span><a href="?page=2">Next</a></nav>';
+  const partial = `<section><h2>Order history</h2>${other}</section>`;
+  expect(
+    await readRegion(`<main>${partial}${siblingPager}${exact}</main>`),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: false,
+    nextPageUrl: url + "?page=2",
+  });
+  expect(
+    await readRegion(
+      `<main>${region}${siblingPager}<nav inert><span aria-current="page">2</span></nav></main>`,
+    ),
+  ).toMatchObject({
+    kind: "order",
+    orderFound: true,
+  });
+  expect(
+    await readRegion(
+      `<main>${region}<div aria-busy="true">Updating</div></main>`,
+    ),
+  ).toMatchObject({ kind: "refused", reason: "unavailable" });
+  for (const filter of [
+    '<select aria-label="Order period"><option selected>Past 90 days</option></select>',
+    '<div role="tab" aria-selected="true">Open orders</div>',
+    '<p role="status">Showing 1–10 of 35 orders</p>',
+    "<p>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders" value="mug">',
+  ]) {
+    expect(
+      await readRegion(`<main>${filter}${partial}</main>`),
+      filter,
+    ).toMatchObject({ kind: "refused", reason: "unavailable" });
+    expect(
+      await readRegion(`<main>${filter}${region}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", orderFound: true });
+    expect(
+      await readRegion(`<main>${filter}${partial}${siblingPager}</main>`),
+      filter,
+    ).toMatchObject({ kind: "order", nextPageUrl: url + "?page=2" });
+  }
+  for (const complete of [
+    "<article><p>Delivered</p><p>2025</p><button>Open</button></article>",
+    '<select aria-label="Order period"><option>Past 90 days</option><option selected>All time</option></select>',
+    '<div role="tab" aria-selected="false">Open orders</div>',
+    '<p role="status">Showing 1–10 of 10 orders</p>',
+    "<p inert>Orders placed in the last 3 months</p>",
+    '<input type="search" aria-label="Search orders">',
+  ]) {
+    expect(
+      await readRegion(`<main>${complete}${partial}</main>`),
+      complete,
+    ).toMatchObject({ kind: "order", orderFound: false, nextPageUrl: null });
+  }
+  for (const wrapper of ["section", "div", "main"]) {
+    expect(
+      await readRegion(
+        `<${wrapper}><h1>My purchases</h1>${exact}</${wrapper}>`,
+      ),
+    ).toMatchObject({ kind: "order", orderFound: true });
+  }
+  expect(
+    await readRegion("<main hidden><h1>Orders</h1></main>" + region),
+  ).toMatchObject({ kind: "order", orderFound: true });
+  for (const ambiguous of [
+    region + `<main><h1>Orders</h1>${other}</main>`,
+    `<main><h1 style="opacity:0">Orders</h1>${exact}</main>`,
+    `<section><h2>Orders</h2></section><section>${exact}</section>`,
+    `<aside>${region}</aside>`,
+  ])
+    expect(await readRegion(ambiguous)).toMatchObject({
+      kind: "refused",
+      reason: "unavailable",
+    });
 });

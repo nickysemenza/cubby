@@ -462,24 +462,6 @@ export async function readEvidenceDocument(
         ...(receipt ? { receipt } : {}),
       };
     };
-    const main = document.querySelector(
-      "main, [role='main'], #ordersContainer, section.your-orders-content-container",
-    );
-    if (
-      !main ||
-      ![...main.querySelectorAll('h1,h2,[role="heading"]')].some(
-        (heading) =>
-          show(heading) &&
-          !heading.closest(
-            '[hidden],[inert],[aria-hidden="true"],[contenteditable]',
-          ) &&
-          /^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
-            heading.textContent?.trim() ?? "",
-          ),
-      )
-    )
-      return { kind: "refused", reason: "unavailable" };
-
     const detailLabel =
       /^(?:(?:view|see|show|open)\s+)?(?:(?:order|purchase)\s+)?(?:details?|summary|receipt|invoice)(?:\s+again)?$/iu;
     const printedNumber =
@@ -506,6 +488,43 @@ export async function readEvidenceDocument(
       }
       return true;
     };
+    // Scope the read to one visible history landmark. A matching link
+    // elsewhere on the account page cannot corroborate this history.
+    const regions = new Set<Element>();
+    for (const heading of document.querySelectorAll(
+      'h1,h2,h3,[role="heading"]',
+    )) {
+      if (
+        !(heading instanceof HTMLElement) ||
+        !show(heading) ||
+        heading.closest(hidden) ||
+        heading.closest(
+          'aside,footer,nav,form,dialog,[role="dialog"],[role="navigation"],[role="complementary"]',
+        ) ||
+        !/^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
+          heading.innerText.trim(),
+        ) ||
+        !printedTextVisible(heading)
+      )
+        continue;
+      const region =
+        heading.closest('main,[role="main"],section,[role="region"]') ??
+        heading.closest("div");
+      if (region) regions.add(region);
+    }
+    const [main] = regions;
+    if (!main || regions.size !== 1)
+      return { kind: "refused", reason: "unavailable" };
+    // A pager or loading indicator may be a sibling of the history list.
+    // Only the list itself can supply order links or receipt evidence.
+    const container = main.closest('main,[role="main"]') ?? main;
+    const activeMarker = (node: Element) => !node.closest(hidden) && show(node);
+    if (
+      container.closest('[aria-busy="true"]') ||
+      [...container.querySelectorAll('[aria-busy="true"]')].some(activeMarker)
+    )
+      return { kind: "refused", reason: "unavailable" };
+
     const excludedLink =
       'form,[download],[aria-disabled="true"],[role="button"]';
     // A printed row heading can corroborate a local path. Never pair a
@@ -579,6 +598,33 @@ export async function readEvidenceDocument(
       }
       return { headings, links, unresolvedTarget };
     };
+    const nextLabel =
+      /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
+    const pageNumber = (text: string) => {
+      const number = /^(?:(?:go to )?page )?([1-9]\d*)$/iu.exec(text);
+      return number ? Number(number[1]) : undefined;
+    };
+    // A numbered pager can have no Next label. Never jump a gap or
+    // navigate a button. The runner still verifies the exact destination.
+    const pagers = new Map<Element, boolean>();
+    for (const nav of container.querySelectorAll('nav,[role="navigation"]')) {
+      if (nav.closest(hidden)) continue;
+      const current = [...nav.querySelectorAll('[aria-current="page"]')].filter(
+        activeMarker,
+      );
+      if (
+        current.length ||
+        /\b(?:pages|pagination)\b/iu.test(nav.getAttribute("aria-label") ?? "")
+      ) {
+        const active = pageNumber(current[0]?.textContent?.trim() ?? "");
+        if (
+          current.length > 1 ||
+          (active !== undefined && active !== target.page)
+        )
+          return { kind: "refused", reason: "unavailable" };
+        pagers.set(nav, active === target.page);
+      }
+    }
     const { headings, links, unresolvedTarget } = indexHistory(main);
     // Local proof only. Never visit a link or transmit its parameters.
     // Match a single explicit order key. An action, duplicate alias or
@@ -657,52 +703,62 @@ export async function readEvidenceDocument(
         matches.every((link) => link.href === match.href),
       );
 
+    // A filtered list can prove a hit or lead to the next page, but it
+    // cannot establish a terminal miss. Do not retain search terms.
+    const partialHistory = () => {
+      const restricted =
+        /^(?:orders? (?:placed )?(?:in (?:the )?)?)?(?:(?:past|last|previous|this) (?:\d+ )?(?:days?|weeks?|months?|years?)|(?:19|20)\d\d|(?:open|pending|shipped|delivered|cancelled|canceled|archived|returned)(?: orders?)?)$/iu;
+      for (const marker of container.querySelectorAll(
+        'select,input[type="search"],[aria-selected="true"],[role="status"],[role="combobox"],p,button',
+      )) {
+        if (!(marker instanceof HTMLElement) || !activeMarker(marker)) continue;
+        if (marker instanceof HTMLInputElement) {
+          if (marker.value.trim()) return true;
+          continue;
+        }
+        if (marker instanceof HTMLSelectElement) {
+          if (
+            [...marker.selectedOptions].some((option) =>
+              restricted.test(option.label.trim()),
+            )
+          )
+            return true;
+          continue;
+        }
+        const label = marker.innerText.trim();
+        if (
+          restricted.test(label) &&
+          (marker.matches(
+            '[aria-selected="true"],[role="combobox"],button[aria-haspopup]',
+          ) ||
+            /\b(?:orders?|past|last|previous|this)\b/iu.test(label))
+        )
+          return true;
+        const range =
+          /^(?:showing )?(?:orders? )?(\d+)\s*[-–—]\s*(\d+) of (\d+)(?: orders?)?$/iu.exec(
+            label,
+          );
+        if (
+          range &&
+          (Number(range[2]) !== Number(range[3]) ||
+            (target.page === 1 && Number(range[1]) > 1))
+        )
+          return true;
+      }
+      return false;
+    };
+
     const readOrderMiss = (): DomRead => {
       // A live cursor or an unfinished render cannot establish the end of
       // history. Only pass a link to the runner, which checks the exact route.
-      if (
-        main.matches('[aria-busy="true"]') ||
-        [...main.querySelectorAll('[aria-busy="true"]')].some(show)
-      )
-        return { kind: "refused", reason: "unavailable" };
-      const nextLabel =
-        /^(?:(?:go to )?next(?: page)?|older (?:orders|purchases)|(?:load|show|view) more(?: orders| purchases)?|[›»→❯>])$/iu;
-      const pageNumber = (text: string) => {
-        const number = /^(?:(?:go to )?page )?([1-9]\d*)$/iu.exec(text);
-        return number ? Number(number[1]) : undefined;
-      };
-      // A numbered pager can have no Next label. Never jump a gap or
-      // navigate a button. The runner still verifies the exact destination.
-      const pagers = new Map<Element, boolean>();
-      for (const nav of main.querySelectorAll('nav,[role="navigation"]')) {
-        const current = [
-          ...nav.querySelectorAll('[aria-current="page"]'),
-        ].filter(show);
-        if (
-          current.length ||
-          /\b(?:pages|pagination)\b/iu.test(
-            nav.getAttribute("aria-label") ?? "",
-          )
-        ) {
-          const active = pageNumber(current[0]?.textContent?.trim() ?? "");
-          if (
-            current.length > 1 ||
-            (active !== undefined && active !== target.page)
-          )
-            return { kind: "refused", reason: "unavailable" };
-          pagers.set(nav, active === target.page);
-        }
-      }
       let laterPage = false;
       let nextPageUrl: string | null = null;
-      for (const control of main.querySelectorAll(
+      for (const control of container.querySelectorAll(
         'a,button,[role="button"],[role="link"],input[type="button"],input[type="submit"]',
       )) {
         if (
-          !show(control) ||
-          control.closest(
-            '[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],:disabled',
-          )
+          !activeMarker(control) ||
+          control.closest('[aria-disabled="true"],:disabled')
         )
           continue;
         const visible = (
@@ -751,7 +807,7 @@ export async function readEvidenceDocument(
           return { kind: "refused", reason: "unavailable" };
         nextPageUrl = link.href;
       }
-      if (laterPage && !nextPageUrl)
+      if (!nextPageUrl && (laterPage || partialHistory()))
         return { kind: "refused", reason: "unavailable" };
       if (unresolvedTarget || (amazon && !(target.history && nextPageUrl)))
         return { kind: "refused", reason: "unavailable" };
