@@ -6,9 +6,13 @@ import {
 
 import type { Database } from "~/server/db/database";
 import { loadDerivedCatchUpDomainHooks } from "~/server/entity-kernel/plugins";
+import { QUALITY_BATCH_SIZE } from "~/server/generic/data-quality/repo/derived";
+import {
+  prepareQualityPublications,
+  publishQualitySnapshots,
+} from "~/server/generic/data-quality/repo/stored";
 import {
   isDerivedSink,
-  preparationBatchSize,
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
@@ -19,6 +23,7 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import {
   catchUpCursor,
+  qualityCursor,
   type DerivedCatchUpCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
@@ -40,6 +45,46 @@ const RECIPE_TOTALS_BATCH_SIZE = 20;
 const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 
+/** This sweep owns only the missing and outdated check publications. */
+export async function catchUpQualityPage(
+  db: Database,
+  raw: PageJson | null,
+): Promise<DirectPageResult> {
+  const cursor = qualityCursor(raw);
+  const kind = cursor.qualityKind ?? scoredEntities[0];
+  const limit = QUALITY_BATCH_SIZE;
+  const ids = await enumerateOutdatedQuality(
+    db,
+    kind,
+    cursor.afterQualityId,
+    limit,
+  );
+  const full = ids.length === limit;
+  const next = full ? kind : scoredEntities[scoredEntities.indexOf(kind) + 1];
+  const result: DirectPageResult = {
+    cursor: {
+      phase: "quality",
+      processed: cursor.processed + ids.length,
+      ...(next && { qualityKind: next }),
+      ...(full && { afterQualityId: ids[ids.length - 1]! }),
+    },
+    done: !next,
+  };
+  if (!ids.length) return result;
+  const rows = await prepareQualityPublications(db, kind, ids);
+  return {
+    ...result,
+    async publish(tx) {
+      await publishQualitySnapshots(tx, {
+        kind,
+        ids,
+        rows,
+        outdatedOnly: true,
+      });
+    },
+  };
+}
+
 /**
  * Immediate catalog-lane catch-up for stale `Recipe.totals`, then stale
  * `MealRecipe.decisionTotals` (which derive from them), and missing
@@ -54,39 +99,6 @@ export async function catchUpDerivedPage(
   _claim: DirectPageClaim,
 ): Promise<DirectPageResult> {
   const cursor = catchUpCursor(raw);
-
-  if (cursor.phase === "quality") {
-    const kind = cursor.qualityKind ?? scoredEntities[0];
-    const sink = computes[`quality.${kind}`];
-    if (!sink || !isDerivedSink(sink))
-      throw new Error(`Missing quality sink for ${kind}`);
-    const limit = preparationBatchSize(sink);
-    const ids = await enumerateOutdatedQuality(
-      db,
-      kind,
-      cursor.afterQualityId,
-      limit,
-    );
-    const full = ids.length === limit;
-    const next = full ? kind : scoredEntities[scoredEntities.indexOf(kind) + 1];
-    const result: DirectPageResult = {
-      cursor: {
-        phase: "quality",
-        processed: cursor.processed + ids.length,
-        ...(next && { qualityKind: next }),
-        ...(full && { afterQualityId: ids[ids.length - 1]! }),
-      },
-      done: !next,
-    };
-    if (!ids.length) return result;
-    const prepared = await sink.prepare(db, ids);
-    return {
-      ...result,
-      async publish(tx) {
-        await sink.publish(tx, ids, prepared, 0);
-      },
-    };
-  }
 
   if (cursor.dirtySearchRefs.length > 0) {
     const batch = cursor.dirtySearchRefs.slice(0, SEARCH_CATCH_UP_BATCH_SIZE);
@@ -241,7 +253,7 @@ export async function catchUpDerivedPage(
     const searchDone = nextKindIndex >= searchDeclarations.length;
     const nextCursor: DerivedCatchUpCursor = {
       ...cursor,
-      phase: searchDone && cursor.daily ? "quality" : "search",
+      phase: "search",
       afterRecipeId: null,
       afterMealRecipeId: null,
       kindIndex: nextKindIndex,
@@ -252,7 +264,7 @@ export async function catchUpDerivedPage(
 
     return {
       cursor: nextCursor,
-      done: searchDone && !cursor.daily,
+      done: searchDone,
       async publish(tx) {
         await publishPreparedSearchDocuments(tx, prepared);
         if (
@@ -272,7 +284,7 @@ export async function catchUpDerivedPage(
 
   return {
     cursor: {
-      phase: cursor.daily ? "quality" : "search",
+      phase: "search",
       afterRecipeId: null,
       afterMealRecipeId: null,
       kindIndex: searchDeclarations.length,
@@ -280,6 +292,6 @@ export async function catchUpDerivedPage(
       dirtySearchRefs: [],
       processed: cursor.processed,
     },
-    done: !cursor.daily,
+    done: true,
   };
 }

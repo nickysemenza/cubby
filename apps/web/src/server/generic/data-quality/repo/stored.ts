@@ -221,7 +221,9 @@ export async function publishQualitySnapshots(
     kind,
     ids,
     rows,
+    outdatedOnly = false,
   }: {
+    outdatedOnly?: boolean;
     kind: ScoredEntity;
     ids: readonly string[];
     rows: readonly QualityPublication[];
@@ -291,7 +293,7 @@ export async function publishQualitySnapshots(
       SELECT * FROM jsonb_to_recordset(${JSON.stringify(settled)}::jsonb)
         AS r("entityId" uuid, kind text, "rulesVersion" integer, checks jsonb, "observedAt" timestamp)
     ), removed AS (
-      DELETE FROM "QualitySnapshot" q WHERE q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
+      DELETE FROM "QualitySnapshot" q WHERE ${!outdatedOnly} AND q.kind = ${kind} AND q."entityId" = ANY(${uuidArrayParam(covered)})
         -- A missing preparation row may predate a restore and a newer
           -- publication. Only remove a snapshot if the record is still gone.
         AND (NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id}=q."entityId" AND ${liveQualityRow(table)})
@@ -301,11 +303,12 @@ export async function publishQualitySnapshots(
       INSERT INTO "QualitySnapshot" ("entityId", kind, "rulesVersion", checks, "computedAt")
       SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
-        AND ${notDeleted("live")}
+        AND ${notDeleted("live")} AND (NOT ${outdatedOnly} OR live."mergedIntoId" IS NULL)
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"
       WHERE "QualitySnapshot"."rulesVersion" <= EXCLUDED."rulesVersion"
+        AND (NOT ${outdatedOnly} OR "QualitySnapshot"."rulesVersion" < EXCLUDED."rulesVersion")
         AND "QualitySnapshot"."computedAt" <= EXCLUDED."computedAt"
         AND ("QualitySnapshot".kind, "QualitySnapshot"."rulesVersion", "QualitySnapshot".checks)
         IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED."rulesVersion", EXCLUDED.checks)

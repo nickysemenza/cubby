@@ -6,6 +6,8 @@ import type { DerivedAdapter } from "~/server/generic/derived/repo/compute";
 
 import { prepareQualityPublications, publishQualitySnapshots } from "./stored";
 
+export const QUALITY_BATCH_SIZE = 200;
+
 export const qualityDerivedComputes: Record<string, DerivedAdapter> =
   Object.fromEntries(
     scoredEntities.map((kind) => [
@@ -22,7 +24,7 @@ export const qualityDerivedComputes: Record<string, DerivedAdapter> =
             });
           },
         }),
-        { preparationBatchSize: 200 },
+        { preparationBatchSize: QUALITY_BATCH_SIZE },
       ),
     ]),
   );

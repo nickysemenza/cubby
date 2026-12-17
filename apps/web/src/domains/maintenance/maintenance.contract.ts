@@ -38,6 +38,12 @@ export const maintenanceContract = defineContract(
       output: maintenanceRunOutSchema,
       invalidates: ["maintenance", "runOnly"],
     }),
+    refreshQuality: mutation({
+      description:
+        "Queue only missing and outdated quality scores. This uses the daily quality pass and leaves current scores, source records and all other maintenance alone. Queued does not mean complete.",
+      input: z.strictObject({}),
+      output: z.object({ queued: z.boolean() }),
+    }),
     rebuildDerived: mutation({
       description:
         "Start or resume the deterministic household rebuild on Workers. An active pass keeps its committed cursor. This regenerates no AI responses or embeddings.",

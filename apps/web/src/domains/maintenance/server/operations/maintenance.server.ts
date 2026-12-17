@@ -22,6 +22,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/http/member-actor";
 import {
   clearCronProviderGate,
   getCronGateStub,
@@ -29,6 +30,7 @@ import {
 import type { CronGateProviderState } from "~/server/machinery/cron-gate/rpc";
 import { createLogger } from "~/server/observability/log";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 export const maintenanceHandlers = implementOperationDomain(
   maintenanceContract,
@@ -37,6 +39,22 @@ export const maintenanceHandlers = implementOperationDomain(
       launchMaintenanceRun(context.db, context.actorContext, "manual"),
     status: (context) => readMaintenanceStatus(context.db),
     runtime: async () => getRuntimeInfo(),
+    refreshQuality: async (context) => {
+      if (
+        !isDirectMember(context.actorContext) ||
+        !(await context.currentParty())
+      )
+        throw createAppError(
+          "HOUSEHOLD_MEMBER_REQUIRED",
+          "Refreshing quality requires a household member’s own session.",
+        );
+      return {
+        queued: await enqueueBackgroundJob({
+          version: 4,
+          kind: "derived_quality",
+        }),
+      };
+    },
     rebuildDerived: (context) => requestDerivedRebuild(context.db),
     repairImageDimensions: (context, input) =>
       repairImageDimensions(context.db, input),

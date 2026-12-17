@@ -73,13 +73,22 @@ const dirtySearchRefSchema = z.object({
 });
 export type DirtySearchRef = z.infer<typeof dirtySearchRefSchema>;
 
-const catchUpCursorSchema = z.object({
-  phase: z
-    .enum(["recipe_totals", "meal_recipe_decision_totals", "search", "quality"])
-    .default("recipe_totals"),
-  daily: z.boolean().optional(),
+// Older continuations include unrelated search fields. Keep only the quality position.
+const qualityCursorSchema = z.object({
+  phase: z.literal("quality").default("quality"),
   qualityKind: z.enum(scoredEntities).optional(),
   afterQualityId: z.uuid().optional(),
+  processed: z.int().nonnegative().default(0),
+});
+
+export function qualityCursor(raw: PageJson | null) {
+  return qualityCursorSchema.parse(raw ?? {});
+}
+
+const catchUpCursorSchema = z.object({
+  phase: z
+    .enum(["recipe_totals", "meal_recipe_decision_totals", "search"])
+    .default("recipe_totals"),
   afterRecipeId: z.uuid().nullable().default(null),
   afterMealRecipeId: z.uuid().nullable().default(null),
   kindIndex: z.int().nonnegative().default(0),
