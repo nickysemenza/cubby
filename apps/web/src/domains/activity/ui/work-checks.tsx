@@ -94,7 +94,7 @@ function CheckGroups() {
           {selected === group.key && (
             <CheckRecords
               group={group}
-              canReconcile={!!status?.connected && !status.paused}
+              browserAvailable={!!status?.connected && !status.paused}
             />
           )}
         </div>
@@ -139,11 +139,11 @@ export function RecentShipmentChecks() {
 function CheckRecords({
   group,
   recent = false,
-  canReconcile = false,
+  browserAvailable = false,
 }: {
   group: CheckGroup;
   recent?: boolean;
-  canReconcile?: boolean;
+  browserAvailable?: boolean;
 }) {
   const read = useInfiniteQuery(
     workQueue.causes.infiniteQueryOptions(
@@ -189,8 +189,12 @@ function CheckRecords({
           {row.reason}
         </span>
       )}
-      {canReconcile && row.entity && row.id && (
-        <ReconcileWorkRecord entity={row.entity} id={row.id} />
+      {!recent && row.entity && row.id && (
+        <ReconcileWorkRecord
+          entity={row.entity}
+          id={row.id}
+          browserAvailable={browserAvailable}
+        />
       )}
       {row.id && (
         <Link

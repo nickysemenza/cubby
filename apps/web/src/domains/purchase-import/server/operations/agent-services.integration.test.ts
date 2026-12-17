@@ -763,6 +763,7 @@ describe("non-agent host service authority", () => {
       input: { runId: refresh.runId },
     });
     expect(bounded.structuredContent).toMatchObject({
+      hasConnectedBrowser: false,
       reconciliation: {
         mode: "refresh_all",
         from: "2024-01-01",

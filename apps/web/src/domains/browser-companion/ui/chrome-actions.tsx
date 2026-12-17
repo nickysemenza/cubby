@@ -165,22 +165,28 @@ const reconciliationDate = z.iso.date();
 
 function ReconcileNow({ target }: { target: ReconciliationTarget }) {
   const { status } = useChromeBridgeStatus();
-  return status?.connected && !status.paused ? (
-    <ReconciliationDialog target={target} />
-  ) : null;
+  return (
+    <ReconciliationDialog
+      target={target}
+      browserAvailable={!!status?.connected && !status.paused}
+    />
+  );
 }
 
 // The Work list checks the extension once for the whole selection.
 export function ReconcileWorkRecord({
   entity,
   id,
+  browserAvailable,
 }: {
   entity: string;
   id: string;
+  browserAvailable: boolean;
 }) {
   if (entity === "purchase")
     return (
       <ReconciliationDialog
+        browserAvailable={browserAvailable}
         target={{
           purchaseShortcode: purchaseShortcode.parse(id),
           mode: "repair",
@@ -190,6 +196,7 @@ export function ReconcileWorkRecord({
   if (entity === "vendorAccount")
     return (
       <ReconciliationDialog
+        browserAvailable={browserAvailable}
         target={{
           vendorAccountShortcode: vendorAccountShortcode.parse(id),
           mode: "repair",
@@ -199,13 +206,20 @@ export function ReconcileWorkRecord({
   if (entity === "vendor")
     return (
       <ReconciliationDialog
+        browserAvailable={browserAvailable}
         target={{ vendorShortcode: vendorShortcode.parse(id), mode: "repair" }}
       />
     );
   return null;
 }
 
-function ReconciliationDialog({ target }: { target: ReconciliationTarget }) {
+function ReconciliationDialog({
+  target,
+  browserAvailable,
+}: {
+  target: ReconciliationTarget;
+  browserAvailable: boolean;
+}) {
   const navigate = useNavigate();
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -239,7 +253,7 @@ function ReconciliationDialog({ target }: { target: ReconciliationTarget }) {
         },
       };
       const data = await run.startRepair.call(input);
-      void wakeChromeAgentCommands();
+      if (browserAvailable) void wakeChromeAgentCommands();
       setOpen(false);
       toast.success(
         data.created
@@ -292,6 +306,12 @@ function ReconciliationDialog({ target }: { target: ReconciliationTarget }) {
         onClick: start,
       }}
     >
+      {!browserAvailable && (
+        <p className="text-sm text-muted-foreground">
+          Pi can start with saved evidence. Site visits need a connected,
+          unpaused browser.
+        </p>
+      )}
       <fieldset disabled={starting} className="space-y-2">
         <legend className="text-sm font-medium">Scope</legend>
         <label className="flex min-h-8 items-center gap-2 text-sm max-sm:min-h-11">

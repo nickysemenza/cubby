@@ -51,6 +51,7 @@ const runId = "00000000-0000-4000-8000-000000000001";
 
 beforeEach(() => {
   bridgeStatus.mockReset().mockReturnValue({ connected: true, paused: false });
+  wake.mockReset();
   navigate.mockReset().mockResolvedValue(undefined);
   startRepair.mockReset().mockResolvedValue({ runId, created: true });
 });
@@ -62,7 +63,13 @@ function openReconciliation() {
 
 describe("header reconciliation", () => {
   it("routes Vendor work through the member account with the same default", async () => {
-    render(<ReconcileWorkRecord entity="vendor" id="VEN-SHP22" />);
+    render(
+      <ReconcileWorkRecord
+        entity="vendor"
+        id="VEN-SHP22"
+        browserAvailable={false}
+      />,
+    );
     const dialog = openReconciliation();
     fireEvent.click(
       dialog.getByRole("button", { name: "Start reconciliation" }),
@@ -173,13 +180,18 @@ describe("header reconciliation", () => {
   });
 
   it.each([null, { connected: false }, { connected: true, paused: true }])(
-    "hides reconciliation when Chrome is unavailable (%j)",
-    (status) => {
+    "starts from saved evidence without waking an unavailable browser (%j)",
+    async (status) => {
       bridgeStatus.mockReturnValue(status);
       render(<PurchaseHeaderActions record={purchase} />);
-      expect(
-        screen.queryByRole("button", { name: "Reconcile now" }),
-      ).toBeNull();
+      const dialog = openReconciliation();
+      expect(dialog.getByText(/saved evidence/u)).toBeVisible();
+      fireEvent.click(
+        dialog.getByRole("button", { name: "Start reconciliation" }),
+      );
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      expect(startRepair).toHaveBeenCalledTimes(1);
+      expect(wake).not.toHaveBeenCalled();
     },
   );
 });
