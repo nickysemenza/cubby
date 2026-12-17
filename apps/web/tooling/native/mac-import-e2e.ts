@@ -203,24 +203,20 @@ async function runNativeScenario(productFixture: {
 }
 
 async function seedScenario(userId: string) {
-  const {
-    seedSimulatorPhotoActor,
-    seedSimulatorProductClarity,
-    seedSimulatorScenario,
-  } = await import("../scenarios/simulator");
+  const { seedSimulatorPhotoActor, seedSimulatorProductClarity } =
+    await import("../scenarios/simulator");
   const pool = createPostgresPool({ connectionString: databaseURL });
   try {
     await seedSimulatorPhotoActor(pool, userId);
-    const productFixture = await seedSimulatorProductClarity(pool, userId);
-    for (let index = 0; index < 16; index++) {
-      await seedSimulatorScenario(
-        pool,
-        userId,
-        `Synthetic table product ${String(index).padStart(2, "0")}`,
-        40,
-      );
-    }
-    return productFixture;
+    return await seedSimulatorProductClarity(
+      pool,
+      userId,
+      Array.from(
+        { length: 16 },
+        (_, index) =>
+          `Synthetic table product ${String(index).padStart(2, "0")}`,
+      ),
+    );
   } finally {
     await pool.end();
   }
