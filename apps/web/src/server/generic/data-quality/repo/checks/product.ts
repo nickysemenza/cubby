@@ -16,6 +16,7 @@ import { hasText } from "~/lib/text-whitespace";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldInSql } from "~/server/db/computed/effective-field";
 import { expenseAcquisitionSql } from "~/server/db/computed/expense-aggregate-sql";
+import { isRecurringProduct } from "~/server/db/computed/product-recurrence";
 import { hasTextSql } from "~/server/db/computed/text-whitespace";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
@@ -230,29 +231,6 @@ const catalogResearchDoesNotApply = (t: Product) =>
 const isStockedOrTracked = (t: Product) =>
   sql<boolean>`(${hasInventory(t)} OR ${t.stockTracked} IS TRUE)`;
 
-const isRecurringProduct = (
-  t: Product,
-  visible?: PurchaseVisibility,
-) => sql<boolean>`coalesce((
-  SELECT count(DISTINCT dq_acq_src.source_id) > 1
-  FROM (
-    SELECT coalesce(dq_rec."purchaseId", dq_rec."id") AS source_id
-    FROM "Expense" dq_rec
-    WHERE dq_rec."productId" = ${outer(t.id)}
-      AND ${notDeleted("dq_rec")} ${visible ? sql`AND ${visible.expense(sql`dq_rec."purchaseId"`, sql`dq_rec."bookingTransactionCode"`)}` : sql``}
-      AND ${sql.raw(actualExpenseSql("dq_rec"))}
-      AND ${sql.raw(expenseAcquisitionSql("dq_rec"))}
-    UNION
-    SELECT dq_rpp."fromEntityId" AS source_id
-    FROM "EntityLink" dq_rpp
-    JOIN "Purchase" dq_rp ON dq_rp."id" = dq_rpp."fromEntityId" AND ${notDeleted("dq_rp")}
-    WHERE dq_rpp."toEntityId" = ${outer(t.id)}
-      AND ${notDeleted("dq_rpp")} ${visible ? sql`AND ${visible.includes(sql`dq_rpp."fromEntityId"`)}` : sql``}
-      AND dq_rpp."kind" = 'purchaseProduct'
-      AND dq_rpp."acquisitionConfirmed" = true
-  ) dq_acq_src
-), false)`;
-
 const isDurableProduct = (t: Product) =>
   sql<boolean>`(${t.kind} IS NOT DISTINCT FROM ${durableKind} OR (${t.kind} IS DISTINCT FROM ${consumableKind} AND coalesce(${categoryFeatureInSql(outer(t.categoryId), DURABLE_PRODUCT_FEATURES)}, false)))`;
 
@@ -294,7 +272,7 @@ const isActiveWithinYear = (
 
 /** Flag only active, stocked, recurring, or durable goods (skip one-off consumables and historical non-stocked items >1 year old). */
 const productResearchApplies = (t: Product, visible?: PurchaseVisibility) =>
-  sql<boolean>`coalesce(${isStockedOrTracked(t)} OR ${isRecurringProduct(t, visible)} OR ${isDurableProduct(t)} OR (${isActiveWithinYear(t, visible)} AND NOT ${isConsumableProduct(t)}), false)`;
+  sql<boolean>`coalesce(${isStockedOrTracked(t)} OR ${isRecurringProduct(outer(t.id), visible)} OR ${isDurableProduct(t)} OR (${isActiveWithinYear(t, visible)} AND NOT ${isConsumableProduct(t)}), false)`;
 
 const catalogChecks = (t: Product, applies: SQL) => ({
   product_brand: sql<
