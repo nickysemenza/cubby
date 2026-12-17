@@ -38,6 +38,7 @@ import {
   mailAttemptOutcome,
   mailWriterOutcome,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import { readMailClaimContext } from "~/domains/purchase-import/server/repo/mail-claim-context";
 import { storedMailOutcome } from "~/domains/purchase-money/server/repo/mail-outcome";
 import {
   appendOrderEvidence,
@@ -304,6 +305,55 @@ describe("Mail import claim", () => {
     };
   }
 
+  it("keeps Shop matches on the proven seller and identifies a purchase assigned to another buyer", async () => {
+    const { party, seller, retain, order } = await world();
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic second buyer",
+      kind: "member",
+    });
+    const otherSeller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic other shop",
+    });
+    const target = await order("SYN-4012");
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ purchaserOverrideId: other.id })
+      .where(eq(purchase.id, target.id));
+    for (const vendor of [seller, otherSeller]) {
+      await insertWithShortcode(ctx.db, "shopOrder", {
+        ledgerPartyId: party.id,
+        linkedPurchaseId: vendor === seller ? target.id : null,
+        vendorId: vendor.id,
+        shopOrderId: "synthetic-" + vendor.shortcode,
+        source: "shopify",
+        displayName: "SYN-4012",
+        rawPayload: {},
+      });
+    }
+    const notice = await retain(
+      "different-buyer",
+      "Refund for order SYN-4012",
+      "Refund for order #SYN-4012.",
+    );
+    const { owner } = await admit(party, [notice]);
+    const work = await claimMailImportWork(ctx.db, owner.id);
+    expect(work).toMatchObject({
+      kind: "email",
+      known: {
+        orderIds: ["SYN-4012"],
+        senderVendor: { id: seller.shortcode },
+        purchases: [{ id: target.shortcode, ownAccount: false }],
+        shopOrders: [
+          {
+            displayName: "SYN-4012",
+            purchaseId: target.shortcode,
+            anotherBuyer: true,
+          },
+        ],
+      },
+    });
+  });
+
   it("settles a household alert on another member's parcel without linking their purchase to the notice", async () => {
     const { party, seller, retain } = await world();
     const buyer = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -367,6 +417,22 @@ describe("Mail import claim", () => {
         "\nScheduled delivery: September 22, 2026",
       "FedEx Tracking <TrackingUpdates@fedex.com>",
     );
+    const context = {
+      emailId: notice.emailId,
+      receivedAt: notice.receivedAt,
+      threadId: null,
+      sender: null,
+      orderKeys: [],
+      trackingNumbers: [trackingNumber],
+    };
+    const forParty = (ledgerPartyId: string) =>
+      readMailClaimContext(ctx.db, { ...context, ledgerPartyId });
+    expect((await forParty(buyer.id)).shipments).toMatchObject([
+      { purchaseId: target.shortcode, anotherBuyer: false },
+    ]);
+    expect((await forParty(party.id)).shipments).toMatchObject([
+      { purchaseId: target.shortcode, anotherBuyer: true },
+    ]);
     const { owner } = await admit(party, [notice]);
     expect(await claimMailImportWork(ctx.db, owner.id)).toEqual({
       kind: "none",
@@ -541,7 +607,7 @@ describe("Mail import claim", () => {
         ledgerPartyId: neighbour.id,
       },
     );
-    await createRepoIdentity(ctx, "purchase", {
+    const foreign = await createRepoIdentity(ctx, "purchase", {
       vendorId: seller.shortcode,
       vendorAccountId: neighbourAccount.shortcode,
       orderId: "SYN-5002",
@@ -598,11 +664,14 @@ describe("Mail import claim", () => {
         shortReference,
       ].map((source) => [source.messageId, source]),
     );
+    let sharedOrder: unknown;
     const claimed: string[] = [];
     for (;;) {
       const work = await claimMailImportWork(ctx.db, owner.id);
       if (work.kind === "none") break;
       claimed.push(work.email.messageId);
+      if (work.email.messageId === contradicting.messageId)
+        sharedOrder = work.known?.purchases;
       // Each one reached the coordinator unlinked.
       expect(
         (await linkRows(sources.get(work.email.messageId)!)).links,
@@ -622,6 +691,13 @@ describe("Mail import claim", () => {
         pi,
       );
     }
+    expect(sharedOrder).toContainEqual(
+      expect.objectContaining({
+        id: foreign.output.id,
+        basis: "order_id",
+        ownAccount: false,
+      }),
+    );
     expect(claimed).toEqual([
       contradicting.messageId,
       twoPackages.messageId,

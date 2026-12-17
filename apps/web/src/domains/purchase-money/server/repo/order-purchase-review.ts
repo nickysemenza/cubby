@@ -1326,6 +1326,7 @@ export async function readKeyedOrderTargets(
       vendorShortcode: vendor.shortcode,
       orderId: purchase.orderId,
       date: purchase.date,
+      override: purchase.purchaserOverrideId,
       accountPartyId: vendorAccount.ledgerPartyId,
       accountVendorId: vendorAccount.vendorId,
       aliasKey: sql<string | null>`coalesce(
@@ -1415,6 +1416,8 @@ export async function readKeyedOrderTargets(
               orderId,
               date,
               ownAccount:
+                (!account.override ||
+                  account.override === input.ledgerPartyId) &&
                 account.accountPartyId === input.ledgerPartyId &&
                 account.accountVendorId === vendorId,
               importedSource: imported.has(id),

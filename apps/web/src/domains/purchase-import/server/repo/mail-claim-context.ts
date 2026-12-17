@@ -1,6 +1,7 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 
+import { otherMemberPurchaseSql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
 import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   loadShipmentDeliveryStates,
@@ -46,12 +47,14 @@ export type MailClaimContext = {
     status: string | null;
     deliveryStatus: string | null;
     purchaseId: string | null;
+    anotherBuyer: boolean;
   }[];
   shipments: {
     id: string;
     trackingNumber: string | null;
     purpose: string;
     purchaseId: string | null;
+    anotherBuyer: boolean;
     /** `tracking`: prints this Email's number; `order`: open on its order. */
     via: "tracking" | "order";
     status?: string | null;
@@ -119,6 +122,10 @@ export async function readMailClaimContext(
             status: shopOrderTable.status,
             deliveryStatus: shopOrderTable.deliveryStatus,
             purchaseId: purchaseTable.shortcode,
+            anotherBuyer: otherMemberPurchaseSql(
+              purchaseTable.id,
+              input.ledgerPartyId,
+            ),
           })
           .from(shopOrderTable)
           .leftJoin(
@@ -131,6 +138,9 @@ export async function readMailClaimContext(
           .where(
             and(
               eq(shopOrderTable.ledgerPartyId, ledgerPartyId),
+              input.vendorId
+                ? sql`(${shopOrderTable.vendorId} IS NULL OR ${shopOrderTable.vendorId} = ${input.vendorId}::uuid)`
+                : undefined,
               or(
                 vendorOrderIdsSql(shopOrderTable.displayName, input.orderKeys),
                 vendorOrderIdsSql(shopOrderTable.shopOrderId, input.orderKeys),
@@ -147,6 +157,10 @@ export async function readMailClaimContext(
             trackingNumber: shipmentTable.trackingNumber,
             purpose: shipmentTable.purpose,
             purchaseId: purchaseTable.shortcode,
+            anotherBuyer: otherMemberPurchaseSql(
+              purchaseTable.id,
+              input.ledgerPartyId,
+            ),
           })
           .from(shipmentTable)
           .leftJoin(
@@ -229,6 +243,10 @@ async function readOrderShipments(
       trackingNumber: shipmentTable.trackingNumber,
       purpose: shipmentTable.purpose,
       purchaseId: purchaseTable.shortcode,
+      anotherBuyer: otherMemberPurchaseSql(
+        purchaseTable.id,
+        input.ledgerPartyId,
+      ),
     })
     .from(shipmentTable)
     .leftJoin(
@@ -249,6 +267,7 @@ async function readOrderShipments(
     trackingNumber: row.trackingNumber,
     purpose: row.purpose,
     purchaseId: row.purchaseId,
+    anotherBuyer: row.anotherBuyer,
     via: "order" as const,
     status: states.get(row.id)?.status ?? null,
   }));

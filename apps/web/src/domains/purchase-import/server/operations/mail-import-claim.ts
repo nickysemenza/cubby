@@ -133,6 +133,7 @@ type KnownForEmail = {
         vendorId: string;
         date: string | null;
         imported: boolean;
+        ownAccount: boolean;
       }
     | OrderReviewCandidate
   >;
@@ -344,6 +345,7 @@ async function linkByExactEvidence(
   const ownPurchase = and(
     notDeleted(purchaseTable),
     eq(vendorAccount.vendorId, purchaseTable.vendorId),
+    sql`(${purchaseTable.purchaserOverrideId} IS NULL OR ${purchaseTable.purchaserOverrideId} = ${email.ledgerPartyId})`,
     eq(vendorAccount.ledgerPartyId, email.ledgerPartyId),
     notDeleted(vendorAccount),
   );
@@ -964,6 +966,15 @@ async function settleByRule(
       actor,
     )
   ).items;
+  // Keep shared order references visible. Only expand the Email owner's
+  // own targets into downstream product and shipment evidence.
+  const ownTargets = candidates
+    .filter(
+      (candidate) =>
+        candidate.ownAccount && candidate.vendorId === proof?.vendor.id,
+    )
+    .slice(0, KNOWN_PURCHASES_MAX);
+  const purchaseIds = ownTargets.map((candidate) => candidate.purchaseId);
   const known: Omit<KnownForEmail, "products"> = {
     senderVendor: proof
       ? { id: proof.vendor.shortcode, name: proof.vendor.name }
@@ -977,6 +988,7 @@ async function settleByRule(
         vendorId: candidate.vendorShortcode,
         date: candidate.date,
         imported: candidate.importedSource,
+        ownAccount: candidate.ownAccount,
       })),
       ...existingOrders.filter(
         (candidate) =>
@@ -1024,24 +1036,12 @@ async function settleByRule(
       orderKeys: keys.orderKeys,
       trackingNumbers: keys.trackingKeys.map((key) => key.number),
       vendorId: proof?.vendor.id ?? null,
-      purchaseIds: candidates
-        .filter(
-          (candidate) =>
-            candidate.ownAccount && candidate.vendorId === proof?.vendor.id,
-        )
-        .slice(0, KNOWN_PURCHASES_MAX)
-        .map((candidate) => candidate.purchaseId),
+      purchaseIds,
     })),
     products: await readMailProductCandidates(db, {
       ledgerPartyId: mail.ledgerPartyId,
       vendorId: proof?.vendor.id ?? null,
-      purchaseIds: candidates
-        .filter(
-          (candidate) =>
-            candidate.ownAccount && candidate.vendorId === proof?.vendor.id,
-        )
-        .slice(0, KNOWN_PURCHASES_MAX)
-        .map((candidate) => candidate.purchaseId),
+      purchaseIds,
       links: content.links,
     }),
   });
