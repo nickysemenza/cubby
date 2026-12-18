@@ -48,6 +48,7 @@ import {
   SummarySection,
 } from "~/ui/domain/summary-blocks";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
+import { TrackTimeline } from "~/ui/domain/track-timeline";
 import { HandledIcon } from "~/ui/icons/handled.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -742,6 +743,58 @@ function SummaryBlocksSpecimen() {
   );
 }
 
+function TrackTimelineSpecimen() {
+  return (
+    <TrackTimeline
+      subtitle="Work · 3 active streams"
+      title="Recent household activity"
+      lanes={[
+        { id: "bank", label: "bank", color: "var(--chart-1)" },
+        { id: "capture", label: "capture", color: "var(--chart-2)" },
+        { id: "pantry", label: "pantry", color: "var(--chart-3)" },
+      ]}
+      events={[
+        {
+          id: "e1",
+          lane: "capture",
+          title: "Matched Costco receipt #8841",
+          timestamp: "12m",
+          trailing: <PersonAvatar id="person-a" name="Nicky Semenza" />,
+        },
+        {
+          id: "e2",
+          lane: "pantry",
+          title: "Added 6 staples to weekly restock",
+          timestamp: "38m",
+          trailing: <PersonAvatar id="person-b" name="Jordan Rivera" />,
+        },
+        {
+          id: "e3",
+          lane: "capture",
+          title: "Extracted Trader Joe's photo",
+          timestamp: "1h",
+          trailing: <PersonAvatar id="person-a" name="Nicky Semenza" />,
+        },
+        {
+          id: "e4",
+          lane: "bank",
+          title: "Reconciled Chase statement",
+          timestamp: "2h",
+          trailing: <PersonAvatar id="person-c" name="Sam Chen" />,
+        },
+        {
+          id: "e5",
+          lane: "bank",
+          title: "Synced daily ledger snapshot",
+          timestamp: "6h",
+          mergesFrom: ["capture", "pantry"],
+          trailing: <PersonAvatar id="person-d" name="Cubby Bot" />,
+        },
+      ]}
+    />
+  );
+}
+
 export const domainSpecimens: SpecimenRenderers<"domain"> = {
   "summary-blocks": SummaryBlocksSpecimen,
   "record-pill": RecordPillSpecimen,
@@ -760,5 +813,6 @@ export const domainSpecimens: SpecimenRenderers<"domain"> = {
   "media-cover": MediaCoverSpecimen,
   "tile-overlay": TileOverlaySpecimen,
   "decision-steps": DecisionStepsSpecimen,
+  "track-timeline": TrackTimelineSpecimen,
   "document-viewer-list": DocumentViewerListSpecimen,
 };

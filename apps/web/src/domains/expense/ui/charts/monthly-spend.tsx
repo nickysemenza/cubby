@@ -139,8 +139,8 @@ export function MonthlySpend({
             itemStyle: {
               color: tokens.resolveColor(settledColor(d)),
               borderColor: tokens.card,
-              borderWidth: 1,
-              borderRadius: d.settled < 0 ? [0, 0, 2, 2] : [2, 2, 0, 0],
+              borderWidth: 1.5,
+              borderRadius: [4, 4, 4, 4],
             },
           })),
         },
@@ -156,7 +156,8 @@ export function MonthlySpend({
                   value: d.net === null ? null : d.committed,
                   itemStyle: {
                     ...committedStyle,
-                    borderRadius: [2, 2, 0, 0],
+                    borderWidth: 1.5,
+                    borderRadius: [4, 4, 4, 4],
                   },
                 })),
               },

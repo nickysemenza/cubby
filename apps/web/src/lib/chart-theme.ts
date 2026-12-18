@@ -394,7 +394,7 @@ export function patternedItemStyle(
   };
 }
 
-/** Shared flat Orchard tooltip chrome matching `ChartTooltip`. */
+/** Shared flat Orchard tooltip chrome matching `ChartCard`. */
 export function orchardTooltipOption(tokens: ChartTokens) {
   return {
     confine: true,
@@ -407,7 +407,7 @@ export function orchardTooltipOption(tokens: ChartTokens) {
       fontFamily: tokens.fontSans,
       fontSize: 12,
     },
-    extraCssText: "border-radius: 8px; box-shadow: var(--shadow-overlay);",
+    extraCssText: "border-radius: 10px; box-shadow: var(--shadow-overlay);",
   };
 }
 

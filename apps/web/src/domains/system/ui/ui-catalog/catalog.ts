@@ -333,8 +333,9 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/debug-dialog.tsx"] },
     ],
-    ["chart-card", "ChartCard and ChartSwatch"],
+    ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
+    ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
     [
       "echarts",
       "Apache ECharts canvas renderer",
@@ -453,6 +454,7 @@ const SPECIMEN_SPECS = {
     ["media-cover", undefined, { compact: true }],
     ["tile-overlay", undefined, { compact: true }],
     "decision-steps",
+    ["track-timeline", "TrackTimeline", { compact: true }],
     "document-viewer-list",
   ],
   forms: [
