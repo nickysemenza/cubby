@@ -199,7 +199,6 @@ export default defineConfig({
   },
   resolve: { tsconfigPaths: true },
   test: {
-    env: webTestEnv,
     // Reuse source/config-keyed transforms across focused runs; assertions still execute.
     fsModuleCache: true,
     // Dependency prebundling regresses this import-heavy graph; remeasure before
@@ -234,6 +233,7 @@ export default defineConfig({
         {
           test: {
             name: "unit",
+            env: webTestEnv,
             // Folds the former `unit-pure` project's 2 catalog/schema files
             // in: they have no mocks, databases, env mutation, or global
             // singleton state, so sharing this project's module graph is
@@ -256,6 +256,7 @@ export default defineConfig({
         {
           test: {
             name: "mcp-contract",
+            env: webTestEnv,
             include: mcpContractTests,
             pool: "threads",
             // These files all import the complete MCP server. Sharing each
@@ -276,6 +277,7 @@ export default defineConfig({
           plugins: [react()],
           test: {
             name: "ui",
+            env: webTestEnv,
             environment: "jsdom",
             // Let Node load wasm-bindgen modules directly. jsdom cannot fetch Vite's /@fs URLs.
             server: { deps: { external: [/\/packages\/wasm\//] } },
@@ -358,6 +360,7 @@ export default defineConfig({
               },
               test: {
                 name,
+                env: webTestEnv,
                 include:
                   name === "capability"
                     ? requiredCapabilityTests
@@ -395,6 +398,7 @@ export default defineConfig({
           test: {
             ...integrationProject,
             name: "integration",
+            env: webTestEnv,
             include: integrationTests,
             // Sequencing
             // stays a distinct serial group so its shared-worker singletons
@@ -472,6 +476,7 @@ export default defineConfig({
             globalSetup: ["./tooling/test/test-setup.ts"],
             setupFiles: ["./tooling/test/integration-teardown.ts"],
             name: "live-eval",
+            env: webTestEnv,
             include: [
               "src/**/*.live-eval.test.ts",
               "tooling/**/*.live-eval.test.ts",
