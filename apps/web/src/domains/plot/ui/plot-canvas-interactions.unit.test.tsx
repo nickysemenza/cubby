@@ -19,6 +19,11 @@ import {
   series as makeSeries,
 } from "./plot-readout.fixtures";
 
+// Only the identifier and bucket are read by the synthetic chart adapter.
+function markClick(seriesId: string, dataIndex: number) {
+  return { seriesId, dataIndex } as echart.EChartClickEvent;
+}
+
 const capturedCharts: echart.EChartProps[] = [];
 
 describe("canInspectPlotSeries", () => {
@@ -79,7 +84,7 @@ describe("canInspectPlotSeries", () => {
     });
     const healthSleep = makeSeries({
       id: "health:sleep",
-      metric: "health.sleep_hours",
+      metric: "health.sleep_duration",
       unit: "hours",
       aggregation: "avg",
       additive: false,
@@ -250,7 +255,7 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
 
     // First tap highlights (locks bucket 1, calls onSeriesClick, does not call onInspect).
     act(() => {
-      chart.onClick!({ seriesId: "cat:food", dataIndex: 1 });
+      chart.onClick!(markClick("cat:food", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
     expect(onSeriesClick.mock.calls[0]?.[0].series.id).toBe("cat:food");
@@ -259,7 +264,7 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
 
     // Second tap on the SAME bar still reaches onSeriesClick (for workbench second-tap drill).
     act(() => {
-      capturedCharts.at(-1)!.onClick!({ seriesId: "cat:food", dataIndex: 1 });
+      capturedCharts.at(-1)!.onClick!(markClick("cat:food", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(2);
     expect(onSeriesClick.mock.calls[1]?.[0].series.id).toBe("cat:food");
@@ -268,7 +273,7 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
 
     // Tapping a different series in the same locked bucket switches selection to rent.
     act(() => {
-      capturedCharts.at(-1)!.onClick!({ seriesId: "cat:rent", dataIndex: 1 });
+      capturedCharts.at(-1)!.onClick!(markClick("cat:rent", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(3);
     expect(onSeriesClick.mock.calls[2]?.[0].series.id).toBe("cat:rent");
@@ -277,7 +282,7 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
   it("unlocks on second tap of an already-highlighted non-inspectable series", () => {
     const healthSeries: PlotSeriesOut = makeSeries({
       id: "health:sleep",
-      metric: "health.sleep_hours",
+      metric: "health.sleep_duration",
       label: "Sleep",
       unit: "hours",
       aggregation: "avg",
@@ -310,19 +315,13 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
 
     // First tap locks bucket 1 and calls onSeriesClick.
     act(() => {
-      capturedCharts.at(-1)!.onClick!({
-        seriesId: "health:sleep",
-        dataIndex: 1,
-      });
+      capturedCharts.at(-1)!.onClick!(markClick("health:sleep", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
 
     // Second tap on same already-highlighted non-inspectable mark unlocks instead of dead-ending.
     act(() => {
-      capturedCharts.at(-1)!.onClick!({
-        seriesId: "health:sleep",
-        dataIndex: 1,
-      });
+      capturedCharts.at(-1)!.onClick!(markClick("health:sleep", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
   });
@@ -380,7 +379,7 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
       .reverse()
       .find((c) => c.ariaLabel === "Order to delivery timeline lane")!;
     act(() => {
-      firstLaneChart.onClick!({ seriesId: "timing:order", dataIndex: 2 });
+      firstLaneChart.onClick!(markClick("timing:order", 2));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(2);
   });

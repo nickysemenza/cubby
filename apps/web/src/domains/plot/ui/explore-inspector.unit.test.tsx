@@ -1,3 +1,4 @@
+import { PLOT_METRIC_BY_ID } from "@cubby/schemas/plot";
 import type {
   PlotBucket,
   PlotMetricDescriptor,
@@ -49,15 +50,8 @@ function makeMetricDescriptor(
   overrides: Partial<PlotMetricDescriptor> = {},
 ): PlotMetricDescriptor {
   return {
-    id,
+    ...PLOT_METRIC_BY_ID.get(id)!,
     label,
-    description: `${label} description`,
-    domain: "shipment",
-    unit: "days",
-    defaultAggregation: "p50",
-    missingPolicy: "null",
-    additive: false,
-    supportedGroupBys: ["carrier"],
     countNoun: ["delivery", "deliveries"],
     ...overrides,
   };
@@ -473,7 +467,7 @@ describe("ExploreInspector UI", () => {
     });
     const healthSeries = makeSeries({
       id: "health:sleep",
-      metric: "health.sleep_hours",
+      metric: "health.sleep_duration",
       label: "Sleep",
       unit: "hours",
       aggregation: "avg",

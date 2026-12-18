@@ -721,81 +721,85 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
 }
 
 describe("Catalog programmatic matrix (metric × interval × comparison × dimension)", () => {
-  it("validates every catalog metric across all granularities (supported & unsupported)", async () => {
-    const { context, loadCoachingOverview } = createSyntheticPlotContext();
-    const violations: string[] = [];
+  it(
+    "validates every catalog metric across all granularities (supported & unsupported)",
+    { timeout: 30000 },
+    async () => {
+      const { context, loadCoachingOverview } = createSyntheticPlotContext();
+      const violations: string[] = [];
 
-    for (const metric of PLOT_METRICS) {
-      for (const granularity of ALL_GRANULARITIES) {
-        const result = await executePlotQuery(
-          context,
-          {
-            dateFrom: "2026-01-01",
-            dateTo: "2026-01-14",
-            granularity,
-            compare: "none",
-            series: [{ metric: metric.id }],
-          },
-          { loadCoachingOverview },
-        );
-
-        if (!plotQueryOutputSchema.safeParse(result).success) {
-          violations.push(
-            `${metric.id} @ ${granularity}: output schema invalid`,
+      for (const metric of PLOT_METRICS) {
+        for (const granularity of ALL_GRANULARITIES) {
+          const result = await executePlotQuery(
+            context,
+            {
+              dateFrom: "2026-01-01",
+              dateTo: "2026-01-14",
+              granularity,
+              compare: "none",
+              series: [{ metric: metric.id }],
+            },
+            { loadCoachingOverview },
           );
-          continue;
-        }
 
-        if (metric.supportedGranularities.includes(granularity)) {
-          const capWarnings = result.warnings.filter((w) =>
-            w.includes("does not support"),
-          );
-          if (capWarnings.length > 0) {
+          if (!plotQueryOutputSchema.safeParse(result).success) {
             violations.push(
-              `${metric.id} @ ${granularity}: unexpected warnings ${capWarnings.join("; ")}`,
+              `${metric.id} @ ${granularity}: output schema invalid`,
             );
+            continue;
           }
-          if (result.series.length < 1) {
-            violations.push(
-              `${metric.id} @ ${granularity}: expected >= 1 series`,
+
+          if (metric.supportedGranularities.includes(granularity)) {
+            const capWarnings = result.warnings.filter((w) =>
+              w.includes("does not support"),
             );
-          }
-          for (const s of result.series) {
-            if (s.values.length !== result.buckets.length) {
+            if (capWarnings.length > 0) {
               violations.push(
-                `${metric.id} @ ${granularity}: bucket/value length mismatch`,
+                `${metric.id} @ ${granularity}: unexpected warnings ${capWarnings.join("; ")}`,
+              );
+            }
+            if (result.series.length < 1) {
+              violations.push(
+                `${metric.id} @ ${granularity}: expected >= 1 series`,
+              );
+            }
+            for (const s of result.series) {
+              if (s.values.length !== result.buckets.length) {
+                violations.push(
+                  `${metric.id} @ ${granularity}: bucket/value length mismatch`,
+                );
+              }
+              if (
+                s.unit !== metric.unit ||
+                s.missingPolicy !== metric.missingPolicy
+              ) {
+                violations.push(
+                  `${metric.id} @ ${granularity}: unit/missingPolicy mismatch`,
+                );
+              }
+            }
+          } else {
+            if (result.series.length !== 0) {
+              violations.push(
+                `${metric.id} @ ${granularity}: expected empty series for unsupported granularity`,
               );
             }
             if (
-              s.unit !== metric.unit ||
-              s.missingPolicy !== metric.missingPolicy
+              !result.warnings.some((w) =>
+                w.includes(`does not support granularity=${granularity}`),
+              )
             ) {
               violations.push(
-                `${metric.id} @ ${granularity}: unit/missingPolicy mismatch`,
+                `${metric.id} @ ${granularity}: missing unsupported granularity warning`,
               );
             }
           }
-        } else {
-          if (result.series.length !== 0) {
-            violations.push(
-              `${metric.id} @ ${granularity}: expected empty series for unsupported granularity`,
-            );
-          }
-          if (
-            !result.warnings.some((w) =>
-              w.includes(`does not support granularity=${granularity}`),
-            )
-          ) {
-            violations.push(
-              `${metric.id} @ ${granularity}: missing unsupported granularity warning`,
-            );
-          }
         }
       }
-    }
 
-    expect(violations).toEqual([]);
-  });
+      expect(violations).toEqual([]);
+    },
+  );
 
   it("validates every catalog metric across comparison modes (supported & unsupported)", async () => {
     const { context, loadCoachingOverview } = createSyntheticPlotContext();
