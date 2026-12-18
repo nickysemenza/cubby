@@ -1316,6 +1316,137 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  function repairMail(
+    partyId: LedgerPartyId,
+    vendorId: VendorId | null,
+    number: string,
+  ) {
+    return syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId: "repair-test",
+      messageId: "synthetic-order",
+      vendorId: vendorId,
+      sender: "receipt@example.test",
+      subject: "Synthetic order",
+      receivedAt: new Date(),
+      rawChecksum: "a".repeat(64),
+      content: {
+        bodyText: "Order " + number,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+  }
+
+  it.each(["apply", "undo"] as const)(
+    "keeps order and audit consistent when Mail arrives during %s",
+    async (phase) => {
+      const { db, vendor, order, owned, generation, member } =
+        await reviewedParcelFixture("primary");
+      const orderId = "TEST-495";
+      await db
+        .update(purchase)
+        .set({ orderId: null })
+        .where(eq(purchase.id, order.id));
+      await db
+        .update(browserOrderLocator)
+        .set({ orderKey: orderMemoryKey(orderId)!, orderId })
+        .where(eq(browserOrderLocator.purchaseId, order.id));
+      await db
+        .update(browserAgentCommand)
+        .set({
+          observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${"Order #" + orderId}::text)`,
+        })
+        .where(eq(browserAgentCommand.runId, owned.id));
+      const proposalId = crypto.randomUUID();
+      const apply = () =>
+        saveBrowserRepairProposal(ctx.db, owned.id, {
+          generation,
+          proposalId,
+          piTaskId: "order",
+          proposal: {
+            summary: "Check number",
+            findings: [],
+            actions: [
+              {
+                id: "repair",
+                label: "Order",
+                rationale: "Order detail",
+                kind: "update_purchase_metadata",
+                purchaseShortcode: order.shortcode,
+                orderId,
+              },
+            ],
+          },
+        });
+      const undo = () =>
+        undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
+          proposalId,
+        });
+      if (phase === "undo") await apply();
+      const snapshot = async () => ({
+        purchase: await db
+          .select({ orderId: purchase.orderId, updatedAt: purchase.updatedAt })
+          .from(purchase)
+          .where(eq(purchase.id, order.id)),
+        audit: await db
+          .select({ id: auditLog.id })
+          .from(auditLog)
+          .where(eq(auditLog.entityId, order.id))
+          .orderBy(auditLog.id),
+      });
+      const before = await snapshot();
+      expect(before.purchase[0]?.orderId).toBe(
+        phase === "undo" ? orderId : null,
+      );
+      const mail = await repairMail(member.id, vendor.id, orderId);
+      // SHARE permits the writer's row lock and preflight. Release the
+      // UPDATE only once PostgreSQL confirms it is waiting on this connection.
+      const ready = Promise.withResolvers<void>();
+      const arrival = db.transaction(async (tx) => {
+        await tx.execute(sql`LOCK TABLE "Purchase" IN SHARE MODE`);
+        await tx.insert(orderMailEvent).values({
+          orderMailId: mail.id,
+          event: "placed",
+          orderId,
+          sourceKey: "order-race",
+        });
+        ready.resolve();
+        await expect
+          .poll(
+            async () => {
+              const rows = await tx.execute(
+                sql`SELECT 1 FROM pg_locks
+          WHERE relation='"Purchase"'::regclass AND mode='RowExclusiveLock'
+            AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
+                "objects",
+              );
+              return rows.length;
+            },
+            { timeout: 5000 },
+          )
+          .toBe(1);
+      });
+      await Promise.race([ready.promise, arrival]);
+      const [, result] = await Promise.all([
+        arrival,
+        phase === "apply" ? apply() : undo(),
+      ]);
+      expect(result).toMatchObject(
+        phase === "apply"
+          ? { applyResult: { failedCount: 1, appliedCount: 0 } }
+          : { failedCount: 1, undoneCount: 0 },
+      );
+      expect(await snapshot()).toEqual(before);
+      expect(
+        await db
+          .select({ orderId: orderMailEvent.orderId })
+          .from(orderMailEvent)
+          .where(eq(orderMailEvent.orderMailId, mail.id)),
+      ).toEqual([{ orderId }]);
+    },
+  );
+
   it.each([
     ["unsupported", "number", "review"],
     ["different", "number", "review"],
@@ -1390,21 +1521,11 @@ describe("non-agent host service authority", () => {
           .where(eq(browserAgentCommand.runId, owned.id));
       }
       const addMail = async (number: string) => {
-        const mail = await syntheticRetainedMail(ctx.db, {
-          ledgerPartyId: member.id,
-          mailboxId: "repair-test",
-          messageId: "synthetic-order",
-          vendorId: scenario === "vendorless" ? null : vendor.id,
-          sender: "receipt@example.test",
-          subject: "Synthetic order",
-          receivedAt: new Date(),
-          rawChecksum: "a".repeat(64),
-          content: {
-            bodyText: "Order " + number,
-            bodyHtml: null,
-            snippet: null,
-          },
-        });
+        const mail = await repairMail(
+          member.id,
+          scenario === "vendorless" ? null : vendor.id,
+          number,
+        );
         if (scenario === "deleted original")
           await db
             .update(emailTable)
