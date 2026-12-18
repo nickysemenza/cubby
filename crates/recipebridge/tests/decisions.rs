@@ -1,8 +1,6 @@
 //! Synthetic integration tests for transitive `RecipeDecisions` across
 //! `costing`, `needs`, and `availability`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use std::collections::BTreeMap;
 
 use recipebridge::{
@@ -65,7 +63,7 @@ fn kcal_of(nutrients: &[recipebridge::WNutrientAmount]) -> f64 {
     nutrients
         .iter()
         .find(|n| n.code == "208")
-        .map_or(0.0, |n| n.value)
+        .map_or_default(|n| n.value)
 }
 
 fn close(actual: f64, expected: f64) {

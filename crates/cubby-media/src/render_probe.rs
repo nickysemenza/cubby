@@ -221,15 +221,12 @@ fn jpeg_coefficient_bytes(bytes: &[u8]) -> Option<u64> {
             at += 1;
             continue;
         }
-        let length = usize::from(u16::from_be_bytes([
-            *bytes.get(at + 2)?,
-            *bytes.get(at + 3)?,
-        ]));
+        let length = usize::from(u16::from_be_bytes(*bytes.get(at + 2..at + 4)?.as_array()?));
         let segment = bytes.get(at + 4..at + 2 + length)?;
         // SOF0–SOF15, less DHT (C4), JPG (C8) and DAC (CC).
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            let height = u64::from(u16::from_be_bytes([*segment.get(1)?, *segment.get(2)?]));
-            let width = u64::from(u16::from_be_bytes([*segment.get(3)?, *segment.get(4)?]));
+            let height = u64::from(u16::from_be_bytes(*segment.get(1..3)?.as_array()?));
+            let width = u64::from(u16::from_be_bytes(*segment.get(3..5)?.as_array()?));
             let count = usize::from(*segment.get(5)?);
             let factors: Vec<(u64, u64)> = segment
                 .get(6..6 + 3 * count)?
@@ -352,10 +349,12 @@ mod tests {
     fn after_last_idat(png: &[u8]) -> usize {
         let mut offset = 8;
         let mut end = 0;
-        while offset + 8 <= png.len() {
-            let length = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
+        while let Some(header) = png.get(offset..offset + 8)
+            && let Some(&len_bytes) = header[..4].as_array()
+        {
+            let length = u32::from_be_bytes(len_bytes) as usize;
             let next = offset + 12 + length;
-            if &png[offset + 4..offset + 8] == b"IDAT" {
+            if &header[4..8] == b"IDAT" {
                 end = next;
             }
             offset = next;
@@ -423,9 +422,11 @@ mod tests {
         // Every CRC zeroed.
         let mut bad_crc = png[..8].to_vec();
         let mut offset = 8;
-        while offset + 8 <= png.len() {
-            let length = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;
-            let kind: [u8; 4] = png[offset + 4..offset + 8].try_into().unwrap();
+        while let Some(header) = png.get(offset..offset + 8)
+            && let Some(&len_bytes) = header[..4].as_array()
+            && let Some(&kind) = header[4..8].as_array()
+        {
+            let length = u32::from_be_bytes(len_bytes) as usize;
             bad_crc.extend(chunk(&kind, &png[offset + 8..offset + 8 + length]));
             offset += 12 + length;
         }

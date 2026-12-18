@@ -52,7 +52,7 @@ fn gs1_check_digit(body: &str) -> char {
         .chars()
         .rev()
         .enumerate()
-        .map(|(i, c)| c.to_digit(10).unwrap_or(0) * if i % 2 == 0 { 3 } else { 1 })
+        .map(|(i, c)| c.to_digit(10).unwrap_or(0) * if i.is_multiple_of(2) { 3 } else { 1 })
         .sum();
     // `(10 - sum % 10) % 10` is always in 0..=9, so `from_digit` never fails;
     // the fallback is unreachable, not a real error path.

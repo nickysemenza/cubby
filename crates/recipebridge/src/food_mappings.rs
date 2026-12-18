@@ -407,7 +407,7 @@ fn is_single_loose_each_product(product: &WProductInput) -> bool {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
         .collect();
-    let has_one_each = tokens.windows(2).any(|w| w == ["1", "each"]);
+    let has_one_each = tokens.array_windows().any(|w| w == &["1", "each"]);
     if !has_one_each {
         return false;
     }
@@ -744,7 +744,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
         label,
         inferred,
         usda,
-        usda_rank: product.food.as_ref().map_or(0, usda_food_rank),
+        usda_rank: product.food.as_ref().map_or_default(usda_food_rank),
     }
 }
 
@@ -964,6 +964,8 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use ingredient::unit::{Measure, MeasureKind, convert_measure_with_graph, make_graph};
     use rstest::rstest;
@@ -1594,13 +1596,13 @@ mod tests {
             serde_json::json!({"type":"product", "productId":"synthetic", "inferredZero":null}),
         )
         .unwrap();
-        assert!(matches!(
+        assert_matches!(
             legacy,
             WSourceMetadata::Product {
                 inferred_zero: false,
                 ..
             }
-        ));
+        );
         assert_eq!(
             serde_json::to_value(WSourceMetadata::Product {
                 product_id: "p1".to_string(),

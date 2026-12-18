@@ -5,6 +5,7 @@
 name = "recipebridge-cookbook"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 # EPUB cookbook extraction as its own wasm package (`@cubby/recipebridge/cookbook`).

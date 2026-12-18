@@ -1,8 +1,6 @@
 //! Several products linked to one ingredient: each is evaluated alone, then
 //! compared. All foods, labels, and prices here are synthetic.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use recipebridge::{calculate_food_amount_impl, cost_recipes_impl};
 use serde_json::{Value, json};
 
@@ -62,6 +60,7 @@ fn reversed(products: &[Value]) -> Vec<Value> {
 }
 
 /// Direct log, checked to be independent of product order.
+#[cfg(test)]
 fn log(amount: Value, products: &[Value]) -> Value {
     let calculate = |products: Vec<Value>| {
         let input = serde_json::from_value(json!({
@@ -77,6 +76,7 @@ fn log(amount: Value, products: &[Value]) -> Value {
     result
 }
 
+#[cfg(test)]
 fn nutrient<'v>(totals: &'v Value, code: &str) -> &'v Value {
     let entry = totals["nutrition"]
         .as_array()
@@ -91,6 +91,7 @@ fn grams(value: f64) -> Value {
     json!({"value": value, "unit": "g"})
 }
 
+#[cfg(test)]
 fn recipe(ingredients: Value, recipes: Value, decisions: Value) -> Value {
     let input = serde_json::from_value(json!({
         "root_ids": ["root"], "explain": false, "nutrient_targets": targets(),

@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::html::{
     collapse, image_source, is_block, is_visually_hidden, link_label, resolve, select,
-    truncate_utf8, visible_text_with_visibility,
+    visible_text_with_visibility,
 };
 
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -166,10 +166,7 @@ fn is_footer(element: &ElementRef) -> bool {
     let value = element.value();
     value.name() == "footer"
         || value.attr("role") == Some("contentinfo")
-        || value
-            .attr("class")
-            .into_iter()
-            .chain(value.attr("id"))
+        || std::iter::chain(value.attr("class"), value.attr("id"))
             .any(|name| name.to_ascii_lowercase().contains("footer"))
 }
 
@@ -219,10 +216,7 @@ pub fn readable_chars(text: &str) -> u32 {
 fn has_non_url_alphanumeric(line: &str) -> bool {
     line.split_whitespace().any(|word| {
         let lower = word.to_ascii_lowercase();
-        let before_url = lower
-            .find("http://")
-            .into_iter()
-            .chain(lower.find("https://"))
+        let before_url = std::iter::chain(lower.find("http://"), lower.find("https://"))
             .min()
             .map_or(word, |idx| &word[..idx]);
         before_url.chars().any(char::is_alphanumeric)
@@ -425,7 +419,7 @@ fn walk(element: ElementRef, footer: bool, state: &mut Walk) {
         {
             let mut text = clean(&element.text().collect::<String>());
             state.truncated |= text.len() > MAX_PREHEADER_BYTES;
-            truncate_utf8(&mut text, MAX_PREHEADER_BYTES);
+            text.truncate(text.floor_char_boundary(MAX_PREHEADER_BYTES));
             if !text.is_empty() {
                 state.preheader = Some(text);
             }
@@ -487,10 +481,8 @@ fn walk(element: ElementRef, footer: bool, state: &mut Walk) {
                 }
                 out.push_str(&cleaned);
             }
-            Node::Element(_) => {
-                if let Some(child) = ElementRef::wrap(child) {
-                    walk(child, footer, state);
-                }
+            Node::Element(_) if let Some(child) = ElementRef::wrap(child) => {
+                walk(child, footer, state);
             }
             _ => {}
         }
@@ -833,11 +825,13 @@ fn identifiers(text: &str) -> Vec<&str> {
         }
         let candidate = (index + 1..tokens.len().min(index + 5))
             .find(|&at| !ID_CONNECTORS.contains(&bare_word(tokens[at]).as_str()));
-        if let Some(at) = candidate {
-            let value = trim_token(tokens[at]);
-            if is_identifier(value) && !is_date(value) && !opens_street_address(&tokens, at) {
-                found.push(value);
-            }
+        if let Some(at) = candidate
+            && let value = trim_token(tokens[at])
+            && is_identifier(value)
+            && !is_date(value)
+            && !opens_street_address(&tokens, at)
+        {
+            found.push(value);
         }
     }
     found
@@ -864,9 +858,7 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
 pub fn purchase_cues(text: &str) -> WPurchaseCues {
     let lower = text.to_lowercase();
     let mut seen = std::collections::HashSet::new();
-    let mut cues: Vec<String> = currency_amounts(text)
-        .into_iter()
-        .chain(identifiers(text))
+    let mut cues: Vec<String> = std::iter::chain(currency_amounts(text), identifiers(text))
         .map(str::to_string)
         .chain(
             RECEIPT_PHRASES
@@ -923,22 +915,14 @@ fn is_fixed_tracking_pixel(image: &ElementRef) -> bool {
     if image.value().name() != "img" {
         return false;
     }
-    let pixel_number = |value: &str| {
-        value
-            .trim()
-            .strip_suffix("px")
-            .unwrap_or(value.trim())
-            .parse::<f32>()
-            .ok()
-    };
+    let pixel_number = |value: &str| value.trim().trim_suffix("px").parse::<f32>().ok();
     let (width, height) = image_dimensions(image, pixel_number);
     let tiny = |value| pixel_number(value).is_some_and(|value| (0.0..=1.0).contains(&value));
     // Conflicting CSS can render an attribute-sized pixel as a real picture.
     let styles = image
         .value()
         .attr("style")
-        .map(style_declarations)
-        .unwrap_or_default();
+        .map_or_default(style_declarations);
     width.is_some_and(|width| (0.0..=1.0).contains(&width))
         && height.is_some_and(|height| (0.0..=1.0).contains(&height))
         && styles
@@ -959,8 +943,7 @@ fn image_dimensions<T>(
     let declarations = image
         .value()
         .attr("style")
-        .map(style_declarations)
-        .unwrap_or_default();
+        .map_or_default(style_declarations);
     let size = |name: &str| {
         image.value().attr(name).and_then(&parse).or_else(|| {
             declarations
@@ -1057,9 +1040,7 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
         }
     }
     let readable_chars = readable_chars(&state.main);
-    let mut text = kept
-        .into_iter()
-        .chain(demoted)
+    let mut text = std::iter::chain(kept, demoted)
         .chain(
             state
                 .footer
@@ -1079,7 +1060,7 @@ pub fn compact_email_html(html: &str) -> WCompactEmail {
         cues,
         omitted: cues_omitted,
     } = purchase_cues(&visible);
-    truncate_utf8(&mut text, MAX_TEXT_BYTES);
+    text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
 
     let mut links: Vec<(usize, WEmailLink)> = Vec::new();
     for anchor in select(&document, "a[href]") {

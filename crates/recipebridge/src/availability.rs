@@ -999,7 +999,8 @@ fn choose_package(
             }),
         }
     }
-    let size_of = |cluster: &Cluster<'_>| cluster.lead().map_or(0.0, |lead| lead.basis_per_package);
+    let size_of =
+        |cluster: &Cluster<'_>| cluster.lead().map_or_default(|lead| lead.basis_per_package);
     let surplus = |cluster: &Cluster<'_>| {
         let size = size_of(cluster);
         (package_count_for(quantity, size) * size - quantity).max(0.0)
@@ -1642,10 +1643,7 @@ fn evaluate_against(
             }
             (
                 WAvailabilityStatus::Unconvertible,
-                needs
-                    .first()
-                    .map(|n| n.amount.unit.clone())
-                    .unwrap_or_default(),
+                needs.first().map_or_default(|n| n.amount.unit.clone()),
                 None,
                 None,
             )

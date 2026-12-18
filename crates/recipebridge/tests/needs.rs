@@ -4,8 +4,6 @@
 
 // Integration tests are a separate crate, so lib.rs's `cfg_attr(test, …)` allow
 // doesn't reach here — test assertions legitimately unwrap/expect.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use recipebridge::{
     WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WNeedsRecipe, WNeedsRow,
     WRowKind, expand_recipe_needs_impl,
@@ -58,6 +56,7 @@ fn line(recipe_id: &str, scale: f64, line_index: u32) -> WNeedsLine {
     }
 }
 
+#[cfg(test)]
 fn expand(input: WNeedsInput) -> (Vec<WExpandedNeed>, Vec<(String, WNeedsBlockReason)>) {
     let out = expand_recipe_needs_impl(&input).expect("expansion should succeed");
     let blocked = out
@@ -68,6 +67,7 @@ fn expand(input: WNeedsInput) -> (Vec<WExpandedNeed>, Vec<(String, WNeedsBlockRe
     (out.needs, blocked)
 }
 
+#[cfg(test)]
 fn need<'a>(needs: &'a [WExpandedNeed], id: &str) -> &'a WExpandedNeed {
     needs
         .iter()
