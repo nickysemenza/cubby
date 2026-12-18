@@ -12,6 +12,7 @@ export function normalizeEvidenceText(
 export function orderCitationError(
   candidate: ExtractedOrderCandidate,
   sourceText: string,
+  format: "stored" | "inline" = "stored",
 ) {
   const refs = candidate.sourceReferences;
   if (!refs)
@@ -37,7 +38,12 @@ export function orderCitationError(
         `sourceReferences.${field} expected ${expected} quotes and received ${received}`,
       );
     refs[field].forEach((quote, i) =>
-      check(`sourceReferences.${field}[${i}]`, quote),
+      check(
+        format === "inline"
+          ? `${field}[${i}].quote`
+          : `sourceReferences.${field}[${i}]`,
+        quote,
+      ),
     );
   }
   candidate.orderAliases?.forEach(({ value }, i) =>

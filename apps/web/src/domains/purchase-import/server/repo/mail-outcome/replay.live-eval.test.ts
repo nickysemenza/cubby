@@ -1397,12 +1397,6 @@ describe("isolated Mail coordinator replay", () => {
                                       : "Order SYN-1001",
                                   orderedAt: "placed September 20, 2026",
                                   printedGrandTotal: "Order total: $22.89",
-                                  lines: [
-                                    "1 x Synthetic ceramic mug: $12.00",
-                                    "2 x Synthetic tea towel at $4.50: $9.00",
-                                    "Sales tax: $1.89",
-                                  ],
-                                  payments: [],
                                 },
                                 orderedAt: "2026-09-20",
                                 merchant: "Synthetic Shop",
@@ -1410,6 +1404,7 @@ describe("isolated Mail coordinator replay", () => {
                                 printedGrandTotal: 22.89,
                                 lines: [
                                   {
+                                    quote: "1 x Synthetic ceramic mug: $12.00",
                                     title: "Synthetic ceramic mug",
                                     amount: 12,
                                     quantity: 1,
@@ -1417,6 +1412,8 @@ describe("isolated Mail coordinator replay", () => {
                                     costType: "tools",
                                   },
                                   {
+                                    quote:
+                                      "2 x Synthetic tea towel at $4.50: $9.00",
                                     title: "Synthetic tea towel",
                                     amount: 9,
                                     quantity: 2,
@@ -1424,6 +1421,7 @@ describe("isolated Mail coordinator replay", () => {
                                     costType: "materials",
                                   },
                                   {
+                                    quote: "Sales tax: $1.89",
                                     title: "Sales tax",
                                     amount: 1.89,
                                     lineKind: "tax",

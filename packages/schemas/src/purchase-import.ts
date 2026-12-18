@@ -409,6 +409,44 @@ export function withoutBrowserReviewHold(
   return rest;
 }
 
+// Collect the evidence once, next to the fact it supports. The writer and
+// retained proposal digest still use ordered arrays of literal excerpts.
+const quote = extractionQuote.describe(
+  "One verbatim contiguous Email excerpt for this row, including the printed quantity and amount where present.",
+);
+const citedCandidate = extractedOrderCandidate
+  .extend({
+    sourceReferences: orderSourceReferences
+      .omit({ lines: true, payments: true })
+      .strict(),
+    lines: z.array(extractedPurchaseLine.extend({ quote })).max(500),
+    payments: z.array(extractedPaymentEvidence.extend({ quote })).max(100),
+  })
+  .transform((candidate) => ({
+    ...candidate,
+    sourceReferences: {
+      ...candidate.sourceReferences,
+      lines: candidate.lines.map((line) => line.quote),
+      payments: candidate.payments.map((payment) => payment.quote),
+    },
+    lines: candidate.lines.map(({ quote: _quote, ...line }) => line),
+    payments: candidate.payments.map(
+      ({ quote: _quote, ...payment }) => payment,
+    ),
+  }));
+
+// A queued turn may predate inline quotes. Never discard one of two
+// competing representations by letting an object parser strip it.
+const retainedCandidate = extractedOrderCandidate.extend({
+  sourceReferences: orderSourceReferences,
+  lines: z
+    .array(extractedPurchaseLine.extend({ quote: z.never().optional() }))
+    .max(500),
+  payments: z
+    .array(extractedPaymentEvidence.extend({ quote: z.never().optional() }))
+    .max(100),
+});
+
 /**
  * The agent-facing spelling of `importExtractionOutcome`: one candidate beside
  * status, reason and detail, so the candidate schema is advertised once instead
@@ -416,23 +454,26 @@ export function withoutBrowserReviewHold(
  * union's refinements are unchanged. It avoids `$ref` because the Anthropic
  * adapter copies only root properties.
  */
-export const importExtractionAgentInput = z
-  .object({
-    status: z.enum(["ready", "needs_review", "unreadable"]),
-    candidate: extractedOrderCandidate
-      .extend({ sourceReferences: orderSourceReferences })
-      .optional()
-      .describe("Required unless status is unreadable and nothing was read."),
-    reason: importExtractionReviewReason
-      .optional()
-      .describe("Required when status is needs_review."),
-    detail: z
-      .string()
-      .trim()
-      .min(1)
-      .max(2_000)
-      .optional()
-      .describe("Required when status is needs_review or unreadable."),
+export const importExtractionAgentFields = z.object({
+  status: z.enum(["ready", "needs_review", "unreadable"]),
+  candidate: citedCandidate
+    .optional()
+    .describe("Required unless status is unreadable and nothing was read."),
+  reason: importExtractionReviewReason
+    .optional()
+    .describe("Required when status is needs_review."),
+  detail: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2_000)
+    .optional()
+    .describe("Required when status is needs_review or unreadable."),
+});
+
+export const importExtractionAgentInput = importExtractionAgentFields
+  .extend({
+    candidate: z.union([citedCandidate, retainedCandidate]).optional(),
   })
   .transform(
     (value) =>

@@ -1,5 +1,6 @@
 import {
   extractedMailOrderInput,
+  extractedMailOrderParameters,
   extractionSourceDigestFields,
 } from "@cubby/schemas/extracted-order";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
@@ -66,13 +67,57 @@ function nestedValue<S extends z.ZodType>(
   }
 }
 
-/** Pi supplies source facts once; code owns IDs, preparation and publication. */
+// The claim returns the persisted proposal for exact replay. Pi validates
+// model calls before admission, so move only complete, unambiguous lists
+// back onto their rows here. Leave the original untouched for retries.
+const retainedRows = z.array(z.looseObject({ quote: z.never().optional() }));
+const retainedCall = z.looseObject({
+  extraction: z.looseObject({
+    candidate: z.looseObject({
+      sourceReferences: z.looseObject({
+        lines: z.array(z.string()),
+        payments: z.array(z.string()),
+      }),
+      lines: retainedRows,
+      payments: retainedRows,
+    }),
+  }),
+});
+function prepareMailArguments(raw: unknown) {
+  const call = retainedCall.safeParse(raw).data;
+  if (!call) return raw;
+  const { extraction } = call;
+  const { candidate } = extraction;
+  const { lines, payments, ...sourceReferences } = candidate.sourceReferences;
+  if (
+    lines.length !== candidate.lines.length ||
+    payments.length !== candidate.payments.length
+  )
+    throw new Error("Supply one quote per retained line and payment.");
+  return {
+    ...call,
+    extraction: {
+      ...extraction,
+      candidate: {
+        ...candidate,
+        sourceReferences,
+        lines: candidate.lines.map((line, i) => ({ ...line, quote: lines[i] })),
+        payments: candidate.payments.map((payment, i) => ({
+          ...payment,
+          quote: payments[i],
+        })),
+      },
+    },
+  };
+}
+
+/** Pi supplies source facts once. Cubby assigns IDs and prepares and publishes the order. */
 export function importExtractedOrderTool(
   runId: string,
   ordinaryEvidence: () => (MailAttemptEvidence & { text: string }) | undefined,
 ) {
   const { $schema: _inputDialect, ...parameters } = z.toJSONSchema(
-    extractedMailOrderInput,
+    extractedMailOrderParameters,
     {
       target: "draft-7",
       io: "input",
@@ -84,8 +129,9 @@ export function importExtractedOrderTool(
   return defineTool({
     name: EXTRACT_ORDER_TOOL,
     description:
-      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences (each string one verbatim contiguous Email substring — line breaks/whitespace are normalized, so never add ':', ',' or ';', skip intervening lines, or join separate sections), and products in line order. Pair every candidate line (including tax and fees) with one sourceReferences.lines quote. Keep subtotal and total out of that list unless submitted as lines. Omit products only to defer decisions to preparation. Never assert distinctFrom. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. Other incomplete evidence stays incomplete. A needs_resolution result spends one extraction attempt. Call mcp__cubby__purchase_import action commit with input {prepareOperationId: preparation.operationId, defaultTrade, resolutions: [{stableLineId, resolution}]}. Include exactly the lines requiring resolution. Omit stableOrderId and _runExecution. Cubby binds the receipt and advances after success. Never repeat extraction for those decisions. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. If the preparation receipt exceeds the size limit, retain the original for review without retrying it. For other operation_error results at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
+      "Import one ordinary order Email in one call: provide the exact extraction, candidate.sourceReferences (each string one verbatim contiguous Email substring — line breaks/whitespace are normalized, so never add ':', ',' or ';', skip intervening lines, or join separate sections), and products in line order. Put a verbatim quote on every line (including tax and fees) and payment. Only orderId, orderedAt and printedGrandTotal go in sourceReferences. Omit products only to defer decisions to preparation. Never assert distinctFrom. Cubby generates stable operation/line IDs and uses its normal prepare/commit writers. A ready extraction books priced item lines. A USD confirmation that prints its total and item names but no item prices is needs_review with reason unpriced_itemization and null line amounts: Cubby books the printed total as one aggregate Expense beside unpriced item lines, with no review finding; never price an item from the total. Other incomplete evidence stays incomplete. A needs_resolution result spends one extraction attempt. Call mcp__cubby__purchase_import action commit with input {prepareOperationId: preparation.operationId, defaultTrade, resolutions: [{stableLineId, resolution}]}. Include exactly the lines requiring resolution. Omit stableOrderId and _runExecution. Cubby binds the receipt and advances after success. Never repeat extraction for those decisions. On writer_refusal, change the refused extraction or Product decision; do not resubmit identical input. A commit refusal can reuse its preparation with a repaired Product decision. If the preparation receipt exceeds the size limit, retain the original for review without retrying it. For other operation_error results at prepare, no money was written: retry identical input. At commit the outcome is unknown: replay identical input to recover its durable result before changing it.",
     parameters,
+    prepareArguments: prepareMailArguments,
     structuredOutputSchema: resultSchema,
     replay: "safe",
     outputLimits: {
@@ -117,13 +163,18 @@ export function importExtractedOrderTool(
         };
       };
       const parsed = extractedMailOrderInput.safeParse(raw);
-      if (!parsed.success)
+      if (!parsed.success) {
+        // A union failure includes both wire formats. Show the model the
+        // failing field in the format it was asked to submit.
+        const issue =
+          extractedMailOrderParameters.safeParse(raw).error ?? parsed.error;
         return finish({
           kind: "incomplete",
-          reason: parsed.error.issues
+          reason: issue.issues
             .map(({ path, message }) => `${path.join(".")}: ${message}`)
             .join("\n"),
         });
+      }
       const args = parsed.data;
       const claimed = ordinaryEvidence();
       if (
@@ -150,7 +201,7 @@ export function importExtractedOrderTool(
             "Resolve the Email with its precise evidence gap; incomplete extraction does not establish priced itemization or a printed total with unpriced items.",
         });
       const candidate = args.extraction.candidate;
-      const issue = orderCitationError(candidate, claimed.text);
+      const issue = orderCitationError(candidate, claimed.text, "inline");
       if (issue) return finish({ kind: "incomplete", reason: issue });
       // Writer operation IDs belong to this Run; canonical source identity
       // preserves earlier effects when identical facts replay in a successor.

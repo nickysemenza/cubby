@@ -602,7 +602,17 @@ describe("Mail decisions on one prepared order", () => {
         {
           action: "commit",
           outputSchema,
-          inputSchema: { required: ["prepareOperationId", "resolutions"] },
+          inputSchema: {
+            required: ["prepareOperationId", "resolutions"],
+            properties: {
+              resolutions: {
+                items: {
+                  properties: { stableOrderId: { type: "string" } },
+                  required: ["stableLineId", "resolution"],
+                },
+              },
+            },
+          },
         },
       ],
     });
@@ -706,6 +716,24 @@ describe("Mail decisions on one prepared order", () => {
     const { next, commit } = peer([order], "conflict");
     await commit();
     expect(next).not.toHaveBeenCalled();
+  });
+  it("leaves explicit and partially keyed requests to the canonical writer", async () => {
+    for (const count of [1, 2]) {
+      const { commit, calls, next } = peer();
+      const payload = {
+        ...input,
+        resolutions: input.resolutions.map((row, i) =>
+          i < count ? { ...row, stableOrderId: order.stableOrderId } : row,
+        ),
+      };
+      await commit(payload);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        name: "purchase_import",
+        args: { input: payload },
+      });
+      expect(next).not.toHaveBeenCalled();
+    }
   });
   it("refuses multiple orders, missing lines and duplicate lines before the writer", async () => {
     for (const [orders, resolutions] of [

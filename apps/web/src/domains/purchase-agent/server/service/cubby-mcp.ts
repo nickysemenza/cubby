@@ -452,7 +452,9 @@ const lineDecisions = z.strictObject({
   defaultTrade: commitFields.defaultTrade,
   resolutions: z
     .array(
-      commitFields.resolutions.element.omit({ stableOrderId: true }).strict(),
+      commitFields.resolutions.element
+        .partial({ stableOrderId: true })
+        .strict(),
     )
     .min(1)
     .max(500),
@@ -529,7 +531,12 @@ function compactCommit(tool: string, args: JsonObject) {
   if (!isJsonObject(args.input)) return;
   const { _runExecution: nested, ...payload } = args.input;
   const input = lineDecisions.safeParse(payload).data;
-  if (!input) return;
+  // Explicit order keys always go to the canonical writer, even for a mixed request.
+  if (
+    !input ||
+    input.resolutions.some((row) => row.stableOrderId !== undefined)
+  )
+    return;
   const { action, input: _raw, ...rest } = args;
   // A preparation ID already names a different immutable operation. Treat
   // that exact echo as omitted, preserving every distinct commit retry ID.
