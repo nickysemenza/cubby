@@ -378,6 +378,7 @@ export function RecipeLineChoiceControls({
       decisions,
     );
     return found.length > 0 ? found : [linePath];
+    // oxlint-disable-next-line react/preserve-manual-memoization -- React Compiler assumes buildOptionChips may mutate subDefault (source of subRecipeId); it only reads it.
   }, [subRecipeId, rootRecipe, recipeMap, decisions, linePath]);
 
   const hasOptionChips =

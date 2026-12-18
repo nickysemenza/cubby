@@ -590,6 +590,7 @@ export function RunTelemetryDeck({
   });
 
   const [clockLocked, setClockLocked] = useState(true);
+  const [mountedAt] = useState(Date.now);
   const [cursorMs, setCursorMs] = useState<number | null>(null);
   const [centerMode, setCenterMode] = useState<DeckCenterMode>("table");
   const [filter, setFilter] = useState<TraceFilter>("all");
@@ -627,7 +628,7 @@ export function RunTelemetryDeck({
     return true;
   });
 
-  const runStartMs = data.run ? Date.parse(data.run.startedAt) : Date.now();
+  const runStartMs = data.run ? Date.parse(data.run.startedAt) : mountedAt;
   const denseRows = useMemo(
     () => buildDenseRows(data.messages, runStartMs, filter),
     [data.messages, runStartMs, filter],

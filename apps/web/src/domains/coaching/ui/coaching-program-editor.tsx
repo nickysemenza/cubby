@@ -388,7 +388,7 @@ export function CoachingProgramEditor({
     const signedRate =
       goalKind === "lose" ? -rate : goalKind === "gain" ? rate : 0;
 
-    let avgKcal: number | null = null;
+    let avgKcal: number;
     if (
       coachingMode === "manual" &&
       Number.isFinite(parsedManual) &&

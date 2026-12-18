@@ -279,7 +279,8 @@ function AttemptDetail({
   );
   const replaying = replayUrl.isPending || replayLink.isPending;
   const attempt = data?.attempt;
-  const now = useDisplayNow() ?? Date.now();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
 
   return (
     <SidePanel
@@ -427,7 +428,8 @@ function AttemptLogTable({
   onReplayed: (probe: WebFetchProbeOut) => void;
   toolbar: React.ReactNode;
 }) {
-  const now = useDisplayNow() ?? Date.now();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<WebFetchAttemptSummary>((add) => {

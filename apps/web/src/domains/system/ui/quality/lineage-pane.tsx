@@ -1,8 +1,10 @@
 import type { RecipeCoveragePage } from "@cubby/schemas/observability";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
+import { useState } from "react";
 
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
@@ -254,7 +256,9 @@ function RecipeCoverage({
   revision: string | null;
   quietHours: boolean;
 }) {
-  const clientQuiet = quietHours || Boolean(quietHoursEnd(new Date()));
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
+  const clientQuiet = quietHours || Boolean(quietHoursEnd(new Date(now)));
   const read = useQuery({
     queryKey: [...observability.recipeCoverage.queryKey({}), revision],
     enabled: !clientQuiet,

@@ -9,6 +9,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { ReportBlocks } from "~/entity/entity-detail/report-slot";
 import { useEntityMetadata } from "~/entity/metadata";
 import { runDetail } from "~/integrations/tanstack-query/generated/domains/runDetail.gen";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { runPlanBlocks } from "~/lib/run-plan";
 import {
@@ -111,8 +112,10 @@ function useRunDetail(record: RunOut) {
     ...runDetail.steps.queryOptions({ runId: record.id }),
     refetchInterval: polling,
   });
+  // The steps poll keeps live elapsed times fresh between minute ticks.
+  const now = Math.max(useDisplayNow() ?? 0, steps.dataUpdatedAt);
   const overview = steps.data
-    ? runOverview(steps.data, undefined, Date.now(), steps.data.input)
+    ? runOverview(steps.data, undefined, now, steps.data.input)
     : null;
   const families = [
     ...new Set(

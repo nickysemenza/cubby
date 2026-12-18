@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import type { Icon } from "~/ui/icon";
 import { ActiveEnergyIcon } from "~/ui/icons/active-energy.gen";
@@ -150,6 +151,8 @@ function ArchiveForMember({
   const [showAll, setShowAll] = useState(false);
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string>();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   if (status.isError)
     return (
       <Row gap="sm">
@@ -279,7 +282,7 @@ function ArchiveForMember({
                       ? check.checkedAt
                       : record?.checkedAt;
                   const stale =
-                    checkedAt && Date.now() - Date.parse(checkedAt) > 86400000;
+                    checkedAt && now - Date.parse(checkedAt) > 86400000;
                   const Icon = healthMeasurementIcon(type);
                   return (
                     <button

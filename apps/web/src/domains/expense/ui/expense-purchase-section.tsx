@@ -97,16 +97,17 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
     operations.chargeContext(expense.id),
   );
   const others = data?.siblings ?? NO_OTHER_EXPENSES;
+  const purchase = data?.purchase;
   const imageRefs = useMemo(
     () => [
-      ...(data?.purchase
-        ? [{ entityKind: "purchase" as const, entityId: data.purchase.id }]
+      ...(purchase
+        ? [{ entityKind: "purchase" as const, entityId: purchase.id }]
         : []),
-      ...(data?.purchase.purchaserId
+      ...(purchase?.purchaserId
         ? [
             {
               entityKind: "ledgerParty" as const,
-              entityId: data.purchase.purchaserId,
+              entityId: purchase.purchaserId,
             },
           ]
         : []),
@@ -119,7 +120,7 @@ export const ExpensePurchaseSection: FC<ExpensePurchaseSectionProps> = ({
         ),
       ]),
     ],
-    [data?.purchase, others],
+    [purchase, others],
   );
   const displayImages = useEntityDisplayImages(imageRefs);
 

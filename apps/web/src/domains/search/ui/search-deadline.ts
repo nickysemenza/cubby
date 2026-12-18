@@ -8,6 +8,14 @@ export class SearchDeadlineError extends Error {
   }
 }
 
+/** Abort reasons are Errors in practice (DOMException, SearchDeadlineError). */
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error
+    ? reason
+    : new Error("Search was aborted.", { cause: reason });
+}
+
 export async function withSearchDeadline<T>(
   signal: AbortSignal,
   run: (signal: AbortSignal) => Promise<T>,
@@ -18,8 +26,8 @@ export async function withSearchDeadline<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(combined.reason);
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(abortReason(combined));
       if (combined.aborted) onAbort();
       else combined.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(

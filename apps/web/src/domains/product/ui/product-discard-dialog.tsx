@@ -27,7 +27,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { type FC, useEffect, useId, useMemo } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { DiscardLineFields } from "~/domains/inventory/ui/discard-line-fields";
@@ -180,10 +180,10 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     [entries],
   );
 
-  const adjustInventory = form.watch("adjustInventory");
-  const inventoryEntryId = form.watch("inventoryEntryId");
-  const quantity = form.watch("quantity");
-  const trade = form.watch("trade");
+  const [adjustInventory, inventoryEntryId, quantity, trade] = useWatch({
+    control: form.control,
+    name: ["adjustInventory", "inventoryEntryId", "quantity", "trade"],
+  });
   const {
     selectedEntry,
     warning,

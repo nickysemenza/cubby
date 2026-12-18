@@ -6,6 +6,7 @@ import { EntityIntegrityTab } from "~/entity/platform/entity-integrity-tab";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { quietHoursEnd } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { Facts } from "~/ui/domain/facts";
@@ -217,6 +218,8 @@ export function QualityPage({
   view?: QualityView;
   onViewChange: (view: QualityView) => void;
 }) {
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const queryClient = useQueryClient();
   const read = useQuery(
     observability.qualityOverview.queryOptions({ preferSnapshot: true }),
@@ -231,7 +234,7 @@ export function QualityPage({
       ),
   });
   const overview = read.data;
-  const clientQuietHours = Boolean(quietHoursEnd(new Date()));
+  const clientQuietHours = Boolean(quietHoursEnd(new Date(now)));
   const quietHours = Boolean(
     overview?.meta.nightMode ||
     overview?.meta.quietHoursActive ||

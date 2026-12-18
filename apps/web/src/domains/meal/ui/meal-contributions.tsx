@@ -479,7 +479,7 @@ export function MealMacroInline({
       : rows.map(({ measure, short, estimate }) => {
           const { text, spoken } = mealMeasureText(estimate, measure);
           return {
-            key: measure as string,
+            key: measure,
             text: short ? `${short} ${text}` : text,
             spoken: `${MEAL_MEASURES[measure].label}. ${spoken}.`,
           };

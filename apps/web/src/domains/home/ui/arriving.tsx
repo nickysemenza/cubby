@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ReceiveExpenseDialog } from "~/domains/expense/ui/receive-expense-dialog";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
@@ -301,11 +302,13 @@ export function ReceiveArrival({
  */
 export function Arriving() {
   const pulse = useHouseholdPulse();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const arriving = pulse.data?.data?.arriving ?? [];
   if (arriving.length === 0) return null;
-  const referenceDay = pulse.data?.meta.computedAt
-    ? householdLocalDate(new Date(pulse.data.meta.computedAt))
-    : householdLocalDate(new Date());
+  const referenceDay = householdLocalDate(
+    new Date(pulse.data?.meta.computedAt ?? now),
+  );
 
   return (
     <HomeCard>

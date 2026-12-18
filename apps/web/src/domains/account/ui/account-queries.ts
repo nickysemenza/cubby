@@ -17,8 +17,7 @@ export async function unwrapAuth<T>(
     throw new Error(result.error.message || "Account request failed", {
       cause: result.error,
     });
-  // SAFETY: Better Auth's result union pairs a null error with present data.
-  return result.data as T;
+  return result.data;
 }
 
 export const authAccountsQuery = queryOptions({

@@ -127,16 +127,18 @@ export function MailImportSettings() {
             className: "font-mono tabular-nums",
           });
         }
-        facts.push({
-          label: "Vendor backfill",
-          value: `${formatCount(mailbox.searches.vendors.completed)} / ${formatCount(mailbox.searches.vendors.total)}`,
-          className: "font-mono tabular-nums",
-        });
-        facts.push({
-          label: "Charge searches",
-          value: `${formatCount(mailbox.searches.charges.completed)} / ${formatCount(mailbox.searches.charges.total)}`,
-          className: "font-mono tabular-nums",
-        });
+        facts.push(
+          {
+            label: "Vendor backfill",
+            value: `${formatCount(mailbox.searches.vendors.completed)} / ${formatCount(mailbox.searches.vendors.total)}`,
+            className: "font-mono tabular-nums",
+          },
+          {
+            label: "Charge searches",
+            value: `${formatCount(mailbox.searches.charges.completed)} / ${formatCount(mailbox.searches.charges.total)}`,
+            className: "font-mono tabular-nums",
+          },
+        );
         if (mailbox.searches.inProgress) {
           facts.push({
             label: "Current query",

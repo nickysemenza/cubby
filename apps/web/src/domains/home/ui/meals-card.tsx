@@ -24,6 +24,9 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeList, HomeRow, HomeRowsLoading, TodaySection } from "./home-list";
 
+/** Home rows paint no column header, so names keep their entity icons. */
+const UNLINKED_DENSE_CELL = { linksTo: null };
+
 interface TodayMealsOperations {
   upcomingSummary: typeof meal.upcomingSummary;
 }
@@ -123,7 +126,7 @@ function TodayMealsContent({
             .slice(0, MEAL_ROWS)
             .map((item) => ({ entityKind: "meal", entityId: item.id }))}
         >
-          <DenseCellContext.Provider value={{ linksTo: null }}>
+          <DenseCellContext.Provider value={UNLINKED_DENSE_CELL}>
             <HomeList label="Meals ahead">
               {meals.slice(0, MEAL_ROWS).map((item) => {
                 const mealType = fieldValueOf(item.fields.mealType);

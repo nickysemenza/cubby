@@ -3,7 +3,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
-import { type CSSProperties, type ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 
 import {
   useEventCalendar,
@@ -22,6 +22,7 @@ import type {
   EventCalendarDensity,
   EventCalendarSegment,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-types";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 
 /**
  * Standardized drag-ghost surface treatment, shared by Month and Week. One
@@ -83,6 +84,8 @@ function EventCalendarEvent<TData = unknown>({
   const { settings } = instance;
   const occurrence = segment.occurrence;
   const event = occurrence.event;
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
 
   const isDraggingRaw = useEventCalendarSelector<TData, boolean>(
     (state) => state.drag?.occurrence.key === occurrence.key,
@@ -137,7 +140,7 @@ function EventCalendarEvent<TData = unknown>({
     "data-selected": isSelected || undefined,
     "data-dragging": isDragging || undefined,
     "data-preview": preview || undefined,
-    "data-past": occurrence.end.getTime() < Date.now() || undefined,
+    "data-past": occurrence.end.getTime() < now || undefined,
     title: preview ? undefined : label,
     "aria-label":
       settings.i18n.functions.formatEventAriaLabel?.(

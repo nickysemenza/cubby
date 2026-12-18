@@ -91,9 +91,11 @@ function InlineScaleControl({
   onCommit: (next: number) => void;
 }) {
   const [draft, setDraft] = useState(String(scale));
-  useEffect(() => {
+  const [draftScale, setDraftScale] = useState(scale);
+  if (draftScale !== scale) {
+    setDraftScale(scale);
     setDraft(String(scale));
-  }, [scale]);
+  }
 
   const commitValue = (next: number | null) => {
     if (

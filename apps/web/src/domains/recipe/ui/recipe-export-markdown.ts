@@ -103,8 +103,10 @@ const matrixMarkdown = (tree: RecipeTreeNode): string => {
     ...components.map((c) => c.recipe.name),
     "Total",
   ];
-  lines.push(`| ${header.join(" | ")} |`);
-  lines.push(`| ${header.map(() => "---").join(" | ")} |`);
+  lines.push(
+    `| ${header.join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
+  );
   for (const row of rows) {
     const cells = components.map((c) => {
       const g = row.byComponent.get(c.recipe.id);

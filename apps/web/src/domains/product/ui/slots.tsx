@@ -39,10 +39,10 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
     () =>
       getAllUnitMappingsFromProduct({
         ...product,
-        food: fieldValueOf(product.fields.food),
-        price: fieldValueOf(product.fields.price),
+        food: effectiveProductFood,
+        price: effectiveProductPrice,
       }),
-    [product],
+    [product, effectiveProductFood, effectiveProductPrice],
   );
   const labelNutrition: ProductLabelNutrition | null = product.labelNutrition;
   const usdaNutritionInfo = effectiveProductFood?.nutritionInfo ?? null;

@@ -11,11 +11,14 @@ import { RunActivity } from "./run-activity";
  * `reportSlots`): progress, targets, findings, transcript, AI usage. Changes keep the audit list's field diffs. The record's status
  * rides along so the page refreshes the Run when the report read a newer one.
  */
-const runReport =
-  (slot: Extract<ReportSlot, `run.${string}`>): DetailSlotComponent<"run"> =>
-  ({ record }: { record: RunOut }) => (
+const runReport = (
+  slot: Extract<ReportSlot, `run.${string}`>,
+): DetailSlotComponent<"run"> => {
+  const RunReportSlot = ({ record }: { record: RunOut }) => (
     <EntityReportSlot slot={slot} id={record.id} status={record.status} />
   );
+  return RunReportSlot;
+};
 
 export const runReportSlots = {
   results: runReport("run.results"),

@@ -32,7 +32,12 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type FC, useEffect } from "react";
-import { FormProvider, useFieldArray, useForm } from "react-hook-form";
+import {
+  FormProvider,
+  useFieldArray,
+  useForm,
+  useWatch,
+} from "react-hook-form";
 import { z } from "zod";
 
 import {
@@ -142,7 +147,9 @@ export const ProductBulkAddToInventoryDialog: FC<
   }, [selectionKey, open, form]);
 
   const locationId =
-    locationShortcode.safeParse(form.watch("location")).data ?? null;
+    locationShortcode.safeParse(
+      useWatch({ control: form.control, name: "location" }),
+    ).data ?? null;
 
   // Only a single product needs its valuation/default-amount preview. Bulk selections read
   // exact stock slots through the shared list, completing pages before disclosing merges.

@@ -28,7 +28,7 @@ import {
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState, type FC } from "react";
-import { FormProvider, useForm } from "react-hook-form";
+import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
@@ -152,8 +152,10 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
       createAmount: { value: defaultQuantity, unit: defaultUnit },
     },
   });
-  const locationId = locationShortcode.safeParse(form.watch("location")).data;
-  const addQuantity = form.watch("addQuantity");
+  const locationId = locationShortcode.safeParse(
+    useWatch({ control: form.control, name: "location" }),
+  ).data;
+  const addQuantity = useWatch({ control: form.control, name: "addQuantity" });
 
   const receive = useActionMutation({
     mutationFn: inventoryOperations.receiveExpense.mutationOptions,
