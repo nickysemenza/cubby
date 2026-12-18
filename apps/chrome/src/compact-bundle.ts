@@ -123,7 +123,18 @@ type OrderReferenceCounts = {
   changedQuery: number;
   excluded: number;
 };
+type PairingStop =
+  | "scope"
+  | "query"
+  | "interaction"
+  | "unsafe"
+  | "action"
+  | "noLabel"
+  | "multipleIds"
+  | "mismatch"
+  | "unselectedRow";
 export type NavigationDiagnostics = {
+  unpaired?: Partial<Record<PairingStop, number>>;
   orderReferences?: OrderReferenceCounts;
   anchors: number;
   hidden: number;
@@ -914,6 +925,7 @@ export function compactPageBundle(limits: {
   const dispositions = counts
     ? new Map<Element, Exclude<keyof OrderReferenceCounts, "printed">>()
     : undefined;
+  const pairingStops = counts ? new WeakMap<Element, PairingStop>() : undefined;
   const countOrderReferences = (text: string) => {
     if (!counts || !dispositions) return;
     const ids = new Set(labeledOrderIds(text).map((id) => id.toUpperCase()));
@@ -934,8 +946,15 @@ export function compactPageBundle(limits: {
       if (
         url.pathname.split("/").some(matches) ||
         [...url.searchParams.values()].some(matches)
-      )
+      ) {
         refs[reason]++;
+        const stop = pairingStops?.get(anchor);
+        if (stop && reason === "otherOrigin") {
+          counts.unpaired ??= {};
+          const unpaired = counts.unpaired;
+          unpaired[stop] = (unpaired[stop] ?? 0) + 1;
+        }
+      }
     }
     counts.orderReferences = refs;
   };
@@ -1045,12 +1064,10 @@ export function compactPageBundle(limits: {
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
-      if (
-        parsed.origin !== location.origin &&
-        text &&
-        !anchor.closest(SITE_CHROME)
-      ) {
+      if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
+        if (product && parsed.origin === location.origin) link.product = true;
         details.set(href, link);
+        links.delete(href);
         navigation.add(href);
         continue;
       }
@@ -1080,20 +1097,38 @@ export function compactPageBundle(limits: {
         links.set(href, link);
       }
     }
-    const menuLinks: BundleLink[] = [];
-    for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
-      for (const entries of menus.values()) {
-        const entry = entries[row];
-        if (entry) menuLinks.push(entry);
-        if (menuLinks.length === 10) break;
+    const rankNavigation = () => {
+      const menuLinks: BundleLink[] = [];
+      for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
+        for (const entries of menus.values()) {
+          const entry = entries[row];
+          if (entry) menuLinks.push(entry);
+          if (menuLinks.length === 10) break;
+        }
       }
-    }
-    const ranked = [
-      ...menuLinks,
-      ...pages.values(),
-      ...details.values(),
-      ...links.values(),
-    ].slice(0, 50);
+      // The command sends only the first 40 links. Keep a path out of
+      // each landmark and a page continuation before the order rows.
+      // Additional menu entries and page numbers can follow those rows.
+      const pagination = [...pages.values()];
+      const navigationLinks = [...menuLinks, ...pagination];
+      const continuation =
+        pagination.find((link) =>
+          sources.get(link)?.matches('[rel~="next"]'),
+        ) ?? pagination[0];
+      const priority = new Set(menuLinks.slice(0, menus.size));
+      if (continuation) priority.add(continuation);
+      return [
+        ...(details.size
+          ? [
+              ...priority,
+              ...details.values(),
+              ...navigationLinks.filter((link) => !priority.has(link)),
+            ]
+          : navigationLinks),
+        ...links.values(),
+      ].slice(0, 50);
+    };
+    const ranked = rankNavigation();
     for (const link of ranked) {
       const anchor = sources.get(link)!;
       selectedAnchors.set(anchor, link);
@@ -2760,21 +2795,76 @@ export function compactPageBundle(limits: {
     return [...pairs.values()].slice(0, 100);
   };
 
-  const siblingOrderLink = (anchor: HTMLAnchorElement, url: URL) => {
+  const siblingOrderStop = (
+    anchor: HTMLAnchorElement,
+    url: URL,
+  ): PairingStop | null => {
     const domain = limits.orderLinkDomain;
-    if (!domain || location.hostname.replace(/^www\./u, "") !== domain)
-      return false;
+    if (
+      !domain ||
+      location.hostname.replace(/^www\./u, "") !== domain ||
+      !url.hostname.endsWith("." + domain) ||
+      url.port
+    )
+      return "scope";
     const params = url.searchParams;
-    return (
-      url.hostname.endsWith("." + domain) &&
-      !url.port &&
-      params.getAll("orderId").length === 1 &&
-      params.size === (params.has("purchaseOrderId") ? 2 : 1) &&
-      safeUrl(url.href) === url.href &&
-      navigationVisible(anchor) &&
-      !inactiveLink(anchor) &&
-      !anchor.closest("[onclick]")
+    if (
+      params.getAll("orderId").length !== 1 ||
+      params.size !== (params.has("purchaseOrderId") ? 2 : 1) ||
+      safeUrl(url.href) !== url.href
+    )
+      return "query";
+    if (
+      !navigationVisible(anchor) ||
+      inactiveLink(anchor) ||
+      anchor.closest("[onclick]")
+    )
+      return "interaction";
+    return null;
+  };
+
+  const orderLinkCandidate = (anchor: HTMLAnchorElement, here: string) => {
+    if (!visible(anchor)) return null;
+    let url: URL;
+    try {
+      url = new URL(anchor.getAttribute("href") ?? "", location.href);
+    } catch {
+      return null;
+    }
+    url.hash = "";
+    const sibling = url.origin !== location.origin;
+    if (sibling) {
+      const stop = siblingOrderStop(anchor, url);
+      if (stop) {
+        pairingStops?.set(anchor, stop);
+        return null;
+      }
+      pairingStops?.set(anchor, "unsafe");
+    }
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.pathname === "/" ||
+      /\.pdf$/iu.test(url.pathname) ||
+      url.origin + url.pathname + url.search === here ||
+      url.href.length > 2_000 ||
+      !readOnlyLink(url)
+    )
+      return null;
+    const label = clean(
+      [
+        walkText(anchor),
+        anchor.getAttribute("aria-label") ?? "",
+        anchor.getAttribute("title") ?? "",
+      ].join(" "),
     );
+    if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) {
+      if (sibling) pairingStops?.set(anchor, "action");
+      return null;
+    }
+    if (sibling) pairingStops?.set(anchor, "noLabel");
+    return { url, sibling, label };
   };
 
   const readOrderRows = (): BundleOrderRow[] => {
@@ -2785,35 +2875,9 @@ export function compactPageBundle(limits: {
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].slice(0, 2_000)) {
-      if (!visible(anchor)) continue;
-      let url: URL;
-      try {
-        url = new URL(anchor.getAttribute("href") ?? "", location.href);
-      } catch {
-        continue;
-      }
-      url.hash = "";
-      const sibling = url.origin !== location.origin;
-      if (sibling && !siblingOrderLink(anchor, url)) continue;
-      if (
-        url.protocol !== "https:" ||
-        url.username ||
-        url.password ||
-        url.pathname === "/" ||
-        /\.pdf$/iu.test(url.pathname) ||
-        url.origin + url.pathname + url.search === here ||
-        url.href.length > 2_000 ||
-        !readOnlyLink(url)
-      )
-        continue;
-      const label = clean(
-        [
-          walkText(anchor),
-          anchor.getAttribute("aria-label") ?? "",
-          anchor.getAttribute("title") ?? "",
-        ].join(" "),
-      );
-      if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
+      const candidate = orderLinkCandidate(anchor, here);
+      if (!candidate) continue;
+      const { url, sibling, label } = candidate;
       const isDetailPath = isOrderDetailUrl(url);
       const pathId = onListPath && !sibling ? detailPathOrderId(url) : null;
       let matched = false;
@@ -2832,6 +2896,7 @@ export function compactPageBundle(limits: {
               : [];
         if (!ids.length) continue;
         if (ids.length > 1) {
+          if (sibling) pairingStops?.set(anchor, "multipleIds");
           ambiguous.add(row);
           break;
         }
@@ -2839,8 +2904,11 @@ export function compactPageBundle(limits: {
         if (
           sibling &&
           (!labeled.length || url.searchParams.get("orderId") !== orderId)
-        )
+        ) {
+          pairingStops?.set(anchor, labeled.length ? "mismatch" : "noLabel");
           break;
+        }
+        if (sibling) pairingStops?.set(anchor, "unselectedRow");
         const entry = byRow.get(row) ?? { orderId, links: [] };
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({

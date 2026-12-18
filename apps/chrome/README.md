@@ -249,7 +249,10 @@ does not reset the three attempts per page or extend the approval.
   `selected` with `navigationLinkCount` for further filtering before Pi.
   When the text labels order numbers, `orderReferences` counts distinct
   printed numbers and visible links containing one as a whole path segment
-  or query value. Multiple links may refer to one order. These counts
+  or query value. Multiple links may refer to one order. For references
+  rejected as another origin, `unpaired` counts where the row checks
+  stopped. An unselected row matched the printed number but did not yield
+  a unique retained link. The counts omit destinations and labels. They
   cannot authorize a visit or associate a purchase.
   A zero count does not prove that an order is absent. On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
