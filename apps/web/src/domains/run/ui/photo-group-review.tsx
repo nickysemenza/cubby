@@ -90,10 +90,10 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-details";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
 import { Kbd } from "~/ui/primitives/kbd";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";

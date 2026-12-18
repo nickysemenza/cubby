@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Page } from "~/entity/page/page";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { MonogramTile } from "~/ui/domain/icon-tile";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
@@ -42,13 +43,6 @@ import {
   SidePanelSection,
 } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
-import {
-  DomainDot,
-  MonogramTile,
-  SunroomSheet,
-  type SunroomDomainTone,
-  Well,
-} from "~/ui/surfaces/sunroom";
 import { Toolbar } from "~/ui/surfaces/toolbar";
 import {
   AccountPlaceholder,
@@ -62,42 +56,6 @@ import {
   type SpecimenRenderers,
   StaticOverlay,
 } from "./specimen-kit";
-
-const DOMAINS: readonly SunroomDomainTone[] = [
-  "plan",
-  "cook",
-  "pantry",
-  "garden",
-  "house",
-  "purchases",
-  "finance",
-];
-
-function SunroomSpecimen() {
-  const f = useFixture();
-  return (
-    <div className="space-y-4">
-      <Demo label="SunroomSheet holding a Well" stack>
-        <SunroomSheet className="p-4">
-          <p className="text-sm font-medium break-words">{f.productName}</p>
-          <Well className="mt-3 p-3 text-xs break-words text-muted-foreground">
-            {f.locationPath}
-          </Well>
-        </SunroomSheet>
-      </Demo>
-      <Demo label="DomainDot and MonogramTile">
-        {DOMAINS.map((domain) => (
-          <span key={domain} className="inline-flex items-center gap-1.5">
-            <DomainDot domain={domain} />
-            <MonogramTile label={domain} domain={domain} />
-          </span>
-        ))}
-        <MonogramTile label={f.productName} size="xs" domain="pantry" />
-        <MonogramTile label={f.productName} size="md" domain="pantry" />
-      </Demo>
-    </div>
-  );
-}
 
 function PanelSpecimen() {
   const f = useFixture();
@@ -774,7 +732,6 @@ function PanelDrillSpecimen() {
 }
 
 export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
-  sunroom: SunroomSpecimen,
   panel: PanelSpecimen,
   section: SectionSpecimen,
   disclosure: DisclosureSpecimen,

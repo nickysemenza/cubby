@@ -58,9 +58,9 @@
 
 .record-card {
   min-width: 0;
-  border: 1px solid var(--border);
   border-radius: var(--brand-radius-sheet);
   background: var(--card);
+  box-shadow: var(--shadow-sheet);
   padding: var(--record-card-pad);
 }
 .record-card-heading {
@@ -214,9 +214,9 @@
   display: flex;
   min-width: 0;
   flex-direction: column;
-  border: 1px solid var(--border);
   border-radius: var(--brand-radius-sheet);
   background: var(--card);
+  box-shadow: var(--shadow-sheet);
 }
 .record-bands {
   display: contents;
@@ -569,9 +569,9 @@
 }
 .record-band-group {
   min-width: 0;
-  border: 1px solid var(--border);
   border-radius: var(--brand-radius-sheet);
   background: var(--card);
+  box-shadow: var(--shadow-sheet);
   scroll-margin-top: calc(var(--app-chrome-top) + 1rem);
 }
 .record-band-group:focus {
@@ -739,6 +739,7 @@
 }
 :root[data-hosted-workspace] :is(.record-card, .record-sheet) {
   border: 0;
+  box-shadow: none;
   border-radius: 0;
 }
 :root[data-hosted-workspace] .record-card {

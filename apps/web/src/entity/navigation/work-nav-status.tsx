@@ -6,8 +6,8 @@ import { machinery } from "~/integrations/tanstack-query/generated/domains/machi
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
+import { StageGlyph } from "~/ui/domain/state-badge";
 import { WarningIcon } from "~/ui/icons/warning.gen";
-import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { Badge } from "~/ui/primitives/badge";
 
 import {
@@ -162,7 +162,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
         {((status.stuck ?? 0) > 0 || status.stuckUnavailable) && !active ? (
           <WarningIcon aria-hidden className="size-3.5 text-warning-ink" />
         ) : (
-          <RunningPulse active={active} animate={false} />
+          <StageGlyph stage={active ? "working" : "ended"} />
         )}
       </Link>
     );
@@ -174,7 +174,7 @@ export function ShellWorkStatus({ variant }: { variant: "line" | "rail" }) {
         aria-label={`Background work: ${label}`}
         className="flex min-w-0 items-center gap-1.5 rounded-well font-mono tabular-nums hover:text-foreground"
       >
-        <RunningPulse active={active} animate={false} />
+        <StageGlyph stage={active ? "working" : "ended"} />
         <span className="min-w-0 truncate">
           {workPhrases({ ...status, stuck: 0 }).join(" · ")}
           {status.stuck ? (

@@ -12,13 +12,17 @@ import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { Facts, NotRecordedValue, AddFactValue } from "~/ui/domain/facts";
 import { FilterChipGroup } from "~/ui/domain/filter-chips";
-import { IconTile } from "~/ui/domain/icon-tile";
+import {
+  DomainDot,
+  IconTile,
+  MonogramTile,
+  type SunroomDomainTone,
+} from "~/ui/domain/icon-tile";
 import { Image, ImagePreviewCard } from "~/ui/domain/image";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
-import { KindTag } from "~/ui/domain/kind-tag";
 import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 import { MediaCover } from "~/ui/domain/media-cover";
-import { OptionGlyph } from "~/ui/domain/option-glyph";
+import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
 import { PersonAvatar, UnknownPersonValue } from "~/ui/domain/person-avatar";
 import {
   RecordDetail,
@@ -48,7 +52,6 @@ import { HandledIcon } from "~/ui/icons/handled.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { MonogramTile } from "~/ui/surfaces/sunroom";
 
 import { SAMPLE_IMAGE_URL, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
@@ -372,38 +375,35 @@ function FilterChipsSpecimen() {
   );
 }
 
-function KindTagSpecimen() {
-  return (
-    <Demo label="Kinds">
-      <KindTag option={{ label: "Receipt", glyph: "info" }} />
-      <KindTag option={{ label: "Return", glyph: "delete" }} />
-      <KindTag option={{ label: "Gift" }} />
-    </Demo>
-  );
-}
-
 function OptionGlyphSpecimen() {
   return (
-    <Demo label="Eager glyphs, tinted and inherited">
-      {(
-        [
-          "success",
-          "pending",
-          "info",
-          "search",
-          "unknown",
-          "error",
-          "failure",
-        ] as const
-      ).map((name, index) => (
-        <OptionGlyph
-          key={name}
-          name={name}
-          label={name}
-          color={index % 2 ? `var(--category-${index + 1})` : undefined}
-        />
-      ))}
-    </Demo>
+    <div className="space-y-3">
+      <Demo label="Eager glyphs, tinted and inherited">
+        {(
+          [
+            "success",
+            "pending",
+            "info",
+            "search",
+            "unknown",
+            "error",
+            "failure",
+          ] as const
+        ).map((name, index) => (
+          <OptionGlyph
+            key={name}
+            name={name}
+            label={name}
+            color={index % 2 ? `var(--category-${index + 1})` : undefined}
+          />
+        ))}
+      </Demo>
+      <Demo label="KindTag">
+        <KindTag option={{ label: "Receipt", glyph: "info" }} />
+        <KindTag option={{ label: "Return", glyph: "delete" }} />
+        <KindTag option={{ label: "Gift" }} />
+      </Demo>
+    </div>
   );
 }
 
@@ -433,15 +433,35 @@ function AttributeIconSpecimen() {
   );
 }
 
+const ICON_TILE_DOMAINS: readonly SunroomDomainTone[] = [
+  "plan",
+  "cook",
+  "pantry",
+  "garden",
+  "house",
+  "purchases",
+  "finance",
+];
+
 function IconTileSpecimen() {
   return (
-    <Demo label="Sizes">
-      {(["sm", "md", "lg"] as const).map((size) => (
-        <IconTile key={size} size={size}>
-          <ItemIcon />
-        </IconTile>
-      ))}
-    </Demo>
+    <div className="space-y-3">
+      <Demo label="Sizes">
+        {(["sm", "md", "lg"] as const).map((size) => (
+          <IconTile key={size} size={size}>
+            <ItemIcon />
+          </IconTile>
+        ))}
+      </Demo>
+      <Demo label="DomainDot and MonogramTile">
+        {ICON_TILE_DOMAINS.map((domain) => (
+          <span key={domain} className="inline-flex items-center gap-1.5">
+            <DomainDot domain={domain} />
+            <MonogramTile label={domain} domain={domain} />
+          </span>
+        ))}
+      </Demo>
+    </div>
   );
 }
 
@@ -724,7 +744,6 @@ export const domainSpecimens: SpecimenRenderers<"domain"> = {
   "key-numbers": KeyNumbersSpecimen,
   "chip-cluster": ChipClusterSpecimen,
   "filter-chips": FilterChipsSpecimen,
-  "kind-tag": KindTagSpecimen,
   "option-glyph": OptionGlyphSpecimen,
   "attribute-icon": AttributeIconSpecimen,
   "icon-tile": IconTileSpecimen,

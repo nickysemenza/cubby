@@ -7,11 +7,15 @@ import {
   FIELD_WAITING_LABEL,
 } from "@cubby/schemas/field-envelope-presentation";
 import { cn } from "cn";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { useDenseCell } from "~/ui/data-ink/stacked-value";
+import type { Icon } from "~/ui/icon";
 import { ComputedIcon } from "~/ui/icons/computed.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { InheritedIcon } from "~/ui/icons/inherited.gen";
 import { TimeIcon } from "~/ui/icons/time.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 
 /** Static missing-value element for detail and expanded surfaces. */
 export const WAITING_VALUE_NODE = (
@@ -99,6 +103,102 @@ export function FieldValueMark({
           </span>
         )
       ) : null}
+    </span>
+  );
+}
+
+/**
+ * Where a value came from, as one of four inline provenance chips:
+ * `Inherited`, `Cubby`, `Direct` and `Stale` (`conflict` aliases `stale`).
+ */
+export type ProvenanceKind =
+  | "inherited"
+  | "ai"
+  | "direct"
+  | "stale"
+  | "conflict";
+
+type GlyphKind = Exclude<ProvenanceKind, "conflict">;
+
+const PROVENANCE_GLYPH: Record<
+  GlyphKind,
+  { Icon: Icon; label: string; title: string; className: string }
+> = {
+  inherited: {
+    Icon: InheritedIcon,
+    label: "Inherited",
+    title: "Inherited from another record",
+    className: "bg-info-surface text-info",
+  },
+  ai: {
+    Icon: ComputedIcon,
+    label: "Cubby",
+    title: "Worked out by Cubby",
+    className: "bg-fill-2 text-foreground-secondary",
+  },
+  direct: {
+    Icon: EditIcon,
+    label: "Direct",
+    title: "Set on this record",
+    className: "bg-positive-surface text-positive",
+  },
+  stale: {
+    Icon: WarningIcon,
+    label: "Stale",
+    title: "Cubby's answer is out of date",
+    className: "bg-warning-surface text-warning-ink",
+  },
+};
+
+/**
+ * The glyph a field envelope earns, read from the server's decision; null
+ * while the value is still waiting. Clients never rerun precedence.
+ */
+export function provenanceKindOf(
+  envelope: ReadableFieldEnvelope | null | undefined,
+): ProvenanceKind | null {
+  if (!envelope || envelope.result.kind === "missing") return null;
+  if (
+    envelope.result.kind === "cached" &&
+    envelope.result.freshness === "stale"
+  )
+    return "stale";
+  switch (fieldDecisionOf(envelope)?.provenance?.kind) {
+    case "own":
+      return "direct";
+    case "inherited":
+    case "default":
+      return "inherited";
+    case "computed":
+    case "allocated":
+      return "ai";
+    default:
+      return null;
+  }
+}
+
+/** One crisp provenance chip; callers make it the What-If trigger. */
+export function ProvenanceGlyph({
+  kind,
+  className,
+  ...props
+}: ComponentPropsWithoutRef<"span"> & { kind: ProvenanceKind }) {
+  const resolved: GlyphKind = kind === "conflict" ? "stale" : kind;
+  const glyph = PROVENANCE_GLYPH[resolved];
+  return (
+    <span
+      data-slot="provenance-glyph"
+      data-provenance={resolved}
+      title={glyph.title}
+      className={cn(
+        "inline-flex h-4.5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-2xs leading-none font-medium whitespace-nowrap",
+        glyph.className,
+        className,
+      )}
+      {...props}
+    >
+      <glyph.Icon aria-hidden="true" className="size-3 shrink-0" />
+      {glyph.label}
     </span>
   );
 }

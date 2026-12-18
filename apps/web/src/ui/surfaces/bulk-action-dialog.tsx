@@ -7,7 +7,7 @@ import {
   ActionChip,
   ActionGlyph,
   type ActionOutcome,
-} from "~/ui/primitives/action-chip";
+} from "~/ui/primitives/badge";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 /**

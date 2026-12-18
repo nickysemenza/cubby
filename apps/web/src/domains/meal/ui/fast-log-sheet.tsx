@@ -91,7 +91,6 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { Well } from "~/ui/surfaces/sunroom";
 
 import {
   computeBudgetImpact,
@@ -1015,7 +1014,11 @@ function LiveBudgetImpactStrip({
     return null;
   }
   return (
-    <Well className="flex flex-col gap-2 border border-hairline-soft p-2.5">
+    <Panel
+      tone="muted"
+      flush
+      className="flex flex-col gap-2 border border-hairline-soft p-2.5"
+    >
       <span className="text-2xs font-medium text-muted-foreground">
         {targetBudgets.length > 1
           ? "Both budgets after logging"
@@ -1059,7 +1062,7 @@ function LiveBudgetImpactStrip({
           );
         })}
       </div>
-    </Well>
+    </Panel>
   );
 }
 
@@ -1563,13 +1566,13 @@ function RecentAndSearchPanel({
         {isLoading ? (
           <LoadingLine label="Loading recent foods…" />
         ) : filtered.length === 0 ? (
-          <Well className="p-3">
+          <Panel tone="muted" flush className="p-3">
             <Description size="xs">
               {items.length === 0
                 ? "No foods logged in the last 21 days yet. Use Search above, Quick macros, or Barcode."
                 : "No recent foods match that filter."}
             </Description>
-          </Well>
+          </Panel>
         ) : (
           <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
             {filtered.map((item) => (
@@ -2440,7 +2443,11 @@ function PhotoEstimatePanel({
         onChange={(event) => void handleFileChange(event)}
       />
 
-      <Well className="flex flex-col gap-3 border border-hairline-soft p-3">
+      <Panel
+        tone="muted"
+        flush
+        className="flex flex-col gap-3 border border-hairline-soft p-3"
+      >
         <Row align="center" justify="between" gap="sm" wrap>
           <div className="min-w-0">
             <div className="text-sm font-medium text-foreground-strong">
@@ -2481,7 +2488,7 @@ function PhotoEstimatePanel({
             </Stack>
           </div>
         ) : null}
-      </Well>
+      </Panel>
 
       <Row align="center" justify="between" gap="xs" wrap>
         <span className="text-xs font-medium text-foreground-secondary">
@@ -2614,7 +2621,11 @@ function VoiceEstimatePanel({
 
   return (
     <Stack gap="md">
-      <Well className="flex flex-col gap-2.5 border border-hairline-soft p-3">
+      <Panel
+        tone="muted"
+        flush
+        className="flex flex-col gap-2.5 border border-hairline-soft p-3"
+      >
         <Row align="center" justify="between" gap="sm" wrap>
           <div className="min-w-0">
             <div className="text-sm font-medium text-foreground-strong">
@@ -2666,7 +2677,7 @@ function VoiceEstimatePanel({
             {speechError}
           </p>
         ) : null}
-      </Well>
+      </Panel>
 
       {drafts.length > 0 ? (
         <>
@@ -2940,12 +2951,12 @@ function LeftoversQuickPanel({
 
   if (openBatches.length === 0) {
     return (
-      <Well className="p-3">
+      <Panel tone="muted" flush className="p-3">
         <Description size="xs">
           No open prepared recipes from the last 21 days. Cook or plan a recipe
           first to portion leftovers here.
         </Description>
-      </Well>
+      </Panel>
     );
   }
 

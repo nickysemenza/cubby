@@ -50,6 +50,7 @@ import {
   useAppViewportBounds,
   useVirtualKeyboard,
 } from "~/lib/hooks/use-virtual-keyboard";
+import { DomainDot } from "~/ui/domain/icon-tile";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -59,7 +60,6 @@ import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-stat
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import { createInAppHistory } from "~/ui/surfaces/in-app-history";
-import { DomainDot } from "~/ui/surfaces/sunroom";
 
 const LOGO_SRC = import.meta.env.DEV ? "/favicon-dev.svg" : "/favicon.svg";
 const collapsedPreferenceSchema = z.boolean();

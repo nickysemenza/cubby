@@ -115,19 +115,19 @@ export function RecordPill({
       data-entity-pill=""
       data-state={state}
       className={cn(
-        // Sunroom entity pill: a warm Well fill on the chip radius, led by the
-        // record's domain mark, so a reference reads as a place, not a link.
-        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-chip border border-border bg-well py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+        // Entity pill: recessed tonal fill on chip radius without noisy outer
+        // chrome, led by the record's domain mark.
+        "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
         state === "deleted" &&
-          "border-dashed bg-transparent text-muted-foreground",
-        state === "current" && "border-hairline-strong bg-tray",
+          "border-dashed border-border bg-transparent text-muted-foreground",
+        state === "current" && "bg-fill-3 font-medium",
         state === "selected" &&
-          "border-primary/50 bg-action-create-surface font-medium text-primary",
+          "border-primary/40 bg-action-create-surface font-medium text-primary",
         // Only a pill inside a link or button answers hover; a static pill
         // must not promise a click it cannot take.
         state !== "current" &&
           state !== "selected" &&
-          "in-[a,button]:hover:border-hairline-strong in-[a,button]:hover:bg-tray",
+          "in-[a,button]:hover:bg-fill-3",
       )}
     >
       <span className="flex size-(--record-pill-mark) shrink-0 items-center justify-center">
@@ -198,7 +198,7 @@ export function RecordPill({
         </span>
       ) : null}
       {badge ? (
-        <span className="shrink-0 rounded-[calc(var(--brand-radius-chip)-2px)] bg-action-create-surface px-1 py-px font-mono text-2xs font-normal text-primary">
+        <span className="shrink-0 rounded-inner-chip bg-action-create-surface px-1 py-px font-mono text-2xs font-normal text-primary">
           {badge}
         </span>
       ) : null}

@@ -9,7 +9,7 @@ import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { Description } from "~/ui/primitives/description";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";

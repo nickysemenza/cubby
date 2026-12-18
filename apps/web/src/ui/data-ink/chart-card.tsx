@@ -5,7 +5,7 @@ import type { SunroomPattern } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import type { ValuePolarity } from "~/ui/data-ink/spark-bars";
 import { Button } from "~/ui/primitives/button";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 /** One line of a chart's exact tabular breakdown. */
 export type ChartRowsDatum = {
@@ -315,7 +315,9 @@ export function ChartCard({
         )
       : total;
   return (
-    <SunroomSheet
+    <Panel
+      tone="default"
+      flush
       data-slot="chart-card"
       data-view={view}
       className={cn("flex min-w-0 flex-col gap-2 p-3", className)}
@@ -377,6 +379,6 @@ export function ChartCard({
         )}
       </div>
       {footer}
-    </SunroomSheet>
+    </Panel>
   );
 }

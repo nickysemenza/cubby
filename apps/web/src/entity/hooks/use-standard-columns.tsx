@@ -54,7 +54,7 @@ import {
   type CubbyColumnHelper as ColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { type FilterConfig } from "~/ui/data-ink/table/table-meta";
-import { KindTag } from "~/ui/domain/kind-tag";
+import { KindTag } from "~/ui/domain/option-glyph";
 import { STAGE_PRESENTATION, StageGlyph } from "~/ui/domain/state-badge";
 import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 import { LazyTooltip } from "~/ui/primitives/tooltip";

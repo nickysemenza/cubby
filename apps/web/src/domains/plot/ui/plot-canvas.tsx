@@ -33,9 +33,9 @@ import {
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import {
   downloadPlotCsv,
@@ -1365,18 +1365,18 @@ function PlotLanesView({
               const style = styles.get(s.id);
               if (!hasAnyFiniteValue([s])) {
                 return (
-                  <SunroomSheet key={s.id} className="px-4 py-2">
+                  <Panel tone="default" flush key={s.id} className="px-4 py-2">
                     <Row justify="between" align="center" className="gap-2">
                       <LaneHeading s={s} style={style} />
                       <span className="text-xs text-muted-foreground">
                         No readings in this window
                       </span>
                     </Row>
-                  </SunroomSheet>
+                  </Panel>
                 );
               }
               return (
-                <SunroomSheet key={s.id} className="px-4 py-3">
+                <Panel tone="default" flush key={s.id} className="px-4 py-3">
                   <Row
                     justify="between"
                     align="baseline"
@@ -1420,7 +1420,7 @@ function PlotLanesView({
                       }}
                     />
                   </div>
-                </SunroomSheet>
+                </Panel>
               );
             })}
           </Stack>

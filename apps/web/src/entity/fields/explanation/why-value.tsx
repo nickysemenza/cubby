@@ -37,11 +37,8 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { CodeIcon } from "~/ui/icons/code.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { RulesIcon } from "~/ui/icons/rules.gen";
-import {
-  ProvenanceGlyph,
-  provenanceKindOf,
-} from "~/ui/machinery/provenance-glyph";
 import { SourceStack } from "~/ui/machinery/source-stack";
+import { ProvenanceGlyph, provenanceKindOf } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";

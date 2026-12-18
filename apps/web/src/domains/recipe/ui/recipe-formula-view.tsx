@@ -879,7 +879,7 @@ export function RecipeFormulaView({
             src={preferredImageUrl(heroImage)}
             alt={recipe.name}
             fit="cover"
-            className="rounded-card h-24 w-full shrink-0 sm:h-20 sm:w-28"
+            className="h-24 w-full shrink-0 rounded-sheet sm:h-20 sm:w-28"
             displayWidth={240}
           />
         ) : null}

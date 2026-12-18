@@ -33,7 +33,7 @@ import {
 } from "~/ui/data-ink/table/table-features";
 import { SearchField } from "~/ui/forms/search-field";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
-import { ActionGlyph } from "~/ui/primitives/action-chip";
+import { ActionGlyph } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { NoneValue } from "~/ui/primitives/none-value";

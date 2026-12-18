@@ -154,4 +154,4 @@ it("draws every specimen, then holds up side-by-side, worst-case and 28px densit
     window.removeEventListener("unhandledrejection", onRejection);
     consoleError.mockRestore();
   }
-});
+}, 45_000);

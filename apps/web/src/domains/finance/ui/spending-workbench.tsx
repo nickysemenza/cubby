@@ -91,9 +91,9 @@ import {
   TableRow,
 } from "~/ui/primitives/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
+import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { SpendingSearch } from "./spending-search";
 import { SparkRange, SparkTrend, useSparklines } from "./spending-sparks";
@@ -675,7 +675,7 @@ export function SpendingWorkbench({
                     error={heroQuery.error}
                   />
                 ) : heroQuery.isLoading && !heroQuery.data ? (
-                  <Skeleton className="rounded-card h-[380px] w-full" />
+                  <Skeleton className="h-[380px] w-full rounded-sheet" />
                 ) : heroQuery.data ? (
                   <PlotCanvas
                     data={heroQuery.data}
@@ -744,7 +744,7 @@ export function SpendingWorkbench({
               {ytdQuery.error ? (
                 <QueryErrorSheet label="YTD pace" error={ytdQuery.error} />
               ) : ytdQuery.isLoading && !ytdQuery.data ? (
-                <Skeleton className="rounded-card h-[360px] w-full" />
+                <Skeleton className="h-[360px] w-full rounded-sheet" />
               ) : ytdQuery.data ? (
                 <PlotCanvas
                   data={ytdQuery.data}
@@ -777,7 +777,7 @@ export function SpendingWorkbench({
                     onInspect={inspectHero}
                   />
                 ) : (
-                  <Skeleton className="rounded-card h-[340px] w-full" />
+                  <Skeleton className="h-[340px] w-full rounded-sheet" />
                 )}
                 {costTypeQuery.error ? (
                   <QueryErrorSheet
@@ -795,7 +795,7 @@ export function SpendingWorkbench({
                     onInspect={inspectIn(costTypeQuery.data)}
                   />
                 ) : (
-                  <Skeleton className="rounded-card h-[340px] w-full" />
+                  <Skeleton className="h-[340px] w-full rounded-sheet" />
                 )}
               </div>
               <CategoryMovers
@@ -887,8 +887,8 @@ function SpendingVendorsTab({
   if (isLoading && !vendorView) {
     return (
       <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
-        <Skeleton className="rounded-card h-[420px] w-full" />
-        <Skeleton className="rounded-card h-[420px] w-full" />
+        <Skeleton className="h-[420px] w-full rounded-sheet" />
+        <Skeleton className="h-[420px] w-full rounded-sheet" />
       </div>
     );
   }
@@ -1049,7 +1049,7 @@ function CategoryMovers({
   }
   if (items.length === 0) return null;
   return (
-    <SunroomSheet className="mt-4 p-3">
+    <Panel tone="default" flush className="mt-4 p-3">
       <SlopeChart
         items={items}
         title={`What moved · ${priorLabel} → ${currentLabel}`}
@@ -1062,7 +1062,7 @@ function CategoryMovers({
           if (s?.drill) onSelect(s);
         }}
       />
-    </SunroomSheet>
+    </Panel>
   );
 }
 
@@ -1106,7 +1106,7 @@ function SpendingCategoryTable({
         ? "text-positive"
         : "text-muted-foreground";
   return (
-    <SunroomSheet className="overflow-hidden">
+    <Panel tone="default" flush className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
         <div>
           <h3 className="text-sm font-semibold text-foreground-strong">
@@ -1276,6 +1276,6 @@ function SpendingCategoryTable({
           </TableBody>
         </Table>
       </div>
-    </SunroomSheet>
+    </Panel>
   );
 }

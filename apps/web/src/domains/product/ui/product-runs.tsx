@@ -10,7 +10,7 @@ import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { entityListFor } from "~/entity/entity-list";
 import { purchaseLabel } from "~/lib/purchase-label";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Stack } from "~/ui/surfaces/stack";
 

@@ -19,7 +19,7 @@ import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/primitives/load-failure";
+} from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { StatusText } from "~/ui/primitives/status-text";

@@ -208,7 +208,7 @@ export function Overlay({
         ) : (
           <header
             className={cn(
-              "shrink-0 space-y-1 border-b bg-muted/40 py-3 pr-16 pl-4",
+              "shrink-0 space-y-1 border-b border-hairline-soft py-3 pr-16 pl-4",
               isDesktopDialog && "rounded-t-sheet",
             )}
           >
@@ -252,7 +252,7 @@ export function Overlay({
           <div
             data-slot="overlay-actions"
             className={cn(
-              "flex shrink-0 items-center justify-end gap-2 border-t bg-muted/30 px-4 py-2",
+              "flex shrink-0 items-center justify-end gap-2 border-t border-hairline-soft px-4 py-2",
               isDesktopDialog && !footer && "rounded-b-sheet",
             )}
           >

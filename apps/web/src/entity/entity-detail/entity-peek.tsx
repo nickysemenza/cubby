@@ -11,10 +11,10 @@ import { entityLabel } from "~/entity/entities";
 import { useEntityDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { isHoverPreviewEntity } from "~/entity/preview/preview-entities";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
+import { MonogramTile } from "~/ui/domain/icon-tile";
 import { InspectorResizeHandle } from "~/ui/surfaces/floating-inspector";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { useTableRowStep } from "~/ui/surfaces/side-panel";
-import { MonogramTile } from "~/ui/surfaces/sunroom";
 
 function recordCoverImage(record: unknown) {
   const envelope = fieldEnvelopeFor(record, "displayImages");

@@ -13,7 +13,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { TodaySection } from "./home-list";
 
@@ -63,7 +63,9 @@ export function NeedsYouDigest() {
       }
       errorFallback={(display) => (
         <NeedsYouSection>
-          <SunroomSheet className="p-3">{display}</SunroomSheet>
+          <Panel tone="default" flush className="p-3">
+            {display}
+          </Panel>
         </NeedsYouSection>
       )}
     >
@@ -96,7 +98,11 @@ function NeedsYouRows() {
         />
       ) : null}
       {clear ? (
-        <SunroomSheet className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm text-muted-foreground">
+        <Panel
+          tone="default"
+          flush
+          className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
+        >
           <span
             aria-hidden
             className="size-1.5 shrink-0 rounded-full bg-positive"
@@ -105,7 +111,7 @@ function NeedsYouRows() {
             <span className="text-foreground">Nothing needs you.</span> Cubby
             will ask here when it does.
           </span>
-        </SunroomSheet>
+        </Panel>
       ) : rows.length > 0 ? (
         <ul aria-label="Needs you" className="grid gap-1.5">
           {rows.map((item, index) => (

@@ -359,7 +359,7 @@ export function ShipmentsInsights() {
               error={volumeQuery.error}
             />
           ) : volumeQuery.isLoading && !volumeQuery.data ? (
-            <Skeleton className="rounded-card h-[340px] w-full" />
+            <Skeleton className="h-[340px] w-full rounded-sheet" />
           ) : volumeQuery.data ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2">
@@ -413,7 +413,7 @@ export function ShipmentsInsights() {
               error={transitQuery.error}
             />
           ) : transitQuery.isLoading && !transitQuery.data ? (
-            <Skeleton className="rounded-card h-[280px] w-full" />
+            <Skeleton className="h-[280px] w-full rounded-sheet" />
           ) : transitQuery.data ? (
             <PlotCanvas
               data={transitQuery.data}

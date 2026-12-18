@@ -16,7 +16,7 @@ import {
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { FilterChipGroup } from "~/ui/domain/filter-chips";
-import { KindTag } from "~/ui/domain/kind-tag";
+import { KindTag } from "~/ui/domain/option-glyph";
 import { RecordsIcon } from "~/ui/icons/records.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";

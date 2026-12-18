@@ -64,7 +64,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
-import { KindTag } from "~/ui/domain/kind-tag";
+import { KindTag } from "~/ui/domain/option-glyph";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";

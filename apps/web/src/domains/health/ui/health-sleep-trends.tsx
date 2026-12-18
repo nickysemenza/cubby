@@ -325,7 +325,7 @@ export function HealthSleepTrends({
         {sleepStagesQuery.error ? (
           <QueryErrorSheet label="sleep data" error={sleepStagesQuery.error} />
         ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
-          <Skeleton className="rounded-card h-[320px] w-full" />
+          <Skeleton className="h-[320px] w-full rounded-sheet" />
         ) : sleepStagesQuery.data ? (
           <PlotCanvas
             data={sleepStagesQuery.data}
@@ -363,7 +363,7 @@ export function HealthSleepTrends({
         {lanesQuery.error && !sleepStagesQuery.error ? (
           <QueryErrorSheet label="wellness trends" error={lanesQuery.error} />
         ) : lanesQuery.isLoading && !nonSleepLanesData ? (
-          <Skeleton className="rounded-card h-[380px] w-full" />
+          <Skeleton className="h-[380px] w-full rounded-sheet" />
         ) : nonSleepLanesData ? (
           <PlotCanvas
             data={nonSleepLanesData}

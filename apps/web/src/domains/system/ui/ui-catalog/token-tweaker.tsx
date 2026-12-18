@@ -89,7 +89,7 @@ export function TokenTweaker({ tweaks, onChange, onClose }: TokenTweakerProps) {
     <aside
       aria-label="Live token tweaker"
       data-testid="ui-catalog-token-tweaker"
-      className="flex min-w-0 flex-col rounded-sheet border border-border bg-sheet xl:sticky xl:top-[calc(var(--app-chrome-top,0px)+var(--sandbox-bar-height,48px)+12px)] xl:max-h-[calc(100dvh-var(--app-chrome-top,0px)-var(--sandbox-bar-height,48px)-24px)] xl:self-start"
+      className="flex min-w-0 flex-col rounded-sheet bg-sheet shadow-sheet xl:sticky xl:top-[calc(var(--app-chrome-top,0px)+var(--sandbox-bar-height,48px)+12px)] xl:max-h-[calc(100dvh-var(--app-chrome-top,0px)-var(--sandbox-bar-height,48px)-24px)] xl:self-start"
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">

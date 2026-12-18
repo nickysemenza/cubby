@@ -43,8 +43,8 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 /** Needs you clusters read at once; one representative question each. */
 const CLUSTER_LIMIT = 100;
@@ -81,7 +81,7 @@ function Section({
 }) {
   return (
     <section aria-labelledby={id} className="min-w-0">
-      <SunroomSheet className="flex min-w-0 flex-col gap-3 p-4">
+      <Panel tone="default" flush className="flex min-w-0 flex-col gap-3 p-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2
             id={id}
@@ -96,7 +96,7 @@ function Section({
           ) : null}
         </div>
         {children}
-      </SunroomSheet>
+      </Panel>
     </section>
   );
 }

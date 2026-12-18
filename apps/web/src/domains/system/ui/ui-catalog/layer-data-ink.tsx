@@ -25,7 +25,6 @@ import {
   type ChartRowsDatum,
   ChartSwatch,
 } from "~/ui/data-ink/chart-card";
-import { ChartTooltip } from "~/ui/data-ink/chart-tooltip";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
 import { CurrencyTooltip, CurrencyValue } from "~/ui/data-ink/currency-value";
@@ -936,15 +935,6 @@ function EChartSpecimen() {
   );
 }
 
-function ChartTooltipSpecimen() {
-  return (
-    <ChartTooltip>
-      <p className="font-medium">Groceries</p>
-      <p className="font-mono tabular-nums">$412.30 · 64%</p>
-    </ChartTooltip>
-  );
-}
-
 function VisualizationSpecimen() {
   return (
     <div className="grid gap-3 md:grid-cols-2">
@@ -1654,7 +1644,6 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "chart-comparisons": ComparisonSpecimen,
   "activity-calendar-card": ActivityCalendarSpecimen,
   "liveline-chart": LivelineSpecimen,
-  "chart-tooltip": ChartTooltipSpecimen,
   visualization: VisualizationSpecimen,
   "spark-bars": SparkBarsSpecimen,
   "meter-bar": MeterBarSpecimen,

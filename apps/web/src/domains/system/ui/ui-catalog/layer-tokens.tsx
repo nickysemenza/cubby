@@ -113,8 +113,8 @@ type ContrastPair = {
   label: string;
   fg: ColorName;
   bg: ColorName;
-  /** 4.5 for text, 3 for borders and non-text marks, null when decorative. */
-  min: 4.5 | 3 | null;
+  /** 4.5 for text, 3 for borders/marks, 1.08 for surface separation, null when decorative. */
+  min: 4.5 | 3 | 1.08 | null;
 };
 
 const CONTRAST_PAIRS: readonly ContrastPair[] = [
@@ -178,10 +178,17 @@ const CONTRAST_PAIRS: readonly ContrastPair[] = [
     min: null,
   },
   { label: "Hairline on sheet", fg: "hairline", bg: "surface", min: null },
-  { label: "Sheet on canvas", fg: "surface", bg: "canvas", min: null },
+  { label: "Sheet on canvas", fg: "surface", bg: "canvas", min: 1.08 },
+  { label: "Tray vs inset (distinct)", fg: "tray", bg: "inset", min: null },
 ];
 
-function RatioCell({ ratio, min }: { ratio: number; min: 4.5 | 3 | null }) {
+function RatioCell({
+  ratio,
+  min,
+}: {
+  ratio: number;
+  min: 4.5 | 3 | 1.08 | null;
+}) {
   const label = formatCount(ratio, 2);
   if (min === null)
     return (
@@ -197,9 +204,11 @@ function RatioCell({ ratio, min }: { ratio: number; min: 4.5 | 3 | null }) {
     min === 4.5 && ratio >= 7
       ? "AAA"
       : pass
-        ? min === 3
-          ? "3:1"
-          : "AA"
+        ? min === 1.08
+          ? "Sep"
+          : min === 3
+            ? "3:1"
+            : "AA"
         : "Fails";
   return (
     <span className="inline-flex items-center gap-2">

@@ -23,11 +23,11 @@ function Tabs({
 }
 
 const tabsListVariants = cva(
-  "group/tabs-list inline-flex w-fit items-center justify-center rounded-control p-0.5 text-foreground-secondary group-data-horizontal/tabs:h-8 max-md:group-data-horizontal/tabs:h-auto max-md:group-data-horizontal/tabs:min-h-11 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none",
+  "group/tabs-list inline-flex w-fit items-center justify-center rounded-control p-0.5 text-foreground-secondary group-data-horizontal/tabs:h-(--control-height) max-md:group-data-horizontal/tabs:h-auto max-md:group-data-horizontal/tabs:min-h-11 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none",
   {
     variants: {
       variant: {
-        default: "border border-border bg-well",
+        default: "bg-fill-2",
         line: "gap-1 border-b border-border bg-transparent",
       },
     },
@@ -75,9 +75,9 @@ function TabsTrigger({
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
       className={cn(
-        "relative inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-[calc(var(--brand-radius-control)-2px)] border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-0 outline-none md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "relative inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-inner-control border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-0 outline-none md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         "group-data-[variant=line]/tabs-list:rounded-none group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:border-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent group-data-[variant=line]/tabs-list:data-active:shadow-none",
-        "data-active:border-border data-active:bg-sheet data-active:text-foreground-strong data-active:shadow-[var(--shadow-sheet)]",
+        "data-active:bg-sheet data-active:text-foreground-strong data-active:shadow-[var(--shadow-sheet)]",
         className
       )}
       {...props}

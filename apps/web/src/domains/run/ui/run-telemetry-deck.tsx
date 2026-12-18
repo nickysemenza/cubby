@@ -32,9 +32,11 @@ import {
   CodeBlockContent,
   CodeBlockHeader,
 } from "~/ui/primitives/code-block";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  ErrorDisplay,
+} from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
-import { ActionFailureNotice } from "~/ui/primitives/load-failure";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";

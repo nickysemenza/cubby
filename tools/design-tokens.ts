@@ -348,8 +348,10 @@ export function renderBrandCss(
         : declaration;
     }),
     ...heatDeclarations(heat.light),
-    "  --brand-elevation-sheet: none;",
-    "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.16), 0 2px 8px rgb(20 18 14 / 0.08);",
+    "  --brand-radius-inner-control: 4px;",
+    "  --brand-radius-inner-chip: 2px;",
+    "  --brand-elevation-sheet: inset 0 0 0 1px\n    color-mix(in srgb, var(--brand-foreground) 7%, transparent);",
+    "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.14), 0 2px 8px rgb(20 18 14 / 0.06);",
     "}",
     "",
     ':root[data-theme="dark"],',
@@ -358,7 +360,7 @@ export function renderBrandCss(
       ([name, role]) => `  --brand-${name}: ${role.dark.toLowerCase()};`,
     ),
     ...heatDeclarations(heat.dark),
-    "  --brand-elevation-sheet: none;",
+    "  --brand-elevation-sheet: inset 0 0 0 1px\n    color-mix(in srgb, var(--brand-foreground) 9%, transparent);",
     "  --brand-elevation-popover:\n    0 18px 46px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.35);",
     "}",
     "",
@@ -390,6 +392,11 @@ export function renderBrandCss(
       (_, index) =>
         `  --category-${index + 1}: var(--brand-category-${index + 1});`,
     ),
+    "  --brand-fill-1: color-mix(in srgb, var(--brand-foreground) 4%, transparent);",
+    "  --brand-fill-2: color-mix(in srgb, var(--brand-foreground) 6.5%, transparent);",
+    "  --brand-fill-3: color-mix(in srgb, var(--brand-foreground) 11%, transparent);",
+    "  --brand-ink-edge: color-mix(in srgb, var(--brand-foreground) 8%, transparent);",
+    "  --brand-ink-edge-strong: color-mix(\n    in srgb,\n    var(--brand-foreground) 16%,\n    transparent\n  );",
     "  --brand-focus-ring:\n    0 0 0 2px var(--brand-surface), 0 0 0 4px var(--brand-link);",
     "  --rule-ink: 1px solid var(--brand-hairline);",
     "}",
@@ -760,6 +767,41 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
   ) {
     throw new Error(
       "Dark interaction CTA must stay distinct from Positive state.",
+    );
+  }
+  // Surface ladder separation & non-duplication guards.
+  for (const scheme of ["light", "dark"] as const) {
+    const canvasHex = colors.canvas?.[scheme];
+    const surfaceHex = colors.surface?.[scheme];
+    const trayHex = colors.tray?.[scheme];
+    const insetHex = colors.inset?.[scheme];
+    const linkSurfaceHex = colors["link-surface"]?.[scheme];
+    if (!canvasHex || !surfaceHex || !trayHex || !insetHex || !linkSurfaceHex) {
+      throw new Error("Missing core surface roles for ladder guard.");
+    }
+    const cardGap = contrastRatio(canvasHex, surfaceHex);
+    if (cardGap < 1.08) {
+      throw new Error(
+        `Surface separation too flat (${scheme}): canvas (${canvasHex}) vs surface (${surfaceHex}) is ${cardGap.toFixed(2)}:1 (requires >= 1.08:1)`,
+      );
+    }
+    if (trayHex.toLowerCase() === insetHex.toLowerCase()) {
+      throw new Error(
+        `Tray and inset must remain distinct (${scheme}): both are ${trayHex}`,
+      );
+    }
+    if (linkSurfaceHex.toLowerCase() === insetHex.toLowerCase()) {
+      throw new Error(
+        `Link surface must stay distinct from inset (${scheme}): both are ${insetHex}`,
+      );
+    }
+  }
+  if (
+    relativeLuminance(colors.tray!.dark) >=
+    relativeLuminance(colors.surface!.dark)
+  ) {
+    throw new Error(
+      `Dark surface ladder inverted: tray (${colors.tray!.dark}) must be darker than surface (${colors.surface!.dark}).`,
     );
   }
 }

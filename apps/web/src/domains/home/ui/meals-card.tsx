@@ -19,7 +19,7 @@ import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeList, HomeRow, HomeRowsLoading, TodaySection } from "./home-list";
@@ -57,7 +57,9 @@ function MealsSection({
       }
       action={<Link to="/meals">Week plan</Link>}
     >
-      <SunroomSheet className="px-3 py-1">{children}</SunroomSheet>
+      <Panel tone="default" flush className="px-3 py-1">
+        {children}
+      </Panel>
     </TodaySection>
   );
 }

@@ -9,7 +9,7 @@ import { formatInstant, formatPlainDate } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 type Session = RetailerShortlistOut["retailers"][number];
 const sessionKey = (session: Session) =>
@@ -122,7 +122,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
               </button>
             ))}
           </div>
-          <SunroomSheet className="grid min-w-0 gap-3 p-4">
+          <Panel tone="default" flush className="grid min-w-0 gap-3 p-4">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-medium">{active.vendorName}</h3>
               {active.account && (
@@ -235,7 +235,7 @@ function RetailerSessionPage({ lane }: { lane: keyof typeof labels }) {
                 </Button>
               </div>
             )}
-          </SunroomSheet>
+          </Panel>
         </div>
       ) : (
         <p className="text-muted-foreground">

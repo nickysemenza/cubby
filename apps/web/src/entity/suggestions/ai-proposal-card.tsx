@@ -13,7 +13,7 @@ import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { KeyHint } from "~/ui/primitives/key-hint";
+import { KeyHint } from "~/ui/primitives/kbd";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 

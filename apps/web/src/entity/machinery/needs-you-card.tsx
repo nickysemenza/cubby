@@ -19,7 +19,7 @@ import {
 import { inlineActions } from "~/entity/machinery/needs-you-triage";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 /**
  * Renders one strict-contract `NeedsYouQuestion` (ADR 0036):
@@ -57,7 +57,11 @@ export function NeedsYouCard({
     suggestedId ? action.id === suggestedId : (primary || alert) && index === 0;
 
   return (
-    <SunroomSheet className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5">
+    <Panel
+      tone="default"
+      flush
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5"
+    >
       <div className="min-w-0 flex-1 basis-64">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
           <UrgencyBadge item={item} />
@@ -118,6 +122,6 @@ export function NeedsYouCard({
           </Button>
         ) : null}
       </div>
-    </SunroomSheet>
+    </Panel>
   );
 }

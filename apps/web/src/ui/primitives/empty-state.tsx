@@ -36,7 +36,7 @@ export function EmptyState({
         data-slot="empty-state"
         data-size="inline"
         className={cn(
-          "rounded-sm border border-dashed border-hairline-strong px-3 py-2.5 text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
+          "rounded-sheet border border-dashed border-hairline-strong px-3 py-2.5 text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
           className,
         )}
         {...props}

@@ -9,7 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { type Control, Controller, type FieldValues } from "react-hook-form";
 
+import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
@@ -398,3 +400,53 @@ export const ChipsInput: FC<ChipsInputProps> = ({
     </Stack>
   );
 };
+
+/**
+ * React Hook Form field wrapper around `ChipsInput` for plain `string[]`
+ * columns such as `aliases`.
+ */
+export function AliasesField<TFieldValues extends FieldValues>({
+  form,
+  name = "aliases",
+  placeholder = name === "aliases" ? "Alias name" : undefined,
+  title = "Aliases",
+  renderChip,
+  commitOnBlur,
+}: {
+  form: { control: Control<TFieldValues> };
+  /** Form path holding the `string[]`. Defaults to `aliases`. */
+  name?: string;
+  placeholder?: string;
+  title?: string;
+  commitOnBlur?: boolean;
+  renderChip?: ChipsInputProps["renderChip"];
+}) {
+  return (
+    <Controller
+      control={form.control}
+      // SAFETY: the path is a caller-supplied `name`, so React Hook Form
+      // cannot verify it against TFieldValues here.
+      name={name as Parameters<typeof Controller<TFieldValues>>[0]["name"]}
+      render={({ field, fieldState }) => (
+        <FormFieldGroup
+          label={title}
+          invalid={fieldState.invalid}
+          error={fieldState.error}
+        >
+          {({ controlId, describedBy }) => (
+            <ChipsInput
+              renderChip={renderChip}
+              commitOnBlur={commitOnBlur}
+              id={controlId}
+              aria-invalid={fieldState.invalid}
+              aria-describedby={describedBy}
+              value={Array.isArray(field.value) ? field.value : []}
+              onChange={field.onChange}
+              placeholder={placeholder}
+            />
+          )}
+        </FormFieldGroup>
+      )}
+    />
+  );
+}

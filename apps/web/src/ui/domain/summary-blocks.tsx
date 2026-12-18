@@ -5,7 +5,6 @@ import { type ReactNode, useState } from "react";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Image } from "~/ui/domain/image";
-import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 /**
@@ -150,7 +149,9 @@ export function SummaryMasthead({
       {eyebrow || subModeSwitcher ? (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           {eyebrow ? (
-            <Eyebrow className="tracking-[0.06em] uppercase">{eyebrow}</Eyebrow>
+            <p className="text-xs font-medium text-muted-foreground">
+              {eyebrow}
+            </p>
           ) : (
             <span />
           )}
@@ -542,9 +543,9 @@ export function NarrativeBlock({
             aria-label={decisionsTitle}
             className="min-w-0 border-t border-border pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-4"
           >
-            <Eyebrow className="mb-2 tracking-[0.06em] uppercase">
+            <h4 className="mb-2 text-xs font-semibold text-muted-foreground">
               {decisionsTitle}
-            </Eyebrow>
+            </h4>
             <ol className="space-y-2.5 text-sm">
               {decisions.map((decision) => (
                 <li key={decision.id} className="min-w-0">
@@ -850,9 +851,9 @@ export function ReceiptLedger({
   return (
     <div className="min-w-0 border-t border-border py-2 text-sm">
       {title ? (
-        <Eyebrow className="pb-1.5 tracking-[0.06em] uppercase">
+        <div className="pb-1.5 text-xs font-medium text-muted-foreground">
           {title}
-        </Eyebrow>
+        </div>
       ) : null}
       <dl className="divide-y divide-hairline-soft">
         {lines.map((line) => (

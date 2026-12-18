@@ -385,7 +385,7 @@ function LayerSection({
       count={specimens.length}
       caption={blurb}
     >
-      <div className="grid min-w-0 gap-5">
+      <div className={cn("grid min-w-0 gap-3.5", !split && "md:grid-cols-2")}>
         {specimens.map((specimen) => (
           <SpecimenCard key={specimen.id} specimen={specimen} split={split} />
         ))}
@@ -411,17 +411,21 @@ function SpecimenCard({
     </SpecimenBoundary>
   );
   const titleId = `${specimenAnchor(specimen.id)}-title`;
+  const allFiles = [...specimen.files, ...(specimen.sourceFiles ?? [])];
   return (
     <article
       id={specimenAnchor(specimen.id)}
       data-specimen={specimen.id}
       aria-labelledby={titleId}
-      className="min-w-0 border-t border-border pt-3"
+      className={cn(
+        "min-w-0 rounded-sheet bg-sheet p-4 shadow-sheet",
+        !split && !specimen.compact && "md:col-span-2",
+      )}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <header className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <h3
           id={titleId}
-          className="text-sm font-semibold text-foreground-strong"
+          className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong"
         >
           {specimen.title}
         </h3>
@@ -430,23 +434,21 @@ function SpecimenCard({
             Overlay
           </Badge>
         ) : null}
-        {specimen.files.length > 0 ||
-        (specimen.sourceFiles && specimen.sourceFiles.length > 0) ? (
+        {allFiles.length > 0 ? (
           <ul
             aria-label="Source files"
-            className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground sm:ml-auto"
+            className="flex min-w-0 flex-wrap gap-1.5 font-mono text-2xs text-muted-foreground sm:ml-auto"
           >
-            {[...specimen.files, ...(specimen.sourceFiles ?? [])].map(
-              (file) => (
-                <li
-                  key={file}
-                  data-specimen-file={file}
-                  className="min-w-0 [overflow-wrap:anywhere]"
-                >
-                  {file}
-                </li>
-              ),
-            )}
+            {allFiles.map((file) => (
+              <li
+                key={file}
+                data-specimen-file={file}
+                title={file}
+                className="min-w-0 rounded-chip bg-fill-1 px-1.5 py-0.5 [overflow-wrap:anywhere]"
+              >
+                {file.replace(/^(ui|entity|domains)\//, "")}
+              </li>
+            ))}
           </ul>
         ) : null}
         {specimen.note ? (
@@ -463,7 +465,7 @@ function SpecimenCard({
                 key={pane}
                 data-theme={pane}
                 data-ui-catalog-pane={pane}
-                className="min-w-0 overflow-x-auto rounded-sheet border border-border bg-background p-4 text-foreground"
+                className="min-w-0 overflow-x-auto rounded-sheet bg-background p-4 text-foreground shadow-sheet"
               >
                 <p className="mb-3 text-2xs font-medium text-muted-foreground">
                   {pane === "light" ? "Light" : "Dark"}

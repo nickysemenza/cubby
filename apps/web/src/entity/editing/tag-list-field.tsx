@@ -1,5 +1,5 @@
 import { projectSite } from "~/entity/components/project-sites";
-import { AliasesField } from "~/ui/forms/aliases-field";
+import { AliasesField } from "~/ui/forms/chips-input";
 
 import type { SpecializedIntentRendererProps } from "./entity-primitive-fields-core";
 

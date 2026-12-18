@@ -4,10 +4,7 @@ import { useState } from "react";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DecisionLevels } from "~/ui/machinery/decision-levels";
 import { IridescentProposalFrame } from "~/ui/machinery/iridescent-proposal-frame";
-import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
-import { ProvenanceGlyph } from "~/ui/machinery/provenance-glyph";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
-import { RunningPulse } from "~/ui/machinery/running-pulse";
 import {
   ContributionLedger,
   ContributionRow,
@@ -17,7 +14,7 @@ import {
 } from "~/ui/machinery/score-contribution";
 import { SourceStack } from "~/ui/machinery/source-stack";
 import { ChangedValue, TrackedValue } from "~/ui/machinery/value-change";
-import { FieldValueMark } from "~/ui/machinery/value-mark";
+import { FieldValueMark, ProvenanceGlyph } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
 
 import { useFixture } from "./sandbox-context";
@@ -83,55 +80,6 @@ const PROVENANCE = [
   { kind: "ai", label: "Suggested by Cubby" },
   { kind: "conflict", label: "Sources disagree" },
 ] as const;
-
-function ProvenanceGlyphSpecimen() {
-  return (
-    <Demo label="Kinds">
-      {PROVENANCE.map(({ kind, label }) => (
-        <span key={kind} className="inline-flex items-center gap-1.5 text-sm">
-          <ProvenanceGlyph kind={kind} /> {label}
-        </span>
-      ))}
-    </Demo>
-  );
-}
-
-const STEPS = [
-  { id: "ordered", label: "Ordered" },
-  { id: "shipped", label: "Shipped" },
-  { id: "received", label: "Received" },
-  { id: "reconciled", label: "Reconciled" },
-];
-
-function LifecycleStepperSpecimen() {
-  return (
-    <Demo label="Current, failed and finished" stack>
-      <LifecycleStepper label="Purchase lifecycle" steps={STEPS} current={1} />
-      <LifecycleStepper
-        label="Failed purchase"
-        steps={STEPS}
-        current={2}
-        failed
-      />
-      <LifecycleStepper
-        label="Finished purchase"
-        steps={STEPS}
-        current={3}
-        finished
-      />
-    </Demo>
-  );
-}
-
-function RunningPulseSpecimen() {
-  return (
-    <Demo label="Active, still and idle">
-      <RunningPulse />
-      <RunningPulse animate={false} />
-      <RunningPulse active={false} />
-    </Demo>
-  );
-}
 
 function DecisionLevelsSpecimen() {
   return (
@@ -296,16 +244,25 @@ const ENVELOPES: readonly { label: string; envelope: ReadableFieldEnvelope }[] =
 
 function ValueMarkSpecimen() {
   return (
-    <Demo label="Missing, stale and inherited">
-      {ENVELOPES.map(({ label, envelope }) => (
-        <span key={label} className="inline-flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">{label}:</span>
-          <FieldValueMark envelope={envelope}>
-            <span>Kitchen</span>
-          </FieldValueMark>
-        </span>
-      ))}
-    </Demo>
+    <div className="space-y-3">
+      <Demo label="Missing, stale and inherited">
+        {ENVELOPES.map(({ label, envelope }) => (
+          <span key={label} className="inline-flex items-center gap-2 text-sm">
+            <span className="text-muted-foreground">{label}:</span>
+            <FieldValueMark envelope={envelope}>
+              <span>Kitchen</span>
+            </FieldValueMark>
+          </span>
+        ))}
+      </Demo>
+      <Demo label="ProvenanceGlyph">
+        {PROVENANCE.map(({ kind, label }) => (
+          <span key={kind} className="inline-flex items-center gap-1.5 text-sm">
+            <ProvenanceGlyph kind={kind} /> {label}
+          </span>
+        ))}
+      </Demo>
+    </div>
   );
 }
 
@@ -329,9 +286,6 @@ function RecordValueSpecimen() {
 
 export const machinerySpecimens: SpecimenRenderers<"machinery"> = {
   "iridescent-proposal-frame": IridescentProposalFrameSpecimen,
-  "provenance-glyph": ProvenanceGlyphSpecimen,
-  "lifecycle-stepper": LifecycleStepperSpecimen,
-  "running-pulse": RunningPulseSpecimen,
   "decision-levels": DecisionLevelsSpecimen,
   "source-stack": SourceStackSpecimen,
   "score-contribution": ScoreContributionSpecimen,

@@ -13,7 +13,6 @@ import { SparkBars } from "~/ui/data-ink/spark-bars";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { ResetIcon } from "~/ui/icons/reset.gen";
-import { LifecycleStepper } from "~/ui/machinery/lifecycle-stepper";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -401,15 +400,9 @@ function Controls({ scheme }: { scheme: Scheme }) {
                 </DialogTrigger>
               }
             >
-              <LifecycleStepper
-                label="Import steps"
-                steps={[
-                  { id: "read", label: "Read" },
-                  { id: "match", label: "Match" },
-                  { id: "save", label: "Save" },
-                ]}
-                current={1}
-              />
+              <p className="text-sm text-muted-foreground">
+                Step 2 of 3: Matching receipts against existing purchases.
+              </p>
             </Overlay>
             <Button disabled variant="secondary">
               Export results

@@ -2,6 +2,7 @@ import { cn } from "cn";
 import { useEffect, useState } from "react";
 
 import type { Icon, IconWeight } from "~/ui/icon";
+import { Badge } from "~/ui/primitives/badge";
 
 import {
   EAGER,
@@ -101,5 +102,34 @@ export function OptionGlyph({
       aria-hidden={label ? undefined : true}
       aria-label={label}
     />
+  );
+}
+
+/**
+ * What kind of record this is, as a compact neutral tag with the option's glyph.
+ * Drawn in the title cell at full width and in the detail header.
+ */
+export function KindTag({
+  option,
+}: {
+  option: { label: string; glyph?: string };
+}) {
+  const glyph = optionGlyphName(option.glyph);
+  return (
+    <Badge
+      data-kind-tag=""
+      variant="secondary"
+      size="sm"
+      className="ps-1.25 pe-1.5 text-foreground"
+    >
+      {glyph ? (
+        <OptionGlyph
+          name={glyph}
+          weight="bold"
+          className="size-3 text-muted-foreground"
+        />
+      ) : null}
+      {option.label}
+    </Badge>
   );
 }
