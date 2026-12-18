@@ -3,6 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import { testUserId } from "@cubby/schemas/testing";
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
 import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -11,7 +12,10 @@ import { mergeLedgerParties } from "~/domains/ledger-party/server/repo/ledger-pa
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
-import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
+import {
+  createVendor,
+  mergeVendors,
+} from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -730,9 +734,14 @@ describe("photo group proposals", () => {
       });
       const brand = createdBrand.output;
       if (ambiguous)
-        await createRepoEntity(ctx, "vendor", {
-          name: "Synthetic-Reviewed-Label",
-        });
+        await createVendor(
+          ctx.db,
+          {
+            ...buildEntity("vendor", { name: "Synthetic-Reviewed-Label" }),
+            distinctFrom: [parseShortcodeFor("vendor", brand.id)],
+          },
+          ctx.actor,
+        );
       await getDb(ctx.db)
         .insert(aiAnalysis)
         .values({
