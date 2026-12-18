@@ -15,21 +15,25 @@ import {
   type CarrierTimingStats,
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
+  buildShipmentsInsightsSearchFromRowsInput,
   buildShippingExploreSearch,
   buildShippingTakeaway,
   clampAppliedDateRange,
   clampDateRangeToBounds,
   describeCarrierTiming,
   describeReportFilterCompatibility,
+  encodeShippingRowsInput,
   entityInitials,
   extractTimingSummary,
   formatExclusionReason,
+  hasShippingRowsScope,
   hasTimingSpecData,
   isNamedCarrierKey,
   normalizeCarrierKey,
   OTHER_ACTIVITY_CARRIER_KEY,
   OTHER_CARRIER_KEY,
   OTHER_DELIVERY_CARRIER_KEY,
+  parseShippingRowsParam,
   resolveOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
@@ -904,5 +908,261 @@ describe("shipment-timing-model", () => {
     expect(parsedUnknown.panels[1]?.layout).toBe("breakdown");
     expect(parsedUnknown.filters).toHaveLength(1);
     expect(parsedUnknown.filters[0]?.dateSpan?.basis).toBe("shipment_activity");
+  });
+
+  it("transfers distinct shippingRows payloads for Unknown, Other (with exclusions), named, inclusion/exclusion, and sorting", () => {
+    const carrierA = testShortcode("vendor", "VND-AAA");
+    const carrierB = testShortcode("vendor", "VND-BBB");
+
+    const unknownRowsInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "order",
+      carrier: UNKNOWN_CARRIER_KEY,
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+    const unknownSearch = buildShippingExploreSearch({
+      from: "2026-01-01",
+      to: "2026-04-30",
+      granularity: "month",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.order,
+      breakdownMode: "amount",
+      appliedCarrier: UNKNOWN_CARRIER_KEY,
+      appliedCarrierLabel: "Unknown carrier",
+      appliedDeliveryRange: { from: "2026-03-01", to: "2026-03-31" },
+      appliedActivityRange: null,
+      rowsInput: unknownRowsInput,
+    });
+
+    const otherRowsInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "order",
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA, carrierB],
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+    const otherSearch = buildShippingExploreSearch({
+      from: "2026-01-01",
+      to: "2026-04-30",
+      granularity: "month",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.order,
+      breakdownMode: "amount",
+      appliedCarrier: OTHER_CARRIER_KEY,
+      appliedCarrierLabel: "Other carriers",
+      appliedDeliveryRange: { from: "2026-03-01", to: "2026-03-31" },
+      appliedActivityRange: null,
+      rowsInput: otherRowsInput,
+    });
+
+    expect(unknownSearch.shippingRows).toBeDefined();
+    expect(otherSearch.shippingRows).toBeDefined();
+    expect(unknownSearch.shippingRows).not.toBe(otherSearch.shippingRows);
+    expect(parseShippingRowsParam(unknownSearch.shippingRows!)).toEqual(
+      unknownRowsInput,
+    );
+    expect(parseShippingRowsParam(otherSearch.shippingRows!)).toEqual({
+      ...otherRowsInput,
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA, carrierB],
+    });
+
+    // Named carrier + exclusion + sorting
+    const namedRowsInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-04",
+      dateTo: "2026-03-18",
+      basis: "notice",
+      carrier: carrierA,
+      inclusion: "excluded",
+      exclusionReason: "label_only",
+      sortBy: "elapsed",
+      sortDir: "asc",
+      page: 2,
+      pageSize: 20,
+    });
+    const namedSearch = buildShippingExploreSearch({
+      from: "2026-01-01",
+      to: "2026-04-30",
+      granularity: "week",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.notice,
+      breakdownMode: "percent",
+      appliedCarrier: carrierA,
+      appliedCarrierLabel: "Carrier A",
+      appliedDeliveryRange: { from: "2026-03-04", to: "2026-03-18" },
+      appliedActivityRange: null,
+      rowsInput: namedRowsInput,
+    });
+    expect(parseShippingRowsParam(namedSearch.shippingRows!)).toEqual(
+      namedRowsInput,
+    );
+
+    // Inclusion/sorting scope without a carrier filter still transfers shippingRows
+    const sortedExcludedInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "carrier",
+      carrier: null,
+      inclusion: "eligible",
+      exclusionReason: null,
+      sortBy: "elapsed",
+      sortDir: "asc",
+      page: 1,
+      pageSize: 20,
+    });
+    const sortedSearch = buildShippingExploreSearch({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      granularity: "week",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.carrier,
+      breakdownMode: "amount",
+      appliedCarrier: null,
+      appliedCarrierLabel: null,
+      appliedDeliveryRange: null,
+      appliedActivityRange: null,
+      rowsInput: sortedExcludedInput,
+    });
+    expect(parseShippingRowsParam(sortedSearch.shippingRows!)).toEqual(
+      sortedExcludedInput,
+    );
+
+    // Default unrestricted rowsInput omits shippingRows
+    const defaultRowsInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-03-01",
+      dateTo: "2026-03-31",
+      basis: "order",
+      carrier: null,
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+    expect(hasShippingRowsScope(defaultRowsInput)).toBe(false);
+    const defaultSearch = buildShippingExploreSearch({
+      from: "2026-03-01",
+      to: "2026-03-31",
+      granularity: "month",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.order,
+      breakdownMode: "amount",
+      appliedCarrier: null,
+      appliedCarrierLabel: null,
+      appliedDeliveryRange: null,
+      appliedActivityRange: null,
+      rowsInput: defaultRowsInput,
+    });
+    expect(defaultSearch.shippingRows).toBeUndefined();
+  });
+
+  it("fails closed on invalid shippingRows payloads and rejects private extra keys", () => {
+    const carrierA = testShortcode("vendor", "VND-AAA");
+    expect(parseShippingRowsParam("")).toBeNull();
+    expect(parseShippingRowsParam("{broken")).toBeNull();
+    expect(parseShippingRowsParam("[]")).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-30",
+          dateTo: "2026-04-01",
+          basis: "order",
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: "NotAShortcodeCarrierName",
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: UNKNOWN_CARRIER_KEY,
+          excludeCarriers: [carrierA],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: OTHER_CARRIER_KEY,
+          excludeCarriers: ["PrivateName"],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: carrierA,
+          carrierName: "Private Carrier Name",
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          inclusion: "eligible",
+          exclusionReason: "label_only",
+        }),
+      ),
+    ).toBeNull();
+
+    const valid = buildShipmentRowsQueryInput({
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "notice",
+      carrier: carrierA,
+      inclusion: "excluded",
+      exclusionReason: "label_only",
+      sortBy: "elapsed",
+      sortDir: "asc",
+      page: 2,
+      pageSize: 20,
+    });
+    const encoded = encodeShippingRowsInput(valid);
+    expect(encoded).toBeDefined();
+    expect(parseShippingRowsParam(encoded!)).toEqual(valid);
+    expect(buildShipmentsInsightsSearchFromRowsInput(valid)).toEqual({
+      from: "2026-04-01",
+      to: "2026-04-30",
+      view: "notice",
+      carrier: carrierA,
+      inclusion: "excluded",
+      exclusion: "label_only",
+      sortBy: "elapsed",
+      sortDir: "asc",
+      page: 2,
+    });
   });
 });

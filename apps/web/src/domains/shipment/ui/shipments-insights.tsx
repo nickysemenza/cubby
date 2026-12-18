@@ -1191,8 +1191,9 @@ function ShipmentsInsights({
     dateTo: displayedDeliveryTo,
     basis: timingView,
     carrier: appliedCarrier,
-    excludeCarriers:
-      appliedCarrier === OTHER_CARRIER_KEY ? otherExcludeCarriers : undefined,
+    excludeCarriers: isOtherCarrierKey(appliedCarrier)
+      ? otherExcludeCarriers
+      : undefined,
     inclusion,
     exclusionReason: exclusionFilter,
     sortBy,
@@ -1329,6 +1330,7 @@ function ShipmentsInsights({
     appliedCarrierLabel,
     appliedDeliveryRange: clampedAppliedDeliveryRange,
     appliedActivityRange: clampedAppliedActivityRange,
+    rowsInput,
   });
 
   const inspectVolume = (target: PlotInspectTarget) =>

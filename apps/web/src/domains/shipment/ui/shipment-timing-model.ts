@@ -3,13 +3,14 @@ import {
   vendorShortcode,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
-import type {
-  PlotGranularity,
-  PlotMetricId,
-  PlotQueryOutput,
-  PlotSeriesOut,
-  PlotShipmentRowsInput,
-  PlotUnit,
+import {
+  plotShipmentRowsInputSchema,
+  type PlotGranularity,
+  type PlotMetricId,
+  type PlotQueryOutput,
+  type PlotSeriesOut,
+  type PlotShipmentRowsInput,
+  type PlotUnit,
 } from "@cubby/schemas/plot";
 
 import {
@@ -27,6 +28,11 @@ import {
 } from "~/domains/plot/ui/plot-format";
 import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
 import { formatCount, formatPercent } from "~/lib/number-format";
+
+import {
+  compactShipmentsInsightsSearch,
+  type ShipmentsInsightsSearch,
+} from "./shipments-insights-search";
 
 export type ShipmentTimingViewId = PlotShipmentRowsInput["basis"];
 export type ShipmentTimingInclusion = PlotShipmentRowsInput["inclusion"];
@@ -918,12 +924,155 @@ export function clampAppliedDateRange(
   return { from, to };
 }
 
+const SHIPPING_ROWS_ALLOWED_KEYS = new Set<string>([
+  "dateFrom",
+  "dateTo",
+  "basis",
+  "carrier",
+  "excludeCarriers",
+  "inclusion",
+  "exclusionReason",
+  "sortBy",
+  "sortDir",
+  "page",
+  "pageSize",
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate an untrusted or constructed `PlotShipmentRowsInput` payload for URL
+ * handoff. Rejects unknown/private keys, invalid date ranges, malformed carrier
+ * shortcodes, and invalid `excludeCarriers` complements (fail-closed).
+ */
+export function validateShippingRowsInput(
+  raw: unknown,
+): PlotShipmentRowsInput | null {
+  if (!isPlainRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (!SHIPPING_ROWS_ALLOWED_KEYS.has(key)) return null;
+  }
+
+  const parsed = plotShipmentRowsInputSchema.safeParse(raw);
+  if (!parsed.success) return null;
+
+  const data = parsed.data;
+  if (data.carrier !== undefined) {
+    const validCarrier =
+      data.carrier === UNKNOWN_CARRIER_KEY ||
+      data.carrier === OTHER_CARRIER_KEY ||
+      isNamedCarrierKey(data.carrier);
+    if (!validCarrier) return null;
+  }
+
+  if (data.excludeCarriers !== undefined) {
+    if (data.carrier !== OTHER_CARRIER_KEY && data.excludeCarriers.length > 0) {
+      return null;
+    }
+    for (const excluded of data.excludeCarriers) {
+      if (!isNamedCarrierKey(excluded)) return null;
+    }
+  }
+
+  if (
+    data.exclusionReason !== undefined &&
+    raw.inclusion !== undefined &&
+    raw.inclusion !== "excluded"
+  ) {
+    return null;
+  }
+
+  const normalized: PlotShipmentRowsInput = {
+    dateFrom: data.dateFrom,
+    dateTo: data.dateTo,
+    basis: data.basis,
+    inclusion: data.exclusionReason ? "excluded" : data.inclusion,
+    sortBy: data.sortBy,
+    sortDir: data.sortDir,
+    page: data.page,
+    pageSize: data.pageSize,
+  };
+  if (data.carrier !== undefined) {
+    normalized.carrier = data.carrier;
+  }
+  if (
+    data.carrier === OTHER_CARRIER_KEY &&
+    data.excludeCarriers &&
+    data.excludeCarriers.length > 0
+  ) {
+    normalized.excludeCarriers = [...data.excludeCarriers];
+  }
+  if (data.exclusionReason !== undefined) {
+    normalized.exclusionReason = data.exclusionReason;
+  }
+  return normalized;
+}
+
+/** Parse and validate a serialized `shippingRows` URL parameter; fails closed on any invalid input. */
+export function parseShippingRowsParam(
+  encoded: string,
+): PlotShipmentRowsInput | null {
+  if (!encoded || encoded.trim().length === 0) return null;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(encoded);
+  } catch {
+    return null;
+  }
+  return validateShippingRowsInput(parsedJson);
+}
+
+/** Serialize a validated `PlotShipmentRowsInput` into a compact JSON URL parameter. */
+export function encodeShippingRowsInput(
+  input: PlotShipmentRowsInput,
+): string | undefined {
+  const validated = validateShippingRowsInput(input);
+  if (!validated) return undefined;
+  return JSON.stringify(validated);
+}
+
+/**
+ * True when a `PlotShipmentRowsInput` carries an explicit row-level scope
+ * (Unknown, Other, or named carrier, inclusion/exclusion filter, non-default
+ * sort, or page > 1) that should transfer into Explore as `shippingRows`.
+ */
+export function hasShippingRowsScope(input: PlotShipmentRowsInput): boolean {
+  return Boolean(
+    input.carrier ||
+    input.inclusion !== "all" ||
+    input.exclusionReason ||
+    input.sortBy !== "date" ||
+    input.sortDir !== "desc" ||
+    input.page > 1,
+  );
+}
+
+/** Build the matching `/shipments/insights` search state for a transferred row scope. */
+export function buildShipmentsInsightsSearchFromRowsInput(
+  input: PlotShipmentRowsInput,
+): ShipmentsInsightsSearch {
+  return compactShipmentsInsightsSearch({
+    from: input.dateFrom,
+    to: input.dateTo,
+    view: input.basis,
+    carrier: input.carrier,
+    inclusion: input.inclusion,
+    exclusion: input.exclusionReason,
+    sortBy: input.sortBy,
+    sortDir: input.sortDir,
+    page: input.page,
+  });
+}
+
 /**
  * Build a versioned `/explore` search payload carrying the full Shipping
  * Insights configuration: both the delivery-date timing panel and the
  * activity-date carrier volume panel, distinct date-basis report filters,
- * breakdown layout mode, and carrier scope (named filter or grouped carrier
- * breakdown when Other/Unknown is selected).
+ * breakdown layout mode, carrier scope, and serialized `shippingRows` for
+ * active row-level evidence scopes (Unknown, Other with exclusions, named,
+ * inclusion/exclusion, and sorting).
  */
 export function buildShippingExploreSearch(params: {
   from: string | undefined;
@@ -936,6 +1085,7 @@ export function buildShippingExploreSearch(params: {
   appliedCarrierLabel: string | null;
   appliedDeliveryRange: { from: string; to: string } | null;
   appliedActivityRange: { from: string; to: string } | null;
+  rowsInput?: PlotShipmentRowsInput;
 }): Record<string, string | undefined> {
   const isSyntheticCarrier =
     params.appliedCarrier !== null && !isNamedCarrierKey(params.appliedCarrier);
@@ -1050,6 +1200,12 @@ export function buildShippingExploreSearch(params: {
     if (value === undefined) continue;
     if (typeof value === "string" || typeof value === "number") {
       out[key] = String(value);
+    }
+  }
+  if (params.rowsInput) {
+    const validatedRows = validateShippingRowsInput(params.rowsInput);
+    if (validatedRows && hasShippingRowsScope(validatedRows)) {
+      out.shippingRows = JSON.stringify(validatedRows);
     }
   }
   return out;
