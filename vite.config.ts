@@ -435,7 +435,8 @@ export default defineConfig({
         dependsOn: [...web, "clean-worker"],
         cache: {
           input: workerSource,
-          env: runtime,
+          // A preview build re-derives its checkout identity from the instance.
+          env: [...runtime, "CUBBY_DEV_INSTANCE"],
           output: worker.map((path) => path + "/**"),
         },
       },
