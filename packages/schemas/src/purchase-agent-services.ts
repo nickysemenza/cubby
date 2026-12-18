@@ -7,6 +7,7 @@
  * a party, account, SQL, script, or generic mutation target. A retained ordinary
  * proposal is validated extraction data; it grants no additional write authority.
  */
+import { receiptNumberPreview } from "./email-actions";
 import { z } from "zod";
 import { vendorOrderEvidence } from "./vendor-import-fields";
 import {
@@ -548,6 +549,7 @@ export const repairContextRequest = repairContextSelection.extend({
 });
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({
+    receiptNumber: receiptNumberPreview.optional(),
     initialPage: z
       .object({
         evidenceRef: z.hash("sha256"),

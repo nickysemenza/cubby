@@ -374,7 +374,7 @@ export const runContract = defineContract(
     }),
     repairContext: query({
       description:
-        "Read saved evidence without starting a Run, opening a browser or spending credits. Direct members supply purchaseShortcode for one owned Purchase or runId for a private repair Run. Delegated repairs omit both. remainingPurchases counts later orders in the authorized window matching filteredOrderNumbers when present. " +
+        "Read saved evidence without starting a Run, opening a browser or spending credits. Direct members supply purchaseShortcode for one owned Purchase or runId for a private repair Run. Delegated repairs omit both. For a single owned Purchase, receiptNumber previews a verified blank order ID correction for member review. remainingPurchases counts later orders in the authorized window matching filteredOrderNumbers when present. " +
         REPAIR_EVIDENCE_GUIDANCE,
       readPolicy: "strong",
       input: z.strictObject({

@@ -1393,6 +1393,10 @@ describe("non-agent host service authority", () => {
 
   it.each([
     "clean",
+    "competing order",
+    "late competing order",
+    "before apply",
+    "wrong undo revision",
     "bad cursor",
     "same number",
     "previous clear",
@@ -1539,6 +1543,7 @@ describe("non-agent host service authority", () => {
           input: { entity: "purchase", id: order.shortcode, data },
         });
       const receiptNumber = {
+        expectedRevision: "0".repeat(64),
         number: scenario === "wrong number" ? "OTHER" : number,
         email: {
           id: original.shortcode,
@@ -1572,12 +1577,19 @@ describe("non-agent host service authority", () => {
       });
       const initial = scenario === "clean" ? await dependencies() : null;
       if (scenario === "previous clear") await update({ orderId: null });
-      const applied = await update({
-        receiptNumber,
-        ...(scenario === "mixed edit" ? { notes: "Unexpected" } : {}),
-      });
+      const addCompetingOrder = () =>
+        insertWithShortcode(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          date: "2026-01-03",
+          orderId: number,
+        });
+      if (scenario === "competing order") await addCompetingOrder();
       const refused = [
+        "competing order",
+        "late competing order",
         "previous clear",
+        "before apply",
         "superseded",
         "different subject",
         "normalized mail",
@@ -1592,6 +1604,51 @@ describe("non-agent host service authority", () => {
         "foreign",
         "clipped",
       ].includes(scenario);
+
+      const preview = await invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const proposed = z
+        .object({
+          receiptNumber: z
+            .object({ expectedRevision: z.hash("sha256") })
+            .passthrough()
+            .optional(),
+        })
+        .parse(preview.structuredContent ?? {}).receiptNumber;
+      const eligible =
+        !refused ||
+        scenario === "late competing order" ||
+        [
+          "mixed edit",
+          "wrong checksum",
+          "wrong number",
+          "before apply",
+        ].includes(scenario);
+      expect(!!proposed).toBe(eligible);
+      receiptNumber.expectedRevision =
+        proposed?.expectedRevision ?? receiptNumber.expectedRevision;
+      expect(proposed).toEqual(
+        eligible
+          ? {
+              ...receiptNumber,
+              number,
+              email: { id: original.shortcode, expectedChecksum: checksum },
+            }
+          : undefined,
+      );
+      expect(await read()).toBeNull();
+      if (scenario === "before apply")
+        await db
+          .update(expense)
+          .set({ name: "Changed after preview" })
+          .where(eq(expense.id, line.id));
+      if (scenario === "late competing order") await addCompetingOrder();
+      const applied = await update({
+        receiptNumber,
+        ...(scenario === "mixed edit" ? { notes: "Unexpected" } : {}),
+      });
       expect(!!applied.isError).toBe(refused);
       expect(await read()).toBe(refused ? null : number);
       if (refused) return;
@@ -1602,6 +1659,10 @@ describe("non-agent host service authority", () => {
         update({
           receiptNumber: {
             ...receiptNumber,
+            expectedRevision:
+              scenario === "wrong undo revision"
+                ? "0".repeat(64)
+                : receiptNumber.expectedRevision,
             undoEntryKey: scenario === "bad cursor" ? "x" : entry.entryKey,
           },
         });
@@ -1631,6 +1692,8 @@ describe("non-agent host service authority", () => {
             : number,
       );
       expect((await undo()).isError).toBe(true);
+      // An old approval cannot be replayed after undo or an intervening edit.
+      expect((await update({ receiptNumber })).isError).toBe(true);
     },
   );
 
