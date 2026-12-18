@@ -37,6 +37,7 @@ import {
   type EvaluatedShipmentTiming,
   type ShipmentTimingExclusionReason,
 } from "./sources/shipment-timing";
+import { round2 } from "./types";
 
 export const MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
 
@@ -51,12 +52,9 @@ export function buildPlotShipmentRowsOutput(
 ): PlotShipmentRowsOutput {
   const excludeSet = new Set(input.excludeCarriers ?? []);
   const matchingCohort: EvaluatedShipmentTiming[] = [];
+  let undatedDeliveryCount = 0;
 
   for (const fact of facts) {
-    if (fact.cohortDay === null) continue;
-    if (fact.cohortDay < input.dateFrom || fact.cohortDay > input.dateTo) {
-      continue;
-    }
     if (input.carrier === UNKNOWN_CARRIER_KEY) {
       if (fact.input.carrierKey !== UNKNOWN_CARRIER_KEY) continue;
     } else if (input.carrier === OTHER_BUCKET) {
@@ -69,6 +67,13 @@ export function buildPlotShipmentRowsOutput(
     } else if (input.carrier) {
       if (fact.input.carrierKey !== input.carrier) continue;
     }
+    if (fact.cohortDay === null) {
+      if (fact.undatedDelivery) undatedDeliveryCount++;
+      continue;
+    }
+    if (fact.cohortDay < input.dateFrom || fact.cohortDay > input.dateTo) {
+      continue;
+    }
     matchingCohort.push(fact);
   }
 
@@ -78,6 +83,7 @@ export function buildPlotShipmentRowsOutput(
 
   const allRows: PlotShipmentRow[] = matchingCohort.map((fact) => {
     let eligible = false;
+    let rawElapsed: number | null = null;
     let elapsed: number | null = null;
     let exclusionReason: ShipmentTimingExclusionReason | null = null;
     let legacyTimeBasis = false;
@@ -85,7 +91,8 @@ export function buildPlotShipmentRowsOutput(
     if (input.basis === "order") {
       if (fact.orderToDelivery.eligible) {
         eligible = true;
-        elapsed = fact.orderToDelivery.days;
+        rawElapsed = fact.orderToDelivery.days;
+        elapsed = rawElapsed;
         legacyTimeBasis = fact.orderToDelivery.legacyTimeBasis;
       } else {
         exclusionReason = fact.orderToDelivery.reason;
@@ -93,7 +100,8 @@ export function buildPlotShipmentRowsOutput(
     } else if (input.basis === "notice") {
       if (fact.noticeToDelivery.eligible) {
         eligible = true;
-        elapsed = fact.noticeToDelivery.days;
+        rawElapsed = fact.noticeToDelivery.days;
+        elapsed = rawElapsed;
         legacyTimeBasis = fact.noticeToDelivery.legacyDeliveryTimeBasis;
       } else {
         exclusionReason = fact.noticeToDelivery.reason;
@@ -101,14 +109,15 @@ export function buildPlotShipmentRowsOutput(
     } else {
       if (fact.carrierTransit.eligible) {
         eligible = true;
-        elapsed = Math.round(fact.carrierTransit.hours * 100) / 100;
+        rawElapsed = fact.carrierTransit.hours;
+        elapsed = round2(rawElapsed);
       } else {
         exclusionReason = fact.carrierTransit.reason;
       }
     }
 
-    if (eligible && elapsed !== null) {
-      eligibleValues.push(elapsed);
+    if (eligible && rawElapsed !== null) {
+      eligibleValues.push(rawElapsed);
       if (legacyTimeBasis) legacyTimeBasisCount++;
     } else if (exclusionReason) {
       exclusionsMap.set(
@@ -212,6 +221,7 @@ export function buildPlotShipmentRowsOutput(
     totalCohort: matchingCohort.length,
     eligibleCount: eligibleValues.length,
     excludedCount: matchingCohort.length - eligibleValues.length,
+    undatedDeliveryCount,
     legacyTimeBasisCount,
     p50: interpolatedPercentile(eligibleValues, 0.5),
     p90: interpolatedPercentile(eligibleValues, 0.9),
@@ -307,14 +317,34 @@ export async function queryShipmentTimingFacts(
         notDeleted(shipment),
         eq(shipment.purpose, shipmentPurpose.enum.incoming),
         sqlCarrierFilter,
-        sql`EXISTS (
-          SELECT 1 FROM "ShipmentObservation" o
-          WHERE o."shipmentId" = ${shipment.id}
-            AND o."supersededById" IS NULL
-            AND o.event->>'kind' = ${shipmentEventKind.enum.delivered}
-            AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
-            AND (${shipmentObservationDaySql}) >= ${dateFrom}::date
-            AND (${shipmentObservationDaySql}) <= ${dateTo}::date
+        sql`(
+          EXISTS (
+            SELECT 1 FROM "ShipmentObservation" o
+            WHERE o."shipmentId" = ${shipment.id}
+              AND o."supersededById" IS NULL
+              AND o.event->>'kind' = ${shipmentEventKind.enum.delivered}
+              AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+              AND (${shipmentObservationDaySql}) >= ${dateFrom}::date
+              AND (${shipmentObservationDaySql}) <= ${dateTo}::date
+          )
+          OR (
+            EXISTS (
+              SELECT 1 FROM "ShipmentObservation" o
+              WHERE o."shipmentId" = ${shipment.id}
+                AND o."supersededById" IS NULL
+                AND o.event->>'kind' = ${shipmentEventKind.enum.delivered}
+                AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+                AND (${shipmentObservationDaySql}) IS NULL
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM "ShipmentObservation" o
+              WHERE o."shipmentId" = ${shipment.id}
+                AND o."supersededById" IS NULL
+                AND o.event->>'kind' = ${shipmentEventKind.enum.delivered}
+                AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+                AND (${shipmentObservationDaySql}) IS NOT NULL
+            )
+          )
         )`,
       ),
     );
@@ -354,36 +384,33 @@ export async function queryShipmentTimingFacts(
       Number(r.itemMerchantCount ?? 0),
       r.merchantCode ? 1 : 0,
     );
-    return evaluateShipmentTiming(
-      {
-        id: r.id,
-        shortcode: r.shortcode,
-        name: r.name ?? null,
-        trackingNumber: r.trackingNumber ?? null,
-        purpose: r.purpose,
-        createdAt:
-          r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
-        carrierKey: r.carrierCode ?? UNKNOWN_CARRIER_KEY,
-        carrierLabel: r.carrierName ?? UNKNOWN_CARRIER_LABEL,
-        carrierShortcode: r.carrierCode ?? null,
-        carrierLogoUrl: r.carrierLogoKey
-          ? getR2PublicUrl(r.carrierLogoKey)
-          : null,
-        merchantShortcode: r.merchantCode ?? null,
-        merchantName: r.merchantName ?? null,
-        merchantLogoUrl: r.merchantLogoKey
-          ? getR2PublicUrl(r.merchantLogoKey)
-          : null,
-        merchantCount,
-        purchaseShortcode: r.purchaseShortcode ?? null,
-        purchaseDate: r.purchaseDate ?? null,
-        distinctOrderDates: Array.isArray(r.extraOrderDates)
-          ? r.extraOrderDates
-          : undefined,
-        observations: obsByShipment.get(r.id) ?? [],
-      },
-      { dateFrom, dateTo },
-    );
+    return evaluateShipmentTiming({
+      id: r.id,
+      shortcode: r.shortcode,
+      name: r.name ?? null,
+      trackingNumber: r.trackingNumber ?? null,
+      purpose: r.purpose,
+      createdAt:
+        r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
+      carrierKey: r.carrierCode ?? UNKNOWN_CARRIER_KEY,
+      carrierLabel: r.carrierName ?? UNKNOWN_CARRIER_LABEL,
+      carrierShortcode: r.carrierCode ?? null,
+      carrierLogoUrl: r.carrierLogoKey
+        ? getR2PublicUrl(r.carrierLogoKey)
+        : null,
+      merchantShortcode: r.merchantCode ?? null,
+      merchantName: r.merchantName ?? null,
+      merchantLogoUrl: r.merchantLogoKey
+        ? getR2PublicUrl(r.merchantLogoKey)
+        : null,
+      merchantCount,
+      purchaseShortcode: r.purchaseShortcode ?? null,
+      purchaseDate: r.purchaseDate ?? null,
+      distinctOrderDates: Array.isArray(r.extraOrderDates)
+        ? r.extraOrderDates
+        : undefined,
+      observations: obsByShipment.get(r.id) ?? [],
+    });
   });
 }
 

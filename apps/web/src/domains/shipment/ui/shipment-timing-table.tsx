@@ -781,6 +781,13 @@ export function ShipmentContributingTable({
                   {rowsData.legacyTimeBasisCount > 0
                     ? ` · ${formatCount(rowsData.legacyTimeBasisCount)} legacy date basis`
                     : ""}
+                  {(rowsData.undatedDeliveryCount ?? 0) > 0
+                    ? ` · ${formatCount(rowsData.undatedDeliveryCount!)} undated ${
+                        rowsData.undatedDeliveryCount === 1
+                          ? "delivery"
+                          : "deliveries"
+                      } outside window`
+                    : ""}
                   .
                 </>
               ) : (

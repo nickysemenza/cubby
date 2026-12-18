@@ -83,6 +83,8 @@ export const plotShipmentRowsOutputSchema = z.object({
   totalCohort: z.number().int().nonnegative(),
   eligibleCount: z.number().int().nonnegative(),
   excludedCount: z.number().int().nonnegative(),
+  /** Incoming delivered packages with no usable delivery date, counted outside the dated dateFrom–dateTo window cohort. */
+  undatedDeliveryCount: z.number().int().nonnegative().optional(),
   legacyTimeBasisCount: z.number().int().nonnegative(),
   p50: z.number().nullable(),
   p90: z.number().nullable(),

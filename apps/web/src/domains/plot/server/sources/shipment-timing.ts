@@ -114,8 +114,10 @@ export type CarrierTransitOutcome =
 
 export interface EvaluatedShipmentTiming {
   input: ShipmentTimingInput;
-  /** Deterministic delivery-cohort household day, or null if not an incoming delivered package. */
+  /** Deterministic delivery-cohort household day, or null if not an incoming dated delivered package. */
   cohortDay: string | null;
+  /** True when an incoming package has non-estimate delivered evidence with no usable delivery date (outside any dated window cohort). */
+  undatedDelivery: boolean;
   /** Confirmed delivery household day (non-estimate, non-notification, non-conflicting). */
   deliveredDay: string | null;
   /** Authoritative exact delivery instant (UTC ISO) after compatible coarse sibling checks. */
@@ -199,8 +201,6 @@ interface DeliveryResolution {
 
 function resolveDelivery(
   events: readonly ShipmentObservationInput[],
-  windowFrom?: string,
-  windowTo?: string,
 ): DeliveryResolution {
   const nonEstimate = events.filter(
     (event) => event.kind === "delivered" && event.timeBasis !== "estimate",
@@ -231,7 +231,7 @@ function resolveDelivery(
           .filter((day): day is string => day !== null),
       ),
     ].sort();
-    const cohortDay = pickCohortDay(noticeDays, windowFrom, windowTo);
+    const cohortDay = pickCohortDay(noticeDays);
     return {
       hasAnyNonEstimate: true,
       cohortDay,
@@ -275,7 +275,7 @@ function resolveDelivery(
     ].sort();
     return {
       hasAnyNonEstimate: true,
-      cohortDay: pickCohortDay(fallbackDays, windowFrom, windowTo),
+      cohortDay: pickCohortDay(fallbackDays),
       confirmedDay: null,
       confirmedLegacyTimeBasis: hasLegacy,
       dayExclusion: "undatable_delivery",
@@ -287,7 +287,7 @@ function resolveDelivery(
   if (sortedDays.length > 1) {
     return {
       hasAnyNonEstimate: true,
-      cohortDay: pickCohortDay(sortedDays, windowFrom, windowTo),
+      cohortDay: pickCohortDay(sortedDays),
       confirmedDay: null,
       confirmedLegacyTimeBasis: hasLegacy,
       dayExclusion: "conflicting_delivery_dates",
@@ -351,20 +351,9 @@ function resolveDelivery(
   };
 }
 
-/** Pick one deterministic cohort day (preferring the latest in-window day when conflicting). */
-function pickCohortDay(
-  sortedDays: readonly string[],
-  windowFrom?: string,
-  windowTo?: string,
-): string | null {
-  if (sortedDays.length === 0) return null;
-  if (windowFrom && windowTo) {
-    const inWindow = sortedDays.filter(
-      (day) => day >= windowFrom && day <= windowTo,
-    );
-    if (inWindow.length > 0) return inWindow.at(-1)!;
-  }
-  return sortedDays.at(-1)!;
+/** Pick one deterministic cohort day independent of the query window. */
+function pickCohortDay(sortedDays: readonly string[]): string | null {
+  return sortedDays.at(-1) ?? null;
 }
 
 interface PossessionResolution {
@@ -525,11 +514,10 @@ function resolveDispatchNotice(
  */
 export function evaluateShipmentTiming(
   input: ShipmentTimingInput,
-  window?: { dateFrom: string; dateTo: string },
 ): EvaluatedShipmentTiming {
   const timeline = reconcileShipmentTimeline(input.observations);
   const events = timeline.map((item) => item.event);
-  const delivery = resolveDelivery(events, window?.dateFrom, window?.dateTo);
+  const delivery = resolveDelivery(events);
   const possession = resolveCarrierPossession(events);
   const dispatch = resolveDispatchNotice(events);
 
@@ -539,8 +527,12 @@ export function evaluateShipmentTiming(
     delivery.exactInstant?.iso ?? null,
   );
 
-  // Only incoming packages enter delivery-timing cohorts.
+  // Only incoming packages enter delivery-timing cohorts or undated delivery counts.
   const cohortDay = input.purpose === "incoming" ? delivery.cohortDay : null;
+  const undatedDelivery =
+    input.purpose === "incoming" &&
+    delivery.hasAnyNonEstimate &&
+    delivery.cohortDay === null;
 
   // 1. Order to package delivery (calendar days from Purchase.date to confirmed delivery day)
   const orderDates = [
@@ -623,6 +615,7 @@ export function evaluateShipmentTiming(
   return {
     input,
     cohortDay,
+    undatedDelivery,
     deliveredDay: delivery.confirmedDay,
     deliveredAt: delivery.exactInstant?.iso ?? null,
     deliveryLegacyTimeBasis: delivery.confirmedLegacyTimeBasis,

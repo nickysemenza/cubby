@@ -1,3 +1,4 @@
+import { plotShipmentRowsOutputSchema } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -135,7 +136,6 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
           ),
         ],
       }),
-      { dateFrom: "2026-04-01", dateTo: "2026-05-31" },
     );
     const box2 = evaluateShipmentTiming(
       makeShipment({
@@ -150,7 +150,6 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
           ),
         ],
       }),
-      { dateFrom: "2026-04-01", dateTo: "2026-05-31" },
     );
 
     expect(box1.cohortDay).toBe("2026-04-02");
@@ -338,7 +337,6 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
           ),
         ],
       }),
-      { dateFrom: "2026-04-01", dateTo: "2026-04-30" },
     );
     expect(conflicting.orderToDelivery).toEqual({
       eligible: false,
@@ -729,5 +727,371 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     expect(orderRes.series[0]?.total).toBe(3);
     expect(noticeRes.series[0]?.total).toBe(2);
     expect(carrierRes.series[0]?.total).toBe(48);
+  });
+
+  it("keeps conflicting delivery dates on one window-independent cohort day across chart and drills", () => {
+    const conflicting = evaluateShipmentTiming(
+      makeShipment({
+        id: "conflict-cross-month",
+        purchaseDate: "2026-11-01",
+        observations: [
+          makeObs(
+            "d-nov",
+            "delivered",
+            { kind: "date", value: "2026-11-03" },
+            "stated_event",
+          ),
+          makeObs(
+            "d-dec",
+            "delivered",
+            { kind: "date", value: "2026-12-05" },
+            "stated_event",
+          ),
+        ],
+      }),
+    );
+    const cleanNov = evaluateShipmentTiming(
+      makeShipment({
+        id: "clean-nov",
+        purchaseDate: "2026-11-05",
+        observations: [
+          makeObs(
+            "d-clean",
+            "delivered",
+            { kind: "date", value: "2026-11-10" },
+            "stated_event",
+          ),
+        ],
+      }),
+    );
+    const conflictingNotice = evaluateShipmentTiming(
+      makeShipment({
+        id: "conflict-notice-only",
+        purchaseDate: "2026-11-01",
+        observations: [
+          makeObs(
+            "n-nov",
+            "delivered",
+            { kind: "date", value: "2026-11-04" },
+            "notification_received",
+          ),
+          makeObs(
+            "n-dec",
+            "delivered",
+            { kind: "date", value: "2026-12-02" },
+            "notification_received",
+          ),
+        ],
+      }),
+    );
+
+    expect(conflicting.cohortDay).toBe("2026-12-05");
+    expect(conflicting.undatedDelivery).toBe(false);
+    expect(cleanNov.cohortDay).toBe("2026-11-10");
+    expect(conflictingNotice.cohortDay).toBe("2026-12-02");
+
+    const facts = [conflicting, cleanNov];
+    const ctx = makePlotCtx("shipment.order_to_delivery_p50_days", {
+      dateFrom: "2026-11-01",
+      dateTo: "2026-12-31",
+      granularity: "month",
+    });
+    const [series] = buildShipmentTimingSeries(ctx, facts, "order", 0.5);
+    expect(series?.meta?.eligibleCounts).toEqual([1, 1]);
+    expect(series?.meta?.sampleCounts).toEqual([1, 0]);
+
+    const novDrill = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-11-01",
+      dateTo: "2026-11-30",
+      basis: "order",
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(novDrill.totalCohort).toBe(1);
+    expect(novDrill.eligibleCount).toBe(1);
+    expect(novDrill.excludedCount).toBe(0);
+    expect(novDrill.rows.map((r) => r.shipmentId)).toEqual(["SHP-CLEAN-NOV"]);
+
+    const decDrill = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-31",
+      basis: "order",
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(decDrill.totalCohort).toBe(1);
+    expect(decDrill.eligibleCount).toBe(0);
+    expect(decDrill.excludedCount).toBe(1);
+    expect(decDrill.exclusions).toEqual([
+      { reason: "conflicting_delivery_dates", count: 1 },
+    ]);
+    expect(decDrill.rows.map((r) => r.shipmentId)).toEqual([
+      "SHP-CONFLICT-CROSS-MONTH",
+    ]);
+  });
+
+  it("reports undated deliveries separately outside the dated window cohort with carrier filtering", () => {
+    const dated = evaluateShipmentTiming(
+      makeShipment({
+        id: "dated-a",
+        carrierKey: "VND-A",
+        carrierLabel: "Carrier A",
+        carrierShortcode: "VND-A",
+        purchaseDate: "2026-04-01",
+        observations: [
+          makeObs(
+            "d-dated",
+            "delivered",
+            { kind: "date", value: "2026-04-05" },
+            "stated_event",
+          ),
+        ],
+      }),
+    );
+    const undatedA = evaluateShipmentTiming(
+      makeShipment({
+        id: "undated-a",
+        carrierKey: "VND-A",
+        carrierLabel: "Carrier A",
+        carrierShortcode: "VND-A",
+        observations: [
+          makeObs("d-u-a", "delivered", { kind: "unknown" }, "stated_event"),
+        ],
+      }),
+    );
+    const undatedB = evaluateShipmentTiming(
+      makeShipment({
+        id: "undated-b",
+        carrierKey: "VND-B",
+        carrierLabel: "Carrier B",
+        carrierShortcode: "VND-B",
+        observations: [
+          makeObs(
+            "d-u-b",
+            "delivered",
+            { kind: "unknown" },
+            "notification_received",
+          ),
+        ],
+      }),
+    );
+    const undatedUnknownCarrier = evaluateShipmentTiming(
+      makeShipment({
+        id: "undated-unk",
+        carrierKey: UNKNOWN_CARRIER_KEY,
+        carrierLabel: UNKNOWN_CARRIER_LABEL,
+        carrierShortcode: null,
+        observations: [makeObs("d-u-unk", "delivered", { kind: "unknown" })],
+      }),
+    );
+    // Outgoing undated delivery and estimate-only open package must not count.
+    const outgoingUndated = evaluateShipmentTiming(
+      makeShipment({
+        id: "outgoing-undated",
+        purpose: "outgoing",
+        observations: [
+          makeObs("d-out", "delivered", { kind: "unknown" }, "stated_event"),
+        ],
+      }),
+    );
+    const estimateOnly = evaluateShipmentTiming(
+      makeShipment({
+        id: "est-only",
+        observations: [
+          makeObs("d-est", "delivered", { kind: "unknown" }, "estimate"),
+        ],
+      }),
+    );
+    // Undated confirmed delivery with a dated notification sibling belongs to the dated cohort, not undatedDeliveryCount.
+    const undatedWithNoticeFallback = evaluateShipmentTiming(
+      makeShipment({
+        id: "undated-fallback",
+        carrierKey: "VND-A",
+        carrierLabel: "Carrier A",
+        carrierShortcode: "VND-A",
+        observations: [
+          makeObs("d-u-conf", "delivered", { kind: "unknown" }, "stated_event"),
+          makeObs(
+            "d-u-notice",
+            "delivered",
+            { kind: "date", value: "2026-04-09" },
+            "notification_received",
+          ),
+        ],
+      }),
+    );
+
+    expect(undatedA.cohortDay).toBeNull();
+    expect(undatedA.undatedDelivery).toBe(true);
+    expect(undatedB.undatedDelivery).toBe(true);
+    expect(undatedUnknownCarrier.undatedDelivery).toBe(true);
+    expect(outgoingUndated.undatedDelivery).toBe(false);
+    expect(estimateOnly.undatedDelivery).toBe(false);
+    expect(undatedWithNoticeFallback.cohortDay).toBe("2026-04-09");
+    expect(undatedWithNoticeFallback.undatedDelivery).toBe(false);
+
+    const facts = [
+      dated,
+      undatedA,
+      undatedB,
+      undatedUnknownCarrier,
+      outgoingUndated,
+      estimateOnly,
+      undatedWithNoticeFallback,
+    ];
+
+    const allRows = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(allRows.totalCohort).toBe(2);
+    expect(allRows.eligibleCount).toBe(1);
+    expect(allRows.excludedCount).toBe(1);
+    expect(allRows.undatedDeliveryCount).toBe(3);
+    expect(
+      plotShipmentRowsOutputSchema.parse(allRows).undatedDeliveryCount,
+    ).toBe(3);
+
+    // Schema remains backwards compatible when undatedDeliveryCount is omitted.
+    const { undatedDeliveryCount: _omitted, ...legacyPayload } = allRows;
+    expect(
+      plotShipmentRowsOutputSchema.parse(legacyPayload).undatedDeliveryCount,
+    ).toBeUndefined();
+
+    // Carrier filter scopes undatedDeliveryCount to that carrier.
+    const carrierARows = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      carrier: "VND-A",
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(carrierARows.undatedDeliveryCount).toBe(1);
+
+    // Other filter excludes kept carriers and unknown carrier.
+    const otherRows = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      carrier: OTHER_BUCKET,
+      excludeCarriers: ["VND-A"],
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(otherRows.totalCohort).toBe(0);
+    expect(otherRows.undatedDeliveryCount).toBe(1);
+
+    // Unknown carrier filter scopes undatedDeliveryCount to unresolved carriers.
+    const unknownRows = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      carrier: UNKNOWN_CARRIER_KEY,
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(unknownRows.totalCohort).toBe(0);
+    expect(unknownRows.undatedDeliveryCount).toBe(1);
+  });
+
+  it("preserves exact raw carrier transit hours for drill percentiles so chart and drill never diverge", () => {
+    // Raw durations: 1.003h (3,610.8s) and 1.005h (3,618s).
+    // Pre-rounding to 2 decimals gives [1.00, 1.01] -> p50 1.01, p90 1.01.
+    // Preserving raw observations gives p50 = round2(1.004) = 1, p90 = round2(1.0048) = 1.
+    const baseMs = Date.parse("2026-04-10T12:00:00.000Z");
+    const pkg1 = evaluateShipmentTiming(
+      makeShipment({
+        id: "raw-1",
+        observations: [
+          makeObs(
+            "p1",
+            "carrier_possession",
+            { kind: "instant", value: new Date(baseMs).toISOString() },
+            "stated_event",
+          ),
+          makeObs(
+            "d1",
+            "delivered",
+            {
+              kind: "instant",
+              value: new Date(baseMs + 3_610_800).toISOString(),
+            },
+            "stated_event",
+          ),
+        ],
+      }),
+    );
+    const pkg2 = evaluateShipmentTiming(
+      makeShipment({
+        id: "raw-2",
+        observations: [
+          makeObs(
+            "p2",
+            "carrier_possession",
+            { kind: "instant", value: new Date(baseMs).toISOString() },
+            "stated_event",
+          ),
+          makeObs(
+            "d2",
+            "delivered",
+            {
+              kind: "instant",
+              value: new Date(baseMs + 3_618_000).toISOString(),
+            },
+            "stated_event",
+          ),
+        ],
+      }),
+    );
+
+    const facts = [pkg1, pkg2];
+    const p50Ctx = makePlotCtx("shipment.transit_p50_hours", {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+    });
+    const p90Ctx = makePlotCtx("shipment.transit_p90_hours", {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+    });
+    const [chartP50] = buildShipmentTimingSeries(p50Ctx, facts, "carrier", 0.5);
+    const [chartP90] = buildShipmentTimingSeries(p90Ctx, facts, "carrier", 0.9);
+
+    const drill = buildPlotShipmentRowsOutput(facts, {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "carrier",
+      inclusion: "all",
+      sortBy: "elapsed",
+      sortDir: "asc",
+      page: 1,
+      pageSize: 25,
+    });
+
+    expect(chartP50?.total).toBe(1);
+    expect(chartP90?.total).toBe(1);
+    expect(drill.p50).toBe(chartP50?.total);
+    expect(drill.p90).toBe(chartP90?.total);
   });
 });
