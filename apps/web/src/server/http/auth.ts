@@ -22,6 +22,7 @@ import * as schema from "~/server/db/auth.schema";
 import { forgetDoorbellSessions } from "~/server/http/doorbell-session-cache";
 import { localGoogleProviderPlugin } from "~/server/http/e2e-google-provider";
 import { recordSessionLookupCause } from "~/server/http/http-session-cache";
+import { createWorkersCimdClientDiscovery } from "~/server/http/oauth/cimd-discovery";
 import {
   getAuthConfiguration,
   sameAuthConfiguration,
@@ -265,6 +266,7 @@ function createAuth(env: AuthConfiguration) {
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
         scopes: OAUTH_SCOPES,
+        extensions: [{ clientDiscovery: createWorkersCimdClientDiscovery() }],
         ...oauthResourceOptions,
       }),
       // Scalar reference for the auth surface. Dev-only UI: the JSON schema

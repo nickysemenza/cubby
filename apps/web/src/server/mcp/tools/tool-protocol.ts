@@ -2,48 +2,44 @@ import {
   type McpServer,
   type ServerContext,
   type CallToolRequest,
-  type CallToolResult,
+  type Result,
 } from "@modelcontextprotocol/server";
+import { z } from "zod";
 
-export type ToolCallProtocolHandler = (
+export type ToolCallMiddlewareNext = (
   request: CallToolRequest,
   extra: ServerContext,
-) => Promise<CallToolResult>;
+) => Promise<Result>;
 
-type SdkRequestHandlerRegistry = {
-  _requestHandlers: Map<string, ToolCallProtocolHandler>;
-};
-
-interface SdkProtocolCandidate {}
-
-function hasRequestHandlerRegistry(
-  candidate: SdkProtocolCandidate,
-): candidate is SdkRequestHandlerRegistry {
-  return "_requestHandlers" in candidate;
-}
+const callToolParamsSchema = z.looseObject({
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
+});
 
 /**
- * Replaces the SDK-installed tools/call handler through one guarded adapter.
- * The method key fixes the otherwise-private registry entry to the SDK's
- * public CallToolRequest and CallToolResult contracts.
+ * Installs middleware around `tools/call` via the SDK 2.6.0 public
+ * `server.server.use("tools/call", ...)` API so it composes cleanly with
+ * `TasksExtension`, multi-round-trip `input_required` results, and OTel
+ * propagation without mutating private `_requestHandlers`.
  */
 export function installToolCallProtocolHandler(
   server: McpServer,
   decorate: (
-    dispatch: ToolCallProtocolHandler,
+    dispatch: ToolCallMiddlewareNext,
     request: CallToolRequest,
     extra: ServerContext,
-  ) => Promise<CallToolResult>,
+  ) => Promise<Result>,
 ): void {
-  const protocol: object = server.server;
-  if (!hasRequestHandlerRegistry(protocol)) {
-    throw new Error("MCP SDK request-handler storage is unavailable");
-  }
-
-  const dispatch = protocol._requestHandlers.get("tools/call");
-  if (!dispatch) throw new Error("MCP tools/call handler is not installed");
-
-  protocol._requestHandlers.set("tools/call", (request, extra) =>
-    decorate(dispatch, request, extra),
-  );
+  server.server.use("tools/call", (rawRequest, extra, next) => {
+    const parsedParams = callToolParamsSchema.safeParse(rawRequest.params);
+    const callRequest: CallToolRequest = {
+      method: "tools/call",
+      params: parsedParams.success ? parsedParams.data : { name: "" },
+    };
+    return decorate(
+      (_req, nextExtra) => next(rawRequest, nextExtra),
+      callRequest,
+      extra,
+    );
+  });
 }

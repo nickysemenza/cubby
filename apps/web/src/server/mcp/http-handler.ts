@@ -8,6 +8,7 @@ import { type JSONType, z } from "zod";
 import { parseJsonAs } from "~/lib/parse-json-as";
 import { AppError } from "~/server/errors/app-error";
 import { withErrorReporting } from "~/server/errors/report-error";
+import { parseMcpTraceContext } from "~/server/mcp/trace-context";
 import { createLogger, setLogContext } from "~/server/observability/log";
 import { getRequestId } from "~/server/observability/tracing";
 import { normalizeOperationError } from "~/server/operation-runtime/operation.server";
@@ -95,6 +96,9 @@ function parseJson(body: string): JSONType | undefined {
 // Each field parses on its own, so a malformed tool hint never costs the id.
 const jsonRpcId = z.object({ id: z.union([z.string(), z.number()]) });
 const jsonRpcMethod = z.object({ method: z.string() });
+const jsonRpcMeta = z.object({
+  params: z.object({ _meta: z.record(z.string(), z.unknown()) }),
+});
 const toolName = z.object({ params: z.object({ name: z.string() }) });
 const toolAction = z.object({
   params: z.object({ arguments: z.object({ action: z.string() }) }),
@@ -232,10 +236,16 @@ export async function serveMcpWithPrincipal(
   const forwardedClient = runId
     ? undefined
     : readForwardedMcpClient(request.headers);
+  const traceCtx = parseMcpTraceContext(
+    jsonRpcMeta.safeParse(parsedBody).data?.params._meta,
+  );
   setLogContext({
     userId: actorContext.userId,
     mcpClientId: clientId,
     ...(forwardedClient ? { mcpForwardedClient: forwardedClient } : {}),
+    ...(traceCtx
+      ? { mcpTraceId: traceCtx.traceId, mcpParentSpanId: traceCtx.spanId }
+      : {}),
     ...(runId ? { runId } : {}),
   });
   Sentry.setUser({ id: actorContext.userId });
