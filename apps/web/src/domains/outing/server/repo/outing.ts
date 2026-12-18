@@ -102,8 +102,8 @@ const numericToNumber = (value: string | null): number | null => {
 
 const numberToNumericString = (
   value: number | null | undefined,
-): string | null => {
-  if (value === null || value === undefined) return null;
+): string | null | undefined => {
+  if (value == null) return value;
   return (Math.round(value * 10) / 10).toFixed(1);
 };
 
@@ -653,10 +653,7 @@ export const updateOuting = defineMutationWriter({
           ? await resolveOrThrow(tx, "project", data.projectId)
           : null;
       }
-      if (
-        data.publicSlug !== undefined &&
-        nextPublicSlug !== existing.publicSlug
-      ) {
+      if (nextPublicSlug !== existing.publicSlug) {
         patch.publicSlug = nextPublicSlug;
       }
       if (data.notes !== undefined) patch.notes = data.notes?.trim() || null;
@@ -942,42 +939,22 @@ export async function upsertOutingAttendance(
     );
 
     const now = new Date();
-    const updateSet: Partial<typeof outingAttendance.$inferInsert> = {
+    // Drizzle omits undefined fields on update and uses column defaults on insert.
+    const values = {
+      tier: input.attendance.tier,
+      rating: numberToNumericString(input.attendance.rating),
+      review: input.attendance.review,
+      publishToSite: input.attendance.publishToSite,
+      historicalTicketPriceCents: input.attendance.historicalTicketPriceCents,
       updatedAt: now,
     };
-    if (input.attendance.tier !== undefined) {
-      updateSet.tier = input.attendance.tier;
-    }
-    if (input.attendance.rating !== undefined) {
-      updateSet.rating = numberToNumericString(input.attendance.rating);
-    }
-    if (input.attendance.review !== undefined) {
-      updateSet.review = input.attendance.review;
-    }
-    if (input.attendance.publishToSite !== undefined) {
-      updateSet.publishToSite = input.attendance.publishToSite;
-    }
-    if (input.attendance.historicalTicketPriceCents !== undefined) {
-      updateSet.historicalTicketPriceCents =
-        input.attendance.historicalTicketPriceCents;
-    }
-
     await tx
       .insert(outingAttendance)
-      .values({
-        outingId: resolvedOutingId,
-        ledgerPartyId: partyId,
-        tier: input.attendance.tier ?? null,
-        rating: numberToNumericString(input.attendance.rating),
-        review: input.attendance.review ?? null,
-        publishToSite: input.attendance.publishToSite ?? false,
-        historicalTicketPriceCents:
-          input.attendance.historicalTicketPriceCents ?? null,
-      })
+      .values({ outingId: resolvedOutingId, ledgerPartyId: partyId, ...values })
       .onConflictDoUpdate({
         target: [outingAttendance.outingId, outingAttendance.ledgerPartyId],
         targetWhere: sql`${outingAttendance.deletedAt} IS NULL`,
-        set: updateSet,
+        set: values,
       });
 
     await logAuditEntry(tx, actor, {
@@ -1061,31 +1038,22 @@ export async function upsertOutingSetAttendance(
     }
 
     const now = new Date();
-    const updateSet: Partial<typeof outingSetAttendance.$inferInsert> = {
+    // Drizzle omits undefined fields on update and uses column defaults on insert.
+    const values = {
+      rating: numberToNumericString(input.setAttendance.rating),
+      notes: input.setAttendance.notes,
       updatedAt: now,
     };
-    if (input.setAttendance.rating !== undefined) {
-      updateSet.rating = numberToNumericString(input.setAttendance.rating);
-    }
-    if (input.setAttendance.notes !== undefined) {
-      updateSet.notes = input.setAttendance.notes;
-    }
-
     await tx
       .insert(outingSetAttendance)
-      .values({
-        outingSetId: setId,
-        ledgerPartyId: partyId,
-        rating: numberToNumericString(input.setAttendance.rating),
-        notes: input.setAttendance.notes ?? null,
-      })
+      .values({ outingSetId: setId, ledgerPartyId: partyId, ...values })
       .onConflictDoUpdate({
         target: [
           outingSetAttendance.outingSetId,
           outingSetAttendance.ledgerPartyId,
         ],
         targetWhere: sql`${outingSetAttendance.deletedAt} IS NULL`,
-        set: updateSet,
+        set: values,
       });
 
     await logAuditEntry(tx, actor, {
