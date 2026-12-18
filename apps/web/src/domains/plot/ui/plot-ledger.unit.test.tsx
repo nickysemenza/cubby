@@ -85,19 +85,23 @@ describe("PlotLedger", () => {
       screen.getByRole("button", { name: "Delivered, 2030-02: 12" }),
     );
     expect(inspected).toHaveLength(1);
-    expect(inspected[0].series.id).toBe("r0:carrier_a/delivered");
-    expect(inspected[0].bucketIndex).toBe(1);
-    expect(inspected[0].bucket?.key).toBe("2030-02");
-    expect(inspected[0].value).toBe(12);
+    const firstInspect = inspected[0];
+    if (!firstInspect) throw new Error("expected first inspect target");
+    expect(firstInspect.series.id).toBe("r0:carrier_a/delivered");
+    expect(firstInspect.bucketIndex).toBe(1);
+    expect(firstInspect.bucket?.key).toBe("2030-02");
+    expect(firstInspect.value).toBe(12);
 
     // Drill into whole-window Total cell on a subtotal row.
     fireEvent.click(
       screen.getByRole("button", { name: "Carrier A, Total: 24" }),
     );
     expect(inspected).toHaveLength(2);
-    expect(inspected[1].series.id).toBe("r0:carrier_a");
-    expect(inspected[1].bucketIndex).toBeNull();
-    expect(inspected[1].value).toBe(24);
+    const secondInspect = inspected[1];
+    if (!secondInspect) throw new Error("expected second inspect target");
+    expect(secondInspect.series.id).toBe("r0:carrier_a");
+    expect(secondInspect.bucketIndex).toBeNull();
+    expect(secondInspect.value).toBe(24);
 
     // Search filters to matching branch.
     const search = screen.getByRole("searchbox", {

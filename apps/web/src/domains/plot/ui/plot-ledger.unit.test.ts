@@ -95,10 +95,11 @@ describe("plot-ledger-model", () => {
     expect(tree.hasHierarchy).toBe(true);
     expect(tree.dimensions).toEqual(["carrier", "status"]);
     expect(tree.grandTotals).toHaveLength(1);
-    expect(tree.grandTotals[0].total).toBe(30);
+    expect(tree.grandTotals[0]?.total).toBe(30);
     expect(tree.roots).toHaveLength(2);
 
     const nodeA = tree.roots[0];
+    if (!nodeA) throw new Error("expected nodeA");
     expect(nodeA.label).toBe("Carrier A");
     expect(nodeA.isSubtotalFromServer).toBe(true);
     expect(nodeA.series?.id).toBe("r0:carrier_a");
@@ -109,6 +110,7 @@ describe("plot-ledger-model", () => {
     ]);
 
     const nodeB = tree.roots[1];
+    if (!nodeB) throw new Error("expected nodeB");
     expect(nodeB.label).toBe("Carrier B");
     expect(nodeB.isSubtotalFromServer).toBe(false);
     expect(nodeB.series).toBeNull();
@@ -147,6 +149,7 @@ describe("plot-ledger-model", () => {
 
     const tree = buildPlotLedgerTree(data([leaf1, leaf2]));
     const parent = tree.roots[0];
+    if (!parent) throw new Error("expected parent node");
 
     expect(parent.series).toBeNull();
     expect(parent.additive).toBe(false);
@@ -181,9 +184,11 @@ describe("plot-ledger-model", () => {
     });
 
     const tree = buildPlotLedgerTree(data([subtotal, leaf]));
-    expect(tree.roots[0].isSubtotalFromServer).toBe(true);
-    expect(tree.roots[0].total).toBe(4.8);
-    expect(tree.roots[0].values).toEqual([4.0, 5.0, 6.2]);
+    const root = tree.roots[0];
+    if (!root) throw new Error("expected root node");
+    expect(root.isSubtotalFromServer).toBe(true);
+    expect(root.total).toBe(4.8);
+    expect(root.values).toEqual([4.0, 5.0, 6.2]);
   });
 
   it("sorts siblings within each parent and keeps null values last", () => {

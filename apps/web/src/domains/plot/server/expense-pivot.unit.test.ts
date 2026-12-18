@@ -6,9 +6,10 @@ import {
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
 
-import type {
-  ExpensePlotDimension,
-  ExpensePlotMetricId,
+import {
+  EXPENSE_GROUP_FILTER_IDS,
+  type ExpensePlotDimension,
+  type ExpensePlotMetricId,
 } from "./expense-drill";
 import {
   encodeInternalPathKey,
@@ -562,7 +563,20 @@ describe("expense pivot engine", () => {
     const other = series.find((s) => s.role === "other")!;
     expect(other.count).toBe(1);
     expect(other.meta?.sampleCounts).toEqual([1, 0]);
-    expect(encodeInternalPathKey(other.path!)).toBe(
+    const isExpensePlotDimension = (
+      value: string,
+    ): value is ExpensePlotDimension =>
+      Object.hasOwn(EXPENSE_GROUP_FILTER_IDS, value);
+    const otherPath = (other.path ?? []).map((segment) => {
+      if (!isExpensePlotDimension(segment.dimension)) {
+        throw new Error(`Unexpected expense dimension: ${segment.dimension}`);
+      }
+      return {
+        dimension: segment.dimension,
+        key: segment.key,
+      };
+    });
+    expect(encodeInternalPathKey(otherPath)).toBe(
       `spendingCategory=${OTHER_BUCKET}`,
     );
   });

@@ -3,6 +3,7 @@ import type {
   HouseholdContributionTerm,
   HouseholdContributionTermEvidenceOut,
 } from "@cubby/schemas/household-contribution";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -20,13 +21,13 @@ afterEach(() => {
 });
 
 const ALEX_PARTY = {
-  id: "LPY-A234" as const,
+  id: parseShortcodeFor("ledgerParty", "LPY-A234"),
   kind: "member" as const,
   name: "Alex",
 };
 
 const BLAIR_PARTY = {
-  id: "LPY-B234" as const,
+  id: parseShortcodeFor("ledgerParty", "LPY-B234"),
   kind: "member" as const,
   name: "Blair",
 };
@@ -57,7 +58,7 @@ const FUNDED_EVIDENCE: HouseholdContributionTermEvidenceOut = {
   rows: [
     {
       kind: "expense",
-      expenseId: "EXP-2A3B",
+      expenseId: parseShortcodeFor("expense", "EXP-2A3B"),
       expenseName: "Flight paid for Blair",
       date: "2030-02-10",
       allocatedCents: 10000,
@@ -66,12 +67,12 @@ const FUNDED_EVIDENCE: HouseholdContributionTermEvidenceOut = {
       expenseTotal: 100,
       isSplit: false,
       basis: "recorded",
-      purchaseId: "PUR-2A3B",
+      purchaseId: parseShortcodeFor("purchase", "PUR-2A3B"),
       purchaseLabel: "Synthetic Airline",
     },
     {
       kind: "expense",
-      expenseId: "EXP-4C5D",
+      expenseId: parseShortcodeFor("expense", "EXP-4C5D"),
       expenseName: "Shared groceries",
       date: "2030-02-15",
       allocatedCents: 6000,
@@ -101,7 +102,7 @@ const CONSUMED_EVIDENCE: HouseholdContributionTermEvidenceOut = {
   rows: [
     {
       kind: "expense",
-      expenseId: "EXP-6E7F",
+      expenseId: parseShortcodeFor("expense", "EXP-6E7F"),
       expenseName: "Dinner paid by Blair",
       date: "2030-02-16",
       allocatedCents: 7575,
@@ -115,7 +116,7 @@ const CONSUMED_EVIDENCE: HouseholdContributionTermEvidenceOut = {
     },
     {
       kind: "expense",
-      expenseId: "EXP-8G9H",
+      expenseId: parseShortcodeFor("expense", "EXP-8G9H"),
       expenseName: "Credit adjustment",
       date: "2030-02-20",
       allocatedCents: -2550,
@@ -145,7 +146,7 @@ const SENT_EVIDENCE: HouseholdContributionTermEvidenceOut = {
   rows: [
     {
       kind: "transfer",
-      transferId: "LTR-2A3B",
+      transferId: parseShortcodeFor("ledgerTransfer", "LTR-2A3B"),
       date: "2030-02-17",
       amountCents: 2550,
       amount: 25.5,
@@ -173,7 +174,7 @@ const RECEIVED_EVIDENCE: HouseholdContributionTermEvidenceOut = {
   rows: [
     {
       kind: "transfer",
-      transferId: "LTR-4C5D",
+      transferId: parseShortcodeFor("ledgerTransfer", "LTR-4C5D"),
       date: "2030-02-18",
       amountCents: 4575,
       amount: 45.75,

@@ -71,31 +71,52 @@ function buildFilteredSharesSubquery(params: {
 
   const base = getDb(db)
     .select({
-      expenseId: expense.id,
-      expenseShortcode: expense.shortcode,
-      expenseName: expense.name,
-      date: sql<string | null>`to_char(${expense.date}, 'YYYY-MM-DD')`,
-      future: expense.future,
-      lineKind: expense.lineKind,
-      receiptCents: sql<number | null>`${expense.cost}::bigint`,
-      attributedCents: sql<number>`allocation."attributedCents"::bigint`,
-      basis: sql<string | null>`allocation.basis`,
-      incomplete: sql<boolean>`coalesce(allocation.incomplete, false) OR coalesce(allocation."categoryIncomplete", false)`,
-      purchaseId: rowPurchaseAlias.id,
-      purchaseShortcode: rowPurchaseAlias.shortcode,
-      purchaseName: rowPurchaseAlias.name,
-      vendorShortcode: rowVendorAlias.shortcode,
-      vendorName: rowVendorAlias.name,
+      expenseId: sql<string>`${expense.id}`.as("expenseId"),
+      expenseShortcode: sql<string>`${expense.shortcode}`.as(
+        "expenseShortcode",
+      ),
+      expenseName: sql<string>`${expense.name}`.as("expenseName"),
+      date: sql<string | null>`to_char(${expense.date}, 'YYYY-MM-DD')`.as(
+        "date",
+      ),
+      future: sql<boolean>`${expense.future}`.as("future"),
+      lineKind: sql<string>`${expense.lineKind}`.as("lineKind"),
+      receiptCents: sql<number | null>`${expense.cost}::bigint`.as(
+        "receiptCents",
+      ),
+      attributedCents: sql<number>`allocation."attributedCents"::bigint`.as(
+        "attributedCents",
+      ),
+      basis: sql<string | null>`allocation.basis`.as("basis"),
+      incomplete:
+        sql<boolean>`coalesce(allocation.incomplete, false) OR coalesce(allocation."categoryIncomplete", false)`.as(
+          "incomplete",
+        ),
+      purchaseId: sql<string | null>`${rowPurchaseAlias.id}`.as("purchaseId"),
+      purchaseShortcode: sql<string | null>`${rowPurchaseAlias.shortcode}`.as(
+        "purchaseShortcode",
+      ),
+      purchaseName: sql<string | null>`${rowPurchaseAlias.displayLabel}`.as(
+        "purchaseName",
+      ),
+      vendorShortcode: sql<string | null>`${rowVendorAlias.shortcode}`.as(
+        "vendorShortcode",
+      ),
+      vendorName: sql<string | null>`${rowVendorAlias.name}`.as("vendorName"),
       spendingCategoryShortcode: sql<
         string | null
-      >`allocation."spendingCategoryShortcode"`,
+      >`allocation."spendingCategoryShortcode"`.as("spendingCategoryShortcode"),
       spendingCategoryName: sql<
         string | null
-      >`allocation."spendingCategoryName"`,
-      projectShortcode: sql<string | null>`allocation."projectShortcode"`,
-      projectName: sql<string | null>`allocation."projectName"`,
-      costType: sql<string | null>`allocation."costType"`,
-      trade: sql<string | null>`allocation.trade`,
+      >`allocation."spendingCategoryName"`.as("spendingCategoryName"),
+      projectShortcode: sql<string | null>`allocation."projectShortcode"`.as(
+        "projectShortcode",
+      ),
+      projectName: sql<string | null>`allocation."projectName"`.as(
+        "projectName",
+      ),
+      costType: sql<string | null>`allocation."costType"`.as("costType"),
+      trade: sql<string | null>`allocation.trade`.as("trade"),
     })
     .from(expense)
     .innerJoin(
@@ -129,32 +150,57 @@ function buildContributionsSubquery(
 ) {
   return getDb(db)
     .select({
-      expenseId: sql<string>`drill_shares."expenseId"::text`,
-      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`,
-      expenseName: sql<string>`drill_shares."expenseName"`,
-      date: sql<string | null>`drill_shares."date"`,
-      future: sql<boolean>`drill_shares."future"`,
-      lineKind: sql<string>`drill_shares."lineKind"`,
-      basis: sql<string | null>`drill_shares."basis"`,
-      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`,
-      allocatedCents: sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`,
-      receiptCents: sql<number | null>`drill_shares."receiptCents"`,
-      contributionCount: sql<number>`count(*)::int`,
-      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`,
-      purchaseShortcode: sql<string | null>`drill_shares."purchaseShortcode"`,
-      purchaseName: sql<string | null>`drill_shares."purchaseName"`,
-      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`,
-      vendorName: sql<string | null>`drill_shares."vendorName"`,
+      expenseId: sql<string>`drill_shares."expenseId"::text`.as("expenseId"),
+      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`.as(
+        "expenseShortcode",
+      ),
+      expenseName: sql<string>`drill_shares."expenseName"`.as("expenseName"),
+      date: sql<string | null>`drill_shares."date"`.as("date"),
+      future: sql<boolean>`drill_shares."future"`.as("future"),
+      lineKind: sql<string>`drill_shares."lineKind"`.as("lineKind"),
+      basis: sql<string | null>`drill_shares."basis"`.as("basis"),
+      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
+        "incomplete",
+      ),
+      allocatedCents:
+        sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
+          "allocatedCents",
+        ),
+      receiptCents: sql<number | null>`drill_shares."receiptCents"`.as(
+        "receiptCents",
+      ),
+      contributionCount: sql<number>`count(*)::int`.as("contributionCount"),
+      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`.as(
+        "purchaseId",
+      ),
+      purchaseShortcode: sql<
+        string | null
+      >`drill_shares."purchaseShortcode"`.as("purchaseShortcode"),
+      purchaseName: sql<string | null>`drill_shares."purchaseName"`.as(
+        "purchaseName",
+      ),
+      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`.as(
+        "vendorShortcode",
+      ),
+      vendorName: sql<string | null>`drill_shares."vendorName"`.as(
+        "vendorName",
+      ),
       spendingCategoryShortcode: sql<
         string | null
-      >`drill_shares."spendingCategoryShortcode"`,
+      >`drill_shares."spendingCategoryShortcode"`.as(
+        "spendingCategoryShortcode",
+      ),
       spendingCategoryName: sql<
         string | null
-      >`drill_shares."spendingCategoryName"`,
-      projectShortcode: sql<string | null>`drill_shares."projectShortcode"`,
-      projectName: sql<string | null>`drill_shares."projectName"`,
-      costType: sql<string | null>`drill_shares."costType"`,
-      trade: sql<string | null>`drill_shares."trade"`,
+      >`drill_shares."spendingCategoryName"`.as("spendingCategoryName"),
+      projectShortcode: sql<string | null>`drill_shares."projectShortcode"`.as(
+        "projectShortcode",
+      ),
+      projectName: sql<string | null>`drill_shares."projectName"`.as(
+        "projectName",
+      ),
+      costType: sql<string | null>`drill_shares."costType"`.as("costType"),
+      trade: sql<string | null>`drill_shares."trade"`.as("trade"),
     })
     .from(shares)
     .groupBy(
@@ -187,42 +233,75 @@ function buildExpensesSubquery(
 ) {
   return getDb(db)
     .select({
-      expenseId: sql<string>`drill_shares."expenseId"::text`,
-      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`,
-      expenseName: sql<string>`drill_shares."expenseName"`,
-      date: sql<string | null>`drill_shares."date"`,
-      future: sql<boolean>`drill_shares."future"`,
-      lineKind: sql<string>`drill_shares."lineKind"`,
+      expenseId: sql<string>`drill_shares."expenseId"::text`.as("expenseId"),
+      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`.as(
+        "expenseShortcode",
+      ),
+      expenseName: sql<string>`drill_shares."expenseName"`.as("expenseName"),
+      date: sql<string | null>`drill_shares."date"`.as("date"),
+      future: sql<boolean>`drill_shares."future"`.as("future"),
+      lineKind: sql<string>`drill_shares."lineKind"`.as("lineKind"),
       basis: sql<
         string | null
-      >`CASE WHEN count(distinct drill_shares."basis") = 1 THEN min(drill_shares."basis") ELSE NULL END`,
-      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`,
-      allocatedCents: sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`,
-      receiptCents: sql<number | null>`drill_shares."receiptCents"`,
-      contributionCount: sql<number>`count(*)::int`,
-      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`,
-      purchaseShortcode: sql<string | null>`drill_shares."purchaseShortcode"`,
-      purchaseName: sql<string | null>`drill_shares."purchaseName"`,
-      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`,
-      vendorName: sql<string | null>`drill_shares."vendorName"`,
+      >`CASE WHEN count(distinct drill_shares."basis") = 1 THEN min(drill_shares."basis") ELSE NULL END`.as(
+        "basis",
+      ),
+      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
+        "incomplete",
+      ),
+      allocatedCents:
+        sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
+          "allocatedCents",
+        ),
+      receiptCents: sql<number | null>`drill_shares."receiptCents"`.as(
+        "receiptCents",
+      ),
+      contributionCount: sql<number>`count(*)::int`.as("contributionCount"),
+      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`.as(
+        "purchaseId",
+      ),
+      purchaseShortcode: sql<
+        string | null
+      >`drill_shares."purchaseShortcode"`.as("purchaseShortcode"),
+      purchaseName: sql<string | null>`drill_shares."purchaseName"`.as(
+        "purchaseName",
+      ),
+      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`.as(
+        "vendorShortcode",
+      ),
+      vendorName: sql<string | null>`drill_shares."vendorName"`.as(
+        "vendorName",
+      ),
       spendingCategoryShortcode: sql<
         string | null
-      >`CASE WHEN count(distinct drill_shares."spendingCategoryShortcode") = 1 THEN min(drill_shares."spendingCategoryShortcode") ELSE NULL END`,
+      >`CASE WHEN count(distinct drill_shares."spendingCategoryShortcode") = 1 THEN min(drill_shares."spendingCategoryShortcode") ELSE NULL END`.as(
+        "spendingCategoryShortcode",
+      ),
       spendingCategoryName: sql<
         string | null
-      >`string_agg(distinct drill_shares."spendingCategoryName", ', ' ORDER BY drill_shares."spendingCategoryName")`,
+      >`string_agg(distinct drill_shares."spendingCategoryName", ', ' ORDER BY drill_shares."spendingCategoryName")`.as(
+        "spendingCategoryName",
+      ),
       projectShortcode: sql<
         string | null
-      >`CASE WHEN count(distinct drill_shares."projectShortcode") = 1 THEN min(drill_shares."projectShortcode") ELSE NULL END`,
+      >`CASE WHEN count(distinct drill_shares."projectShortcode") = 1 THEN min(drill_shares."projectShortcode") ELSE NULL END`.as(
+        "projectShortcode",
+      ),
       projectName: sql<
         string | null
-      >`string_agg(distinct drill_shares."projectName", ', ' ORDER BY drill_shares."projectName")`,
+      >`string_agg(distinct drill_shares."projectName", ', ' ORDER BY drill_shares."projectName")`.as(
+        "projectName",
+      ),
       costType: sql<
         string | null
-      >`CASE WHEN count(distinct drill_shares."costType") = 1 THEN min(drill_shares."costType") ELSE NULL END`,
+      >`CASE WHEN count(distinct drill_shares."costType") = 1 THEN min(drill_shares."costType") ELSE NULL END`.as(
+        "costType",
+      ),
       trade: sql<
         string | null
-      >`CASE WHEN count(distinct drill_shares."trade") = 1 THEN min(drill_shares."trade") ELSE NULL END`,
+      >`CASE WHEN count(distinct drill_shares."trade") = 1 THEN min(drill_shares."trade") ELSE NULL END`.as(
+        "trade",
+      ),
     })
     .from(shares)
     .groupBy(

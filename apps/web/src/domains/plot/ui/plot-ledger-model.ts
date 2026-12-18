@@ -140,7 +140,8 @@ function deriveAdditiveParentMetrics(
   compareTotal: number | null;
   additive: boolean;
 } {
-  if (children.length === 0) {
+  const firstChild = children[0];
+  if (!firstChild) {
     return {
       values: emptyValues(bucketCount),
       compareValues: null,
@@ -149,7 +150,7 @@ function deriveAdditiveParentMetrics(
       additive: false,
     };
   }
-  const unit = children[0].unit;
+  const unit = firstChild.unit;
   const canSum = children.every(
     (child) => child.additive && child.unit === unit,
   );
@@ -314,6 +315,7 @@ function buildRequestNodes(
     for (let i = 0; i < segments.length; i++) {
       const prefix = segments.slice(0, i + 1);
       const segment = segments[i];
+      if (!segment) continue;
       const key = pathNodeKey(requestId, prefix);
       let existing = nodeByKey.get(key);
       if (!existing) {
@@ -444,6 +446,7 @@ export function buildPlotLedgerTree(data: PlotQueryOutput): PlotLedgerTree {
 
     const children = buildRequestNodes(requestId, nonRollups, bucketCount, 1);
     const sample = requestRollup ?? nonRollups[0];
+    if (!sample) continue;
     const groupNode: PlotLedgerNode = {
       key: `request:${requestId}`,
       requestId,
@@ -603,14 +606,15 @@ export function flattenLedgerTree(
       const startIndex = rows.length;
 
       // Placeholder; updated after checking descendants.
-      rows.push({
+      const rowEntry: FlatLedgerRow = {
         node,
         depth: node.depth,
         hasChildren,
         isExpanded: false,
         parentKey,
         matchedDirect,
-      });
+      };
+      rows.push(rowEntry);
 
       const childMatched = hasChildren
         ? walkSearch(node.children, node.key, ancestorMatched || matchedDirect)
@@ -620,7 +624,7 @@ export function flattenLedgerTree(
         anyMatch = true;
         const shouldExpand =
           hasChildren && (childMatched || options.expandedKeys.has(node.key));
-        rows[startIndex].isExpanded = shouldExpand;
+        rowEntry.isExpanded = shouldExpand;
         if (!shouldExpand && rows.length > startIndex + 1) {
           rows.splice(startIndex + 1);
         }

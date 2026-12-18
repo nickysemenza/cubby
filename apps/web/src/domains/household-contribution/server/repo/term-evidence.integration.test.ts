@@ -141,6 +141,7 @@ describe("householdContributionTermEvidence", () => {
     );
 
     const window = { since: "2030-01-01", asOf: "2030-03-31" };
+    const evidenceWindow = { ...window, limit: 200, offset: 0 };
     const ledger = await householdContributionLedger(ctx.db, window);
 
     // Check differing funder vs beneficiary for Alex and Blair.
@@ -149,22 +150,22 @@ describe("householdContributionTermEvidence", () => {
         householdContributionTermEvidence(ctx.db, {
           partyId: alex.id,
           term: "funded",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: alex.id,
           term: "consumed",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: blair.id,
           term: "funded",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: blair.id,
           term: "consumed",
-          ...window,
+          ...evidenceWindow,
         }),
       ]);
 
@@ -218,22 +219,22 @@ describe("householdContributionTermEvidence", () => {
         householdContributionTermEvidence(ctx.db, {
           partyId: alex.id,
           term: "transfers_sent",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: alex.id,
           term: "transfers_received",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: blair.id,
           term: "transfers_sent",
-          ...window,
+          ...evidenceWindow,
         }),
         householdContributionTermEvidence(ctx.db, {
           partyId: blair.id,
           term: "transfers_received",
-          ...window,
+          ...evidenceWindow,
         }),
       ]);
 
@@ -273,7 +274,7 @@ describe("householdContributionTermEvidence", () => {
         const evidence = await householdContributionTermEvidence(ctx.db, {
           partyId: partyRow.party.id,
           term,
-          ...window,
+          ...evidenceWindow,
         });
         expect(evidence.totalCents).toBe(expectedCents);
         const rowSum = evidence.rows.reduce(
@@ -307,6 +308,8 @@ describe("householdContributionTermEvidence", () => {
         term: "funded",
         since: "2030-05-01",
         asOf: "2030-03-31",
+        limit: 200,
+        offset: 0,
       }),
     ).rejects.toMatchObject({ reason: "INVALID_INPUT" });
   });

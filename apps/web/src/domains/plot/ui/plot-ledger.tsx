@@ -79,7 +79,6 @@ const DEFAULT_PAGE_SIZE = 50;
 
 const DIMENSION_LABELS: Partial<Record<PlotGroupBy, string>> = {
   spendingCategory: "Category",
-  spendingCategoryParent: "Parent category",
   accountId: "Account",
 };
 
@@ -481,7 +480,7 @@ export function PlotLedger({
           pagedBuckets={pagedBuckets.items}
           bucketOffset={pagedBuckets.startIndex}
           grandTotal={
-            tree.grandTotals.length === 1 ? tree.grandTotals[0] : null
+            tree.grandTotals.length === 1 ? (tree.grandTotals[0] ?? null) : null
           }
           stylesBySeriesId={stylesBySeriesId}
           heat={current.heat}
