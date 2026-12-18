@@ -12,6 +12,7 @@ import { AppFooter } from "~/domains/shell/ui/app-footer";
 import { AuthenticatedAppShell } from "~/domains/shell/ui/authenticated-app-shell";
 import { MainNav } from "~/domains/shell/ui/main-nav";
 import { BottomNav } from "~/entity/navigation/bottom-nav";
+import { RecordOverlayProvider } from "~/entity/preview/record-overlay-provider";
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { authClient } from "~/lib/auth-client";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
@@ -99,54 +100,56 @@ export function RootComponent() {
     <IconProvider>
       <TooltipProvider delay={400} closeDelay={100}>
         <Provider queryClient={queryClient}>
-          <a
-            href={`#${mainContentId}`}
-            className="fixed start-2 top-0 z-[100] -translate-y-full border border-foreground bg-card px-4 py-2 text-sm font-medium text-foreground transition-transform focus:top-[calc(env(safe-area-inset-top)+0.5rem)] focus:translate-y-0"
-          >
-            Skip to main content
-          </a>
-          {nativeWorkspace ? (
-            <main
-              id={mainContentId}
-              tabIndex={-1}
-              data-native-workspace
-              className="w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
+          <RecordOverlayProvider>
+            <a
+              href={`#${mainContentId}`}
+              className="fixed start-2 top-0 z-[100] -translate-y-full border border-foreground bg-card px-4 py-2 text-sm font-medium text-foreground transition-transform focus:top-[calc(env(safe-area-inset-top)+0.5rem)] focus:translate-y-0"
             >
-              <NativeWorkspaceBridge />
-              {!nativeAuth && routeContent}
-            </main>
-          ) : authed && isWorkspaceRoute ? (
-            <AuthenticatedAppShell
-              footer={footer}
-              mainContentId={mainContentId}
-              onSearchClick={openCommandMenu}
-              navigationProgress={<NavigationProgress />}
-            >
-              {routeContent}
-            </AuthenticatedAppShell>
-          ) : (
-            <div className="flex min-h-dvh flex-col">
-              <div className="safe-top sticky top-0 z-40 border-b bg-card print:hidden">
-                <div className="mx-auto flex h-12 w-full max-w-7xl items-center px-2 md:px-6">
-                  <MainNav className="mx-0" onSearchClick={openCommandMenu} />
-                </div>
-                <NavigationProgress />
-              </div>
+              Skip to main content
+            </a>
+            {nativeWorkspace ? (
               <main
                 id={mainContentId}
                 tabIndex={-1}
-                className="w-full flex-1 px-2 pt-4 pb-20 md:px-6 md:pb-4"
+                data-native-workspace
+                className="w-full min-w-0 [--app-chrome-bottom:0px] [--app-chrome-top:0px]"
+              >
+                <NativeWorkspaceBridge />
+                {!nativeAuth && routeContent}
+              </main>
+            ) : authed && isWorkspaceRoute ? (
+              <AuthenticatedAppShell
+                footer={footer}
+                mainContentId={mainContentId}
+                onSearchClick={openCommandMenu}
+                navigationProgress={<NavigationProgress />}
               >
                 {routeContent}
-              </main>
-              {footer}
-            </div>
-          )}
-          {!nativeWorkspace && <BottomNav />}
-          {!nativeWorkspace && <CommandMenuHost ref={menu} />}
-          <Toaster />
-          <ErrorDetailsDialogHost />
-          <DevtoolsWrapper />
+              </AuthenticatedAppShell>
+            ) : (
+              <div className="flex min-h-dvh flex-col">
+                <div className="safe-top sticky top-0 z-40 border-b bg-card print:hidden">
+                  <div className="mx-auto flex h-12 w-full max-w-7xl items-center px-2 md:px-6">
+                    <MainNav className="mx-0" onSearchClick={openCommandMenu} />
+                  </div>
+                  <NavigationProgress />
+                </div>
+                <main
+                  id={mainContentId}
+                  tabIndex={-1}
+                  className="w-full flex-1 px-2 pt-4 pb-20 md:px-6 md:pb-4"
+                >
+                  {routeContent}
+                </main>
+                {footer}
+              </div>
+            )}
+            {!nativeWorkspace && <BottomNav />}
+            {!nativeWorkspace && <CommandMenuHost ref={menu} />}
+            <Toaster />
+            <ErrorDetailsDialogHost />
+            <DevtoolsWrapper />
+          </RecordOverlayProvider>
         </Provider>
       </TooltipProvider>
     </IconProvider>

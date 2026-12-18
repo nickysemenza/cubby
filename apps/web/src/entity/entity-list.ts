@@ -6,7 +6,7 @@ import { defaultPagination } from "~/ui/data-ink/table/table-utils";
 import { entityListFor, type EntityListParams } from "./entity-list-query";
 import { listGroupBy } from "./entity-list/list-grouping";
 import type { ListSearch } from "./entity-list/list-slot-types";
-import { getEntityFilters } from "./filter-specs";
+import { getEntityFilterCores } from "./filter-specs-core";
 import {
   buildFiltersFromManifest,
   filterGetterFromSearch,
@@ -44,7 +44,7 @@ export function compileEntityListInput<E extends ListEntity>(
   options: CompileEntityListOptions = {},
 ): EntityListParams<E> {
   const metadata = entityMetadata(queryClient, entity);
-  const filters = getEntityFilters(queryClient, entity);
+  const filters = getEntityFilterCores(queryClient, entity);
   const parsedSort = paramToSort(validatedSearch.sort)?.map((term) => ({
     orderBy: term.id,
     direction: term.desc ? ("desc" as const) : ("asc" as const),

@@ -1,20 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
-import {
-  type MouseEvent as ReactMouseEvent,
-  lazy,
-  Suspense,
-  useMemo,
-} from "react";
+import { type MouseEvent as ReactMouseEvent, Suspense, useMemo } from "react";
 
 import { useFloatingInspectorDrill } from "~/ui/surfaces/floating-inspector";
 
 import { LinkedRecordLead, useLinkedRecord } from "./linked-record-context";
-
-const EntityWorkbenchInspector = lazy(() =>
-  import("~/entity/entity-detail/entity-workbench-inspector").then(
-    (module) => ({ default: module.EntityWorkbenchInspector }),
-  ),
-);
+import { useRecordOverlaySlots } from "./record-overlay-slots";
 
 /** A primary click with no modifier: the one a link may take over. */
 const isPlainPrimaryClick = (event: ReactMouseEvent) =>
@@ -38,8 +28,10 @@ export function useInspectorRecordClick():
   | null {
   const drill = useFloatingInspectorDrill();
   const linked = useLinkedRecord();
+  const renderWorkbenchInspector =
+    useRecordOverlaySlots()?.renderWorkbenchInspector;
   return useMemo(() => {
-    if (!drill) return null;
+    if (!drill || !renderWorkbenchInspector) return null;
     return (event, { entity, id, name }) => {
       if (!isPlainPrimaryClick(event)) return;
       event.preventDefault();
@@ -54,22 +46,20 @@ export function useInspectorRecordClick():
               </output>
             }
           >
-            <EntityWorkbenchInspector
-              entity={entity}
-              id={id}
-              seedName={name ?? undefined}
-              onClose={drill.close}
-              overviewSupplement={
-                linked ? (
-                  <div className="border-b border-border px-4 py-2">
-                    <LinkedRecordLead id={id} linked={linked} />
-                  </div>
-                ) : undefined
-              }
-            />
+            {renderWorkbenchInspector({
+              entity,
+              id,
+              seedName: name ?? undefined,
+              onClose: drill.close,
+              overviewSupplement: linked ? (
+                <div className="border-b border-border px-4 py-2">
+                  <LinkedRecordLead id={id} linked={linked} />
+                </div>
+              ) : undefined,
+            })}
           </Suspense>
         ),
       });
     };
-  }, [drill, linked]);
+  }, [drill, linked, renderWorkbenchInspector]);
 }
