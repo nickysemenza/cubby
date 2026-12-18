@@ -70,6 +70,26 @@ export const SIDEBAR_SECTIONS = [
         route: "/meals/shopping-list",
         icon: "shoppingList",
       },
+      {
+        label: "Outings",
+        route: "/outings",
+        entity: "outing",
+      },
+      {
+        label: "Artists",
+        route: "/artists",
+        entity: "artist",
+      },
+      {
+        label: "Places",
+        route: "/places",
+        entity: "place",
+      },
+      {
+        label: "Rankings",
+        route: "/rankings",
+        icon: "rankings",
+      },
     ],
   },
   {

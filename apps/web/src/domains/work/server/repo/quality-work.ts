@@ -77,6 +77,9 @@ const visibility = {
   shopOrder: "owner",
   ledgerTransfer: "parties",
   wishlistItem: "shared",
+  artist: "shared",
+  place: "shared",
+  outing: "shared",
 } as const satisfies Record<
   ScoredEntity,
   | "shared"

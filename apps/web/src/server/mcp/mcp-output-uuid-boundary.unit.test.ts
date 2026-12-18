@@ -118,6 +118,16 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   // Browser repair proposal handle is an internal Run child record, not a shortcode entity.
   "run_read.browserState.latestProposal.proposalId",
   "run.run.reportedWork[].proposedFix.purchaseId",
+  // OutingSet and RankingComparison child rows have no public shortcodes;
+  // outing.upsert_set/delete_set/upsert_set_attendance and ranking.record_comparison/undo_comparison
+  // take these exact child-row UUID handles.
+  "entity_read.item.sets[].id",
+  "entity_read.items[].sets[].id",
+  "outing.outing.sets[].id",
+  "outing.setId",
+  "outing_read.sets[].setId",
+  "ranking.id",
+  "ranking_read.recentComparisons[].id",
   "run.run.reportedWork[].proposedFix.observationId",
   "run.run.reportedWork[].proposedFix.reviewedLineIdentities[].productId",
   "run.run.reportedWork[].proposedFix.reviewedLineIdentities[].distinctFrom[].productId",

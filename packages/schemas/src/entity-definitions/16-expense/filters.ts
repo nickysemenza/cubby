@@ -364,6 +364,16 @@ export const expenseFilters = defineEntityFilters({
       nullable: { field: "projectPresenceFilter", label: "project" },
     },
     {
+      columnId: "outingId",
+      urlKey: "outing",
+      field: "outingId",
+      kind: "idMulti",
+      placeholder: "Filter by outing...",
+      optionsKey: "outing",
+      brandRef: { entity: "outing" },
+      deriveSchema: true,
+    },
+    {
       columnId: "productIdFilter",
       field: "productId",
       urlKey: "productId",

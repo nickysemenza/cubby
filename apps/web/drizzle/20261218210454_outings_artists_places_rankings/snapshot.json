@@ -1,0 +1,4197 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4bd06d64-dbfd-40b3-83a0-2b1d62e9ad37",
+  "prevIds": [
+    "13972231-3377-4a64-93c1-b20e44a5751e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Artist"
+      ],
+      "writes": [
+        "s|tbl|public.Artist",
+        "n|tbl|public.Artist",
+        "e|tbl|public.Artist",
+        "n|rel|public.Artist",
+        "n|type|public.Artist",
+        "n|rel|public.Artist_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Outing"
+      ],
+      "writes": [
+        "s|tbl|public.Outing",
+        "n|tbl|public.Outing",
+        "e|tbl|public.Outing",
+        "n|rel|public.Outing",
+        "n|type|public.Outing",
+        "n|rel|public.Outing_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Place"
+      ],
+      "writes": [
+        "s|tbl|public.Place",
+        "n|tbl|public.Place",
+        "e|tbl|public.Place",
+        "n|rel|public.Place",
+        "n|type|public.Place",
+        "n|rel|public.Place_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingAttendance"
+      ],
+      "writes": [
+        "s|tbl|public.OutingAttendance",
+        "n|tbl|public.OutingAttendance",
+        "e|tbl|public.OutingAttendance",
+        "n|rel|public.OutingAttendance",
+        "n|type|public.OutingAttendance",
+        "n|rel|public.OutingAttendance_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSet"
+      ],
+      "writes": [
+        "s|tbl|public.OutingSet",
+        "n|tbl|public.OutingSet",
+        "e|tbl|public.OutingSet",
+        "n|rel|public.OutingSet",
+        "n|type|public.OutingSet",
+        "n|rel|public.OutingSet_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetArtist"
+      ],
+      "writes": [
+        "s|tbl|public.OutingSetArtist",
+        "n|tbl|public.OutingSetArtist",
+        "e|tbl|public.OutingSetArtist",
+        "n|rel|public.OutingSetArtist",
+        "n|type|public.OutingSetArtist",
+        "n|rel|public.OutingSetArtist_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetAttendance"
+      ],
+      "writes": [
+        "s|tbl|public.OutingSetAttendance",
+        "n|tbl|public.OutingSetAttendance",
+        "e|tbl|public.OutingSetAttendance",
+        "n|rel|public.OutingSetAttendance",
+        "n|type|public.OutingSetAttendance",
+        "n|rel|public.OutingSetAttendance_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|tbl|public.RankingComparison",
+        "n|tbl|public.RankingComparison",
+        "e|tbl|public.RankingComparison",
+        "n|rel|public.RankingComparison",
+        "n|type|public.RankingComparison",
+        "n|rel|public.RankingComparison_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Expense",
+        "outingId"
+      ],
+      "writes": [
+        "s|col|public.Expense.outingId",
+        "n|col|public.Expense.outingId",
+        "e|col|public.Expense.outingId"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Artist",
+        "Artist_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.Artist_shortcode_unique",
+        "n|idx|public.Artist_shortcode_unique",
+        "e|idx|public.Artist_shortcode_unique",
+        "n|rel|public.Artist_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.Artist",
+        "n|sch|public",
+        "n|col|public.Artist.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Artist",
+        "Artist_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.Artist_name_idx",
+        "n|idx|public.Artist_name_idx",
+        "e|idx|public.Artist_name_idx",
+        "n|rel|public.Artist_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Artist",
+        "n|sch|public",
+        "n|col|public.Artist.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Expense",
+        "Expense_outingId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Expense_outingId_idx",
+        "n|idx|public.Expense_outingId_idx",
+        "e|idx|public.Expense_outingId_idx",
+        "n|rel|public.Expense_outingId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.Expense.outingId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Outing",
+        "Outing_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.Outing_shortcode_unique",
+        "n|idx|public.Outing_shortcode_unique",
+        "e|idx|public.Outing_shortcode_unique",
+        "n|rel|public.Outing_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Outing.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Outing",
+        "Outing_startDate_idx"
+      ],
+      "writes": [
+        "s|idx|public.Outing_startDate_idx",
+        "n|idx|public.Outing_startDate_idx",
+        "e|idx|public.Outing_startDate_idx",
+        "n|rel|public.Outing_startDate_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Outing.startDate"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Outing",
+        "Outing_placeId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Outing_placeId_idx",
+        "n|idx|public.Outing_placeId_idx",
+        "e|idx|public.Outing_placeId_idx",
+        "n|rel|public.Outing_placeId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Outing.placeId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Outing",
+        "Outing_projectId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Outing_projectId_idx",
+        "n|idx|public.Outing_projectId_idx",
+        "e|idx|public.Outing_projectId_idx",
+        "n|rel|public.Outing_projectId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Outing.projectId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Outing",
+        "Outing_publicSlug_key"
+      ],
+      "writes": [
+        "s|idx|public.Outing_publicSlug_key",
+        "n|idx|public.Outing_publicSlug_key",
+        "e|idx|public.Outing_publicSlug_key",
+        "n|rel|public.Outing_publicSlug_key"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Outing.publicSlug"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Place",
+        "Place_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.Place_shortcode_unique",
+        "n|idx|public.Place_shortcode_unique",
+        "e|idx|public.Place_shortcode_unique",
+        "n|rel|public.Place_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Place.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Place",
+        "Place_name_idx"
+      ],
+      "writes": [
+        "s|idx|public.Place_name_idx",
+        "n|idx|public.Place_name_idx",
+        "e|idx|public.Place_name_idx",
+        "n|rel|public.Place_name_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Place.name"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Place",
+        "Place_parentPlaceId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Place_parentPlaceId_idx",
+        "n|idx|public.Place_parentPlaceId_idx",
+        "e|idx|public.Place_parentPlaceId_idx",
+        "n|rel|public.Place_parentPlaceId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Place.parentPlaceId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingAttendance",
+        "OutingAttendance_outingId_ledgerPartyId_key"
+      ],
+      "writes": [
+        "s|idx|public.OutingAttendance_outingId_ledgerPartyId_key",
+        "n|idx|public.OutingAttendance_outingId_ledgerPartyId_key",
+        "e|idx|public.OutingAttendance_outingId_ledgerPartyId_key",
+        "n|rel|public.OutingAttendance_outingId_ledgerPartyId_key"
+      ],
+      "reads": [
+        "n|tbl|public.OutingAttendance",
+        "n|sch|public",
+        "n|col|public.OutingAttendance.outingId",
+        "n|col|public.OutingAttendance.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingAttendance",
+        "OutingAttendance_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingAttendance_ledgerPartyId_idx",
+        "n|idx|public.OutingAttendance_ledgerPartyId_idx",
+        "e|idx|public.OutingAttendance_ledgerPartyId_idx",
+        "n|rel|public.OutingAttendance_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingAttendance",
+        "n|sch|public",
+        "n|col|public.OutingAttendance.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSet",
+        "OutingSet_publicSlug_key"
+      ],
+      "writes": [
+        "s|idx|public.OutingSet_publicSlug_key",
+        "n|idx|public.OutingSet_publicSlug_key",
+        "e|idx|public.OutingSet_publicSlug_key",
+        "n|rel|public.OutingSet_publicSlug_key"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSet.publicSlug"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSet",
+        "OutingSet_outingId_sortOrder_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingSet_outingId_sortOrder_idx",
+        "n|idx|public.OutingSet_outingId_sortOrder_idx",
+        "e|idx|public.OutingSet_outingId_sortOrder_idx",
+        "n|rel|public.OutingSet_outingId_sortOrder_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSet.outingId",
+        "n|col|public.OutingSet.sortOrder"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSet",
+        "OutingSet_date_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingSet_date_idx",
+        "n|idx|public.OutingSet_date_idx",
+        "e|idx|public.OutingSet_date_idx",
+        "n|rel|public.OutingSet_date_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSet.date"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSet",
+        "OutingSet_placeOverrideId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingSet_placeOverrideId_idx",
+        "n|idx|public.OutingSet_placeOverrideId_idx",
+        "e|idx|public.OutingSet_placeOverrideId_idx",
+        "n|rel|public.OutingSet_placeOverrideId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSet.placeOverrideId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSetArtist",
+        "OutingSetArtist_outingSetId_position_key"
+      ],
+      "writes": [
+        "s|idx|public.OutingSetArtist_outingSetId_position_key",
+        "n|idx|public.OutingSetArtist_outingSetId_position_key",
+        "e|idx|public.OutingSetArtist_outingSetId_position_key",
+        "n|rel|public.OutingSetArtist_outingSetId_position_key"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetArtist",
+        "n|sch|public",
+        "n|col|public.OutingSetArtist.outingSetId",
+        "n|col|public.OutingSetArtist.position"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSetArtist",
+        "OutingSetArtist_outingSetId_artistId_key"
+      ],
+      "writes": [
+        "s|idx|public.OutingSetArtist_outingSetId_artistId_key",
+        "n|idx|public.OutingSetArtist_outingSetId_artistId_key",
+        "e|idx|public.OutingSetArtist_outingSetId_artistId_key",
+        "n|rel|public.OutingSetArtist_outingSetId_artistId_key"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetArtist",
+        "n|sch|public",
+        "n|col|public.OutingSetArtist.outingSetId",
+        "n|col|public.OutingSetArtist.artistId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSetArtist",
+        "OutingSetArtist_artistId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingSetArtist_artistId_idx",
+        "n|idx|public.OutingSetArtist_artistId_idx",
+        "e|idx|public.OutingSetArtist_artistId_idx",
+        "n|rel|public.OutingSetArtist_artistId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetArtist",
+        "n|sch|public",
+        "n|col|public.OutingSetArtist.artistId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSetAttendance",
+        "OutingSetAttendance_outingSetId_ledgerPartyId_key"
+      ],
+      "writes": [
+        "s|idx|public.OutingSetAttendance_outingSetId_ledgerPartyId_key",
+        "n|idx|public.OutingSetAttendance_outingSetId_ledgerPartyId_key",
+        "e|idx|public.OutingSetAttendance_outingSetId_ledgerPartyId_key",
+        "n|rel|public.OutingSetAttendance_outingSetId_ledgerPartyId_key"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetAttendance",
+        "n|sch|public",
+        "n|col|public.OutingSetAttendance.outingSetId",
+        "n|col|public.OutingSetAttendance.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "OutingSetAttendance",
+        "OutingSetAttendance_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.OutingSetAttendance_ledgerPartyId_idx",
+        "n|idx|public.OutingSetAttendance_ledgerPartyId_idx",
+        "e|idx|public.OutingSetAttendance_ledgerPartyId_idx",
+        "n|rel|public.OutingSetAttendance_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetAttendance",
+        "n|sch|public",
+        "n|col|public.OutingSetAttendance.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_ledgerPartyId_idempotencyKey_key"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_ledgerPartyId_idempotencyKey_key",
+        "n|idx|public.RankingComparison_ledgerPartyId_idempotencyKey_key",
+        "e|idx|public.RankingComparison_ledgerPartyId_idempotencyKey_key",
+        "n|rel|public.RankingComparison_ledgerPartyId_idempotencyKey_key"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.ledgerPartyId",
+        "n|col|public.RankingComparison.idempotencyKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_party_scope_createdAt_idx"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_party_scope_createdAt_idx",
+        "n|idx|public.RankingComparison_party_scope_createdAt_idx",
+        "e|idx|public.RankingComparison_party_scope_createdAt_idx",
+        "n|rel|public.RankingComparison_party_scope_createdAt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.ledgerPartyId",
+        "n|col|public.RankingComparison.scope",
+        "n|col|public.RankingComparison.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_outingSetAId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_outingSetAId_idx",
+        "n|idx|public.RankingComparison_outingSetAId_idx",
+        "e|idx|public.RankingComparison_outingSetAId_idx",
+        "n|rel|public.RankingComparison_outingSetAId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.outingSetAId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_outingSetBId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_outingSetBId_idx",
+        "n|idx|public.RankingComparison_outingSetBId_idx",
+        "e|idx|public.RankingComparison_outingSetBId_idx",
+        "n|rel|public.RankingComparison_outingSetBId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.outingSetBId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_recipeAId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_recipeAId_idx",
+        "n|idx|public.RankingComparison_recipeAId_idx",
+        "e|idx|public.RankingComparison_recipeAId_idx",
+        "n|rel|public.RankingComparison_recipeAId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.recipeAId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "RankingComparison",
+        "RankingComparison_recipeBId_idx"
+      ],
+      "writes": [
+        "s|idx|public.RankingComparison_recipeBId_idx",
+        "n|idx|public.RankingComparison_recipeBId_idx",
+        "e|idx|public.RankingComparison_recipeBId_idx",
+        "n|rel|public.RankingComparison_recipeBId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|col|public.RankingComparison.recipeBId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Artist"
+      ],
+      "writes": [
+        "s|fk|public.Artist.Artist_entity_identity_fk",
+        "n|fk|public.Artist.Artist_entity_identity_fk",
+        "e|fk|public.Artist.Artist_entity_identity_fk",
+        "n|con|public.Artist.Artist_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Artist",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Artist.id",
+        "n|col|public.Artist.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Expense"
+      ],
+      "writes": [
+        "s|fk|public.Expense.Expense_outingId_Outing_id_fk",
+        "n|fk|public.Expense.Expense_outingId_Outing_id_fk",
+        "e|fk|public.Expense.Expense_outingId_Outing_id_fk",
+        "n|con|public.Expense.Expense_outingId_Outing_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.Expense.outingId",
+        "n|col|public.Outing.id",
+        "e|uniqueness|public.Outing.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Outing"
+      ],
+      "writes": [
+        "s|fk|public.Outing.Outing_placeId_Place_id_fk",
+        "n|fk|public.Outing.Outing_placeId_Place_id_fk",
+        "e|fk|public.Outing.Outing_placeId_Place_id_fk",
+        "n|con|public.Outing.Outing_placeId_Place_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Outing.placeId",
+        "n|col|public.Place.id",
+        "e|uniqueness|public.Place.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Outing"
+      ],
+      "writes": [
+        "s|fk|public.Outing.Outing_projectId_Project_id_fk",
+        "n|fk|public.Outing.Outing_projectId_Project_id_fk",
+        "e|fk|public.Outing.Outing_projectId_Project_id_fk",
+        "n|con|public.Outing.Outing_projectId_Project_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|tbl|public.Project",
+        "n|sch|public",
+        "n|col|public.Outing.projectId",
+        "n|col|public.Project.id",
+        "e|uniqueness|public.Project.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Outing"
+      ],
+      "writes": [
+        "s|fk|public.Outing.Outing_entity_identity_fk",
+        "n|fk|public.Outing.Outing_entity_identity_fk",
+        "e|fk|public.Outing.Outing_entity_identity_fk",
+        "n|con|public.Outing.Outing_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Outing.id",
+        "n|col|public.Outing.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Place"
+      ],
+      "writes": [
+        "s|fk|public.Place.Place_parentPlaceId_Place_id_fk",
+        "n|fk|public.Place.Place_parentPlaceId_Place_id_fk",
+        "e|fk|public.Place.Place_parentPlaceId_Place_id_fk",
+        "n|con|public.Place.Place_parentPlaceId_Place_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.Place.parentPlaceId",
+        "n|col|public.Place.id",
+        "e|uniqueness|public.Place.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Place"
+      ],
+      "writes": [
+        "s|fk|public.Place.Place_entity_identity_fk",
+        "n|fk|public.Place.Place_entity_identity_fk",
+        "e|fk|public.Place.Place_entity_identity_fk",
+        "n|con|public.Place.Place_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Place.id",
+        "n|col|public.Place.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingAttendance"
+      ],
+      "writes": [
+        "s|fk|public.OutingAttendance.OutingAttendance_outingId_Outing_id_fk",
+        "n|fk|public.OutingAttendance.OutingAttendance_outingId_Outing_id_fk",
+        "e|fk|public.OutingAttendance.OutingAttendance_outingId_Outing_id_fk",
+        "n|con|public.OutingAttendance.OutingAttendance_outingId_Outing_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingAttendance",
+        "n|sch|public",
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.OutingAttendance.outingId",
+        "n|col|public.Outing.id",
+        "e|uniqueness|public.Outing.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingAttendance"
+      ],
+      "writes": [
+        "s|fk|public.OutingAttendance.OutingAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.OutingAttendance.OutingAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.OutingAttendance.OutingAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.OutingAttendance.OutingAttendance_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingAttendance",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.OutingAttendance.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSet"
+      ],
+      "writes": [
+        "s|fk|public.OutingSet.OutingSet_outingId_Outing_id_fk",
+        "n|fk|public.OutingSet.OutingSet_outingId_Outing_id_fk",
+        "e|fk|public.OutingSet.OutingSet_outingId_Outing_id_fk",
+        "n|con|public.OutingSet.OutingSet_outingId_Outing_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|tbl|public.Outing",
+        "n|sch|public",
+        "n|col|public.OutingSet.outingId",
+        "n|col|public.Outing.id",
+        "e|uniqueness|public.Outing.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSet"
+      ],
+      "writes": [
+        "s|fk|public.OutingSet.OutingSet_placeOverrideId_Place_id_fk",
+        "n|fk|public.OutingSet.OutingSet_placeOverrideId_Place_id_fk",
+        "e|fk|public.OutingSet.OutingSet_placeOverrideId_Place_id_fk",
+        "n|con|public.OutingSet.OutingSet_placeOverrideId_Place_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|tbl|public.Place",
+        "n|sch|public",
+        "n|col|public.OutingSet.placeOverrideId",
+        "n|col|public.Place.id",
+        "e|uniqueness|public.Place.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetArtist"
+      ],
+      "writes": [
+        "s|fk|public.OutingSetArtist.OutingSetArtist_outingSetId_OutingSet_id_fk",
+        "n|fk|public.OutingSetArtist.OutingSetArtist_outingSetId_OutingSet_id_fk",
+        "e|fk|public.OutingSetArtist.OutingSetArtist_outingSetId_OutingSet_id_fk",
+        "n|con|public.OutingSetArtist.OutingSetArtist_outingSetId_OutingSet_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetArtist",
+        "n|sch|public",
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSetArtist.outingSetId",
+        "n|col|public.OutingSet.id",
+        "e|uniqueness|public.OutingSet.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetArtist"
+      ],
+      "writes": [
+        "s|fk|public.OutingSetArtist.OutingSetArtist_artistId_Artist_id_fk",
+        "n|fk|public.OutingSetArtist.OutingSetArtist_artistId_Artist_id_fk",
+        "e|fk|public.OutingSetArtist.OutingSetArtist_artistId_Artist_id_fk",
+        "n|con|public.OutingSetArtist.OutingSetArtist_artistId_Artist_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetArtist",
+        "n|sch|public",
+        "n|tbl|public.Artist",
+        "n|sch|public",
+        "n|col|public.OutingSetArtist.artistId",
+        "n|col|public.Artist.id",
+        "e|uniqueness|public.Artist.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetAttendance"
+      ],
+      "writes": [
+        "s|fk|public.OutingSetAttendance.OutingSetAttendance_outingSetId_OutingSet_id_fk",
+        "n|fk|public.OutingSetAttendance.OutingSetAttendance_outingSetId_OutingSet_id_fk",
+        "e|fk|public.OutingSetAttendance.OutingSetAttendance_outingSetId_OutingSet_id_fk",
+        "n|con|public.OutingSetAttendance.OutingSetAttendance_outingSetId_OutingSet_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetAttendance",
+        "n|sch|public",
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.OutingSetAttendance.outingSetId",
+        "n|col|public.OutingSet.id",
+        "e|uniqueness|public.OutingSet.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "OutingSetAttendance"
+      ],
+      "writes": [
+        "s|fk|public.OutingSetAttendance.OutingSetAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.OutingSetAttendance.OutingSetAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.OutingSetAttendance.OutingSetAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.OutingSetAttendance.OutingSetAttendance_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.OutingSetAttendance",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.OutingSetAttendance.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|fk|public.RankingComparison.RankingComparison_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.RankingComparison.RankingComparison_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.RankingComparison.RankingComparison_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.RankingComparison.RankingComparison_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.RankingComparison.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|fk|public.RankingComparison.RankingComparison_outingSetAId_OutingSet_id_fk",
+        "n|fk|public.RankingComparison.RankingComparison_outingSetAId_OutingSet_id_fk",
+        "e|fk|public.RankingComparison.RankingComparison_outingSetAId_OutingSet_id_fk",
+        "n|con|public.RankingComparison.RankingComparison_outingSetAId_OutingSet_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.RankingComparison.outingSetAId",
+        "n|col|public.OutingSet.id",
+        "e|uniqueness|public.OutingSet.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|fk|public.RankingComparison.RankingComparison_outingSetBId_OutingSet_id_fk",
+        "n|fk|public.RankingComparison.RankingComparison_outingSetBId_OutingSet_id_fk",
+        "e|fk|public.RankingComparison.RankingComparison_outingSetBId_OutingSet_id_fk",
+        "n|con|public.RankingComparison.RankingComparison_outingSetBId_OutingSet_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|tbl|public.OutingSet",
+        "n|sch|public",
+        "n|col|public.RankingComparison.outingSetBId",
+        "n|col|public.OutingSet.id",
+        "e|uniqueness|public.OutingSet.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|fk|public.RankingComparison.RankingComparison_recipeAId_Recipe_id_fk",
+        "n|fk|public.RankingComparison.RankingComparison_recipeAId_Recipe_id_fk",
+        "e|fk|public.RankingComparison.RankingComparison_recipeAId_Recipe_id_fk",
+        "n|con|public.RankingComparison.RankingComparison_recipeAId_Recipe_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|tbl|public.Recipe",
+        "n|sch|public",
+        "n|col|public.RankingComparison.recipeAId",
+        "n|col|public.Recipe.id",
+        "e|uniqueness|public.Recipe.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "RankingComparison"
+      ],
+      "writes": [
+        "s|fk|public.RankingComparison.RankingComparison_recipeBId_Recipe_id_fk",
+        "n|fk|public.RankingComparison.RankingComparison_recipeBId_Recipe_id_fk",
+        "e|fk|public.RankingComparison.RankingComparison_recipeBId_Recipe_id_fk",
+        "n|con|public.RankingComparison.RankingComparison_recipeBId_Recipe_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.RankingComparison",
+        "n|sch|public",
+        "n|tbl|public.Recipe",
+        "n|sch|public",
+        "n|col|public.RankingComparison.recipeBId",
+        "n|col|public.Recipe.id",
+        "e|uniqueness|public.Recipe.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityExternalId"
+      ],
+      "writes": [
+        "s|ck|public.EntityExternalId.EntityExternalId_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityExternalId",
+        "n|sch|public",
+        "n|col|public.EntityExternalId.entityKind",
+        "n|col|public.EntityExternalId.kind",
+        "e|col|public.EntityExternalId.entityKind",
+        "e|col|public.EntityExternalId.kind"
+      ],
+      "sqlHash": "c8df77f67b7a839f"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityExternalId"
+      ],
+      "writes": [
+        "s|ck|public.EntityExternalId.EntityExternalId_primary_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityExternalId",
+        "n|sch|public",
+        "n|col|public.EntityExternalId.kind",
+        "n|col|public.EntityExternalId.isPrimary",
+        "e|col|public.EntityExternalId.kind",
+        "e|col|public.EntityExternalId.isPrimary"
+      ],
+      "sqlHash": "89948264656a6bd7"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "f0c5085c7596157e"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "d002f5b1df9d9c19"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityLink"
+      ],
+      "writes": [
+        "s|ck|public.EntityLink.EntityLink_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityLink",
+        "n|sch|public",
+        "n|col|public.EntityLink.kind",
+        "n|col|public.EntityLink.fromKind",
+        "n|col|public.EntityLink.toKind",
+        "e|col|public.EntityLink.kind",
+        "e|col|public.EntityLink.fromKind",
+        "e|col|public.EntityLink.toKind"
+      ],
+      "sqlHash": "18d228a526fb857e"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityLink"
+      ],
+      "writes": [
+        "s|ck|public.EntityLink.EntityLink_no_self_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityLink",
+        "n|sch|public",
+        "n|col|public.EntityLink.kind",
+        "n|col|public.EntityLink.fromEntityId",
+        "n|col|public.EntityLink.toEntityId",
+        "e|col|public.EntityLink.kind",
+        "e|col|public.EntityLink.fromEntityId",
+        "e|col|public.EntityLink.toEntityId"
+      ],
+      "sqlHash": "5adf864d6c6486f2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "Artist",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "Outing",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "Place",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "OutingAttendance",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "OutingSet",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "OutingSetArtist",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "OutingSetAttendance",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "RankingComparison",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "aliases",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "outingId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'concert'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "startDate",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "endDate",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "placeId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "projectId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "publicSlug",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'venue'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "parentPlaceId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "city",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "region",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "country",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "address",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "latitude",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "longitude",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "aliases",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "outingId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "tier",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "rating",
+        "type": "numeric(3,1)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "review",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "publishToSite",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "historicalTicketPriceCents",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "outingId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "date",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "sortOrder",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "setType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'live'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "stage",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "placeOverrideId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "placeholderLabel",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "publicSlug",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "outingSetId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "artistId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "outingSetId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "rating",
+        "type": "numeric(3,1)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "scope",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "outingSetAId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "outingSetBId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "recipeAId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "recipeBId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "outcome",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "isRecheck",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "idempotencyKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "CURRENT_TIMESTAMP",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "CURRENT_TIMESTAMP",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "voidedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "Artist_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "Artist_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "Expense_outingId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_startDate_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "startDate",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_placeId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "placeId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_projectId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "projectId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_publicSlug_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "publicSlug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL AND \"publicSlug\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_name_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_parentPlaceId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parentPlaceId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_outingId_ledgerPartyId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_publicSlug_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "publicSlug",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL AND \"publicSlug\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_outingId_sortOrder_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sortOrder",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_date_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "date",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_placeOverrideId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "placeOverrideId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_outingSetId_position_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingSetId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_outingSetId_artistId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingSetId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "artistId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_artistId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "artistId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_outingSetId_ledgerPartyId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingSetId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_ledgerPartyId_idempotencyKey_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "idempotencyKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_party_scope_createdAt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "scope",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_outingSetAId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingSetAId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_outingSetBId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "outingSetBId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_recipeAId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "recipeAId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_recipeBId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "recipeBId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "Artist_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "Expense_outingId_Outing_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Outing",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_placeId_Place_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "placeId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Place",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_projectId_Project_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "projectId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Project",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_parentPlaceId_Place_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "parentPlaceId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Place",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_outingId_Outing_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Outing",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_outingId_Outing_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Outing",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_placeOverrideId_Place_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "placeOverrideId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Place",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_outingSetId_OutingSet_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingSetId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "OutingSet",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_artistId_Artist_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "artistId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Artist",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_outingSetId_OutingSet_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingSetId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "OutingSet",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_outingSetAId_OutingSet_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingSetAId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "OutingSet",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_outingSetBId_OutingSet_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "outingSetBId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "OutingSet",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_recipeAId_Recipe_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "recipeAId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Recipe",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_recipeBId_Recipe_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "recipeBId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Recipe",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Artist",
+        "name": "Artist_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Place",
+        "name": "Place_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Outing",
+        "name": "Outing_date_range_check",
+        "value": "\"endDate\" IS NULL OR \"endDate\" >= \"startDate\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_tier_check",
+        "value": "\"tier\" IS NULL OR \"tier\" IN ('ga', 'vip')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_rating_check",
+        "value": "\"rating\" IS NULL OR (\"rating\" >= 1.0 AND \"rating\" <= 10.0)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingAttendance",
+        "name": "OutingAttendance_historicalTicketPriceCents_check",
+        "value": "\"historicalTicketPriceCents\" IS NULL OR \"historicalTicketPriceCents\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_setType_check",
+        "value": "\"setType\" IN ('live', 'dj', 'comedy')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSet",
+        "name": "OutingSet_sortOrder_check",
+        "value": "\"sortOrder\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetArtist",
+        "name": "OutingSetArtist_position_check",
+        "value": "\"position\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "OutingSetAttendance",
+        "name": "OutingSetAttendance_rating_check",
+        "value": "\"rating\" IS NULL OR (\"rating\" >= 1.0 AND \"rating\" <= 10.0)",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_scope_check",
+        "value": "\"scope\" IN ('outing_sets:shows', 'recipes')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_outcome_check",
+        "value": "\"outcome\" IN ('a', 'b', 'draw', 'skip')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "RankingComparison",
+        "name": "RankingComparison_scope_targets_check",
+        "value": "((\"scope\" = 'outing_sets:shows' AND \"outingSetAId\" IS NOT NULL AND \"outingSetBId\" IS NOT NULL AND \"outingSetAId\" <> \"outingSetBId\" AND \"recipeAId\" IS NULL AND \"recipeBId\" IS NULL) OR (\"scope\" = 'recipes' AND \"recipeAId\" IS NOT NULL AND \"recipeBId\" IS NOT NULL AND \"recipeAId\" <> \"recipeBId\" AND \"outingSetAId\" IS NULL AND \"outingSetBId\" IS NULL))",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityExternalId\",\"EntityExternalId_kind_check\"]",
+      "set": {
+        "value": "(\"entityKind\", \"kind\") IN (('product', 'asin'), ('product', 'retailer_sku'), ('product', 'internet_number'), ('product', 'item_number'), ('product', 'catalog_number'), ('product', 'manufacturer_part'), ('product', 'gtin_14'), ('purchase', 'platform_order_id'), ('purchase', 'order_status_token'), ('purchase', 'invoice_number'), ('vendor', 'shopify_domain'), ('vendor', 'shopify_shop_id'), ('vendor', 'platform_shop_id'), ('project', 'folder'), ('artist', 'spotify_artist_id'), ('artist', 'musicbrainz_mbid'))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityExternalId\",\"EntityExternalId_primary_check\"]",
+      "set": {
+        "value": "CASE WHEN \"kind\" IN ('asin', 'retailer_sku', 'internet_number', 'item_number', 'catalog_number', 'manufacturer_part', 'gtin_14', 'folder', 'spotify_artist_id', 'musicbrainz_mbid') THEN \"isPrimary\" IS NOT NULL ELSE \"isPrimary\" IS NULL END"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'deviceInstall', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'shopOrder', 'wishlistItem', 'artist', 'place', 'outing')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' WHEN 'wishlistItem' THEN \"shortcode\" LIKE 'WSH-%' WHEN 'artist' THEN \"shortcode\" LIKE 'ART-%' WHEN 'place' THEN \"shortcode\" LIKE 'PLC-%' WHEN 'outing' THEN \"shortcode\" LIKE 'OUT-%' ELSE false END"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityLink\",\"EntityLink_kind_check\"]",
+      "set": {
+        "value": "(\"kind\", \"fromKind\", \"toKind\") IN (('purchaseProduct', 'purchase', 'product'), ('purchasePaymentAccount', 'purchase', 'financialAccount'), ('projectTool', 'project', 'product'), ('gardenEntryPlanting', 'gardenEntry', 'planting'), ('productComponent', 'product', 'product'), ('taskDependency', 'task', 'task'), ('projectDependency', 'project', 'project'), ('artistMember', 'artist', 'artist'), ('productArtist', 'product', 'artist'))"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"EntityLink\",\"EntityLink_no_self_check\"]",
+      "set": {
+        "value": "\"kind\" NOT IN ('productComponent', 'taskDependency', 'projectDependency', 'artistMember') OR \"fromEntityId\" <> \"toEntityId\""
+      }
+    }
+  ]
+}

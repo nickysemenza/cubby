@@ -81,6 +81,18 @@ export const deviceInstallId = ENTITY_ID_SCHEMA.deviceInstall;
 export const emailId = ENTITY_ID_SCHEMA.email;
 export const imageJobId = ENTITY_ID_SCHEMA.imageJob;
 export const wishlistItemId = ENTITY_ID_SCHEMA.wishlistItem;
+export const artistId = ENTITY_ID_SCHEMA.artist;
+export const placeId = ENTITY_ID_SCHEMA.place;
+export const outingId = ENTITY_ID_SCHEMA.outing;
+
+export const outingSetId = brandedId("OutingSetId");
+export type OutingSetId = z.infer<typeof outingSetId>;
+export const outingAttendanceId = brandedId("OutingAttendanceId");
+export type OutingAttendanceId = z.infer<typeof outingAttendanceId>;
+export const outingSetAttendanceId = brandedId("OutingSetAttendanceId");
+export type OutingSetAttendanceId = z.infer<typeof outingSetAttendanceId>;
+export const rankingComparisonId = brandedId("RankingComparisonId");
+export type RankingComparisonId = z.infer<typeof rankingComparisonId>;
 
 export type RecipeId = EntityId<"recipe">;
 export type ImageId = EntityId<"image">;
@@ -114,6 +126,9 @@ export type PlantId = EntityId<"plant">;
 export type EmailId = EntityId<"email">;
 export type ImageJobId = EntityId<"imageJob">;
 export type WishlistItemId = EntityId<"wishlistItem">;
+export type ArtistId = EntityId<"artist">;
+export type PlaceId = EntityId<"place">;
+export type OutingId = EntityId<"outing">;
 
 type AnyEntityId = {
   [E in ShortcodeEntity]: EntityId<E>;
@@ -217,6 +232,9 @@ export {
   plantShortcode,
   emailShortcode,
   wishlistItemShortcode,
+  artistShortcode,
+  placeShortcode,
+  outingShortcode,
 } from "@cubby/schemas/values/shortcode";
 export { shipmentShortcode } from "@cubby/schemas/values/shortcode";
 export type {
@@ -247,6 +265,9 @@ export type {
   PlantShortcode,
   EmailShortcode,
   WishlistItemShortcode,
+  ArtistShortcode,
+  PlaceShortcode,
+  OutingShortcode,
 } from "@cubby/schemas/values/shortcode";
 
 export type SpendingCategoryId = EntityId<"spendingCategory">;

@@ -2664,6 +2664,17 @@ const liveLinksToProducts =
         .where(and(inArray(entityLink.toEntityId, ids), liveLinks(kind)))
     ).map((row) => ({ productId: parseEntityId("product", row.productId) }));
 
+/** Live links of `kind` whose `from` end is one of the products. */
+const liveLinksFromProducts =
+  (kind: EntityLinkKind): ProductDependentFetcher =>
+  async (tx, ids) =>
+    (
+      await tx
+        .select({ productId: entityLink.fromEntityId })
+        .from(entityLink)
+        .where(and(inArray(entityLink.fromEntityId, ids), liveLinks(kind)))
+    ).map((row) => ({ productId: parseEntityId("product", row.productId) }));
+
 const liveColumnDependents = <TTable extends PgTable>(
   table: TTable,
   column: Parameters<typeof inArray>[0],
@@ -2713,6 +2724,7 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   "Location.productId": liveColumnDependents(location, location.productId),
   "Cookbook.productId": liveColumnDependents(cookbook, cookbook.productId),
   "EntityLink[productComponent].to": liveLinksToProducts("productComponent"),
+  "EntityLink[productArtist].from": liveLinksFromProducts("productArtist"),
   // Never read: `Device.productId` and `PhotoGroupProposal.productId` have
   // "detach" dispositions; present to satisfy exhaustiveness over every retaining edge.
   "Device.productId": liveColumnDependents(device, device.productId),

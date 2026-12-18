@@ -399,6 +399,90 @@ const { definition, readSchemas } = defineEntityModel({
           "Wishlist items stay with the party they were saved under.",
       },
     }),
+    fkEdge({
+      column: "OutingAttendance.ledgerPartyId",
+      from: "row:OutingAttendance",
+      to: "ledgerParty",
+      ownership: { kind: "column", column: "OutingAttendance.outingId" },
+      toEnd: {
+        role: "history",
+        label: "outing attendances",
+        description:
+          "Per-member attendance, rating, and publication records for outings.",
+      },
+      order: 99,
+      onDelete: {
+        code: "block-live-outing-attendance",
+        effect: "block",
+        description:
+          "A party with recorded outing attendances cannot be deleted.",
+      },
+      onMerge: {
+        code: "preserve-outing-attendance",
+        effect: "preserve",
+        description: "Outing attendances stay with the party that attended.",
+      },
+    }),
+    fkEdge({
+      column: "OutingSetAttendance.ledgerPartyId",
+      from: "row:OutingSetAttendance",
+      to: "ledgerParty",
+      ownership: {
+        kind: "via",
+        column: "OutingSetAttendance.outingSetId",
+        table: "OutingSet",
+        owner: "OutingSet.outingId",
+      },
+      toEnd: {
+        role: "history",
+        label: "outing set attendances",
+        description: "Per-member ratings and notes on individual outing sets.",
+      },
+      order: 100,
+      onDelete: {
+        code: "block-live-outing-set-attendance",
+        effect: "block",
+        description:
+          "A party with recorded outing set attendances cannot be deleted.",
+      },
+      onMerge: {
+        code: "preserve-outing-set-attendance",
+        effect: "preserve",
+        description:
+          "Outing set attendances stay with the party that attended.",
+      },
+    }),
+    fkEdge({
+      column: "RankingComparison.ledgerPartyId",
+      from: "row:RankingComparison",
+      to: "ledgerParty",
+      ownership: {
+        kind: "excluded",
+        reason: "Append-only pairwise ranking vote, not entity ownership.",
+      },
+      toEnd: {
+        role: "history",
+        label: "ranking comparisons",
+        description: "Pairwise ranking comparisons cast by this party.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Historical pairwise comparisons preserve their original voter identity.",
+        },
+      },
+      order: 101,
+      onDelete: {
+        code: "preserve-ranking-comparisons",
+        effect: "preserve",
+        description:
+          "Ranking comparisons keep their original voter record rather than deleting history.",
+      },
+      onMerge: {
+        code: "preserve-ranking-comparisons",
+        effect: "preserve",
+        description: "Ranking comparisons stay with the party that cast them.",
+      },
+    }),
 
     fkEdge({
       column: "InventoryEntry.ownerLedgerPartyId",

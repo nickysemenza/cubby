@@ -39,6 +39,7 @@ import {
 } from "@cubby/schemas/expense-line-kind";
 import {
   expenseShortcode,
+  outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -724,6 +725,20 @@ Rules:
         },
       },
       {
+        key: "outingId",
+        column: true,
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "outing" },
+        control: entitySelect(),
+        display: {
+          columnGroup: "Links",
+          listHidden: true,
+          width: "md",
+        },
+        validation: defaultVal(outingShortcode.nullable(), null),
+      },
+      {
         key: "productQuantity",
         column: { specialized: "double-precision" },
         kind: "number",
@@ -957,6 +972,9 @@ Rules:
       hiddenField("productName", "text", z.string().nullable(), {
         nullable: true,
       }),
+      hiddenField("outingName", "text", z.string().nullable(), {
+        nullable: true,
+      }),
       timestampField("createdAt", { detail: false, list: false }),
       timestampField("updatedAt", { detail: false, list: false }),
       borrowedImagesField([
@@ -1119,6 +1137,7 @@ Rules:
       // The effective project's name.
       projectId: { type: "text" },
       productId: { via: "product" },
+      outingId: { via: "outing" },
       purchaseId: { via: "purchase.vendor" },
       orderId: { via: "purchase.orderId" },
       costSign: { type: "enum", options: ["negative", "positive"] },
@@ -1165,6 +1184,7 @@ Rules:
           "future",
           "projectId",
           "productId",
+          "outingId",
           "productQuantity",
           "vendor",
           "orderId",
@@ -1184,6 +1204,7 @@ Rules:
           "future",
           "projectId",
           "productId",
+          "outingId",
           "productQuantity",
           "vendor",
           "orderId",
@@ -1202,6 +1223,7 @@ Rules:
         date: ["date"],
         project: ["projectId"],
         product: ["productId"],
+        outing: ["outingId"],
         // "Mark purchased" — settles a planned expense in one write: final
         // cost, actual date (defaults to today), and a chance to correct the
         // project/cost type/trade/notes/vendor now that it actually
@@ -1226,6 +1248,7 @@ Rules:
         "date",
         "project",
         "product",
+        "outing",
         "settle",
       ],
     },
@@ -1259,6 +1282,7 @@ Rules:
       { on: ["date"] },
       { on: ["costType"] },
       { on: ["lineKind"] },
+      { on: ["outingId"] },
       // Transaction coverage reads a transaction's booked lines by code many
       // times per row; unindexed, a financial transaction list page took ~600 ms.
       { on: ["bookingTransactionCode"] },

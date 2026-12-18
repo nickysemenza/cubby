@@ -489,6 +489,8 @@ export const EXTERNAL_ID_KINDS = {
   shopify_shop_id: { entities: ["vendor"], primarySlot: false },
   platform_shop_id: { entities: ["vendor"], primarySlot: false },
   folder: { entities: ["project"], primarySlot: true },
+  spotify_artist_id: { entities: ["artist"], primarySlot: true },
+  musicbrainz_mbid: { entities: ["artist"], primarySlot: true },
 } as const satisfies Record<
   string,
   { entities: readonly string[]; primarySlot: boolean }
@@ -506,3 +508,5 @@ export const entityExternalIdKind = z.enum(
 
 /** Sources that are not vendors but still name where an identifier came from. */
 export const GOOGLE_DRIVE_SOURCE = "google-drive";
+export const SPOTIFY_SOURCE = "spotify";
+export const MUSICBRAINZ_SOURCE = "musicbrainz";

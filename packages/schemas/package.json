@@ -151,6 +151,8 @@
     "./product-components": "./src/product-components.ts",
     "./location": "./src/location.ts",
     "./location-fields": "./src/location-fields.ts",
+    "./outing-fields": "./src/outing-fields.ts",
+    "./ranking": "./src/ranking.ts",
     "./garden-entry": "./src/garden-entry.ts",
     "./garden-fields": "./src/garden-fields.ts",
     "./garden-guide": "./src/garden-guide.ts",

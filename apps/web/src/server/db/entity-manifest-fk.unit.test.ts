@@ -119,6 +119,8 @@ const NON_ENTITY_FK_TARGETS = {
   GoogleCalendarSource:
     "an imported Google calendar, owner of its synced events, occurrences and sync state",
   OrderMailEvent: "one normalized lifecycle event inside a mailbox message",
+  OutingSet:
+    "a UUID-addressed performance slot owned by its outing, not a standalone entity",
 };
 
 /**
@@ -133,6 +135,67 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   "HealthConnection.installId": {
     classification: "metadata",
     reason: "binds health consent to the originating installation",
+  },
+  "EntityLink[artistMember].from": {
+    classification: "ownership",
+    reason:
+      "group-to-member artist hierarchy managed via Artist.members/memberOf slots",
+  },
+  "EntityLink[artistMember].to": {
+    classification: "ownership",
+    reason:
+      "member-to-group artist hierarchy managed via Artist.members/memberOf slots",
+  },
+  "EntityLink[productArtist].from": {
+    classification: "metadata",
+    reason:
+      "product-to-artist merch link managed via outing/product detail slots",
+  },
+  "EntityLink[productArtist].to": {
+    classification: "metadata",
+    reason:
+      "artist-to-product merch link managed via Artist and Outing detail slots",
+  },
+  "OutingSet.outingId": {
+    classification: "ownership",
+    reason: "performance sets are owned child rows of their parent Outing",
+  },
+  "OutingSet.placeOverrideId": {
+    classification: "metadata",
+    reason: "optional per-set venue override managed on the Outing detail slot",
+  },
+  "OutingSetArtist.artistId": {
+    classification: "metadata",
+    reason:
+      "ordered artist billing credits on an OutingSet, surfaced through artistActivity",
+  },
+  "OutingAttendance.outingId": {
+    classification: "ownership",
+    reason:
+      "per-member attendance rows are owned child rows of their parent Outing",
+  },
+  "OutingAttendance.ledgerPartyId": {
+    classification: "ownership",
+    reason: "attendance records belong to the attending household LedgerParty",
+  },
+  "OutingSetAttendance.ledgerPartyId": {
+    classification: "ownership",
+    reason: "per-set ratings and notes belong to the attending LedgerParty",
+  },
+  "RankingComparison.ledgerPartyId": {
+    classification: "ownership",
+    reason:
+      "pairwise ranking judgements belong to the casting household LedgerParty",
+  },
+  "RankingComparison.recipeAId": {
+    classification: "metadata",
+    reason:
+      "append-only pairwise ranking vote targeting a Recipe, read through /rankings",
+  },
+  "RankingComparison.recipeBId": {
+    classification: "metadata",
+    reason:
+      "append-only pairwise ranking vote targeting a Recipe, read through /rankings",
   },
   "HealthConnection.memberId": {
     classification: "ownership",
