@@ -262,6 +262,14 @@ export function extractNormalizedUnitIdentifiers(
     const canonical = canonicalizeUnitIdentifier(raw);
     if (!canonical) return;
     identifiers.add(canonical);
+    if (/\s/u.test(raw) && /^\d+(?:[\s–—-]+\d+)+$/u.test(raw)) {
+      const spaceParts = raw.trim().split(/\s+/u);
+      let prefix = "";
+      for (let i = 0; i < spaceParts.length - 1; i++) {
+        prefix += spaceParts[i]!.replace(/\D/gu, "");
+        if (prefix.length >= 4) identifiers.add(prefix);
+      }
+    }
     if (match?.index !== undefined) {
       coveredSpans.push([match.index, match.index + match[0].length]);
     }
