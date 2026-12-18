@@ -59,6 +59,7 @@ import {
 import { z } from "zod";
 
 import { emailReviewsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
+import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import { emailLinkedPurchaseEvidenceSql } from "~/domains/email/server/repo/email-purchase-links";
 import {
   readRetainedMail,
@@ -791,6 +792,44 @@ export async function fenceStandaloneMailSources(
 }
 
 /**
+ * A member-selected re-import may reopen an Email left unsettled by an ended
+ * holder or previously completed without an accepted live Purchase booking
+ * (for instance, a linked-only final receipt from an ended discovery Run),
+ * while refusing to reopen an already-booked live Purchase or deferring to any
+ * live Run that owns the Email.
+ */
+async function memberReopenHolderRunId(
+  tx: DrizzleTransaction,
+  holder: MailSourceHolder,
+  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
+  message: LockedMailSource | undefined,
+): Promise<RunId | null> {
+  if (holder.class === "ended_unsettled") return holder.owner.id;
+  if (
+    holder.class !== "held" ||
+    !owner ||
+    owner.live ||
+    owner.purpose !== "mail_import" ||
+    message?.status !== "completed"
+  ) {
+    return null;
+  }
+  const accepted = await readEmailAcceptedSourceOrders(
+    tx,
+    emailId.parse(message.id),
+  );
+  if (
+    accepted.some(
+      (entry) =>
+        !entry.purchaseDeleted && entry.source.checksum === message.checksum,
+    )
+  ) {
+    return null;
+  }
+  return holder.owner.id;
+}
+
+/**
  * Emails another live Mail import Run already owns stay with it; the rest
  * are fresh. An excluded, deleted or changed Email is refused.
  */
@@ -903,9 +942,12 @@ async function partitionOwnership(
       if (owner.retiredAt) continue;
     }
     const holder = await classifyMailSourceHolder(tx, owner, message);
-    if (holder.class === "ended_unsettled" && memberSelection) {
+    const reopenedRunId = memberSelection
+      ? await memberReopenHolderRunId(tx, holder, owner, message)
+      : null;
+    if (reopenedRunId) {
       fresh.push(source);
-      reopened.add(holder.owner.id);
+      reopened.add(reopenedRunId);
       continue;
     }
     if (sourceChanged && (!owner || owner.retiredAt)) continue;

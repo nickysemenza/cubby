@@ -63,6 +63,45 @@ async function cachedRate(
 }
 
 /**
+ * DB-only cached exchange rate lookup (never performs network I/O, safe under
+ * `withMoneyLock`). Reads the exact date (or prior business day on weekends)
+ * and falls back to the nearest prior cached rate within `HISTORICAL_FALLBACK_DAYS`.
+ */
+export async function getCachedExchangeRate(
+  db: Database,
+  params: {
+    baseCurrency: string;
+    quoteCurrency?: string;
+    date?: string | null;
+  },
+  today = householdLocalDate(new Date()),
+): Promise<CachedExchangeRate | null> {
+  const baseCurrency = params.baseCurrency.trim().toUpperCase();
+  const quoteCurrency = (params.quoteCurrency ?? "USD").trim().toUpperCase();
+  if (
+    baseCurrency === quoteCurrency ||
+    !ISO_CURRENCY.test(baseCurrency) ||
+    !ISO_CURRENCY.test(quoteCurrency)
+  )
+    return null;
+  const pair = { baseCurrency, quoteCurrency };
+  const historical =
+    params.date && ISO_DATE.test(params.date) && params.date <= today
+      ? params.date
+      : null;
+  const anchor = historical ?? today;
+  return cachedRate(
+    db,
+    pair,
+    shiftPlainDate(
+      anchor,
+      -(historical ? HISTORICAL_FALLBACK_DAYS : LATEST_FALLBACK_DAYS),
+    ),
+    anchor,
+  );
+}
+
+/**
  * The ECB reference rate (`quoteCurrency` per one `baseCurrency`) for `date`,
  * read through the `ExchangeRate` cache. A past date reads its own day; a
  * missing, current or future date reads the latest published rate. Frankfurter

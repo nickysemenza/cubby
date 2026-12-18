@@ -2710,4 +2710,54 @@ describe("newest-first pending admission", () => {
     const holder = runs.find((row) => row.sources.includes(mails[0]!.id));
     expect(holder?.sources).toContain(mails[14]!.id);
   });
+
+  it("lets member-selected email_import reopen a completed Email from an ended discovery Run while still refusing live Runs", async () => {
+    const party = await member();
+    const [mail] = await pendingMail(party, 1, () => "Synthetic final receipt");
+    expect((await importPendingEmails(ctx.db)).errors).toEqual([]);
+    const [initialRun] = await importRuns();
+    expect(initialRun).toBeDefined();
+
+    // While the automatic discovery Run is still live, member selection is refused.
+    await expect(
+      startMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        messageIds: [mail!.id],
+        expectedChecksums: [
+          { orderMailId: mail!.id, checksum: mail!.rawChecksum },
+        ],
+      }),
+    ).rejects.toMatchObject({ reason: "MAIL_SOURCE_HELD_BY_RUN" });
+
+    // Once the automatic discovery Run ends and the Email is marked completed,
+    // an explicit member selection reopens it into a new foreground Run.
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, initialRun!.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.orderMailId, mail!.id));
+
+    const reopenedRuns = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [mail!.id],
+      expectedChecksums: [
+        { orderMailId: mail!.id, checksum: mail!.rawChecksum },
+      ],
+    });
+    expect(reopenedRuns).toHaveLength(1);
+    expect(reopenedRuns[0]!.runId).not.toBe(initialRun!.id);
+    const [updatedEmail] = await getDb(ctx.db)
+      .select({ runId: emailTable.runId, status: emailTable.status })
+      .from(emailTable)
+      .where(eq(emailTable.orderMailId, mail!.id));
+    expect(updatedEmail).toEqual({
+      runId: reopenedRuns[0]!.runId,
+      status: "researching",
+    });
+  });
 });

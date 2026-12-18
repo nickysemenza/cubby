@@ -12,6 +12,8 @@ type VendorDomains = {
   browserDomains: readonly string[] | null;
 };
 
+export type SiblingRetailerDomainGroup = readonly [string, string];
+
 /**
  * Each pair lists its domains from least to most specific: the more specific
  * Vendor is the merchant that actually sold the order, so a Purchase moves
@@ -19,21 +21,22 @@ type VendorDomains = {
  */
 const SIBLING_RETAILER_DOMAINS = [
   ["amazon.com", "wholefoodsmarket.com"],
-] as const satisfies readonly (readonly [string, string])[];
+] as const satisfies readonly SiblingRetailerDomainGroup[];
 
 /** The sibling domain set a Vendor belongs to, preferring its own `website` over aliases. */
 function siblingSlot(
   vendor: VendorDomains,
+  groups: readonly SiblingRetailerDomainGroup[] = SIBLING_RETAILER_DOMAINS,
 ): { pair: readonly string[]; rank: number } | null {
   if (vendor.website) {
     const websiteOnly = { website: vendor.website, browserDomains: null };
-    for (const pair of SIBLING_RETAILER_DOMAINS) {
+    for (const pair of groups) {
       for (let rank = pair.length - 1; rank >= 0; rank--) {
         if (vendorHasDomain(websiteOnly, pair[rank]!)) return { pair, rank };
       }
     }
   }
-  for (const pair of SIBLING_RETAILER_DOMAINS) {
+  for (const pair of groups) {
     // The most specific domain wins when a Vendor records both without a website.
     for (let rank = pair.length - 1; rank >= 0; rank--) {
       if (vendorHasDomain(vendor, pair[rank]!)) return { pair, rank };
@@ -43,8 +46,11 @@ function siblingSlot(
 }
 
 /** Sibling domains of a Vendor (excluding its own), or none. */
-export function siblingRetailerDomains(vendor: VendorDomains): string[] {
-  const slot = siblingSlot(vendor);
+export function siblingRetailerDomains(
+  vendor: VendorDomains,
+  groups: readonly SiblingRetailerDomainGroup[] = SIBLING_RETAILER_DOMAINS,
+): string[] {
+  const slot = siblingSlot(vendor, groups);
   return slot ? slot.pair.filter((_, rank) => rank !== slot.rank) : [];
 }
 
@@ -52,9 +58,10 @@ export function siblingRetailerDomains(vendor: VendorDomains): string[] {
 export function areSiblingRetailerVendors(
   a: VendorDomains,
   b: VendorDomains,
+  groups: readonly SiblingRetailerDomainGroup[] = SIBLING_RETAILER_DOMAINS,
 ): boolean {
-  const left = siblingSlot(a);
-  const right = siblingSlot(b);
+  const left = siblingSlot(a, groups);
+  const right = siblingSlot(b, groups);
   return (
     left !== null &&
     right !== null &&

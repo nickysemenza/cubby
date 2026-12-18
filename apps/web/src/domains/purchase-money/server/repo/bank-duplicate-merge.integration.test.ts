@@ -1,21 +1,24 @@
 import { randomUUID } from "node:crypto";
 
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { loadExpenseProvenance } from "~/domains/expense/server/repo/provenance";
 import { expenseAttributionSummary } from "~/domains/expense/server/repo/report-summary";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import * as fxSnap from "~/domains/fx/server/repo/fx-snap";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityIdentity,
+  exchangeRate,
   expense,
   expenseAttribution,
   financialTransaction,
@@ -1480,6 +1483,1750 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       { actor: ctx.actor },
     );
     expect(costOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "bank_duplicate_amount_mismatch",
+    });
+
+    // 4. Non-financial importReview decision, agent productQuantity decision,
+    // and acceptedSourceProduct audit entry do NOT strictly block revision.
+    const nonFinancialCase = await seedPair(
+      "GUARD-NONFIN",
+      1150n,
+      "nonfin",
+      "7",
+      "8",
+    );
+    await db.insert(auditLog).values({
+      entityKind: "expense",
+      entityId: nonFinancialCase.keptLine.id,
+      action: "update",
+      channel: "mcp",
+      userId: ctx.actor.userId,
+      changes: {
+        acceptedSourceProduct: { from: null, to: "src-prod-1" },
+      },
+    });
+    await db.insert(decision).values([
+      {
+        channel: "assignment",
+        subject: `expense:${nonFinancialCase.keptLine.id}`,
+        slot: "productQuantity",
+        field: "productQuantity",
+        kind: "set",
+        value: 1,
+        actorKind: "agent",
+        actorId: null,
+      },
+      {
+        channel: "assignment",
+        subject: `expense:${nonFinancialCase.swappedLine.id}`,
+        slot: "work:import-review:legacy-1",
+        field: "importReview",
+        kind: "set",
+        value: "reviewed",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      },
+    ]);
+    const nonFinancialOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: nonFinancialCase.finalObs.id },
+      { actor: ctx.actor },
+    );
+    expect(nonFinancialOutcome).toMatchObject({
+      kind: "merged_duplicate",
+      purchaseId: nonFinancialCase.orderPur.id,
+      mergedPurchaseId: nonFinancialCase.lumpPur.id,
+    });
+
+    // 5. Member productQuantity decision remains strictly protected.
+    const memberQtyCase = await seedPair(
+      "GUARD-MEMQTY",
+      1160n,
+      "memqty",
+      "9",
+      "a",
+    );
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: `expense:${memberQtyCase.keptLine.id}`,
+      slot: "productQuantity",
+      field: "productQuantity",
+      kind: "set",
+      value: 2,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    const memberQtyOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: memberQtyCase.finalObs.id },
+      { actor: ctx.actor },
+    );
+    expect(memberQtyOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "bank_duplicate_amount_mismatch",
+    });
+  });
+
+  it("folds a foreign-currency order onto a USD bank lump within FX tolerance and snaps FX costs", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic traveler",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic transit service",
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic travel card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+    });
+    const fxDate = "2026-08-10";
+    // Seed cached ECB rate 1 EUR = 1.10 USD (18.00 EUR -> $19.80 estimated USD).
+    await db
+      .insert(exchangeRate)
+      .values({
+        rateDate: fxDate,
+        baseCurrency: "EUR",
+        quoteCurrency: "USD",
+        rate: 1.1,
+        source: "ecb",
+      })
+      .onConflictDoNothing();
+
+    // Case A: Existing ECB-estimated foreign Purchase ($19.80) + posted USD bank lump ($20.15, +$0.35 within ±3%).
+    const [fxSurvivor, fxLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: fxDate,
+          orderId: "SYN-FX-MERGE-1",
+          statedTotal: 1_980n,
+          sourceCurrency: "EUR",
+          sourceStatedTotalMinor: 1_800,
+          fxStatus: "estimated",
+          fxRate: 1.1,
+          fxRateDate: fxDate,
+          purchaserOverrideId: member.id,
+        },
+        {
+          vendorId: vendor.id,
+          date: "2026-08-11",
+          statedTotal: 2_015n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const fxTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      transactionDate: fxDate,
+      postedDate: "2026-08-11",
+      amount: 2_015n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: fxSurvivor!.id,
+          name: "Base fare",
+          cost: 1_650n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 1_500,
+          date: fxDate,
+          lineBasis: "item_line",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: fxSurvivor!.id,
+          name: "Booking fee",
+          cost: 330n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 300,
+          date: fxDate,
+          lineBasis: "item_line",
+          lineKind: "fee",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: fxLump!.id,
+          name: vendor.name,
+          cost: 2_015n,
+          date: "2026-08-11",
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: fxTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: fxTx.id,
+      purchaseId: fxLump!.id,
+      amountMinor: 2_015n,
+    });
+    const fxOrderKey = `order:${vendor.id}:SYN-FX-MERGE-1`;
+    const fxCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-FX-MERGE-1",
+      orderedAt: fxDate,
+      printedGrandTotal: 18,
+      currency: "EUR",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Base fare",
+          amount: 15,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+        {
+          title: "Booking fee",
+          amount: 3,
+          quantity: 1,
+          costType: "services",
+          lineKind: "fee",
+        },
+      ],
+      payments: [
+        { amount: 18, tender: "card", chargedAt: `${fxDate}T10:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const fxObsId = randomUUID();
+    const [fxObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: fxObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-merge:1",
+        orderKey: fxOrderKey,
+        vendorId: vendor.id,
+        purchaseId: fxSurvivor!.id,
+        checksum: "b".repeat(64),
+        contentFingerprint: "b".repeat(64),
+        extraction: { status: "ready", candidate: fxCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${fxObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-merge:1",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: fxOrderKey,
+            extraction: { status: "ready", candidate: fxCandidate },
+          }),
+        ],
+      })
+      .returning();
+
+    const fxOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: fxObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(fxOutcome).toMatchObject({
+      kind: "merged_duplicate",
+      purchaseId: fxSurvivor!.id,
+      mergedPurchaseId: fxLump!.id,
+    });
+    const [survivorAfter] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, fxSurvivor!.id));
+    expect(survivorAfter?.statedTotal).toBe(2_015n);
+    expect(survivorAfter?.fxStatus).toBe("settled");
+    const liveFxExpenses = await db
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, fxSurvivor!.id), notDeleted(expense)));
+    expect(liveFxExpenses).toHaveLength(2);
+    expect(liveFxExpenses.every((row) => row.lineBasis === "item_line")).toBe(
+      true,
+    );
+    expect(
+      liveFxExpenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(2_015n);
+    const liveFxAllocs = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, fxSurvivor!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveFxAllocs).toHaveLength(1);
+    expect(liveFxAllocs[0]?.amountMinor).toBe(2_015n);
+
+    // Case B: USD bank lump ($20.15) arrives FIRST, foreign order (18.00 EUR) arrives SECOND -> enriches & snaps.
+    const [bankFirstLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: "2026-08-12",
+          statedTotal: 2_015n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const bankFirstTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      transactionDate: "2026-08-12",
+      postedDate: "2026-08-12",
+      amount: 2_015n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: bankFirstLump!.id,
+          name: vendor.name,
+          cost: 2_015n,
+          date: "2026-08-12",
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: bankFirstTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: bankFirstTx.id,
+      purchaseId: bankFirstLump!.id,
+      amountMinor: 2_015n,
+    });
+    const enrichKey = `order:${vendor.id}:SYN-FX-ENRICH-2`;
+    const enrichCandidate: ExtractedOrderCandidate = {
+      ...fxCandidate,
+      orderId: "SYN-FX-ENRICH-2",
+    };
+    const enrichObsId = randomUUID();
+    const [enrichObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: enrichObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-enrich:2",
+        orderKey: enrichKey,
+        vendorId: vendor.id,
+        checksum: "c".repeat(64),
+        contentFingerprint: "c".repeat(64),
+        extraction: { status: "ready", candidate: enrichCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${enrichObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-enrich:2",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: enrichKey,
+            extraction: { status: "ready", candidate: enrichCandidate },
+          }),
+        ],
+      })
+      .returning();
+
+    const enrichOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: enrichObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(enrichOutcome).toMatchObject({
+      kind: "enriched_bank_purchase",
+      purchaseId: bankFirstLump!.id,
+    });
+    const [enrichedPur] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, bankFirstLump!.id));
+    expect(enrichedPur?.sourceCurrency).toBe("EUR");
+    expect(enrichedPur?.statedTotal).toBe(2_015n);
+    expect(enrichedPur?.fxStatus).toBe("settled");
+    const enrichedExpenses = await db
+      .select()
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, bankFirstLump!.id), notDeleted(expense)),
+      );
+    expect(enrichedExpenses).toHaveLength(2);
+    expect(
+      enrichedExpenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(2_015n);
+  });
+
+  it("folds a stored_value + card-residual bank lump without double-counting or amount mismatch", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic commuter",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic rideshare",
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic commuter card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+    });
+    const rideDate = "2026-08-22";
+
+    // Itemized order Purchase ($23.45 = $15.00 stored_value + $8.45 card) + posted card lump ($8.45).
+    const [orderPur, cardLumpPur] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: rideDate,
+          orderId: "SYN-SPLIT-100",
+          statedTotal: 2_345n,
+          purchaserOverrideId: member.id,
+        },
+        {
+          vendorId: vendor.id,
+          date: "2026-08-23",
+          statedTotal: 845n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const cardTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      transactionDate: rideDate,
+      postedDate: "2026-08-23",
+      amount: 845n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: orderPur!.id,
+          name: "Trip fare",
+          cost: 2_000n,
+          date: rideDate,
+          lineBasis: "item_line",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: orderPur!.id,
+          name: "Service fee",
+          cost: 345n,
+          date: rideDate,
+          lineBasis: "item_line",
+          lineKind: "fee",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: cardLumpPur!.id,
+          name: vendor.name,
+          cost: 845n,
+          date: "2026-08-23",
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: cardTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: cardTx.id,
+      purchaseId: cardLumpPur!.id,
+      amountMinor: 845n,
+    });
+
+    const splitKey = `order:${vendor.id}:SYN-SPLIT-100`;
+    const splitCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-SPLIT-100",
+      orderedAt: rideDate,
+      printedGrandTotal: 23.45,
+      currency: "USD",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Trip fare",
+          amount: 20,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+        {
+          title: "Service fee",
+          amount: 3.45,
+          quantity: 1,
+          costType: "services",
+          lineKind: "fee",
+        },
+      ],
+      payments: [
+        { amount: 15, tender: "stored_value" },
+        { amount: 8.45, tender: "card", chargedAt: `${rideDate}T14:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const splitObsId = randomUUID();
+    const [splitObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: splitObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:split-fold:1",
+        orderKey: splitKey,
+        vendorId: vendor.id,
+        purchaseId: orderPur!.id,
+        checksum: "d".repeat(64),
+        contentFingerprint: "d".repeat(64),
+        extraction: { status: "ready", candidate: splitCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${splitObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:split-fold:1",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: splitKey,
+            extraction: { status: "ready", candidate: splitCandidate },
+          }),
+        ],
+      })
+      .returning();
+
+    const splitOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: splitObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(splitOutcome).toMatchObject({
+      kind: "merged_duplicate",
+      purchaseId: orderPur!.id,
+      mergedPurchaseId: cardLumpPur!.id,
+    });
+    const liveSplitExpenses = await db
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, orderPur!.id), notDeleted(expense)));
+    expect(liveSplitExpenses).toHaveLength(2);
+    expect(
+      liveSplitExpenses.every((row) => row.lineBasis === "item_line"),
+    ).toBe(true);
+    expect(
+      liveSplitExpenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(2_345n);
+    const liveSplitAllocs = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, orderPur!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveSplitAllocs).toHaveLength(1);
+    expect(liveSplitAllocs[0]?.amountMinor).toBe(845n);
+  });
+
+  it("persists atomic USD shares on FX enrichment even if post-commit snap is skipped, and enforces FX & split write-boundary guards", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic guard traveler",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic guard carrier",
+    });
+    const card = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic guard card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: member.id,
+    });
+    const wallet = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic guard wallet",
+      identity: { kind: "stored_value" },
+      ledgerPartyId: member.id,
+      providerVendorId: vendor.id,
+    });
+    const fxDate = "2026-09-04";
+    await db
+      .insert(exchangeRate)
+      .values({
+        rateDate: fxDate,
+        baseCurrency: "EUR",
+        quoteCurrency: "USD",
+        rate: 1.1,
+        source: "ecb",
+      })
+      .onConflictDoNothing();
+
+    // P1 #1: Even when snapForeignPurchasesFxAfterCommit is a no-op, bank-first FX enrichment
+    // persists proportional USD costs atomically inside the transaction (never cost: null).
+    const snapSpy = vi
+      .spyOn(fxSnap, "snapForeignPurchasesFxAfterCommit")
+      .mockResolvedValue(undefined);
+    try {
+      const [atomicLump] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [
+          {
+            vendorId: vendor.id,
+            date: fxDate,
+            statedTotal: 2_015n,
+            purchaserOverrideId: member.id,
+          },
+        ],
+        ctx.actor,
+      );
+      const atomicTx = await seedBankTransaction(ctx.db, {
+        accountId: card.id,
+        transactionDate: fxDate,
+        postedDate: fxDate,
+        amount: 2_015n,
+        status: "posted",
+        kind: "purchase",
+        merchant: vendor.name,
+      });
+      await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          {
+            purchaseId: atomicLump!.id,
+            name: vendor.name,
+            cost: 2_015n,
+            date: fxDate,
+            lineBasis: "allocation",
+            lineKind: "principal",
+            costType: "services",
+            economicRole: "vendor",
+            bookingTransactionCode: atomicTx.shortcode,
+          },
+        ],
+        ctx.actor,
+      );
+      await db.insert(financialTransactionAllocation).values({
+        transactionId: atomicTx.id,
+        purchaseId: atomicLump!.id,
+        amountMinor: 2_015n,
+      });
+      const atomicCandidate: ExtractedOrderCandidate = {
+        merchant: vendor.name,
+        orderId: "SYN-FX-ATOMIC-1",
+        orderedAt: fxDate,
+        printedGrandTotal: 18,
+        currency: "EUR",
+        sourceEvent: "confirmation",
+        lines: [
+          {
+            title: "Base fare",
+            amount: 15,
+            quantity: 1,
+            costType: "services",
+            lineKind: "principal",
+          },
+          {
+            title: "Service fee",
+            amount: 3,
+            quantity: 1,
+            costType: "services",
+            lineKind: "fee",
+          },
+        ],
+        payments: [
+          { amount: 18, tender: "card", chargedAt: `${fxDate}T10:00:00Z` },
+        ],
+        shipments: [],
+      };
+      const atomicObsId = randomUUID();
+      const [atomicObs] = await db
+        .insert(sourceOrderObservation)
+        .values({
+          id: atomicObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:fx-atomic:1",
+          orderKey: `order:${vendor.id}:SYN-FX-ATOMIC-1`,
+          vendorId: vendor.id,
+          checksum: "e".repeat(64),
+          contentFingerprint: "e".repeat(64),
+          extraction: { status: "ready", candidate: atomicCandidate },
+          productBindings: [],
+          ledgerPartyId: member.id,
+          factKeys: [
+            `row:SourceOrderObservation:${atomicObsId}`,
+            ...orderObservationFactKeys({
+              vendorId: vendor.id,
+              sourceKind: "mail_message",
+              sourceExternalKey: "gmail:fx-atomic:1",
+              sourceClaimId: null,
+              ledgerPartyId: member.id,
+              orderKey: `order:${vendor.id}:SYN-FX-ATOMIC-1`,
+              extraction: { status: "ready", candidate: atomicCandidate },
+            }),
+          ],
+        })
+        .returning();
+
+      const atomicOutcome = await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "order", observationId: atomicObs!.id },
+        { actor: ctx.actor },
+      );
+      expect(atomicOutcome).toMatchObject({
+        kind: "enriched_bank_purchase",
+        purchaseId: atomicLump!.id,
+      });
+      const atomicLines = await db
+        .select()
+        .from(expense)
+        .where(
+          and(eq(expense.purchaseId, atomicLump!.id), notDeleted(expense)),
+        );
+      expect(atomicLines).toHaveLength(2);
+      expect(atomicLines.every((row) => row.cost !== null)).toBe(true);
+      expect(atomicLines.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+        2_015n,
+      );
+    } finally {
+      snapSpy.mockRestore();
+    }
+
+    // P1 #2: Mixed-currency survivor (USD-native line + EUR line) must NOT FX-fold.
+    const [mixedSurvivor, mixedLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: fxDate,
+          orderId: "SYN-FX-MIXED-2",
+          statedTotal: 1_980n,
+          sourceCurrency: "EUR",
+          sourceStatedTotalMinor: 1_800,
+          fxStatus: "estimated",
+          purchaserOverrideId: member.id,
+        },
+        {
+          vendorId: vendor.id,
+          date: fxDate,
+          statedTotal: 2_015n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const mixedTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 2_015n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: mixedSurvivor!.id,
+          name: "Foreign leg",
+          cost: 1_650n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 1_500,
+          date: fxDate,
+          lineBasis: "item_line",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: mixedSurvivor!.id,
+          name: "USD-native fee",
+          cost: 330n,
+          sourceCurrency: null,
+          sourceCostMinor: null,
+          date: fxDate,
+          lineBasis: "item_line",
+          lineKind: "fee",
+          costType: "services",
+          economicRole: "vendor",
+        },
+        {
+          purchaseId: mixedLump!.id,
+          name: vendor.name,
+          cost: 2_015n,
+          date: fxDate,
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: mixedTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: mixedTx.id,
+      purchaseId: mixedLump!.id,
+      amountMinor: 2_015n,
+    });
+    const mixedCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-FX-MIXED-2",
+      orderedAt: fxDate,
+      printedGrandTotal: 18,
+      currency: "EUR",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Foreign leg",
+          amount: 18,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 18, tender: "card", chargedAt: `${fxDate}T10:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const mixedObsId = randomUUID();
+    const [mixedObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: mixedObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-mixed:2",
+        orderKey: `order:${vendor.id}:SYN-FX-MIXED-2`,
+        vendorId: vendor.id,
+        purchaseId: mixedSurvivor!.id,
+        checksum: "f".repeat(64),
+        contentFingerprint: "f".repeat(64),
+        extraction: { status: "ready", candidate: mixedCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${mixedObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-mixed:2",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-FX-MIXED-2`,
+            extraction: { status: "ready", candidate: mixedCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const mixedOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: mixedObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(mixedOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "bank_duplicate_amount_mismatch",
+    });
+
+    // P1 #4a: Existing-order FX enrichment refuses a bank lump outside independent FX tolerance ($35 vs $19.80 ECB).
+    const [badFxExisting] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: fxDate,
+          orderId: "SYN-FX-OUTOFBAND-3",
+          statedTotal: 3_500n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const badFxTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 3_500n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: badFxExisting!.id,
+          name: vendor.name,
+          cost: 3_500n,
+          date: fxDate,
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: badFxTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: badFxTx.id,
+      purchaseId: badFxExisting!.id,
+      amountMinor: 3_500n,
+    });
+    const badFxCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-FX-OUTOFBAND-3",
+      orderedAt: fxDate,
+      printedGrandTotal: 18,
+      currency: "EUR",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Base fare",
+          amount: 18,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 18, tender: "card", chargedAt: `${fxDate}T10:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const badFxObsId = randomUUID();
+    const [badFxObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: badFxObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-oob:3",
+        orderKey: `order:${vendor.id}:SYN-FX-OUTOFBAND-3`,
+        vendorId: vendor.id,
+        checksum: "1".repeat(64),
+        contentFingerprint: "1".repeat(64),
+        extraction: { status: "ready", candidate: badFxCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${badFxObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-oob:3",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-FX-OUTOFBAND-3`,
+            extraction: { status: "ready", candidate: badFxCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const badFxOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: badFxObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(badFxOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "unpriced_itemized_lines",
+    });
+
+    // P1 #4b: Existing-order split enrichment refuses a lump allocated to a stored_value account.
+    const [badSplitExisting] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: fxDate,
+          orderId: "SYN-SPLIT-WALLET-4",
+          statedTotal: 845n,
+          purchaserOverrideId: member.id,
+        },
+      ],
+      ctx.actor,
+    );
+    const walletTx = await seedBankTransaction(ctx.db, {
+      accountId: wallet.id,
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 845n,
+      status: "posted",
+      kind: "purchase",
+      merchant: vendor.name,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: badSplitExisting!.id,
+          name: vendor.name,
+          cost: 845n,
+          date: fxDate,
+          lineBasis: "allocation",
+          lineKind: "principal",
+          costType: "services",
+          economicRole: "vendor",
+          bookingTransactionCode: walletTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: walletTx.id,
+      purchaseId: badSplitExisting!.id,
+      amountMinor: 845n,
+    });
+    const badSplitCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-SPLIT-WALLET-4",
+      orderedAt: fxDate,
+      printedGrandTotal: 23.45,
+      currency: "USD",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Trip fare",
+          amount: 23.45,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 15, tender: "stored_value" },
+        { amount: 8.45, tender: "card", chargedAt: `${fxDate}T14:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const badSplitObsId = randomUUID();
+    const [badSplitObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: badSplitObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:split-wallet:4",
+        orderKey: `order:${vendor.id}:SYN-SPLIT-WALLET-4`,
+        vendorId: vendor.id,
+        checksum: "2".repeat(64),
+        contentFingerprint: "2".repeat(64),
+        extraction: { status: "ready", candidate: badSplitCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${badSplitObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:split-wallet:4",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-SPLIT-WALLET-4`,
+            extraction: { status: "ready", candidate: badSplitCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const badSplitOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: badSplitObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(badSplitOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "split_tender_allocation_mismatch",
+    });
+
+    // P1 #1 (equal-total FX mixed coverage): 800c foreign principal + 200c USD-native
+    // tax = 1000c survivor vs 1000c posted USD lump must refuse BEFORE folding so
+    // snapForeignPurchasesFxAfterCommit cannot reprice the foreign line to 1000c (1200c total).
+    const [eqMixedSurvivor, eqMixedLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: "SYN-FX-EQMIX-5",
+          displayLabel: "Synthetic Equal-Total Mixed FX",
+          date: fxDate,
+          statedTotal: 1_000n,
+          sourceCurrency: "EUR",
+          sourceStatedTotalMinor: 1_000,
+          fxStatus: "estimated",
+        },
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: null,
+          displayLabel: vendor.name,
+          date: fxDate,
+          statedTotal: 1_000n,
+        },
+      ],
+      ctx.actor,
+    );
+    const eqMixedTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 1_000n,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: eqMixedSurvivor!.id,
+          name: "Foreign principal",
+          date: fxDate,
+          cost: 800n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 800,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "item_line",
+        },
+        {
+          purchaseId: eqMixedSurvivor!.id,
+          name: "USD-native local tax",
+          date: fxDate,
+          cost: 200n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "tax",
+          lineBasis: "item_line",
+        },
+        {
+          purchaseId: eqMixedLump!.id,
+          name: vendor.name,
+          date: fxDate,
+          cost: 1_000n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          bookingTransactionCode: eqMixedTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: eqMixedTx.id,
+      purchaseId: eqMixedLump!.id,
+      amountMinor: 1_000n,
+    });
+    const eqMixedCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-FX-EQMIX-5",
+      orderedAt: fxDate,
+      printedGrandTotal: 10,
+      currency: "EUR",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Foreign principal",
+          amount: 10,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 10, tender: "card", chargedAt: `${fxDate}T16:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const eqMixedObsId = randomUUID();
+    const [eqMixedObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: eqMixedObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-eqmix:5",
+        orderKey: `order:${vendor.id}:SYN-FX-EQMIX-5`,
+        vendorId: vendor.id,
+        purchaseId: eqMixedSurvivor!.id,
+        checksum: "3".repeat(64),
+        contentFingerprint: "3".repeat(64),
+        extraction: { status: "ready", candidate: eqMixedCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${eqMixedObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-eqmix:5",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-FX-EQMIX-5`,
+            extraction: { status: "ready", candidate: eqMixedCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const eqMixedOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: eqMixedObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(eqMixedOutcome.kind).toBe("conservation_mismatch");
+    const eqMixedExpensesAfter = await db
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, eqMixedSurvivor!.id), notDeleted(expense)),
+      );
+    expect(
+      eqMixedExpensesAfter.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(1_000n);
+
+    // P1 #2 (equal-total split over-allocation): 800c itemized survivor already
+    // holding 200c stored_value + 800c card lump against a 1000c split receipt
+    // (200c stored_value + 800c card) must NOT merge into 1000c allocated on 800c.
+    const [eqSplitSurvivor, eqSplitLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: "SYN-SPLIT-OVER-6",
+          displayLabel: "Synthetic Equal-Total Split Survivor",
+          date: fxDate,
+          statedTotal: 800n,
+        },
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: null,
+          displayLabel: vendor.name,
+          date: fxDate,
+          statedTotal: 800n,
+        },
+      ],
+      ctx.actor,
+    );
+    const eqSplitWalletTx = await seedBankTransaction(ctx.db, {
+      accountId: wallet.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 200n,
+    });
+    const eqSplitCardTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 800n,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: eqSplitSurvivor!.id,
+          name: "Understated ride fare",
+          date: fxDate,
+          cost: 800n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "item_line",
+        },
+        {
+          purchaseId: eqSplitLump!.id,
+          name: vendor.name,
+          date: fxDate,
+          cost: 800n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          bookingTransactionCode: eqSplitCardTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values([
+      {
+        transactionId: eqSplitWalletTx.id,
+        purchaseId: eqSplitSurvivor!.id,
+        amountMinor: 200n,
+      },
+      {
+        transactionId: eqSplitCardTx.id,
+        purchaseId: eqSplitLump!.id,
+        amountMinor: 800n,
+      },
+    ]);
+    const eqSplitCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-SPLIT-OVER-6",
+      orderedAt: fxDate,
+      printedGrandTotal: 10,
+      currency: "USD",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Full ride fare",
+          amount: 10,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 2, tender: "stored_value" },
+        { amount: 8, tender: "card", chargedAt: `${fxDate}T17:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const eqSplitObsId = randomUUID();
+    const [eqSplitObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: eqSplitObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:split-over:6",
+        orderKey: `order:${vendor.id}:SYN-SPLIT-OVER-6`,
+        vendorId: vendor.id,
+        purchaseId: eqSplitSurvivor!.id,
+        checksum: "4".repeat(64),
+        contentFingerprint: "4".repeat(64),
+        extraction: { status: "ready", candidate: eqSplitCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${eqSplitObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:split-over:6",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-SPLIT-OVER-6`,
+            extraction: { status: "ready", candidate: eqSplitCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const eqSplitOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: eqSplitObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(eqSplitOutcome.kind).not.toBe("merged_duplicate");
+    const eqSplitAllocsAfter = await db
+      .select({ amountMinor: financialTransactionAllocation.amountMinor })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, eqSplitSurvivor!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(
+      eqSplitAllocsAfter.reduce((sum, row) => sum + row.amountMinor, 0n),
+    ).toBe(200n);
+
+    // P1 #3 (fail-closed split enrichment): a full 1000c card lump against a
+    // 1000c split receipt (200c stored_value + 800c card) must refuse with
+    // split_tender_allocation_mismatch instead of falling through to ordinary booking.
+    const [fullCardExisting] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: "SYN-SPLIT-GROSS-7",
+          displayLabel: vendor.name,
+          date: fxDate,
+          statedTotal: 1_000n,
+        },
+      ],
+      ctx.actor,
+    );
+    const fullCardTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 1_000n,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: fullCardExisting!.id,
+          name: vendor.name,
+          date: fxDate,
+          cost: 1_000n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          bookingTransactionCode: fullCardTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: fullCardTx.id,
+      purchaseId: fullCardExisting!.id,
+      amountMinor: 1_000n,
+    });
+    const fullCardCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-SPLIT-GROSS-7",
+      orderedAt: fxDate,
+      printedGrandTotal: 10,
+      currency: "USD",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Full ride fare",
+          amount: 10,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 2, tender: "stored_value" },
+        { amount: 8, tender: "card", chargedAt: `${fxDate}T18:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const fullCardObsId = randomUUID();
+    const [fullCardObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: fullCardObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:split-gross:7",
+        orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+        vendorId: vendor.id,
+        checksum: "5".repeat(64),
+        contentFingerprint: "5".repeat(64),
+        extraction: { status: "ready", candidate: fullCardCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${fullCardObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:split-gross:7",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+            extraction: { status: "ready", candidate: fullCardCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const fullCardOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: fullCardObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(fullCardOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "split_tender_allocation_mismatch",
+    });
+
+    // P1 #3b (multi-card stored-value split): a $10 receipt with $2 stored_value
+    // and two card legs ($5 + $3) must refuse enriching a single $10 card lump
+    // instead of falling through to ordinary booking.
+    const multiCardCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-SPLIT-GROSS-7",
+      orderedAt: fxDate,
+      printedGrandTotal: 10,
+      currency: "USD",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Full ride fare",
+          amount: 10,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 2, tender: "stored_value" },
+        { amount: 5, tender: "card", chargedAt: `${fxDate}T18:00:00Z` },
+        { amount: 3, tender: "card", chargedAt: `${fxDate}T18:05:00Z` },
+      ],
+      shipments: [],
+    };
+    const multiCardObsId = randomUUID();
+    const [multiCardObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: multiCardObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:split-multicard:8",
+        orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+        vendorId: vendor.id,
+        checksum: "6".repeat(64),
+        contentFingerprint: "6".repeat(64),
+        extraction: { status: "ready", candidate: multiCardCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${multiCardObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:split-multicard:8",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-SPLIT-GROSS-7`,
+            extraction: { status: "ready", candidate: multiCardCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const multiCardOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: multiCardObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(multiCardOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "split_tender_allocation_mismatch",
+    });
+
+    // P1 #1b (unpriced vendor line on equal-total FX survivor): an equal-total
+    // foreign survivor that also has an unpriced vendor line must be refused
+    // before folding rather than treated as complete foreign coverage.
+    const [unpricedFxSurvivor] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          orderId: "SYN-FX-UNPRICED-9",
+          displayLabel: vendor.name,
+          date: fxDate,
+          statedTotal: 1_300n,
+          sourceCurrency: "EUR",
+          sourceStatedTotalMinor: 1_300,
+          fxStatus: "estimated",
+        },
+      ],
+      ctx.actor,
+    );
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: unpricedFxSurvivor!.id,
+          name: "Foreign ride fare",
+          date: fxDate,
+          cost: 1_300n,
+          sourceCurrency: "EUR",
+          sourceCostMinor: 1_300,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "item_line",
+        },
+        {
+          purchaseId: unpricedFxSurvivor!.id,
+          name: "Unpriced promo add-on",
+          date: fxDate,
+          cost: null,
+          sourceCurrency: null,
+          sourceCostMinor: null,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "item_line",
+        },
+      ],
+      ctx.actor,
+    );
+    const [unpricedFxLump] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          purchaserOverrideId: member.id,
+          displayLabel: vendor.name,
+          date: fxDate,
+          statedTotal: 1_300n,
+        },
+      ],
+      ctx.actor,
+    );
+    const unpricedFxTx = await seedBankTransaction(ctx.db, {
+      accountId: card.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: fxDate,
+      postedDate: fxDate,
+      amount: 1_300n,
+    });
+    await createPurchaseEventRecords(
+      ctx.db,
+      "expense",
+      [
+        {
+          purchaseId: unpricedFxLump!.id,
+          name: vendor.name,
+          date: fxDate,
+          cost: 1_300n,
+          costType: "services",
+          trade: "other",
+          economicRole: "vendor",
+          lineKind: "principal",
+          lineBasis: "allocation",
+          bookingTransactionCode: unpricedFxTx.shortcode,
+        },
+      ],
+      ctx.actor,
+    );
+    await db.insert(financialTransactionAllocation).values({
+      transactionId: unpricedFxTx.id,
+      purchaseId: unpricedFxLump!.id,
+      amountMinor: 1_300n,
+    });
+    const unpricedFxCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-FX-UNPRICED-9",
+      orderedAt: fxDate,
+      printedGrandTotal: 13,
+      currency: "EUR",
+      sourceEvent: "confirmation",
+      lines: [
+        {
+          title: "Foreign ride fare",
+          amount: 13,
+          quantity: 1,
+          costType: "services",
+          lineKind: "principal",
+        },
+      ],
+      payments: [
+        { amount: 13, tender: "card", chargedAt: `${fxDate}T18:00:00Z` },
+      ],
+      shipments: [],
+    };
+    const unpricedFxObsId = randomUUID();
+    const [unpricedFxObs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        id: unpricedFxObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:fx-unpriced:9",
+        orderKey: `order:${vendor.id}:SYN-FX-UNPRICED-9`,
+        vendorId: vendor.id,
+        purchaseId: unpricedFxSurvivor!.id,
+        checksum: "7".repeat(64),
+        contentFingerprint: "7".repeat(64),
+        extraction: { status: "ready", candidate: unpricedFxCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${unpricedFxObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: "gmail:fx-unpriced:9",
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey: `order:${vendor.id}:SYN-FX-UNPRICED-9`,
+            extraction: { status: "ready", candidate: unpricedFxCandidate },
+          }),
+        ],
+      })
+      .returning();
+    const unpricedFxOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: unpricedFxObs!.id },
+      { actor: ctx.actor },
+    );
+    expect(unpricedFxOutcome).toMatchObject({
       kind: "conservation_mismatch",
       reason: "bank_duplicate_amount_mismatch",
     });
