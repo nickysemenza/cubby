@@ -114,6 +114,8 @@ function mergeLedgerState(
 ): PlotLedgerState {
   if (!controlled) return internal;
   return {
+    columnPage: controlled.columnPage ?? 0,
+    periodOrder: controlled.periodOrder ?? "asc",
     expandedKeys: controlled.expandedKeys ?? internal.expandedKeys,
     sort: controlled.sort !== undefined ? controlled.sort : internal.sort,
     search: controlled.search ?? internal.search,
@@ -215,11 +217,8 @@ export function PlotLedger({
     ...DEFAULT_PLOT_LEDGER_STATE,
     ...defaultState,
   }));
-  const [columnPage, setColumnPage] = useState(0);
-  const [periodOrder, setPeriodOrder] = useState<"asc" | "desc">("asc");
-
   const current = mergeLedgerState(internalState, controlledState);
-
+  const { columnPage = 0, periodOrder = "asc" } = current;
   const updateState = useCallback(
     (patch: Partial<PlotLedgerState>) => {
       const next = { ...current, ...patch };
@@ -229,6 +228,7 @@ export function PlotLedger({
     [current, onStateChange],
   );
 
+  const setColumnPage = (page: number) => updateState({ columnPage: page });
   const tree = useMemo(() => buildPlotLedgerTree(data), [data]);
 
   const sortedRoots = useMemo(
@@ -305,19 +305,17 @@ export function PlotLedger({
   );
 
   const expandAll = useCallback(() => {
-    setColumnPage(0);
-    updateState({ expandedKeys: ["*"], page: 0 });
+    updateState({ columnPage: 0, expandedKeys: ["*"], page: 0 });
   }, [updateState]);
 
   const collapseAll = useCallback(() => {
-    setColumnPage(0);
-    updateState({ expandedKeys: [], page: 0 });
+    updateState({ columnPage: 0, expandedKeys: [], page: 0 });
   }, [updateState]);
 
   const handleSort = useCallback(
     (column: PlotLedgerSortColumn) => {
-      setColumnPage(0);
       updateState({
+        columnPage: 0,
         sort: nextLedgerSort(current.sort, column),
         page: 0,
       });
@@ -326,9 +324,11 @@ export function PlotLedger({
   );
 
   const handleTogglePeriodOrder = useCallback(() => {
-    setPeriodOrder((prev) => (prev === "asc" ? "desc" : "asc"));
-    updateState({ page: 0 });
-  }, [updateState]);
+    updateState({
+      page: 0,
+      periodOrder: periodOrder === "asc" ? "desc" : "asc",
+    });
+  }, [periodOrder, updateState]);
 
   const handleExportCsv = useCallback(() => {
     downloadPlotCsv(
@@ -415,8 +415,11 @@ export function PlotLedger({
             type="search"
             value={current.search}
             onChange={(event) => {
-              setColumnPage(0);
-              updateState({ search: event.target.value, page: 0 });
+              updateState({
+                columnPage: 0,
+                search: event.target.value,
+                page: 0,
+              });
             }}
             placeholder={current.flipped ? "Filter columns…" : "Filter rows…"}
             aria-label="Search ledger rows"
@@ -426,8 +429,7 @@ export function PlotLedger({
             <button
               type="button"
               onClick={() => {
-                setColumnPage(0);
-                updateState({ search: "", page: 0 });
+                updateState({ columnPage: 0, search: "", page: 0 });
               }}
               aria-label="Clear search"
               className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -487,8 +489,11 @@ export function PlotLedger({
             size="xs"
             aria-pressed={current.flipped}
             onClick={() => {
-              setColumnPage(0);
-              updateState({ flipped: !current.flipped, page: 0 });
+              updateState({
+                columnPage: 0,
+                flipped: !current.flipped,
+                page: 0,
+              });
             }}
           >
             Flip axes
@@ -551,8 +556,7 @@ export function PlotLedger({
             variant="outline"
             size="xs"
             onClick={() => {
-              setColumnPage(0);
-              updateState({ search: "", page: 0 });
+              updateState({ columnPage: 0, search: "", page: 0 });
             }}
           >
             Clear search

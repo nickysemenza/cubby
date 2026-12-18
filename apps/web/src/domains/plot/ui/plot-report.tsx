@@ -6,6 +6,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense } from "react";
 
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { Picker } from "~/ui/forms/picker";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -89,7 +90,13 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
     );
   const switchReport = (next: string) =>
     onChange(plotReportStateSchema.parse({ id: next, member }));
-  const members = outings.data?.members ?? [];
+  const status = useQuery({
+    ...health.status.queryOptions({ member }),
+    enabled: wellness,
+  });
+  const members = wellness
+    ? (status.data?.members ?? [])
+    : (outings.data?.members ?? []);
   const pick = (
     key: keyof PlotReportState,
     label: string,
@@ -165,12 +172,13 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
             )}
           </>
         ) : (
-          !wellness &&
           pick(
             "member",
             "Member",
             members,
-            outings.data?.member?.id ?? rankings.data?.member.id,
+            wellness
+              ? status.data?.member
+              : (outings.data?.member?.id ?? rankings.data?.member.id),
           )
         )}
         {id === "festival_recap" &&

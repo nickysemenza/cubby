@@ -1601,6 +1601,8 @@ describe("scope after unrelated desk edits", () => {
       heat: true,
       page: 2,
       selectedKey: "c",
+      columnPage: 2,
+      periodOrder: "desc" as const,
       expandedKeys: ["*", "a"],
     };
     const original = parseExploreSearch(

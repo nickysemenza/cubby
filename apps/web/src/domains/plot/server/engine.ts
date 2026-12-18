@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/plot";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
+import { householdLocalDate } from "~/lib/household-date";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
@@ -383,6 +384,7 @@ export async function executePlotQuery(
     );
   }
 
+  const today = householdLocalDate();
   return {
     dateFrom: trimmed.dateFrom,
     dateTo: effectiveDateTo,
@@ -395,7 +397,24 @@ export async function executePlotQuery(
       ? evaluatePlotFormulas(input.formulas, {
           bucketCount: trimmed.buckets.length,
           granularity: input.granularity,
-          series: trimmed.series,
+          series: trimmed.series.map((series) => ({
+            ...series,
+            meta: {
+              ...series.meta,
+              quality: trimmed.buckets.map((bucket, i) => {
+                const supplied = series.meta?.quality?.[i];
+                if (series.values[i] == null || supplied === "missing")
+                  return "missing" as const;
+                if (bucket.start > today) return "projected" as const;
+                if (supplied && supplied !== "observed") return supplied;
+                return bucket.isPartial ||
+                  bucket.start < effectiveDateFrom ||
+                  bucket.end > effectiveDateTo
+                  ? ("partial" as const)
+                  : ("observed" as const);
+              }),
+            },
+          })),
           deniedRequestIds,
         })
       : undefined,

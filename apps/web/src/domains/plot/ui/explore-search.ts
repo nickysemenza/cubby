@@ -65,6 +65,8 @@ export const exploreSearchSchema = z.object({
       heat: z.boolean(),
       flipped: z.boolean(),
       page: z.number().int().min(0).max(100000),
+      columnPage: z.number().int().min(0).max(100000).optional(),
+      periodOrder: z.enum(["asc", "desc"]).optional(),
       expandedKeys: z.array(z.string().max(1024)).max(256),
       selectedKey: z.string().max(2048).nullable(),
     })

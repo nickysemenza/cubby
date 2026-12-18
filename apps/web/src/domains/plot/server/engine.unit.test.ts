@@ -629,3 +629,30 @@ it("keeps denied formula inputs separate from another member's visible series", 
   expect(output.formulas?.[1]?.formula.reasonCode).toBe("denied_dependency");
   expect(output.formulas?.[1]?.values).toEqual([null]);
 });
+
+it("keeps a clamped monthly formula partial without source metadata", async () => {
+  const output = await executePlotQuery(
+    { actorContext: { channel: "web" } } as AuthenticatedOperationContext,
+    {
+      dateFrom: "2024-01-15",
+      dateTo: "2024-01-31",
+      granularity: "month",
+      compare: "none",
+      series: [{ metric: "coaching.scale_weight", seriesKey: "scale" }],
+      formulas: [
+        {
+          id: "copy",
+          label: "Scale",
+          expression: { nodes: [{ op: "ref", requestId: "scale" }] },
+        },
+      ],
+    },
+    {
+      loadCoachingOverview: async () =>
+        ({
+          series: [{ date: "2024-01-20", scaleWeightKg: 70 }],
+        }) as unknown as CoachingOverviewOut,
+    },
+  );
+  expect(output.formulas?.[0]?.meta?.quality).toEqual(["partial"]);
+});

@@ -15,6 +15,8 @@ export interface PlotLedgerSort {
 
 /** Serializable ledger view state suitable for controlled props or URL sharing. */
 export interface PlotLedgerState {
+  columnPage?: number;
+  periodOrder?: "asc" | "desc";
   expandedKeys: readonly string[];
   sort: PlotLedgerSort | null;
   search: string;
