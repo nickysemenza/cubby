@@ -652,23 +652,41 @@ export function compactPageBundle(limits: {
   };
   // Adjacent cells can print a price immediately before an order label.
   // Separate the cells, keeping inline fragments within a cell together.
-  const separateCells = (
-    previous: Element | null,
-    parent: Element,
-    chunk: string,
-  ) => {
-    if (!previous || previous === parent) return false;
-    let common: Element | null = parent;
-    while (common && !common.contains(previous)) common = common.parentElement;
-    if (isSeparatedContainer(common)) return true;
-    // A styled span can start a new line. Only add this boundary before
-    // a label, never inside a number where it could admit a shorter ID.
-    return (
+  const separateCells = (prior: Node | null, current: Node, chunk: string) => {
+    const previous = prior?.parentElement;
+    const parent = current.parentElement;
+    if (!previous || !parent) return false;
+    if (previous !== parent) {
+      let common: Element | null = parent;
+      while (common && !common.contains(previous))
+        common = common.parentElement;
+      if (isSeparatedContainer(common)) return true;
+    }
+    // Measure only at the start of a label. A line break or a visual gap
+    // can separate nested inline nodes even without whitespace in the DOM.
+    // Never split inside an ID where a prefix might match another order.
+    if (!/^(?:order|confirmation)\b/iu.test(chunk)) return false;
+    if (
+      previous !== parent &&
       previous.parentElement === parent.parentElement &&
-      /^\s*(?:order|confirmation)\b/iu.test(chunk) &&
       [previous, parent].some((el) =>
         /^(?:inline-)?(?:block|flex|grid)$/u.test(getComputedStyle(el).display),
       )
+    )
+      return true;
+    const range = document.createRange();
+    range.selectNodeContents(prior);
+    const before = range.getClientRects();
+    const last = before[before.length - 1];
+    range.selectNodeContents(current);
+    const first = range.getClientRects()[0];
+    return !!(
+      last?.width &&
+      first?.width &&
+      (first.top >= last.bottom ||
+        last.top >= first.bottom ||
+        first.left - last.right >= 1 ||
+        last.left - first.right >= 1)
     );
   };
   const walkText = (
@@ -678,7 +696,7 @@ export function compactPageBundle(limits: {
   ) => {
     let text = "";
     let lastBlock: Element | null = null;
-    let previous: Element | null = null;
+    let previous: Node | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -690,14 +708,14 @@ export function compactPageBundle(limits: {
         text &&
         (block !== lastBlock ||
           (accept === navigationVisible &&
-            separateCells(previous, parent, chunk)) ||
+            separateCells(previous, node, chunk)) ||
           (root.matches("a") &&
-            previous !== parent &&
+            previous?.parentElement !== parent &&
             (isSeparatedContainer(block) ||
               isSeparatedContainer(parent.parentElement))))
       )
         text += " ";
-      previous = parent;
+      previous = node;
       text += chunk;
       lastBlock = block;
     }
