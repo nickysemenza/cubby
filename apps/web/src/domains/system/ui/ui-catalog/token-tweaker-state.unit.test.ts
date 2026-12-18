@@ -67,17 +67,22 @@ describe("token-tweaker-state", () => {
     expect(fastMotion).toBeDefined();
     if (!sheetRadius || !fastMotion) return;
 
-    let tweaks = withMetricTweak(EMPTY_TOKEN_TWEAKS, sheetRadius, 14);
+    const nextSheetRadius = sheetRadius.defaultValue === 18 ? 10 : 18;
+    let tweaks = withMetricTweak(
+      EMPTY_TOKEN_TWEAKS,
+      sheetRadius,
+      nextSheetRadius,
+    );
     tweaks = withMetricTweak(tweaks, fastMotion, 999);
     expect(countTokenTweaks(tweaks)).toBe(2);
 
     const css = renderTokenOverridesCss(tweaks);
-    expect(css).toContain("--brand-radius-sheet: 14px;");
+    expect(css).toContain(`--brand-radius-sheet: ${nextSheetRadius}px;`);
     expect(css).toContain("--brand-motion-fast: 500ms;");
 
     const diff = renderTokenDiffText(tweaks);
     expect(diff).toContain(
-      `- values.radius-sheet: ${tokens.values["radius-sheet"]} -> 14px`,
+      `- values.radius-sheet: ${tokens.values["radius-sheet"]} -> ${nextSheetRadius}px`,
     );
     expect(diff).toContain(
       `- values.motion-fast: ${tokens.values["motion-fast"]} -> 500ms`,
