@@ -1,7 +1,7 @@
 //! cubby-html: Worker-only HTML traversal, email HTML compaction/footer
 //! stripping, structured recipe scraping, and readable Markdown extraction.
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(test, expect(clippy::unwrap_used, clippy::expect_used))]
 
 mod email;
 mod html;

@@ -8,9 +8,7 @@ const MAX_TEXT_BYTES: usize = 200 * 1024;
 /// Every element matching a static selector; a selector that fails to parse
 /// (a bug here, never page input) matches nothing rather than panicking.
 pub(crate) fn select<'a>(document: &'a Html, css: &str) -> Vec<ElementRef<'a>> {
-    Selector::parse(css)
-        .map(|selector| document.select(&selector).collect())
-        .unwrap_or_default()
+    Selector::parse(css).map_or_default(|selector| document.select(&selector).collect())
 }
 
 pub(crate) fn collapse(value: &str) -> String {
@@ -100,10 +98,8 @@ fn push_text(element: ElementRef, out: &mut String, hidden: fn(&ElementRef) -> b
                 }
                 out.push_str(&collapsed);
             }
-            Node::Element(_) => {
-                if let Some(child) = ElementRef::wrap(child) {
-                    push_text(child, out, hidden);
-                }
+            Node::Element(_) if let Some(child) = ElementRef::wrap(child) => {
+                push_text(child, out, hidden);
             }
             _ => {}
         }
@@ -114,17 +110,6 @@ fn push_text(element: ElementRef, out: &mut String, hidden: fn(&ElementRef) -> b
     if block && !out.ends_with('\n') {
         out.push('\n');
     }
-}
-
-pub(crate) fn truncate_utf8(value: &mut String, max: usize) {
-    if value.len() <= max {
-        return;
-    }
-    let mut cut = max;
-    while !value.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    value.truncate(cut);
 }
 
 pub(crate) fn visible_text_with_visibility(

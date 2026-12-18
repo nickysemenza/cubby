@@ -38,7 +38,7 @@ fn group_thousands(plain: &str) -> String {
     let mut out = String::with_capacity(plain.len() + int.len() / 3);
     out.push_str(sign);
     for (index, digit) in int.chars().enumerate() {
-        if index > 0 && (int.len() - index) % 3 == 0 {
+        if index > 0 && (int.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -78,8 +78,9 @@ fn round_half_away(abs: f64, max: usize) -> (String, String) {
         }
     }
     let split = digits.len() - max;
-    let digits = String::from_utf8_lossy(&digits).into_owned();
-    (digits[..split].to_string(), digits[split..].to_string())
+    let mut int_digits = String::from_utf8_lossy_owned(digits);
+    let frac_digits = int_digits.split_off(split);
+    (int_digits, frac_digits)
 }
 
 /// USD text: grouping, `min..=max` fraction digits (half away from zero), a
@@ -235,7 +236,7 @@ pub fn format_plain_date(value: &str) -> String {
     let year = component(0, 4);
     let month = component(5, 7);
     let day = component(8, 10);
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days = match month {
         4 | 6 | 9 | 11 => 30,
         2 => {

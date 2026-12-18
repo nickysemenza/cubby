@@ -154,7 +154,7 @@ pub fn string_to_number(text: &str) -> f64 {
                 .fold(0.0, |acc, digit| acc * f64::from(radix) + f64::from(digit));
         }
     }
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let unsigned = text.trim_prefix(['+', '-']);
     if unsigned == "Infinity" {
         return if text.starts_with('-') {
             f64::NEG_INFINITY
@@ -206,12 +206,14 @@ pub fn stringify(value: &Value) -> String {
 
 fn write_json(value: &Value, out: &mut String) {
     match value {
-        Value::Null => out.push_str("null"),
         Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(number) => match number.as_f64() {
-            Some(float) if float.is_finite() => out.push_str(&number_string(float)),
-            _ => out.push_str("null"),
-        },
+        Value::Number(number)
+            if let Some(float) = number.as_f64()
+                && float.is_finite() =>
+        {
+            out.push_str(&number_string(float));
+        }
+        Value::Null | Value::Number(_) => out.push_str("null"),
         Value::String(text) => write_string(text, out),
         Value::Array(items) => {
             out.push('[');

@@ -13,11 +13,10 @@ members = [
   "crates/cubby-ffi/bindgen",
 ]
 
-# Edition 2024 matches the ingredient-parser workspace. No `rust-version`
-# floor: rust-toolchain.toml tracks stable, and declaring an MSRV would make
-# the edition-2024 resolver hold dependencies back to that older compiler.
+# Edition 2024 + Rust 1.100 matches the ingredient-parser workspace.
 [workspace.package]
 edition = "2024"
+rust-version = "1.100"
 publish = false
 
 # Own upstream pins here so every member and CI job builds identical Rust
@@ -27,19 +26,19 @@ publish = false
 # native build never links the JavaScript boundary crates.
 #
 # To build against a sibling ingredient-parser working copy, drop a gitignored
-# cubby/.cargo/config.toml with a
+# cubby/.cargo/local.toml with a
 # `[patch."https://github.com/nickysemenza/ingredient-parser"]` table mapping
-# each crate to `path = "../ingredient-parser/crates/<crate>"`. Treat it as a
-# temporary dev-session tool and remove it afterwards: while it is present cargo
-# strips `source =` from Cargo.lock on every build, which dirties the tree,
-# and local builds silently diverge from the pinned rev CI uses.
+# each crate to `path = "../ingredient-parser/crates/<crate>"` alongside
+# `[resolver] lockfile-path = ".cargo/local.lock"` (Cargo 1.97+) and pass
+# `--config .cargo/local.toml` so Cargo does not dirty the tracked Cargo.lock
+# during local cross-repo development.
 [workspace.dependencies]
 ingredient = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d" }
 recipe = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d" }
 recipe-scraper = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d" }
 # No default features: upstream's default `native` pulls reqwest, tokio and the
-# filesystem store, none of which any Cubby build uses. A member cannot turn
-# workspace defaults back off, so they stay off here.
+# filesystem store, none of which any Cubby build uses. Keeping defaults off at
+# the workspace level avoids repeating `default-features = false` in members.
 cookbook = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d", default-features = false }
 console_error_panic_hook = "0.1.7"
 serde = { version = "1.0", features = ["derive"] }
@@ -48,8 +47,13 @@ wasm-bindgen = "0.2"
 uniffi = "0.33"
 
 # Every member inherits this policy, including WASM and Apple builds.
-[workspace.lints.rust]
-warnings = "deny"
+# CI and `crates/check.sh` deny warnings via Cargo 1.97's `CARGO_BUILD_WARNINGS=deny`
+# so local iterative builds aren't blocked by unused variables while gates fail on
+# rustc, Clippy, and Cargo manifest lints alike.
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+unused_workspace_dependencies = "warn"
+missing_lints_inheritance = "warn"
 
 # Mirror upstream ingredient-parser's gate. A panic at the wasm boundary is a
 # hard browser crash (wasm builds abort on panic), and at the FFI boundary

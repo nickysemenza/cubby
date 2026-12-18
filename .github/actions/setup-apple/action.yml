@@ -72,12 +72,9 @@ runs:
           echo "CUBBY_UNIFFI_BINDGEN=$RUNNER_TEMP/uniffi-bindgen/uniffi-bindgen"
           echo "CUBBY_FFI_PROFILE=$PROFILE"
           echo "CUBBY_FFI_TARGETS=$TARGETS"
-          echo "CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}"
           echo "CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}"
           echo "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}"
           echo "RUST_BACKTRACE=${RUST_BACKTRACE:-short}"
-          echo "CARGO_UNSTABLE_SPARSE_REGISTRY=${CARGO_UNSTABLE_SPARSE_REGISTRY:-true}"
-          echo "CARGO_REGISTRIES_CRATES_IO_PROTOCOL=${CARGO_REGISTRIES_CRATES_IO_PROTOCOL:-sparse}"
         } >> "$GITHUB_ENV"
 
     # rustup reads rust-toolchain.toml. Keep the real compiler installed before
@@ -119,7 +116,7 @@ runs:
         # and source inputs hashed above.
         key: ${{ steps.fingerprint.outputs.key }}
 
-    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       with:
         workspaces: . -> ${{ steps.rust.outputs.target-dir }}

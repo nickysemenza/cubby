@@ -431,6 +431,8 @@ pub fn size_unit_aliases() -> Vec<String> {
 // Complementary to the food_mappings.rs graph tests, not duplicative.
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use ingredient::unit::Unit;
 
@@ -584,12 +586,10 @@ mod tests {
         };
         assert!(position("fl oz") < position("oz"));
         assert!(position("ounces") < position("ounce"));
-        for pair in aliases.windows(2) {
+        for [prev, next] in aliases.array_windows() {
             assert!(
-                pair[0].len() >= pair[1].len(),
-                "{:?} sorts before the longer {:?}",
-                pair[0],
-                pair[1]
+                prev.len() >= next.len(),
+                "{prev:?} sorts before the longer {next:?}"
             );
         }
     }
@@ -807,15 +807,15 @@ mod tests {
         ];
         let batch = conv_to_kind_core_batch(&pairs, "weight", &measures)
             .expect("whole call still succeeds");
-        match &batch[0] {
-            WMeasureResult::Ok(ok) => assert_eq!((ok.unit.as_str(), ok.value), ("g", 120.0)),
-            WMeasureResult::Err(e) => panic!("expected Ok at index 0, got error: {}", e.error),
-        }
-        assert!(matches!(batch[1], WMeasureResult::Err(_)));
-        match &batch[2] {
-            WMeasureResult::Ok(ok) => assert_eq!((ok.unit.as_str(), ok.value), ("g", 360.0)),
-            WMeasureResult::Err(e) => panic!("expected Ok at index 2, got error: {}", e.error),
-        }
+        assert_matches!(
+            &batch[0],
+            WMeasureResult::Ok(ok) if (ok.unit.as_str(), ok.value) == ("g", 120.0)
+        );
+        assert_matches!(&batch[1], WMeasureResult::Err(_));
+        assert_matches!(
+            &batch[2],
+            WMeasureResult::Ok(ok) if (ok.unit.as_str(), ok.value) == ("g", 360.0)
+        );
     }
 
     /// Empty input must return empty output without panicking (no `graph`

@@ -7,6 +7,8 @@
 // doesn't reach here — test assertions legitimately unwrap/expect.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::assert_matches;
+
 use recipebridge::{
     ComponentSource, WAmount, WCostingIngredient, WCostingInput, WCostingRecipe, WCostingRow,
     WMeasureEstimate, WMeasureResult, WNutrientTarget, WNutrientsResult, WProductInput,
@@ -168,8 +170,7 @@ fn nutrient(r: &WRecipeCosting, code: &str) -> f64 {
     r.nutrients
         .iter()
         .find(|n| n.code == code)
-        .map(|n| n.value)
-        .unwrap_or(0.0)
+        .map_or_default(|n| n.value)
 }
 
 fn nutrient_estimate<'a>(r: &'a WRecipeCosting, code: &str) -> &'a WMeasureEstimate {
@@ -1573,12 +1574,10 @@ fn keeps_exact_error_strings() {
     assert!(err_of(&no_amounts.price).contains("has no amounts"));
     assert!(err_of(&no_mappings.price).to_lowercase().contains("money"));
     assert!(err_of(&no_mappings.gram).to_lowercase().contains("weight"));
-    match &no_mappings.nutrients {
-        WNutrientsResult::Err(e) => {
-            assert!(e.error.to_lowercase().contains("nutrient"));
-        }
-        WNutrientsResult::Ok(_) => panic!("expected nutrients err"),
-    }
+    assert_matches!(
+        &no_mappings.nutrients,
+        WNutrientsResult::Err(e) if e.error.to_lowercase().contains("nutrient")
+    );
     // missingByType (names only) is unchanged for existing consumers.
     assert_eq!(r.missing_by_type.price, vec!["flour", "mystery"]);
 }
@@ -1849,12 +1848,11 @@ fn partial_sub_recipe_nutrient_coverage_propagates_to_parent() {
         }
         estimate => panic!("expected partial protein estimate, got {estimate:?}"),
     }
-    match &r.rows[0].nutrition[0].estimate {
-        WMeasureEstimate::Partial { lower, .. } => {
-            assert_close(*lower, 5.0, 1e-9, "row protein subtotal");
-        }
-        estimate => panic!("expected partial row protein estimate, got {estimate:?}"),
-    }
+    assert_matches!(
+        &r.rows[0].nutrition[0].estimate,
+        WMeasureEstimate::Partial { lower, .. } if (*lower - 5.0).abs() < 1e-9,
+        "row protein subtotal"
+    );
 }
 
 #[test]
@@ -2013,14 +2011,14 @@ fn legitimately_zero_sub_recipe_totals_are_reported_not_missing() {
         r.missing_by_type.nutrients.is_empty(),
         "0 kcal is a value, not a gap"
     );
-    assert!(matches!(
+    assert_matches!(
         &r.estimates.cost,
         WMeasureEstimate::Complete { lower, .. } if *lower == 0.0
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         nutrient_estimate(&r, "208"),
         WMeasureEstimate::Complete { lower, .. } if *lower == 0.0
-    ));
+    );
 }
 
 /// A zero WEIGHT total is the one that must not become an edge. Nothing weighs

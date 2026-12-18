@@ -1,6 +1,7 @@
 #!/bin/sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cubby/cargo-target}"
+export CARGO_BUILD_WARNINGS=deny
 if [ -z "${CI:-}" ]; then
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 fi
@@ -17,6 +18,7 @@ for package in recipebridge cubby-media cubby-html cubby-capture; do
 done
 
 cargo clippy --locked --profile ci --all-targets -p cubby-ffi || failed=1
+cargo clippy --locked --profile ci --all-targets -p cubby-ffi-bindgen || failed=1
 cargo test --locked --profile ci -p cubby-ffi || failed=1
 cargo clippy --locked --profile ci --all-targets -p recipebridge-cookbook || failed=1
 

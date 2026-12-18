@@ -65,7 +65,7 @@ fn kcal_of(nutrients: &[recipebridge::WNutrientAmount]) -> f64 {
     nutrients
         .iter()
         .find(|n| n.code == "208")
-        .map_or(0.0, |n| n.value)
+        .map_or_default(|n| n.value)
 }
 
 fn close(actual: f64, expected: f64) {
