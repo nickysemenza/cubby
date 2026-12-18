@@ -28,7 +28,7 @@ export interface SingleInternalGap {
   nextValue: number;
 }
 
-export interface FocusOutOfBoundsPoint {
+interface FocusOutOfBoundsPoint {
   seriesId: string;
   seriesLabel: string;
   bucketIndex: number;

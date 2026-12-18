@@ -88,7 +88,7 @@ export interface ExplorePanelState {
   relationship?: PlotRelationshipState;
 }
 
-export interface ExploreDateSpanFilter {
+interface ExploreDateSpanFilter {
   from: string;
   to: string;
   basis: ExploreDateBasis;
@@ -107,7 +107,7 @@ export interface ExploreReportFilter {
   dateSpan?: ExploreDateSpanFilter;
 }
 
-export interface ExploreRepairNotice {
+interface ExploreRepairNotice {
   code: string;
   message: string;
 }
@@ -160,9 +160,7 @@ const PANEL_IDS = ["p1", "p2", "p3"] as const;
 const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Default trendline for a given panel layout (`lanes` defaults to `rolling`, others `none`). */
-export function defaultTrendlineForLayout(
-  layout: PlotLayoutMode,
-): PlotTrendlineMode {
+function defaultTrendlineForLayout(layout: PlotLayoutMode): PlotTrendlineMode {
   return layout === "lanes" ? "rolling" : "none";
 }
 
@@ -303,7 +301,7 @@ export function panelFromPreset(
   };
 }
 
-export function expectedPanelCount(deskLayout: ExploreDeskLayout): number {
+function expectedPanelCount(deskLayout: ExploreDeskLayout): number {
   if (deskLayout === "pair") return 2;
   if (deskLayout === "main-2") return 3;
   return 1;
@@ -522,7 +520,7 @@ export function seriesListsEqual(
 }
 
 /** True when a panel's series match a starter's default series (including keys, dimensions, and absence of extra filters). */
-export function isStarterSeriesMatch(
+function isStarterSeriesMatch(
   series: readonly PlotSeriesRequest[],
   starter: PlotFormulaStarter,
 ): boolean {
@@ -530,7 +528,7 @@ export function isStarterSeriesMatch(
 }
 
 /** True when a panel's formulas match a starter's default formulas. */
-export function isStarterFormulasMatch(
+function isStarterFormulasMatch(
   formulas: readonly PlotFormulaRequest[] | undefined,
   starter: PlotFormulaStarter,
 ): boolean {
@@ -538,7 +536,7 @@ export function isStarterFormulasMatch(
 }
 
 /** Normalize relationship state, stripping undefined/default-only keys and returning undefined if empty. */
-export function normalizeRelationshipState(
+function normalizeRelationshipState(
   rel: PlotRelationshipState | undefined,
 ): PlotRelationshipState | undefined {
   if (!rel) return undefined;
@@ -1917,16 +1915,6 @@ export function serializeExploreState(
     overlays: hasOverlays ? state.overlays.join(",") : undefined,
     report: serializedReport,
   };
-}
-
-/** Measure the encoded query string length of an `ExploreSearch` object. */
-export function measureExploreSearchLength(search: ExploreSearch): number {
-  let total = 0;
-  for (const [key, value] of Object.entries(search)) {
-    if (value === undefined) continue;
-    total += key.length + encodeURIComponent(String(value)).length + 2;
-  }
-  return total;
 }
 
 /** Serialize an `ExploreDeskState` into search params + query string with length diagnostics. */

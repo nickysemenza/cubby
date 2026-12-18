@@ -52,7 +52,7 @@ import {
 } from "./shipment-timing-model";
 
 /** Carrier or merchant identity mark: mapped logo when present, initials or neutral icon otherwise. */
-export function VendorMark({
+function VendorMark({
   name,
   logoUrl,
   kind,
@@ -103,7 +103,7 @@ export function VendorMark({
 }
 
 /** Shared-scale p50–p90 timing pill with full accessible text label. */
-export function TimingRangePill({
+function TimingRangePill({
   p50,
   p90,
   scale,

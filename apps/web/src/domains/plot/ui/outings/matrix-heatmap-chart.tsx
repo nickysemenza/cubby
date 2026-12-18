@@ -6,7 +6,7 @@ import { formatCount } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 
-export interface MatrixHeatmapCell {
+interface MatrixHeatmapCell {
   xKey: string;
   yKey: string;
   value: number;

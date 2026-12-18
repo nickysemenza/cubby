@@ -104,9 +104,7 @@ export function buildExpensePlotFilters(
 }
 
 /** Canonical SQL bucket key matching `spine.ts` (`YYYY-MM` or ISO Monday / day `YYYY-MM-DD`). */
-export function expensePlotBucketExpr(
-  granularity: PlotGranularity,
-): SQL<string> {
+function expensePlotBucketExpr(granularity: PlotGranularity): SQL<string> {
   if (granularity === "month") {
     return sql<string>`to_char(${expense.date}, 'YYYY-MM')`;
   }
@@ -149,14 +147,14 @@ function categoryChildren(parentCode: string) {
   ) plot_category_children`;
 }
 
-export interface ExpenseDimensionSqlExpr {
+interface ExpenseDimensionSqlExpr {
   keyExpr: SQL<string>;
   labelExpr: SQL<string>;
 }
 
 const plotChargeAlias = alias(purchase, "plotCharge");
 
-export function expenseDimensionSql(
+function expenseDimensionSql(
   dimension: ExpensePlotDimension,
   options?: { categoryParent?: string },
 ): ExpenseDimensionSqlExpr {

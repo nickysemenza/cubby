@@ -57,7 +57,7 @@ import {
   type RelationshipTransform,
 } from "./plot-statistics";
 
-export type PlotRelationshipViewMode = "scatter" | "paired_lanes";
+type PlotRelationshipViewMode = "scatter" | "paired_lanes";
 
 /**
  * Controlled URL-serializable state for Relationship mode.
@@ -105,7 +105,7 @@ export interface PlotRelationshipViewProps {
 const MAX_LAG = 7;
 
 /** Pick default pair: prefer observed sleep + scale weight when both exist. */
-export function resolveDefaultRelationshipPair(
+function resolveDefaultRelationshipPair(
   plotted: readonly PlotSeriesOut[],
   requestedXId?: string,
   requestedYId?: string,

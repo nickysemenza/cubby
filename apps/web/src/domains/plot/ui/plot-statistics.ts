@@ -22,7 +22,7 @@ export interface RelationshipPair {
   isOutlier: boolean;
 }
 
-export interface RelationshipExclusionSummary {
+interface RelationshipExclusionSummary {
   totalAlignedCandidates: number;
   includedPairs: number;
   missingX: number;
@@ -34,7 +34,7 @@ export interface RelationshipExclusionSummary {
   coverageRatio: number;
 }
 
-export type RelationshipCautionCode =
+type RelationshipCautionCode =
   | "insufficient_pairs"
   | "constant_input"
   | "tiny_sample"
@@ -42,7 +42,7 @@ export type RelationshipCautionCode =
   | "time_dependence"
   | "low_coverage";
 
-export interface RelationshipCaution {
+interface RelationshipCaution {
   code: RelationshipCautionCode;
   label: string;
   detail: string;
@@ -57,7 +57,7 @@ export interface OrdinaryLeastSquaresResult {
   predict: (x: number) => number;
 }
 
-export interface MarginalSummary {
+interface MarginalSummary {
   n: number;
   min: number;
   p25: number;
@@ -109,7 +109,7 @@ export function quantileSorted(sorted: readonly number[], p: number): number {
   return sorted[lo]! * (1 - weight) + sorted[hi]! * weight;
 }
 
-export function computeMarginalSummary(
+function computeMarginalSummary(
   values: readonly number[],
 ): MarginalSummary | null {
   const finite = values.filter((v) => Number.isFinite(v));

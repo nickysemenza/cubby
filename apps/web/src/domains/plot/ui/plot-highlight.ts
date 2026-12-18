@@ -14,14 +14,14 @@ import type { BreakdownDisplayMode } from "./plot-options";
 
 const OTHER_KEY = "__other__";
 
-export interface CanonicalPathStep {
+interface CanonicalPathStep {
   dimension: string;
   rawDimension: PlotGroupBy;
   key: string;
   label: string;
 }
 
-export interface PlotHighlightSeriesMatch {
+interface PlotHighlightSeriesMatch {
   series: PlotSeriesOut;
   seriesMatched: boolean;
   bucketIndex: number | null;
@@ -45,13 +45,13 @@ export interface PlotHighlightResolution {
 }
 
 /** Normalize equivalent entity breakdown dimensions (e.g. `vendorId` <-> `vendor`). */
-export function canonicalizePlotDimension(dimension: PlotGroupBy): string {
+function canonicalizePlotDimension(dimension: PlotGroupBy): string {
   if (dimension === "vendorId") return "vendor";
   return dimension;
 }
 
 /** Extract canonical dimension path steps from a plotted series. */
-export function extractSeriesPath(
+function extractSeriesPath(
   series: Pick<PlotSeriesOut, "path">,
 ): CanonicalPathStep[] {
   if (!series.path || series.path.length === 0) return [];
@@ -64,7 +64,7 @@ export function extractSeriesPath(
 }
 
 /** Extract canonical dimension path steps from a desk highlight. */
-export function extractHighlightPath(
+function extractHighlightPath(
   highlight: ExploreHighlight,
 ): CanonicalPathStep[] {
   const fromSeries = extractSeriesPath(highlight.series);
@@ -80,21 +80,6 @@ export function extractHighlightPath(
     ];
   }
   return [];
-}
-
-/** True when a series represents an `Other` remainder bucket. */
-export function isOtherSeries(
-  series: Pick<PlotSeriesOut, "role" | "breakdownKey" | "path">,
-): boolean {
-  if (series.role === "other" || series.breakdownKey === OTHER_KEY) {
-    return true;
-  }
-  return Boolean(series.path?.some((step) => step.key === OTHER_KEY));
-}
-
-/** True when a highlight targets an `Other` remainder bucket. */
-export function isOtherHighlight(highlight: ExploreHighlight): boolean {
-  return highlight.key === OTHER_KEY || isOtherSeries(highlight.series);
 }
 
 /**

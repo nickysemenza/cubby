@@ -16,75 +16,42 @@ import {
 
 import {
   EXPLORE_GRANULARITY_LABELS,
-  EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
   MAX_DIMENSIONS,
   MAX_SERIES,
   assignStableSeriesKeys,
-  buildExploreLink,
   compatibleGranularities,
-  defaultTrendlineForLayout,
-  expectedPanelCount,
   getSeriesDimensions,
-  isStarterFormulasMatch,
-  isStarterSeriesMatch,
-  measureExploreSearchLength,
   nearestCompatibleGranularity,
-  normalizeRelationshipState,
   panelFromPreset,
-  panelFromStarter,
-  parseExploreQueryString,
   parseExploreSearch,
   resizeDeskPanels,
   seriesListsEqual,
   serializeExploreState,
   withSeriesDimensions,
-  type BuiltExploreLink,
   type ExploreDateBasis,
-  type ExploreDateSpanFilter,
   type ExploreDeskState,
   type ExploreFilterKey,
   type ExplorePanelState,
-  type ExploreRepairNotice,
   type ExploreReportFilter,
-  type ParseExploreSearchOptions,
-  type SerializeExploreStateOptions,
 } from "./explore-link";
 import { plotUnitLabel } from "./plot-format";
 
 export {
   EXPLORE_GRANULARITY_LABELS,
-  EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
   MAX_DIMENSIONS,
   MAX_SERIES,
   assignStableSeriesKeys,
-  buildExploreLink,
   compatibleGranularities,
-  defaultTrendlineForLayout,
-  expectedPanelCount,
   getSeriesDimensions,
-  isStarterFormulasMatch,
-  isStarterSeriesMatch,
-  measureExploreSearchLength,
-  nearestCompatibleGranularity,
-  normalizeRelationshipState,
   panelFromPreset,
-  panelFromStarter,
-  parseExploreQueryString,
   parseExploreSearch,
   resizeDeskPanels,
-  seriesListsEqual,
   serializeExploreState,
   withSeriesDimensions,
-  type BuiltExploreLink,
   type ExploreDateBasis,
-  type ExploreDateSpanFilter,
   type ExploreDeskState,
-  type ExploreFilterKey,
   type ExplorePanelState,
-  type ExploreRepairNotice,
   type ExploreReportFilter,
-  type ParseExploreSearchOptions,
-  type SerializeExploreStateOptions,
 };
 
 export const EXPLORE_DOMAIN_LABELS: Record<PlotDomain, string> = {
@@ -202,7 +169,7 @@ export function defaultGroupByForMetric(
 }
 
 /** Map a breakdown dimension to its compatible filter key on a target metric. */
-export function groupByToFilterKey(
+function groupByToFilterKey(
   groupBy: PlotGroupBy,
   metric: PlotMetricDescriptor,
 ): ExploreFilterKey | null {
@@ -311,14 +278,14 @@ export function checkMeasureAddition(
   return { ok: true, canOpenSeparatePanel: false };
 }
 
-export interface PanelFilterConflict {
+interface PanelFilterConflict {
   filter: ExploreReportFilter;
   reason: string;
   /** Series keys affected by a value-filter conflict (omitted for panel-wide date conflicts). */
   seriesKeys?: string[];
 }
 
-export interface PanelSeriesFilterStatus {
+interface PanelSeriesFilterStatus {
   seriesKey: string;
   metric: PlotMetricId;
   appliedFilterIds: string[];

@@ -18,8 +18,8 @@ import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
 import { pairCompareValues, type TimeSpine } from "./spine";
 import { plotSeries, sumNumbers, type PlotSourceContext } from "./types";
 
-export const MAX_EXPENSE_PIVOT_CELLS = 100_000;
-export const MAX_EXPENSE_PIVOT_OTHER_LOOKUPS = 50;
+const MAX_EXPENSE_PIVOT_CELLS = 100_000;
+const MAX_EXPENSE_PIVOT_OTHER_LOOKUPS = 50;
 export const EXACT_PIVOT_TOP_N = 10_000;
 
 export interface ExpensePivotBounds {
@@ -93,7 +93,7 @@ interface PeriodPivotStore {
   childrenByParent: Map<string, Set<string>>;
 }
 
-export interface PlannedPivotEntry {
+interface PlannedPivotEntry {
   kind: "leaf" | "prefix_rollup" | "grand_total";
   role: PlotSeriesOut["role"];
   path: ExpensePivotPathSegment[] | null;
@@ -127,7 +127,7 @@ export interface PlannedExpensePivot {
   }>;
 }
 
-export function metricValueForExpenseRow(
+function metricValueForExpenseRow(
   metric: ExpensePlotMetricId,
   row: Pick<
     ExpensePivotAggRow,
@@ -147,7 +147,7 @@ export function metricValueForExpenseRow(
   }
 }
 
-export function metricCountForExpenseRow(
+function metricCountForExpenseRow(
   metric: ExpensePlotMetricId,
   row: Pick<ExpensePivotAggRow, "grossCount" | "creditsCount" | "netCount">,
 ): number {
@@ -163,7 +163,7 @@ export function metricCountForExpenseRow(
   }
 }
 
-export function formatExpenseDimensionLabel(
+function formatExpenseDimensionLabel(
   dimension: ExpensePlotDimension,
   key: string,
   rawLabel: string | null | undefined,
@@ -180,7 +180,7 @@ export function encodeInternalPathKey(
   return path.map((segment) => `${segment.dimension}=${segment.key}`).join("|");
 }
 
-export function encodeWireBreakdownKey(
+function encodeWireBreakdownKey(
   dimensions: readonly ExpensePlotDimension[],
   path: readonly ExpensePivotPathSegment[],
 ): string {

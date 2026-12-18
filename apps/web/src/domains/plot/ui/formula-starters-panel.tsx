@@ -39,7 +39,7 @@ export interface FormulaStartersPanelProps {
   readonly className?: string;
 }
 
-export function hasAuthorizedHealthMetrics(
+function hasAuthorizedHealthMetrics(
   metrics: readonly PlotMetricDescriptor[],
 ): boolean {
   return metrics.some(

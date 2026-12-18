@@ -10,17 +10,14 @@ import { plotTrendlineModeSchema } from "./plot-trendline";
 
 export const EXPLORE_URL_VERSION = 2;
 
-export const exploreDeskLayoutSchema = z.enum(["focus", "pair", "main-2"]);
+const exploreDeskLayoutSchema = z.enum(["focus", "pair", "main-2"]);
 export type ExploreDeskLayout = z.infer<typeof exploreDeskLayoutSchema>;
 
-export const exploreInspectorViewSchema = z.enum(["chart", "rows", "pivot"]);
+const exploreInspectorViewSchema = z.enum(["chart", "rows", "pivot"]);
 export type ExploreInspectorView = z.infer<typeof exploreInspectorViewSchema>;
 
-export const plotRelationshipTransformSchema = z.enum(["levels", "change"]);
-export const plotRelationshipViewModeSchema = z.enum([
-  "scatter",
-  "paired_lanes",
-]);
+const plotRelationshipTransformSchema = z.enum(["levels", "change"]);
+const plotRelationshipViewModeSchema = z.enum(["scatter", "paired_lanes"]);
 
 /**
  * Strict URL schema matching `PlotRelationshipState` from `plot-relationship.tsx`.

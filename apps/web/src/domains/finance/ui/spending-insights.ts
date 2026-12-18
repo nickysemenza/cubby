@@ -11,7 +11,7 @@ import {
 import { seriesDisplayLabel } from "~/domains/plot/ui/plot-legend";
 import { formatCount, formatPercent } from "~/lib/number-format";
 
-export interface DailyExtreme {
+interface DailyExtreme {
   date: string;
   label: string;
   cents: number;

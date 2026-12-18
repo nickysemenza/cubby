@@ -8,7 +8,7 @@ import {
 import { MAX_PAGE_SIZE, sortDirection } from "./pagination";
 import { plotGranularitySchema } from "./plot-primitives";
 
-export const expensePlotMetricIdSchema = z.enum([
+const expensePlotMetricIdSchema = z.enum([
   "expense.spending_net",
   "expense.spending_gross",
   "expense.spending_credits",
@@ -17,7 +17,7 @@ export const expensePlotMetricIdSchema = z.enum([
 ]);
 export type ExpensePlotMetricId = z.infer<typeof expensePlotMetricIdSchema>;
 
-export const expensePlotDimensionSchema = z.enum([
+const expensePlotDimensionSchema = z.enum([
   "spendingCategory",
   "vendor",
   "project",
@@ -58,7 +58,7 @@ export type PlotExpenseRowsFilters = z.infer<
   typeof plotExpenseRowsFiltersSchema
 >;
 
-export const plotExpenseRowsPathSegmentSchema = z.object({
+const plotExpenseRowsPathSegmentSchema = z.object({
   dimension: expensePlotDimensionSchema,
   key: z.string().min(1),
   /**
@@ -71,10 +71,10 @@ export type PlotExpenseRowsPathSegment = z.infer<
   typeof plotExpenseRowsPathSegmentSchema
 >;
 
-export const plotExpenseRowsModeSchema = z.enum(["contributions", "expenses"]);
+const plotExpenseRowsModeSchema = z.enum(["contributions", "expenses"]);
 export type PlotExpenseRowsMode = z.infer<typeof plotExpenseRowsModeSchema>;
 
-export const plotExpenseRowsSortBySchema = z.enum([
+const plotExpenseRowsSortBySchema = z.enum([
   "date",
   "allocatedCents",
   "receiptCents",
@@ -139,7 +139,7 @@ export const plotExpenseRowsInputSchema = z
   });
 export type PlotExpenseRowsInput = z.infer<typeof plotExpenseRowsInputSchema>;
 
-export const plotExpenseContributionRowSchema = z.object({
+const plotExpenseContributionRowSchema = z.object({
   expenseId: z.string(),
   expenseShortcode: z.string(),
   expenseName: z.string(),
@@ -170,7 +170,7 @@ export type PlotExpenseContributionRow = z.infer<
   typeof plotExpenseContributionRowSchema
 >;
 
-export const plotExpenseRowsSummarySchema = z.object({
+const plotExpenseRowsSummarySchema = z.object({
   allocatedNetCents: z.number().int(),
   allocatedGrossCents: z.number().int(),
   allocatedCreditsCents: z.number().int(),
@@ -180,9 +180,6 @@ export const plotExpenseRowsSummarySchema = z.object({
   receiptTotalCents: z.number().int(),
   unpricedExpenseCount: z.number().int().nonnegative(),
 });
-export type PlotExpenseRowsSummary = z.infer<
-  typeof plotExpenseRowsSummarySchema
->;
 
 export const plotExpenseRowsOutputSchema = z.object({
   mode: plotExpenseRowsModeSchema,

@@ -215,7 +215,7 @@ export type PaginationParams = z.infer<typeof paginationParams>;
 export type SortParams = z.infer<typeof sortParams>;
 
 /** Maximum categorical (non-time-bucketed) dimensions in a grouped query. */
-export const MAX_GROUP_CATEGORICAL_DIMENSIONS = 3;
+const MAX_GROUP_CATEGORICAL_DIMENSIONS = 3;
 /** Maximum total dimensions in a grouped query (3 categorical + 1 time bucket). */
 export const MAX_GROUP_DIMENSIONS = 4;
 

@@ -30,7 +30,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-export const CONTRIBUTION_TERM_META: Record<
+const CONTRIBUTION_TERM_META: Record<
   HouseholdContributionTerm,
   {
     title: string;
@@ -65,7 +65,7 @@ export const CONTRIBUTION_TERM_META: Record<
   },
 };
 
-export const ALLOCATION_BASIS_LABELS: Record<
+const ALLOCATION_BASIS_LABELS: Record<
   HouseholdContributionAllocationBasis,
   string
 > = {
@@ -81,7 +81,7 @@ export const ALLOCATION_BASIS_LABELS: Record<
 };
 
 /** Exact integer-cent currency formatting (e.g. $12.34, -$5.00). */
-export function formatExactCents(cents: number): string {
+function formatExactCents(cents: number): string {
   return formatCurrency(cents / 100, 2, { fixedCents: true });
 }
 

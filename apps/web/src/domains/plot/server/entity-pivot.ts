@@ -16,9 +16,9 @@ import { OTHER_BUCKET, ROLLUP_BUCKET } from "./fold";
 import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "./spine";
 import { plotSeries, type PlotSourceContext } from "./types";
 
-export const DEFAULT_ENTITY_PIVOT_TOP_N = 7;
-export const MAX_ENTITY_PIVOT_SERIES = 200;
-export const MAX_ENTITY_PIVOT_CELLS = 10_000;
+const DEFAULT_ENTITY_PIVOT_TOP_N = 7;
+const MAX_ENTITY_PIVOT_SERIES = 200;
+const MAX_ENTITY_PIVOT_CELLS = 10_000;
 export const MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS = 50;
 
 export interface EntityPivotDimension {
@@ -27,7 +27,7 @@ export interface EntityPivotDimension {
   readonly filterId: string;
 }
 
-export interface EntityPivotPathDrillSegment {
+interface EntityPivotPathDrillSegment {
   readonly dimension: EntityPivotDimension;
   readonly key: string;
   /** Exact current-window keys folded into `Other` at this level. */
@@ -39,7 +39,7 @@ export type EntityPivotDrillBuilder = (
   nextDimension: EntityPivotDimension | undefined,
 ) => PlotDrillTarget | null;
 
-export interface EntityPivotRawNode {
+interface EntityPivotRawNode {
   readonly prefixKeys: readonly string[];
   readonly key: string;
   readonly label: string;

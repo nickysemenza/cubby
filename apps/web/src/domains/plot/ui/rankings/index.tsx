@@ -58,7 +58,7 @@ export const RANKING_REPORTS: readonly RankingReportDescriptor[] = [
   },
 ] as const;
 
-export type RankingReportId = (typeof RANKING_REPORTS)[number]["id"];
+type RankingReportId = (typeof RANKING_REPORTS)[number]["id"];
 
 export interface RankingReportProps extends CriteriaControls {
   data: PlotRankingsOutput;

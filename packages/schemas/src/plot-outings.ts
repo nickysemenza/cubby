@@ -43,12 +43,10 @@ export type ArtistCreditConvention = z.infer<
 >;
 
 export const spendingDateBasisSchema = z.enum(["outing", "purchase"]);
-export type SpendingDateBasis = z.infer<typeof spendingDateBasisSchema>;
 
-export const tasteSortSchema = z.enum(["gap", "agreement", "consensus"]);
-export type TasteSort = z.infer<typeof tasteSortSchema>;
+const tasteSortSchema = z.enum(["gap", "agreement", "consensus"]);
 
-export const entertainmentSpendBucketSchema = z.enum([
+const entertainmentSpendBucketSchema = z.enum([
   "tickets",
   "travel",
   "lodging",
@@ -88,19 +86,19 @@ export type PlotOutingsInput = z.infer<typeof plotOutingsInputSchema>;
 
 // ─── Shared typed entity references ─────────────────────────────────────────
 
-export const outingMemberRefSchema = z.object({
+const outingMemberRefSchema = z.object({
   id: ledgerPartyShortcode,
   name: z.string(),
 });
 export type OutingMemberRef = z.infer<typeof outingMemberRefSchema>;
 
-export const outingArtistRefSchema = z.object({
+const outingArtistRefSchema = z.object({
   id: artistShortcode,
   name: z.string(),
 });
 export type OutingArtistRef = z.infer<typeof outingArtistRefSchema>;
 
-export const outingPlaceRefSchema = z.object({
+const outingPlaceRefSchema = z.object({
   id: placeShortcode,
   name: z.string(),
   kind: placeKindSchema,
@@ -108,7 +106,7 @@ export const outingPlaceRefSchema = z.object({
 });
 export type OutingPlaceRef = z.infer<typeof outingPlaceRefSchema>;
 
-export const outingSummaryRefSchema = z.object({
+const outingSummaryRefSchema = z.object({
   id: outingShortcode,
   name: z.string(),
   kind: outingKindSchema,
@@ -118,7 +116,7 @@ export const outingSummaryRefSchema = z.object({
 });
 export type OutingSummaryRef = z.infer<typeof outingSummaryRefSchema>;
 
-export const howCalculatedSchema = z.object({
+const howCalculatedSchema = z.object({
   formula: z.string(),
   source: z.string(),
   dateBasis: z.string(),
@@ -128,7 +126,7 @@ export type HowCalculated = z.infer<typeof howCalculatedSchema>;
 
 // ─── 1. My year in music ────────────────────────────────────────────────────
 
-export const yearInMusicMonthSchema = z.object({
+const yearInMusicMonthSchema = z.object({
   month: z.string(),
   showsCount: z.number().int().min(0),
   festivalsCount: z.number().int().min(0),
@@ -138,7 +136,7 @@ export const yearInMusicMonthSchema = z.object({
   repeatsCount: z.number().int().min(0),
 });
 
-export const yearInMusicArtistRowSchema = z.object({
+const yearInMusicArtistRowSchema = z.object({
   artist: outingArtistRefSchema,
   setsInWindow: z.number().int().min(0),
   totalSetsEver: z.number().int().min(0),
@@ -149,7 +147,7 @@ export const yearInMusicArtistRowSchema = z.object({
   outings: z.array(outingSummaryRefSchema),
 });
 
-export const yearInMusicReportSchema = z.object({
+const yearInMusicReportSchema = z.object({
   summary: z.object({
     outingsCount: z.number().int().min(0),
     showsCount: z.number().int().min(0),
@@ -174,12 +172,12 @@ export type YearInMusicReport = z.infer<typeof yearInMusicReportSchema>;
 
 // ─── 2. Festival recap ──────────────────────────────────────────────────────
 
-export const festivalAttendanceStatusSchema = z.enum([
+const festivalAttendanceStatusSchema = z.enum([
   "recorded",
   "unknown_set_attendance",
 ]);
 
-export const festivalRecapSetRowSchema = z.object({
+const festivalRecapSetRowSchema = z.object({
   setKey: z.string().min(1),
   date: plainDate,
   sortOrder: z.number().int().min(0),
@@ -201,7 +199,7 @@ export const festivalRecapSetRowSchema = z.object({
   averageRating: z.number().nullable(),
 });
 
-export const festivalHeatmapCellSchema = z.object({
+const festivalHeatmapCellSchema = z.object({
   day: plainDate,
   stage: z.string(),
   setCount: z.number().int().min(0),
@@ -212,7 +210,7 @@ export const festivalHeatmapCellSchema = z.object({
   setKeys: z.array(z.string().min(1)),
 });
 
-export const festivalRecapReportSchema = z.object({
+const festivalRecapReportSchema = z.object({
   selectedFestival: outingSummaryRefSchema.nullable(),
   availableFestivals: z.array(outingSummaryRefSchema),
   days: z.array(plainDate),
@@ -241,7 +239,7 @@ export type FestivalRecapReport = z.infer<typeof festivalRecapReportSchema>;
 
 // ─── 3. Artist history ──────────────────────────────────────────────────────
 
-export const artistAppearanceRowSchema = z.object({
+const artistAppearanceRowSchema = z.object({
   setKey: z.string().min(1),
   date: plainDate,
   outing: outingSummaryRefSchema,
@@ -261,7 +259,7 @@ export const artistAppearanceRowSchema = z.object({
   averageDirectRating: z.number().nullable(),
 });
 
-export const artistHistoryReportSchema = z.object({
+const artistHistoryReportSchema = z.object({
   selectedArtist: outingArtistRefSchema
     .extend({
       aliases: z.array(z.string()),
@@ -296,7 +294,7 @@ export type ArtistHistoryReport = z.infer<typeof artistHistoryReportSchema>;
 
 // ─── 4. Our taste (paired set ratings) ──────────────────────────────────────
 
-export const pairedSetRatingRowSchema = z.object({
+const pairedSetRatingRowSchema = z.object({
   setKey: z.string().min(1),
   label: z.string(),
   date: plainDate,
@@ -316,7 +314,7 @@ export const pairedSetRatingRowSchema = z.object({
   consensusSufficient: z.boolean(),
 });
 
-export const ourTasteReportSchema = z.object({
+const ourTasteReportSchema = z.object({
   memberA: outingMemberRefSchema.nullable(),
   memberB: outingMemberRefSchema.nullable(),
   sort: tasteSortSchema,
@@ -344,7 +342,7 @@ export type OurTasteReport = z.infer<typeof ourTasteReportSchema>;
 
 // ─── 5. Was it worth it? ────────────────────────────────────────────────────
 
-export const worthItOutingRowSchema = z.object({
+const worthItOutingRowSchema = z.object({
   outing: outingSummaryRefSchema,
   member: outingMemberRefSchema.nullable(),
   tier: outingTierSchema.nullable(),
@@ -358,7 +356,7 @@ export const worthItOutingRowSchema = z.object({
   costPerAttendedSetCents: z.number().int().nullable(),
 });
 
-export const worthItReportSchema = z.object({
+const worthItReportSchema = z.object({
   filters: z.object({
     tier: outingTierSchema.nullable(),
     festivalsOnly: z.boolean(),
@@ -382,7 +380,7 @@ export type WorthItReport = z.infer<typeof worthItReportSchema>;
 
 // ─── 6. Places we've been ───────────────────────────────────────────────────
 
-export const placeRankingRowSchema = z.object({
+const placeRankingRowSchema = z.object({
   place: outingPlaceRefSchema,
   parentPlace: outingPlaceRefSchema.nullable(),
   visitCount: z.number().int().min(0),
@@ -397,7 +395,7 @@ export const placeRankingRowSchema = z.object({
   coordinatesInherited: z.boolean(),
 });
 
-export const placeMapClusterSchema = z.object({
+const placeMapClusterSchema = z.object({
   clusterId: z.string(),
   label: z.string(),
   latitude: z.number(),
@@ -416,14 +414,14 @@ export const placeMapClusterSchema = z.object({
   ),
 });
 
-export const cityRankingRowSchema = z.object({
+const cityRankingRowSchema = z.object({
   locality: z.string(),
   visitCount: z.number().int().min(0),
   venueCount: z.number().int().min(0),
   setCount: z.number().int().min(0),
 });
 
-export const placesReportSchema = z.object({
+const placesReportSchema = z.object({
   summary: z.object({
     mappedPlacesCount: z.number().int().min(0),
     unmappedPlacesCount: z.number().int().min(0),
@@ -442,7 +440,7 @@ export type PlacesReport = z.infer<typeof placesReportSchema>;
 
 // ─── 7. Taste over time ─────────────────────────────────────────────────────
 
-export const ratingDistributionBucketSchema = z.object({
+const ratingDistributionBucketSchema = z.object({
   key: z.string(),
   label: z.string(),
   count: z.number().int().min(0),
@@ -455,7 +453,7 @@ export const ratingDistributionBucketSchema = z.object({
   retrospective: z.boolean(),
 });
 
-export const votingActivityBucketSchema = z.object({
+const votingActivityBucketSchema = z.object({
   period: z.string(),
   comparisonsCount: z.number().int().min(0),
   decisiveCount: z.number().int().min(0),
@@ -464,7 +462,7 @@ export const votingActivityBucketSchema = z.object({
   meanTargetAgeDays: z.number().nullable(),
 });
 
-export const tasteOverTimeReportSchema = z.object({
+const tasteOverTimeReportSchema = z.object({
   byAttendanceYear: z.array(ratingDistributionBucketSchema),
   bySetType: z.array(ratingDistributionBucketSchema),
   byYearAndSetType: z.array(
@@ -481,7 +479,7 @@ export type TasteOverTimeReport = z.infer<typeof tasteOverTimeReportSchema>;
 
 // ─── 8. Entertainment spending ──────────────────────────────────────────────
 
-export const entertainmentSpendingMonthSchema = z.object({
+const entertainmentSpendingMonthSchema = z.object({
   month: z.string(),
   ticketsCents: z.number().int(),
   travelCents: z.number().int(),
@@ -490,7 +488,7 @@ export const entertainmentSpendingMonthSchema = z.object({
   totalCents: z.number().int(),
 });
 
-export const entertainmentExpenseRowSchema = z.object({
+const entertainmentExpenseRowSchema = z.object({
   expenseId: expenseShortcode,
   name: z.string(),
   bucket: entertainmentSpendBucketSchema,
@@ -511,7 +509,7 @@ export const entertainmentExpenseRowSchema = z.object({
     .nullable(),
 });
 
-export const entertainmentSpendingReportSchema = z.object({
+const entertainmentSpendingReportSchema = z.object({
   dateBasis: spendingDateBasisSchema,
   dateBasisLabel: z.string(),
   summary: z.object({
@@ -534,7 +532,7 @@ export type EntertainmentSpendingReport = z.infer<
 
 // ─── 9. Collection overlap ──────────────────────────────────────────────────
 
-export const collectionOverlapStatusSchema = z.enum([
+const collectionOverlapStatusSchema = z.enum([
   "both",
   "seen_only",
   "owned_only",
@@ -543,7 +541,7 @@ export type CollectionOverlapStatus = z.infer<
   typeof collectionOverlapStatusSchema
 >;
 
-export const collectionOverlapProductRefSchema = z.object({
+const collectionOverlapProductRefSchema = z.object({
   id: productShortcode,
   name: z.string(),
   categoryName: z.string().nullable(),
@@ -552,7 +550,7 @@ export const collectionOverlapProductRefSchema = z.object({
   ownedQuantity: z.number(),
 });
 
-export const collectionOverlapArtistRowSchema = z.object({
+const collectionOverlapArtistRowSchema = z.object({
   artist: outingArtistRefSchema,
   status: collectionOverlapStatusSchema,
   seenSetCount: z.number().int().min(0),
@@ -562,7 +560,7 @@ export const collectionOverlapArtistRowSchema = z.object({
   products: z.array(collectionOverlapProductRefSchema),
 });
 
-export const collectionOverlapReportSchema = z.object({
+const collectionOverlapReportSchema = z.object({
   creditConvention: artistCreditConventionSchema,
   summary: z.object({
     bothCount: z.number().int().min(0),

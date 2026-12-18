@@ -4,14 +4,14 @@ import type {
   PlotUnit,
 } from "@cubby/schemas/plot";
 
-export type PlotBucketQuality =
+type PlotBucketQuality =
   | "observed"
   | "missing"
   | "partial"
   | "estimated"
   | "projected";
 
-export interface PlotSeriesExclusion {
+interface PlotSeriesExclusion {
   reason: string;
   count: number;
 }

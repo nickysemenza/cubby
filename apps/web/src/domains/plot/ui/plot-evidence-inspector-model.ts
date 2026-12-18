@@ -19,7 +19,7 @@ import { humanize } from "@cubby/schemas/values/text-case";
 import type { PlotDrillRange } from "./plot-format";
 
 export const EVIDENCE_PAGE_SIZE = 20;
-export const EVIDENCE_MAX_COLUMNS = 4;
+const EVIDENCE_MAX_COLUMNS = 4;
 
 const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
@@ -86,12 +86,12 @@ export interface EvidenceScopeChip {
   };
 }
 
-export type PlotEvidenceExpenseInputBase = Omit<
+type PlotEvidenceExpenseInputBase = Omit<
   PlotExpenseRowsInput,
   "mode" | "page" | "pageSize" | "sortBy" | "sortDirection"
 >;
 
-export type PlotEvidenceShipmentInputBase = Omit<
+type PlotEvidenceShipmentInputBase = Omit<
   PlotShipmentRowsInput,
   "inclusion" | "exclusionReason" | "sortBy" | "sortDir" | "page" | "pageSize"
 >;
@@ -276,7 +276,7 @@ export function stepEvidenceRowIndex(
   return Math.max(0, Math.min(count - 1, current + direction));
 }
 
-export function isExpensePlotMetric(
+function isExpensePlotMetric(
   metric: PlotMetricId,
 ): metric is ExpensePlotMetricId {
   return EXPENSE_METRIC_IDS.has(metric);
@@ -288,7 +288,7 @@ function isExpensePlotDimension(
   return EXPENSE_DIMENSIONS.has(dimension);
 }
 
-export function resolveShipmentTimingBasis(
+function resolveShipmentTimingBasis(
   metric: PlotMetricId,
 ): ShipmentTimingBasis | null {
   switch (metric) {

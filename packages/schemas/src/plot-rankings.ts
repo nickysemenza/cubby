@@ -13,17 +13,14 @@ const plotRankingRecipePoolSchema = z.enum(["tried", "all"]);
 export type PlotRankingRecipePool = z.infer<typeof plotRankingRecipePoolSchema>;
 
 const plotRankingScaleKindSchema = z.enum(["show_stars", "recipe_ordinal"]);
-export type PlotRankingScaleKind = z.infer<typeof plotRankingScaleKindSchema>;
 
 const plotMealHistoryStatusSchema = z.enum([
   "dated",
   "never_tried",
   "unknown_history",
 ]);
-export type PlotMealHistoryStatus = z.infer<typeof plotMealHistoryStatusSchema>;
 
 const plotCostStatusSchema = z.enum(["complete", "partial", "unavailable"]);
-export type PlotCostStatus = z.infer<typeof plotCostStatusSchema>;
 
 const plotForgottenBucketSchema = z.enum([
   "forgotten",
@@ -64,13 +61,13 @@ export const plotRankingsInputSchema = z
   });
 export type PlotRankingsInput = z.infer<typeof plotRankingsInputSchema>;
 
-export const plotRankingMemberSchema = z.object({
+const plotRankingMemberSchema = z.object({
   id: ledgerPartyShortcode,
   name: z.string(),
 });
 export type PlotRankingMember = z.infer<typeof plotRankingMemberSchema>;
 
-export const plotRankingTargetSchema = z.object({
+const plotRankingTargetSchema = z.object({
   id: z.string(),
   label: z.string(),
   subtitle: z.string().nullable(),
@@ -80,9 +77,8 @@ export const plotRankingTargetSchema = z.object({
   setType: outingSetTypeSchema.nullable(),
   seedRating: z.number().nullable(),
 });
-export type PlotRankingTarget = z.infer<typeof plotRankingTargetSchema>;
 
-export const plotRankingSessionSchema = z.object({
+const plotRankingSessionSchema = z.object({
   sessionIndex: z.number().int().min(1),
   id: z.string(),
   startedAt: z.string(),
@@ -101,7 +97,7 @@ export const plotRankingSessionSchema = z.object({
 });
 export type PlotRankingSession = z.infer<typeof plotRankingSessionSchema>;
 
-export const plotRankingTrackPointSchema = z.object({
+const plotRankingTrackPointSchema = z.object({
   sessionId: z.string(),
   rank: z.number().int().min(1).nullable(),
   theta: z.number().nullable(),
@@ -109,9 +105,8 @@ export const plotRankingTrackPointSchema = z.object({
   inPool: z.boolean(),
   comparisonsToDate: z.number().int().min(0),
 });
-export type PlotRankingTrackPoint = z.infer<typeof plotRankingTrackPointSchema>;
 
-export const plotRankingTrackSchema = z.object({
+const plotRankingTrackSchema = z.object({
   target: plotRankingTargetSchema,
   currentRank: z.number().int().min(1),
   previousRank: z.number().int().min(1).nullable(),
@@ -129,7 +124,7 @@ export const plotRankingTrackSchema = z.object({
 });
 export type PlotRankingTrack = z.infer<typeof plotRankingTrackSchema>;
 
-export const plotRankingMoverSchema = z.object({
+const plotRankingMoverSchema = z.object({
   target: plotRankingTargetSchema,
   fromRank: z.number().int().min(1),
   toRank: z.number().int().min(1),
@@ -140,7 +135,7 @@ export const plotRankingMoverSchema = z.object({
 });
 export type PlotRankingMover = z.infer<typeof plotRankingMoverSchema>;
 
-export const plotHeadToHeadMatrixItemSchema = z.object({
+const plotHeadToHeadMatrixItemSchema = z.object({
   id: z.string(),
   label: z.string(),
   rank: z.number().int().min(1),
@@ -151,7 +146,7 @@ export type PlotHeadToHeadMatrixItem = z.infer<
   typeof plotHeadToHeadMatrixItemSchema
 >;
 
-export const plotHeadToHeadCellStateSchema = z.enum([
+const plotHeadToHeadCellStateSchema = z.enum([
   "self",
   "unplayed",
   "win",
@@ -162,7 +157,7 @@ export type PlotHeadToHeadCellState = z.infer<
   typeof plotHeadToHeadCellStateSchema
 >;
 
-export const plotHeadToHeadCellSchema = z.object({
+const plotHeadToHeadCellSchema = z.object({
   rowId: z.string(),
   colId: z.string(),
   state: plotHeadToHeadCellStateSchema,
@@ -176,7 +171,7 @@ export const plotHeadToHeadCellSchema = z.object({
 });
 export type PlotHeadToHeadCell = z.infer<typeof plotHeadToHeadCellSchema>;
 
-export const plotRankingEvolutionSchema = z.object({
+const plotRankingEvolutionSchema = z.object({
   scope: rankingScopeSchema,
   historyKind: z.literal("retrospective_replay"),
   historyDisclosure: z.string(),
@@ -202,7 +197,7 @@ export const plotRankingEvolutionSchema = z.object({
 });
 export type PlotRankingEvolution = z.infer<typeof plotRankingEvolutionSchema>;
 
-export const plotFoodFavoriteItemSchema = z.object({
+const plotFoodFavoriteItemSchema = z.object({
   rank: z.number().int().min(1),
   target: plotRankingTargetSchema,
   theta: z.number(),
@@ -222,7 +217,7 @@ export const plotFoodFavoriteItemSchema = z.object({
 });
 export type PlotFoodFavoriteItem = z.infer<typeof plotFoodFavoriteItemSchema>;
 
-export const plotFoodFavoritesSchema = z.object({
+const plotFoodFavoritesSchema = z.object({
   recipePool: plotRankingRecipePoolSchema,
   scaleKind: z.literal("recipe_ordinal"),
   coverage: z.object({
@@ -242,7 +237,7 @@ export const plotFoodFavoritesSchema = z.object({
 });
 export type PlotFoodFavorites = z.infer<typeof plotFoodFavoritesSchema>;
 
-export const plotForgottenFavoriteCandidateSchema = z.object({
+const plotForgottenFavoriteCandidateSchema = z.object({
   rank: z.number().int().min(1),
   target: plotRankingTargetSchema,
   theta: z.number(),
@@ -258,7 +253,7 @@ export type PlotForgottenFavoriteCandidate = z.infer<
   typeof plotForgottenFavoriteCandidateSchema
 >;
 
-export const plotForgottenFavoritesSchema = z.object({
+const plotForgottenFavoritesSchema = z.object({
   criteria: z.object({
     maxRank: z.number().int().min(1),
     minDaysSinceEaten: z.number().int().min(1),
@@ -276,14 +271,14 @@ export type PlotForgottenFavorites = z.infer<
   typeof plotForgottenFavoritesSchema
 >;
 
-export const plotRankCorrelationSchema = z.object({
+const plotRankCorrelationSchema = z.object({
   spearmanRho: z.number().min(-1).max(1).nullable(),
   pairCount: z.number().int().min(0),
   suppressedReason: z.string().nullable(),
 });
 export type PlotRankCorrelation = z.infer<typeof plotRankCorrelationSchema>;
 
-export const plotMethodComparisonMemberSchema = z.object({
+const plotMethodComparisonMemberSchema = z.object({
   id: ledgerPartyShortcode,
   name: z.string(),
   activeComparisons: z.number().int().min(0),
@@ -293,7 +288,7 @@ export type PlotMethodComparisonMember = z.infer<
   typeof plotMethodComparisonMemberSchema
 >;
 
-export const plotMethodComparisonRowSchema = z.object({
+const plotMethodComparisonRowSchema = z.object({
   target: plotRankingTargetSchema,
   directRating: z.number().nullable(),
   directRank: z.number().int().min(1).nullable(),
@@ -320,7 +315,7 @@ export type PlotMethodComparisonRow = z.infer<
   typeof plotMethodComparisonRowSchema
 >;
 
-export const plotRankingMethodComparisonSchema = z.object({
+const plotRankingMethodComparisonSchema = z.object({
   scope: rankingScopeSchema,
   scaleKind: plotRankingScaleKindSchema,
   coverage: z.object({

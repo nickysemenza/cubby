@@ -211,38 +211,6 @@ export function usesScaledYAxis(unit: PlotSeriesOut["unit"]): boolean {
   );
 }
 
-export function pearsonCorrelation(
-  xs: readonly (number | null)[],
-  ys: readonly (number | null)[],
-): number | null {
-  const pairs: Array<[number, number]> = [];
-  const len = Math.min(xs.length, ys.length);
-  for (let i = 0; i < len; i++) {
-    const x = xs[i];
-    const y = ys[i];
-    if (x !== null && x !== undefined && y !== null && y !== undefined) {
-      pairs.push([x, y]);
-    }
-  }
-  if (pairs.length < 3) return null;
-  const n = pairs.length;
-  const meanX = pairs.reduce((sum, p) => sum + p[0], 0) / n;
-  const meanY = pairs.reduce((sum, p) => sum + p[1], 0) / n;
-  let num = 0;
-  let denX = 0;
-  let denY = 0;
-  for (const [x, y] of pairs) {
-    const dx = x - meanX;
-    const dy = y - meanY;
-    num += dx * dy;
-    denX += dx * dx;
-    denY += dy * dy;
-  }
-  const den = Math.sqrt(denX * denY);
-  if (den === 0) return null;
-  return num / den;
-}
-
 function sumCompareValues(
   plotted: readonly PlotSeriesOut[],
   bucketCount: number,

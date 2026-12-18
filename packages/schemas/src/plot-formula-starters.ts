@@ -28,17 +28,14 @@ import {
 export const PLOT_FORMULA_URL_VERSION = 1 as const;
 export const PLOT_FORMULA_URL_MAX_LENGTH = 2048;
 
-export const plotStarterAvailabilitySchema = z.enum([
+const plotStarterAvailabilitySchema = z.enum([
   "available",
   "needs_base_measure",
   "blocked_evidence",
 ]);
-export type PlotStarterAvailability = z.infer<
-  typeof plotStarterAvailabilitySchema
->;
 
 /** Minimal typed series request spec stored inside starter definitions and URLs. */
-export const plotStarterSeriesSpecSchema = z.object({
+const plotStarterSeriesSpecSchema = z.object({
   seriesKey: z.string().min(1).max(64).optional(),
   metric: z.string().min(1).max(128),
   groupBy: plotGroupBySchema.nullish(),

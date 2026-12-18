@@ -14,7 +14,7 @@ import type {
 } from "./explore-state";
 import type { PlotInspectTarget } from "./plot-canvas";
 
-export interface ExploreFormulaSlotContext {
+interface ExploreFormulaSlotContext {
   activePanel: ExplorePanelState;
   metrics: readonly PlotMetricDescriptor[];
   dateFrom: string;
@@ -24,7 +24,7 @@ export interface ExploreFormulaSlotContext {
   updateSeries: (series: PlotSeriesRequest[]) => void;
 }
 
-export interface ExploreEventBandsSlotContext {
+interface ExploreEventBandsSlotContext {
   dateFrom: string;
   dateTo: string;
   granularity: PlotGranularity;
@@ -33,7 +33,7 @@ export interface ExploreEventBandsSlotContext {
   onSetSources: (sourceIds: readonly string[]) => void;
 }
 
-export interface ExplorePivotSlotContext {
+interface ExplorePivotSlotContext {
   activePanel: ExplorePanelState;
   data: PlotQueryOutput | undefined;
   isLoading: boolean;
@@ -46,7 +46,7 @@ export interface ExplorePivotSlotContext {
   onInspect: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
 }
 
-export interface ExploreSpecializedReportSlotContext {
+interface ExploreSpecializedReportSlotContext {
   state: ExploreDeskState;
   dateFrom: string;
   dateTo: string;
@@ -54,7 +54,7 @@ export interface ExploreSpecializedReportSlotContext {
   filters: readonly ExploreReportFilter[];
 }
 
-export interface ExplorePanelSlotContext {
+interface ExplorePanelSlotContext {
   panel: ExplorePanelState;
   panelIndex: number;
   isActive: boolean;

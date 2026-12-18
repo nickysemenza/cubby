@@ -20,15 +20,14 @@ import {
  *   series reference; never positional series assumptions.
  */
 
-export const PLOT_FORMULA_VERSION = 1 as const;
 export const PLOT_FORMULA_MAX_NODES = 24;
 export const PLOT_FORMULA_MAX_DEPTH = 6;
 export const PLOT_FORMULA_MAX_FORMULAS = 6;
-export const PLOT_FORMULA_MAX_LAG = 366;
-export const PLOT_FORMULA_MAX_ROLLING_WINDOW = 366;
+const PLOT_FORMULA_MAX_LAG = 366;
+const PLOT_FORMULA_MAX_ROLLING_WINDOW = 366;
 
 /** Explicit dimension key pair for multi-dimensional grouping references. */
-export const plotFormulaGroupKeySchema = z.object({
+const plotFormulaGroupKeySchema = z.object({
   dimension: plotGroupBySchema,
   key: z.string().min(1).max(128),
 });
@@ -40,23 +39,23 @@ const plotFormulaNodeIndexSchema = z
   .min(0)
   .max(PLOT_FORMULA_MAX_NODES - 1);
 
-export const plotFormulaRatioModeSchema = z.enum([
+const plotFormulaRatioModeSchema = z.enum([
   "ratio_of_sums",
   "average_of_ratios",
 ]);
 export type PlotFormulaRatioMode = z.infer<typeof plotFormulaRatioModeSchema>;
 
-export const plotFormulaRatioScaleSchema = z.enum(["percent", "unit"]);
+const plotFormulaRatioScaleSchema = z.enum(["percent", "unit"]);
 export type PlotFormulaRatioScale = z.infer<typeof plotFormulaRatioScaleSchema>;
 
-export const plotFormulaChangeModeSchema = z.enum(["absolute", "percent"]);
+const plotFormulaChangeModeSchema = z.enum(["absolute", "percent"]);
 export type PlotFormulaChangeMode = z.infer<typeof plotFormulaChangeModeSchema>;
 
 /**
  * Flat, non-recursive discriminated union of formula AST nodes.
  * Every index field points strictly to an earlier element in `nodes[]`.
  */
-export const plotFormulaNodeSchema = z.discriminatedUnion("op", [
+const plotFormulaNodeSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("ref"),
     /** Stable series request ID (`PlotSeriesRequest.seriesKey` or `s0`, `s1`, ...). */
@@ -143,12 +142,9 @@ export const plotFormulaNodeSchema = z.discriminatedUnion("op", [
   }),
 ]);
 export type PlotFormulaNode = z.infer<typeof plotFormulaNodeSchema>;
-export type PlotFormulaOp = PlotFormulaNode["op"];
 
 /** Return the child node indexes referenced by a formula node. */
-export function getFormulaNodeChildIndexes(
-  node: PlotFormulaNode,
-): readonly number[] {
+function getFormulaNodeChildIndexes(node: PlotFormulaNode): readonly number[] {
   switch (node.op) {
     case "ref":
     case "const":
@@ -275,7 +271,7 @@ export const plotFormulaRequestSchema = z.object({
 });
 export type PlotFormulaRequest = z.infer<typeof plotFormulaRequestSchema>;
 
-export const plotFormulaReasonCodeSchema = z.enum([
+const plotFormulaReasonCodeSchema = z.enum([
   "denied_dependency",
   "missing_dependency",
   "ambiguous_dependency",
@@ -292,7 +288,7 @@ export const plotFormulaReasonCodeSchema = z.enum([
 ]);
 export type PlotFormulaReasonCode = z.infer<typeof plotFormulaReasonCodeSchema>;
 
-export const plotFormulaDependencyRoleSchema = z.enum([
+const plotFormulaDependencyRoleSchema = z.enum([
   "operand",
   "numerator",
   "denominator",
@@ -301,21 +297,18 @@ export type PlotFormulaDependencyRole = z.infer<
   typeof plotFormulaDependencyRoleSchema
 >;
 
-export const plotFormulaDependencyStatusSchema = z.enum([
+const plotFormulaDependencyStatusSchema = z.enum([
   "ok",
   "denied",
   "missing",
   "ambiguous",
 ]);
-export type PlotFormulaDependencyStatus = z.infer<
-  typeof plotFormulaDependencyStatusSchema
->;
 
 /**
  * Dependency record emitted on evaluated formula output so UI/drills can offer
  * separate numerator, denominator, and operand drill-through paths.
  */
-export const plotFormulaDependencySchema = z.object({
+const plotFormulaDependencySchema = z.object({
   requestId: z.string().min(1).max(64),
   seriesId: z.string().nullable(),
   metric: z.string().nullable(),
@@ -328,7 +321,7 @@ export const plotFormulaDependencySchema = z.object({
 });
 export type PlotFormulaDependency = z.infer<typeof plotFormulaDependencySchema>;
 
-export const plotFormulaEvaluationStatusSchema = z.enum([
+const plotFormulaEvaluationStatusSchema = z.enum([
   "ok",
   "partial",
   "unavailable",
@@ -337,7 +330,7 @@ export type PlotFormulaEvaluationStatus = z.infer<
   typeof plotFormulaEvaluationStatusSchema
 >;
 
-export const plotFormulaQualitySchema = z.enum([
+const plotFormulaQualitySchema = z.enum([
   "observed",
   "missing",
   "partial",
@@ -346,7 +339,7 @@ export const plotFormulaQualitySchema = z.enum([
 ]);
 export type PlotFormulaQuality = z.infer<typeof plotFormulaQualitySchema>;
 
-export const plotFormulaSeriesMetaSchema = z
+const plotFormulaSeriesMetaSchema = z
   .object({
     sampleCount: z.number().int().nonnegative().optional(),
     sampleCounts: z.array(z.number().int().nonnegative()).optional(),
@@ -363,7 +356,7 @@ export const plotFormulaSeriesMetaSchema = z
   })
   .optional();
 
-export const plotFormulaProvenanceSchema = z.object({
+const plotFormulaProvenanceSchema = z.object({
   id: z.string().min(1).max(64),
   expression: plotFormulaExpressionSchema,
   displayFormula: z.string(),
@@ -376,7 +369,6 @@ export const plotFormulaProvenanceSchema = z.object({
   coverage: z.number().min(0).max(1),
   dependencies: z.array(plotFormulaDependencySchema),
 });
-export type PlotFormulaProvenance = z.infer<typeof plotFormulaProvenanceSchema>;
 
 /**
  * Output shape compatible with `PlotSeriesOut` for rendering in shared charts,

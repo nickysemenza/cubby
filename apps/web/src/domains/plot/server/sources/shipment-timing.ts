@@ -17,14 +17,6 @@ export const UNKNOWN_CARRIER_LABEL = "Unknown carrier";
 
 export type ShipmentTimingBasis = "order" | "notice" | "carrier";
 
-export type ShipmentTimingMetricId =
-  | "shipment.order_to_delivery_p50_days"
-  | "shipment.order_to_delivery_p90_days"
-  | "shipment.notice_to_delivery_p50_days"
-  | "shipment.notice_to_delivery_p90_days"
-  | "shipment.transit_p50_hours"
-  | "shipment.transit_p90_hours";
-
 export type ShipmentTimingExclusionReason =
   | "missing_purchase_link"
   | "multiple_order_dates"
@@ -94,11 +86,11 @@ export interface ShipmentTimingInput {
   observations: readonly ShipmentTimingObservationRecord[];
 }
 
-export type OrderToDeliveryOutcome =
+type OrderToDeliveryOutcome =
   | { eligible: true; days: number; legacyTimeBasis: boolean }
   | { eligible: false; reason: ShipmentTimingExclusionReason };
 
-export type NoticeToDeliveryOutcome =
+type NoticeToDeliveryOutcome =
   | {
       eligible: true;
       days: number;
@@ -108,7 +100,7 @@ export type NoticeToDeliveryOutcome =
     }
   | { eligible: false; reason: ShipmentTimingExclusionReason };
 
-export type CarrierTransitOutcome =
+type CarrierTransitOutcome =
   | { eligible: true; hours: number }
   | { eligible: false; reason: ShipmentTimingExclusionReason };
 
@@ -141,7 +133,7 @@ const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const LOCAL_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ]|$)/u;
 
 /** Extract a household calendar day from an observation time without inventing a timezone. */
-export function observationCalendarDay(
+function observationCalendarDay(
   time: ShipmentObservationInput["time"],
 ): string | null {
   if (time.kind === "instant") {

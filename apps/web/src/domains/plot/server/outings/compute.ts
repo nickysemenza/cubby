@@ -72,13 +72,13 @@ export interface ComputePlotOutingsOptions {
 const CLUSTER_RADIUS_DEGREES = 0.05;
 const MS_PER_DAY = 86_400_000;
 
-export interface RawMember {
+interface RawMember {
   id: LedgerPartyId;
   shortcode: LedgerPartyShortcode;
   name: string;
 }
 
-export interface RawPlace {
+interface RawPlace {
   id: PlaceId;
   shortcode: PlaceShortcode;
   name: string;
@@ -91,19 +91,19 @@ export interface RawPlace {
   longitude: number | null;
 }
 
-export interface RawArtist {
+interface RawArtist {
   id: ArtistId;
   shortcode: ArtistShortcode;
   name: string;
   aliases: string[];
 }
 
-export interface RawArtistMemberEdge {
+interface RawArtistMemberEdge {
   groupArtistId: ArtistId;
   memberArtistId: ArtistId;
 }
 
-export interface RawOuting {
+interface RawOuting {
   id: OutingId;
   shortcode: OutingShortcode;
   name: string;
@@ -116,7 +116,7 @@ export interface RawOuting {
   projectName: string | null;
 }
 
-export interface RawOutingSet {
+interface RawOutingSet {
   id: OutingSetId;
   outingId: OutingId;
   date: string;
@@ -128,13 +128,13 @@ export interface RawOutingSet {
   publicSlug: string | null;
 }
 
-export interface RawOutingSetArtist {
+interface RawOutingSetArtist {
   outingSetId: OutingSetId;
   artistId: ArtistId;
   position: number;
 }
 
-export interface RawOutingAttendance {
+interface RawOutingAttendance {
   outingId: OutingId;
   ledgerPartyId: LedgerPartyId;
   tier: OutingTier | null;
@@ -142,13 +142,13 @@ export interface RawOutingAttendance {
   historicalTicketPriceCents: number | null;
 }
 
-export interface RawOutingSetAttendance {
+interface RawOutingSetAttendance {
   outingSetId: OutingSetId;
   ledgerPartyId: LedgerPartyId;
   rating: number | null;
 }
 
-export interface RawRankingComparison {
+interface RawRankingComparison {
   id: string;
   ledgerPartyId: LedgerPartyId;
   outingSetAId: OutingSetId;

@@ -816,7 +816,7 @@ function parseSearchState(search: ShipmentsInsightsSearch) {
   };
 }
 
-export interface ShipmentsInsightsProps {
+interface ShipmentsInsightsProps {
   /** URL-backed report state when mounted inside `ShipmentsInsightsPage`. */
   search?: ShipmentsInsightsSearch;
   onSearchChange?: (
@@ -825,7 +825,7 @@ export interface ShipmentsInsightsProps {
   ) => void;
 }
 
-export function ShipmentsInsights({
+function ShipmentsInsights({
   search: controlledSearch,
   onSearchChange,
 }: ShipmentsInsightsProps = {}) {

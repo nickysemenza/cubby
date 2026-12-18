@@ -121,7 +121,7 @@ export type HouseholdContributionLedgerOut = z.infer<
   typeof householdContributionLedgerOut
 >;
 
-export const householdContributionTerm = z.enum([
+const householdContributionTerm = z.enum([
   "funded",
   "consumed",
   "transfers_sent",
@@ -163,7 +163,7 @@ export type HouseholdContributionTermEvidenceInput = z.infer<
   typeof householdContributionTermEvidenceInput
 >;
 
-export const householdContributionExpenseEvidenceRowOut = z.object({
+const householdContributionExpenseEvidenceRowOut = z.object({
   kind: z.literal("expense"),
   expenseId: expenseShortcode,
   expenseName: z.string(),
@@ -184,7 +184,7 @@ export type HouseholdContributionExpenseEvidenceRowOut = z.infer<
   typeof householdContributionExpenseEvidenceRowOut
 >;
 
-export const householdContributionTransferEvidenceRowOut = z.object({
+const householdContributionTransferEvidenceRowOut = z.object({
   kind: z.literal("transfer"),
   transferId: ledgerTransferShortcode,
   date: plainDate,
@@ -200,16 +200,10 @@ export type HouseholdContributionTransferEvidenceRowOut = z.infer<
   typeof householdContributionTransferEvidenceRowOut
 >;
 
-export const householdContributionEvidenceRowOut = z.discriminatedUnion(
-  "kind",
-  [
-    householdContributionExpenseEvidenceRowOut,
-    householdContributionTransferEvidenceRowOut,
-  ],
-);
-export type HouseholdContributionEvidenceRowOut = z.infer<
-  typeof householdContributionEvidenceRowOut
->;
+const householdContributionEvidenceRowOut = z.discriminatedUnion("kind", [
+  householdContributionExpenseEvidenceRowOut,
+  householdContributionTransferEvidenceRowOut,
+]);
 
 export const householdContributionTermEvidenceOut = z.object({
   party: ledgerReportPartyOut,

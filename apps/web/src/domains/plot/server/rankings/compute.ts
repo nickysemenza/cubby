@@ -58,10 +58,10 @@ import { resolveRecipeServingBounds } from "~/lib/recipe-servings";
 
 const MAX_MATRIX_ITEMS = 12;
 
-export const RETROSPECTIVE_HISTORY_DISCLOSURE =
+const RETROSPECTIVE_HISTORY_DISCLOSURE =
   "Retrospective replay: each session refits Bradley-Terry strengths using only active, non-skip comparisons recorded up to that session's close and targets eligible by that date. It reconstructs what the model would have shown then, not a stored historical snapshot.";
 
-export function calendarDaysBetween(from: string, to: string): number {
+function calendarDaysBetween(from: string, to: string): number {
   const [fy, fm, fd] = from.split("-").map(Number);
   const [ty, tm, td] = to.split("-").map(Number);
   return Math.round(
@@ -745,7 +745,7 @@ export interface BuildFoodFavoritesInput {
   clock: IntakeClock;
 }
 
-export function resolveRecipeCostPerServing(fact: RecipeCostFact | undefined): {
+function resolveRecipeCostPerServing(fact: RecipeCostFact | undefined): {
   costPerServingCents: number | null;
   costStatus: "complete" | "partial" | "unavailable";
   servings: number | null;

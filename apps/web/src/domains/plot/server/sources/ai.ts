@@ -23,9 +23,9 @@ const GROUP_COLUMNS = {
 
 export type AiPlotDimension = keyof typeof GROUP_COLUMNS;
 
-export const DEFAULT_AI_PLOT_TOP_N = 7;
+const DEFAULT_AI_PLOT_TOP_N = 7;
 export const AI_UNTRUNCATED_PIVOT_TOP_N = 10_000;
-export const MAX_AI_PIVOT_CELLS = 100_000;
+const MAX_AI_PIVOT_CELLS = 100_000;
 
 export interface AiUsagePlotRow {
   day: string;

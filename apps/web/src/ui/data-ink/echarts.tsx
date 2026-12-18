@@ -5,18 +5,9 @@ import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
 import { ChartSkeleton } from "./chart-skeleton";
 import type EChartClient from "./echarts-client";
-import type {
-  EChartClickEvent,
-  EChartKeyboardNavigation,
-  EChartProps,
-} from "./echarts-client";
+import type { EChartClickEvent, EChartProps } from "./echarts-client";
 
-export type {
-  EChartClickEvent,
-  EChartKeyboardNavigation,
-  EChartProps,
-  EChartsCoreOption,
-};
+export type { EChartClickEvent, EChartProps, EChartsCoreOption };
 
 function MicroBox() {
   return <span style={{ display: "block", width: "100%", height: "100%" }} />;

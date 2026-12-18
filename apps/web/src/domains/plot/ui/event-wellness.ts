@@ -13,7 +13,7 @@ export type EventWellnessReport = "sleep-after-concerts" | "festival-activity";
 /** Matches `MAX_PLOT_SPAN_DAYS` in `@cubby/schemas/plot`. */
 const MAX_PLOT_SPAN_DAYS = 7305;
 
-export const WEEKDAY_LABELS = [
+const WEEKDAY_LABELS = [
   "Sun",
   "Mon",
   "Tue",
@@ -37,7 +37,7 @@ export function plainDateWeekday(plainDate: string): number {
 }
 
 /** Inclusive list of `YYYY-MM-DD` civil dates from `from` through `to`. */
-export function enumeratePlainDates(from: string, to: string): string[] {
+function enumeratePlainDates(from: string, to: string): string[] {
   if (from > to) return [];
   const days = plainDateDaysBetween(from, to);
   const result: string[] = [];
@@ -78,7 +78,7 @@ export function wellnessQueryWindow(
  * Map a daily `plot.query` series to observed numeric values keyed by civil
  * date (`bucket.start`). Null/missing buckets are omitted, never converted to 0.
  */
-export function extractDailySeriesMap(
+function extractDailySeriesMap(
   buckets: readonly PlotBucket[],
   values: ReadonlyArray<number | null> | undefined,
 ): Map<string, number> {
@@ -125,7 +125,7 @@ function uniqueSortedDates(dates: readonly string[]): string[] {
 
 // ── Sleep after concerts ─────────────────────────────────────────────────────
 
-export interface ConcertSleepNight {
+interface ConcertSleepNight {
   showDate: string;
   wakeDate: string;
   wakeWeekday: number;
@@ -139,7 +139,7 @@ export interface ConcertSleepNight {
   adjacentEventNames: string[];
 }
 
-export interface ConcertWeekdayComparison {
+interface ConcertWeekdayComparison {
   wakeWeekday: number;
   wakeWeekdayLabel: string;
   showWeekdayLabel: string;
@@ -421,10 +421,10 @@ export interface FestivalPhaseMetrics {
   sleepCount: number;
 }
 
-export type FestivalAttendanceStatus = "full" | "partial" | "unknown";
-export type FestivalCoverageStatus = "complete" | "partial" | "missing";
+type FestivalAttendanceStatus = "full" | "partial" | "unknown";
+type FestivalCoverageStatus = "complete" | "partial" | "missing";
 
-export interface FestivalActivityRow {
+interface FestivalActivityRow {
   event: PlotEventRecord;
   start: string;
   end: string;
@@ -438,7 +438,7 @@ export interface FestivalActivityRow {
   post: FestivalPhaseMetrics;
 }
 
-export interface AlignedFestivalSlot {
+interface AlignedFestivalSlot {
   key: string;
   phase: "pre" | "during" | "post";
   /** Relative offset: -3..-1 for pre, 1..N for festival day, +1..+3 for post. */

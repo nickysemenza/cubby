@@ -9,7 +9,7 @@ import {
 } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 
-export interface DumbbellItem {
+interface DumbbellItem {
   id: string;
   label: string;
   sublabel?: string;

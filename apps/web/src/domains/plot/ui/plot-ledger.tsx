@@ -68,12 +68,7 @@ import {
 } from "./plot-ledger-model";
 import { PlotSeriesRoleBadge, seriesDisplayLabel } from "./plot-legend";
 
-export {
-  DEFAULT_PLOT_LEDGER_STATE,
-  type PlotLedgerSort,
-  type PlotLedgerSortColumn,
-  type PlotLedgerState,
-};
+export { type PlotLedgerSortColumn, type PlotLedgerState };
 
 const DEFAULT_PAGE_SIZE = 50;
 

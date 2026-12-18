@@ -87,7 +87,7 @@ const REASON_LABELS: Record<PlotFormulaReasonCode, string> = {
   invalid_expression: "Invalid expression",
 };
 
-export function formulaReasonLabel(
+function formulaReasonLabel(
   code: PlotFormulaReasonCode | null | undefined,
 ): string {
   if (!code) return "Unavailable";
@@ -117,7 +117,7 @@ export function createUniqueFormulaId(
   return `${base.slice(0, 52)}-${Date.now().toString(36)}`;
 }
 
-export function cloneFormulaRequest(
+function cloneFormulaRequest(
   formula: PlotFormulaRequest,
   usedIds: ReadonlySet<string>,
 ): PlotFormulaRequest {

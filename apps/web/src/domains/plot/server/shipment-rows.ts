@@ -39,7 +39,7 @@ import {
 } from "./sources/shipment-timing";
 import { round2 } from "./types";
 
-export const MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
+const MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
 
 /**
  * Shape evaluated shipment timing facts into exact contributing rows,

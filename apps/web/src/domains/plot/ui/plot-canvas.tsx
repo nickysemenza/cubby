@@ -115,12 +115,6 @@ import {
 } from "./plot-trendline";
 
 export type { BreakdownDisplayMode } from "./plot-options";
-export type {
-  PlotRelationshipContext,
-  PlotRelationshipPairInspection,
-  PlotRelationshipState,
-} from "./plot-relationship";
-export type { PlotGapMode, PlotScaleMode } from "./plot-scale";
 
 /** What a click on a bar, slice, point, lane, or legend row selects. */
 export interface PlotInspectTarget {

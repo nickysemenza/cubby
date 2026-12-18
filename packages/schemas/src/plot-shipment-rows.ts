@@ -2,10 +2,9 @@ import { z } from "zod";
 
 import { plainDate } from "./base-entity";
 
-export const shipmentTimingBasisSchema = z.enum(["order", "notice", "carrier"]);
-export type ShipmentTimingBasisWire = z.infer<typeof shipmentTimingBasisSchema>;
+const shipmentTimingBasisSchema = z.enum(["order", "notice", "carrier"]);
 
-export const shipmentTimingExclusionReasonSchema = z.enum([
+const shipmentTimingExclusionReasonSchema = z.enum([
   "missing_purchase_link",
   "multiple_order_dates",
   "notification_only_delivery",
@@ -20,9 +19,6 @@ export const shipmentTimingExclusionReasonSchema = z.enum([
   "coarse_possession_time",
   "negative_duration",
 ]);
-export type ShipmentTimingExclusionReasonWire = z.infer<
-  typeof shipmentTimingExclusionReasonSchema
->;
 
 export const plotShipmentRowsInputSchema = z.object({
   dateFrom: plainDate,
@@ -43,7 +39,7 @@ export const plotShipmentRowsInputSchema = z.object({
 });
 export type PlotShipmentRowsInput = z.infer<typeof plotShipmentRowsInputSchema>;
 
-export const plotShipmentRowSchema = z.object({
+const plotShipmentRowSchema = z.object({
   shipmentId: z.string().min(1),
   shipmentName: z.string().min(1),
   cohortDate: plainDate,
