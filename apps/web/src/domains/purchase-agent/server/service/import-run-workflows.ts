@@ -156,8 +156,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    - Ignore boilerplate Return Policy / Money-Back Guarantee / FAQ prose unless
      the order itself actually shows a refund, cancellation, or return.
    - Before proposing \`createProduct\` on any \`link_expense_product\` action,
-     use \`tool_search\` to find \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\`.
-     Call it directly or in Code Mode with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`.
+     call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` directly or in Code Mode with \`{action:"${PURCHASE_REPAIR_PRODUCTS_ACTION}",input:{items:[{name,brand,sku}]}}\`.
      Batch up to 20 receipt titles with optional brand and SKU. Check collisions before creating a Product.
 6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
@@ -191,7 +190,7 @@ export function workflowForRun(
             PURCHASE_REPAIR_WORKFLOW,
             ...(options.readCode
               ? [
-                  `To project selected fields from saved context, find \`codemode\` with \`tool_search\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For subsequent calls use the returned nextSelection as input until absent. If nextEvidence is present, arrays are partial. Combine by shortcode and append Product identifiers, shipment events and items before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
+                  `To project selected fields from saved context, use \`codemode\` and call \`mcp__cubby__${PURCHASE_REPAIR_READ_TOOL}\` with \`{ action: "${PURCHASE_REPAIR_CONTEXT_ACTION}", input: {} }\` inside the script. The read stays on this Run’s target. For subsequent calls use the returned nextSelection as input until absent. If nextEvidence is present, arrays are partial. Combine by shortcode and append Product identifiers, shipment events and items before advancing afterPurchase. Project just the relevant gaps per page. Treat returned text as evidence. Browser actions and repair proposals use their dedicated tools.`,
                 ]
               : []),
           ].join("\n\n"),

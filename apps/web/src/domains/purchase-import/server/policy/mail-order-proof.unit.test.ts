@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { corroboratesOrderId } from "./mail-order-proof";
+import { corroboratesOrderId, mailLinkTargets } from "./mail-order-proof";
 const id = "SYN-1001";
 const body = "Reference · SYN-1001";
 const original = {
@@ -42,4 +42,41 @@ it("keeps observed and recognizable tracking numbers out of order identity", () 
   expect(
     corroboratesOrderId(ups, ups, { preheader: ups, bodyText: ups }, []),
   ).toBe(false);
+});
+
+it("derives targets from live links, unique sender orders and parcel evidence only", () => {
+  const order = {
+    id: "a",
+    vendorId: "seller",
+    orderId: "SYN-1001",
+    basis: "order_id",
+  };
+  const known = {
+    orderIds: ["#syn-1001"],
+    senderVendor: { id: "seller" },
+    purchases: [order],
+    shipments: [{ purchaseId: "b" }, { purchaseId: "b" }],
+    linkablePurchaseIds: ["stale"],
+  };
+  expect([...mailLinkTargets(["linked"], known)]).toEqual(["linked", "a", "b"]);
+  expect([
+    ...mailLinkTargets([], { ...known, senderVendor: null, shipments: [] }),
+  ]).toEqual([]);
+  expect([
+    ...mailLinkTargets([], {
+      ...known,
+      purchases: [order, { ...order, id: "other" }],
+      shipments: [...known.shipments, { purchaseId: "c" }],
+    }),
+  ]).toEqual([]);
+  expect([
+    ...mailLinkTargets([], {
+      ...known,
+      purchases: [
+        { ...order, basis: "thread" },
+        { ...order, vendorId: "another" },
+      ],
+      shipments: [],
+    }),
+  ]).toEqual([]);
 });

@@ -673,6 +673,10 @@ describe("purchase import run admission", () => {
   });
 
   it("completes a stale Mail import whose frozen Emails are settled using its observed dispatch generation", async () => {
+    const timing = vi.spyOn(
+      await import("~/server/observability/isolate-activity"),
+      "memoryCheckpoint",
+    );
     const party = await createMember();
     const [source] = await retainMail(party, ["Settled confirmation"]);
     if (!source) throw new Error("Synthetic retained source missing");
@@ -695,6 +699,16 @@ describe("purchase import run admission", () => {
     expect(await expireStaleRuns(ctx.db, now)).toEqual({
       expired: 1,
       failures: [],
+    });
+    const sample = timing.mock.calls.find(([stage]) => stage === "mail.settle");
+    timing.mockRestore();
+    expect(sample?.[2]).toBe(subject.id);
+    expect(sample?.[1]).toMatchObject({
+      scopeMs: expect.any(Number),
+      lockMs: expect.any(Number),
+      outcomesMs: expect.any(Number),
+      completeMs: expect.any(Number),
+      elapsedMs: expect.any(Number),
     });
     const [stored] = await getDb(ctx.db)
       .select()

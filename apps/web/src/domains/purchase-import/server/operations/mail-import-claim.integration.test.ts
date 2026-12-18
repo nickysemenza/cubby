@@ -248,7 +248,7 @@ describe("Mail import claim", () => {
     const work = await claimMailImportWork(ctx.db, owner.id);
     expect(work).toMatchObject({
       kind: "email",
-      known: { senderVendor: null },
+      known: { senderVendor: null, linkablePurchaseIds: [] },
       orderImportHold: expect.stringContaining("Vendor"),
     });
   });
@@ -623,6 +623,7 @@ describe("Mail import claim", () => {
         orderIds: ["SYN-4012"],
         senderVendor: { id: seller.shortcode },
         purchases: [{ id: target.shortcode, ownAccount: false }],
+        linkablePurchaseIds: [target.shortcode],
         shopOrders: [
           {
             displayName: "SYN-4012",
@@ -1044,6 +1045,10 @@ describe("Mail import claim", () => {
       refund,
     ]);
 
+    const timing = vi.spyOn(
+      await import("~/server/observability/isolate-activity"),
+      "memoryCheckpoint",
+    );
     // The coordinator's own link of an equivalent notice is the control.
     await resolveMail(
       ctx.db,
@@ -1062,6 +1067,19 @@ describe("Mail import claim", () => {
       recipient,
     );
 
+    const sample = timing.mock.calls.find(
+      ([stage]) => stage === "mail.resolve",
+    );
+    timing.mockRestore();
+    expect(sample?.[2]).toBe(owner.id);
+    expect(sample?.[1]).toMatchObject({
+      prepareMs: expect.any(Number),
+      lockWaitMs: expect.any(Number),
+      lockHoldMs: expect.any(Number),
+      writeMs: expect.any(Number),
+      associationsMs: expect.any(Number),
+      elapsedMs: expect.any(Number),
+    });
     const claimed: string[] = [];
     for (let claim = 0; claim < 4; claim += 1) {
       const work = await claimMailImportWork(ctx.db, owner.id);

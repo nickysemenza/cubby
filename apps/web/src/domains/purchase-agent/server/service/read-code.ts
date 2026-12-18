@@ -101,7 +101,9 @@ function boundedReadCodeTool(
 ): ToolRegistration {
   return {
     ...tool,
-    deferred: true,
+    // A private repair has one read tool. Searching for it and Code Mode
+    // first cost a full model turn in both linked receipt comparisons.
+    deferred: purpose === "purchase_repair" ? undefined : true,
     description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls.${purpose === "purchase_repair" ? ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.' : ""} Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({

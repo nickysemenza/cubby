@@ -41,6 +41,7 @@ import type { z } from "zod";
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
 import { pendingPurchaseLinkQuestion } from "~/domains/email/server/repo/email-purchase-decision";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
+import { mailLinkTargets } from "~/domains/purchase-import/server/policy/mail-order-proof";
 import { readMailAttemptRecovery } from "~/domains/purchase-import/server/repo/mail-attempts";
 import {
   readMailClaimContext,
@@ -122,6 +123,7 @@ const KNOWN_PURCHASES_MAX = 5;
  * A readmitted wait that names a Purchase keeps that Purchase in view.
  */
 type KnownForEmail = {
+  linkablePurchaseIds: string[];
   products: MailProductEvidence;
   senderVendor: { id: string; name: string } | null;
   orderIds: string[];
@@ -989,7 +991,7 @@ async function settleByRule(
     )
     .slice(0, KNOWN_PURCHASES_MAX);
   const purchaseIds = ownTargets.map((candidate) => candidate.purchaseId);
-  const known: Omit<KnownForEmail, "products"> = {
+  const known: Omit<KnownForEmail, "products" | "linkablePurchaseIds"> = {
     senderVendor: proof
       ? { id: proof.vendor.shortcode, name: proof.vendor.name }
       : null,
@@ -1039,7 +1041,7 @@ async function settleByRule(
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
   const knownForCoordinator = async (): Promise<KnownForEmail> => {
-    const [context, products] = await Promise.all([
+    const [context, products, associations] = await Promise.all([
       // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
       readMailClaimContext(db, {
         mailboxId: mail.mailboxId,
@@ -1059,8 +1061,19 @@ async function settleByRule(
         purchaseIds,
         links: content.links,
       }),
+      readEmailPurchaseAssociations(
+        db,
+        parseEntityId("email", source.email.id),
+      ),
     ]);
-    return { ...known, ...context, products };
+    const evidence = { ...known, ...context, products };
+    const linked = associations
+      .filter((row) => !row.purchaseDeleted)
+      .map((row) => row.shortcode);
+    return {
+      ...evidence,
+      linkablePurchaseIds: [...mailLinkTargets(linked, evidence)].sort(),
+    };
   };
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.

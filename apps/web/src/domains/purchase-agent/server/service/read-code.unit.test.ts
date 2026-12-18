@@ -11,6 +11,18 @@ vi.mock("@earendil-works/pi-durable/codemode", () => ({
   createCodemodeExtension: () => ({ tools: [{ execute: vm }] }),
 }));
 
+it.each(["purchase_repair", "mail_import", "photo_inventory"] as const)(
+  "sets Code Mode visibility for %s",
+  (purpose) => {
+    const tool = readCodeExtension(fromPartial({}), purpose, () => "saved")
+      .tools?.[0];
+    expect(tool).toBeDefined();
+    expect(tool?.deferred).toBe(
+      purpose === "purchase_repair" ? undefined : true,
+    );
+  },
+);
+
 it("recovers private call references and storage limits when Pi replays a journal without executing reads", async () => {
   const state = {
     deadline: 0,
