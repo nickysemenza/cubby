@@ -16,6 +16,7 @@ import {
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
 import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
+import { loadActivePurchaseRepairRun } from "~/domains/retailer-capture/server/operations/browser-command-lifecycle";
 import {
   loadPurchaseRepairContext,
   readInitialBrowserPage,
@@ -27,6 +28,7 @@ import {
   requestMemberPage,
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
+import { readRepairReceipt } from "~/domains/retailer-capture/server/repo/repair-receipt";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -338,6 +340,16 @@ export const runHandlers = implementOperationDomain(runContract, {
       readMemberPage(tx, id, dispatch, input.pageRef),
     );
   },
+  repairReceipt: async (context, { runId, ...request }) =>
+    withPrivateRepair(context, runId, async (tx, id, dispatch) => {
+      const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
+      if (!active || active.input.targetKind === "product")
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "An active private order repair is required.",
+        );
+      return readRepairReceipt(tx, active.member, active.input, request);
+    }),
   repairProducts: async (context, { runId, items }) =>
     withPrivateRepair(context, runId, (tx, id) =>
       searchRepairProductCandidates(tx, id, { items }),

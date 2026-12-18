@@ -706,3 +706,16 @@ delay to production. Keep failed calls in the latency measurement.
 A retained proposal uses ordered quote lists. Verify that both input
 formats produce byte-identical stored proposals and retry identities.
 Reject mixed formats, missing quotes and invented excerpts before a write.
+
+### Receipts in private order repairs
+
+Start a synthetic account scan that spans two Pi sessions. After restoring the
+cursor, read the final order’s linked Email in Code Mode. Check that the first
+context page contains no message body and that a long receipt round-trips
+across UTF-8 page boundaries. Refuse a sibling’s receipt, another party’s
+message, a changed checksum, a cleared body, an excluded date and a closed Run.
+
+For a live comparison, use an authorized private Run with a missing fact and
+a linked receipt. Record time to the first verified fact, browser visits and
+any refusal. Count a receipt as useful only when its text settles the fact.
+A retained object pointer alone proves neither readability nor coverage.

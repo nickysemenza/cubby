@@ -3149,8 +3149,21 @@ describe("non-agent host service authority", () => {
   }
 
   it("resumes a Code Mode account scan across SQLite restarts", async () => {
-    const { vendor, account, owned, host, seed } = await paperAccount();
+    const { party, vendor, account, owned, host, seed } = await paperAccount();
     await seed();
+    // The final saved order is reached after a durable restart. The script
+    // must use the two references on that page to get its receipt.
+    const [oldest] = await getDb(ctx.db)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(eq(purchase.vendorAccountId, account.id))
+      .orderBy(purchase.createdAt)
+      .limit(1);
+    const linked = await linkedSources(party.id, oldest!.id, vendor.id, "scan");
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ classification: "related", status: "completed" })
+      .where(eq(emailTable.id, linked.emailId));
     const generation = crypto.randomUUID();
     await getDb(ctx.db)
       .update(run)
@@ -3196,7 +3209,7 @@ describe("non-agent host service authority", () => {
           purchaseAgentToolCatalog("purchase_repair"),
           async (...args) => {
             const result = await invoke(...args);
-            if (!result.isError) {
+            if (!result.isError && args[1].action === "repair_context") {
               const { vendorAccount: page } = z
                 .object({
                   vendorAccount: z.object({
@@ -3245,6 +3258,13 @@ describe("non-agent host service authority", () => {
                   for (let i = 0; i < 4 && input; i++) {
                     const page = await tools.mcp__cubby__run_read({ action: "repair_context", input });
                     input = page.nextSelection;
+                    if (!input) {
+                      const order = page.vendorAccount.purchases.find(p => p.emails.length);
+                      const receipt = await tools.mcp__cubby__run_read({ action: "repair_receipt", input: {
+                        purchaseShortcode: order.shortcode, emailShortcode: order.emails[0].shortcode
+                      }});
+                      text(receipt.text);
+                    }
                   }
                   store("accountScan", { loaded: 999 });
                 `,
@@ -3280,7 +3300,9 @@ describe("non-agent host service authority", () => {
       expect(offsets).toEqual([0, 25, 50, 75]);
       orders.length = 0;
       expect(await scan(true)).toContain("start=100");
-      expect(await scan()).toContain("start=100");
+      const lastPage = await scan();
+      expect(lastPage).toContain("start=100");
+      expect(lastPage).toContain("Synthetic private body for SYN-0");
       expect(await scan()).toContain("start=127");
       expect(offsets).toEqual([0, 25, 50, 75, 0, 25, 50, 75, 100, 125]);
       expect(orders.sort()).toEqual(
@@ -3544,6 +3566,7 @@ describe("non-agent host service authority", () => {
     purchaseId: PurchaseId,
     vendorId: VendorId,
     marker: string,
+    bodyText = "Synthetic private body for SYN-0",
   ) {
     await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: partyId,
@@ -3563,7 +3586,7 @@ describe("non-agent host service authority", () => {
       receivedAt: new Date(),
       rawChecksum: "e".repeat(64),
       content: {
-        bodyText: "Synthetic private body for SYN-0",
+        bodyText,
         bodyHtml: null,
         snippet: null,
       },
@@ -3582,7 +3605,207 @@ describe("non-agent host service authority", () => {
       decidedByUserId: ctx.actor.userId,
       proposedBy: "member",
     });
+    return mail;
   }
+
+  it("limits linked receipt text to the current member, active repair and order window", async () => {
+    const { vendor, account, party, owned, host } = await paperAccount();
+    const db = getDb(ctx.db);
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId: null,
+    });
+    const mail = await linkedSources(party.id, order.id, vendor.id, "receipt");
+    const [source] = await db
+      .update(emailTable)
+      .set({ classification: "related", status: "completed" })
+      .where(eq(emailTable.id, mail.emailId))
+      .returning();
+    if (!source) throw Error("Missing receipt");
+    const generation = crypto.randomUUID();
+    const target: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: "repair",
+      vendorAccountId: account.id,
+      vendorAccountShortcode: account.shortcode,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      initialUrl: null,
+      allowedOrigins: [],
+      reconciliation: { mode: "fill_gaps", from: "2026-10-01" },
+    };
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: target,
+      })
+      .where(eq(run.id, owned.id));
+    const input = {
+      purchaseShortcode: order.shortcode,
+      emailShortcode: source.shortcode,
+    };
+    const action = "repair_receipt";
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    const read = () =>
+      invoke("run_read", {
+        action,
+        input,
+        _runExecution: {
+          runId: owned.id,
+          generation,
+          operationId: "read:receipt",
+        },
+      });
+    const member = memberClient();
+    const direct = (extra = {}) =>
+      member("run_read", {
+        action,
+        input: { runId: owned.shortcode, ...input, ...extra },
+      });
+    const linked = async (
+      owner: LedgerPartyId,
+      marker: string,
+      text: string,
+    ) => {
+      const original = await linkedSources(
+        owner,
+        order.id,
+        vendor.id,
+        marker,
+        text,
+      );
+      const [row] = await db
+        .update(emailTable)
+        .set({ classification: "related", status: "completed" })
+        .where(eq(emailTable.id, original.emailId))
+        .returning();
+      return row!.shortcode;
+    };
+    const foreign = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other party",
+    });
+    const privateMail = await linked(
+      foreign.id,
+      "foreign",
+      "Other member receipt",
+    );
+    expect((await direct({ emailShortcode: privateMail })).isError).toBe(true);
+    const long = "Café ☕ ".repeat(14000) + "end";
+    const longEmail = await linked(party.id, "long", long);
+    const first = z
+      .object({
+        text: z.string(),
+        truncated: z.literal(true),
+        continuation: z.object({
+          checksum: z.string(),
+          byteOffset: z.number(),
+        }),
+      })
+      .parse((await direct({ emailShortcode: longEmail })).structuredContent);
+    const last = z
+      .object({ text: z.string(), truncated: z.literal(false) })
+      .parse(
+        (
+          await direct({
+            emailShortcode: longEmail,
+            continuation: first.continuation,
+          })
+        ).structuredContent,
+      );
+    expect(first.text + last.text === long).toBe(true);
+    const expected = {
+      ...input,
+      checksum: source.checksum,
+      text: "Synthetic private body for SYN-0",
+      truncated: false,
+    };
+    expect((await read()).structuredContent).toEqual(expected);
+    expect((await direct()).structuredContent).toEqual(expected);
+    expect((await member("run_read", { action, input })).isError).toBe(true);
+    expect(
+      (
+        await direct({
+          continuation: { checksum: "a".repeat(64), byteOffset: 1 },
+        })
+      ).isError,
+    ).toBe(true);
+    await db
+      .update(run)
+      .set({
+        input: {
+          ...target,
+          reconciliation: { mode: "refresh_all", from: "2026-10-02" },
+        },
+      })
+      .where(eq(run.id, owned.id));
+    expect((await direct()).isError).toBe(true);
+    await db
+      .update(run)
+      .set({
+        input: {
+          kind: "purchase_repair",
+          mode: "repair",
+          purchaseId: order.id,
+          purchaseShortcode: order.shortcode,
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    expect((await direct()).structuredContent).toEqual(expected);
+    const sibling = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId: null,
+    });
+    const different = await linkedSources(
+      party.id,
+      sibling.id,
+      vendor.id,
+      "sibling",
+    );
+    const [other] = await db
+      .update(emailTable)
+      .set({ classification: "related", status: "completed" })
+      .where(eq(emailTable.id, different.emailId))
+      .returning();
+    expect((await direct({ emailShortcode: other!.shortcode })).isError).toBe(
+      true,
+    );
+    expect(
+      (
+        await direct({
+          emailShortcode: other!.shortcode,
+          purchaseShortcode: sibling.shortcode,
+        })
+      ).isError,
+    ).toBe(true);
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, owned.id));
+    expect((await direct()).isError).toBe(true);
+    await db
+      .update(run)
+      .set({ status: "running", endedAt: null, input: target })
+      .where(eq(run.id, owned.id));
+    expect((await direct()).structuredContent).toEqual(expected);
+    await db
+      .update(emailTable)
+      .set({ contentClearedAt: new Date() })
+      .where(eq(emailTable.id, source.id));
+    expect((await direct()).isError).toBe(true);
+  });
 
   it("keeps an unnumbered purchase in full scans without treating linked sources as an order match", async () => {
     const { party, vendor, account, start } = await paperAccount();

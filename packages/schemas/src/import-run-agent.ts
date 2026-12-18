@@ -56,9 +56,11 @@ export const EXTRACT_ORDER_TOOL = "import_extracted_order";
 export const PURCHASE_REPAIR_READ_TOOL = "run_read";
 export const PURCHASE_REPAIR_CONTEXT_ACTION = "repair_context";
 export const PURCHASE_REPAIR_PRODUCTS_ACTION = "repair_products";
+export const PURCHASE_REPAIR_RECEIPT_ACTION = "repair_receipt";
 export const PURCHASE_REPAIR_READ_ACTIONS = new Set<string>([
   PURCHASE_REPAIR_CONTEXT_ACTION,
   PURCHASE_REPAIR_PRODUCTS_ACTION,
+  PURCHASE_REPAIR_RECEIPT_ACTION,
 ]);
 /** Hosted web search for Vendor and Product identity, capped per Email. */
 const RESEARCH_WEB_TOOL = "research_web";
