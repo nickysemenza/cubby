@@ -683,6 +683,52 @@ describe("browser evidence acquisition", () => {
     }
   });
 
+  it("discovers another enrolled account while the first profile has a live lease", async () => {
+    const { db, party, vendor, account, send } = await setup("studio.example");
+    const otherVendor = await insert(db, "vendor", {
+      name: "Other studio",
+      browserDomains: ["atelier.example"],
+    });
+    const second = await insert(db, "vendorAccount", {
+      ledgerPartyId: party.id,
+      vendorId: otherVendor.id,
+    });
+
+    const profiles = await Promise.all(
+      [account, second].map(async (row) => ({
+        history: {
+          origin:
+            row === account
+              ? "https://studio.example"
+              : "https://atelier.example",
+          key: await sha256Hex(row.id),
+        },
+        vendorAccount: parseShortcodeFor("vendorAccount", row.shortcode),
+        accountIdentityDigest: await sha256Hex("studio:" + row.id),
+      })),
+    );
+    const order = (vendorAccountId: typeof account.id, orderId: string) =>
+      insert(db, "purchase", {
+        displayLabel: "Synthetic supplies",
+        date: new Date().toISOString().slice(0, 10),
+        vendorId: vendorAccountId === account.id ? vendor.id : otherVendor.id,
+        vendorAccountId,
+        orderId,
+      });
+    await order(account.id, "SO-101");
+    const poll = { action: "claim", version, histories: profiles } as const;
+    expect(await send(poll)).toMatchObject({
+      claim: { target: { ...profiles[0], orderNumber: "SO-101" } },
+    });
+    await order(account.id, "SO-102");
+    // Its format must not redirect this order to a different store.
+    await order(second.id, orderNumber);
+    expect(await send(poll)).toMatchObject({
+      claim: { target: { ...profiles[1], orderNumber } },
+    });
+    expect(await send(poll)).toMatchObject({ claim: null });
+  });
+
   it("leases only one job per scope across overlapping polls", async () => {
     const { db, send, approval, now } = await setup();
     const queued = [];

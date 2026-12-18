@@ -826,6 +826,7 @@ export function updateOrderHistoryProfile(
   profile: OrderEnrollment,
   action: "enroll" | "pause" | "resume" | "revoke",
   validate?: (state: ExtensionState) => Promise<boolean>,
+  previousIdentity?: string,
 ) {
   return writeInOrder(async () => {
     const stored = await orderHistoryProfiles(grantId);
@@ -847,7 +848,9 @@ export function updateOrderHistoryProfile(
       if (
         existing ||
         [...stored, ...legacy].some(
-          (entry) => entry.accountIdentityDigest === digest,
+          (entry) =>
+            entry.accountIdentityDigest === digest ||
+            entry.accountIdentityDigest === previousIdentity,
         )
       )
         return "enrolled";

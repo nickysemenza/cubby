@@ -152,6 +152,7 @@ test("generic order history requires the original store account to resume", asyn
 for (const [suffix, scenario] of [
   ["?page=2", "observed"],
   ["?page=2", "selected"],
+  ["?page=2", "continuation already claimed"],
   ["/page/2", "observed"],
   ["?pageNumber=2", "observed"],
   ["?p=2", "observed"],
@@ -166,17 +167,18 @@ for (const [suffix, scenario] of [
     async () => {
       const harness = await launch("consented");
       try {
+        const selected =
+          scenario === "selected" ||
+          scenario === "continuation already claimed";
         const { mock, context } = harness;
         mock.setConfig((config) => {
           const hour = new Date().getUTCHours();
-          config.quietHours =
-            scenario === "selected"
-              ? { timeZone: "UTC", startHour: hour, endHour: (hour + 2) % 24 }
-              : { timeZone: "UTC", startHour: 0, endHour: 0 };
+          config.quietHours = selected
+            ? { timeZone: "UTC", startHour: hour, endHour: (hour + 2) % 24 }
+            : { timeZone: "UTC", startHour: 0, endHour: 0 };
         });
         const options = await connect(harness);
-        if (scenario === "selected")
-          expect(mock.callsTo("commands/next")).toHaveLength(0);
+        if (selected) expect(mock.callsTo("commands/next")).toHaveLength(0);
         else
           await expect
             .poll(() => mock.callsTo("commands/next").length)
@@ -220,14 +222,14 @@ for (const [suffix, scenario] of [
         let issued = 0;
         mock.setEvidence((request) => {
           if (request.action === "claim") {
-            if (scenario === "selected" && request.checkHistory) {
+            if (selected && request.checkHistory) {
               expect(request.checkHistory.resume).toBe(
                 issued ? "RUN-AAAA" : undefined,
               );
               expect(request.histories).toBeUndefined();
             }
             const enabled = (
-              scenario === "selected"
+              selected
                 ? request.checkHistory && [request.checkHistory]
                 : request.histories
             )?.some(
@@ -240,6 +242,7 @@ for (const [suffix, scenario] of [
             let claim: BrowserEvidenceClaim | null = null;
             if (
               enabled &&
+              !(scenario === "continuation already claimed" && issued === 1) &&
               issued === results.length &&
               issued < 2 &&
               (!issued ||
@@ -301,7 +304,7 @@ for (const [suffix, scenario] of [
             prior,
           );
         }
-        if (scenario === "selected") {
+        if (selected) {
           const count = await options.evaluate(
             ({ grantId, history }) =>
               chrome.runtime.sendMessage({
@@ -311,9 +314,18 @@ for (const [suffix, scenario] of [
               }),
             { grantId: mock.config.grant.id, history: profile },
           );
+          if (scenario === "continuation already claimed") {
+            expect(count).toBe(1);
+            expect(results).toMatchObject([
+              { kind: "missing_order", nextPage: 2 },
+            ]);
+            expect(visits).toEqual([LIST_URL]);
+            expect(mock.callsTo("commands/next")).toHaveLength(2);
+            return;
+          }
           expect(count).toBe(2);
         } else await fireAlarm(harness, "cubby-tasks");
-        if (scenario !== "observed" && scenario !== "selected") {
+        if (scenario !== "observed" && !selected) {
           await expect
             .poll(() => results.at(-1), { timeout: 10000 })
             .toMatchObject({
@@ -350,7 +362,7 @@ for (const [suffix, scenario] of [
         expect(await fingerprints()).toEqual([
           expect.stringMatching(/^[a-f0-9]{64}$/u),
         ]);
-        expect(drains).toEqual([false, scenario !== "selected"]);
+        expect(drains).toEqual([false, !selected]);
         expect(visits).toEqual([LIST_URL, nextUrl]);
         expect(JSON.stringify(results)).not.toContain(LIST_URL);
         expect(JSON.stringify(mock.calls)).not.toContain(nextUrl);
@@ -398,10 +410,11 @@ for (const [site, route, menu, path, id] of [
       const key = site + ":" + grant;
       const pause = "evidencePause:" + grant + ":" + digest;
       const profiles = "orderHistoryProfiles:" + grant;
+      let newDigest = digest;
       const stored = () =>
         harness.worker.evaluate(
           async (keys) => chrome.storage.local.get(keys),
-          [key, pause, profiles],
+          [key, pause, profiles, "evidencePause:" + grant + ":" + newDigest],
         );
       await harness.worker.evaluate(
         async (values) => chrome.storage.local.set(values),
@@ -438,6 +451,21 @@ for (const [site, route, menu, path, id] of [
         .evaluate((a, href) => a.setAttribute("href", href), path + id);
       await verify.click();
       await expect.poll(stored).toEqual({ [key]: digest, [pause]: false });
+      // A rolling redesign can expose the same account in both formats.
+      // New opt-ins use the full origin and path, but the second marker
+      // cannot enroll an account that already has a grant.
+      if (site === "ebay") {
+        await history.evaluate((id) => {
+          const menu = document.createElement("nav");
+          menu.setAttribute("aria-label", "My account");
+          menu.dataset.accountId = id;
+          menu.innerHTML = `<a rel="me" href="/members/${id}">Profile</a>`;
+          document.body.prepend(menu);
+        }, id);
+        newDigest = await sha256Hex(
+          JSON.stringify([new URL(url).origin, "/members/" + id]),
+        );
+      }
       const enable = section.getByRole("button", {
         name: "Add another account",
       });
@@ -461,10 +489,10 @@ for (const [site, route, menu, path, id] of [
           {
             historyUrl: url,
             vendorAccount: shopAccount.vendorAccountId,
-            accountIdentityDigest: digest,
+            accountIdentityDigest: newDigest,
           },
         ],
-        [pause]: false,
+        ["evidencePause:" + grant + ":" + newDigest]: false,
       });
     } finally {
       await harness.cleanup();
