@@ -1014,7 +1014,10 @@ async function proveOrderHistory(
       proof?.result?.kind === "refused" &&
       proof.result.reason === "identity"
         ? "Sign in to the original store account to resume."
-        : "Couldn’t verify the signed-in account.";
+        : proof?.result?.kind === "refused" &&
+            proof.result.reason === "identity"
+          ? "Automatic checks need a recognizable store account. You can still use Ask Pi to review this page."
+          : "Couldn’t verify the signed-in account.";
     return;
   }
   const { identity: accountIdentityDigest, previousIdentity } = proof.result;

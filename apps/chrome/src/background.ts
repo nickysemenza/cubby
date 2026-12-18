@@ -293,13 +293,15 @@ void runnerReady
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
     const state = await readState();
-    // Honor Cubby's server-defined quiet hours on background alarm ticks so
-    // overnight polling never wakes Neon. Manual actions always run anytime.
-    if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
       // A host update can interrupt the port without restarting this worker.
       await runnerReady;
       connectNativeHost();
+    }
+    // Honor Cubby's server-defined quiet hours on background alarm ticks so
+    // overnight polling never wakes Neon. Manual actions always run anytime.
+    if (isQuietHoursNow(state.config?.config.quietHours)) return;
+    if (alarm.name === CONFIG_ALARM) {
       await refreshConfig({ waitForCommands: UPDATER_ENABLED });
       await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }

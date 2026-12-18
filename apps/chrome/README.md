@@ -138,8 +138,10 @@ a recognized heading, Capture leaves a missing match unresolved.
 **Pause checks for this account** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
-20 account enrollments. Sites without a verifiable account marker require
-manual review.
+20 account enrollments. If a site omits a verifiable account marker,
+Capture cannot enroll it for automatic checks. When Cubby recognizes the
+Vendor Account, **Ask Pi** can still review the order history without
+enrollment. A visible order number alone does not identify its detail link.
 
 **Check this account** looks for one eligible order on the selected
 enrollment. It follows verified pages for that Run only. It leaves other

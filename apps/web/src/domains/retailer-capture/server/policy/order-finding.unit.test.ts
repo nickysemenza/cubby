@@ -223,12 +223,21 @@ it("binds a printed calendar date to its own order label", () => {
       false,
     );
   }
+  expect(
+    supportsOrderFinding(
+      [{ ...detail, text: "Order #SYN-12345\nOrder date: 0000-00-00" }],
+      source,
+      order,
+      "complete_detail",
+    ),
+  ).toBe(true);
   const supports = (text: string, date = "2026-01-14") =>
     supportsOrderFinding(
       [{ ...detail, text: "Order #SYN-12345\n" + text }],
       source,
       { ...order, orderDate: date },
     );
+  expect(supports("Order date: 0000-00-00", "0000-00-00")).toBe(false);
   expect(supports("Order placed\nJanuary 14, 2026")).toBe(true);
   expect(supports("Ordered on: January 14, 2026")).toBe(true);
   expect(supports("Order date\n2026-01-14")).toBe(true);

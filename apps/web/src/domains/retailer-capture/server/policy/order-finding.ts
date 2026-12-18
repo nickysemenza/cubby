@@ -115,7 +115,7 @@ function documentOrder(page: BrowserCommandObservation) {
         : undefined;
     const date = printedOrderDate(line, next);
     if (!date) continue;
-    if (!z.iso.date().safeParse(date).success) return null;
+    // Keep malformed dates as conflicts only when a date is claimed.
     dates.add(date);
   }
   return {
@@ -169,7 +169,9 @@ export function supportsOrderFinding(
     if (key !== expected) return false;
     if (
       finding.orderDate &&
-      (dates.size !== 1 || !dates.has(finding.orderDate))
+      (!z.iso.date().safeParse(finding.orderDate).success ||
+        dates.size !== 1 ||
+        !dates.has(finding.orderDate))
     )
       return false;
     if (proof !== "complete_detail" || !page.truncated) detail = true;
