@@ -12,10 +12,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useId, useState } from "react";
 
 import {
-  CASH_FLOW_NET_COLOR,
   CashFlowChart,
   type CashFlowSegmentTarget,
-  prepareCashFlowData,
 } from "~/domains/finance/ui/cash-flow-chart";
 import {
   type CashFlowSearch,
@@ -27,7 +25,6 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartSwatch, LineSwatch } from "~/ui/data-ink/chart-card";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import {
   type IndexedSection,
@@ -292,39 +289,6 @@ function ScenarioEditor({
         ) : null}
       </form>
     </Stack>
-  );
-}
-
-function Legend({
-  data,
-  showNet,
-}: {
-  data: CashFlowProjectionOut;
-  showNet: boolean;
-}) {
-  const { chartSegments } = prepareCashFlowData(data, showNet);
-  return (
-    <ul className="m-0 flex list-none flex-wrap gap-x-4 gap-y-1.5 p-0 text-xs text-muted-foreground">
-      {chartSegments.map((segment) => (
-        <li key={segment.key} className="flex items-center gap-1.5">
-          <ChartSwatch color={segment.color} pattern={segment.pattern} />
-          <RecordBucketLabel
-            entity={segment.mark?.entity ?? null}
-            id={segment.mark?.id ?? ""}
-            emoji={segment.mark?.emoji}
-            size={12}
-          >
-            {segment.label}
-          </RecordBucketLabel>
-        </li>
-      ))}
-      {showNet && (
-        <li className="flex items-center gap-1.5">
-          <LineSwatch color={CASH_FLOW_NET_COLOR} />
-          Modeled net
-        </li>
-      )}
-    </ul>
   );
 }
 
@@ -736,9 +700,6 @@ function CashFlowProjection({
                       data={data}
                       onOpen={open}
                       showNet={scenarioCount > 0}
-                      legend={
-                        <Legend data={data} showNet={scenarioCount > 0} />
-                      }
                     />
                   </figure>
                 </Visualization>

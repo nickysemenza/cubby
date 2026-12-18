@@ -210,13 +210,13 @@ function SpendingControlBar({
             All categories
           </button>
           <span className="text-muted-foreground">/</span>
-          <Badge variant="secondary">
+          <Badge variant="secondary" radius="full">
             {search.parentLabel ?? "Subcategories"}
           </Badge>
           <Button
-            size="sm"
+            size="xs"
             variant="ghost"
-            className="ml-auto h-6 px-2 text-xs"
+            className="ml-auto rounded-full px-2.5 text-xs"
             onClick={onClearParent}
           >
             ← Back to all categories
@@ -277,9 +277,16 @@ function buildSpendingKpis({
         ) : undefined,
       context: netDelta ? (
         <span className="font-mono tabular-nums">
-          {netDelta.text}
-          {netDelta.pctText ? ` (${netDelta.pctText})` : ""} vs{" "}
-          {compare === "prior_year" ? "prior yr" : "prior"}
+          <span
+            className={cn(
+              netDelta.direction === "up" && "font-medium text-destructive",
+              netDelta.direction === "down" && "font-medium text-positive",
+            )}
+          >
+            {netDelta.text}
+            {netDelta.pctText ? ` (${netDelta.pctText})` : ""}
+          </span>{" "}
+          vs {compare === "prior_year" ? "prior yr" : "prior"}
         </span>
       ) : totalSeries ? (
         `Settled net across ${formatSeriesSampleCount(totalSeries, expenseCount)}`
@@ -650,11 +657,11 @@ export function SpendingWorkbench({
               });
             }}
           >
-            <div className="max-w-full overflow-x-auto">
+            <div className="max-w-full overflow-x-auto pb-0.5">
               <TabsList
-                variant="line"
+                variant="pill"
                 aria-label="Spending views"
-                className="min-w-full justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
+                className="w-fit justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
               >
                 <TabsTrigger value="categories">
                   Categories over time
@@ -869,12 +876,20 @@ function SpendingVendorsTab({
       series: [...topSevenNamed, ...gaps],
     };
 
+    const topSevenIds = new Set(topSevenNamed.map((s) => s.id));
+    const listedTotal = [...named, ...gaps].reduce(
+      (sum, s) => sum + (s.total ?? 0),
+      0,
+    );
+
     return {
       named,
       gaps,
       other,
       otherCount,
       topSevenCount: topSevenNamed.length,
+      topSevenIds,
+      listedTotal,
       remainingVendorCount,
       remainingTotal,
       timePlotData,
@@ -897,7 +912,8 @@ function SpendingVendorsTab({
   return (
     <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
       <ChartCard
-        title="Top vendors"
+        eyebrow="Top vendors"
+        hero={formatPlotValue(vendorView.listedTotal, "currency_cents")}
         meta="Ranked by net spend · click a vendor to inspect"
         rows={[]}
         rowsLabel="Top vendors"
@@ -934,8 +950,14 @@ function SpendingVendorsTab({
                   </span>
                 ),
                 value: s.total,
-                // Ranked bars share one hue; only the unresolved gap draws hatched.
-                color: s.role === "named" ? tokens.palette[0] : style.color,
+                // Top-7 vendors share their Rich Orchard series hue with the adjacent
+                // stacked bar chart; vendors ranked 8+ stay quiet in remainder tone.
+                color:
+                  s.role === "named"
+                    ? vendorView.topSevenIds.has(s.id)
+                      ? style.color
+                      : tokens.resolveColor("var(--chart-remainder)")
+                    : style.color,
                 pattern: style.pattern ?? undefined,
                 detail:
                   s.count !== null
@@ -1049,7 +1071,7 @@ function CategoryMovers({
   }
   if (items.length === 0) return null;
   return (
-    <Panel tone="default" flush className="mt-4 p-3">
+    <Panel tone="default" flush className="mt-4 p-3.5">
       <SlopeChart
         items={items}
         title={`What moved · ${priorLabel} → ${currentLabel}`}
@@ -1107,9 +1129,9 @@ function SpendingCategoryTable({
         : "text-muted-foreground";
   return (
     <Panel tone="default" flush className="overflow-hidden">
-      <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-hairline px-4 py-3">
         <div>
-          <h3 className="text-sm font-semibold text-foreground-strong">
+          <h3 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
             {isSubcategoryView ? "Subcategory breakdown" : "Category breakdown"}
           </h3>
           <p className="text-xs text-muted-foreground">
@@ -1117,6 +1139,16 @@ function SpendingCategoryTable({
             to move the period column · unresolved gaps stay separate from Other
           </p>
         </div>
+        {bucket ? (
+          <Badge
+            variant="secondary"
+            radius="full"
+            className="shrink-0 font-mono tabular-nums"
+          >
+            {bucket.label}
+            {bucket.isPartial ? " · partial" : ""}
+          </Badge>
+        ) : null}
       </div>
       <div className="overflow-x-auto">
         <Table>
@@ -1219,9 +1251,27 @@ function SpendingCategoryTable({
                     </TableCell>
                   ) : null}
                   <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                    {share !== null
-                      ? formatPercent(share, { maximumFractionDigits: 1 })
-                      : "—"}
+                    {share !== null ? (
+                      <span className="inline-flex items-center justify-end gap-2">
+                        <span
+                          aria-hidden="true"
+                          className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-well sm:block"
+                        >
+                          <span
+                            className="block h-full rounded-full"
+                            style={{
+                              width: `${Math.min(100, Math.max(2, share * 100))}%`,
+                              backgroundColor: style.color,
+                            }}
+                          />
+                        </span>
+                        <span className="w-10 text-right">
+                          {formatPercent(share, { maximumFractionDigits: 1 })}
+                        </span>
+                      </span>
+                    ) : (
+                      "—"
+                    )}
                   </TableCell>
                   <TableCell onClick={(e) => e.stopPropagation()}>
                     <SparkTrend

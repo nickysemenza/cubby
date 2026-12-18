@@ -2,6 +2,7 @@ import type { CashFlowProjectionOut } from "@cubby/schemas/cash-flow";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { type ReactNode, useMemo } from "react";
 
+import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import {
@@ -10,7 +11,11 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartCard } from "~/ui/data-ink/chart-card";
+import {
+  ChartCard,
+  ChartInlineLegend,
+  LineSwatch,
+} from "~/ui/data-ink/chart-card";
 import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -45,7 +50,7 @@ const COMMITTED_COLOR = "var(--chart-6)";
 const COMMITTED_CREDIT_COLOR = "var(--chart-positive)";
 const SCENARIO_OUT_COLOR = "var(--brand-domain-finance)";
 const SCENARIO_IN_COLOR = "var(--chart-positive)";
-export const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
+const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
 
 const TOP_ENVELOPE_LIMIT = 4;
 
@@ -67,7 +72,7 @@ interface PreparedCashFlow {
  * (above $0) vs `Committed credits` (below $0) while preserving every exact
  * category and project for the Rows view.
  */
-export function prepareCashFlowData(
+function prepareCashFlowData(
   data: CashFlowProjectionOut,
   showNet: boolean,
 ): PreparedCashFlow {
@@ -427,7 +432,9 @@ export function CashFlowChart({
                 ),
               }
             : {}),
-          borderRadius: 1,
+          borderRadius: [4, 4, 4, 4],
+          borderColor: tokens.card,
+          borderWidth: 1.5,
         },
         data: prepared.months.map((month) => month.values[segment.key] ?? 0),
       };
@@ -516,21 +523,85 @@ export function CashFlowChart({
         ) : null,
       };
     });
-    return { prepared, byKey, series, months };
+    const segmentTotals = new Map<string, number>();
+    for (const segment of prepared.chartSegments) {
+      segmentTotals.set(
+        segment.key,
+        prepared.months.reduce(
+          (sum, month) => sum + (month.values[segment.key] ?? 0),
+          0,
+        ),
+      );
+    }
+
+    return { prepared, byKey, series, months, segmentTotals };
   }, [data, showNet, tokens, onOpen]);
+
+  const firstMonth = data.months[0]?.month;
+  const lastMonth = data.months.at(-1)?.month;
+  const horizonRange =
+    firstMonth && lastMonth
+      ? `${monthLabel(firstMonth)} – ${monthLabel(lastMonth)}`
+      : null;
+
+  const defaultLegend = (
+    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-2">
+      <ChartInlineLegend
+        className="pt-0"
+        items={view.prepared.chartSegments.map((segment) => {
+          const rawTotal = view.segmentTotals.get(segment.key) ?? 0;
+          const displayTotal =
+            segment.key === "scenarioInflow" ? Math.abs(rawTotal) : rawTotal;
+          return {
+            key: segment.key,
+            label: (
+              <RecordBucketLabel
+                entity={segment.mark?.entity ?? null}
+                id={segment.mark?.id ?? ""}
+                emoji={segment.mark?.emoji}
+                size={12}
+              >
+                {segment.label}
+              </RecordBucketLabel>
+            ),
+            value: formatCurrency(displayTotal),
+            color: segment.color,
+            pattern: segment.pattern,
+          };
+        })}
+      />
+      {showNet ? (
+        <span className="inline-flex items-center gap-1.5 text-xs">
+          <LineSwatch color={CASH_FLOW_NET_COLOR} />
+          <span className="text-muted-foreground">Modeled net</span>
+          <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+            {formatCurrency(data.totals.netAfterScenarios)}
+          </span>
+        </span>
+      ) : null}
+    </div>
+  );
 
   return (
     <ChartCard
       className="rounded-none border-0 p-0 shadow-none"
-      title={showNet ? "Monthly what-if cash flow" : "Monthly current plan"}
+      eyebrow={
+        (showNet ? "Monthly what-if cash flow" : "Monthly current plan") +
+        (horizonRange ? ` · ${horizonRange}` : "")
+      }
+      hero={formatCurrency(
+        showNet ? data.totals.netAfterScenarios : data.totals.horizonOutflow,
+      )}
       meta={
         showNet
-          ? "Solid line shows inflow minus outflow · inflows and credits plot below $0"
-          : "Outflows appear above $0 · credits appear below $0"
+          ? "Modeled net · solid line shows inflow minus outflow · inflows and credits plot below $0"
+          : "Projected outflow · outflows appear above $0 · credits appear below $0"
       }
       legend={
-        legend == null ? undefined : (
+        legend != null ? (
           <div className="mt-2 border-t border-border pt-2">{legend}</div>
+        ) : (
+          defaultLegend
         )
       }
       rows={view.prepared.detailRows.map(({ segment, value }) => ({

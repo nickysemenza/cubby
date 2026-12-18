@@ -4,15 +4,17 @@ import { useCallback, useMemo } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
+  crossesZero,
   escapeTooltipHtml,
   formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   patternedItemStyle,
   useChartTokens,
+  zeroLine,
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
-import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
+import { ChartCard, ChartInlineLegend } from "~/ui/data-ink/chart-card";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
@@ -128,6 +130,18 @@ export function MonthlySpend({
         },
       },
       series: [
+        ...(crossesZero(data.map((d) => d.settled))
+          ? [
+              {
+                id: "__zero__",
+                type: "line",
+                data: [],
+                silent: true,
+                tooltip: { show: false },
+                markLine: zeroLine(tokens),
+              },
+            ]
+          : []),
         {
           name: "Settled",
           type: "bar",
@@ -139,8 +153,12 @@ export function MonthlySpend({
             itemStyle: {
               color: tokens.resolveColor(settledColor(d)),
               borderColor: tokens.card,
-              borderWidth: 1.5,
-              borderRadius: [4, 4, 4, 4],
+              borderWidth: hasCommitted ? 1.5 : 1,
+              borderRadius: hasCommitted
+                ? [4, 4, 4, 4]
+                : d.settled < 0
+                  ? [2, 2, 4, 4]
+                  : [4, 4, 2, 2],
             },
           })),
         },
@@ -156,6 +174,7 @@ export function MonthlySpend({
                   value: d.net === null ? null : d.committed,
                   itemStyle: {
                     ...committedStyle,
+                    borderColor: tokens.card,
                     borderWidth: 1.5,
                     borderRadius: [4, 4, 4, 4],
                   },
@@ -177,8 +196,20 @@ export function MonthlySpend({
     );
   }
 
+  const totalNet = data.reduce((sum, d) => sum + (d.net ?? 0), 0);
+  const totalSettled = data.reduce((sum, d) => sum + d.settled, 0);
+  const totalCommitted = data.reduce((sum, d) => sum + d.committed, 0);
+  const firstLabel = data[0]?.label;
+  const lastLabel = data.at(-1)?.label;
+  const rangeLabel =
+    firstLabel && lastLabel && firstLabel !== lastLabel
+      ? `${firstLabel} – ${lastLabel}`
+      : firstLabel;
+
   return (
     <ChartCard
+      eyebrow={rangeLabel ? `Net spend · ${rangeLabel}` : "Net spend"}
+      hero={formatCurrency(totalNet)}
       rows={[...data].reverse().map((d) => ({
         key: d.month,
         label: d.label,
@@ -192,20 +223,25 @@ export function MonthlySpend({
       rowsLabel="Net spend by month"
       legend={
         hasCommitted ? (
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch
-                color={
-                  compact ? "var(--chart-1)" : "var(--brand-domain-finance)"
-                }
-              />
-              Settled
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <ChartSwatch color={COMMITTED_COLOR} pattern="hatch" />
-              Committed (planned)
-            </span>
-          </p>
+          <ChartInlineLegend
+            items={[
+              {
+                key: "settled",
+                label: "Settled",
+                value: formatCurrency(totalSettled),
+                color: compact
+                  ? "var(--chart-1)"
+                  : "var(--brand-domain-finance)",
+              },
+              {
+                key: "committed",
+                label: "Committed (planned)",
+                value: formatCurrency(totalCommitted),
+                color: COMMITTED_COLOR,
+                pattern: "hatch",
+              },
+            ]}
+          />
         ) : null
       }
     >
