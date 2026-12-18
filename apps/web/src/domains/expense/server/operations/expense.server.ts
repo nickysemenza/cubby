@@ -255,7 +255,8 @@ async function confirmInventoryBeneficiary(
 export const expenseHandlers = implementOperationDomain(expenseContract, {
   analytics: (context, input) => expenseAnalytics(context.db, input),
   spendSummary: (context, input) => expenseSpendSummary(context.db, input),
-  monthlySummary: (context, input) => expenseMonthlySummary(context.db, input),
+  monthlySummary: (context, input) =>
+    expenseMonthlySummary(context.db, input, { daily: true }),
   analyze: (context, input) => expenseAnalyzeWorkflow(context.db, input),
   flowSankey: (context, input) => expenseFlowSankey(context.db, input),
   facetCounts: (context, input) =>

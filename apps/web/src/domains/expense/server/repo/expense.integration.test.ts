@@ -1357,6 +1357,25 @@ describe("expense repository — expenseAnalytics", () => {
       result.monthly,
     );
 
+    const breakdown = await expenseMonthlySummary(ctx.db, filters, {
+      daily: true,
+    });
+    expect(breakdown.map(({ daily: _daily, ...month }) => month)).toEqual(
+      result.monthly,
+    );
+    expect(
+      breakdown.map((month) =>
+        month.daily?.map(({ date, net }) => [date, net]),
+      ),
+    ).toEqual([
+      [
+        ["2026-01-10", 118],
+        ["2026-01-15", -20],
+        ["2026-01-20", 50],
+      ],
+      [["2026-02-01", 30]],
+    ]);
+
     expect(result.summary).toEqual({
       actual: 153,
       committed: 50,

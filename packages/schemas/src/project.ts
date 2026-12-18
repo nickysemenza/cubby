@@ -436,7 +436,13 @@ const expenseMonthlyAggregate = z.object({
 });
 export type ExpenseMonthlyAggregate = z.infer<typeof expenseMonthlyAggregate>;
 
-export const expenseMonthlySummaryOut = z.array(expenseMonthlyAggregate);
+export const expenseMonthlySummaryOut = z.array(
+  expenseMonthlyAggregate.extend({
+    daily: z
+      .array(z.object({ date: plainDate, ...expenseAggregateFields }))
+      .optional(),
+  }),
+);
 export type ExpenseMonthlySummaryOut = z.infer<typeof expenseMonthlySummaryOut>;
 
 const expenseCumulativePoint = z.object({
