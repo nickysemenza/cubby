@@ -338,19 +338,27 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
     await input.fill(ORDER_URL);
     const note = box.getByPlaceholder("Note for Pi (optional)");
     await note.fill("Original browser");
-    const switchGrant = async (id?: string) =>
-      harness.worker.evaluate(async (next) => {
-        const cached = (await chrome.storage.local.get("config")).config as {
-          config: { grant: { id: string } };
-        };
-        const grant = cached.config.grant;
-        const prior = grant.id;
-        grant.id = next ?? crypto.randomUUID();
-        await chrome.storage.local.set({ config: cached });
-        return prior;
-      }, id);
-    const original = await switchGrant();
-    await expect(input).toBeHidden();
+    // A fast status poll can rebuild the form before the next assertion.
+    // Wait for the panel to render each account, even if the form stays visible.
+    const original = {
+      id: harness.mock.config.grant.id,
+      name: harness.mock.config.member.name,
+    };
+    const switchGrant = async (next: typeof original) => {
+      if (!next.name) throw Error("Missing synthetic member name");
+      harness.mock.setConfig((config) => {
+        config.grant.id = next.id;
+        config.member.name = next.name;
+      });
+      await harness.worker.evaluate(async (config) => {
+        const cached = (await chrome.storage.local.get("config")).config;
+        if (!cached || typeof cached !== "object")
+          throw Error("Missing cached config");
+        await chrome.storage.local.set({ config: { ...cached, config } });
+      }, harness.mock.config);
+      await expect(panel.locator("#account")).toContainText(next.name);
+    };
+    await switchGrant({ id: crypto.randomUUID(), name: "Another member" });
     await switchGrant(original);
     await expect(input).toHaveValue("");
     await expect(note).toHaveValue("");
