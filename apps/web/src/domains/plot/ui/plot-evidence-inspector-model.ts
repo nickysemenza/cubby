@@ -1,7 +1,49 @@
 import type { EntityFieldKind } from "@cubby/schemas/entity-definitions/definition/primitives";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import {
+  plotExpenseRowsFiltersSchema,
+  type ExpensePlotDimension,
+  type ExpensePlotMetricId,
+  type PlotBucket,
+  type PlotDrillTarget,
+  type PlotExpenseRowsFilters,
+  type PlotExpenseRowsInput,
+  type PlotExpenseRowsPathSegment,
+  type PlotGranularity,
+  type PlotMetricId,
+  type PlotSeriesOut,
+  type PlotSeriesRequest,
+  type PlotShipmentRowsInput,
+} from "@cubby/schemas/plot";
+import { humanize } from "@cubby/schemas/values/text-case";
+
+import type { PlotDrillRange } from "./plot-format";
 
 export const EVIDENCE_PAGE_SIZE = 20;
 export const EVIDENCE_MAX_COLUMNS = 4;
+
+const OTHER_BUCKET = "__other__";
+const ROLLUP_BUCKET = "__rollup__";
+const DIRECT_PARENT_BUCKET = "__direct__";
+const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
+
+export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
+
+const EXPENSE_METRIC_IDS = new Set<string>([
+  "expense.spending_net",
+  "expense.spending_gross",
+  "expense.spending_credits",
+  "expense.spending_cumulative",
+  "expense.spending_count",
+]);
+
+const EXPENSE_DIMENSIONS = new Set<string>([
+  "spendingCategory",
+  "vendor",
+  "project",
+  "costType",
+  "trade",
+]);
 
 /** Minimal field shape needed for selecting compact evidence table columns. */
 export interface EvidenceFieldCandidate {
@@ -27,6 +69,78 @@ export interface EvidencePageSummary {
   end: number;
   hasPrev: boolean;
   hasNext: boolean;
+}
+
+export interface EvidenceTimeBasis {
+  label: string;
+  detail?: string;
+}
+
+export interface EvidenceScopeChip {
+  key: string;
+  label: string;
+  value: string;
+  /** Optional entity reference so the inspector can render an `<EntityRefLink />`. */
+  entityRef?: {
+    entity: "spendingCategory" | "vendor" | "project";
+    id: string;
+  };
+}
+
+export type PlotEvidenceExpenseInputBase = Omit<
+  PlotExpenseRowsInput,
+  "mode" | "page" | "pageSize" | "sortBy" | "sortDirection"
+>;
+
+export type PlotEvidenceShipmentInputBase = Omit<
+  PlotShipmentRowsInput,
+  "inclusion" | "exclusionReason" | "sortBy" | "sortDir" | "page" | "pageSize"
+>;
+
+export type PlotEvidencePlan =
+  | {
+      kind: "expense_rows";
+      input: PlotEvidenceExpenseInputBase;
+      effectiveRange: PlotDrillRange;
+      isCumulative: boolean;
+      cumulativeThrough: string | null;
+      timeBasis: EvidenceTimeBasis;
+      otherExcludedCount: number;
+      scopeFilters: PlotExpenseRowsFilters;
+      drill: PlotDrillTarget | null;
+      listUnavailableReason: string | null;
+    }
+  | {
+      kind: "shipment_rows";
+      input: PlotEvidenceShipmentInputBase;
+      basis: ShipmentTimingBasis;
+      unit: "days" | "hours";
+      timeBasis: EvidenceTimeBasis;
+      carrierLabel: string;
+      isOther: boolean;
+      excludedCarrierCount: number;
+      listUnavailableReason: string;
+    }
+  | {
+      kind: "entity_drill";
+      drill: PlotDrillTarget;
+      effectiveRange: PlotDrillRange;
+      timeBasis: EvidenceTimeBasis;
+    }
+  | {
+      kind: "unavailable";
+      timeBasis: EvidenceTimeBasis;
+      reason: string;
+    };
+
+export interface ResolvePlotEvidencePlanInput {
+  series: PlotSeriesOut;
+  bucket: PlotBucket | null;
+  range: PlotDrillRange;
+  windowRange?: PlotDrillRange;
+  granularity?: PlotGranularity;
+  siblingSeries?: readonly PlotSeriesOut[];
+  requestFilters?: PlotSeriesRequest["filters"];
 }
 
 const SKIPPED_KEYS = new Set([
@@ -161,4 +275,755 @@ export function stepEvidenceRowIndex(
   if (count <= 0) return null;
   if (current === null) return direction === 1 ? 0 : count - 1;
   return Math.max(0, Math.min(count - 1, current + direction));
+}
+
+export function isExpensePlotMetric(
+  metric: PlotMetricId,
+): metric is ExpensePlotMetricId {
+  return EXPENSE_METRIC_IDS.has(metric);
+}
+
+function isExpensePlotDimension(
+  dimension: string,
+): dimension is ExpensePlotDimension {
+  return EXPENSE_DIMENSIONS.has(dimension);
+}
+
+export function resolveShipmentTimingBasis(
+  metric: PlotMetricId,
+): ShipmentTimingBasis | null {
+  switch (metric) {
+    case "shipment.order_to_delivery_p50_days":
+    case "shipment.order_to_delivery_p90_days":
+      return "order";
+    case "shipment.notice_to_delivery_p50_days":
+    case "shipment.notice_to_delivery_p90_days":
+      return "notice";
+    case "shipment.transit_p50_hours":
+    case "shipment.transit_p90_hours":
+      return "carrier";
+    default:
+      return null;
+  }
+}
+
+export function shipmentBasisDisplay(basis: ShipmentTimingBasis): {
+  title: string;
+  shortLabel: string;
+  startColumnLabel: string;
+} {
+  switch (basis) {
+    case "order":
+      return {
+        title: "Order to package delivery",
+        shortLabel: "Order → delivery",
+        startColumnLabel: "Order date",
+      };
+    case "notice":
+      return {
+        title: "Shipping notice to delivery",
+        shortLabel: "Notice → delivery",
+        startColumnLabel: "Dispatch notice",
+      };
+    case "carrier":
+      return {
+        title: "Verified carrier transit",
+        shortLabel: "Carrier scan → delivery",
+        startColumnLabel: "Carrier scan",
+      };
+  }
+}
+
+const SHIPMENT_EXCLUSION_LABELS: Record<string, string> = {
+  missing_purchase_link: "Missing purchase link",
+  multiple_order_dates: "Multiple order dates on shipment",
+  notification_only_delivery: "Notification-only delivery",
+  conflicting_delivery_dates: "Conflicting delivery dates",
+  conflicting_delivery_times: "Conflicting delivery timestamps",
+  undatable_delivery: "Undated delivery observation",
+  coarse_delivery_time: "Delivery lacks exact timestamp",
+  label_only: "Label created only (no dispatch)",
+  missing_dispatch_notice: "Missing dispatch notice",
+  missing_carrier_possession: "Missing carrier acceptance scan",
+  conflicting_possession_time: "Conflicting carrier acceptance time",
+  coarse_possession_time: "Carrier scan lacks exact timestamp",
+  negative_duration: "Reversed dates (negative elapsed)",
+};
+
+export function formatShipmentExclusionReason(reason: string): string {
+  return SHIPMENT_EXCLUSION_LABELS[reason] ?? humanize(reason);
+}
+
+export function describeEvidenceTimeBasis(
+  metric: PlotMetricId,
+  drill?: PlotDrillTarget | null,
+): EvidenceTimeBasis {
+  if (metric === "expense.spending_cumulative") {
+    return {
+      label: "Expense date (cumulative)",
+      detail: "Running total from window start through the selected date.",
+    };
+  }
+  if (isExpensePlotMetric(metric)) {
+    return { label: "Expense date" };
+  }
+  const shipmentBasis = resolveShipmentTimingBasis(metric);
+  if (shipmentBasis === "order") {
+    return {
+      label: "Delivery date (household calendar)",
+      detail: "Purchase date to confirmed package delivery day.",
+    };
+  }
+  if (shipmentBasis === "notice") {
+    return {
+      label: "Delivery date (household calendar)",
+      detail: "First qualifying dispatch notice to confirmed delivery day.",
+    };
+  }
+  if (shipmentBasis === "carrier") {
+    return {
+      label: "Delivery date (household calendar)",
+      detail: "Verified carrier acceptance timestamp to delivery timestamp.",
+    };
+  }
+  if (metric === "shipment.count") {
+    return { label: "Activity date" };
+  }
+  if (drill?.dateFilterId) {
+    return { label: humanize(drill.dateFilterId) };
+  }
+  return { label: "Plotted period" };
+}
+
+/** Find the originating `PlotSeriesRequest["filters"]` matching a series `requestId`. */
+export function findRequestFiltersForSeries(
+  requests: readonly PlotSeriesRequest[] | undefined,
+  requestId: string,
+): PlotSeriesRequest["filters"] | undefined {
+  if (!requests || requests.length === 0) return undefined;
+  const match = requests.find(
+    (req, index) => (req.seriesKey ?? `s${index}`) === requestId,
+  );
+  return match?.filters;
+}
+
+/**
+ * Collect the exact kept/reserved sibling keys at `depth = parentPath.length`
+ * so `Other` complement membership is reproducibly proven to `plot.expenseRows`.
+ */
+export function collectExpenseOtherExcludedKeys(
+  siblings: readonly PlotSeriesOut[] | undefined,
+  requestId: string,
+  parentPath: ReadonlyArray<{ dimension: string; key: string }>,
+  dimension: ExpensePlotDimension,
+): string[] {
+  if (!siblings || siblings.length === 0) return [];
+  const depth = parentPath.length;
+  const excluded = new Set<string>();
+
+  for (const candidate of siblings) {
+    if (candidate.requestId !== requestId) continue;
+    const path = candidate.path;
+    if (!path || path.length <= depth) continue;
+
+    let prefixMatches = true;
+    for (let i = 0; i < depth; i++) {
+      if (
+        path[i]?.dimension !== parentPath[i]?.dimension ||
+        path[i]?.key !== parentPath[i]?.key
+      ) {
+        prefixMatches = false;
+        break;
+      }
+    }
+    if (!prefixMatches) continue;
+
+    const seg = path[depth];
+    if (!seg || seg.dimension !== dimension) continue;
+    if (seg.key === OTHER_BUCKET || seg.key === ROLLUP_BUCKET) continue;
+    excluded.add(seg.key);
+  }
+
+  return [...excluded].sort((a, b) => a.localeCompare(b));
+}
+
+function buildExpenseRowsPath(
+  series: PlotSeriesOut,
+  siblings: readonly PlotSeriesOut[] | undefined,
+):
+  | {
+      ok: true;
+      path: PlotExpenseRowsPathSegment[] | undefined;
+      otherExcludedCount: number;
+    }
+  | { ok: false; reason: string } {
+  const rawPath = series.path;
+  if (!rawPath || rawPath.length === 0) {
+    return { ok: true, path: undefined, otherExcludedCount: 0 };
+  }
+
+  const segments: PlotExpenseRowsPathSegment[] = [];
+  let otherExcludedCount = 0;
+
+  for (let depth = 0; depth < rawPath.length; depth++) {
+    const seg = rawPath[depth]!;
+    if (!isExpensePlotDimension(seg.dimension)) {
+      return {
+        ok: false,
+        reason: `Dimension "${humanize(seg.dimension)}" is not supported by expense allocation drills.`,
+      };
+    }
+
+    if (seg.key === OTHER_BUCKET) {
+      const parentPath = rawPath.slice(0, depth);
+      const excludedKeys = collectExpenseOtherExcludedKeys(
+        siblings,
+        series.requestId,
+        parentPath,
+        seg.dimension,
+      );
+      if (excludedKeys.length === 0) {
+        return {
+          ok: false,
+          reason:
+            "Cannot prove which groups are excluded from Other without the sibling series from this chart. Select a named group or reload the chart.",
+        };
+      }
+      otherExcludedCount += excludedKeys.length;
+      segments.push({
+        dimension: seg.dimension,
+        key: OTHER_BUCKET,
+        excludedKeys,
+      });
+    } else {
+      segments.push({
+        dimension: seg.dimension,
+        key: seg.key,
+      });
+    }
+  }
+
+  return { ok: true, path: segments, otherExcludedCount };
+}
+
+function firstSingleFilterString(
+  value: string | readonly string[] | boolean | undefined,
+): string | undefined {
+  if (typeof value === "string" && value !== FILTER_NONE) return value;
+  if (Array.isArray(value) && value.length === 1 && value[0] !== FILTER_NONE) {
+    return value[0];
+  }
+  return undefined;
+}
+
+function joinFilterValues(
+  value: string | readonly string[] | boolean | undefined,
+): string | undefined {
+  if (typeof value === "string" && value.length > 0) return value;
+  if (Array.isArray(value) && value.length > 0) return value.join(",");
+  return undefined;
+}
+
+/**
+ * Resolve `PlotExpenseRowsFilters` from explicit request filters if provided,
+ * otherwise infer base scope from the grand-total rollup (or ungrouped) drill.
+ */
+export function inferExpenseRowsFilters(
+  series: PlotSeriesOut,
+  siblings: readonly PlotSeriesOut[] | undefined,
+  explicitFilters?: PlotSeriesRequest["filters"],
+): PlotExpenseRowsFilters {
+  if (explicitFilters) {
+    const candidate: Record<string, unknown> = {};
+    if (explicitFilters.spendingCategoryParent !== undefined) {
+      candidate.spendingCategoryParent = explicitFilters.spendingCategoryParent;
+    }
+    if (explicitFilters.spendingCategory !== undefined) {
+      candidate.spendingCategory = explicitFilters.spendingCategory;
+    }
+    if (explicitFilters.vendor !== undefined) {
+      candidate.vendor = explicitFilters.vendor;
+    }
+    if (explicitFilters.project !== undefined) {
+      candidate.project = explicitFilters.project;
+    }
+    if (explicitFilters.costType !== undefined) {
+      candidate.costType = explicitFilters.costType;
+    }
+    if (explicitFilters.lineKind !== undefined) {
+      candidate.lineKind = explicitFilters.lineKind;
+    }
+    if (explicitFilters.includeFuture !== undefined) {
+      candidate.includeFuture = explicitFilters.includeFuture;
+    }
+    if (Object.keys(candidate).length === 0) return undefined;
+    const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  const sameRequest = siblings?.filter(
+    (candidate) => candidate.requestId === series.requestId,
+  );
+  const baseDrill =
+    sameRequest?.find(
+      (candidate) =>
+        candidate.role === "rollup" &&
+        (!candidate.path || candidate.path.length === 0) &&
+        candidate.drill?.entity === "expense",
+    )?.drill ??
+    (!series.path?.length && series.drill?.entity === "expense"
+      ? series.drill
+      : null);
+
+  const directParentSibling = sameRequest?.find(
+    (candidate) =>
+      candidate.path?.some(
+        (seg) =>
+          seg.dimension === "spendingCategory" &&
+          seg.key === DIRECT_PARENT_BUCKET,
+      ) && candidate.drill?.entity === "expense",
+  );
+
+  const candidate: Record<string, unknown> = {};
+
+  if (directParentSibling?.drill) {
+    const parentId = firstSingleFilterString(
+      directParentSibling.drill.filters.find(
+        (f) => f.id === "spendingCategoryId",
+      )?.value,
+    );
+    if (parentId) {
+      candidate.spendingCategoryParent = parentId;
+    }
+  }
+
+  if (baseDrill) {
+    const byId = new Map(baseDrill.filters.map((f) => [f.id, f.value]));
+    const catId = firstSingleFilterString(byId.get("spendingCategoryId"));
+    if (catId && !candidate.spendingCategoryParent) {
+      const groupedByCategory =
+        series.path?.some((seg) => seg.dimension === "spendingCategory") ??
+        false;
+      if (groupedByCategory) {
+        candidate.spendingCategoryParent = catId;
+      } else {
+        candidate.spendingCategory = catId;
+      }
+    }
+    const vendorId = firstSingleFilterString(byId.get("purchaseId"));
+    if (vendorId) candidate.vendor = vendorId;
+
+    const projectId = firstSingleFilterString(byId.get("projectId"));
+    if (projectId) candidate.project = projectId;
+
+    const costType = joinFilterValues(byId.get("costType"));
+    if (costType) candidate.costType = costType;
+
+    const lineKind = joinFilterValues(byId.get("lineKind"));
+    if (lineKind) candidate.lineKind = lineKind;
+
+    if (byId.get("future") !== false) {
+      candidate.includeFuture = true;
+    }
+  }
+
+  if (Object.keys(candidate).length === 0) return undefined;
+  const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function resolveShipmentCarrierScope(
+  series: PlotSeriesOut,
+  siblings: readonly PlotSeriesOut[] | undefined,
+  explicitFilters?: PlotSeriesRequest["filters"],
+):
+  | {
+      ok: true;
+      carrier?: string;
+      excludeCarriers?: string[];
+      carrierLabel: string;
+      isOther: boolean;
+      excludedCarrierCount: number;
+    }
+  | { ok: false; reason: string } {
+  const pathKey = series.path?.[0]?.key;
+  const key = pathKey ?? series.breakdownKey;
+
+  if (series.role === "rollup" || !key || key === ROLLUP_BUCKET) {
+    if (explicitFilters?.carrier) {
+      return {
+        ok: true,
+        carrier: explicitFilters.carrier,
+        carrierLabel: explicitFilters.carrier,
+        isOther: false,
+        excludedCarrierCount: 0,
+      };
+    }
+    return {
+      ok: true,
+      carrierLabel: "All carriers",
+      isOther: false,
+      excludedCarrierCount: 0,
+    };
+  }
+
+  if (series.role === "unresolved" || key === UNKNOWN_CARRIER_KEY) {
+    return {
+      ok: true,
+      carrier: UNKNOWN_CARRIER_KEY,
+      carrierLabel: series.breakdownLabel ?? "Unknown carrier",
+      isOther: false,
+      excludedCarrierCount: 0,
+    };
+  }
+
+  if (series.role === "other" || key === OTHER_BUCKET) {
+    const excluded = new Set<string>();
+    for (const candidate of siblings ?? []) {
+      if (candidate.requestId !== series.requestId) continue;
+      if (candidate.role !== "named") continue;
+      const candidateKey = candidate.path?.[0]?.key ?? candidate.breakdownKey;
+      if (
+        candidateKey &&
+        candidateKey !== OTHER_BUCKET &&
+        candidateKey !== UNKNOWN_CARRIER_KEY &&
+        candidateKey !== ROLLUP_BUCKET
+      ) {
+        excluded.add(candidateKey);
+      }
+    }
+    const excludeCarriers = [...excluded].sort((a, b) => a.localeCompare(b));
+    if (excludeCarriers.length === 0) {
+      return {
+        ok: false,
+        reason:
+          "Cannot prove which carriers are excluded from Other without the sibling carrier series from this chart. Select a named carrier instead.",
+      };
+    }
+    return {
+      ok: true,
+      carrier: OTHER_BUCKET,
+      excludeCarriers,
+      carrierLabel: series.breakdownLabel ?? "Other",
+      isOther: true,
+      excludedCarrierCount: excludeCarriers.length,
+    };
+  }
+
+  return {
+    ok: true,
+    carrier: key,
+    carrierLabel: series.breakdownLabel ?? series.label,
+    isOther: false,
+    excludedCarrierCount: 0,
+  };
+}
+
+function describeUnavailableDrillReason(series: PlotSeriesOut): string {
+  if (series.role === "other") {
+    return "Other combines the remaining groups outside the top N. A generic list filter cannot express an exact complement — select a named group or the total series to open matching records.";
+  }
+  if (
+    series.metric.startsWith("health.") ||
+    series.metric.startsWith("coaching.")
+  ) {
+    return "This measure is computed from synced health or coaching readings, so there is no browsable record list behind it.";
+  }
+  if (series.metric.startsWith("ai.")) {
+    return "This measure aggregates model usage telemetry and does not map to a single entity list.";
+  }
+  return "This slice cannot be expressed as a single filtered entity list. Select a named group or narrow the breakdown to inspect records.";
+}
+
+/**
+ * Resolve the exact evidence strategy for an inspected plot selection.
+ * Never falls back to a broader generic entity list when an exact slice
+ * (such as `Other` or delivery-cohort shipment timing) cannot be expressed.
+ */
+export function resolvePlotEvidencePlan(
+  input: ResolvePlotEvidencePlanInput,
+): PlotEvidencePlan {
+  const {
+    series,
+    bucket,
+    range,
+    windowRange,
+    granularity,
+    siblingSeries,
+    requestFilters,
+  } = input;
+  const timeBasis = describeEvidenceTimeBasis(series.metric, series.drill);
+
+  if (isExpensePlotMetric(series.metric)) {
+    const isCumulative = series.metric === "expense.spending_cumulative";
+    const windowStart = windowRange?.start ?? range.start;
+    const effectiveRange: PlotDrillRange = isCumulative
+      ? {
+          start: windowStart,
+          end: range.end >= windowStart ? range.end : windowStart,
+        }
+      : range;
+
+    const pathResult = buildExpenseRowsPath(series, siblingSeries);
+    if (!pathResult.ok) {
+      return {
+        kind: "unavailable",
+        timeBasis,
+        reason: pathResult.reason,
+      };
+    }
+
+    const scopeFilters = inferExpenseRowsFilters(
+      series,
+      siblingSeries,
+      requestFilters,
+    );
+
+    const useServerBucket = Boolean(
+      !isCumulative && bucket && granularity && windowRange,
+    );
+    const expenseInput: PlotEvidenceExpenseInputBase = {
+      metric: series.metric,
+      dateFrom: useServerBucket ? windowRange!.start : effectiveRange.start,
+      dateTo: useServerBucket ? windowRange!.end : effectiveRange.end,
+      ...(useServerBucket
+        ? { bucketKey: bucket!.key, granularity }
+        : undefined),
+      ...(scopeFilters ? { filters: scopeFilters } : undefined),
+      ...(pathResult.path ? { path: pathResult.path } : undefined),
+    };
+
+    const listUnavailableReason = series.drill
+      ? null
+      : pathResult.otherExcludedCount > 0
+        ? `Other excludes ${pathResult.otherExcludedCount} kept or reserved group${pathResult.otherExcludedCount === 1 ? "" : "s"}, which a plain Expense list filter cannot express. Inspect the exact rows above or select a named group to open in the Expense list.`
+        : "A plain Expense list filter cannot express this slice directly. Inspect the exact contributing rows above.";
+
+    return {
+      kind: "expense_rows",
+      input: expenseInput,
+      effectiveRange,
+      isCumulative,
+      cumulativeThrough: isCumulative ? effectiveRange.end : null,
+      timeBasis,
+      otherExcludedCount: pathResult.otherExcludedCount,
+      scopeFilters,
+      drill: series.drill,
+      listUnavailableReason,
+    };
+  }
+
+  const timingBasis = resolveShipmentTimingBasis(series.metric);
+  if (timingBasis) {
+    const carrierScope = resolveShipmentCarrierScope(
+      series,
+      siblingSeries,
+      requestFilters,
+    );
+    if (!carrierScope.ok) {
+      return {
+        kind: "unavailable",
+        timeBasis,
+        reason: carrierScope.reason,
+      };
+    }
+
+    return {
+      kind: "shipment_rows",
+      input: {
+        dateFrom: range.start,
+        dateTo: range.end,
+        basis: timingBasis,
+        ...(carrierScope.carrier ? { carrier: carrierScope.carrier } : {}),
+        ...(carrierScope.excludeCarriers
+          ? { excludeCarriers: carrierScope.excludeCarriers }
+          : {}),
+      },
+      basis: timingBasis,
+      unit: timingBasis === "carrier" ? "hours" : "days",
+      timeBasis,
+      carrierLabel: carrierScope.carrierLabel,
+      isOther: carrierScope.isOther,
+      excludedCarrierCount: carrierScope.excludedCarrierCount,
+      listUnavailableReason:
+        "Shipment timing cohorts group by confirmed delivery date, while the Shipment list filters by activity date. Inspect exact contributing shipments above or open any row directly.",
+    };
+  }
+
+  if (series.drill) {
+    return {
+      kind: "entity_drill",
+      drill: series.drill,
+      effectiveRange: range,
+      timeBasis,
+    };
+  }
+
+  return {
+    kind: "unavailable",
+    timeBasis,
+    reason: describeUnavailableDrillReason(series),
+  };
+}
+
+const DIMENSION_CHIP_LABELS: Record<string, string> = {
+  spendingCategory: "Category",
+  vendor: "Vendor",
+  project: "Project",
+  costType: "Cost type",
+  trade: "Trade",
+  carrier: "Carrier",
+  shipmentStatus: "Status",
+};
+
+/** Build human-readable active scope chips for expense and shipment evidence views. */
+export function describeActiveScopeChips(
+  series: PlotSeriesOut,
+  plan: PlotEvidencePlan,
+): EvidenceScopeChip[] {
+  const chips: EvidenceScopeChip[] = [];
+
+  if (plan.kind === "expense_rows") {
+    const f = plan.scopeFilters;
+    if (f?.spendingCategoryParent) {
+      chips.push({
+        key: "filter:spendingCategoryParent",
+        label: "Parent category",
+        value: f.spendingCategoryParent,
+        entityRef: {
+          entity: "spendingCategory",
+          id: f.spendingCategoryParent,
+        },
+      });
+    } else if (f?.spendingCategory) {
+      chips.push({
+        key: "filter:spendingCategory",
+        label: "Category",
+        value: f.spendingCategory,
+        entityRef: { entity: "spendingCategory", id: f.spendingCategory },
+      });
+    }
+    if (f?.vendor) {
+      chips.push({
+        key: "filter:vendor",
+        label: "Vendor",
+        value: f.vendor,
+        entityRef: { entity: "vendor", id: f.vendor },
+      });
+    }
+    if (f?.project) {
+      chips.push({
+        key: "filter:project",
+        label: "Project",
+        value: f.project,
+        entityRef: { entity: "project", id: f.project },
+      });
+    }
+    if (f?.costType) {
+      chips.push({
+        key: "filter:costType",
+        label: "Cost type",
+        value: f.costType
+          .split(",")
+          .map((part) => humanize(part.trim()))
+          .join(", "),
+      });
+    }
+    if (f?.lineKind) {
+      chips.push({
+        key: "filter:lineKind",
+        label: "Line kind",
+        value: f.lineKind
+          .split(",")
+          .map((part) => humanize(part.trim()))
+          .join(", "),
+      });
+    }
+    if (f?.includeFuture) {
+      chips.push({
+        key: "filter:includeFuture",
+        label: "Future",
+        value: "Included",
+      });
+    }
+
+    for (const seg of series.path ?? []) {
+      const label =
+        DIMENSION_CHIP_LABELS[seg.dimension] ?? humanize(seg.dimension);
+      if (seg.key === OTHER_BUCKET) {
+        const planSeg = plan.input.path?.find(
+          (p) => p.dimension === seg.dimension && p.key === OTHER_BUCKET,
+        );
+        const count = planSeg?.excludedKeys?.length ?? 0;
+        chips.push({
+          key: `path:${seg.dimension}:${seg.key}`,
+          label,
+          value:
+            count > 0
+              ? `Other (excludes ${count} ${count === 1 ? "group" : "groups"})`
+              : "Other",
+        });
+      } else if (
+        seg.dimension === "spendingCategory" &&
+        !seg.key.startsWith("__")
+      ) {
+        chips.push({
+          key: `path:${seg.dimension}:${seg.key}`,
+          label,
+          value: seg.label,
+          entityRef: { entity: "spendingCategory", id: seg.key },
+        });
+      } else if (seg.dimension === "vendor" && !seg.key.startsWith("__")) {
+        chips.push({
+          key: `path:${seg.dimension}:${seg.key}`,
+          label,
+          value: seg.label,
+          entityRef: { entity: "vendor", id: seg.key },
+        });
+      } else if (seg.dimension === "project" && !seg.key.startsWith("__")) {
+        chips.push({
+          key: `path:${seg.dimension}:${seg.key}`,
+          label,
+          value: seg.label,
+          entityRef: { entity: "project", id: seg.key },
+        });
+      } else {
+        chips.push({
+          key: `path:${seg.dimension}:${seg.key}`,
+          label,
+          value: seg.label,
+        });
+      }
+    }
+  } else if (plan.kind === "shipment_rows") {
+    const carrier = plan.input.carrier;
+    if (plan.isOther) {
+      chips.push({
+        key: "carrier:other",
+        label: "Carrier",
+        value: `Other (excludes ${plan.excludedCarrierCount} ${plan.excludedCarrierCount === 1 ? "carrier" : "carriers"})`,
+      });
+    } else if (carrier === UNKNOWN_CARRIER_KEY) {
+      chips.push({
+        key: "carrier:unknown",
+        label: "Carrier",
+        value: plan.carrierLabel,
+      });
+    } else if (carrier) {
+      chips.push({
+        key: `carrier:${carrier}`,
+        label: "Carrier",
+        value: plan.carrierLabel,
+        entityRef: { entity: "vendor", id: carrier },
+      });
+    } else {
+      chips.push({
+        key: "carrier:all",
+        label: "Carrier",
+        value: "All carriers",
+      });
+    }
+  }
+
+  return chips;
 }

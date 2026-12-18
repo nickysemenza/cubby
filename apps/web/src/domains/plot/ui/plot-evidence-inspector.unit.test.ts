@@ -1,12 +1,36 @@
+import type {
+  ProjectShortcode,
+  SpendingCategoryShortcode,
+  VendorShortcode,
+} from "@cubby/schemas/identifiers";
+import type {
+  PlotBucket,
+  PlotSeriesOut,
+  PlotSeriesRequest,
+} from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  collectExpenseOtherExcludedKeys,
   computeEvidencePageSummary,
+  describeActiveScopeChips,
+  describeEvidenceTimeBasis,
+  findRequestFiltersForSeries,
+  formatShipmentExclusionReason,
+  inferExpenseRowsFilters,
   isRightAlignedEvidenceField,
+  resolvePlotEvidencePlan,
   selectEvidenceColumns,
   stepEvidenceRowIndex,
   type EvidenceFieldCandidate,
 } from "./plot-evidence-inspector-model";
+
+const CAT_A = "CAT-2222" as SpendingCategoryShortcode;
+const CAT_B = "CAT-2223" as SpendingCategoryShortcode;
+const CAT_PARENT = "CAT-2229" as SpendingCategoryShortcode;
+const VND_A = "VND-2222" as VendorShortcode;
+const VND_B = "VND-2223" as VendorShortcode;
+const PRJ_A = "PRJ-2222" as ProjectShortcode;
 
 function field(
   overrides: Partial<EvidenceFieldCandidate> & { key: string; label: string },
@@ -18,6 +42,46 @@ function field(
     ...overrides,
   };
 }
+
+function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
+  return {
+    id: "s0",
+    requestId: "s0",
+    metric: "expense.spending_net",
+    label: "Net spend",
+    unit: "currency_cents",
+    missingPolicy: "zero",
+    aggregation: "sum",
+    role: "named",
+    rank: 0,
+    additive: true,
+    countNoun: ["expense", "expenses"],
+    semanticTone: null,
+    breakdownKey: null,
+    breakdownLabel: null,
+    emoji: null,
+    values: [1000, 2000],
+    compareValues: null,
+    total: 3000,
+    compareTotal: null,
+    count: 2,
+    drill: {
+      entity: "expense",
+      filters: [{ id: "future", value: false }],
+      supportsPivot: true,
+      dateFilterId: "date",
+    },
+    ...overrides,
+  };
+}
+
+const MARCH_BUCKET: PlotBucket = {
+  key: "2030-03",
+  label: "Mar 2030",
+  start: "2030-03-01",
+  end: "2030-03-31",
+  isPartial: false,
+};
 
 describe("plot-evidence-inspector-model", () => {
   it("selects up to maxColumns high-signal typed fields and skips identity/prose/hidden", () => {
@@ -154,5 +218,362 @@ describe("plot-evidence-inspector-model", () => {
     expect(stepEvidenceRowIndex(4, 1, 5)).toBe(4);
     expect(stepEvidenceRowIndex(2, 1, 5)).toBe(3);
     expect(stepEvidenceRowIndex(0, 1, 0)).toBeNull();
+  });
+
+  it("plans expense bucket drills with server bucketKey and granularity", () => {
+    const s = makeSeries({
+      metric: "expense.spending_credits",
+      path: [{ dimension: "spendingCategory", key: CAT_A, label: "Groceries" }],
+    });
+    const plan = resolvePlotEvidencePlan({
+      series: s,
+      bucket: MARCH_BUCKET,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+      windowRange: { start: "2030-01-01", end: "2030-06-30" },
+      granularity: "month",
+    });
+
+    expect(plan.kind).toBe("expense_rows");
+    if (plan.kind !== "expense_rows") return;
+    expect(plan.isCumulative).toBe(false);
+    expect(plan.cumulativeThrough).toBeNull();
+    expect(plan.input).toEqual({
+      metric: "expense.spending_credits",
+      dateFrom: "2030-01-01",
+      dateTo: "2030-06-30",
+      bucketKey: "2030-03",
+      granularity: "month",
+      path: [{ dimension: "spendingCategory", key: CAT_A }],
+    });
+    expect(plan.timeBasis.label).toBe("Expense date");
+  });
+
+  it("plans cumulative spending drills from window start through clicked bucket end", () => {
+    const s = makeSeries({ metric: "expense.spending_cumulative" });
+    const plan = resolvePlotEvidencePlan({
+      series: s,
+      bucket: MARCH_BUCKET,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+      windowRange: { start: "2030-01-01", end: "2030-06-30" },
+      granularity: "month",
+    });
+
+    expect(plan.kind).toBe("expense_rows");
+    if (plan.kind !== "expense_rows") return;
+    expect(plan.isCumulative).toBe(true);
+    expect(plan.cumulativeThrough).toBe("2030-03-31");
+    expect(plan.effectiveRange).toEqual({
+      start: "2030-01-01",
+      end: "2030-03-31",
+    });
+    expect(plan.input.dateFrom).toBe("2030-01-01");
+    expect(plan.input.dateTo).toBe("2030-03-31");
+    expect(plan.input.bucketKey).toBeUndefined();
+    expect(plan.input.granularity).toBeUndefined();
+    expect(plan.timeBasis.label).toBe("Expense date (cumulative)");
+  });
+
+  it("proves reproducible Other excludedKeys for multi-dimensional expense pivots and omits generic list", () => {
+    const siblings: PlotSeriesOut[] = [
+      makeSeries({
+        id: "s0:catA/vndA",
+        path: [
+          { dimension: "spendingCategory", key: CAT_A, label: "Groceries" },
+          { dimension: "vendor", key: VND_A, label: "Harbor Market" },
+        ],
+      }),
+      makeSeries({
+        id: "s0:catA/__unattributed_vendor__",
+        role: "unresolved",
+        path: [
+          { dimension: "spendingCategory", key: CAT_A, label: "Groceries" },
+          {
+            dimension: "vendor",
+            key: "__unattributed_vendor__",
+            label: "No vendor",
+          },
+        ],
+      }),
+      makeSeries({
+        id: "s0:catB/vndB",
+        path: [
+          { dimension: "spendingCategory", key: CAT_B, label: "Travel" },
+          { dimension: "vendor", key: VND_B, label: "Metro Transit" },
+        ],
+      }),
+      makeSeries({
+        id: "s0:catA/__other__",
+        role: "other",
+        drill: null,
+        path: [
+          { dimension: "spendingCategory", key: CAT_A, label: "Groceries" },
+          { dimension: "vendor", key: "__other__", label: "Other (4)" },
+        ],
+      }),
+    ];
+
+    const otherSeries = siblings[3]!;
+    const excluded = collectExpenseOtherExcludedKeys(
+      siblings,
+      "s0",
+      [{ dimension: "spendingCategory", key: CAT_A }],
+      "vendor",
+    );
+    expect(excluded).toEqual([VND_A, "__unattributed_vendor__"]);
+
+    const plan = resolvePlotEvidencePlan({
+      series: otherSeries,
+      bucket: null,
+      range: { start: "2030-01-01", end: "2030-03-31" },
+      siblingSeries: siblings,
+    });
+    expect(plan.kind).toBe("expense_rows");
+    if (plan.kind !== "expense_rows") return;
+    expect(plan.drill).toBeNull();
+    expect(plan.otherExcludedCount).toBe(2);
+    expect(plan.listUnavailableReason).toContain("excludes 2");
+    expect(plan.input.path).toEqual([
+      { dimension: "spendingCategory", key: CAT_A },
+      {
+        dimension: "vendor",
+        key: "__other__",
+        excludedKeys: [VND_A, "__unattributed_vendor__"],
+      },
+    ]);
+
+    const chips = describeActiveScopeChips(otherSeries, plan);
+    expect(chips.map((c) => `${c.label}:${c.value}`)).toEqual([
+      "Category:Groceries",
+      "Vendor:Other (excludes 2 groups)",
+    ]);
+  });
+
+  it("refuses to issue an unprovable expense Other drill when siblings are absent", () => {
+    const otherSeries = makeSeries({
+      id: "s0:__other__",
+      role: "other",
+      drill: null,
+      path: [
+        { dimension: "spendingCategory", key: "__other__", label: "Other" },
+      ],
+    });
+    const plan = resolvePlotEvidencePlan({
+      series: otherSeries,
+      bucket: null,
+      range: { start: "2030-01-01", end: "2030-03-31" },
+    });
+    expect(plan.kind).toBe("unavailable");
+    if (plan.kind !== "unavailable") return;
+    expect(plan.reason).toContain("sibling series");
+  });
+
+  it("resolves explicit request filters or falls back to rollup and direct-parent siblings", () => {
+    const requests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "cat",
+        metric: "expense.spending_net",
+        groupBy: "spendingCategory",
+        filters: {
+          spendingCategoryParent: CAT_PARENT,
+          project: PRJ_A,
+          includeFuture: true,
+        },
+      },
+    ];
+    expect(findRequestFiltersForSeries(requests, "cat")).toEqual({
+      spendingCategoryParent: CAT_PARENT,
+      project: PRJ_A,
+      includeFuture: true,
+    });
+
+    const rollup = makeSeries({
+      id: "cat:__rollup__",
+      requestId: "cat",
+      role: "rollup",
+      drill: {
+        entity: "expense",
+        filters: [
+          { id: "spendingCategoryId", value: [CAT_PARENT] },
+          { id: "projectId", value: [PRJ_A] },
+          { id: "future", value: false },
+        ],
+        supportsPivot: true,
+        dateFilterId: "date",
+      },
+    });
+    const direct = makeSeries({
+      id: "cat:__direct__",
+      requestId: "cat",
+      path: [
+        { dimension: "spendingCategory", key: "__direct__", label: "Direct" },
+      ],
+      drill: {
+        entity: "expense",
+        filters: [
+          { id: "spendingCategoryId", value: [CAT_PARENT] },
+          { id: "includeSubSpendingCategories", value: false },
+        ],
+        supportsPivot: true,
+        dateFilterId: "date",
+      },
+    });
+    const other = makeSeries({
+      id: "cat:__other__",
+      requestId: "cat",
+      role: "other",
+      drill: null,
+      path: [
+        { dimension: "spendingCategory", key: "__other__", label: "Other" },
+      ],
+    });
+
+    expect(inferExpenseRowsFilters(other, [rollup, direct, other])).toEqual({
+      spendingCategoryParent: CAT_PARENT,
+      project: PRJ_A,
+    });
+  });
+
+  it("plans shipment timing metrics for named, unknown, and reproducible Other carriers", () => {
+    const namedA = makeSeries({
+      id: "t0:vndA",
+      requestId: "t0",
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      role: "named",
+      countNoun: ["shipment", "shipments"],
+      breakdownKey: VND_A,
+      breakdownLabel: "Northbound Express",
+      path: [{ dimension: "carrier", key: VND_A, label: "Northbound Express" }],
+      drill: null,
+    });
+    const unknown = makeSeries({
+      ...namedA,
+      id: "t0:__unknown_carrier__",
+      role: "unresolved",
+      breakdownKey: "__unknown_carrier__",
+      breakdownLabel: "Unknown carrier",
+      path: [
+        {
+          dimension: "carrier",
+          key: "__unknown_carrier__",
+          label: "Unknown carrier",
+        },
+      ],
+    });
+    const other = makeSeries({
+      ...namedA,
+      id: "t0:__other__",
+      role: "other",
+      breakdownKey: "__other__",
+      breakdownLabel: "Other (3)",
+      path: [{ dimension: "carrier", key: "__other__", label: "Other (3)" }],
+    });
+
+    const otherPlan = resolvePlotEvidencePlan({
+      series: other,
+      bucket: MARCH_BUCKET,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+      siblingSeries: [namedA, unknown, other],
+    });
+    expect(otherPlan.kind).toBe("shipment_rows");
+    if (otherPlan.kind !== "shipment_rows") return;
+    expect(otherPlan.basis).toBe("order");
+    expect(otherPlan.unit).toBe("days");
+    expect(otherPlan.isOther).toBe(true);
+    expect(otherPlan.excludedCarrierCount).toBe(1);
+    expect(otherPlan.input).toEqual({
+      dateFrom: "2030-03-01",
+      dateTo: "2030-03-31",
+      basis: "order",
+      carrier: "__other__",
+      excludeCarriers: [VND_A],
+    });
+    expect(otherPlan.listUnavailableReason).toContain("delivery date");
+
+    // Without siblings, shipment Other cannot be proven and must not broaden.
+    const unprovableOther = resolvePlotEvidencePlan({
+      series: other,
+      bucket: null,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+    });
+    expect(unprovableOther.kind).toBe("unavailable");
+
+    // Verified carrier transit uses hours.
+    const carrierTransit = makeSeries({
+      ...namedA,
+      metric: "shipment.transit_p90_hours",
+      unit: "hours",
+    });
+    const carrierPlan = resolvePlotEvidencePlan({
+      series: carrierTransit,
+      bucket: null,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+    });
+    expect(carrierPlan.kind).toBe("shipment_rows");
+    if (carrierPlan.kind !== "shipment_rows") return;
+    expect(carrierPlan.basis).toBe("carrier");
+    expect(carrierPlan.unit).toBe("hours");
+  });
+
+  it("keeps shipment.count on entity drill and gives actionable reasons when drill is null", () => {
+    const countNamed = makeSeries({
+      metric: "shipment.count",
+      unit: "count",
+      countNoun: ["shipment", "shipments"],
+      drill: {
+        entity: "shipment",
+        filters: [{ id: "carrierId", value: [VND_A] }],
+        supportsPivot: true,
+        dateFilterId: "activityDate",
+      },
+    });
+    const namedPlan = resolvePlotEvidencePlan({
+      series: countNamed,
+      bucket: null,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+    });
+    expect(namedPlan.kind).toBe("entity_drill");
+    expect(namedPlan.timeBasis.label).toBe("Activity date");
+
+    const countOther = makeSeries({
+      ...countNamed,
+      role: "other",
+      drill: null,
+    });
+    const otherPlan = resolvePlotEvidencePlan({
+      series: countOther,
+      bucket: null,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+    });
+    expect(otherPlan.kind).toBe("unavailable");
+    if (otherPlan.kind !== "unavailable") return;
+    expect(otherPlan.reason).toContain("Other combines");
+
+    const healthSeries = makeSeries({
+      metric: "health.sleep_duration",
+      unit: "hours",
+      drill: null,
+    });
+    const healthPlan = resolvePlotEvidencePlan({
+      series: healthSeries,
+      bucket: null,
+      range: { start: "2030-03-01", end: "2030-03-31" },
+    });
+    expect(healthPlan.kind).toBe("unavailable");
+    if (healthPlan.kind !== "unavailable") return;
+    expect(healthPlan.reason).toContain("synced health or coaching");
+  });
+
+  it("formats shipment exclusion reasons and time bases clearly", () => {
+    expect(formatShipmentExclusionReason("missing_purchase_link")).toBe(
+      "Missing purchase link",
+    );
+    expect(formatShipmentExclusionReason("notification_only_delivery")).toBe(
+      "Notification-only delivery",
+    );
+    expect(
+      describeEvidenceTimeBasis("shipment.notice_to_delivery_p50_days").label,
+    ).toBe("Delivery date (household calendar)");
   });
 });
