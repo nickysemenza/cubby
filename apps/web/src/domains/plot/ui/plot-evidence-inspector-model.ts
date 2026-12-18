@@ -31,7 +31,7 @@ export const EVIDENCE_PAGE_SIZE = 20;
 export const SLEEP_EVIDENCE_FETCH_LIMIT = 200;
 const EVIDENCE_MAX_COLUMNS = 4;
 
-export type SleepEvidenceStageKey =
+type SleepEvidenceStageKey =
   | "asleepREM"
   | "asleepDeep"
   | "asleepCore"

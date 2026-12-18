@@ -1683,7 +1683,8 @@ function SleepAlignment({
     granularity === "day" &&
     sleepOnX !== sleepOnY && (
       <Picker
-        mode="choose"
+        mode="segmented"
+        compact
         label="Align sleep by"
         value={lag === 0 ? "wake" : lag === bedtimeLag ? "prior" : "custom"}
         options={[

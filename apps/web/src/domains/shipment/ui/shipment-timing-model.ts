@@ -947,9 +947,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * handoff. Rejects unknown/private keys, invalid date ranges, malformed carrier
  * shortcodes, and invalid `excludeCarriers` complements (fail-closed).
  */
-export function validateShippingRowsInput(
-  raw: unknown,
-): PlotShipmentRowsInput | null {
+function validateShippingRowsInput(raw: unknown): PlotShipmentRowsInput | null {
   if (!isPlainRecord(raw)) return null;
   for (const key of Object.keys(raw)) {
     if (!SHIPPING_ROWS_ALLOWED_KEYS.has(key)) return null;

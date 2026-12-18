@@ -115,7 +115,7 @@ export const EXPLORE_DATE_BASIS_LABELS: Record<ExploreDateBasis, string> = {
 };
 
 /** Proven effective request identity and filter scope for a highlighted series. */
-export interface ExploreHighlightRequestScope {
+interface ExploreHighlightRequestScope {
   requestId: string;
   metric: PlotMetricId;
   /** Effective filters on the originating request (`{}` when explicitly unfiltered). */

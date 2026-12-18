@@ -228,7 +228,6 @@ describe("PlotRelationshipView UI", () => {
         onInspectSeries={onInspectSeries}
       />,
     );
-    fireEvent.click(screen.getByLabelText("Align sleep by"));
     fireEvent.click(screen.getByText("Day before waking"));
     expect(change).toHaveBeenCalledWith(expect.objectContaining({ lag: -1 }));
 
