@@ -632,6 +632,46 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(await report()).toEqual(focused);
   });
 
+  it("preserves focused review digests for disjoint order windows and the inclusive ceiling", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Window",
+    });
+    const bank = (date: string, amountMinor: bigint) =>
+      seedBankLump({
+        accountId: account.id,
+        vendorId: vendor.id,
+        memberId: member.id,
+        merchant: vendor.name,
+        date,
+        amountMinor,
+      });
+    const expected = [];
+    for (const date of ["2025-02-01", "2026-08-01"]) {
+      const { order } = await seedItemizedOrder({
+        vendorId: vendor.id,
+        memberId: member.id,
+        orderId: "SYNTH-" + date,
+        date,
+        totalMinor: 4000n,
+      });
+      const { lump } = await bank(date, 4600n);
+      await bank(date, 4601n);
+      const focused = await findUnsettledOrdersWithBankDuplicatesDetailed(
+        ctx.db,
+        { orderPurchaseId: order.id },
+      );
+      expect(focused[0]?.item.candidates.map((c) => c.bankPurchaseIds)).toEqual(
+        [[lump.shortcode]],
+      );
+      expected.push(...focused);
+    }
+    await bank("2025-12-01", 4000n);
+    const report = await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db);
+    expect(report).toHaveLength(2);
+    expect(report).toEqual(expect.arrayContaining(expected));
+  });
+
   it("supports multi-lump subsets, overflow ambiguity, partially settled orders, and delayed forward-window charges", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
