@@ -40,13 +40,14 @@ if (import.meta.main) {
   ) {
     runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
-    const { wasmFingerprint } = await import("./wasm.ts");
+    const { wasmFingerprints } = await import("./wasm.ts");
     const keysDir = join(ROOT, ".cubby-tasks");
     mkdirSync(keysDir, { recursive: true });
+    const keys = wasmFingerprints();
     for (const artifact of ["capture-web", "wasm"] as const) {
       const key = join(keysDir, `${artifact}.key`);
       const temp = `${key}.${process.pid}`;
-      writeFileSync(temp, wasmFingerprint(artifact));
+      writeFileSync(temp, keys[artifact]);
       renameSync(temp, key);
     }
   } else if (

@@ -10,10 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vite-plus/test";
 import {
+  ROOT,
+  cargoMetadata,
+  command,
   rustFingerprint,
+  rustFingerprintForGraph,
   sourceDigest,
   sourceInputs,
 } from "./rust-fingerprint.ts";
+import { wasmFingerprints } from "./wasm.ts";
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-wasm-inputs-"));
@@ -141,4 +146,123 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   vi.stubEnv("RUSTFLAGS", "-C debuginfo=1");
   assert.notEqual(apple(), lintApple);
   assert.notEqual(wasm(), lintWasm);
+});
+
+test("shared Cargo graph matches standalone rustFingerprint and isolates crates", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-shared-graph-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const put = (path: string, value: string) =>
+    writeFileSync(join(root, path), value);
+  put(
+    "Cargo.toml",
+    '[workspace]\nresolver = "3"\nmembers = ["alpha", "beta", "shared"]\n',
+  );
+  for (const name of ["alpha", "beta", "shared"]) {
+    mkdirSync(join(root, name, "src"), { recursive: true });
+    const deps =
+      name === "shared"
+        ? ""
+        : '[dependencies]\nshared = { path = "../shared" }\n';
+    put(
+      `${name}/Cargo.toml`,
+      `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2024"\n${deps}`,
+    );
+    put(`${name}/src/lib.rs`, `pub fn ${name}() {}\n`);
+  }
+  const manifest = join(root, "Cargo.toml");
+  const rustcVersion = command("rustc", ["-vV"]);
+  const computeShared = () => {
+    const graph = cargoMetadata(manifest, [], true);
+    return {
+      alpha: rustFingerprintForGraph(
+        graph,
+        ["alpha"],
+        ["tool-v1", "a"],
+        [],
+        rustcVersion,
+      ),
+      beta: rustFingerprintForGraph(
+        graph,
+        ["beta"],
+        ["tool-v1", "b"],
+        [],
+        rustcVersion,
+      ),
+    };
+  };
+  const first = computeShared();
+  assert.equal(
+    first.alpha,
+    rustFingerprint(manifest, ["alpha"], ["tool-v1", "a"], [], [], true),
+  );
+  assert.equal(
+    first.beta,
+    rustFingerprint(manifest, ["beta"], ["tool-v1", "b"], [], [], true),
+  );
+  put("alpha/src/lib.rs", "pub fn alpha_changed() {}\n");
+  const afterAlpha = computeShared();
+  assert.notEqual(afterAlpha.alpha, first.alpha);
+  assert.equal(afterAlpha.beta, first.beta);
+  put("shared/src/lib.rs", "pub fn shared_changed() {}\n");
+  const afterShared = computeShared();
+  assert.notEqual(afterShared.alpha, afterAlpha.alpha);
+  assert.notEqual(afterShared.beta, afterAlpha.beta);
+});
+
+test("wasmFingerprints matches standalone Cargo resolution for both artifacts", (t) => {
+  const buildEnvKeys = [
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_JOBS",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+    "CARGO_PROFILE_RELEASE_LTO",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+    "CARGO_PROFILE_RELEASE_PANIC",
+    "CARGO_PROFILE_RELEASE_INCREMENTAL",
+  ] as const;
+  const savedEnv = new Map(buildEnvKeys.map((key) => [key, process.env[key]]));
+  t.onTestFinished(() => {
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const keys = wasmFingerprints();
+  const tools = [command("wasm-pack", ["--version"])];
+  try {
+    tools.push(command("wasm-opt", ["--version"]));
+  } catch {
+    tools.push("wasm-pack-managed optimizer");
+  }
+  const standaloneCaptureWeb = rustFingerprint(
+    join(ROOT, "crates/cubby-capture/Cargo.toml"),
+    ["cubby-capture"],
+    [...tools, "capture-web"],
+    ["cubby-capture/wasm"],
+    ["CARGO_TARGET_DIR"],
+    true,
+  );
+  const standaloneWasm = rustFingerprint(
+    join(ROOT, "Cargo.toml"),
+    [
+      "recipebridge",
+      "cubby-media",
+      "cubby-html",
+      "cubby-capture",
+      "recipebridge-cookbook",
+    ],
+    [...tools, "wasm"],
+    [
+      "recipebridge/wasm",
+      "cubby-media/wasm",
+      "cubby-html/wasm",
+      "cubby-capture/wasm",
+    ],
+    ["CARGO_TARGET_DIR"],
+    true,
+  );
+  assert.equal(keys["capture-web"], standaloneCaptureWeb);
+  assert.equal(keys.wasm, standaloneWasm);
+  assert.notEqual(keys["capture-web"], keys.wasm);
 });

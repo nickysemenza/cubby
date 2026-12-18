@@ -2,7 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
+import {
+  ROOT,
+  cargoMetadata,
+  command,
+  rustFingerprintForGraph,
+} from "./rust-fingerprint.ts";
 
 // Both wasm-pack and Cargo's fingerprint read these inputs.
 const WASM_BUILDS: readonly {
@@ -53,9 +58,8 @@ function applyBuildSettings() {
   });
 }
 
-/** Everything a build reads outside the checkout; tools/ensure.ts keys each cached build with it. */
-export function wasmFingerprint(artifact: WasmArtifact): string {
-  const builds = selectBuilds(artifact);
+/** Everything the WASM builds read outside the checkout; tools/ensure.ts keys each cached build with it. */
+export function wasmFingerprints(): Record<WasmArtifact, string> {
   applyBuildSettings();
   const tools = [command("wasm-pack", ["--version"])];
   try {
@@ -63,20 +67,27 @@ export function wasmFingerprint(artifact: WasmArtifact): string {
   } catch {
     tools.push("wasm-pack-managed optimizer");
   }
-  const manifest =
-    artifact === "capture-web"
-      ? join(ROOT, "crates/cubby-capture/Cargo.toml")
-      : join(ROOT, "Cargo.toml");
-  return rustFingerprint(
-    manifest,
-    builds.map(({ crate }) => crate),
-    [...tools, artifact],
-    builds.flatMap(({ crate, feature }) =>
-      feature ? [`${crate}/${feature}`] : [],
+  const features = [
+    ...new Set(
+      WASM_BUILDS.flatMap(({ crate, feature }) =>
+        feature ? [`${crate}/${feature}`] : [],
+      ),
     ),
-    ["CARGO_TARGET_DIR"],
-    true,
-  );
+  ];
+  const graph = cargoMetadata(join(ROOT, "Cargo.toml"), features, true);
+  const rustcVersion = command("rustc", ["-vV"]);
+  const fingerprint = (artifact: WasmArtifact) =>
+    rustFingerprintForGraph(
+      graph,
+      selectBuilds(artifact).map(({ crate }) => crate),
+      [...tools, artifact],
+      ["CARGO_TARGET_DIR"],
+      rustcVersion,
+    );
+  return {
+    "capture-web": fingerprint("capture-web"),
+    wasm: fingerprint("wasm"),
+  };
 }
 
 const moduleFile = ({ crate, output }: (typeof WASM_BUILDS)[number]) =>
