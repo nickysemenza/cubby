@@ -583,13 +583,17 @@ export function compactPageBundle(limits: {
    * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
    * separating distinct block/cell/link boundaries with a space.
    */
-  const walkText = (root: Element, allowCollapsed = false) => {
+  const walkText = (
+    root: Element,
+    allowCollapsed = false,
+    accept = readableElement,
+  ) => {
     let text = "";
     let lastBlock: Element | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent || !readableElement(parent, allowCollapsed)) continue;
+      if (!parent || !accept(parent, allowCollapsed)) continue;
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(BLOCK_SEPARATOR);
@@ -600,6 +604,13 @@ export function compactPageBundle(limits: {
     return text;
   };
 
+  const navigationVisible = (el: Element) =>
+    !el.closest(PRIVATE + ",[inert]") &&
+    typeof el.checkVisibility === "function" &&
+    el.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
   const focusedHeading = () => {
     // Move the same bounded, filtered walk to a visible heading. Treat the
     // hint literally. Ambiguous or missing headings keep the original view.
@@ -609,11 +620,11 @@ export function compactPageBundle(limits: {
         ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
       ].filter(
         (el) =>
-          visible(el) &&
+          navigationVisible(el) &&
           !el.closest(SITE_CHROME) &&
           !el.closest(CART_SIDEBAR) &&
           !isInSupportLinkCluster(el) &&
-          clean(walkText(el)).toLowerCase() === hint,
+          clean(walkText(el, false, navigationVisible)).toLowerCase() === hint,
       );
       if (matches.length === 1) return matches[0];
     }
@@ -854,13 +865,10 @@ export function compactPageBundle(limits: {
       )
         continue;
       if (
-        !visible(anchor) ||
+        !navigationVisible(anchor) ||
         inactiveLink(anchor) ||
-        anchor.hasAttribute("onclick") ||
-        !anchor.checkVisibility({
-          opacityProperty: true,
-          visibilityProperty: true,
-        })
+        anchor.closest("[onclick]") ||
+        LINK_ACTION.test(anchor.title)
       )
         continue;
       const rawHref = anchor.getAttribute("href");
@@ -877,7 +885,7 @@ export function compactPageBundle(limits: {
       const path = linkPath(parsed);
       if (!path) continue;
       const product = productAnchor(anchor);
-      const printed = clean(walkText(anchor));
+      const printed = clean(walkText(anchor, false, navigationVisible));
       if (LINK_ACTION.test(printed)) continue;
       const label = clean(anchor.getAttribute("aria-label"));
       const text = sliceSafe(

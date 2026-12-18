@@ -271,7 +271,7 @@ In two synthetic Luna trials the ambiguity case needed three resolutions and zer
 
 The parcel trial took 39.76 seconds with prefetch enabled. With indexed orders excluded it took 38.30 seconds, then 17.32 seconds on repeat. All three matched exactly. The middle trial lost tool diagnostics. The repeat captured four calls without errors. Host load varied. These measurements support fewer model calls on ambiguous batches, with no demonstrated parcel speedup.
 
-### Picking links on unfamiliar pages · J2
+### Picking links on unfamiliar pages · J3
 
 Six synthetic tasks asked Luna to return the observed URL or abstain. The
 fixtures covered a French purchase menu, a Japanese invoice, an order

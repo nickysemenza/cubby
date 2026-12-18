@@ -44,7 +44,11 @@ test("rereading a heading can reach links beyond the initial page budget", async
     route.fulfill({
       contentType: "text/html",
       body: `<main><h1>Overview</h1>${grid}
+      <h2 style="opacity:0">Archives</h2>
       <h2>Archives</h2>
+      <a title="Delete item" href="/dossier/23">Dossier 23</a>
+      <div onclick="return false"><a href="/dossier/24">Dossier 24</a></div>
+      <a href="/dossier/25"><span style="opacity:0">Dossier 25</span></a>
       <a data-private href="/dossier/27">Private</a>
       <a href="/dossier/28" inert>Inactive</a>
       <a href="/dossier/29">Dossier 29</a>
