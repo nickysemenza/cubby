@@ -333,6 +333,24 @@ Pi requested only the target invoice in document order (10.33 s) and
 reverse order (9.17 s). It made no request without positions (4.84 s).
 These are single local runs with simulated browser responses.
 
+A paired rerun used the same three inputs, GPT-6.3 Astra at low effort
+and a simulated browser. Both returned the expected JSON in all three
+cases. Pi followed the exact expected read sequence in all three. Codex
+CLI 0.178.0 did so in two. Without positions it requested the supplied
+history again, received a refusal and abstained. Neither opened the wrong
+invoice.
+
+| Synthetic list | Pi submit to finish | Codex including CLI startup |
+| -------------- | ------------------: | --------------------------: |
+| Document order |              9.08 s |                     17.43 s |
+| Reverse order  |              8.04 s |                     26.06 s |
+| No positions   |              6.79 s |                     14.94 s |
+
+Run the Pi cases with
+`pnpm --dir apps/web test:pi-browser:subscription -t 'selects only the requested invoice'`.
+One attempt per case and different timer boundaries leave the live speed
+target open. The Codex comparator used a local MCP fixture.
+
 ### Hosted receipt and Mail handoffs
 
 J1, J14 · The scripted model stopped after resolving the first of three

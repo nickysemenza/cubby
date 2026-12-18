@@ -26,6 +26,28 @@ test("local inspection distinguishes missing and conflicting accounts without re
     kind: "access",
     badge: false,
     accountProof: "missing",
+    accountSignals: {
+      selfLink: false,
+      accountId: false,
+      person: false,
+      identifier: false,
+    },
+  });
+  await page.setContent(
+    '<header><a rel="me" href="/members/private">Profile</a><span hidden data-account-id="private">User</span></header><main>' +
+      nav +
+      "</main>",
+  );
+  expect(await read()).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "missing",
+    accountSignals: {
+      selfLink: true,
+      accountId: false,
+      person: false,
+      identifier: false,
+    },
   });
   await page.setContent(nav);
   expect(await read()).toEqual({
@@ -38,6 +60,12 @@ test("local inspection distinguishes missing and conflicting accounts without re
     kind: "access",
     badge: false,
     accountProof: "invalid_or_conflicting",
+    accountSignals: {
+      selfLink: true,
+      accountId: true,
+      person: false,
+      identifier: false,
+    },
   });
 });
 
@@ -344,6 +372,12 @@ test("an older account grant cannot override a conflicting current profile", asy
     kind: "access",
     badge: false,
     accountProof: "legacy",
+    accountSignals: {
+      selfLink: false,
+      accountId: false,
+      person: false,
+      identifier: false,
+    },
   });
   for (const marker of [
     nav.replaceAll("customer-42", "customer-99"),

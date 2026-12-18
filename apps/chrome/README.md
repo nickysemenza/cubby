@@ -194,7 +194,10 @@ does not reset the three attempts per page or extend the approval.
   A zero count does not prove that an order is absent. On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
   marker, a change during inspection, and recognized profile sources.
-  Recognition alone does not enroll an account.
+  When generic proof is missing or conflicting, `accountSignals` shows
+  which visible markers exist in the header or navigation. These flags
+  contain no identifiers and cannot authorize an account. Recognition
+  alone does not enroll an account.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
   site access. Use **Pause** to stop browser reads temporarily. Use **Disable

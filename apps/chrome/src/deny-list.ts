@@ -204,15 +204,16 @@ const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list
- * at `listUrl`: HTTPS on the list's own store scope, no credentials, not
- * denied, and neither its path nor any query key or value (decoded up to
- * twice; malformed or still-encoded escapes fail) names an action, a sign-in,
- * a secret or an email address.
+ * at `listUrl`: HTTPS in the store scope (exact origin for observed links),
+ * with no credentials or denied URLs. Check the path, query keys and
+ * values for actions, sign-in, secrets and email addresses. Decode up to
+ * twice and reject malformed or still-encoded escapes.
  */
 export function safeOrderDetailUrl(
   rawUrl: string,
   listUrl: string,
   extraDenied: readonly string[] = [],
+  scope: "store" | "observed" = "store",
 ): boolean {
   if (!URL.canParse(rawUrl) || !URL.canParse(listUrl)) return false;
   const url = new URL(rawUrl);
@@ -224,7 +225,13 @@ export function safeOrderDetailUrl(
     url.password ||
     url.port ||
     isDeniedUrl(url.href, extraDenied) ||
-    !sameStore(url.hostname, list.hostname)
+    // The reader selects exact-origin anchors. A marketplace root has no
+    // tenant scope and must never grant access to sibling storefronts.
+    (scope === "observed"
+      ? url.origin !== list.origin ||
+        (storeSite(url.hostname) === null &&
+          !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
+      : !sameStore(url.hostname, list.hostname))
   )
     return false;
   const pathForms = decodedForms(url.pathname);

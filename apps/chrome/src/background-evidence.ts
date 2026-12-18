@@ -14,6 +14,7 @@ type DomRead =
   | {
       kind: "access";
       badge: boolean;
+      accountSignals?: DebugSnapshot["accountSignals"];
       accountProof?: DebugSnapshot["accountProof"];
     }
   | { kind: "profile"; identity: string; previousIdentity?: string }
@@ -354,12 +355,37 @@ export async function readEvidenceDocument(
       if (path) proofs.push(JSON.stringify([expected.origin, path]));
       return { proofs, originBound: !!path };
     };
+    // Local inspection only. Presence helps distinguish absent markup from
+    // conflicting evidence. These flags never establish account identity.
+    const inspectSignals = () => {
+      const present = (selector: string) =>
+        Array.from(document.querySelectorAll(selector)).some(
+          (el) =>
+            el.closest("nav,[role=navigation],header,[role=banner]") &&
+            !el.closest(
+              hidden + ",main,article,aside,footer,[role=main],[role=article]",
+            ) &&
+            el.checkVisibility({
+              opacityProperty: true,
+              visibilityProperty: true,
+            }),
+        );
+      return {
+        selfLink: present('a[rel~="me"][href]'),
+        accountId: present("[data-account-id]"),
+        person: present(
+          '[itemscope][itemtype~="https://schema.org/Person"],[itemscope][itemtype~="http://schema.org/Person"]',
+        ),
+        identifier: present('[itemprop~="identifier"]'),
+      };
+    };
     const markers = accountProofs();
     if (!markers?.proofs.length) {
       if (target.kind === "inspect_order")
         return {
           kind: "access",
           badge,
+          accountSignals: inspectSignals(),
           accountProof: markers ? "missing" : "invalid_or_conflicting",
         };
       return { kind: "refused", reason: "identity" };
@@ -385,6 +411,7 @@ export async function readEvidenceDocument(
       return {
         kind: "access",
         badge,
+        ...(!markers.originBound && { accountSignals: inspectSignals() }),
         accountProof: !stable
           ? "changed"
           : proofs.length === 2
@@ -1464,6 +1491,7 @@ export async function inspectEvidenceAccess(
         ? ("recognized" as const)
         : ("identity" as const),
       accountProof: proof,
+      ...(result.accountSignals && { accountSignals: result.accountSignals }),
     };
   }
   if (result?.kind === "access")
