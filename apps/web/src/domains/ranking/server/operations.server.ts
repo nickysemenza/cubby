@@ -3,12 +3,14 @@ import type { AuthenticatedRequestContext } from "~/server/http/request-context"
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import {
-  rankingConsensus,
-  rankingLeaderboard,
-  rankingNextMatch,
   recordRankingComparison,
   undoRankingComparison,
   type RankingActor,
+} from "./repo/comparisons";
+import {
+  rankingConsensus,
+  rankingLeaderboard,
+  rankingNextMatch,
 } from "./repo/ranking";
 
 /** The signed-in member's party; `currentParty` only ever returns a live `member` party. */

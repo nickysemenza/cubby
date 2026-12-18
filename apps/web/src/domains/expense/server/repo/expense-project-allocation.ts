@@ -1,4 +1,5 @@
 import {
+  expenseEconomicRoleSchema,
   expenseProductCategoryRemainderSchema,
   type CostType,
   type ExpenseProductCategoryRemainder,
@@ -24,7 +25,7 @@ import {
   spendingCategoryCatalogSql,
   type ExpenseSpendingCategoryResolutionDraft,
 } from "~/domains/expense/server/repo/expense-category-resolution";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam, columnArrayParam } from "~/server/db/helpers/query";
 import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 
@@ -112,12 +113,15 @@ export const expenseJointAllocationSql = (
     trades = categories,
     projects = true,
     principals = true,
+    actualVendorPrincipalsOnly = false,
   }: {
     categories?: boolean;
     productCategories?: boolean;
     trades?: boolean;
     projects?: boolean;
     principals?: boolean;
+    /** Keep planned purchases and reimbursements out of confirmed vendor shares. */
+    actualVendorPrincipalsOnly?: boolean;
   } = {},
 ): SQL => {
   const inherited = principalExpenseInheritanceSql("e", "live_purchase");
@@ -146,6 +150,7 @@ export const expenseJointAllocationSql = (
         : sql`"Expense"`
     } e
     WHERE ${notDeleted("e")} AND e."lineKind" = ${expenseLineKindSchema.enum.principal}
+    ${actualVendorPrincipalsOnly ? sql`AND ${sql.raw(actualExpenseSql("e"))} AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}` : sql``}
   ), ${
     categories
       ? sql`principal_categories AS (
