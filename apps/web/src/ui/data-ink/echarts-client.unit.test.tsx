@@ -11,6 +11,74 @@ import {
 } from "vite-plus/test";
 
 import EChartClient from "./echarts-client";
+import type {
+  EChartSpecialistKey,
+  EChartSpecialistLoader,
+} from "./echarts-specialists";
+
+function createControllableSpecialistLoader() {
+  const loaded = new Set<EChartSpecialistKey>();
+  const pending = new Map<
+    EChartSpecialistKey,
+    {
+      resolve: () => void;
+      reject: (err: Error) => void;
+      promise: Promise<void>;
+    }
+  >();
+  const loadCalls: EChartSpecialistKey[][] = [];
+
+  const loader: EChartSpecialistLoader = {
+    hasLoaded(keys) {
+      return keys.every((k) => loaded.has(k));
+    },
+    load(keys) {
+      const missing = keys.filter((k) => !loaded.has(k));
+      loadCalls.push([...missing]);
+      if (missing.length === 0) return Promise.resolve();
+      return Promise.all(
+        missing.map((key) => {
+          const existing = pending.get(key);
+          if (existing) return existing.promise;
+          let resolveLoad!: () => void;
+          let rejectLoad!: (err: Error) => void;
+          const promise = new Promise<void>((resolve, reject) => {
+            resolveLoad = () => {
+              loaded.add(key);
+              pending.delete(key);
+              resolve();
+            };
+            rejectLoad = (err: Error) => {
+              pending.delete(key);
+              reject(err);
+            };
+          });
+          pending.set(key, {
+            resolve: resolveLoad,
+            reject: rejectLoad,
+            promise,
+          });
+          return promise;
+        }),
+      ).then(() => undefined);
+    },
+  };
+
+  return {
+    loader,
+    loadCalls,
+    resolve(key: EChartSpecialistKey) {
+      const entry = pending.get(key);
+      if (!entry) throw new Error(`No pending load for ${key}`);
+      entry.resolve();
+    },
+    reject(key: EChartSpecialistKey, message = "chunk load failed") {
+      const entry = pending.get(key);
+      if (!entry) throw new Error(`No pending load for ${key}`);
+      entry.reject(new Error(message));
+    },
+  };
+}
 
 interface FakeChartInstance {
   setOption: ReturnType<typeof vi.fn>;
@@ -337,5 +405,331 @@ describe("EChartClient rendering lifecycle", () => {
     expect(focused).toEqual([2, 0]);
     expect(selected).toEqual([1]);
     expect(cleared).toBe(1);
+  });
+
+  it("keeps common canvas charts synchronous and loads specialist modules on demand before setOption without reinit", async () => {
+    const specialists = createControllableSpecialistLoader();
+    const lineOption = {
+      xAxis: { type: "category", data: ["Jan", "Feb"] },
+      yAxis: { type: "value" },
+      series: [{ type: "line", data: [1, 2] }],
+    };
+    const heatmapOption = {
+      visualMap: { min: 0, max: 10 },
+      series: [{ type: "heatmap", data: [[0, 0, 5]] }],
+    };
+    const heatmapOption2 = {
+      visualMap: { min: 0, max: 20 },
+      series: [{ type: "heatmap", data: [[0, 0, 15]] }],
+    };
+
+    const view = render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={lineOption}
+        ariaLabel="Trend"
+      />,
+    );
+
+    // Common chart: synchronous init + setOption, zero specialist loads.
+    expect(initCalls).toHaveLength(1);
+    expect(specialists.loadCalls).toEqual([]);
+    const chart = instances[0]!;
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+
+    // Switch to heatmap + visualMap: waits for specialist load before setOption, no reinit.
+    chart.setOption.mockClear();
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={heatmapOption}
+        ariaLabel="Matrix"
+      />,
+    );
+    expect(initCalls).toHaveLength(1);
+    expect(chart.setOption).not.toHaveBeenCalled();
+    expect(specialists.loadCalls).toHaveLength(1);
+    expect([...specialists.loadCalls[0]!].sort()).toEqual([
+      "heatmap",
+      "visualMap",
+    ]);
+
+    await act(async () => {
+      specialists.resolve("heatmap");
+      specialists.resolve("visualMap");
+    });
+
+    expect(initCalls).toHaveLength(1);
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
+      series: [{ type: "heatmap" }],
+    });
+
+    // Subsequent heatmap update is synchronous with no additional specialist load.
+    chart.setOption.mockClear();
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={heatmapOption2}
+        ariaLabel="Matrix"
+      />,
+    );
+    expect(initCalls).toHaveLength(1);
+    expect(specialists.loadCalls).toHaveLength(1);
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the SVG renderer specialist before initChart without reinitializing", async () => {
+    const specialists = createControllableSpecialistLoader();
+    const sparkOption = {
+      series: [{ type: "line", data: [1, 3, 2] }],
+    };
+
+    render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        renderer="svg"
+        option={sparkOption}
+        ariaLabel="Sparkline"
+      />,
+    );
+
+    expect(initCalls).toHaveLength(0);
+    expect(specialists.loadCalls).toEqual([["svg"]]);
+
+    await act(async () => {
+      specialists.resolve("svg");
+    });
+
+    expect(initCalls).toHaveLength(1);
+    expect(initCalls[0]!.opts).toEqual({
+      renderer: "svg",
+      useDirtyRect: false,
+    });
+    expect(instances[0]!.setOption).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves offscreen deferral and visibility pausing while loading specialists", async () => {
+    const io = createIntersectionObserverMock();
+    vi.stubGlobal("IntersectionObserver", io.FakeIntersectionObserver);
+    const specialists = createControllableSpecialistLoader();
+    const boxplotOption = {
+      series: [{ type: "boxplot", data: [[1, 2, 3, 4, 5]] }],
+    };
+
+    render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={boxplotOption}
+        ariaLabel="Rating distribution"
+      />,
+    );
+
+    // Offscreen: neither initChart nor specialistLoader is triggered.
+    expect(initCalls).toHaveLength(0);
+    expect(specialists.loadCalls).toEqual([]);
+
+    // Enters viewport: initializes canvas chart and begins boxplot load.
+    io.trigger(true);
+    expect(initCalls).toHaveLength(1);
+    expect(specialists.loadCalls).toEqual([["boxplot"]]);
+    const chart = instances[0]!;
+    expect(chart.setOption).not.toHaveBeenCalled();
+
+    // Document becomes hidden before boxplot finishes loading.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await act(async () => {
+      specialists.resolve("boxplot");
+    });
+    // Must not call setOption while hidden.
+    expect(chart.setOption).not.toHaveBeenCalled();
+
+    // Tab becomes visible again: flushes synchronously with already-loaded specialist, no reinit.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(initCalls).toHaveLength(1);
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
+      series: [{ type: "boxplot" }],
+    });
+  });
+
+  it("discards stale async specialist resolutions across rapid option switches and unmount", async () => {
+    const specialists = createControllableSpecialistLoader();
+    const heatmapOption = {
+      series: [{ type: "heatmap", data: [[0, 0, 1]] }],
+    };
+    const boxplotOption = {
+      series: [{ type: "boxplot", data: [[1, 2, 3, 4, 5]] }],
+    };
+    const lineOption = {
+      series: [{ type: "line", data: [10, 20] }],
+    };
+
+    const view = render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={heatmapOption}
+        ariaLabel="Race chart"
+      />,
+    );
+    const chart = instances[0]!;
+    expect(chart.setOption).not.toHaveBeenCalled();
+
+    // Switch to boxplot while heatmap is still pending.
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={boxplotOption}
+        ariaLabel="Race chart"
+      />,
+    );
+
+    // Boxplot resolves first -> renders boxplot.
+    await act(async () => {
+      specialists.resolve("boxplot");
+    });
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
+      series: [{ type: "boxplot" }],
+    });
+
+    // Stale heatmap resolves afterwards -> must be ignored.
+    await act(async () => {
+      specialists.resolve("heatmap");
+    });
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+
+    // Switch to another unloaded specialist (sankey), then immediately to common line.
+    const sankeyOption = {
+      series: [{ type: "sankey", data: [], links: [] }],
+    };
+    chart.setOption.mockClear();
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={sankeyOption}
+        ariaLabel="Race chart"
+      />,
+    );
+    expect(chart.setOption).not.toHaveBeenCalled();
+
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={lineOption}
+        ariaLabel="Race chart"
+      />,
+    );
+    // Common line renders synchronously.
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+    expect(chart.setOption.mock.calls[0]![0]).toMatchObject({
+      series: [{ type: "line" }],
+    });
+
+    // Stale sankey resolves later -> ignored.
+    await act(async () => {
+      specialists.resolve("sankey");
+    });
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+
+    // Unmount while a new specialist (treemap) is in flight -> no throw, no setOption.
+    const treemapOption = {
+      series: [{ type: "treemap", data: [] }],
+    };
+    chart.setOption.mockClear();
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={treemapOption}
+        ariaLabel="Race chart"
+      />,
+    );
+    view.unmount();
+    await act(async () => {
+      specialists.resolve("treemap");
+    });
+    expect(chart.setOption).not.toHaveBeenCalled();
+  });
+
+  it("renders an accessible fallback when a specialist fails to load and recovers cleanly without reinit", async () => {
+    const specialists = createControllableSpecialistLoader();
+    const lineOption = {
+      series: [{ type: "line", data: [1, 2, 3] }],
+    };
+    const heatmapOption = {
+      series: [{ type: "heatmap", data: [[0, 0, 4]] }],
+    };
+
+    const view = render(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={lineOption}
+        ariaLabel="Activity matrix"
+      />,
+    );
+    const chart = instances[0]!;
+    expect(chart.setOption).toHaveBeenCalledTimes(1);
+
+    // Switch to heatmap and fail its specialist chunk load.
+    chart.setOption.mockClear();
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={heatmapOption}
+        ariaLabel="Activity matrix"
+      />,
+    );
+    await act(async () => {
+      specialists.reject("heatmap", "network error");
+    });
+
+    expect(chart.setOption).not.toHaveBeenCalled();
+    const fallback = view.container.querySelector(
+      '[data-echart-fallback="specialist-error"]',
+    );
+    expect(fallback).not.toBeNull();
+    expect(fallback?.tagName).toBe("OUTPUT");
+    expect(fallback?.textContent).toContain(
+      "Activity matrix is currently unavailable.",
+    );
+
+    // Switching back to the same working lineOption clears the fallback without reinit.
+    view.rerender(
+      <EChartClient
+        initChart={initChart}
+        specialistLoader={specialists.loader}
+        option={lineOption}
+        ariaLabel="Activity matrix"
+      />,
+    );
+    expect(initCalls).toHaveLength(1);
+    expect(
+      view.container.querySelector('[data-echart-fallback="specialist-error"]'),
+    ).toBeNull();
   });
 });
