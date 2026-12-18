@@ -513,6 +513,9 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
     await expect(save).toBeEnabled();
     await options.getByLabel("Jamie").check();
     await options.getByLabel("Variant or note").fill("Sage green, medium");
+    await options
+      .getByLabel("Tags (comma-separated)")
+      .fill("outerwear, gift idea");
     await save.click();
     await expect(options.locator("#clip-result")).toContainText(
       "Saved product",
@@ -525,6 +528,7 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
       destination: "product",
       wishlistPartyId: "LPY-SYN3",
       wishlistNote: "Sage green, medium",
+      wishlistTags: ["outerwear", "gift idea"],
       canonicalUrl: PRODUCT_URL,
     });
   } finally {

@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "13972231-3377-4a64-93c1-b20e44a5751e",
+  "prevIds": [
+    "c0f3effc-a2da-49ec-8042-64a72f8bde71"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "WishlistItem",
+        "tags"
+      ],
+      "writes": [
+        "s|col|public.WishlistItem.tags",
+        "n|col|public.WishlistItem.tags",
+        "e|col|public.WishlistItem.tags"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "tags",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

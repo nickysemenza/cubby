@@ -835,6 +835,10 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
     "clip-note",
   ) as HTMLInputElement | null;
   if (clipNoteEl) clipNoteEl.value = "";
+  const clipTagsEl = document.getElementById(
+    "clip-tags",
+  ) as HTMLInputElement | null;
+  if (clipTagsEl) clipTagsEl.value = "";
   const clipResultEl = document.getElementById("clip-result");
   if (clipResultEl) {
     clipResultEl.hidden = true;
@@ -4954,6 +4958,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   clipKey = key;
   ++clipSaveSeq;
   byId<HTMLInputElement>("clip-note").value = "";
+  byId<HTMLInputElement>("clip-tags").value = "";
 
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
@@ -4968,6 +4973,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     detected.kind !== "product" ||
     (projects.length === 0 && wishlistParties.length === 0);
   byId("clip-note-row").hidden = detected.kind !== "product";
+  const clipTagsRow = byId("clip-tags-row");
+  clipTagsRow.hidden = true;
 
   const save = byId<HTMLButtonElement>("clip-save");
   const defaultSaveLabel =
@@ -4996,6 +5003,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       wishlistParties.length
     ) {
       pickerBox.hidden = false;
+      clipTagsRow.hidden = false;
       save.textContent = "Save to wishlist";
       picker(
         pickerBox,
@@ -5013,6 +5021,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       projects.length
     ) {
       pickerBox.hidden = false;
+      clipTagsRow.hidden = true;
       save.textContent = defaultSaveLabel;
       picker(pickerBox, "clip-target", projects, (value) => {
         chosen = value;
@@ -5020,6 +5029,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       });
     } else {
       pickerBox.hidden = true;
+      clipTagsRow.hidden = true;
       chosen = null;
       save.disabled = false;
       save.textContent = defaultSaveLabel;
@@ -5073,12 +5083,19 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         ? byId<HTMLInputElement>("clip-note").value.trim()
         : "";
     const parsedTargets = targetsFor(chosen);
+    const wishlistTags = parsedTargets.wishlistPartyId
+      ? byId<HTMLInputElement>("clip-tags")
+          .value.split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      : [];
     const targets: ClipTargets = {
       ...parsedTargets,
       ...(noteValue ? { note: noteValue } : {}),
       ...(parsedTargets.wishlistPartyId && noteValue
         ? { wishlistNote: noteValue }
         : {}),
+      ...(wishlistTags.length ? { wishlistTags } : {}),
     };
     clipResult.hidden = false;
     clipResult.classList.remove("problem");
