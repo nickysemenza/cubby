@@ -75,6 +75,7 @@ import {
   type ToolCategory,
 } from "./agent-tool-renderers";
 import { formatLiveTimer } from "./run-annunciator";
+import { RunTracing } from "./run-tracing";
 
 export type ToolPart = Extract<AgentConversationPart, { type: "tool" }>;
 type ReasoningPart = Extract<AgentConversationPart, { type: "reasoning" }>;
@@ -276,6 +277,7 @@ function messageMatchesFilter(
  * pills, and raw payloads demoted behind an expandable tab.
  */
 export function AgentTranscript({
+  tracing,
   runId,
   messages,
   settlements,
@@ -297,6 +299,7 @@ export function AgentTranscript({
   settlements: readonly AgentConversationSettlement[];
   live: boolean;
   generating?: boolean;
+  tracing?: AgentConversation["tracing"];
   retry?: AgentConversation["retry"];
   staleHeartbeat?: boolean;
   now?: number;
@@ -364,7 +367,7 @@ export function AgentTranscript({
   );
 
   const backoff = live && retry && retry.at > retry.from ? retry : undefined;
-  if (!backoff && messages.length === 0 && settlements.length === 0)
+  if (!tracing && !backoff && messages.length === 0 && settlements.length === 0)
     return <StatusText>No agent messages have been recorded yet.</StatusText>;
 
   const activityText = live
@@ -375,6 +378,12 @@ export function AgentTranscript({
 
   return (
     <TranscriptRun.Provider value={runId}>
+      {(tracing || runId) && (
+        <RunTracing
+          runId={runId}
+          tracing={tracing ?? { agents: [], workers: [] }}
+        />
+      )}
       <div className="relative min-w-0">
         {backoff ? (
           <output className="flex items-center gap-2 py-2 text-xs text-muted-foreground">

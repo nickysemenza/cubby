@@ -12,6 +12,7 @@ export interface CfSpan {
     context: { traceId: string; spanId: string; traceFlags: number };
   }): void;
   readonly isTraced: boolean;
+  spanContext?(): { traceId: string };
   end(): void;
 }
 

@@ -229,3 +229,56 @@ it("shows durable backoff even before the first reply and clears it on completio
   rerender(<AgentTranscript {...props} live={false} now={12000} />);
   expect(screen.queryByText(/Retry due/u)).toBeNull();
 });
+
+it("links the full Agent trace and keeps the invocation IDs separate", async () => {
+  const traceId = "ab".repeat(16);
+  const worker = "cd".repeat(16);
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  });
+  client.setQueryData(["run", "trace-gateway-logs", "RUN-TEST1"], {
+    pages: [
+      {
+        records: [
+          {
+            id: "one",
+            gatewayLogId: "synthetic-gateway-id",
+            feature: "coordinator",
+          },
+        ],
+        nextCursor: null,
+      },
+    ],
+    pageParams: [undefined],
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <AgentTranscript
+        runId="RUN-TEST1"
+        messages={[]}
+        live={false}
+        settlements={[]}
+        tracing={{
+          agents: [
+            {
+              traceId,
+              spanId: "ef".repeat(8),
+              piConversationId: "1",
+              conversationId: "synthetic-conversation",
+            },
+          ],
+          workers: [{ traceId: worker, stage: "coordinator", sampled: true }],
+        }}
+      />
+    </QueryClientProvider>,
+  );
+  expect(screen.queryByText("synthetic-gateway-id")).toBeNull();
+  fireEvent.click(screen.getByText("Cloudflare traces"));
+  expect(await screen.findByText("synthetic-gateway-id")).toBeTruthy();
+  const link = await screen.findByRole("link", { name: "Open timeline" });
+  expect(link.getAttribute("href")).toContain(
+    "/agents/cubby/traces/" + traceId + "?tab=timeline",
+  );
+  expect(screen.getByText(worker)).toBeTruthy();
+  expect(screen.getByText("synthetic-conversation")).toBeTruthy();
+});

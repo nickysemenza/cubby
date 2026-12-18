@@ -582,6 +582,7 @@ export const RunConsoleSummary: EntitySummaryComponent<"run"> = ({
               ) : null}
 
               <AgentTranscript
+                tracing={conversation?.tracing}
                 runId={run.publicId}
                 messages={messages}
                 settlements={settlements}

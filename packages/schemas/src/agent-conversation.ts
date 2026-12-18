@@ -100,6 +100,25 @@ export const agentConversationSettlementSchema = z.object({
 });
 
 export const agentConversationSchema = z.object({
+  tracing: z
+    .object({
+      agents: z.array(
+        z.object({
+          traceId: z.string().regex(/^[0-9a-f]{32}$/u),
+          spanId: z.string().regex(/^[0-9a-f]{16}$/u),
+          conversationId: z.string().optional(),
+          piConversationId: z.string().optional(),
+        }),
+      ),
+      workers: z.array(
+        z.object({
+          traceId: z.string().regex(/^[0-9a-f]{32}$/u),
+          stage: z.enum(["coordinator", "dispatch"]),
+          sampled: z.boolean(),
+        }),
+      ),
+    })
+    .optional(),
   /**
    * `absent`: no retained conversation, including a retired coordinator; it
    * does not prove the Run never executed. `idle`: nothing

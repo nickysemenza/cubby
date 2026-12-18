@@ -615,6 +615,7 @@ function TerminalAgentSurface({ run }: { run: RunDetail }) {
         <>
           <AgentOverview run={run} conversation={history.data} />
           <AgentTranscript
+            tracing={history.data.tracing}
             runId={run.publicId}
             messages={history.data.messages}
             settlements={history.data.settlements}
@@ -723,6 +724,7 @@ function ActiveAgentSurface({ run }: { run: RunDetail }) {
       ) : null}
       <AgentOverview run={run} conversation={agent.conversation} />
       <AgentTranscript
+        tracing={agent.conversation?.tracing}
         runId={run.publicId}
         messages={messages}
         settlements={agent.conversation?.settlements ?? []}
@@ -951,6 +953,7 @@ function BrowserRepairRunWorkspace({ run }: { run: RunDetail }) {
       />
       {messages.length || settlements.length ? (
         <AgentTranscript
+          tracing={conversation?.tracing}
           runId={run.publicId}
           messages={messages}
           settlements={settlements}
