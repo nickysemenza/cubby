@@ -33,7 +33,6 @@ import { formatDuration } from "~/lib/format-duration";
 import {
   formatCount,
   formatAiCost as formatUsageCost,
-  formatAiCostSubtotal,
 } from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { DateDisplay } from "~/ui/data-ink/date-display";
@@ -184,9 +183,14 @@ function savingsBreakdown(totals: UsageTotals): string {
 }
 
 function unpricedDetail(unpriced: number, totals: UsageTotals): string {
-  return totals.failedWithoutUsageCount > 0
-    ? `${unpriced} calls unpriced · ${totals.failedWithoutUsageCount} failed without usage`
-    : `${unpriced} calls unpriced`;
+  const known =
+    unpriced > 0 && unpriced < totals.calls ? "Known subtotal · " : "";
+  return (
+    known +
+    (totals.failedWithoutUsageCount > 0
+      ? `${unpriced} calls unpriced · ${totals.failedWithoutUsageCount} failed without usage`
+      : `${unpriced} calls unpriced`)
+  );
 }
 
 /** Exported for the UUID-boundary regression test; not part of the page's public surface. */
@@ -870,10 +874,10 @@ function UsageSummary({
               label: "Charged cost",
               icon: MoneyIcon,
               money: true,
-              value: formatAiCostSubtotal(
-                totals.chargedCost,
-                totals.chargedUnpricedCount,
-                totals.calls,
+              value: formatUsageCost(
+                totals.calls > 0 && totals.chargedUnpricedCount === totals.calls
+                  ? null
+                  : totals.chargedCost,
               ),
               context: unpricedDetail(totals.chargedUnpricedCount, totals),
             },
@@ -882,10 +886,11 @@ function UsageSummary({
               label: "Standard cost",
               icon: ProductCategoryIcon,
               money: true,
-              value: formatAiCostSubtotal(
-                totals.standardCost,
-                totals.standardUnpricedCount,
-                totals.calls,
+              value: formatUsageCost(
+                totals.calls > 0 &&
+                  totals.standardUnpricedCount === totals.calls
+                  ? null
+                  : totals.standardCost,
               ),
               context: unpricedDetail(totals.standardUnpricedCount, totals),
             },

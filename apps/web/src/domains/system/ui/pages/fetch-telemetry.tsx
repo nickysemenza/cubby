@@ -164,13 +164,13 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
   const budgetPeriods = history.map(({ day }) => day);
   return (
     <SeriesCursorProvider periods={periods}>
-      <div className="grid min-w-0 gap-3 lg:grid-cols-[2fr_minmax(0,1fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         {summary.dailyOutcomes ? (
           <FetchOutcomes summary={summary} periods={periods} />
         ) : null}
         <section
           aria-label="Browser budget burn"
-          className="grid content-start gap-3 rounded-sheet border border-border bg-card p-3"
+          className="grid min-w-0 grid-cols-1 content-start gap-3 rounded-sheet border border-border bg-card p-3"
         >
           <Eyebrow as="h3">Browser budget burn</Eyebrow>
           <p className="font-mono text-xs text-muted-foreground">

@@ -49,7 +49,7 @@ export function InfraPage() {
       bodyGutter="standard"
     >
       <Stack gap="lg">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex max-w-full min-w-0 items-center gap-2 overflow-x-auto">
           <Picker
             mode="segmented"
             label="Infra view"

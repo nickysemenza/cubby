@@ -376,6 +376,14 @@ export function runOverview(
       );
     },
   );
+  // A stored Run can predate the current plan, or carry dynamic sweep steps.
+  // Keep those measured rows visible even if their declaration no longer exists.
+  const declared = new Set(steps.map((step) => step.key));
+  for (const step of detail.steps) {
+    if (step.startedAt && !declared.has(step.key)) {
+      steps.push(stepView(detail.purpose, step, primary, now, detail.status));
+    }
+  }
   const moving = steps.findIndex((step) =>
     ["running", "waiting", "paused", "failed"].includes(step.phase),
   );
