@@ -4,10 +4,14 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 
 import { executePlotQuery, getPlotCatalog } from "./engine";
 import { executePlotEvents } from "./events";
+import { executePlotExpenseRows } from "./expense-rows";
+import { executePlotOutings } from "./outings";
 import { executePlotShipmentRows } from "./shipment-rows";
 import { executePlotSparklines } from "./sparklines";
 
 export const plotHandlers = implementOperationDomain(plotContract, {
+  outings: executePlotOutings,
+  expenseRows: executePlotExpenseRows,
   events: executePlotEvents,
   shipmentRows: executePlotShipmentRows,
   sparklines: executePlotSparklines,

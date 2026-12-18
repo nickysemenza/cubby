@@ -2,12 +2,14 @@ import type { CoachingOverviewOut } from "@cubby/schemas/coaching";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
+import { testShortcode } from "@cubby/schemas/testing";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { readDailyHealthQuantity } from "~/domains/health/server/repo/archive";
 import { summarizeAiUsage } from "~/server/ai/repo/ai-usage";
 import { createDatabase } from "~/server/db/database-runtime";
+import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery, trimLeadingEmptyBuckets } from "./engine";
@@ -562,4 +564,48 @@ it("budgets grouped values across both periods before loading a source", async (
     ),
   ).rejects.toThrow("fewer groups");
   expect(loadCoachingOverview).not.toHaveBeenCalled();
+});
+
+it("keeps denied formula inputs separate from another member's visible series", async () => {
+  const denied = testShortcode("ledgerParty", "denied");
+  const allowed = testShortcode("ledgerParty", "allowed");
+  const output = await executePlotQuery(
+    { actorContext: { channel: "web" } } as AuthenticatedOperationContext,
+    {
+      dateFrom: "2026-01-01",
+      dateTo: "2026-01-01",
+      granularity: "day",
+      compare: "none",
+      series: [
+        {
+          seriesKey: "a",
+          metric: "coaching.scale_weight",
+          filters: { member: allowed },
+        },
+        {
+          seriesKey: "b",
+          metric: "coaching.scale_weight",
+          filters: { member: denied },
+        },
+      ],
+      formulas: ["a", "b"].map((requestId) => ({
+        id: "copy-" + requestId,
+        label: "Scale",
+        expression: { nodes: [{ op: "ref", requestId }] },
+      })),
+    },
+    {
+      loadCoachingOverview: async (_, input) => {
+        if (input.memberId === denied)
+          throw createAppError("HOUSEHOLD_MEMBER_REQUIRED", "Member required");
+        return {
+          series: [{ date: "2026-01-01", scaleWeightKg: 70 }],
+        } as unknown as CoachingOverviewOut;
+      },
+    },
+  );
+  expect(output.series).toHaveLength(1);
+  expect(output.formulas?.[0]?.values[0]).toBeGreaterThan(0);
+  expect(output.formulas?.[1]?.formula.reasonCode).toBe("denied_dependency");
+  expect(output.formulas?.[1]?.values).toEqual([null]);
 });

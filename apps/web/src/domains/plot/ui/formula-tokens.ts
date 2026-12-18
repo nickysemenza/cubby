@@ -499,7 +499,8 @@ export function compileTokensToExpression(
     if (tok.kind === "fn") {
       cursor += 1;
       let inputIdx: number;
-      if (peek()?.kind === "paren" && peek()?.side === "open") {
+      const open = peek();
+      if (open?.kind === "paren" && open.side === "open") {
         cursor += 1;
         inputIdx = parseExpr();
         const close = peek();

@@ -1,4 +1,5 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import { plotExpenseRowsInputSchema } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,7 +7,6 @@ import {
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
 
-import { plotExpenseRowsInputSchema } from "../../../../../../packages/schemas/src/plot-expense-rows";
 import {
   buildExpenseDrillTarget,
   explainExpenseContributionDrill,

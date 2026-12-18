@@ -1,3 +1,9 @@
+import {
+  plotExpenseRowsInputSchema,
+  type PlotExpenseContributionRow,
+  type PlotExpenseRowsInput,
+  type PlotExpenseRowsOutput,
+} from "@cubby/schemas/plot";
 import { and, asc, desc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -13,12 +19,6 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, purchase, vendor } from "~/server/db/schema";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-import {
-  plotExpenseRowsInputSchema,
-  type PlotExpenseContributionRow,
-  type PlotExpenseRowsInput,
-  type PlotExpenseRowsOutput,
-} from "../../../../../../packages/schemas/src/plot-expense-rows";
 import {
   explainExpenseContributionDrill,
   type ExpensePlotDimension,

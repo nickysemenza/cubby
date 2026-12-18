@@ -618,7 +618,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["spendingCategory", "vendor", "project", "costType"],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -638,7 +644,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: ["spendingCategory", "vendor", "project"],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -679,7 +691,13 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     countNoun: ["expense", "expenses"],
     entity: "expense",
     supportedGranularities: ["day", "week", "month"],
-    supportedGroupBys: [],
+    supportedGroupBys: [
+      "spendingCategory",
+      "vendor",
+      "project",
+      "costType",
+      "trade",
+    ],
     supportedFilters: FINANCE_FILTERS,
     requiresHealthAccess: false,
     supportsCompare: true,
@@ -1402,3 +1420,7 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
     series: [{ metric: "ai.charged_cost", groupBy: "aiFeature", topN: 7 }],
   },
 ];
+
+export * from "./plot-outings";
+
+export * from "./plot-expense-rows";

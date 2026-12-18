@@ -1,6 +1,10 @@
 import {
   plotCatalogInputSchema,
   plotCatalogOutputSchema,
+  plotOutingsInputSchema,
+  plotOutingsOutputSchema,
+  plotExpenseRowsInputSchema,
+  plotExpenseRowsOutputSchema,
   plotEventsInputSchema,
   plotEventsOutputSchema,
   plotShipmentRowsInputSchema,
@@ -44,6 +48,36 @@ export const plotContract = defineContract(
         tags: [["spendingCategory"], ["ledgerParty"]],
         profile: "live-status",
       },
+    }),
+    outings: query({
+      input: plotOutingsInputSchema,
+      output: plotOutingsOutputSchema,
+      description:
+        "Read attendance, artist and place history, taste comparisons, spending and collection overlap for the selected dates.",
+      cache: {
+        tags: [
+          ["outing"],
+          ["artist"],
+          ["place"],
+          ["ranking"],
+          ["expense"],
+          ["project"],
+          ["purchase"],
+          ["spendingCategory"],
+          ["product"],
+          ["productCategory"],
+          ["inventory"],
+          ["ledgerParty"],
+        ],
+        profile: "live-status",
+      },
+    }),
+    expenseRows: query({
+      input: plotExpenseRowsInputSchema,
+      output: plotExpenseRowsOutputSchema,
+      description:
+        "Inspect signed expense allocations or distinct receipts behind a spending selection. Allocated cents and full receipt cents have different scopes.",
+      cache: { tags: [...metricTags], profile: "live-status" },
     }),
     shipmentRows: query({
       input: plotShipmentRowsInputSchema,
