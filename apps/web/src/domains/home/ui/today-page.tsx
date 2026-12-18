@@ -1,6 +1,7 @@
-import { Link } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 
 import { TodayNutrition } from "~/domains/meal/ui/daily-nutrition";
+import { installFeatures } from "~/domains/registry";
 import { Page } from "~/entity/page/page";
 import { formatCalendarDay } from "~/lib/date-format";
 import { VisibleContent } from "~/lib/hooks/visible-content";
@@ -29,7 +30,7 @@ import { WorkStatusLine } from "./work-status-line";
  * 1000px of pane, and below that it follows the first. The page's one filled
  * action is the first Needs-you answer.
  */
-export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
+function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
   return (
     <Page variant="bare" layout="contained" canvas>
       <header className="flex flex-col gap-1.5 pt-2 md:pt-3">
@@ -91,4 +92,14 @@ export function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
       </div>
     </Page>
   );
+}
+
+const homeRoute = getRouteApi("/");
+
+export function HomeRoutePage() {
+  // Home sits outside `_authenticated`, which otherwise installs the feature
+  // registry its pickers read; idempotent.
+  installFeatures();
+  const { asOf } = homeRoute.useLoaderData();
+  return <TodayPage asOf={asOf} />;
 }

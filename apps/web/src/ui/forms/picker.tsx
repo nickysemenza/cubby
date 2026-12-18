@@ -24,7 +24,13 @@ import { Spinner } from "~/ui/primitives/spinner";
 import { ToggleGroup, ToggleGroupItem } from "~/ui/primitives/toggle-group";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
-import type { ComboboxItem, PickerChip, PickerTone } from "./combobox-types";
+import type {
+  ComboboxItem,
+  PickerChip,
+  PickerRecordSource,
+  PickerTone,
+} from "./combobox-types";
+export type { PickerRecordSource };
 import { compositeInputProps, inputFrameClassName } from "./input-frame";
 import { type PickerOption, pickerOptionItem } from "./picker-option";
 import { PickerVisual } from "./picker-visual";
@@ -113,16 +119,6 @@ interface PickerCommonProps<TId extends string> {
  * prefix a typed code is checked against, and the hook that resolves selected
  * codes to their rows. Fixed for a picker's lifetime.
  */
-export interface PickerRecordSource {
-  noun: string;
-  codeType: string;
-  codePrefix: string;
-  useSelectedItems(
-    ids: readonly string[],
-    known: readonly ComboboxItem[],
-  ): ComboboxItem[];
-}
-
 /** A record-valued picker: the value is the whole selected row. */
 interface PickerRecordProps<TId extends string> {
   multiple?: false;

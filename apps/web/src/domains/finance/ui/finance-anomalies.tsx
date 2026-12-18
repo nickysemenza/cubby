@@ -24,7 +24,7 @@ import {
   useSparklines,
 } from "./spending-sparks";
 
-export const financeAnomaliesQueryOptions = () =>
+const financeAnomaliesQueryOptions = () =>
   observability.financeAnomalies.queryOptions({});
 
 /**

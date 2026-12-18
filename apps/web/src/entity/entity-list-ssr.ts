@@ -18,7 +18,7 @@ import {
 } from "./entity-list/list-read-demand";
 import type { ListSearch } from "./entity-list/list-slot-types";
 import { resolveListView } from "./entity-list/resolve-list-view";
-import { getEntityFilters } from "./filter-manifest";
+import { getEntityFilters } from "./filter-specs";
 import {
   decodeFilters,
   encodeFilters,

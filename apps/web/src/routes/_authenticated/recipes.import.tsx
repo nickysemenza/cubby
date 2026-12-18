@@ -1,8 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { CookbookImport } from "~/domains/recipe/ui/cookbook-import";
-import { Page } from "~/entity/page/page";
+import { RecipeImportPage } from "#web/route-page/recipe/ui/pages/recipe-import-page";
 import { pageTitle } from "~/lib/page-title";
 
 const searchSchema = z.object({
@@ -14,16 +13,6 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/_authenticated/recipes/import")({
   validateSearch: searchSchema,
-  component: ImportPage,
+  component: RecipeImportPage,
   head: () => ({ meta: [{ title: pageTitle("Import recipes") }] }),
 });
-
-function ImportPage() {
-  const { from } = Route.useSearch();
-
-  return (
-    <Page variant="list" title="Import recipes">
-      <CookbookImport loadCookbookId={from} />
-    </Page>
-  );
-}

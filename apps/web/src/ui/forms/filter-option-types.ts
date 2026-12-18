@@ -1,4 +1,4 @@
-import type { PickerRecordSource } from "~/ui/forms/picker";
+import type { PickerRecordSource } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 export interface DeferredFilterOptionSource {

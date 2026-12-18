@@ -168,11 +168,82 @@ const fieldControls = shareSchema(<V extends z.ZodType>(value: V) =>
   ]),
 );
 
+type FieldProvenance = z.output<typeof fieldProvenance>;
+type FieldEmptyReason = z.output<typeof fieldEmptyReason>;
+
+type FieldAssignmentValue<T> =
+  | { kind: "inherit" }
+  | { kind: "none" }
+  | { kind: "value"; value: T; ownership: { kind: "record" } };
+
+type FieldDecisionValue<T> = {
+  outcome:
+    | { kind: "value"; value: T }
+    | { kind: "empty"; reason: FieldEmptyReason };
+  provenance: FieldProvenance | null;
+};
+
+type FieldResultValue<T> =
+  | { kind: "missing" }
+  | { kind: "live"; decision: FieldDecisionValue<T> }
+  | {
+      kind: "cached";
+      decision: FieldDecisionValue<T>;
+      computedAt: string;
+      freshness: "fresh" | "stale";
+    };
+
+type FieldResetPreviewValue<T> =
+  | { kind: "not_loaded" }
+  | {
+      kind: "ready";
+      result:
+        | { kind: "live"; decision: FieldDecisionValue<T> }
+        | {
+            kind: "cached";
+            decision: FieldDecisionValue<T>;
+            computedAt: string;
+            freshness: "fresh";
+          };
+    };
+
+type FieldControlsValue<T> =
+  | { kind: "readonly"; reason: "computed" | "allocated" | "not_allowed" }
+  | {
+      kind: "editable";
+      canSetNone: boolean;
+      canConfirm: boolean;
+      reset:
+        | { kind: "unavailable" }
+        | { kind: "available"; preview: FieldResetPreviewValue<T> };
+    };
+
+type FieldEnvelopeValue<SVal, VVal> = {
+  current: {
+    assignment: FieldAssignmentValue<SVal> | null;
+    controls: FieldControlsValue<VVal>;
+  };
+  result: FieldResultValue<VVal>;
+};
+
+type ComputedFieldEnvelopeValue<VVal> = {
+  current: {
+    assignment: null;
+    controls: {
+      kind: "readonly";
+      reason: "computed" | "allocated" | "not_allowed";
+    };
+  };
+  result: FieldResultValue<VVal>;
+};
+
 /** Current assignment and controls must never be reconstructed from a cache. */
 export const fieldEnvelope = <S extends z.ZodType, V extends z.ZodType>(
   stored: S,
   effective: V,
-) =>
+): z.ZodType<
+  FieldEnvelopeValue<NonNullable<z.output<S>>, NonNullable<z.output<V>>>
+> =>
   z.object({
     current: z.object({
       assignment: fieldAssignment(stored).nullable(),
@@ -182,7 +253,9 @@ export const fieldEnvelope = <S extends z.ZodType, V extends z.ZodType>(
   });
 
 /** Computed fields expose no fictitious assignment or edit capability. */
-export const computedFieldEnvelope = <V extends z.ZodType>(effective: V) =>
+export const computedFieldEnvelope = <V extends z.ZodType>(
+  effective: V,
+): z.ZodType<ComputedFieldEnvelopeValue<NonNullable<z.output<V>>>> =>
   z.object({
     current: z.object({
       assignment: z.null(),
@@ -248,8 +321,15 @@ type EnvelopedReadFields<
 > = {
   [K in keyof ReadFields & keyof Stored]: ReadFields[K] extends z.ZodType
     ? Stored[K] extends z.ZodType
-      ? ReturnType<typeof fieldEnvelope<Stored[K], ReadFields[K]>>
-      : ReturnType<typeof computedFieldEnvelope<ReadFields[K]>>
+      ? z.ZodType<
+          FieldEnvelopeValue<
+            NonNullable<z.output<Stored[K]>>,
+            NonNullable<z.output<ReadFields[K]>>
+          >
+        >
+      : z.ZodType<
+          ComputedFieldEnvelopeValue<NonNullable<z.output<ReadFields[K]>>>
+        >
     : never;
 };
 
@@ -307,13 +387,12 @@ export function withFieldEnvelopes<
       [
         K in keyof PublicReadOutput<S, Public> & keyof Stored
       ]: Stored[K] extends z.ZodType
-        ? FieldEnvelope<Stored[K], z.ZodType<PublicReadOutput<S, Public>[K]>>
-        : z.output<
-            ReturnType<
-              typeof computedFieldEnvelope<
-                z.ZodType<PublicReadOutput<S, Public>[K]>
-              >
-            >
+        ? FieldEnvelopeValue<
+            NonNullable<z.output<Stored[K]>>,
+            NonNullable<PublicReadOutput<S, Public>[K]>
+          >
+        : ComputedFieldEnvelopeValue<
+            NonNullable<PublicReadOutput<S, Public>[K]>
           >;
     };
   }
@@ -348,9 +427,10 @@ export function withFieldEnvelopes(
   return z.object({ ...ordinaryFields, fields: z.object(fields) });
 }
 
-export type FieldEnvelope<S extends z.ZodType, V extends z.ZodType> = z.output<
-  ReturnType<typeof fieldEnvelope<S, V>>
->;
+export type FieldEnvelope<
+  S extends z.ZodType,
+  V extends z.ZodType,
+> = FieldEnvelopeValue<NonNullable<z.output<S>>, NonNullable<z.output<V>>>;
 
 const readableFieldEnvelope = fieldEnvelope(z.unknown(), z.unknown());
 export type ReadableFieldEnvelope = z.output<typeof readableFieldEnvelope>;

@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { InfraPage } from "#web/route-page/system/ui/pages/infra-page";
-import { executionMetricsQueryOptions } from "~/domains/system/ui/execution-metrics";
 import {
   AI_USAGE_DEFAULT_DAYS,
   infraSearchSchema,
@@ -20,7 +19,9 @@ export const Route = createFileRoute("/_authenticated/system/infra")({
     const { queryClient } = context;
     switch (deps.view ?? "execution") {
       case "execution":
-        void queryClient.prefetchQuery(executionMetricsQueryOptions());
+        void queryClient.prefetchQuery(
+          ai.executionMetrics.queryOptions(undefined),
+        );
         return;
       case "database":
         void queryClient.prefetchQuery(ai.dbMetrics.queryOptions(undefined));

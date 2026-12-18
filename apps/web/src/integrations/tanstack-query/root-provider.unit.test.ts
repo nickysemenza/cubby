@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { seedEditorTestMetadata } from "#web/tests/editor-metadata.fixtures.ts";
-import * as errorDetails from "~/ui/primitives/error-details";
+import * as errorToast from "~/ui/primitives/error-toast";
 
 import { entityRipple, ripple } from "./cache-tags";
 import { matchesTags } from "./operation-cache";
@@ -163,7 +163,7 @@ describe("root QueryCache toast policy", () => {
 
   it("suppresses error toasts for unobserved prefetches while toasting observed and imperative failures", async () => {
     const toastSpy = vi
-      .spyOn(errorDetails, "showErrorToast")
+      .spyOn(errorToast, "showErrorToast")
       .mockImplementation(() => undefined);
     const { queryClient } = getContext();
     const error = new Error("Synthetic pool timeout");

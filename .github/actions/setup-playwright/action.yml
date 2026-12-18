@@ -1,5 +1,18 @@
 name: Setup Playwright Chromium
 description: Restore or install exact Chromium in a user-independent workspace cache
+inputs:
+  workspace:
+    description: Workspace directory owning @playwright/test
+    required: false
+    default: apps/web
+  package:
+    description: pnpm workspace filter for playwright install
+    required: false
+    default: "@cubby/web"
+  browser-mode:
+    description: Chromium installation mode (only-shell or no-shell)
+    required: false
+    default: only-shell
 runs:
   using: composite
   steps:
@@ -9,15 +22,15 @@ runs:
     - name: Resolve installed Playwright version
       id: playwright
       shell: bash
-      working-directory: apps/web
+      working-directory: ${{ inputs.workspace }}
       run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
     - name: Cache the exact Playwright browser
       id: browser-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: playwright/.cache/ms-playwright
-        key: playwright-workspace-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium
+        key: playwright-workspace-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-chromium${{ inputs.browser-mode == 'no-shell' && '-full' || '' }}
     - name: Install exact Playwright browser
       if: steps.browser-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: pnpm --filter @cubby/web exec playwright install --only-shell chromium
+      run: pnpm --filter ${{ inputs.package }} exec playwright install --${{ inputs.browser-mode }} chromium

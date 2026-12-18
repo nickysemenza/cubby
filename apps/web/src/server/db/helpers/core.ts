@@ -303,9 +303,7 @@ export const isTransaction = (
  * Detects if the input is already a DrizzleTransaction and returns it,
  * otherwise resolves the Database handle's repository client.
  */
-export const unwrapDb = (
-  db: Database | DrizzleTransaction,
-): DrizzleClient | DrizzleTransaction => {
+export const unwrapDb = (db: Database | DrizzleTransaction): DrizzleClient => {
   return isTransaction(db) ? db : getDb(db);
 };
 

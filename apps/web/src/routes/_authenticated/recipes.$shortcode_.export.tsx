@@ -4,11 +4,10 @@ import {
   stripSearchParams,
 } from "@tanstack/react-router";
 
+import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";
 import { RecipeExportPage } from "#web/route-page/recipe/ui/pages/recipe-export-page";
 import { entityDetailFor } from "~/entity/entity-detail";
-import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { pageTitle } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 import { recipeExportSearchSchema } from "./-recipe-export-search";
 

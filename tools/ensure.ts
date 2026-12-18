@@ -4,32 +4,348 @@
 // command running inside a task skips this, because the graph already ran the
 // task's prerequisites.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+  type ArtifactStampSpec,
+  verifyArtifactStamp,
+  writeArtifactStamp,
+} from "./lib/artifact-stamp.ts";
 import { spawnToExit } from "./lib/run.ts";
 import { ROOT } from "./rust-fingerprint.ts";
+import { CAPTURE_WEB_MODULE_FILE, WASM_MODULE_FILES } from "./wasm.ts";
 
 const usage =
   "Usage: ensure.ts web | generate [--force] | wasm [--keys|--build|--validate] | capture-web [--build] | apple-ffi [--build|--bindgen-fingerprint] | safari-extension";
+
+const TASKS_DIR = join(ROOT, ".cubby-tasks");
+const WASM_ROOTS_FILE = join(TASKS_DIR, "wasm-roots.json");
+const WEB_READY_STAMP = join(TASKS_DIR, "web-ready.json");
+const CAPTURE_WEB_READY_STAMP = join(TASKS_DIR, "capture-web-ready.json");
+
+const NOISE_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "target",
+  ".cloudflare",
+  ".wrangler",
+  ".tanstack",
+  ".vinxi",
+  "dist",
+  "dist-ssr",
+  "coverage",
+  "test-results",
+  "playwright-report",
+  "blob-report",
+  ".e2e",
+  ".bundle-cache",
+  ".vitest",
+  "artifacts",
+  ".impeccable",
+  ".claude",
+  ".DS_Store",
+]);
+
+const CARGO_PRUNE_DIRS = new Set([
+  "target",
+  ".git",
+  "node_modules",
+  ".claude",
+  ".DS_Store",
+]);
+
+const CARGO_PRUNE_FILES = new Set(["Cargo.lock", ".DS_Store"]);
+
+const RUST_ENV_PATTERNS = [/^(?:CARGO_|RUST|WASM_|CC$|CFLAGS$|AR$)/u];
+const RUST_ENV_EXCLUDE = new Set(["RUST_LOG", "CARGO_TARGET_DIR"]);
+const WASM_EXECUTABLES = ["rustc", "wasm-pack", "wasm-opt", "cargo"] as const;
+
+const isNoiseDir = (name: string) =>
+  NOISE_DIRS.has(name) || name.startsWith(".lint-fixture-");
+
+const isNonSourceTestFile = (name: string) =>
+  name === ".DS_Store" ||
+  name.startsWith(".lint-fixture-") ||
+  /\.(?:test|spec|stories|fixtures|live-eval)\.[^.]+$/u.test(name);
+
+const PNPM_NODE_OPTIONS_HOOK =
+  /--import=data:text\/javascript,\S*isEntryPointUnknownToEsm\S*/gu;
+
+export function normalizeEnsureEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const raw = env.NODE_OPTIONS;
+  if (!raw || !raw.includes("isEntryPointUnknownToEsm")) return env;
+  const cleaned = raw.replace(PNPM_NODE_OPTIONS_HOOK, "").trim();
+  const next = { ...env };
+  if (cleaned) next.NODE_OPTIONS = cleaned;
+  else delete next.NODE_OPTIONS;
+  return next;
+}
+
+function cargoConfigFiles(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const directories = new Set<string>([
+    env.CARGO_HOME ?? join(homedir(), ".cargo"),
+  ]);
+  for (let current = root; ; current = dirname(current)) {
+    directories.add(join(current, ".cargo"));
+    if (dirname(current) === current) break;
+  }
+  const files: string[] = [];
+  for (const directory of [...directories].sort()) {
+    files.push(join(directory, "config"), join(directory, "config.toml"));
+  }
+  return files;
+}
+
+function readExternalCargoRoots(
+  rootsFile: string,
+  root: string,
+): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(rootsFile, "utf8"));
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.every((entry) => typeof entry === "string")
+    ) {
+      return null;
+    }
+    const cratesPrefix = `${resolve(root, "crates")}/`;
+    const cratesRoot = resolve(root, "crates");
+    return parsed
+      .map((entry) => resolve(entry))
+      .filter(
+        (entry) => entry !== cratesRoot && !entry.startsWith(cratesPrefix),
+      )
+      .sort();
+  } catch {
+    return null;
+  }
+}
+
+function cargoTrees(root: string, externalRoots: readonly string[]) {
+  const roots = [join(root, "crates"), ...externalRoots];
+  return roots.map((treeRoot) => ({
+    root: treeRoot,
+    skipDirs: CARGO_PRUNE_DIRS,
+    skipFile: (name: string) => CARGO_PRUNE_FILES.has(name),
+  }));
+}
+
+export function buildPrepareWebStampSpec(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): ArtifactStampSpec | null {
+  const tasksDir = join(root, ".cubby-tasks");
+  const rootsFile = join(tasksDir, "wasm-roots.json");
+  const externalRoots = readExternalCargoRoots(rootsFile, root);
+  if (externalRoots === null) return null;
+  const wasmModules =
+    root === ROOT
+      ? WASM_MODULE_FILES
+      : WASM_MODULE_FILES.map((file) =>
+          join(root, file.slice(ROOT.length + 1)),
+        );
+  return {
+    scope: "prepare-web",
+    repoRoot: root,
+    envNames: [
+      "CI",
+      "ImageVersion",
+      "TZ",
+      "LANG",
+      "LC_ALL",
+      "NODE_OPTIONS",
+      "CARGO_HOME",
+    ],
+    envPatterns: RUST_ENV_PATTERNS,
+    envExclude: RUST_ENV_EXCLUDE,
+    executables: WASM_EXECUTABLES,
+    optionalFiles: [
+      join(root, ".nvmrc"),
+      join(root, "rust-toolchain.toml"),
+      ...cargoConfigFiles(root, env),
+    ],
+    requiredFiles: [
+      join(root, "package.json"),
+      join(root, "pnpm-lock.yaml"),
+      join(root, "vite.config.ts"),
+      join(root, "Cargo.toml"),
+      join(root, "apps/web/package.json"),
+      join(root, "apps/web/tsconfig.json"),
+      join(root, "packages/schemas/package.json"),
+      join(tasksDir, "contracts.json"),
+      join(tasksDir, "capture-web.key"),
+      join(tasksDir, "wasm.key"),
+      rootsFile,
+      join(root, "apps/web/src/routeTree.gen.ts"),
+      join(
+        root,
+        "apps/web/src/server/ai/policy/prompts/purchase-import-prompt-text.gen.ts",
+      ),
+      join(root, "apps/web/src/server/generated/playbooks.gen.ts"),
+      ...wasmModules,
+    ],
+    trees: [
+      {
+        root: join(root, "apps/web/generator"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "apps/web/src"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "packages/schemas/src"),
+        skipDir: isNoiseDir,
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, "packages/wasm"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      {
+        root: join(root, "tools"),
+        skipDir: (name) => isNoiseDir(name) || name === "oxlint",
+        skipFile: isNonSourceTestFile,
+      },
+      {
+        root: join(root, ".agents/skills"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      {
+        root: join(root, "docs/guide"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      {
+        root: join(root, "apps/apple/CubbyKit/Sources"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      {
+        root: join(root, "apps/apple/Generated"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      ...cargoTrees(root, externalRoots),
+    ],
+  };
+}
+
+export function buildCaptureWebStampSpec(
+  root = ROOT,
+  env: NodeJS.ProcessEnv = process.env,
+): ArtifactStampSpec | null {
+  const tasksDir = join(root, ".cubby-tasks");
+  const rootsFile = join(tasksDir, "wasm-roots.json");
+  const externalRoots = readExternalCargoRoots(rootsFile, root);
+  if (externalRoots === null) return null;
+  const captureModule =
+    root === ROOT
+      ? CAPTURE_WEB_MODULE_FILE
+      : join(root, CAPTURE_WEB_MODULE_FILE.slice(ROOT.length + 1));
+  return {
+    scope: "capture-web",
+    repoRoot: root,
+    envNames: ["CARGO_HOME"],
+    envPatterns: RUST_ENV_PATTERNS,
+    envExclude: RUST_ENV_EXCLUDE,
+    executables: WASM_EXECUTABLES,
+    optionalFiles: [
+      join(root, "rust-toolchain.toml"),
+      ...cargoConfigFiles(root, env),
+    ],
+    requiredFiles: [
+      join(root, "vite.config.ts"),
+      join(root, "Cargo.toml"),
+      join(root, "tools/ensure.ts"),
+      join(root, "tools/wasm.ts"),
+      join(root, "tools/rust-fingerprint.ts"),
+      join(root, "tools/lib/tree-digest.ts"),
+      join(root, "tools/lib/artifact-stamp.ts"),
+      join(tasksDir, "capture-web.key"),
+      rootsFile,
+      captureModule,
+      join(root, "packages/wasm/capture-web/cubby_capture.js"),
+    ],
+    trees: [
+      {
+        root: join(root, "packages/wasm/capture-web"),
+        skipDir: isNoiseDir,
+        skipFile: (name) => name === ".DS_Store",
+      },
+      ...cargoTrees(root, externalRoots),
+    ],
+  };
+}
+
+function stampConfigForTarget(name: string): {
+  stampPath: string;
+  buildSpec: () => ArtifactStampSpec | null;
+} | null {
+  if (name === "prepare-web") {
+    return {
+      stampPath: WEB_READY_STAMP,
+      buildSpec: () => buildPrepareWebStampSpec(ROOT, process.env),
+    };
+  }
+  if (name === "capture-web") {
+    return {
+      stampPath: CAPTURE_WEB_READY_STAMP,
+      buildSpec: () => buildCaptureWebStampSpec(ROOT, process.env),
+    };
+  }
+  return null;
+}
 
 async function runTarget(name: string, force = false) {
   if (process.env.CUBBY_TASK) return false;
   // Two simultaneous Vite Task restores can unpack over the same snapshot
   // or WASM file. Serialize direct callers in this checkout only.
   const { default: lockfile } = await import("proper-lockfile");
-  const directory = join(ROOT, ".cubby-tasks");
-  mkdirSync(directory, { recursive: true });
-  const release = await lockfile.lock(directory, {
-    lockfilePath: join(directory, "prepare.lock"),
+  mkdirSync(TASKS_DIR, { recursive: true });
+  const release = await lockfile.lock(TASKS_DIR, {
+    lockfilePath: join(TASKS_DIR, "prepare.lock"),
     retries: { forever: true, minTimeout: 50, maxTimeout: 500 },
   });
   try {
+    const stampConfig = stampConfigForTarget(name);
+    const stampEnv = normalizeEnsureEnv(process.env);
+    if (stampConfig && !force && !process.env.CUBBY_FRESH) {
+      const spec = stampConfig.buildSpec();
+      if (spec && verifyArtifactStamp(stampConfig.stampPath, spec, stampEnv)) {
+        return true;
+      }
+    }
+    if (name === "contracts") {
+      rmSync(WEB_READY_STAMP, { force: true });
+    }
     const status = await spawnToExit(
       join(ROOT, "node_modules/.bin/vp"),
       ["run", ...(force ? ["--no-cache"] : []), name],
       { cwd: ROOT, stdio: "inherit" },
     );
     if (status !== 0) throw new Error(`vp run ${name} exited with ${status}`);
+    if (stampConfig) {
+      const spec = stampConfig.buildSpec();
+      if (spec) writeArtifactStamp(stampConfig.stampPath, spec, stampEnv);
+      else rmSync(stampConfig.stampPath, { force: true });
+    }
     return true;
   } finally {
     await release();
@@ -41,6 +357,17 @@ export async function prepareWebArtifacts(
 ) {
   if (marker && process.env[marker] !== undefined) return;
   if ((await runTarget("prepare-web")) && marker) process.env[marker] = "1";
+}
+
+function writeAtomicIfChanged(path: string, content: string) {
+  try {
+    if (readFileSync(path, "utf8") === content) return;
+  } catch {
+    // Missing or unreadable — write fresh.
+  }
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, content);
+  renameSync(temp, path);
 }
 
 if (import.meta.main) {
@@ -55,16 +382,13 @@ if (import.meta.main) {
   ) {
     await runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
-    const { wasmFingerprints } = await import("./wasm.ts");
-    const keysDir = join(ROOT, ".cubby-tasks");
-    mkdirSync(keysDir, { recursive: true });
-    const keys = await wasmFingerprints();
+    const { wasmArtifactKeys } = await import("./wasm.ts");
+    mkdirSync(TASKS_DIR, { recursive: true });
+    const { keys, localRoots } = await wasmArtifactKeys();
     for (const artifact of ["capture-web", "wasm"] as const) {
-      const key = join(keysDir, `${artifact}.key`);
-      const temp = `${key}.${process.pid}`;
-      writeFileSync(temp, keys[artifact]);
-      renameSync(temp, key);
+      writeAtomicIfChanged(join(TASKS_DIR, `${artifact}.key`), keys[artifact]);
     }
+    writeAtomicIfChanged(WASM_ROOTS_FILE, `${JSON.stringify(localRoots)}\n`);
   } else if (
     (target === "wasm" &&
       (mode === undefined || mode === "--build" || mode === "--validate")) ||

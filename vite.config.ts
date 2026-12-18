@@ -347,7 +347,7 @@ function wasm(key: string, outputs: string[]) {
     input: [
       `.cubby-tasks/${key}.key`,
       "tools/{ensure,wasm,rust-fingerprint}.ts",
-      "tools/lib/tree-digest.ts",
+      "tools/lib/{tree-digest,artifact-stamp}.ts",
       "packages/wasm/*.{js,json}",
     ],
     output: outputs.map((name) => `packages/wasm/${name}/**`),
@@ -375,7 +375,7 @@ export default defineConfig({
             "pnpm-lock.yaml",
             ".nvmrc",
             ...noise,
-            "!**/*.gen.{ts,json}",
+            "!**/*.gen.{ts,tsx,json}",
             "!apps/web/src/routes/_authenticated/*generated*/**",
             "!.cubby-tasks/contracts.json",
           ],

@@ -243,8 +243,18 @@ export const domainLayersRule = defineRule({
         return;
       const source = sourceNode.value;
       if (
-        source.startsWith("#web/route-page/") &&
+        (source.startsWith("#web/route-page/") ||
+          source.startsWith("#web/generated-route-page/") ||
+          source === "#web/route-registry") &&
         !filename.startsWith(`${SRC}routes/`)
+      ) {
+        context.report({ node, messageId: "routePage" });
+        return;
+      }
+      if (
+        source === "#web/route-chrome" &&
+        !filename.startsWith(`${SRC}routes/`) &&
+        filename !== `${SRC}router.tsx`
       ) {
         context.report({ node, messageId: "routePage" });
         return;

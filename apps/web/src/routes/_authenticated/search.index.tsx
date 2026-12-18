@@ -2,8 +2,7 @@ import { searchTypeSchema } from "@cubby/schemas/search-types";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { SearchPage } from "~/domains/search/ui/search-page";
-import { Page } from "~/entity/page/page";
+import { SearchRoutePage } from "#web/route-page/search/ui/pages/search-route-page";
 import { pageTitle } from "~/lib/page-title";
 import { urlStringParam } from "~/lib/search-params";
 
@@ -17,15 +16,6 @@ const searchDefaults = { q: undefined, type: undefined } as const;
 export const Route = createFileRoute("/_authenticated/search/")({
   validateSearch: searchSchema,
   search: { middlewares: [stripSearchParams(searchDefaults)] },
-  component: SearchPageRoute,
+  component: SearchRoutePage,
   head: () => ({ meta: [{ title: pageTitle("Search") }] }),
 });
-
-function SearchPageRoute() {
-  const search = Route.useSearch();
-  return (
-    <Page variant="list" title="Search">
-      <SearchPage query={search.q} type={search.type ?? "all"} />
-    </Page>
-  );
-}

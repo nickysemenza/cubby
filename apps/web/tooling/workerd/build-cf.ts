@@ -16,6 +16,7 @@ import { runOrThrow } from "cubby/tooling/run";
 import { walkFiles } from "cubby/tooling/tree-digest";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
 import { checkServerClosure } from "../checks/check-server-closure.ts";
+import { clearPreviewBuildStamp } from "../dev/preview-build-stamp.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
 
 const execFileAsync = promisify(execFile);
@@ -131,6 +132,7 @@ async function prepareSentrySourcemaps(): Promise<void> {
 async function buildCloudflare() {
   // Prepare before clearing the previous build. Vite shares the same marker.
   await prepareWebArtifacts("CUBBY_VITE_ENSURED");
+  clearPreviewBuildStamp(webRoot);
   rmSync(path.join(webRoot, ".cloudflare/output"), {
     recursive: true,
     force: true,

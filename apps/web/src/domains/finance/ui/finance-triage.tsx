@@ -2,7 +2,7 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
-import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -31,7 +31,6 @@ import {
 import { Page } from "~/entity/page/page";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { sourceTransactionRecord } from "~/integrations/tanstack-query/generated/domains/sourceTransactionRecord.gen";
-import { standingRules } from "~/integrations/tanstack-query/generated/domains/standingRules.gen";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
@@ -57,16 +56,6 @@ const LIVE_STATUSES = new Set(["running", "pending", "queued"]);
 const DRAIN_BUDGET_MICROS = 2_000_000;
 
 const microsToDollars = (micros: number) => micros / 1_000_000;
-
-/** The page's first-screen reads, started by the route loader. */
-export function prefetchFinanceTriage(queryClient: QueryClient) {
-  return Promise.allSettled([
-    queryClient.prefetchQuery(needsYouTriageQueryOptions(CLUSTER_LIMIT)),
-    queryClient.prefetchQuery(
-      standingRules.list.queryOptions({ domain: "finance" }),
-    ),
-  ]);
-}
 
 function Section({
   id,

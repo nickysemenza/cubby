@@ -13,7 +13,7 @@ import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { computeDualCost } from "~/lib/quantity-presentation";
 import { toggleInSet } from "~/lib/toggle-in-set";
-import { showErrorToast } from "~/ui/primitives/error-details";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 
 import { getDefaultShoppingRange } from "./meal-search";
 import {

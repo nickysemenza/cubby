@@ -21,13 +21,13 @@ import type {
   DependencyMetadataSlice,
   EntityMetadataBundle,
 } from "~/entity/model/metadata-types";
-import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
+import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 
 const readEntityMetadata = createIsomorphicFn()
   .server(async (entity: Entity): Promise<EntityMetadataBundle> => {
     const [{ loadEntityMetadata }] = await Promise.all([
       import("~/server/entity-kernel/metadata/read.boundary"),
-      ensureEntityWebPlugin(entity),
+      preloadEntityWebPlugin(entity),
       // Server-rendered attribute glyphs must match the hydrated ones.
       loadEntityAttributeIcons(entity),
     ]);

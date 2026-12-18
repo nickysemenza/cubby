@@ -97,6 +97,7 @@ jobs:
               - 'packages/design-tokens/{brand,orchard}.css'
               - 'packages/schemas/src/identifier-fields.ts'
               - 'packages/wasm/**'
+              - '.github/actions/setup-playwright/**'
               - '.github/workflows/ci.yaml'
             purchase:
               - 'apps/web/src/domains/purchase-import/server/**'
@@ -287,20 +288,32 @@ jobs:
     permissions: *cache-writer
     env:
       VP_REMOTE_CACHE: *publish-cache
-    name: Chrome capture
+    name: Chrome capture (${{ matrix.shard }}/3)
     needs: plan
     if: needs.plan.outputs.chrome == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
         with:
+          workspace-filter: "cubby @cubby/chrome..."
           wasm: toolchain
       # The headless shell used in web shards cannot load extensions.
-      - run: pnpm --dir apps/chrome test:ci
+      - uses: ./.github/actions/setup-playwright
+        with:
+          workspace: apps/chrome
+          package: "@cubby/chrome"
+          browser-mode: no-shell
+      - name: Build and test Chrome capture
+        run: pnpm --dir apps/chrome test --shard=${{ matrix.shard }}/3
       # Verify the Safari extension web bundle on Linux without waking a macOS runner.
       - name: Build Safari extension bundle
+        if: matrix.shard == 1
         run: pnpm run safari-extension
 
   rust:

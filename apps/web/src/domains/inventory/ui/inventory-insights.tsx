@@ -1,4 +1,5 @@
 import { HierarchySunburst } from "~/domains/product-category/ui/hierarchy-view";
+import { Page } from "~/entity/page/page";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Grid } from "~/ui/surfaces/grid";
@@ -12,7 +13,7 @@ import { StockCohorts } from "./stock-cohorts";
  * (products per category and owned items per location). Each top branch
  * takes its own hue, and a legend names every hue with its count.
  */
-export function InventoryInsights() {
+function InventoryInsights() {
   return (
     <Stack gap="md">
       <StockCohorts />
@@ -44,5 +45,13 @@ export function InventoryInsights() {
         </Section>
       </Grid>
     </Stack>
+  );
+}
+
+export function InventoryInsightsPage() {
+  return (
+    <Page variant="list" title="Inventory insights" layout="full">
+      <InventoryInsights />
+    </Page>
   );
 }

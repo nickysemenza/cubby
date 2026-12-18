@@ -2,6 +2,7 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { groupBy } from "es-toolkit";
 import { useEffect, useState } from "react";
 
+import { Page } from "~/entity/page/page";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import {
   DisclosureBody,
@@ -74,7 +75,7 @@ function DocsNavigation({ activeSlug }: { activeSlug?: string }) {
  * Two-pane docs shell. Folders from the repo's docs tree can be expanded
  * independently, and the current folder opens on direct navigation.
  */
-export function DocsLayout() {
+function DocsLayout() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const currentSlug = pathname.split("/").at(-1);
 
@@ -101,5 +102,13 @@ export function DocsLayout() {
         <Outlet />
       </div>
     </div>
+  );
+}
+
+export function DocsLayoutPage() {
+  return (
+    <Page variant="list" title="Documentation">
+      <DocsLayout />
+    </Page>
   );
 }
