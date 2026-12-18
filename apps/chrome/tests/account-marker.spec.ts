@@ -218,6 +218,66 @@ for (const origin of ["https://www.amazon.com", "https://www.ebay.com"]) {
   );
 }
 
+test("a matching older marker cannot displace the enrolled origin and path", async ({
+  page,
+}) => {
+  const origin = "https://www.ebay.com";
+  const url = origin + "/orders";
+  const previous =
+    '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
+  const orders =
+    '<main><h1>Orders</h1><a href="/orders/SO-4567">Order #SO-4567</a></main>';
+  await page.route("**/*", (route) =>
+    route.fulfill({ contentType: "text/html", body: nav + orders }),
+  );
+  await page.goto(url);
+  const read = (target: object) =>
+    page.evaluate(
+      `(${readEvidenceDocument.toString()})("${url}",${JSON.stringify(target)})`,
+    );
+  const identity = await digest(origin);
+  const enrollment = { kind: "enroll_order", accountIdentityDigest: identity };
+  const target = {
+    kind: "missing_order",
+    orderNumber: "SO-4567",
+    page: 1,
+    history: { origin, key: await sha256Hex(url) },
+    vendorAccount: "VACCT-2ABC",
+    accountIdentityDigest: identity,
+  };
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity,
+  });
+  expect(await read({ ...target, accountIdentityDigest: undefined })).toEqual({
+    kind: "refused",
+    reason: "identity",
+  });
+  await page.setContent(previous + nav + orders);
+  expect(await read(target)).toMatchObject({
+    kind: "order",
+    identity,
+    orderFound: true,
+  });
+  expect(await read(enrollment)).toEqual({ kind: "profile", identity });
+  const legacy = await sha256Hex("ebay:customer-42");
+  expect(
+    await read({ ...target, accountIdentityDigest: legacy }),
+  ).toMatchObject({ kind: "order", identity: legacy, orderFound: true });
+  for (const markup of [
+    previous,
+    previous + nav.replace("/members/", "/different/"),
+    previous + nav.replaceAll("customer-42", "customer-99"),
+  ]) {
+    await page.setContent(markup + orders);
+    expect(await read(target)).toEqual({ kind: "refused", reason: "identity" });
+    expect(await read(enrollment)).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+  }
+});
+
 test("an older account grant cannot override a conflicting current profile", async ({
   page,
 }) => {
@@ -233,6 +293,13 @@ test("an older account grant cannot override a conflicting current profile", asy
     );
   const identity = await sha256Hex("ebay:customer-42");
   expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity: await digest(new URL(url).origin),
+    previousIdentity: identity,
+  });
+  expect(
+    await read({ kind: "enroll_order", accountIdentityDigest: identity }),
+  ).toEqual({
     kind: "profile",
     identity,
   });

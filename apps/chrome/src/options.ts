@@ -967,18 +967,29 @@ async function proveOrderHistory(
     message.textContent = changed;
     return;
   }
+  const proofRequest = {
+    kind: "enroll_order" as const,
+    ...(existing
+      ? { accountIdentityDigest: existing.accountIdentityDigest }
+      : {}),
+  };
   const [proof] = await chrome.scripting
     .executeScript({
       target: { tabId },
       func: readEvidenceDocument,
-      args: [target.historyUrl, { kind: "enroll_order" }],
+      args: [target.historyUrl, proofRequest],
     })
     .catch(() => []);
   if (proof?.result?.kind !== "profile") {
-    message.textContent = "Couldn’t verify the signed-in account.";
+    message.textContent =
+      existing &&
+      proof?.result?.kind === "refused" &&
+      proof.result.reason === "identity"
+        ? "Sign in to the original store account to resume."
+        : "Couldn’t verify the signed-in account.";
     return;
   }
-  const accountIdentityDigest = proof.result.identity;
+  const { identity: accountIdentityDigest, previousIdentity } = proof.result;
   if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
     message.textContent = "Sign in to the original store account to resume.";
     return;
@@ -1027,15 +1038,17 @@ async function proveOrderHistory(
         .executeScript({
           target: { tabId, documentIds: [proof.documentId] },
           func: readEvidenceDocument,
-          args: [target.historyUrl, { kind: "enroll_order" }],
+          args: [target.historyUrl, proofRequest],
         })
         .catch(() => []);
       return (
         latest?.result?.kind === "profile" &&
         latest.result.identity === accountIdentityDigest &&
+        latest.result.previousIdentity === previousIdentity &&
         (await unchanged(await readState()))
       );
     },
+    previousIdentity,
   );
   message.textContent = {
     updated: existing

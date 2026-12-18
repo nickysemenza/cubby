@@ -3154,6 +3154,10 @@ export async function runAgentCommands(
           const claim = evidence.data.claim;
           if (discover && !resumeParcel && !checkHistory && !claim)
             await chrome.storage.local.set({ [lastKey]: Date.now() });
+          // A regular poll may already own the continuation. A valid empty
+          // reply ends this click without erasing acknowledged page reports.
+          if (!claim && resumeHistory)
+            return { kind: "no_continuation" as const };
           if (!claim) return;
           if (
             checkHistory &&
@@ -3188,6 +3192,7 @@ export async function runAgentCommands(
         throw new Error("Order history continuation unconfirmed");
       break;
     }
+    if (next.kind === "no_continuation") break;
     if (next.kind === "command") {
       if (next.acknowledged) {
         reported += 1;

@@ -11,7 +11,7 @@ export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 
 type DomRead =
   | { kind: "access"; badge: boolean }
-  | { kind: "profile"; identity: string }
+  | { kind: "profile"; identity: string; previousIdentity?: string }
   | {
       kind: "order";
       identity: string;
@@ -33,7 +33,7 @@ export async function readEvidenceDocument(
   expectedUrl: string,
   target:
     | BrowserEvidenceTarget
-    | { kind: "enroll_order" }
+    | { kind: "enroll_order"; accountIdentityDigest?: string }
     | { kind: "inspect_access" },
   allowReceipt = false,
   allowDisclosure = false,
@@ -241,46 +241,64 @@ export async function readEvidenceDocument(
       }
       return ids;
     };
-    // Match existing grants without changing their digest. A known host
-    // with no previous marker uses the same proof as any other origin.
-    // Ambiguous identities never fall through to a different proof.
-    const accountProof = () => {
+    // Both designs can be visible during a store rollout. Check them for
+    // conflicts first. A saved grant must still prove its exact original
+    // binding, including the full path for an origin-bound enrollment.
+    const accountProofs = () => {
       const paths = accountMarkers();
       if (!paths || paths.size > 1) return;
       const [path] = paths;
+      const proofs: string[] = [];
       if (previousNamespace) {
         const ids = previousAccountIds();
         if (ids.size > 1) return;
         const [id] = ids;
         if (id) {
-          // During a navigation redesign both account markers can coexist.
-          // Retain the enrolled digest only when their identifiers agree.
           if (path && path.split("/").at(-1) !== id) return;
-          return previousNamespace + ":" + id;
+          proofs.push(previousNamespace + ":" + id);
         }
       }
-      if (path) return JSON.stringify([expected.origin, path]);
+      if (path) proofs.push(JSON.stringify([expected.origin, path]));
+      return proofs;
     };
-    const proof = accountProof();
-    if (!proof) return { kind: "refused", reason: "identity" };
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(proof),
+    const proofs = accountProofs();
+    if (!proofs?.length) return { kind: "refused", reason: "identity" };
+    const digests = await Promise.all(
+      proofs.map(async (proof) => {
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(proof),
+        );
+        return [...new Uint8Array(digest)]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+      }),
     );
-    const identity = [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
+    // Prefer the origin-bound proof for new enrollments. The old digest
+    // is only for checking duplicates locally, never for a second grant.
+    const identity =
+      target.kind === "enroll_order" &&
+      target.accountIdentityDigest === undefined
+        ? digests.at(-1)
+        : target.accountIdentityDigest;
     if (
-      (target.kind === "missing_order" &&
-        identity !== target.accountIdentityDigest) ||
-      accountProof() !== proof
+      !identity ||
+      !digests.includes(identity) ||
+      JSON.stringify(accountProofs()) !== JSON.stringify(proofs)
     )
       return { kind: "refused", reason: "identity" };
 
-    if (target.kind === "enroll_order") return { kind: "profile", identity };
+    if (target.kind === "enroll_order")
+      return {
+        kind: "profile",
+        identity,
+        ...(!target.accountIdentityDigest && digests.length === 2
+          ? { previousIdentity: digests[0] }
+          : {}),
+      };
     const orderNumber = target.orderNumber;
     const readReceipt = (history: Element): Receipt | undefined => {
       const record = (value: unknown) =>
