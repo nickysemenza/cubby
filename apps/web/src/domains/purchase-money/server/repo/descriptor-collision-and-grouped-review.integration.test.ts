@@ -38,8 +38,11 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityIdentity } from "~/server/db/retained-tables";
 import {
   auditLog,
+  decision,
+  decisionCurrentState,
   entityAttachment,
   expense,
+  expenseAttribution,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
@@ -1695,5 +1698,511 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       "upload_evidence",
       "keep_distinct",
     ]);
+  });
+
+  it("downgrades prior confirmsMerchant: true on explicit false and sets confirmsMerchant: false on anchored full-order attachment with unmatched merchant (P1 #4)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Supply Depot",
+    });
+    const portalVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Checkout Portal",
+    });
+
+    // (1) Existing allocation with confirmsMerchant: true downgraded to false
+    // when explicit confirmsMerchant: false is written via applyFinancialSettlementAllocation
+    // (policy enforces false for a portal merchant that matches another Vendor).
+    const { order: orderA } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-DOWNGRADE-100",
+      date: "2026-12-01",
+      totalMinor: 8500n,
+    });
+    const portalTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: portalVendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-02",
+      postedDate: "2026-12-02",
+      amount: 8500n,
+    });
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId: orderA.id,
+        transactionId: portalTx.id,
+        amountMinor: 8500n,
+        confirmsMerchant: true,
+      },
+    ]);
+
+    const downgraded = await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          portalTx.shortcode,
+        ),
+        priorAllocations: [
+          {
+            purchaseId: parseShortcodeFor("purchase", orderA.shortcode),
+            amount: 85,
+            confirmsMerchant: true,
+          },
+        ],
+        allocations: [
+          {
+            purchaseId: parseShortcodeFor("purchase", orderA.shortcode),
+            amount: 85,
+            confirmsMerchant: false,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(downgraded.allocations[0]?.confirmsMerchant).toBe(false);
+    const [storedDowngraded] = await getDb(ctx.db)
+      .select({
+        confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, portalTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(storedDowngraded?.confirmsMerchant).toBe(false);
+
+    // (2) Anchored full-order bank attachment with an unmatched merchant
+    // descriptor (resolved to vendor via assignment decision, anchored via
+    // rawDescription order reference) MUST write confirmsMerchant: false.
+    const { order: anchoredOrder } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-ANCHOR-9001",
+      date: "2026-12-03",
+      totalMinor: 6400n,
+    });
+    const anchoredObsId = randomUUID();
+    const anchoredCandidate: ExtractedOrderCandidate = {
+      merchant: vendor.name,
+      orderId: "SYN-ANCHOR-9001",
+      orderedAt: "2026-12-03",
+      currency: "USD",
+      printedGrandTotal: 64,
+      payments: [],
+      lines: [
+        {
+          title: "Synthetic anchored item",
+          amount: 64,
+          lineKind: "principal",
+        },
+      ],
+    };
+    const anchoredObs = {
+      id: anchoredObsId,
+      vendorId: vendor.id,
+      orderKey: "SYN-ANCHOR-9001",
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:anchored-full-order-9001",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      purchaseId: anchoredOrder.id,
+      extraction: { status: "ready" as const, candidate: anchoredCandidate },
+    };
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ...anchoredObs,
+        checksum: "a".repeat(64),
+        contentFingerprint: "a".repeat(64),
+        productBindings: [],
+        factKeys: [
+          `row:SourceOrderObservation:${anchoredObsId}`,
+          ...orderObservationFactKeys(anchoredObs),
+        ],
+      });
+    const anchoredTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: "Unmatched Third Party Processor",
+      rawDescription: "POS PURCHASE ORDER # SYN-ANCHOR-9001",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-04",
+      postedDate: "2026-12-04",
+      amount: 6400n,
+    });
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `financialTransaction:${anchoredTx.id}`,
+        slot: "vendorId",
+        field: "vendorId",
+        kind: "set",
+        value: vendor.id,
+        other: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+    const anchorRes = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: anchoredTx.id },
+      { actor: ctx.actor },
+    );
+    expect(anchorRes).toMatchObject({
+      kind: "allocated_existing",
+      purchaseId: anchoredOrder.id,
+    });
+    const [anchoredAlloc] = await getDb(ctx.db)
+      .select({
+        confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, anchoredTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(anchoredAlloc?.confirmsMerchant).toBe(false);
+
+    // (3) Newly created bank Purchase for an unmatched merchant resolved via
+    // assignment decision MUST also route through policy -> confirmsMerchant: false.
+    const unanchoredTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: "Unmatched Processor New Charge",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-12-05",
+      postedDate: "2026-12-05",
+      amount: 3200n,
+    });
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        channel: "assignment",
+        subject: `financialTransaction:${unanchoredTx.id}`,
+        slot: "vendorId",
+        field: "vendorId",
+        kind: "set",
+        value: vendor.id,
+        other: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+    const createdRes = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: unanchoredTx.id },
+      { actor: ctx.actor },
+    );
+    expect(createdRes.kind).toBe("created_from_transaction");
+    const [createdAlloc] = await getDb(ctx.db)
+      .select({
+        confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, unanchoredTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(createdAlloc?.confirmsMerchant).toBe(false);
+  });
+
+  it("restores donor ExpenseAttribution children and transitive merge redirects on undo, and blocks undo on post-fold transaction or identity-decision edits (P1 #7)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Undo Precision Co",
+    });
+    const db = getDb(ctx.db);
+
+    // (a) & (b): Donor with ExpenseAttribution + pre-existing transitive merge redirect.
+    const { order: orderA } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-UNDO-ATTR-1",
+      date: "2026-12-06",
+      totalMinor: 7200n,
+    });
+    const {
+      tx: donorTxA,
+      lump: donorLumpA,
+      allocExpense: donorExpA,
+    } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-07",
+      amountMinor: 7200n,
+    });
+
+    // Attach a beneficiary ExpenseAttribution row to the donor bank-lump Expense.
+    const [seededAttr] = await db
+      .insert(expenseAttribution)
+      .values({
+        expenseId: donorExpA.id,
+        role: "beneficiary",
+        ledgerPartyId: member.id,
+        weight: 100,
+      })
+      .returning();
+
+    // Seed an older retired Purchase entity whose Entity.mergedIntoId points to donorLumpA.
+    const [olderMergedPurchase] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: "2026-12-06",
+          statedTotal: null,
+          orderId: null,
+          purchaserOverrideId: member.id,
+          itemizationExpectation: "required",
+        },
+      ],
+    );
+    await db
+      .update(purchase)
+      .set({ deletedAt: new Date("2026-12-06T12:00:00.000Z") })
+      .where(eq(purchase.id, olderMergedPurchase!.id));
+    await db
+      .update(entityIdentity)
+      .set({
+        deletedAt: new Date("2026-12-06T12:00:00.000Z"),
+        mergedIntoId: donorLumpA.id,
+      })
+      .where(eq(entityIdentity.id, olderMergedPurchase!.id));
+
+    const [groupA] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: orderA.id },
+    );
+    const foldA = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: orderA.id,
+        candidateKey: groupA!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: groupA!.item.reviewDigest,
+      },
+    );
+
+    // After fold: ExpenseAttribution is soft-deleted and transitive redirect is path-compressed to orderA.
+    const [attrAfterFold] = await db
+      .select()
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, seededAttr!.id));
+    expect(attrAfterFold?.deletedAt).not.toBeNull();
+    const [redirectAfterFold] = await db
+      .select({ mergedIntoId: entityIdentity.mergedIntoId })
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, olderMergedPurchase!.id));
+    expect(redirectAfterFold?.mergedIntoId).toBe(orderA.id);
+
+    // Undo restores donor Expense, its ExpenseAttribution row, AND transitive redirect back to donorLumpA!
+    await undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+      orderPurchaseId: orderA.id,
+      reconcileId: foldA.reconcileId,
+    });
+    const [attrAfterUndo] = await db
+      .select()
+      .from(expenseAttribution)
+      .where(eq(expenseAttribution.id, seededAttr!.id));
+    expect(attrAfterUndo?.deletedAt).toBeNull();
+    expect(attrAfterUndo?.ledgerPartyId).toBe(member.id);
+    expect(attrAfterUndo?.weight).toBe(100);
+
+    const [redirectAfterUndo] = await db
+      .select({
+        mergedIntoId: entityIdentity.mergedIntoId,
+        deletedAt: entityIdentity.deletedAt,
+      })
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, olderMergedPurchase!.id));
+    expect(redirectAfterUndo?.mergedIntoId).toBe(donorLumpA.id);
+    expect(redirectAfterUndo?.deletedAt).not.toBeNull();
+
+    // (c1) Post-fold moved-transaction edit (status / updatedAt) MUST block undo cleanly.
+    const [groupA2] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: orderA.id },
+    );
+    const foldTxEdit = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: orderA.id,
+        candidateKey: groupA2!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: groupA2!.item.reviewDigest,
+      },
+    );
+    await db
+      .update(financialTransaction)
+      .set({ status: "void", updatedAt: new Date(Date.now() + 5000) })
+      .where(eq(financialTransaction.id, donorTxA.id));
+    await expect(
+      undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: orderA.id,
+        reconcileId: foldTxEdit.reconcileId,
+      }),
+    ).rejects.toThrow(/cannot be undone/u);
+
+    // (c2) Post-fold newer identity decision MUST block undo cleanly WITHOUT clobbering the later decision.
+    const { order: orderB } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-UNDO-DECISION-2",
+      date: "2026-12-08",
+      totalMinor: 5300n,
+    });
+    const { lump: donorLumpB } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-09",
+      amountMinor: 5300n,
+    });
+    const [groupB] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: orderB.id },
+    );
+    const foldDecisionEdit = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: orderB.id,
+        candidateKey: groupB!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: groupB!.item.reviewDigest,
+      },
+    );
+    const [subjectB, otherB] = [
+      `purchase:${orderB.id}`,
+      `purchase:${donorLumpB.id}`,
+    ].sort();
+    const [laterDecision] = await db
+      .insert(decision)
+      .values({
+        channel: "identity",
+        subject: subjectB!,
+        slot: otherB!,
+        field: otherB!,
+        kind: "distinct",
+        other: otherB!,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+        at: new Date(Date.now() + 5000),
+      })
+      .returning({ id: decision.id });
+
+    await expect(
+      undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: orderB.id,
+        reconcileId: foldDecisionEdit.reconcileId,
+      }),
+    ).rejects.toThrow(/cannot be undone/u);
+
+    // The newer identity decision MUST remain untouched as the current decision!
+    const [liveIdentity] = await db
+      .select({
+        decisionId: decisionCurrentState.decisionId,
+        kind: decisionCurrentState.kind,
+      })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "identity"),
+          eq(decisionCurrentState.subject, subjectB!),
+          eq(decisionCurrentState.slot, otherB!),
+        ),
+      );
+    expect(liveIdentity).toEqual({
+      decisionId: laterDecision!.id,
+      kind: "distinct",
+    });
+  });
+
+  it("does not consume convergeFinanceDuplicatesPage question budget for already-open grouped duplicate reviews (P2 #1)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Budget Carrier",
+    });
+
+    // Seed two unsettled orders each with a +$0.01 delta bank lump so
+    // convergeFinanceDuplicatesPage opens grouped review cards rather than auto-merging.
+    const { order: order1 } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-BUDGET-1",
+      date: "2026-12-10",
+      totalMinor: 4000n,
+    });
+    await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-11",
+      amountMinor: 4001n,
+    });
+
+    const { order: order2 } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYN-BUDGET-2",
+      date: "2026-12-12",
+      totalMinor: 5000n,
+    });
+    await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-12-13",
+      amountMinor: 5001n,
+    });
+
+    // Pass 1 with maxQuestions: 1 opens the first order's grouped review card.
+    const pass1 = await convergeFinanceDuplicatesPage(ctx.db, {
+      maxQuestions: 1,
+    });
+    expect(pass1.questionsOpened).toBe(1);
+
+    // Pass 2 with maxQuestions: 1 skips the already-open first card without
+    // consuming budget, and opens the second order's card instead of starving it!
+    const pass2 = await convergeFinanceDuplicatesPage(ctx.db, {
+      maxQuestions: 1,
+    });
+    expect(pass2.questionsOpened).toBe(1);
+
+    // Pass 3 with maxQuestions: 1 skips both already-open cards cleanly.
+    const pass3 = await convergeFinanceDuplicatesPage(ctx.db, {
+      maxQuestions: 1,
+    });
+    expect(pass3.questionsOpened).toBe(0);
+
+    const openCards = await getDb(ctx.db)
+      .select({
+        primaryEntityId: needsYouQuestion.primaryEntityId,
+        status: needsYouQuestion.status,
+      })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          like(needsYouQuestion.dedupeKey, "settlement:order-duplicates:%"),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+    expect(openCards.map((row) => row.primaryEntityId)).toEqual(
+      expect.arrayContaining([order1.id, order2.id]),
+    );
   });
 });

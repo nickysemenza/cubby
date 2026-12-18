@@ -70,6 +70,7 @@ type AllocationDigestEvidence = {
   id: string;
   transactionId: string;
   amountMinor: string;
+  transactionAmountMinor: string | null;
   confirmsMerchant: boolean;
   transactionDate: string | null;
   postedDate: string | null;
@@ -78,12 +79,14 @@ type AllocationDigestEvidence = {
   kind: string;
   accountId: string | null;
   updatedAt: string;
+  transactionUpdatedAt: string | null;
 };
 
 export type DuplicateSettlementOrderInput = {
   id: string;
   shortcode: string;
   vendorId: string;
+  vendorAccountId?: string | null;
   vendorShortcode: string;
   vendorName: string;
   vendorAliases: readonly string[];
@@ -94,6 +97,7 @@ export type DuplicateSettlementOrderInput = {
   lifecycleDisposition?: string;
   statedTotalMinor?: number | null;
   orderId?: string | null;
+  updatedAt?: string | null;
   paymentCardLastFours?: readonly string[];
   paymentAccountIds?: readonly string[];
   corroboratedTransactionIds?: readonly string[];
@@ -335,10 +339,12 @@ function digestDuplicateSettlementReview(payload: {
     id: string;
     shortcode: string;
     vendorId: string;
+    vendorAccountId: string | null;
     purchaserId: string | null;
     lifecycleDisposition: string;
     statedTotalMinor: number | null;
     orderId: string | null;
+    updatedAt: string | null;
     date: string;
     orderTotalMinor: number;
     settledMinor: number;
@@ -880,10 +886,12 @@ export function buildGroupedDuplicateSettlementCandidates(
         id: order.id,
         shortcode: orderPurchaseId,
         vendorId: order.vendorId,
+        vendorAccountId: order.vendorAccountId ?? null,
         purchaserId: order.effectivePurchaserId,
         lifecycleDisposition: order.lifecycleDisposition ?? "active",
         statedTotalMinor: order.statedTotalMinor ?? null,
         orderId: order.orderId ?? null,
+        updatedAt: order.updatedAt ?? null,
         date: order.date,
         orderTotalMinor: order.orderTotalMinor,
         settledMinor: order.settledMinor,
@@ -963,6 +971,7 @@ type CandidateOrderHeaderRow = {
   id: string;
   shortcode: string;
   vendorId: string;
+  vendorAccountId: string | null;
   vendorShortcode: string;
   vendorName: string;
   vendorAliases: string[] | null;
@@ -971,6 +980,7 @@ type CandidateOrderHeaderRow = {
   lifecycleDisposition: string;
   statedTotalMinor: string | number | null;
   orderId: string | null;
+  updatedAt: Date | string;
 };
 
 type CandidateLumpHeaderRow = {
@@ -1072,6 +1082,7 @@ async function loadAuthoritativeUnsettledOrders(
       p.id::text AS id,
       p.shortcode,
       p."vendorId"::text AS "vendorId",
+      p."vendorAccountId"::text AS "vendorAccountId",
       v.shortcode AS "vendorShortcode",
       v.name AS "vendorName",
       v.aliases AS "vendorAliases",
@@ -1079,7 +1090,8 @@ async function loadAuthoritativeUnsettledOrders(
       coalesce(p."purchaserOverrideId", va."ledgerPartyId")::text AS "effectivePurchaserId",
       p."lifecycleDisposition" AS "lifecycleDisposition",
       p."statedTotalMinor" AS "statedTotalMinor",
-      p."orderId" AS "orderId"
+      p."orderId" AS "orderId",
+      p."updatedAt" AS "updatedAt"
     FROM "Purchase" p
     JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
     LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
@@ -1276,6 +1288,7 @@ async function loadAuthoritativeUnsettledOrders(
       id: row.id,
       shortcode: row.shortcode,
       vendorId: row.vendorId,
+      vendorAccountId: row.vendorAccountId,
       vendorShortcode: row.vendorShortcode,
       vendorName: row.vendorName,
       vendorAliases: row.vendorAliases ?? [],
@@ -1287,6 +1300,10 @@ async function loadAuthoritativeUnsettledOrders(
       statedTotalMinor:
         row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),
       orderId: row.orderId,
+      updatedAt:
+        row.updatedAt instanceof Date
+          ? row.updatedAt.toISOString()
+          : String(row.updatedAt),
       paymentCardLastFours: [...(orderCardsByPurchase.get(row.id) ?? [])],
       paymentAccountIds: [...(orderAccountsByPurchase.get(row.id) ?? [])],
       expenses: pExpenses.map((e) => ({
@@ -1306,6 +1323,7 @@ async function loadAuthoritativeUnsettledOrders(
           id: a.id,
           transactionId: a.transactionId,
           amountMinor: a.amountMinor.toString(),
+          transactionAmountMinor: linked ? linked.amount.toString() : null,
           confirmsMerchant: a.confirmsMerchant,
           transactionDate: linked?.transactionDate ?? null,
           postedDate: linked?.postedDate ?? null,
@@ -1314,6 +1332,7 @@ async function loadAuthoritativeUnsettledOrders(
           kind: linked?.kind ?? "other",
           accountId: linked?.accountId ?? null,
           updatedAt: a.updatedAt.toISOString(),
+          transactionUpdatedAt: linked ? linked.updatedAt.toISOString() : null,
         };
       }),
     });
@@ -1516,6 +1535,7 @@ async function loadEligibleBankLumps(
           id: soleAlloc.id,
           transactionId: soleAlloc.transactionId,
           amountMinor: soleAlloc.amountMinor.toString(),
+          transactionAmountMinor: linkedTx.amount.toString(),
           confirmsMerchant: soleAlloc.confirmsMerchant,
           transactionDate: linkedTx.transactionDate,
           postedDate: linkedTx.postedDate,
@@ -1524,6 +1544,7 @@ async function loadEligibleBankLumps(
           kind: linkedTx.kind,
           accountId: linkedTx.accountId,
           updatedAt: soleAlloc.updatedAt.toISOString(),
+          transactionUpdatedAt: linkedTx.updatedAt.toISOString(),
         },
       ],
     });

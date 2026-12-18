@@ -408,4 +408,109 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
       requiresNonConfirmingMerchant: true,
     });
   });
+
+  it("invalidates reviewDigest when primary updatedAt/vendorAccountId or allocation transaction updatedAt/amountMinor changes", () => {
+    const orderAlloc = {
+      id: "40000000-0000-4000-8000-000000000001",
+      transactionId: "30000000-0000-4000-8000-000000000001",
+      amountMinor: "2000",
+      transactionAmountMinor: "2000",
+      confirmsMerchant: true,
+      transactionDate: "2026-08-10",
+      postedDate: "2026-08-10",
+      merchant: "Acme of Widgets",
+      status: "posted",
+      kind: "purchase",
+      accountId: "50000000-0000-4000-8000-000000000001",
+      updatedAt: "2026-08-10T12:00:00.000Z",
+      transactionUpdatedAt: "2026-08-10T12:00:00.000Z",
+    };
+    const lumpAlloc = {
+      id: "40000000-0000-4000-8000-000000000002",
+      transactionId: "30000000-0000-4000-8000-000000000101",
+      amountMinor: "4000",
+      transactionAmountMinor: "4000",
+      confirmsMerchant: true,
+      transactionDate: "2026-08-11",
+      postedDate: "2026-08-11",
+      merchant: "Acme of Widgets",
+      status: "posted",
+      kind: "purchase",
+      accountId: "50000000-0000-4000-8000-000000000001",
+      updatedAt: "2026-08-11T12:00:00.000Z",
+      transactionUpdatedAt: "2026-08-11T12:00:00.000Z",
+    };
+    const baseOrder = makeOrder({
+      orderTotalMinor: 6000,
+      settledMinor: 2000,
+      vendorAccountId: "60000000-0000-4000-8000-000000000001",
+      updatedAt: "2026-08-10T12:00:00.000Z",
+      allocations: [orderAlloc],
+    });
+    const baseLump = makeLump(1, {
+      bankTotalMinor: 4000,
+      allocations: [lumpAlloc],
+    });
+
+    const digestFor = (
+      order: DuplicateSettlementOrderInput,
+      lump: DuplicateSettlementBankLumpInput,
+    ) =>
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [order],
+        bankLumps: [lump],
+        distinctPurchasePairs: new Set(),
+      })[0]!.item.reviewDigest;
+
+    const baseline = digestFor(baseOrder, baseLump);
+    expect(
+      digestFor(
+        { ...baseOrder, updatedAt: "2026-08-10T13:00:00.000Z" },
+        baseLump,
+      ),
+    ).not.toBe(baseline);
+    expect(
+      digestFor(
+        {
+          ...baseOrder,
+          vendorAccountId: "60000000-0000-4000-8000-000000000002",
+        },
+        baseLump,
+      ),
+    ).not.toBe(baseline);
+    expect(
+      digestFor(
+        {
+          ...baseOrder,
+          allocations: [
+            { ...orderAlloc, transactionUpdatedAt: "2026-08-10T14:00:00.000Z" },
+          ],
+        },
+        baseLump,
+      ),
+    ).not.toBe(baseline);
+    expect(
+      digestFor(
+        {
+          ...baseOrder,
+          allocations: [{ ...orderAlloc, transactionAmountMinor: "2500" }],
+        },
+        baseLump,
+      ),
+    ).not.toBe(baseline);
+    expect(
+      digestFor(baseOrder, {
+        ...baseLump,
+        allocations: [
+          { ...lumpAlloc, transactionUpdatedAt: "2026-08-11T15:00:00.000Z" },
+        ],
+      }),
+    ).not.toBe(baseline);
+    expect(
+      digestFor(baseOrder, {
+        ...baseLump,
+        allocations: [{ ...lumpAlloc, transactionAmountMinor: "4500" }],
+      }),
+    ).not.toBe(baseline);
+  });
 });

@@ -45,6 +45,7 @@ import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/p
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   dismissStaleGroupedDuplicateSettlementReviews,
+  groupedDuplicateDedupeKey,
   loadProtectedExpenseIds,
   openGroupedDuplicateSettlementReview,
   retireMatchingBankLumpBeforeFold,
@@ -523,8 +524,19 @@ export async function convergeFinanceDuplicatesPage(
   if (questionsOpened < maxQuestions) {
     const groupedReviews =
       await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+    const existingGroupedKeys = await existingNeedsYouDedupeKeys(
+      db,
+      groupedReviews.map((group) =>
+        groupedDuplicateDedupeKey(group.orderUuid, group.item.reviewDigest),
+      ),
+    );
     for (const group of groupedReviews) {
       if (questionsOpened >= maxQuestions) break;
+      const dedupeKey = groupedDuplicateDedupeKey(
+        group.orderUuid,
+        group.item.reviewDigest,
+      );
+      if (existingGroupedKeys.has(dedupeKey)) continue;
       const opened = await openGroupedDuplicateSettlementReview(
         db,
         group.orderUuid,

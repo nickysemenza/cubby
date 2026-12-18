@@ -30,6 +30,22 @@ export function capacityRefundPairs(graph: Pick<CapacityRead, "settlements">) {
   }));
 }
 const sign = (value: bigint) => (value < 0n ? -1 : value > 0n ? 1 : 0);
+
+function isInvalidLinkedSettlement(
+  entry: CapacityRead["settlements"][number],
+): boolean {
+  return (
+    entry.deleted ||
+    entry.accountDeleted ||
+    ["void", "expected"].includes(entry.status) ||
+    entry.ledgerTransferId !== null ||
+    entry.amountMinor === 0n ||
+    !["purchase", "fee", "refund", "income"].includes(entry.kind) ||
+    entry.allocatedMinor !== entry.transactionAmountMinor ||
+    sign(entry.amountMinor) !== sign(entry.transactionAmountMinor)
+  );
+}
+
 /** Reads: all live incurred vendor Expense costs/roles and every linked allocation's transaction/account validity, total allocations and reimbursement provenance. */
 export function availableSpendingMinor(
   graph: CapacityRead | undefined,
@@ -61,26 +77,19 @@ export function availableSpendingMinor(
       .filter((line) => line.economicRole === "reimbursement")
       .map((line) => line.bookingTransactionCode),
   );
-  const other = graph.settlements.filter(
+  const linked = graph.settlements.filter(
+    (entry) => entry.transactionId !== currentId,
+  );
+  // Validate every linked settlement before filtering out income,
+  // reimbursement, or opposite-sign slices so void/expected/deleted/broken
+  // splits never masquerade as remaining capacity.
+  if (linked.some(isInvalidLinkedSettlement)) return null;
+  const other = linked.filter(
     (entry) =>
-      entry.transactionId !== currentId &&
       entry.kind !== "income" &&
       !reimbursements.has(entry.transactionCode) &&
       sign(entry.amountMinor) === sign(amountMinor),
   );
-  if (
-    other.some(
-      (entry) =>
-        entry.deleted ||
-        entry.accountDeleted ||
-        ["void", "expected"].includes(entry.status) ||
-        entry.ledgerTransferId ||
-        !["purchase", "fee", "refund"].includes(entry.kind) ||
-        entry.allocatedMinor !== entry.transactionAmountMinor ||
-        sign(entry.amountMinor) !== sign(entry.transactionAmountMinor),
-    )
-  )
-    return null;
   return (
     matching.reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n) -
     other.reduce((sum, entry) => sum + entry.amountMinor, 0n)
@@ -104,8 +113,8 @@ export type AuthoritativeOrderCapacity = {
  * Authoritative remaining positive settlement capacity for an itemized order
  * Purchase. Reuses `availableSpendingMinor` (live incurred vendor Expense
  * costs, refusing unpriced/unclassified lines and invalid/expected/void/split
- * settlements) and refuses cancellation offsets and unsupported refund graphs.
- * Never trusts `statedTotalMinor` over incurred Expense costs.
+ * settlements) and refuses cancellation offsets and unsupported refund/income
+ * graphs. Never trusts `statedTotalMinor` over incurred Expense costs.
  */
 export function computeAuthoritativeOrderCapacity(
   graph: AuthoritativeCapacityGraph,
@@ -133,7 +142,11 @@ export function computeAuthoritativeOrderCapacity(
   }
   if (
     graph.settlements.some(
-      (entry) => entry.amountMinor <= 0n || entry.kind === "refund",
+      (entry) =>
+        isInvalidLinkedSettlement(entry) ||
+        entry.amountMinor <= 0n ||
+        entry.kind === "refund" ||
+        entry.kind === "income",
     )
   ) {
     return null;
