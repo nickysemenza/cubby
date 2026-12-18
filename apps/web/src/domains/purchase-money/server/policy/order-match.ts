@@ -180,6 +180,13 @@ export type OrderMatchInput = {
   provedChargeAnchors?: readonly ProvedChargeAnchor[];
   purchaserId: string | null;
   linkedPurchaseId: string | null;
+  /**
+   * True when `linkedPurchaseId` came implicitly from prior observations in the
+   * same order scope (not an explicit member target and not `observation.purchaseId`).
+   * Implicit links still enforce the 60-day `ORDER_ID_REUSE_DAYS` guard when
+   * both dates are present.
+   */
+  linkedPurchaseIsImplicit?: boolean;
   distinctPurchaseIds: ReadonlySet<string>;
 };
 
@@ -501,13 +508,22 @@ export function matchOrderToExistingPurchases(
   );
 
   const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
-  const linked = orderInput.linkedPurchaseId
+  const linkedCandidate = orderInput.linkedPurchaseId
     ? (live.find((c) => c.id === orderInput.linkedPurchaseId) ??
       (sameVendorOrderIdMatches.length === 0
         ? siblingOrders.find((c) => c.id === orderInput.linkedPurchaseId)
         : undefined) ??
       null)
     : null;
+  const linked =
+    linkedCandidate &&
+    (!orderInput.linkedPurchaseIsImplicit ||
+      !linkedCandidate.date ||
+      !orderInput.date ||
+      Math.abs(plainDateDaysBetween(linkedCandidate.date, orderInput.date)) <=
+        ORDER_ID_REUSE_DAYS)
+      ? linkedCandidate
+      : null;
 
   const orderIdMatches =
     sameVendorOrderIdMatches.length > 0
@@ -794,17 +810,29 @@ export function allocationsAgreeWithTenders(
   return true;
 }
 
+const MAX_SUBSET_SUM_LUMPS = 14;
+const MAX_SUBSET_SUM_STATES = 4096;
+
 function hasSubsetSummingTo(
   amounts: readonly bigint[],
   target: bigint,
 ): boolean {
-  if (amounts.length < 2 || target <= 0n) return false;
-  // Bound subset exploration to keep pure policy O(1) even on noisy ledgers.
-  const capped = amounts.slice(0, 14);
+  if (target <= 0n) return false;
+  const eligible = amounts.filter((amount) => amount > 0n && amount < target);
+  if (eligible.length < 2) return false;
+  const total = sumMinor(eligible);
+  if (total < target) return false;
+  if (total === target) return true;
+  // Fail closed when more than MAX_SUBSET_SUM_LUMPS candidate lumps could sum
+  // to the receipt total (never silently truncate and return `create_new`!).
+  if (eligible.length > MAX_SUBSET_SUM_LUMPS) return true;
+
+  // Sort deterministically so even a state-budget exhaustion fails closed in an
+  // order-independent way.
+  const sorted = [...eligible].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const reachable = new Map<bigint, number>();
   reachable.set(0n, 0);
-  for (const amount of capped) {
-    if (amount <= 0n || amount >= target) continue;
+  for (const amount of sorted) {
     const entries = [...reachable.entries()];
     for (const [sum, count] of entries) {
       const next = sum + amount;
@@ -813,6 +841,7 @@ function hasSubsetSummingTo(
       const prev = reachable.get(next);
       if (prev === undefined || count + 1 > prev) {
         reachable.set(next, count + 1);
+        if (reachable.size > MAX_SUBSET_SUM_STATES) return true;
       }
     }
   }

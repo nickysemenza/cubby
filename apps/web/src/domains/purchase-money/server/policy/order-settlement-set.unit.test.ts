@@ -958,4 +958,67 @@ describe("planOrderSettlementSet", () => {
       reason: "missing_matching_charges",
     }); // Day 16 (+4 from chargedAt)
   });
+
+  it("rejects hyphenated generic English payment labels like Card-on-file and One-time payment as billed-unit references (P2 #2)", () => {
+    const genericHyphenated = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 50_000n,
+        payments: [
+          leg(0, 25_000n, { reference: "Card-on-file" }),
+          leg(1, 25_000n, { reference: "One-time payment" }),
+        ],
+        billedUnitsByAmountMinor: new Map([[50_000n, 1]]),
+        existingAllocations: [],
+      },
+      candidates: [charge("tx-h1", 25_000n), charge("tx-h2", 25_000n)],
+    });
+    expect(genericHyphenated).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_distinct_unit_evidence",
+    });
+
+    const otherHyphenatedWords = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 50_000n,
+        payments: [
+          leg(0, 25_000n, { reference: "Pre-authorized" }),
+          leg(1, 25_000n, { reference: "Split-pay" }),
+        ],
+        billedUnitsByAmountMinor: new Map([[50_000n, 1]]),
+        existingAllocations: [],
+      },
+      candidates: [charge("tx-h3", 25_000n), charge("tx-h4", 25_000n)],
+    });
+    expect(otherHyphenatedWords).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_distinct_unit_evidence",
+    });
+
+    // Structured codes containing digits still prove distinct billed units.
+    const digitCodes = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 50_000n,
+        payments: [
+          leg(0, 25_000n, { reference: "INV-1042" }),
+          leg(1, 25_000n, { reference: "INV-1043" }),
+        ],
+        billedUnitsByAmountMinor: new Map([[50_000n, 1]]),
+        existingAllocations: [],
+      },
+      candidates: [charge("tx-h5", 25_000n), charge("tx-h6", 25_000n)],
+    });
+    expect(digitCodes.kind).toBe("proved");
+  });
 });

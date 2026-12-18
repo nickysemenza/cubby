@@ -1355,4 +1355,124 @@ describe("stored_value + card-residual bank-lump matching", () => {
     );
     expect("reason" in heldPartial).toBe(true);
   });
+
+  it("fails closed order-independently when sum-only candidate lumps exceed subset search cap (P1 #3)", () => {
+    const makeLump = (
+      idx: number,
+      amountMinor: bigint,
+    ): OrderPurchaseMatchCandidate => ({
+      id: `pur-sum-lump-${idx}`,
+      shortcode: `PUR-SL${String(idx).padStart(3, "0")}`,
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
+      date: "2026-09-02",
+      statedTotal: amountMinor,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
+      lumpCostMinor: amountMinor,
+      itemizedTotalMinor: null,
+      settledMinor: amountMinor,
+      allocationTransactionIds: [`tx-sum-${idx}`],
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor },
+      ],
+    });
+    const smallUnrelated = Array.from({ length: 13 }, (_, idx) =>
+      makeLump(idx + 1, BigInt((idx + 1) * 100)),
+    );
+    const pair40And60 = [makeLump(14, 4_000n), makeLump(15, 6_000n)];
+    const orderInput: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "ORD-SUM-CAP-100",
+      date: "2026-09-01",
+      totalMinor: 10_000n,
+      payments: [],
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: null,
+      distinctPurchaseIds: new Set(),
+    };
+    const ownership = {
+      purchaserId: MEMBER_A,
+      purchaserOverrideId: null,
+      vendorAccountId: null,
+    };
+
+    const forward = receiptTarget(
+      orderInput,
+      [...smallUnrelated, ...pair40And60],
+      14,
+      ownership,
+      false,
+      [],
+    );
+    const reversed = receiptTarget(
+      orderInput,
+      [...pair40And60, ...smallUnrelated],
+      14,
+      ownership,
+      false,
+      [],
+    );
+    expect("reason" in forward).toBe(true);
+    expect("reason" in reversed).toBe(true);
+
+    // If all 15 lumps together sum to less than the $100 receipt, no subset can match.
+    const tinyLumps = Array.from({ length: 15 }, (_, idx) =>
+      makeLump(100 + idx, 500n),
+    );
+    const tinyOutcome = receiptTarget(
+      orderInput,
+      tinyLumps,
+      14,
+      ownership,
+      false,
+      [],
+    );
+    expect("match" in tinyOutcome && tinyOutcome.match.kind).toBe("create_new");
+  });
+
+  it("enforces 60-day ORDER_ID_REUSE_DAYS when linkedPurchaseId is implicit (#6)", () => {
+    const oldOrder: OrderPurchaseMatchCandidate = {
+      id: "pur-old-reused-ord",
+      shortcode: "PUR-OLD60",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: "SYN-REUSED-60",
+      date: "2026-07-01",
+      statedTotal: 10_000n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
+      itemizedTotalMinor: 10_000n,
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
+    const baseInput: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "SYN-REUSED-60",
+      date: "2026-10-10",
+      totalMinor: 10_000n,
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: oldOrder.id,
+      distinctPurchaseIds: new Set(),
+    };
+    // Implicit link from priorScopeObservations > 60 days old MUST NOT bypass reuse window.
+    expect(
+      matchOrderToExistingPurchases(
+        { ...baseInput, linkedPurchaseIsImplicit: true },
+        [oldOrder],
+      ).kind,
+    ).toBe("create_new");
+    // Explicit link still honors the member's choice.
+    expect(
+      matchOrderToExistingPurchases(
+        { ...baseInput, linkedPurchaseIsImplicit: false },
+        [oldOrder],
+      ).kind,
+    ).toBe("existing_order");
+  });
 });

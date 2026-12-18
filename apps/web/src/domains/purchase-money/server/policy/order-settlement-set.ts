@@ -202,20 +202,19 @@ function currentOccurrencesForCharge(charge: {
 }
 
 const GENERIC_PAYMENT_LABEL_RE =
-  /^(?:visa|mastercard|amex|american express|discover|card|credit card|debit card|payment|charge|card payment|card charge|apple pay|google pay|paypal|gift card|stored value)(?:\s*(?:ending(?:\s+in)?\s*)?\d{1,4})?(?:\s*#?\d+)?$/iu;
-const STRUCTURED_UNIT_KEYWORD_RE =
-  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|fare|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b/iu;
+  /^(?:visa|mastercard|amex|american[\s-]+express|discover|card|credit[\s-]+card|debit[\s-]+card|card[\s-]+on[\s-]+file|one[\s-]+time(?:\s+payment)?|auto[\s-]?pay|recurring(?:\s+payment)?|payment|charge|card[\s-]+payment|card[\s-]+charge|apple[\s-]+pay|google[\s-]+pay|paypal|gift[\s-]+card|stored[\s-]+value)(?:[\s:#/-]*(?:ending(?:\s+in)?\s*)?\d{1,4})?(?:[\s:#/-]*\d+)?$/iu;
+const STRUCTURED_UNIT_KEYWORD_QUALIFIED_RE =
+  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b(?:[\s:#/-]+[a-z0-9]+)/iu;
 const STRUCTURED_UNIT_CODE_RE =
-  /(?:[a-z]{2,}-\w+|\b\d{6,}\b|\b[a-z]{2,}\d{3,}\b)/iu;
+  /(?:\b[a-z]{2,}(?:[-/#_][a-z0-9]+)*[-/#_][a-z0-9]*\d[a-z0-9]*\b|\b\d{6,}\b|\b[a-z]{2,}\d{3,}\b)/iu;
 
 function isStructuredUnitReference(value: string | null | undefined): boolean {
   const trimmed = value?.trim();
-  if (!trimmed || trimmed.length < 3) return false;
+  if (!trimmed || trimmed.length < 5) return false;
   if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return false;
-  return (
-    STRUCTURED_UNIT_KEYWORD_RE.test(trimmed) ||
-    STRUCTURED_UNIT_CODE_RE.test(trimmed)
-  );
+  if (STRUCTURED_UNIT_KEYWORD_QUALIFIED_RE.test(trimmed)) return true;
+  const codeMatch = STRUCTURED_UNIT_CODE_RE.exec(trimmed);
+  return codeMatch !== null && codeMatch[0].length >= 5;
 }
 
 export type SettlementPaymentLeg = PaymentMatchRead & {

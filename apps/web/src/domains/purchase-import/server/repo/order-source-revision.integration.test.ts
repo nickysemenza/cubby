@@ -1,4 +1,6 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { randomUUID } from "node:crypto";
+
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -22,6 +24,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { getDb } from "~/server/db/helpers/core";
 import {
   expense,
+  externalSource,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
@@ -86,15 +89,46 @@ describe("order source retraction and revision", () => {
       identity: { kind: "credit_card", network: "visa" },
       ledgerPartyId: party.id,
     });
+    const db = getDb(ctx.db);
+    await db
+      .insert(externalSource)
+      .values({ slug: "monarch", label: "Monarch Money" })
+      .onConflictDoNothing();
+    const importBatch = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "monarch",
+      label: "Synthetic revision feed",
+      fingerprint: `synthetic-revision-feed-${randomUUID()}`,
+    });
     // A new bank movement converges directly against accepted orders.
     const charge = async (amount: number, merchant = "SYNTHETIC WORKSHOP") => {
+      const amountMinor = moneyToMinor(amount);
       const row = await seedBankTransaction(ctx.db, {
         accountId: card.id,
         kind: "purchase",
         status: "posted",
-        amount: moneyToMinor(amount),
+        amount: amountMinor,
         postedDate: "2026-09-02",
         merchant,
+      });
+      const strId = parseEntityId("sourceTransactionRecord", randomUUID());
+      await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+        id: strId,
+        eventId: strId,
+        source: "monarch",
+        batchId: importBatch.id,
+        identityScope: `monarch:${card.id}`,
+        identityKind: "provider",
+        providerIdentity: `rev-prov:${strId}`,
+        providerTransactionId: `rev-prov:${strId}`,
+        accountId: card.id,
+        accountDescriptor: "Synthetic revision account",
+        statementDate: "2026-09-02",
+        amount: amountMinor,
+        providerAmount: amountMinor,
+        rawDescription: merchant,
+        providerStatus: "posted",
+        factFingerprint: `rev-prov:${strId}`,
+        acceptedTransactionId: row.id,
       });
       await reconcilePurchaseOrder(
         ctx.db,
