@@ -5,7 +5,7 @@
 import type { CalendarFeedInspection } from "@cubby/schemas/calendar-feed-inspection";
 import type { UserId } from "@cubby/schemas/identifiers";
 
-export type IcsFeed = "meals" | "tasks" | "all" | "garden";
+export type IcsFeed = "meals" | "tasks" | "all" | "garden" | "outings";
 
 /** `CALDAV_COLLECTION_SPEC` in `caldav-types.ts` is keyed by exactly these. */
 export type CalDavCollection =

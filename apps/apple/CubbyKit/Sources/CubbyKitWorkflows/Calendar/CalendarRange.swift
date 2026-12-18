@@ -97,7 +97,7 @@ public struct GoogleCalendarList: Hashable, Sendable {
 
 /// The calendar's item kinds, spelled as `CalendarItem.kind` (the `CalendarKindSpec` keys).
 public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable {
-    case project, task, planting, meal, shipment, expense, purchase, event
+    case project, task, planting, meal, shipment, outing, expense, purchase, event
 
     public var entity: EntityKey? {
         switch self {
@@ -106,6 +106,7 @@ public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable
         case .planting: .planting
         case .meal: .meal
         case .shipment: .shipment
+        case .outing: .outing
         case .expense: .expense
         case .purchase: .purchase
         case .event: nil
@@ -120,6 +121,7 @@ public enum CalendarEntryKind: String, CaseIterable, Codable, Hashable, Sendable
         case .planting: .planting
         case .meal: .meal
         case .shipment: .shipment
+        case .outing: .outing
         case .expense, .purchase: .spending
         case .event: .event
         }
@@ -279,6 +281,11 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 title: shipment.title, detail: shipment.statusLabel ?? shipment.carrierName,
                 start: day(shipment.startDate), end: day(shipment.endDateExclusive),
                 isETA: shipment.stage == .eta)
+        case .outing(let outing):
+            self.init(
+                source: item, key: "outing:\(outing.id)", kind: .outing, recordID: outing.id,
+                title: outing.title, detail: outing.placeName,
+                start: day(outing.startDate), end: day(outing.endDateExclusive))
         case .event(let event):
             self.init(
                 source: item, key: "event:\(event.id)", kind: .event, title: event.title,

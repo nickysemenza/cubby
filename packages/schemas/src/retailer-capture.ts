@@ -6,6 +6,7 @@ import { externalIdKind, externalIdSource } from "./external-id";
 import {
   financialTransactionShortcode,
   imageShortcode,
+  outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -109,6 +110,7 @@ const retailerCaptureOrderInput = z
     targetPurchaseId: purchaseShortcode.nullable().optional(),
     defaultTrade: tradeSchema.optional(),
     defaultProjectId: projectShortcode.optional(),
+    defaultOutingId: outingShortcode.optional(),
     source: z.strictObject({
       externalKey: z
         .string()

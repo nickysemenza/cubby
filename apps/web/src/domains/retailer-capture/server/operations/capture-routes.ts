@@ -19,7 +19,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
-import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
   bindStagedImageUpload,
@@ -33,6 +33,7 @@ import {
   addRecipeToMeal,
   createMealWithEntityId,
 } from "~/domains/meal/server/repo/crud";
+import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
 import { attachProjectResources } from "~/domains/project/server/repo/tools";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
@@ -58,9 +59,17 @@ import {
 import { runStructuredFeature } from "~/server/ai/run-feature";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import { db as productionDb, type Database } from "~/server/db";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense } from "~/server/db/schema";
+import {
+  artist,
+  expense,
+  outing,
+  outingSet,
+  outingSetArtist,
+  place,
+} from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
@@ -1052,6 +1061,244 @@ function clipPorts(
       });
       return { shortcode: saved.id, title: parsed.meta.title };
     },
+    saveOuting: ({ targetOutingId, extracted }) =>
+      withGrantFence(db, grant, async (tx) => {
+        const q = repositoryQueries(tx);
+        const existing = targetOutingId
+          ? ((
+              await q
+                .select({
+                  id: outing.id,
+                  shortcode: outing.shortcode,
+                  name: outing.name,
+                })
+                .from(outing)
+                .where(
+                  and(eq(outing.shortcode, targetOutingId), notDeleted(outing)),
+                )
+                .limit(1)
+            )[0] ?? null)
+          : ((
+              await q
+                .select({
+                  id: outing.id,
+                  shortcode: outing.shortcode,
+                  name: outing.name,
+                })
+                .from(outing)
+                .where(
+                  and(
+                    notDeleted(outing),
+                    eq(outing.startDate, extracted.startDate),
+                    sql`lower(${outing.name}) = lower(${extracted.name})`,
+                  ),
+                )
+                .limit(1)
+            )[0] ?? null);
+
+        if (targetOutingId && !existing) {
+          throw new ClipRefusal(
+            "conflict",
+            `Outing ${targetOutingId} was not found.`,
+          );
+        }
+
+        let outingShortcode: string;
+        let outingUuid: typeof outing.$inferSelect.id;
+        let outingTitle: string;
+        let stage: "created" | "updated";
+
+        if (existing) {
+          outingShortcode = existing.shortcode;
+          outingUuid = existing.id;
+          outingTitle = existing.name;
+          stage = "updated";
+        } else {
+          let placeShortcode: string | undefined;
+          if (extracted.placeName) {
+            const [matchedPlace] = await q
+              .select({ shortcode: place.shortcode })
+              .from(place)
+              .where(
+                and(
+                  notDeleted(place),
+                  sql`lower(${place.name}) = lower(${extracted.placeName})`,
+                ),
+              )
+              .limit(1);
+            if (matchedPlace) {
+              placeShortcode = matchedPlace.shortcode;
+            } else {
+              const createdPlace = await executeEntity(
+                kernelContext(tx, actor),
+                entityBrowserMutationCommandSchema.parse({
+                  action: "create",
+                  entity: "place",
+                  data: {
+                    name: extracted.placeName,
+                    kind: "venue",
+                    ...(extracted.city ? { city: extracted.city } : {}),
+                    ...(extracted.region ? { region: extracted.region } : {}),
+                    ...(extracted.country
+                      ? { country: extracted.country }
+                      : {}),
+                  },
+                }),
+              );
+              if (
+                createdPlace &&
+                typeof createdPlace === "object" &&
+                "id" in createdPlace &&
+                typeof createdPlace.id === "string"
+              ) {
+                placeShortcode = createdPlace.id;
+              }
+            }
+          }
+          const created = await executeEntity(
+            kernelContext(tx, actor),
+            entityBrowserMutationCommandSchema.parse({
+              action: "create",
+              entity: "outing",
+              data: {
+                name: extracted.name,
+                kind: extracted.kind,
+                startDate: extracted.startDate,
+                ...(extracted.endDate ? { endDate: extracted.endDate } : {}),
+                ...(placeShortcode ? { placeId: placeShortcode } : {}),
+              },
+            }),
+          );
+          if (
+            !created ||
+            typeof created !== "object" ||
+            !("id" in created) ||
+            typeof created.id !== "string"
+          ) {
+            throw new ClipRefusal("conflict", "Could not create outing.");
+          }
+          outingShortcode = created.id;
+          const [createdRow] = await q
+            .select({ id: outing.id, name: outing.name })
+            .from(outing)
+            .where(eq(outing.shortcode, outingShortcode))
+            .limit(1);
+          if (!createdRow) {
+            throw new ClipRefusal("conflict", "Created outing not found.");
+          }
+          outingUuid = createdRow.id;
+          outingTitle = createdRow.name;
+          stage = "created";
+        }
+
+        let addedSets = 0;
+        if (extracted.performers.length > 0) {
+          const existingSets = await q
+            .select({
+              setId: outingSet.id,
+              sortOrder: outingSet.sortOrder,
+              artistId: outingSetArtist.artistId,
+            })
+            .from(outingSet)
+            .leftJoin(
+              outingSetArtist,
+              eq(outingSetArtist.outingSetId, outingSet.id),
+            )
+            .where(
+              and(eq(outingSet.outingId, outingUuid), notDeleted(outingSet)),
+            );
+          const existingArtistIds = new Set(
+            existingSets
+              .map((row) => row.artistId)
+              .filter((id): id is NonNullable<typeof id> => id !== null),
+          );
+          let nextOrder =
+            existingSets.reduce(
+              (max, row) => Math.max(max, row.sortOrder),
+              -1,
+            ) + 1;
+          const lowerPerformers = extracted.performers.map((name) =>
+            name.toLowerCase(),
+          );
+          const matchedArtists = await q
+            .select({
+              id: artist.id,
+              shortcode: artist.shortcode,
+              name: artist.name,
+            })
+            .from(artist)
+            .where(
+              and(
+                notDeleted(artist),
+                inArray(sql`lower(${artist.name})`, lowerPerformers),
+              ),
+            );
+          const artistByLower = new Map(
+            matchedArtists.map((row) => [row.name.toLowerCase(), row]),
+          );
+          for (const performerName of extracted.performers) {
+            let entry = artistByLower.get(performerName.toLowerCase());
+            if (!entry) {
+              const createdArtist = await executeEntity(
+                kernelContext(tx, actor),
+                entityBrowserMutationCommandSchema.parse({
+                  action: "create",
+                  entity: "artist",
+                  data: { name: performerName },
+                }),
+              );
+              if (
+                createdArtist &&
+                typeof createdArtist === "object" &&
+                "id" in createdArtist &&
+                typeof createdArtist.id === "string"
+              ) {
+                const [artistRow] = await q
+                  .select({
+                    id: artist.id,
+                    shortcode: artist.shortcode,
+                    name: artist.name,
+                  })
+                  .from(artist)
+                  .where(eq(artist.shortcode, createdArtist.id))
+                  .limit(1);
+                if (artistRow) {
+                  entry = artistRow;
+                  artistByLower.set(performerName.toLowerCase(), artistRow);
+                }
+              }
+            }
+            if (!entry || existingArtistIds.has(entry.id)) continue;
+            existingArtistIds.add(entry.id);
+            await upsertOutingSet(
+              tx,
+              {
+                outingId: parseShortcodeFor("outing", outingShortcode),
+                set: {
+                  date: extracted.startDate,
+                  sortOrder: nextOrder++,
+                  setType: extracted.kind === "comedy" ? "comedy" : "live",
+                  artists: [
+                    {
+                      artistId: parseShortcodeFor("artist", entry.shortcode),
+                      position: 0,
+                    },
+                  ],
+                },
+              },
+              actor,
+            );
+            addedSets++;
+          }
+        }
+
+        return {
+          stage,
+          shortcode: outingShortcode,
+          title: outingTitle,
+          deduped: stage === "updated" && addedSets === 0,
+        };
+      }),
     attachStaged: (input) => attachStagedMedia(db, grant, actor, input),
   };
 }

@@ -236,8 +236,6 @@ export const outingScaffold = listScaffold("outing", outing, {
                 rating: outingAttendance.rating,
                 review: outingAttendance.review,
                 publishToSite: outingAttendance.publishToSite,
-                historicalTicketPriceCents:
-                  outingAttendance.historicalTicketPriceCents,
               })
               .from(outingAttendance)
               .innerJoin(
@@ -257,13 +255,6 @@ export const outingScaffold = listScaffold("outing", outing, {
           ]);
 
         const setIds = setRows.map((s) => s.id);
-        const historicalByOutingParty = new Map<string, number | null>();
-        for (const att of attendanceRows) {
-          historicalByOutingParty.set(
-            `${att.outingId}:${att.ledgerPartyId}`,
-            att.historicalTicketPriceCents,
-          );
-        }
 
         const [setArtistRows, setAttendanceRows, ticketCosts] =
           await Promise.all([
@@ -317,7 +308,7 @@ export const outingScaffold = listScaffold("outing", outing, {
                   )
                   .orderBy(asc(ledgerParty.name))
               : Promise.resolve([]),
-            loadOutingTicketCosts(db, outingIds, historicalByOutingParty),
+            loadOutingTicketCosts(db, outingIds),
           ]);
 
         const placeGraph = new Map(allPlaces.map((p) => [p.id, p]));
@@ -403,20 +394,9 @@ export const outingScaffold = listScaffold("outing", outing, {
             rating: numericToNumber(att.rating),
             review: att.review,
             publishToSite: att.publishToSite,
-            historicalTicketPriceCents: att.historicalTicketPriceCents,
-            confirmedTicketPriceCents: cost?.confirmedTicketPriceCents ?? null,
-            effectiveTicketPriceCents:
-              cost?.effectiveTicketPriceCents ??
-              att.historicalTicketPriceCents ??
-              null,
+            effectiveTicketPriceCents: cost?.effectiveTicketPriceCents ?? null,
             publicEffectiveTicketPriceCents:
-              cost?.publicEffectiveTicketPriceCents ??
-              att.historicalTicketPriceCents ??
-              null,
-            ticketPriceSource:
-              cost?.ticketPriceSource ??
-              (att.historicalTicketPriceCents !== null ? "historical" : "none"),
-            hasDualTicketPrice: cost?.hasDualTicketPrice ?? false,
+              cost?.publicEffectiveTicketPriceCents ?? null,
           });
           attendancesByOuting.set(att.outingId, list);
         }
@@ -945,7 +925,6 @@ export async function upsertOutingAttendance(
       rating: numberToNumericString(input.attendance.rating),
       review: input.attendance.review,
       publishToSite: input.attendance.publishToSite,
-      historicalTicketPriceCents: input.attendance.historicalTicketPriceCents,
       updatedAt: now,
     };
     await tx

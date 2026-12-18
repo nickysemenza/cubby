@@ -46,6 +46,7 @@ export interface RankingTarget {
   date: string | null;
   entityRef: OutingShortcode | RecipeShortcode | null;
   entityKind: "outing" | "recipe";
+  entityName?: string | null;
   setType: OutingSetType | null;
   seedRating: number | null;
   seedTheta: number;
@@ -308,6 +309,7 @@ export function targetSummary(target: RankingTarget): RankingTargetSummaryOut {
     date: target.date,
     entityRef: target.entityRef,
     entityKind: target.entityKind,
+    entityName: target.entityName ?? null,
     setType: target.setType,
     seedRating: target.seedRating,
   };

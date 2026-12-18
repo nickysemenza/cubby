@@ -230,13 +230,13 @@ describe("calendar feed isolation", () => {
   it("refuses feed pages that could carry Google events", async () => {
     await expect(
       visitCalendarFeedItems(db, window, async () => {}),
-    ).rejects.toThrow(/meal, task, or planting/);
+    ).rejects.toThrow(/meal, task, planting, or outing/);
     await expect(
       visitCalendarFeedItems(
         db,
         { ...window, kinds: ["meal", "event"] },
         async () => {},
       ),
-    ).rejects.toThrow(/meal, task, or planting/);
+    ).rejects.toThrow(/meal, task, planting, or outing/);
   });
 });

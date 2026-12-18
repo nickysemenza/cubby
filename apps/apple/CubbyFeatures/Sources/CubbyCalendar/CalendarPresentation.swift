@@ -39,6 +39,7 @@ enum CalendarStyle {
         case .planting: "Garden"
         case .meal: "Meals"
         case .shipment: "Shipments"
+        case .outing: "Outings"
         case .expense: "Planned spend"
         case .purchase: "Purchases"
         case .event: "Events"

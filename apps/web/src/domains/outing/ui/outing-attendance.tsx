@@ -19,7 +19,6 @@ import type { PickerOption } from "~/ui/forms/picker-option";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
-import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -45,7 +44,6 @@ interface AttendanceDraft {
   ledgerPartyId: LedgerPartyShortcode | null;
   tier: OutingTier | null;
   rating: number | null;
-  historicalTicketDollars: number | null;
   publishToSite: boolean;
   review: string;
 }
@@ -55,10 +53,6 @@ function attendanceDraftFromOut(att: OutingAttendanceOut): AttendanceDraft {
     ledgerPartyId: att.ledgerPartyId,
     tier: att.tier,
     rating: att.rating,
-    historicalTicketDollars:
-      att.historicalTicketPriceCents != null
-        ? att.historicalTicketPriceCents / 100
-        : null,
     publishToSite: att.publishToSite,
     review: att.review ?? "",
   };
@@ -113,7 +107,6 @@ export function OutingAttendance({
       ledgerPartyId: defaultMemberId,
       tier: null,
       rating: null,
-      historicalTicketDollars: null,
       publishToSite: false,
       review: "",
     });
@@ -124,10 +117,6 @@ export function OutingAttendance({
       toast.error("Choose a household member");
       return;
     }
-    const historicalTicketPriceCents =
-      attendanceDraft.historicalTicketDollars != null
-        ? Math.round(attendanceDraft.historicalTicketDollars * 100)
-        : null;
     upsertAttendance.mutate({
       outingId: outingRecord.id,
       attendance: {
@@ -136,7 +125,6 @@ export function OutingAttendance({
         rating: attendanceDraft.rating,
         review: attendanceDraft.review.trim() || null,
         publishToSite: attendanceDraft.publishToSite,
-        historicalTicketPriceCents,
       },
     });
   };
@@ -216,23 +204,6 @@ export function OutingAttendance({
                     max={10}
                     step={0.5}
                     placeholder="9.0"
-                  />
-                </Stack>
-                <Stack gap="xs" className="w-36">
-                  <Label>Historical ticket ($)</Label>
-                  <NumberInput
-                    value={attendanceDraft.historicalTicketDollars}
-                    onValueChange={(next) =>
-                      setAttendanceDraft((prev) =>
-                        prev
-                          ? { ...prev, historicalTicketDollars: next }
-                          : prev,
-                      )
-                    }
-                    min={0}
-                    step={1}
-                    startAdornment="$"
-                    placeholder="Fallback"
                   />
                 </Stack>
               </Row>
@@ -323,35 +294,11 @@ export function OutingAttendance({
                         </Badge>
                       )}
                       {att.effectiveTicketPriceCents != null && (
-                        <Badge
-                          variant={
-                            att.ticketPriceSource === "expense"
-                              ? "info"
-                              : "outline"
-                          }
-                          size="xs"
-                        >
-                          {formatCents(att.effectiveTicketPriceCents)}{" "}
-                          {att.ticketPriceSource === "expense"
-                            ? "· ledger"
-                            : "· historical"}
+                        <Badge variant="info" size="xs">
+                          {formatCents(att.effectiveTicketPriceCents)}
                         </Badge>
                       )}
                     </Row>
-
-                    {att.hasDualTicketPrice &&
-                      att.confirmedTicketPriceCents != null &&
-                      att.historicalTicketPriceCents != null && (
-                        <Row align="center" gap="xs">
-                          <WarningIcon className="size-3.5 shrink-0 text-warning" />
-                          <Description size="xs" className="text-warning-ink">
-                            Confirmed ledger share (
-                            {formatCents(att.confirmedTicketPriceCents)})
-                            overrides historical fallback (
-                            {formatCents(att.historicalTicketPriceCents)}).
-                          </Description>
-                        </Row>
-                      )}
 
                     {att.review && (
                       <Description size="sm" className="whitespace-pre-wrap">

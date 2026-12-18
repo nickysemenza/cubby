@@ -11,19 +11,13 @@ export const MAX_PLACE_TREE_DEPTH = 10;
 
 export const PLACE_KIND_LABELS = {
   venue: "Venue",
-  festival_grounds: "Festival grounds",
   restaurant: "Restaurant",
-  theater: "Theater",
-  stadium: "Stadium",
   other: "Other",
 } as const;
 
-export const placeKindValues = [
+const placeKindValues = [
   "venue",
-  "festival_grounds",
   "restaurant",
-  "theater",
-  "stadium",
   "other",
 ] as const satisfies readonly (keyof typeof PLACE_KIND_LABELS)[];
 export type PlaceKind = (typeof placeKindValues)[number];
@@ -39,7 +33,7 @@ export const OUTING_KIND_LABELS = {
   other: "Other",
 } as const;
 
-export const outingKindValues = [
+const outingKindValues = [
   "concert",
   "festival",
   "comedy",
@@ -182,7 +176,6 @@ export const outingAttendanceInput = z.strictObject({
   rating: outingRatingSchema.nullable().optional(),
   review: z.string().trim().min(1).max(10_000).nullable().optional(),
   publishToSite: z.boolean().optional(),
-  historicalTicketPriceCents: z.number().int().min(0).nullable().optional(),
 });
 export type OutingAttendanceInput = z.infer<typeof outingAttendanceInput>;
 
@@ -193,15 +186,10 @@ export const outingAttendanceOut = z.object({
   rating: z.number().min(1).max(10).nullable(),
   review: z.string().nullable(),
   publishToSite: z.boolean(),
-  historicalTicketPriceCents: z.number().int().min(0).nullable(),
-  /** Derived net confirmed ticket share in cents when linked expenses exist. */
-  confirmedTicketPriceCents: z.number().int().nullable(),
-  /** Effective ticket price cents (confirmed expense wins over historical fallback). */
+  /** Derived net ticket share in cents when linked expenses exist (internal household view). */
   effectiveTicketPriceCents: z.number().int().nullable(),
-  /** Strict public-safe ticket price cents (explicit-beneficiary expense wins over historical fallback; never uses paying-account fallback). */
+  /** Strict public-safe ticket price cents (explicit-beneficiary expenses only; never uses paying-account fallback). */
   publicEffectiveTicketPriceCents: z.number().int().nullable(),
-  ticketPriceSource: z.enum(["expense", "historical", "none"]),
-  hasDualTicketPrice: z.boolean(),
 });
 export type OutingAttendanceOut = z.infer<typeof outingAttendanceOut>;
 

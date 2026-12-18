@@ -324,6 +324,7 @@ export function importExtractedOrderTool(
       const defaults = {
         defaultTrade: args.defaultTrade,
         defaultProjectId: args.defaultProjectId,
+        defaultOutingId: args.defaultOutingId,
       };
       const commitId = `extract:${await sha256Hex(JSON.stringify({ prepare: prepared.data.operationId, resolutions, ...defaults }))}:commit`;
       const commit = commitPurchaseImportInput.parse({

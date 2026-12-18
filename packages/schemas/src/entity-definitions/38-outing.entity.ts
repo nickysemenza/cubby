@@ -9,7 +9,6 @@ import {
   OUTING_KIND_LABELS,
   outingAttendanceOut,
   outingKindSchema,
-  outingKindValues,
   outingSetOut,
   publicSlugSchema,
 } from "../outing-fields.js";
@@ -70,6 +69,24 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "Purchase.defaultOutingId",
+      from: "purchase",
+      to: "outing",
+      toEnd: {
+        role: "ledger",
+        label: "purchase defaults",
+        description:
+          "The default outing inherited by purchase lines without an explicit outing override.",
+      },
+      order: 2,
+      onDelete: {
+        code: "block-live-purchase-default",
+        effect: "block",
+        description:
+          "An outing selected as a live purchase default cannot be deleted until the purchase is reassigned.",
+      },
+    }),
+    fkEdge({
       column: "Expense.outingId",
       from: "expense",
       to: "outing",
@@ -79,7 +96,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Spend-ledger lines attributed directly to this outing (tickets, merch, or other outing spend).",
       },
-      order: 2,
+      order: 3,
       onDelete: {
         code: "block-live-expense",
         effect: "block",
@@ -121,16 +138,16 @@ const { definition, readSchemas } = defineEntityModel({
           fields: ["startDate"],
         },
         {
-          kind: "records",
+          kind: "fields",
           id: "place",
           title: "Place",
-          viewKey: "relation:place",
+          fields: ["placeId"],
         },
         {
-          kind: "records",
+          kind: "fields",
           id: "project",
           title: "Trip / Project",
-          viewKey: "relation:project",
+          fields: ["projectId"],
         },
         {
           kind: "fields",
@@ -211,16 +228,56 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
-          options: outingKindValues.map((value) => ({
-            value,
-            label: OUTING_KIND_LABELS[value],
-          })),
+          options: [
+            {
+              value: "concert",
+              label: OUTING_KIND_LABELS.concert,
+              glyph: "concert",
+              color: "category-3",
+            },
+            {
+              value: "festival",
+              label: OUTING_KIND_LABELS.festival,
+              glyph: "festival",
+              color: "category-5",
+            },
+            {
+              value: "comedy",
+              label: OUTING_KIND_LABELS.comedy,
+              glyph: "comedy",
+              color: "category-6",
+            },
+            {
+              value: "theater",
+              label: OUTING_KIND_LABELS.theater,
+              glyph: "theater",
+              color: "category-1",
+            },
+            {
+              value: "sports",
+              label: OUTING_KIND_LABELS.sports,
+              glyph: "sports",
+              color: "category-4",
+            },
+            {
+              value: "dining",
+              label: OUTING_KIND_LABELS.dining,
+              glyph: "food",
+              color: "category-2",
+            },
+            {
+              value: "other",
+              label: OUTING_KIND_LABELS.other,
+              glyph: "other",
+              color: "category-8",
+            },
+          ],
         },
         display: {
           columnGroup: "Identity",
           optionRole: "category",
-          optionColor: "domain-plan",
-          optionGlyph: "outing",
+          optionColor: "category-3",
+          optionGlyph: "concert",
           width: "sm",
           mobile: { slot: "meta", priority: 10 },
         },
@@ -422,18 +479,6 @@ const { definition, readSchemas } = defineEntityModel({
     dataQuality: {
       listHidden: true,
       displayImage: false,
-      inputs: [
-        {
-          table: "OutingAttendance",
-          match: { outingId: "id" },
-          columns: ["historicalTicketPriceCents", "deletedAt"],
-        },
-        {
-          table: "Expense",
-          match: { outingId: "id" },
-          columns: ["outingId", "deletedAt"],
-        },
-      ],
       checks: [
         {
           id: "outing_place",
@@ -442,15 +487,6 @@ const { definition, readSchemas } = defineEntityModel({
           placement: { field: "placeId" },
           satisfiedLabel: "Place linked",
           message: "Outing has no linked place.",
-        },
-        {
-          id: "outing_dual_ticket_price",
-          facet: "linkage",
-          label: "Single ticket price source",
-          placement: { field: "name" },
-          satisfiedLabel: "No conflicting historical and ledger ticket prices",
-          message:
-            "Outing has both a linked Expense and a historical ticket price fallback on an attendance; clear the historical fallback once ledger attribution is verified.",
         },
       ],
     },

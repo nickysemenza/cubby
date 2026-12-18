@@ -17,6 +17,7 @@ import {
   financialTransactionShortcode,
   imageShortcode,
   ledgerPartyShortcode,
+  outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -250,7 +251,13 @@ export type BrowserMediaUploadOut = z.infer<typeof browserMediaUploadOut>;
 // Universal clipper
 // ---------------------------------------------------------------------------
 
-const browserClipDestination = z.enum(["auto", "order", "product", "recipe"]);
+const browserClipDestination = z.enum([
+  "auto",
+  "order",
+  "product",
+  "recipe",
+  "outing",
+]);
 export type BrowserClipDestination = z.infer<typeof browserClipDestination>;
 
 const httpsUrl = z.url({ protocol: /^https$/u }).max(2_000);
@@ -390,6 +397,7 @@ export const browserClipInput = z
     targetProjectId: projectShortcode.optional(),
     targetPurchaseId: purchaseShortcode.optional(),
     targetRecipeId: recipeShortcode.optional(),
+    targetOutingId: outingShortcode.optional(),
     /** When set on a product clip, also saves the created/matched Product to this party's wishlist. */
     wishlistPartyId: ledgerPartyShortcode.optional(),
     /** Optional wishlist note recorded alongside `wishlistPartyId`. */
@@ -409,7 +417,8 @@ export const browserClipInput = z
       (value.targetProductId ||
         value.targetProjectId ||
         value.targetPurchaseId ||
-        value.targetRecipeId)
+        value.targetRecipeId ||
+        value.targetOutingId)
     ) {
       ctx.addIssue({
         code: "custom",
@@ -468,6 +477,7 @@ const browserClipEntityKind = z.enum([
   "product",
   "recipe",
   "project",
+  "outing",
 ]);
 
 /**

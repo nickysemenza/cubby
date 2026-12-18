@@ -1054,6 +1054,11 @@ test("order cards respect block labels and diagnose unpaired numbers without exp
       <article><span>Total $12.34</span><span style="display:block">Order number: SYN-<b>1014</b></span>${link("SYN-1014")}</article>
       <article><span style="display:inline-block">Total $12.34</span><span>Order number: SYN-1015</span>${link("SYN-1015")}</article>
       <article><span>Total $12.34</span><span>Order number: SYN-1016</span>${link("SYN-1016")}</article>
+      <article><span><b>$12.34</b></span><span style="display:block"><strong>Order number:</strong> SYN-1021</span>${link("SYN-1021")}</article>
+      <article><b>$12.34</b><br><span>Order number: SYN-1022</span>${link("SYN-1022")}</article>
+      <article><b>$12.34</b><span style="margin-left:12px">Order number: SYN-1023</span>${link("SYN-1023")}</article>
+      <article><b>Re</b><span>Order number: SYN-1024</span>${link("SYN-1024")}</article>
+      <article>Order number: SYN-1024</article>
       <article>SYN-1017 ${link("SYN-1017")}</article>
       <article>${link("SYN-1018", "&amp;purchaseOrderId=SYN-1019")}</article>
       <article>Order number: SYN-1016</article>
@@ -1080,11 +1085,14 @@ test("order cards respect block labels and diagnose unpaired numbers without exp
   expect(ordinary.orderRows.map((row) => row.orderId)).toEqual([
     "SYN-1014",
     "SYN-1015",
+    "SYN-1021",
+    "SYN-1022",
+    "SYN-1023",
   ]);
   expect(debug.orderRows).toEqual(ordinary.orderRows);
   expect(debug.links).toEqual(ordinary.links);
   expect(debug.navigationDiagnostics?.unpaired).toEqual({
-    joinedLabel: 1,
+    joinedLabel: 2,
     numberWithoutLabel: 1,
     alternateReference: 1,
     hashOnly: 1,

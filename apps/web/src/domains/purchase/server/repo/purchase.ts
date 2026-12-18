@@ -346,6 +346,10 @@ const purchaseDefaultProjectShortcode = related(project, (p) =>
   eq(p.id, outer(purchase.defaultProjectId)),
 ).value<string>((p) => p.shortcode);
 
+const purchaseDefaultOutingShortcode = related(outing, (o) =>
+  eq(o.id, outer(purchase.defaultOutingId)),
+).value<string>((o) => o.shortcode);
+
 const purchaseVendorAccountShortcode = related(vendorAccount, (va) =>
   eq(va.id, outer(purchase.vendorAccountId)),
 ).value<string>((va) => va.shortcode);
@@ -544,6 +548,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         string | null
       >`(SELECT shortcode FROM "SpendingCategory" WHERE id = "Purchase"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
       defaultProjectShortcode: purchaseDefaultProjectShortcode,
+      defaultOutingShortcode: purchaseDefaultOutingShortcode,
       vendorShortcode: purchaseVendorShortcode,
       vendorAccountShortcode: purchaseVendorAccountShortcode,
       vendorOrderUrlTemplate: purchaseVendorOrderUrlTemplate,
@@ -663,6 +668,7 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
             vendorId: true,
             vendorAccountId: true,
             defaultProjectId: true,
+            defaultOutingId: true,
             orderUrl: true,
           }),
           (row) => {
@@ -675,6 +681,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
                 : null,
               defaultProjectId: row.defaultProjectShortcode
                 ? parseShortcodeFor("project", row.defaultProjectShortcode)
+                : null,
+              defaultOutingId: row.defaultOutingShortcode
+                ? parseShortcodeFor("outing", row.defaultOutingShortcode)
                 : null,
               orderUrl: purchaseOrderUrl({
                 orderUrlTemplate: helperText.parse(
@@ -960,7 +969,7 @@ export const createPurchase = defineMutationWriter({
 
 /** Optional shortcodes resolved in one statement, in input order. */
 const resolveOptional = async <
-  E extends "project" | "spendingCategory" | "vendorAccount",
+  E extends "project" | "outing" | "spendingCategory" | "vendorAccount",
 >(
   tx: DrizzleTransaction,
   entity: E,
@@ -981,6 +990,7 @@ type PurchaseReferences = {
   vendorId: VendorId;
   vendorAccountId: VendorAccountId | null;
   defaultProjectId: ProjectId | null;
+  defaultOutingId: OutingId | null;
   spendingCategoryId: SpendingCategoryId | null;
   purchaserOverrideId: LedgerPartyId | null | undefined;
 };
@@ -991,6 +1001,7 @@ const purchaseInsertValues = (
   references: PurchaseReferences,
 ) => ({
   defaultProjectId: references.defaultProjectId,
+  defaultOutingId: references.defaultOutingId,
   spendingCategoryId: references.spendingCategoryId,
   spendingCategoryOrigin: data.spendingCategoryId
     ? ("manual" as const)
@@ -1091,6 +1102,11 @@ async function createPurchases(
     "project",
     inputs.map((data) => data.defaultProjectId),
   );
+  const outingIds = await resolveOptional(
+    tx,
+    "outing",
+    inputs.map((data) => data.defaultOutingId),
+  );
   const categoryIds = await resolveOptional(
     tx,
     "spendingCategory",
@@ -1130,6 +1146,7 @@ async function createPurchases(
         vendorId: vendorIds[index]!,
         vendorAccountId: vendorAccountIds[index]!,
         defaultProjectId: projectIds[index]!,
+        defaultOutingId: outingIds[index]!,
         spendingCategoryId: categoryIds[index]!,
         purchaserOverrideId: purchaserIds[index],
       }),
@@ -1169,6 +1186,11 @@ const resolvePurchaseDefaultProjectUpdate = async (
   tx: DrizzleTransaction,
   shortcode: string | null | undefined,
 ) => (shortcode == null ? shortcode : resolveOrThrow(tx, "project", shortcode));
+
+const resolvePurchaseDefaultOutingUpdate = async (
+  tx: DrizzleTransaction,
+  shortcode: string | null | undefined,
+) => (shortcode == null ? shortcode : resolveOrThrow(tx, "outing", shortcode));
 
 const resolvePurchaseCategoryUpdate = async (
   tx: DrizzleTransaction,
@@ -1477,6 +1499,10 @@ export const updatePurchase = defineMutationWriter({
             tx,
             data.defaultProjectId,
           ),
+          defaultOutingId: await resolvePurchaseDefaultOutingUpdate(
+            tx,
+            data.defaultOutingId,
+          ),
           spendingCategoryId: await resolvePurchaseCategoryUpdate(
             tx,
             data.spendingCategoryId,
@@ -1573,7 +1599,7 @@ async function writeIndependentPurchaseUpdates(
     edits.map(({ id }) => id),
   );
   const resolveReferences = async <
-    E extends "vendorAccount" | "project" | "spendingCategory",
+    E extends "vendorAccount" | "project" | "outing" | "spendingCategory",
   >(
     entity: E,
     codes: readonly (string | null | undefined)[],
@@ -1610,6 +1636,10 @@ async function writeIndependentPurchaseUpdates(
     "project",
     edits.map(({ data }) => data.defaultProjectId),
   );
+  const outings = await resolveReferences(
+    "outing",
+    edits.map(({ data }) => data.defaultOutingId),
+  );
   const categories = await resolveReferences(
     "spendingCategory",
     edits.map(({ data }) => data.spendingCategoryId),
@@ -1624,6 +1654,7 @@ async function writeIndependentPurchaseUpdates(
         vendorAccountId: accounts[index],
         purchaserOverrideId: purchasers[index],
         defaultProjectId: projects[index],
+        defaultOutingId: outings[index],
         spendingCategoryId: categories[index],
       },
       data.statedTotal == null

@@ -95,12 +95,13 @@ function MatchCard({
       ) : null}
       <Row align="center" justify="between" gap="sm" wrap className="mt-auto">
         {target.entityRef ? (
-          // A show's label names its artists, so its parent Outing resolves
-          // its own title; a recipe's label is the recipe's name.
           <EntityRefLink
             entity={target.entityKind}
             id={target.entityRef}
-            name={target.entityKind === "recipe" ? target.label : undefined}
+            name={
+              target.entityName ??
+              (target.entityKind === "recipe" ? target.label : undefined)
+            }
           />
         ) : (
           <span />

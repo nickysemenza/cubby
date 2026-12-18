@@ -1,6 +1,7 @@
 import type { CalendarItem } from "@cubby/schemas/calendar";
 import {
   calendarMealItem,
+  calendarOutingItem,
   calendarPlantingItem,
   calendarTaskItem,
 } from "@cubby/schemas/calendar";
@@ -36,6 +37,7 @@ const NOW = new Date("2026-08-14T12:34:56.000Z");
 type MealItem = Extract<CalendarItem, { kind: "meal" }>;
 type TaskItem = Extract<CalendarItem, { kind: "task" }>;
 type PlantingItem = Extract<CalendarItem, { kind: "planting" }>;
+type OutingItem = Extract<CalendarItem, { kind: "outing" }>;
 
 const meal = (overrides: DeepPartial<MealItem> = {}): MealItem =>
   mock(calendarMealItem, {
@@ -101,6 +103,21 @@ const planting = (overrides: DeepPartial<PlantingItem> = {}): PlantingItem =>
       plannedWindow: "Late spring",
       startDate: "2026-04-01",
       endDateExclusive: "2026-04-02",
+      ...overrides,
+    },
+  });
+
+const outing = (overrides: DeepPartial<OutingItem> = {}): OutingItem =>
+  mock(calendarOutingItem, {
+    seed: 1,
+    overrides: {
+      id: testShortcode("outing", "OUT-7M3P"),
+      title: "Synthetic Autumn Fest",
+      outingKind: "festival",
+      placeName: "Synthetic Park",
+      setCount: 3,
+      startDate: "2026-10-02",
+      endDateExclusive: "2026-10-05",
       ...overrides,
     },
   });
@@ -312,6 +329,23 @@ describe("renderIcs planting events (garden feed)", () => {
   it("publishes plantings on the garden feed but not on all", () => {
     expect(renderGarden([planting()])).toContain("BEGIN:VEVENT");
     expect(render([planting()])).not.toContain("BEGIN:VEVENT");
+  });
+
+  it("publishes outings on the outings feed with venue details and excludes them from all", () => {
+    const outingsIcs = renderIcs([outing()], {
+      feed: "outings",
+      now: NOW,
+      origin: ORIGIN,
+    });
+    const lines = unfold(outingsIcs);
+    expect(lines).toContain("UID:OUT-7M3P@cubby.nickysemenza.com");
+    expect(lines).toContain("SUMMARY:Synthetic Autumn Fest — Synthetic Park");
+    expect(lines).toContain(
+      "DESCRIPTION:Festival\\nPlace: Synthetic Park\\n3 sets",
+    );
+    expect(lines).toContain("DTSTART;VALUE=DATE:20261002");
+    expect(lines).toContain("DTEND;VALUE=DATE:20261005");
+    expect(render([outing()])).not.toContain("BEGIN:VEVENT");
   });
 
   it("drops kinds the requested feed does not publish", () => {

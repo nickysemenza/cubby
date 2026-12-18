@@ -33,6 +33,7 @@ export const purchasePresentation = defineEntityPresentation({
         title: "Classification",
         fields: [
           "defaultProjectId",
+          "defaultOutingId",
           "defaultTrade",
           "spendingCategoryId",
           "itemizationExpectation",
@@ -202,7 +203,12 @@ export const purchasePresentation = defineEntityPresentation({
         kind: "fields",
         id: "context",
         title: "Project and notes",
-        fields: ["defaultProjectId", "displayLabel", "notes"],
+        fields: [
+          "defaultProjectId",
+          "defaultOutingId",
+          "displayLabel",
+          "notes",
+        ],
       },
       {
         kind: "fields",
