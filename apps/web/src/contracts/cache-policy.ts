@@ -13,7 +13,10 @@ export type CacheTag = readonly [string, ...string[]];
 /**
  * Named freshness behavior a query opts into; resolved in `query-policy.ts`.
  * `browse` (the default) relies on change notifications for freshness;
- * `live-status` rereads on every mount.
+ * `live-status` is immediately stale (`staleTime: 0`) for explicit
+ * `fetchQuery`/`prefetchQuery` calls, while remounts by default only refetch
+ * invalidated cached data unless a caller opts in (avoiding duplicating
+ * settled SSR data).
  */
 export type CacheProfile = "browse" | "live-status";
 
