@@ -123,6 +123,7 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import { quotesParcelNumber } from "~/domains/shipment/server/policy/parcel-quote";
 import {
   applyReviewedParcelLine,
   validateParcelLines,
@@ -335,14 +336,15 @@ async function computeApprovalHash(input: {
   );
 }
 
-async function collectRunStagedEvidence(
+async function completedRunPages(
   db: Database,
   runId: RunId,
   generation: string,
 ) {
-  const rows = await repositoryQueries(db)
+  return repositoryQueries(db)
     .select({
       id: browserAgentCommand.id,
+      url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,
     })
     .from(browserAgentCommand)
@@ -353,7 +355,6 @@ async function collectRunStagedEvidence(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  return stagedImageEvidence(rows);
 }
 
 async function releaseUnusedRunStagedMedia(
@@ -1981,10 +1982,8 @@ export async function verifyStagedImageForRun(
       "Invalid stagedMediaKey.",
     );
   }
-  const stagedEvidence = await collectRunStagedEvidence(
-    db,
-    runId,
-    loaded.run.dispatchEventId,
+  const stagedEvidence = await stagedImageEvidence(
+    await completedRunPages(db, runId, loaded.run.dispatchEventId),
   );
   if (!stagedEvidence.has(parsedKey.data)) {
     throw createAppError(
@@ -2347,20 +2346,7 @@ async function collectRunObservedEvidence(
   generation: string,
   initialUrl?: string | null,
 ): Promise<RunObservedEvidence> {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: browserAgentCommand.id,
-      url: browserAgentCommand.url,
-      observation: browserAgentCommand.observation,
-    })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-      ),
-    );
+  const rows = await completedRunPages(db, runId, generation);
   const urls = new Set<string>();
   const addTo = (set: Set<string>, raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
@@ -3386,6 +3372,35 @@ function validateProposalActionReferences(
   }
 }
 
+function requireParcelQuote(
+  action: Extract<BrowserRepairAction, { kind: "attach_parcel_line" }>,
+  observations: readonly BrowserCommandObservation[],
+  allowedOrigins: readonly string[],
+  settings: Awaited<ReturnType<typeof readMemberSettings>>,
+) {
+  const url = parseVerifiedBrowserUrl(action.sourceUrl);
+  if (
+    !url ||
+    !isOriginAllowedForRun(url.hostname, allowedOrigins, settings) ||
+    !observations.some(
+      (obs) =>
+        !obs.challenge.detected &&
+        !obs.incomplete &&
+        !obs.truncated &&
+        obs.finalUrl === url.toString() &&
+        quotesParcelNumber(
+          obs.text,
+          action.evidenceQuote,
+          action.trackingNumber,
+        ),
+    )
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+    );
+}
+
 export async function saveBrowserRepairProposal(
   db: Database,
   runId: RunId,
@@ -3475,33 +3490,22 @@ export async function saveBrowserRepairProposal(
     (action) => action.kind === "attach_parcel_line",
   );
   for (const action of parcelLines) {
-    const url = parseVerifiedBrowserUrl(action.sourceUrl);
     if (
       !expensesByPurchase
         .get(action.purchaseShortcode)
-        ?.has(action.expenseShortcode) ||
-      !url ||
-      !isOriginAllowedForRun(
-        url.hostname,
-        loaded.input.allowedOrigins,
-        settings,
-      ) ||
-      !observedEvidence.observations.some(
-        (obs) =>
-          !obs.challenge.detected &&
-          !obs.incomplete &&
-          !obs.truncated &&
-          obs.finalUrl === url.toString() &&
-          obs.text.includes(action.evidenceQuote) &&
-          action.evidenceQuote.includes(action.trackingNumber),
-      )
+        ?.has(action.expenseShortcode)
     )
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+        "Parcel review requires a target expense on this purchase.",
       );
+    requireParcelQuote(
+      action,
+      observedEvidence.observations,
+      loaded.input.allowedOrigins,
+      settings,
+    );
   }
-
   await validateParcelLines(db, parcelLines);
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl) {
@@ -6214,6 +6218,7 @@ async function executeProposalActionsInTx(opts: {
   decisionSource: "auto" | "member";
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
+  parcelObservations?: readonly BrowserCommandObservation[];
   observedEvidence?: RunObservedEvidence;
   priorOutcomes?: readonly BrowserRepairActionOutcome[];
   autoApprovedActionIds?: string[];
@@ -6362,6 +6367,15 @@ async function executeProposalActionsInTx(opts: {
     );
     try {
       const outcome = await withTransaction(txDb, async (sp) => {
+        // Approval signs the excerpt, not its boundaries on the observed
+        // page. A clipped legacy quote fails just this action on replay.
+        if (action.kind === "attach_parcel_line")
+          requireParcelQuote(
+            action,
+            opts.parcelObservations ?? [],
+            runInput.allowedOrigins,
+            settings,
+          );
         const spDb = databaseForTransaction(sp);
         const spCtx: ApplyRepairContext = {
           db: spDb,
@@ -6506,10 +6520,11 @@ export async function applyBrowserRepairProposal(
     );
   }
 
-  const [stagedEvidence, settings] = await Promise.all([
-    collectRunStagedEvidence(db, runId, input.generation),
+  const [pages, settings] = await Promise.all([
+    completedRunPages(db, runId, input.generation),
     readMemberSettings(db, loaded.member),
   ]);
+  const stagedEvidence = await stagedImageEvidence(pages);
   const preboundImages = await prebindValidatedStagedImages(
     db,
     loaded.member,
@@ -6639,6 +6654,9 @@ export async function applyBrowserRepairProposal(
         member,
         runInput: parsedRunInput.data,
         actions: row.proposal.actions,
+        parcelObservations: pages.flatMap((page) =>
+          page.observation ? [page.observation] : [],
+        ),
         selectedActionIds: approvedIds,
         preboundImages,
         settings,

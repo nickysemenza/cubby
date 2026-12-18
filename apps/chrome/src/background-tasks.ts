@@ -21,6 +21,7 @@ import {
   BROWSER_EVIDENCE_VERSION,
   BROWSER_EVIDENCE_MAX_PAGE,
   singleParcelExcerpt,
+  parcelIdentifierSource,
   browserReceiptCharges,
   browserCarrierOrigins,
   browserEvidenceDestination,
@@ -2800,6 +2801,7 @@ async function executeEvidenceClaim(
               claim.target,
               allowReceipt,
               !expanded && active === false && attempt < reads - 1,
+              parcelIdentifierSource,
             ],
           })
           .catch(() => []);

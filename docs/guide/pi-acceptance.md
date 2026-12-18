@@ -176,6 +176,21 @@ J2 and G3 · Local subscription on the review changes based on `b994376a79`. The
 
 Reproduce with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel' --silent=false`. Separate durable tests exercise a parked tool with positive wake signals against saved approvals, rejections and expirations. Verify a real installed approval after deployment.
 
+J2 · A seven-case parcel replay initially passed six cases. Pi skipped the
+requested page for a complete packing slip. The fixture had supplied the saved
+Purchase outside a Run, with no approved origins and no connected browser.
+The replay now loads the private Run through MCP and checks its browser grant,
+starting URL and origins before asking Pi to read the simulated page.
+
+Both subsequent Terra runs passed all seven cases. On the last run, each
+case used one page and two model turns. The primary and handoff numbers led
+to reviewed attachments in 13.82 and 13.99 seconds. The five read-only
+decisions took 7.07–8.10 seconds. The timers include simulated approval for
+the two attachments. They exclude the independent readback and Undo checks.
+These local results do not measure installed browser latency.
+
+Run both groups with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel proposal|checks Pi parcel proposals' --silent=false`.
+
 ### Order evidence expectations
 
 J2 · Member MCP repair context flagged a missing online order link for both a receipt-only vendor and a vendor that expects no order evidence. The PostgreSQL cases now cover all three policies and an unset policy. Only an online account calls for a missing link. A receipt may still have an identifier. When the vendor expects no order evidence, neither missing field prompts a search. The account test checks both pages of 27 fictional purchases. These tests exercise the context Pi receives and do not measure browser visits.

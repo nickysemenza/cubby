@@ -9,6 +9,7 @@ import {
   browserEvidenceRequest,
   browserEvidenceUrlMatches,
   singleParcelExcerpt,
+  parcelIdentifierSource,
   verifiedParcelStatus,
 } from "@cubby/schemas/browser-repair";
 import { expect, test } from "@playwright/test";
@@ -21,7 +22,7 @@ const target = {
   carrier: "fedex",
   trackingNumber: "999000000001",
 } as const;
-const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true)`;
+const read = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(target)},false,true,${JSON.stringify(parcelIdentifierSource)})`;
 test("parcel disclosures stay with the progress indicator", async ({
   page,
 }) => {
@@ -157,6 +158,65 @@ test("replay the visible parcel through the report contract and quote verificati
       label,
     ).toBe(expected);
   }
+});
+
+test("the report guard recognizes a postal identifier and refuses a second parcel", async ({
+  page,
+}) => {
+  const postal = {
+    kind: "carrier_tracking",
+    carrier: "usps",
+    trackingNumber: "AA123456789US",
+  } as const;
+  const finalUrl = browserEvidenceDestination(postal)!.origin;
+  const inspect = `(${readEvidenceDocument.toString()})(location.href,${JSON.stringify(postal)},false,false,${JSON.stringify(parcelIdentifierSource)})`;
+  for (const printed of ["AA123456789US", "AA 123 456 789 US"]) {
+    await page.setContent(
+      `<article><p>Tracking ID: ${printed}</p><p>In transit</p></article>`,
+    );
+    const request = browserEvidenceRequest.parse({
+      action: "report",
+      version: 1,
+      run: "RUN-AAAA",
+      lease: "00000000-0000-4000-8000-000000000001",
+      result: {
+        ...(await page.evaluate<ReturnType<typeof readEvidenceDocument>>(
+          inspect,
+        )),
+        finalUrl,
+      },
+    });
+    if (request.action !== "report" || request.result.kind !== "parcel_page")
+      throw new Error("missing postal evidence");
+    const { excerpt } = request.result;
+    expect(
+      verifiedParcelStatus(request.result, {
+        numberQuote: printed,
+        statusQuote: "In transit",
+        status: "in_transit",
+      }),
+    ).toBe("in_transit");
+    expect(singleParcelExcerpt(excerpt, postal.trackingNumber)).toBe(true);
+    expect(
+      singleParcelExcerpt(excerpt + "\nBB123456789US", postal.trackingNumber),
+    ).toBe(false);
+    expect(
+      singleParcelExcerpt(
+        target.trackingNumber + "\n" + excerpt,
+        target.trackingNumber,
+      ),
+    ).toBe(false);
+  }
+});
+
+test("a second postal ID above a separate history blocks disclosure", async ({
+  page,
+}) => {
+  const html = parcelDetails(target.trackingNumber);
+  await page.setContent(
+    html.replace("Tracking ID", "AA 123 456 789 US<br>Tracking ID"),
+  );
+  expect(await page.evaluate(read)).toMatchObject({ kind: "refused" });
 });
 
 test("a parcel header opens its detail, which binds history to the matching facts", async ({

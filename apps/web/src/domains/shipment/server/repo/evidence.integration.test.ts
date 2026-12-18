@@ -32,7 +32,10 @@ import { readKeyedOrderTargets } from "~/domains/purchase-money/server/repo/orde
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { shipmentTrackingReport } from "~/domains/shipment/server/repo/report-shipment";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
-import { registerDiscoveredTrackingLinks } from "~/domains/shipment/server/service/tracking-links";
+import {
+  fetchShipmentTrackingLinks,
+  registerDiscoveredTrackingLinks,
+} from "~/domains/shipment/server/service/tracking-links";
 import { intakeShopOrder } from "~/domains/shop/server/operations/order-intake";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
@@ -52,6 +55,7 @@ import {
   qualitySnapshot,
   shipmentItem,
   shipmentObservation,
+  shipmentTrackingLink,
   shipmentPackageObservation,
   shipmentSourceCapture,
   shipmentSourcePackage,
@@ -143,6 +147,204 @@ const capture = (
 
 describe("Shipment retained evidence", () => {
   const ctx = withTestDb();
+  it.each([
+    ["primary", "TEST-1001", true],
+    ["handoff", "LAST-2001", true],
+    ["grouped", "test-10 01", true],
+    ["grouped longer", "TEST-10 019", false],
+    ["model grouped", "LAST-20 01", true],
+    ["model unseen", "TEST-1001", false],
+    ["longer", "TEST-10019", false],
+    ["different", "TEST-9000", false],
+    ["missing", "", false],
+    ["trackingless", "", true],
+    ["trackingless sibling", "TEST-9000", false],
+    ["model joined date", "TEST-100 1/12", false],
+    ["two parcels", "TEST-1001 and TEST-9000", false],
+    ["withdrawn", "LAST-2001", false],
+    ["reassigned", "TEST-1001", false],
+    ["closed", "TEST-1001", false],
+    ["model clipped", "TEST-10019", false],
+    ["model shared", "TEST-1001", true],
+    ["model other", "TEST-9000", false],
+    ["model handoff", "LAST-2001", true],
+    ["markup other", "TEST-9000", false],
+    ["markup estimate without event date", "LAST-2001", false],
+  ] as const)(
+    "polls a linked parcel only with its own evidence (%s)",
+    async (scenario, printed, accepted) => {
+      const db = getDb(ctx.db);
+      const today = householdLocalDate(new Date());
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic shop",
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        date: today,
+        vendorId: seller.id,
+      });
+      const other = packet("TEST-9000");
+      other.observations[0]!.time = { kind: "date", value: today };
+      const second = await recordShipmentEvidence(
+        ctx.db,
+        {
+          ...capture("other", [other], new Date().toISOString()),
+          purchaseId: order.shortcode,
+        },
+        ctx.actor,
+      );
+      const [sibling] = await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.shortcode, second.shipmentIds[0]!));
+      const seed = packet("TEST-1001");
+      seed.extraTrackingNumbers = [
+        { trackingNumber: "LAST-2001", carrierId: null, carrierName: null },
+      ];
+      seed.observations[0]!.time = { kind: "date", value: today };
+      const { shipmentIds } = await recordShipmentEvidence(
+        ctx.db,
+        {
+          ...capture("seed", [seed], new Date().toISOString()),
+          purchaseId: order.shortcode,
+        },
+        ctx.actor,
+      );
+      const [target] = await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.shortcode, shipmentIds[0]!));
+      const trackingless = scenario.startsWith("trackingless");
+      if (trackingless)
+        await db
+          .update(shipment)
+          .set({ trackingNumber: null, extraTrackingNumbers: [] })
+          .where(eq(shipment.id, target!.id));
+      await db.insert(shipmentTrackingLink).values({
+        shipmentId: target!.id,
+        purchaseId: trackingless ? null : order.id,
+        portalKind: "narvar",
+        url: "https://tracking.example.test/parcel",
+        nextCheckAt: new Date(),
+        expiresAt: new Date(Date.now() + 86400000),
+      });
+      const day =
+        today.slice(5, 7) + "/" + today.slice(8) + "/" + today.slice(0, 4);
+      const model = scenario.startsWith("model");
+      const shared = scenario === "model shared";
+      const markup = scenario.startsWith("markup");
+      const html = markup
+        ? `<script type="application/ld+json">${JSON.stringify({ "@type": "ParcelDelivery", trackingNumber: printed, expectedArrivalUntil: today })}</script><p>Package</p>`
+        : model
+          ? `<p>Package ${scenario === "model unseen" ? "word ".repeat(3450) : ""}${printed} arrived ${day} at the front door. This shipment has reached its final destination.</p>${shared ? `<p>TEST-9000 in transit ${day}</p>` : ""}`
+          : `<h1>Delivered</h1><p>Delivered on ${day}</p><p>Tracking ${printed}</p>`;
+      const result = await fetchShipmentTrackingLinks(
+        ctx.db,
+        { shipmentId: target!.shortcode, poll: true },
+        ctx.actor,
+        {
+          fetchResponse: async () => {
+            if (scenario === "withdrawn")
+              await db
+                .update(shipment)
+                .set({ extraTrackingNumbers: [] })
+                .where(eq(shipment.id, target!.id));
+            if (scenario === "closed")
+              await db
+                .update(shipmentTrackingLink)
+                .set({ status: "expired" })
+                .where(eq(shipmentTrackingLink.shipmentId, target!.id));
+            if (scenario === "reassigned")
+              await db
+                .update(shipmentTrackingLink)
+                .set({ shipmentId: sibling!.id })
+                .where(eq(shipmentTrackingLink.shipmentId, target!.id));
+            return new Response(
+              `<html><body><main>${html}</main></body></html>`,
+              { headers: { "content-type": "text/html" } },
+            );
+          },
+          browser: null,
+          egress: null,
+          modelFallback: model,
+          extract: async () => ({
+            parcels: [
+              {
+                trackingNumber:
+                  scenario === "model clipped" ||
+                  scenario === "model joined date"
+                    ? "TEST-1001"
+                    : printed.replaceAll(" ", ""),
+                status: "delivered",
+                statusText: "arrived",
+                eventDate: today,
+                carrierName: null,
+                expectedFrom: null,
+                expectedUntil: null,
+              },
+              ...(shared
+                ? [
+                    {
+                      trackingNumber: "TEST-9000",
+                      status: "in_transit" as const,
+                      statusText: "in transit",
+                      eventDate: today,
+                      carrierName: null,
+                      expectedFrom: null,
+                      expectedUntil: null,
+                    },
+                  ]
+                : []),
+            ],
+          }),
+        },
+      );
+      const changed = ["withdrawn", "reassigned", "closed"].includes(scenario);
+      expect(result.polled).toMatchObject([
+        {
+          outcome: accepted ? "observed" : changed ? "error" : "no_match",
+          insertedObservations: shared ? 2 : accepted ? 1 : 0,
+          shipmentIds: shared
+            ? [...shipmentIds, ...second.shipmentIds]
+            : accepted
+              ? shipmentIds
+              : [],
+        },
+      ]);
+      const [link] = await db.select().from(shipmentTrackingLink);
+      expect(link?.status).toBe(
+        scenario === "closed"
+          ? "expired"
+          : accepted && !shared
+            ? "delivered"
+            : "active",
+      );
+      expect(link?.attemptCount).toBe(
+        scenario === "closed" || scenario === "reassigned" ? 0 : 1,
+      );
+      expect(await db.select({ id: shipment.id }).from(shipment)).toHaveLength(
+        2,
+      );
+      expect(
+        await db
+          .select()
+          .from(shipmentObservation)
+          .where(eq(shipmentObservation.shipmentId, sibling!.id)),
+      ).toHaveLength(shared ? 2 : 1);
+      const events = await db
+        .select({ event: shipmentObservation.event })
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.shipmentId, target!.id));
+      expect(
+        events
+          .filter((r) => r.event.kind !== "carrier_possession")
+          .map((r) => r.event.trackingNumber),
+      ).toEqual(
+        accepted
+          ? [trackingless ? null : printed.replaceAll(" ", "").toUpperCase()]
+          : [],
+      );
+    },
+  );
   it.each([3, 16])("batches carrier edits for %i shipments", async (size) => {
     const carrier = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic parcel service",

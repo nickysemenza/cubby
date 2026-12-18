@@ -20,7 +20,7 @@ import type {
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { retainedTrackingLinks } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
-import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { recordTrackingPageEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   claimDueTrackingLinks,
   readTrackingMessage,
@@ -34,7 +34,10 @@ import {
   registerTrackingLinks,
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
+  trackingLinkScope,
   trackingLinkNumbers,
+  trackingReferences,
+  pageParcelTarget,
   trackingFetchAttribution,
   trackingLinkOut,
   trackingLinkOwnerUser,
@@ -208,9 +211,9 @@ export async function registerDiscoveredTrackingLinks(
 /** One page parcel as an evidence packet, or null when it states nothing dated. */
 function parcelEvidence(
   parcel: TrackingPageParcel,
-  target: { trackingNumber: string | null; shipmentCode: string | null },
+  shipmentCode: string | null,
 ): RecordShipmentEvidenceInput["shipments"][number] | null {
-  const trackingNumber = parcel.trackingNumber ?? target.trackingNumber;
+  const { trackingNumber } = parcel;
   const observations: RecordShipmentEvidenceInput["shipments"][number]["observations"] =
     [];
   const base = {
@@ -239,11 +242,11 @@ function parcelEvidence(
       rawStatus: parcel.expectedText ?? parcel.rawStatus,
     });
   if (!observations.length) return null;
-  if (!trackingNumber && !target.shipmentCode) return null;
+  if (!trackingNumber && !shipmentCode) return null;
   return {
     shipmentId: trackingNumber
       ? null
-      : parseShortcodeFor("shipment", target.shipmentCode!),
+      : parseShortcodeFor("shipment", shipmentCode!),
     sourceShipmentKey: null,
     distinctPackageEvidence: null,
     carrierId: null,
@@ -267,19 +270,7 @@ async function pollTrackingLink(
   now = new Date(),
 ): Promise<Polled> {
   const started = Date.now();
-  const anchor =
-    link.emailId && (!link.shipmentId || !link.purchaseId)
-      ? await emailShipmentAnchor(db, link.emailId)
-      : { shipmentId: null, purchaseId: null };
-  const scoped = {
-    ...link,
-    shipmentId:
-      link.shipmentId ??
-      (anchor.shipmentId ? parseEntityId("shipment", anchor.shipmentId) : null),
-    purchaseId:
-      link.purchaseId ??
-      (anchor.purchaseId ? parseEntityId("purchase", anchor.purchaseId) : null),
-  };
+  const scoped = await trackingLinkScope(db, link);
   const owner = await trackingLinkOwnerUser(db, link.emailId);
   const attribution = await trackingFetchAttribution(db, {
     shipmentId: scoped.shipmentId,
@@ -303,7 +294,16 @@ async function pollTrackingLink(
   ): Promise<Polled> => {
     const durationMs = Date.now() - started;
     detail = detail?.replaceAll(link.url, redactTrackingUrl(link.url)) ?? null;
-    await recordTrackingLinkCheck(
+    let shipmentId = scoped.shipmentId;
+    if (!link.shipmentId && shipmentId && !recorded.shipmentIds.length) {
+      const fresh = await trackingLinkScope(db, link);
+      if (
+        fresh.shipmentId !== shipmentId ||
+        fresh.purchaseId !== scoped.purchaseId
+      )
+        shipmentId = null;
+    }
+    const updated = await recordTrackingLinkCheck(
       db,
       link,
       {
@@ -312,7 +312,7 @@ async function pollTrackingLink(
         error:
           outcome === "observed" || outcome === "no_change" ? null : detail,
         durationMs,
-        shipmentId: scoped.shipmentId,
+        shipmentId,
       },
       now,
     );
@@ -322,7 +322,9 @@ async function pollTrackingLink(
       shipmentIds: recorded.shipmentIds,
       insertedObservations: recorded.insertedObservations,
       durationMs,
-      detail,
+      detail: updated
+        ? detail
+        : "The link changed. Its newer check schedule was preserved.",
     };
   };
   if (!actor)
@@ -330,11 +332,24 @@ async function pollTrackingLink(
   const readOutcome = async (): Promise<Parameters<typeof finish>> => {
     try {
       const known = await trackingLinkNumbers(db, scoped);
+      const target = scoped.shipmentId
+        ? known.find((row) => row.id === scoped.shipmentId)
+        : null;
+      if (
+        scoped.shipmentId &&
+        (!target ||
+          (scoped.purchaseId && scoped.purchaseId !== target.purchaseId))
+      )
+        return [
+          "no_match",
+          "The linked shipment is no longer on this purchase.",
+        ];
       const today = householdLocalDate(now);
       const reading = await readTrackingPage(
         {
           url: link.url,
-          expectedNumbers: known.flatMap((row) => row.trackingNumber ?? []),
+          expectedNumbers: known.flatMap(trackingReferences),
+          trackingless: !!target && !trackingReferences(target).length,
           today,
           entityType: attribution?.entityType ?? null,
           entityId: attribution?.entityId ?? null,
@@ -356,18 +371,25 @@ async function pollTrackingLink(
       if (reading.outcome !== "read") {
         return [reading.outcome, reading.detail];
       }
-      const only = known.length === 1 ? known[0]! : null;
-      const packets = reading.parcels.flatMap(
-        (parcel) =>
-          parcelEvidence(parcel, {
-            trackingNumber:
-              reading.parcels.length === 1
-                ? (only?.trackingNumber ?? null)
-                : null,
-            shipmentCode:
-              reading.parcels.length === 1 ? (only?.shortcode ?? null) : null,
-          }) ?? [],
-      );
+      // A single URL can show several boxes. Require dated evidence for
+      // the linked box before accepting any separately identified sibling.
+      const rows = reading.parcels.flatMap((parcel) => {
+        const destination = target
+          ? pageParcelTarget(known, target, parcel)
+          : null;
+        if (target && !destination) return [];
+        const packet = parcelEvidence(
+          parcel,
+          target && reading.parcels.length === 1 ? target.shortcode : null,
+        );
+        return packet ? [{ packet, destination }] : [];
+      });
+      if (target && !rows.some((row) => row.destination?.id === target.id))
+        return [
+          "no_match",
+          "No dated update uniquely identifies the linked parcel. Check its tracking numbers and any shared references.",
+        ];
+      const packets = rows.map((row) => row.packet);
       if (!packets.length) {
         return [
           "no_match",
@@ -377,7 +399,9 @@ async function pollTrackingLink(
       const purchase = scoped.purchaseId
         ? await purchaseCode(db, scoped.purchaseId)
         : null;
-      const result = await recordShipmentEvidence(
+      if (scoped.purchaseId && !purchase)
+        return ["no_match", "The linked purchase is no longer available."];
+      const result = await recordTrackingPageEvidence(
         db,
         {
           source: {
@@ -391,10 +415,21 @@ async function pollTrackingLink(
           shipments: packets,
         },
         capturingActor(actor),
+        {
+          link,
+          scope: { ...scoped },
+          target: target ?? null,
+          destinations: rows.map((row) => row.destination),
+        },
       );
-      const delivered = reading.parcels.every(
-        (parcel) => parcel.status === "delivered" && parcel.eventDay !== null,
-      );
+      if (!result.shipmentIds.length)
+        return ["no_match", "The page did not resolve to a current parcel."];
+      const delivered =
+        !result.unresolvedPackages.length &&
+        rows.length === reading.parcels.length &&
+        reading.parcels.every(
+          (parcel) => parcel.status === "delivered" && parcel.eventDay !== null,
+        );
       // The one Shipment the page's evidence landed on now owns the link.
       if (!scoped.shipmentId && result.shipmentIds.length === 1) {
         const recorded = await shipmentIdForShortcode(

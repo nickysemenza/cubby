@@ -1046,7 +1046,10 @@ describe("non-agent host service authority", () => {
     expect(await read(0)).toMatchObject({ status: "refused" });
   });
 
-  async function parcelFixture(orderUrl: string) {
+  async function parcelFixture(
+    orderUrl: string,
+    mode: "repair" | "investigate" = "investigate",
+  ) {
     const { purchaseRepairContextMcpResult } =
       await import("@cubby/schemas/purchase-agent-services");
 
@@ -1093,9 +1096,9 @@ describe("non-agent host service authority", () => {
         quantity,
       };
     }
-    await line("Pine cup green", 2);
+    const green = await line("Pine cup green", 2);
     const blue = await line("Pine cup blue", 2);
-    const box = async (trackingNumber: string) => {
+    const box = async (trackingNumber: string, day = "2026-01-03") => {
       const { shipmentIds } = await recordShipmentEvidence(
         ctx.db,
         {
@@ -1103,7 +1106,7 @@ describe("non-agent host service authority", () => {
             kind: "tracking_page",
             url: "https://tracking.example/" + trackingNumber,
             externalKey: trackingNumber,
-            capturedAt: "2026-01-03T19:00:00Z",
+            capturedAt: day + "T19:00:00Z",
             content: "Synthetic tracking evidence",
           },
           purchaseId: order.shortcode,
@@ -1122,7 +1125,7 @@ describe("non-agent host service authority", () => {
                   sourceEventKey: "pickup",
                   kind: "carrier_possession",
                   timeBasis: "stated_event",
-                  time: { kind: "date", value: "2026-01-03" },
+                  time: { kind: "date", value: day },
                   rawStatus: "Picked up",
                   location: null,
                   carrierId: null,
@@ -1141,27 +1144,9 @@ describe("non-agent host service authority", () => {
         .where(eq(shipment.shortcode, shipmentIds[0]!));
       return row!;
     };
-    const sibling = await box("TESTTRACKB");
+    const sibling = await box("TESTTRACKB", "2026-07-03");
     const target = await box("TESTTRACKA");
     const invoke = memberClient();
-    async function load() {
-      const result = await invoke("run_read", {
-        action: "repair_context",
-        input: { purchaseShortcode: order.shortcode },
-      });
-      const snapshot = purchaseRepairContextMcpResult.parse(
-        result.structuredContent,
-      );
-      expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
-      return snapshot;
-    }
-    return { party, owned, db, order, blue, target, sibling, invoke, load };
-  }
-
-  async function reviewedParcelFixture() {
-    const url = "https://store.example/orders/TEST-495";
-    const { party, owned, db, order, blue, target, sibling, load } =
-      await parcelFixture(url);
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const member = {
       ...party,
@@ -1175,18 +1160,91 @@ describe("non-agent host service authority", () => {
         dispatchEventId: generation,
         input: {
           kind: "purchase_repair",
-          mode: "repair",
+          mode,
           purchaseId: order.id,
           purchaseShortcode: order.shortcode,
-          initialUrl: url,
+          initialUrl: orderUrl,
           allowedOrigins: ["store.example"],
         },
       })
       .where(eq(run.id, owned.id));
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    expect(instance.kind).toBe("active");
+    async function load() {
+      const result = await invoke("run_read", {
+        action: "repair_context",
+        input: { runId: owned.shortcode },
+      });
+      const snapshot = purchaseRepairContextMcpResult.parse(
+        result.structuredContent,
+      );
+      expect(snapshot).toMatchObject({
+        mode,
+        initialUrl: orderUrl,
+        allowedOrigins: ["store.example"],
+        hasConnectedBrowser: true,
+      });
+      expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
+      return snapshot;
+    }
+    return {
+      owned,
+      db,
+      order,
+      blue,
+      green,
+      target,
+      sibling,
+      invoke,
+      load,
+      generation,
+      member,
+    };
+  }
+
+  async function reviewedParcelFixture(reference: "primary" | "alternate") {
+    const url = "https://store.example/orders/TEST-495";
+    const {
+      owned,
+      db,
+      order,
+      blue,
+      green,
+      target,
+      sibling,
+      load,
+      generation,
+      member,
+    } = await parcelFixture(url, "repair");
+    const secondary = {
+      trackingNumber: "TESTTRACKA",
+      carrierId: null,
+      carrierName: null,
+    };
+    if (reference === "alternate") {
+      await db
+        .update(shipment)
+        .set({ trackingNumber: "FIRSTLEG", extraTrackingNumbers: [secondary] })
+        .where(eq(shipment.id, target.id));
+    }
+    expect(
+      (await load()).purchase?.shipments.find(
+        (row) => row.shortcode === target.shortcode,
+      ),
+    ).toMatchObject(
+      reference === "alternate"
+        ? { trackingNumber: "FIRSTLEG", otherTrackingNumbers: ["TESTTRACKA"] }
+        : { trackingNumber: "TESTTRACKA", otherTrackingNumbers: [] },
+    );
     const text = "Packing slip for TESTTRACKA: 2 Pine cup blue only.";
     await db.insert(browserAgentCommand).values({
       runId: owned.id,
-      ledgerPartyId: party.id,
+      ledgerPartyId: member.id,
       userId: ctx.actor.userId,
       generation,
       piTaskId: "read",
@@ -1220,6 +1278,7 @@ describe("non-agent host service authority", () => {
       db,
       order,
       blue,
+      green,
       sibling,
       target,
       load,
@@ -1228,9 +1287,11 @@ describe("non-agent host service authority", () => {
     };
   }
 
-  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
-    "Pi submits a real parcel proposal and applies only the reviewed action",
-    async () => {
+  it
+    .runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")
+    .each(["primary", "alternate"] as const)(
+    "Pi submits a real parcel proposal and applies only the reviewed action (%s)",
+    async (reference) => {
       const { investigateFixture } =
         await import("tooling/ai/browser-investigation");
       const {
@@ -1243,14 +1304,14 @@ describe("non-agent host service authority", () => {
         text,
         generation,
         url,
-      } = await reviewedParcelFixture();
+      } = await reviewedParcelFixture(reference);
       let accepted: string | undefined;
       const before = await load();
       const result = await investigateFixture(
-        "reviewed parcel",
+        "reviewed parcel " + reference,
         [],
         "Repair only the empty parcel proved by a packing slip. Read the saved order detail page. Submit the exact whole expense line for review using propose_purchase_repair. If approved, apply the proposal. Do not change any other record.",
-        async () => ({ ...(await load()), mode: "repair" as const }),
+        load,
         text,
         {
           async saveBrowserRepairProposal(input) {
@@ -1335,7 +1396,10 @@ describe("non-agent host service authority", () => {
     180000,
   );
 
-  it("member approves a parcel with quoted evidence and can undo it once", async () => {
+  async function parcelReview(
+    reference: "primary" | "alternate",
+    pair = false,
+  ) {
     const {
       url,
       member,
@@ -1343,40 +1407,141 @@ describe("non-agent host service authority", () => {
       db,
       order,
       blue,
+      green,
       sibling,
       target,
       load,
       text,
       generation,
-    } = await reviewedParcelFixture();
+    } = await reviewedParcelFixture(reference);
     const proposalId = crypto.randomUUID();
-    const save = (evidenceQuote: string, quantity = 2) =>
-      saveBrowserRepairProposal(ctx.db, owned.id, {
+    const otherSlip = "Packing slip for TESTTRACKB: 2 green cups only.";
+    const lineAction = (
+      id: string,
+      parcel: typeof target,
+      item: typeof blue,
+      trackingNumber: string,
+      evidenceQuote: string,
+    ) => ({
+      kind: "attach_parcel_line" as const,
+      id,
+      label: "Cups",
+      rationale: "Packing slip",
+      purchaseShortcode: order.shortcode,
+      shipmentShortcode: parcel.shortcode,
+      productShortcode: item.productId,
+      expenseShortcode: item.expenseId,
+      quantity: item.quantity,
+      trackingNumber,
+      sourceUrl: url,
+      evidenceQuote,
+    });
+    const save = (quote: string, quantity = 2) => {
+      const actions = [
+        lineAction("cups", target, { ...blue, quantity }, "TESTTRACKA", quote),
+      ];
+      if (pair)
+        actions.push(
+          lineAction("green", sibling, green, "TESTTRACKB", otherSlip),
+        );
+      return saveBrowserRepairProposal(ctx.db, owned.id, {
         generation,
         proposalId,
         piTaskId: "review",
-        proposal: {
-          summary: "Check parcel",
-          findings: [],
-          actions: [
-            {
-              kind: "attach_parcel_line",
-              id: "cups",
-              label: "Cups",
-              rationale: "Packing slip",
-              purchaseShortcode: order.shortcode,
-              shipmentShortcode: target.shortcode,
-              productShortcode: blue.productId,
-              expenseShortcode: blue.expenseId,
-              quantity,
-              trackingNumber: "TESTTRACKA",
-              sourceUrl: url,
-              evidenceQuote,
-            },
-          ],
-        },
+        proposal: { summary: "Check parcel", findings: [], actions },
       });
+    };
+    const slip = "2 Pine cup blue in TESTTRACKA";
+    const setPage = (excerpt: string) => {
+      const page = pair ? excerpt + "\n" + otherSlip : excerpt;
+      return db
+        .update(browserAgentCommand)
+        .set({
+          observation: sql`jsonb_set(${browserAgentCommand.observation}, '{text}', to_jsonb(${page}::text))`,
+        })
+        .where(eq(browserAgentCommand.runId, owned.id));
+    };
+    async function approve() {
+      await setPage(slip);
+      expect(await save(slip)).toMatchObject({ status: "proposed" });
+      const contents = async () =>
+        (await load()).purchase?.shipments.find(
+          (row) => row.shortcode === target.shortcode,
+        )?.items;
+      expect(await contents()).toEqual([]);
+      // The local coordinator is offline. Its retry must honor the persisted decision.
+      await expect(
+        decideBrowserRepairProposal(
+          ctx.db,
+          ctx.actor,
+          member,
+          owned.shortcode,
+          {
+            proposalId,
+            decision: "approved",
+            approvedActionIds: pair ? ["cups", "green"] : ["cups"],
+          },
+        ),
+      ).rejects.toThrow(/decision was saved/);
+      const apply = () =>
+        applyBrowserRepairProposal(ctx.db, owned.id, {
+          generation,
+          proposalId,
+          operationId: "apply",
+        });
+      return {
+        apply,
+        contents,
+        setPage,
+        slip,
+        db,
+        target,
+        sibling,
+        member,
+        order,
+        owned,
+        proposalId,
+        blue,
+        load,
+        green,
+      };
+    }
+
+    return { approve, save, text, slip, setPage, db, sibling, blue };
+  }
+
+  it("refuses clipped quotes, reused numbers and incomplete lines before review", async () => {
+    const { save, text, slip, setPage, db, sibling, blue } =
+      await parcelReview("primary");
     await expect(save(text + " invented")).rejects.toThrow(/exact quote/);
+    // A real number elsewhere on the page cannot validate a clipped quote
+    // from a different package. Check the text outside both quote edges.
+    await setPage(
+      [text, slip + "9", "XTESTTRACKA: both blue cups", slip + "-2"].join("\n"),
+    );
+    await expect(save(slip)).rejects.toThrow(/exact quote/);
+    await expect(save("TESTTRACKA: both blue cups")).rejects.toThrow(
+      /exact quote/,
+    );
+    await expect(save(slip + "-2")).rejects.toThrow(/exact quote/);
+    // Separate shipment windows allow reuse. A number alone cannot pick one.
+    await db
+      .update(shipment)
+      .set({
+        extraTrackingNumbers: [
+          {
+            trackingNumber: "test track a",
+            carrierId: null,
+            carrierName: null,
+          },
+        ],
+      })
+      .where(eq(shipment.id, sibling.id));
+    await expect(save(text)).rejects.toThrow(/complete purchase line/);
+    await db
+      .update(shipment)
+      .set({ extraTrackingNumbers: [] })
+      .where(eq(shipment.id, sibling.id));
     await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
     const [cup] = await db
       .select({ id: product.id })
@@ -1393,69 +1558,163 @@ describe("non-agent host service authority", () => {
       .returning({ id: shipmentItem.id });
     await expect(save(text)).rejects.toThrow(/complete purchase line/);
     await db.delete(shipmentItem).where(eq(shipmentItem.id, existing!.id));
-    expect(await save(text)).toMatchObject({ status: "proposed" });
-    const contents = async () =>
-      (await load()).purchase?.shipments.find(
-        (row) => row.shortcode === target.shortcode,
-      )?.items;
+  });
+  async function approvedParcel(
+    reference: "primary" | "alternate",
+    pair = false,
+  ) {
+    return (await parcelReview(reference, pair)).approve();
+  }
+
+  it("preserves an independent approved parcel when a legacy quote is clipped", async () => {
+    const { apply, contents, setPage, slip, load, sibling, green } =
+      await approvedParcel("primary", true);
+    await setPage(slip + "9");
+    const result = await apply();
+    expect(result).toMatchObject({
+      status: "partially_applied",
+      summary: { failedCount: 1, appliedCount: 1 },
+    });
+    expect(await apply()).toEqual(result);
     expect(await contents()).toEqual([]);
-    // The local coordinator is offline. Its retry must honor the persisted decision.
-    await expect(
-      decideBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
-        proposalId,
-        decision: "approved",
-        approvedActionIds: ["cups"],
-      }),
-    ).rejects.toThrow(/decision was saved/);
-    const apply = () =>
-      applyBrowserRepairProposal(ctx.db, owned.id, {
-        generation,
-        proposalId,
-        operationId: "apply",
-      });
-    expect(await apply()).toMatchObject({ status: "applied" });
-    expect(await apply()).toMatchObject({ status: "applied" });
-    expect(await contents()).toEqual([
+    expect(
+      (await load()).purchase?.shipments.find(
+        (row) => row.shortcode === sibling.shortcode,
+      )?.items,
+    ).toEqual([
       {
-        expenseShortcode: blue.expenseId,
-        productShortcode: blue.productId,
+        expenseShortcode: green.expenseId,
+        productShortcode: green.productId,
         quantity: 2,
       },
     ]);
-    const undo = () =>
-      undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
-        proposalId,
-      });
-    const nextOwner = await insertWithShortcode(ctx.db, "ledgerParty", {
-      kind: "member",
-      name: "Synthetic new purchaser",
-    });
-    await db
-      .update(purchase)
-      .set({ purchaserOverrideId: nextOwner.id })
-      .where(eq(purchase.id, order.id));
-    expect(await undo()).toMatchObject({ failedCount: 1, undoneCount: 0 });
-    await db
-      .update(purchase)
-      .set({ purchaserOverrideId: null })
-      .where(eq(purchase.id, order.id));
-    expect(await contents()).toMatchObject([{ quantity: 2 }]);
-    await db
-      .update(shipmentItem)
-      .set({ quantity: 1 })
-      .where(eq(shipmentItem.shipmentId, target.id));
-    expect(await undo()).toMatchObject({ failedCount: 1 });
-    expect(await contents()).toMatchObject([{ quantity: 1 }]);
-    await db
-      .update(shipmentItem)
-      .set({ quantity: 2 })
-      .where(eq(shipmentItem.shipmentId, target.id));
-    expect(await undo()).toMatchObject({ undoneActionIds: ["cups"] });
-    expect(await contents()).toEqual([]);
-    expect((await undo()).undoneCount).toBe(0);
   });
+
+  it.each(["clipped quote", "removed reference", "reused number"] as const)(
+    "records a failed parcel action when approval proof changes (%s)",
+    async (cause) => {
+      const { apply, contents, setPage, slip, db, target, sibling } =
+        await approvedParcel("alternate");
+      if (cause === "clipped quote") await setPage(slip + "9");
+      else if (cause === "removed reference")
+        await db
+          .update(shipment)
+          .set({ extraTrackingNumbers: [] })
+          .where(eq(shipment.id, target.id));
+      else
+        await db
+          .update(shipment)
+          .set({
+            extraTrackingNumbers: [
+              {
+                trackingNumber: "test track a",
+                carrierId: null,
+                carrierName: null,
+              },
+            ],
+          })
+          .where(eq(shipment.id, sibling.id));
+      const failed = await apply();
+      expect(failed).toMatchObject({
+        status: "failed",
+        summary: {
+          failedCount: 1,
+          appliedCount: 0,
+          outcomes: [
+            {
+              actionId: "cups",
+              status: "failed",
+              detail: expect.stringMatching(
+                cause === "clipped quote"
+                  ? /exact quote/
+                  : cause === "removed reference"
+                    ? /parcel or its purchase changed/
+                    : /complete purchase line/,
+              ),
+            },
+          ],
+        },
+      });
+      expect(await apply()).toEqual(failed);
+      expect(await contents()).toEqual([]);
+    },
+  );
+
+  it.each(["primary", "alternate"] as const)(
+    "member approves a parcel with quoted evidence and can undo it once (%s)",
+    async (reference) => {
+      const {
+        apply,
+        contents,
+        db,
+        target,
+        member,
+        order,
+        owned,
+        proposalId,
+        blue,
+      } = await approvedParcel(reference);
+      expect(await apply()).toMatchObject({ status: "applied" });
+      expect(await apply()).toMatchObject({ status: "applied" });
+      expect(await contents()).toEqual([
+        {
+          expenseShortcode: blue.expenseId,
+          productShortcode: blue.productId,
+          quantity: 2,
+        },
+      ]);
+      const undo = () =>
+        undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
+          proposalId,
+        });
+      if (reference === "alternate") {
+        await db
+          .update(shipment)
+          .set({ extraTrackingNumbers: [] })
+          .where(eq(shipment.id, target.id));
+        // The cited reference was corrected. Undo still owns the exact
+        // item revision and must leave the corrected references alone.
+      }
+      const nextOwner = await insertWithShortcode(ctx.db, "ledgerParty", {
+        kind: "member",
+        name: "Synthetic new purchaser",
+      });
+      await db
+        .update(purchase)
+        .set({ purchaserOverrideId: nextOwner.id })
+        .where(eq(purchase.id, order.id));
+      expect(await undo()).toMatchObject({ failedCount: 1, undoneCount: 0 });
+      await db
+        .update(purchase)
+        .set({ purchaserOverrideId: null })
+        .where(eq(purchase.id, order.id));
+      expect(await contents()).toMatchObject([{ quantity: 2 }]);
+      await db
+        .update(shipmentItem)
+        .set({ quantity: 1 })
+        .where(eq(shipmentItem.shipmentId, target.id));
+      expect(await undo()).toMatchObject({ failedCount: 1 });
+      expect(await contents()).toMatchObject([{ quantity: 1 }]);
+      await db
+        .update(shipmentItem)
+        .set({ quantity: 2 })
+        .where(eq(shipmentItem.shipmentId, target.id));
+      expect(await undo()).toMatchObject({ undoneActionIds: ["cups"] });
+      expect(await contents()).toEqual([]);
+      expect(
+        (
+          await db
+            .select({ refs: shipment.extraTrackingNumbers })
+            .from(shipment)
+            .where(eq(shipment.id, target.id))
+        )[0]?.refs,
+      ).toEqual([]);
+      expect((await undo()).undoneCount).toBe(0);
+    },
+  );
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     ["missing", "No packing slip available."],
+    ["different parcel", "Packing slip for TESTTRACKA9: 2 Pine cup blue only."],
     [
       "partial",
       "Packing slip for TESTTRACKA: 1 Pine cup blue. Remaining cup backordered.",
