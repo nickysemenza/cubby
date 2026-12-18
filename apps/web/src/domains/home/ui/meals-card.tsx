@@ -48,6 +48,7 @@ function MealsSection({
     <TodaySection
       id="today-meals"
       title="Meals"
+      domain="cook"
       count={
         summary != null ? (
           <span className="truncate text-xs text-muted-foreground">
@@ -57,7 +58,7 @@ function MealsSection({
       }
       action={<Link to="/meals">Week plan</Link>}
     >
-      <Panel tone="default" flush className="px-3 py-1">
+      <Panel tone="default" flush className="px-3.5 py-1.5">
         {children}
       </Panel>
     </TodaySection>

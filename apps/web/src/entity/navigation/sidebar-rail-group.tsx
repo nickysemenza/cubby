@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { IconTile } from "~/ui/domain/icon-tile";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,11 +69,17 @@ export function SidebarRailGroup({
             />
           }
         >
-          <Icon
-            className={cn("size-3.5", !active && navIconClass(group))}
-            weight={active ? "bold" : "regular"}
-            aria-hidden="true"
-          />
+          {!active && group.domain ? (
+            <IconTile size="xs" domain={group.domain} variant="solid">
+              <Icon weight="bold" aria-hidden="true" />
+            </IconTile>
+          ) : (
+            <Icon
+              className={cn("size-3.5", !active && navIconClass(group))}
+              weight={active ? "bold" : "regular"}
+              aria-hidden="true"
+            />
+          )}
           {expanded && <span className="truncate text-sm">{group.label}</span>}
         </TooltipTrigger>
         {!expanded && (
@@ -154,10 +161,21 @@ function SidebarFlyoutItem({
           // row and ink, so the current item reads the same as its siblings.
           className={cn("gap-2", active && navCurrentClass)}
         >
-          <Icon
-            className={active ? undefined : navIconClass(item)}
-            weight={active ? "bold" : "regular"}
-          />
+          {!active && item.domain ? (
+            <IconTile
+              size="xs"
+              domain={item.domain}
+              variant="solid"
+              className="size-4.5 rounded-[5px] [&>svg]:size-2.5"
+            >
+              <Icon weight="bold" />
+            </IconTile>
+          ) : (
+            <Icon
+              className={active ? undefined : navIconClass(item)}
+              weight={active ? "bold" : "regular"}
+            />
+          )}
           {item.label}
           {badge}
         </DropdownMenuItem>

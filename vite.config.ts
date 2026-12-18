@@ -841,7 +841,6 @@ export default defineConfig({
         // Low-level surfaces that compose the dialog and sheet primitives.
         files: [
           "apps/web/src/ui/surfaces/overlay.tsx",
-          "apps/web/src/ui/surfaces/nested-sheet.tsx",
           "apps/web/src/ui/surfaces/floating-inspector.tsx",
           "apps/web/src/entity/entity-media/photo-viewer.tsx",
           "apps/web/src/entity/relationships/graph-explorer.tsx",
@@ -897,7 +896,8 @@ export default defineConfig({
             {
               patterns: [
                 {
-                  regex: "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
+                  regex: "(^|/)ui/surfaces/page-header(\\.tsx)?$",
+                  importNames: ["PageWrapper", "PageLayout"],
                   message:
                     "Use Page from ~/entity/page/page instead of importing PageWrapper directly.",
                 },

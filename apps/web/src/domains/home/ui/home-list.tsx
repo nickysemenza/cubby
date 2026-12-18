@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
+import { DomainDot, type SunroomDomainTone } from "~/ui/domain/icon-tile";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -15,6 +16,7 @@ import "~/ui/data-ink/table/record-workspace.css";
 export function TodaySection({
   id,
   title,
+  domain,
   count,
   action,
   className,
@@ -22,6 +24,8 @@ export function TodaySection({
 }: {
   id: string;
   title: ReactNode;
+  /** Optional Sunroom domain hue dot beside the section title. */
+  domain?: SunroomDomainTone;
   /** A short badge or figure after the title. */
   count?: ReactNode;
   /** A quiet link to the full page, named for where it goes. */
@@ -36,6 +40,9 @@ export function TodaySection({
     >
       <div className="flex min-h-7 min-w-0 items-baseline justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-baseline gap-2">
+          {domain ? (
+            <DomainDot domain={domain} className="size-2 self-center" />
+          ) : null}
           <h2
             id={id}
             className="truncate text-[0.9375rem]/5 font-[650] tracking-[-0.015em] text-foreground-strong"
@@ -72,7 +79,7 @@ export function HomeCard({
       tone="default"
       flush
       className={cn(
-        "px-3 py-2 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong",
+        "px-3.5 py-2.5 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong",
         className,
       )}
     >
