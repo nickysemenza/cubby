@@ -15,6 +15,7 @@ import {
   AriaComponent,
   AxisPointerComponent,
   BrushComponent,
+  ToolboxComponent,
   CalendarComponent,
   DataZoomComponent,
   GraphicComponent,
@@ -59,6 +60,7 @@ echarts.use([
   LegendComponent,
   AxisPointerComponent,
   BrushComponent,
+  ToolboxComponent,
   CalendarComponent,
   DataZoomComponent,
   MarkLineComponent,
@@ -149,6 +151,7 @@ function withMotionAndBrush(
   if (brush) {
     next = {
       ...next,
+      toolbox: { show: false },
       brush: {
         xAxisIndex: 0,
         brushType: "lineX",

@@ -14,7 +14,7 @@ struct TodayTrendsModelTests {
           "id": "\(id)", "source": "\(health ? "health" : "expense")", "label": "L", "shortLabel": "S",
           "domain": "\(health ? "health" : "finance")", "description": "", "unit": "count",
           "missingPolicy": "zero", "defaultAggregation": "sum", "defaultChart": "bar", "additive": true,
-          "cumulative": null, "countNoun": ["item", "items"], "entity": null,
+          "countNoun": ["item", "items"],
           "supportedGranularities": ["day"], "supportedGroupBys": [], "supportedFilters": [],
           "requiresHealthAccess": \(health), "supportsCompare": true
         }

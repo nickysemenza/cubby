@@ -92,7 +92,7 @@ private struct TodayTrendRow: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                .lineLimit(1)
+                .lineLimit(2)
                 .minimumScaleFactor(0.85)
                 .accessibilityElement(children: .combine)
             }
@@ -120,7 +120,7 @@ private struct TodayTrendRow: View {
     /// The read day, or how the window compares with the 30 days before it.
     private var detail: String {
         if let bucket = frame.bucket(active?.id) { return frame.label(bucket) }
-        let span = lane.additive ? "30 days" : "30-day average"
+        let span = lane.additive ? "30 days" : "30d avg"
         guard let delta = PlotAdapter.delta(lane.figure, from: lane.compareFigure, unit: lane.unit) else {
             return span
         }

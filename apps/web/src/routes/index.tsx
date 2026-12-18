@@ -27,7 +27,7 @@ export const Route = createFileRoute("/")({
   },
   loader: ({ context }) => {
     const asOf = getHomeAsOfWindow();
-    void Promise.allSettled([
+    const dashboard = Promise.allSettled([
       context.queryClient.prefetchQuery(householdPulseQueryOptions()),
       context.queryClient.prefetchQuery(
         machinery.needsYou.queryOptions({ summary: true }),
@@ -48,6 +48,8 @@ export const Route = createFileRoute("/")({
         expense.monthlySummary.queryOptions(asOf.spend.filters),
       ),
     ]);
+    // Keep server reads inside the request database scope. Client navigation can stream.
+    if (import.meta.env.SSR) return dashboard.then(() => ({ asOf }));
     return { asOf };
   },
   component: Home,

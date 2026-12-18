@@ -17,11 +17,15 @@ function fakeChart(onEcho: (event: unknown) => void) {
       disposed = true;
     },
     chart: {
+      getHeight: () => 150,
+      convertToPixel: (_finder: unknown, index: number) => 20 * index,
       isDisposed: () => disposed,
       dispatchAction(action: Record<string, unknown>) {
         actions.push(action);
         if (action.type === "showTip") {
-          onEcho({ axesInfo: [{ axisDim: "x", value: action.dataIndex }] });
+          onEcho({
+            axesInfo: [{ axisDim: "x", value: Number(action.x) / 20 }],
+          });
         }
       },
     },
@@ -37,7 +41,7 @@ describe("BucketSync", () => {
     );
     sync.apply(chart, 2);
     expect(actions).toEqual([
-      { type: "showTip", seriesIndex: 0, dataIndex: 2 },
+      { type: "showTip", x: 40, y: 75 },
       { type: "highlight", dataIndex: 2 },
     ]);
     // The synchronous echo is swallowed.
@@ -75,7 +79,7 @@ describe("BucketSync", () => {
     actions.length = 0;
     sync.apply(chart, 1);
     expect(actions).toEqual([
-      { type: "showTip", seriesIndex: 0, dataIndex: 1 },
+      { type: "showTip", x: 20, y: 75 },
       { type: "highlight", dataIndex: 1 },
     ]);
     dispose();

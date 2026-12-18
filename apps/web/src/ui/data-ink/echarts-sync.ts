@@ -2,6 +2,8 @@
 export interface SyncableChart {
   dispatchAction(action: { type: string } & Record<string, unknown>): void;
   isDisposed(): boolean;
+  getHeight(): number;
+  convertToPixel(finder: { xAxisIndex: number }, value: number): number;
 }
 
 /** Category index for an `updateAxisPointer` event on the x axis. */
@@ -67,8 +69,9 @@ export class BucketSync {
       } else {
         chart.dispatchAction({
           type: "showTip",
-          seriesIndex: 0,
-          dataIndex: next,
+          // A gap on the first series has no y coordinate. Anchor to the axis.
+          x: chart.convertToPixel({ xAxisIndex: 0 }, next),
+          y: chart.getHeight() / 2,
         });
         chart.dispatchAction({ type: "highlight", dataIndex: next });
       }
