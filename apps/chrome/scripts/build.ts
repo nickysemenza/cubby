@@ -95,7 +95,7 @@ for (const origin of captureOrigins)
   else if (new URL(origin).protocol !== "https:")
     throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
 
-// Tasks (CUBBY_TASK, tools/task-graph.ts) and release jobs prepare capture
+// Tasks (CUBBY_TASK, root vite.config.ts) and release jobs prepare capture
 // before bundling. Direct builds also need to pick up local Rust edits, even
 // when a previous binary exists.
 if (

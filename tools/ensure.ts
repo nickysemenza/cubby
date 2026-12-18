@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // One artifact entrypoint for scripts and configs. The task graph
-// (tools/task-graph.ts) owns cached generation, builds and restoration; a
+// (root vite.config.ts) owns cached generation, builds and restoration; a
 // command running inside a task skips this, because the graph already ran the
 // task's prerequisites.
 import { execFileSync } from "node:child_process";

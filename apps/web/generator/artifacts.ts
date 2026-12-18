@@ -345,7 +345,7 @@ export const removeExtraArtifacts = (
     "apps/apple/Generated/**/*.swift",
   ]);
 
-/** gen-contracts' cached output, published by generate (tools/task-graph.ts). */
+/** Cached snapshot published by the contracts task in the root vite.config.ts. */
 export const CONTRACT_SNAPSHOT = ".cubby-tasks/contracts.json";
 
 export const writeArtifacts = async (

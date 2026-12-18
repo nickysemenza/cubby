@@ -66,7 +66,7 @@ jobs:
             apple:
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
-              - 'tools/{task-graph,ensure,apple-ffi,rust-fingerprint}.ts'
+              - '{vite.config.ts,tools/{ensure,apple-ffi,rust-fingerprint}.ts}'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
             rust:
@@ -78,10 +78,10 @@ jobs:
               - '{.rustfmt,rustfmt,.clippy,clippy}.toml'
               - 'packages/schemas/golden-vectors/**'
               - '.github/workflows/ci.yaml'
-              - '{vite.config.ts,.gitignore,tools/task-graph.ts}'
+              - '{vite.config.ts,.gitignore}'
             chrome:
               - 'tools/{ensure,wasm,rust-fingerprint}.ts'
-              - '{vite.config.ts,tools/task-graph.ts}'
+              - 'vite.config.ts'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
               - 'apps/chrome/**'
@@ -253,11 +253,6 @@ jobs:
           VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
           CUBBY_E2E_SHARD: ${{ matrix.shard }}/4
         run: pnpm exec vp run e2e
-      # Temporary proof for the cutover PR. Compare all producers with a clean reader.
-      - name: Record build content
-        if: ${{ !cancelled() && matrix.suite == 'Playwright' }}
-        run: |
-          find apps/web/.cloudflare/{output,sourcemaps} -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
       - name: Upload Playwright failure traces
         if: failure() && matrix.suite == 'Playwright'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -296,7 +291,8 @@ jobs:
           test ! -e apps/web/.cloudflare/output
           pnpm exec vp run build-cf |& tee "$RUNNER_TEMP/build.log"
           test -s apps/web/.cloudflare/output/v1/config.json
-          find apps/web/.cloudflare/{output,sourcemaps} -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
+          pnpm --dir apps/web exec vpx tooling/checks/check-client-bundle.ts
+          pnpm --dir apps/web exec vpx tooling/checks/check-server-closure.ts
           test -n "$(find apps/web/.cloudflare/sourcemaps -name '*.map' -print -quit)"
           grep -Ei 'build(:cf|-cf).*remote cache hit' "$RUNNER_TEMP/build.log"
 

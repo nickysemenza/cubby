@@ -13,7 +13,7 @@ import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts"
 
 // Direct Vitest runs (including editor tests) and Knip load this config
 // independently. Prepare generated files and the @cubby/recipebridge WASM
-// before any test imports. Tasks (tools/task-graph.ts) declare these inputs
+// before any test imports. Tasks (root vite.config.ts) declare these inputs
 // as prerequisites. Vitest can evaluate this file more than once per run.
 try {
   prepareWebArtifacts("CUBBY_VITEST_ENSURED");
