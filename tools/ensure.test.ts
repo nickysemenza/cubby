@@ -58,7 +58,9 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   t.onTestFinished(() =>
     rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
   );
-  t.onTestFinished(() => vi.unstubAllEnvs());
+  t.onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   vi.stubEnv("RUST_LOG", undefined);
   vi.stubEnv("RUSTFLAGS", undefined);
   const put = (path: string, value: string) =>
