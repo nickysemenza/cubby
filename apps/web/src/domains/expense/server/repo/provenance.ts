@@ -3,10 +3,16 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import {
   type ProvenanceFactRow,
   type ProvenanceLayerKey,
+  type ProvenanceLayerTier,
+  type ProvenancePartyShare,
 } from "@cubby/schemas/field-explanation";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 
+import {
+  loadExpenseAllocations,
+  type ExpenseAllocationRow,
+} from "~/domains/household-contribution/server/repo/allocation";
 import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/repo/ownership";
 import {
   loadAuthorizedObservationsForPurchases,
@@ -34,12 +40,70 @@ import {
   buildFunderRole,
   buildPartyShares,
   buildPurchaserRole,
-  buildSettlementPartyShares,
   formatMinorDollars,
   makeCandidate,
   makeFactRow,
   summarizeShares,
 } from "~/server/generic/field-explanation/repo/provenance-kit";
+
+function buildAllocationPartyShares(
+  rows: readonly ExpenseAllocationRow[],
+  parties: ReadonlyMap<string, { shortcode: string; name: string }>,
+): ProvenancePartyShare[] {
+  if (rows.length === 0) return [];
+  const totalAbs = rows.reduce(
+    (sum, row) => sum + (row.cents < 0n ? -row.cents : row.cents),
+    0n,
+  );
+  const out: ProvenancePartyShare[] = [];
+  for (const row of rows) {
+    const absCents = row.cents < 0n ? -row.cents : row.cents;
+    const sharePercent =
+      totalAbs > 0n
+        ? Math.round((Number(absCents) / Number(totalAbs)) * 1000) / 10
+        : Math.round((100 / rows.length) * 10) / 10;
+    if (row.partyDeleted) {
+      out.push({
+        partyRef: null,
+        partyName: "Deleted party",
+        sharePercent,
+        amountMinor: Number(row.cents),
+      });
+      continue;
+    }
+    if (row.ledgerPartyId) {
+      const party = parties.get(row.ledgerPartyId);
+      if (party) {
+        out.push({
+          partyRef: {
+            entityKind: "ledgerParty",
+            entityId: party.shortcode,
+          },
+          partyName: party.name,
+          sharePercent,
+          amountMinor: Number(row.cents),
+        });
+      }
+      continue;
+    }
+    if (row.basis === "recorded") {
+      out.push({
+        partyRef: null,
+        partyName: "Unattributed",
+        sharePercent,
+        amountMinor: Number(row.cents),
+      });
+    } else if (row.basis === "unowned_account") {
+      out.push({
+        partyRef: null,
+        partyName: "Unowned account",
+        sharePercent,
+        amountMinor: Number(row.cents),
+      });
+    }
+  }
+  return out;
+}
 
 export async function loadAttributionsForExpenses(
   db: EntityKernelContext["db"],
@@ -248,7 +312,7 @@ function buildExpenseCoreFacts(input: {
 }
 
 export async function loadExpenseProvenance(
-  context: EntityKernelContext,
+  context: Pick<EntityKernelContext, "db" | "actorContext">,
   internalId: string,
   subject: EntityRef,
   latestDecisionByField: ReadonlyMap<string, DecisionRow>,
@@ -291,38 +355,81 @@ export async function loadExpenseProvenance(
     .limit(1);
 
   const purchaseIds = expenseRow?.purchaseId ? [expenseRow.purchaseId] : [];
-  const [attributions, purchasers, settlements, observations, linkedCopies] =
-    await Promise.all([
-      loadAttributionsForExpenses(context.db, [expenseUuid]),
-      loadPurchasersForPurchaseIds(context.db, purchaseIds),
-      loadSettlementsForPurchases(context.db, purchaseIds),
-      loadAuthorizedObservationsForPurchases(
-        context.db,
-        context.actorContext.userId,
-        purchaseIds,
+  const [
+    attributions,
+    effectiveAllocations,
+    purchasers,
+    settlements,
+    observations,
+    linkedCopies,
+  ] = await Promise.all([
+    loadAttributionsForExpenses(context.db, [expenseUuid]),
+    loadExpenseAllocations(context.db, {
+      expenseIds: [expenseUuid],
+      includeFuture: true,
+    }),
+    loadPurchasersForPurchaseIds(context.db, purchaseIds),
+    loadSettlementsForPurchases(context.db, purchaseIds),
+    loadAuthorizedObservationsForPurchases(
+      context.db,
+      context.actorContext.userId,
+      purchaseIds,
+    ),
+    client
+      .select({
+        id: inventoryEntry.id,
+        shortcode: inventoryEntry.shortcode,
+        productId: inventoryEntry.productId,
+        ownershipMode: inventoryEntry.ownershipMode,
+        ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
+        locationName: location.name,
+      })
+      .from(inventoryEntry)
+      .innerJoin(
+        location,
+        and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
+      )
+      .where(
+        and(
+          eq(inventoryEntry.sourceExpenseId, expenseUuid),
+          notDeleted(inventoryEntry),
+        ),
+      )
+      .limit(10),
+  ]);
+
+  const effectivePartyIds = [
+    ...new Set(
+      effectiveAllocations.flatMap((row) =>
+        row.ledgerPartyId ? [row.ledgerPartyId] : [],
       ),
-      client
-        .select({
-          id: inventoryEntry.id,
-          shortcode: inventoryEntry.shortcode,
-          productId: inventoryEntry.productId,
-          ownershipMode: inventoryEntry.ownershipMode,
-          ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
-          locationName: location.name,
-        })
-        .from(inventoryEntry)
-        .innerJoin(
-          location,
-          and(eq(location.id, inventoryEntry.locationId), notDeleted(location)),
-        )
-        .where(
-          and(
-            eq(inventoryEntry.sourceExpenseId, expenseUuid),
-            notDeleted(inventoryEntry),
-          ),
-        )
-        .limit(10),
-    ]);
+    ),
+  ];
+  const effectivePartyRows =
+    effectivePartyIds.length > 0
+      ? await client
+          .select({
+            id: ledgerParty.id,
+            shortcode: ledgerParty.shortcode,
+            name: ledgerParty.name,
+          })
+          .from(ledgerParty)
+          .where(
+            and(
+              inArray(ledgerParty.id, effectivePartyIds),
+              notDeleted(ledgerParty),
+            ),
+          )
+      : [];
+  const effectiveParties = new Map(
+    effectivePartyRows.map((row) => [
+      row.id,
+      {
+        shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
+        name: row.name,
+      },
+    ]),
+  );
 
   const ownershipTraces =
     linkedCopies.length > 0
@@ -346,20 +453,167 @@ export async function loadExpenseProvenance(
       })
     : [];
 
-  const funderShares = buildPartyShares(
-    attributions.filter((row) => row.role === "funder"),
+  const effectiveFunderRows = effectiveAllocations.filter(
+    (row) => row.role === "funder",
   );
-  const cardShares = buildSettlementPartyShares(settlement?.transactions ?? []);
-  const beneficiaryShares = buildPartyShares(
-    attributions.filter((row) => row.role === "beneficiary"),
+  const recordedFunderRows = effectiveFunderRows.filter(
+    (row) => row.basis === "recorded",
   );
+  const funderShares =
+    recordedFunderRows.length > 0
+      ? buildAllocationPartyShares(recordedFunderRows, effectiveParties)
+      : buildPartyShares(attributions.filter((row) => row.role === "funder"));
+  const paymentFunderRows = effectiveFunderRows.filter(
+    (row) =>
+      row.basis === "derived_from_payment" || row.basis === "unowned_account",
+  );
+  const derivedFunderShares = paymentFunderRows.some(
+    (row) => row.basis === "derived_from_payment",
+  )
+    ? buildAllocationPartyShares(paymentFunderRows, effectiveParties)
+    : [];
+
+  const effectiveBeneficiaryRows = effectiveAllocations.filter(
+    (row) => row.role === "beneficiary",
+  );
+  const recordedBeneficiaryRows = effectiveBeneficiaryRows.filter(
+    (row) => row.basis === "recorded",
+  );
+  const explicitBeneficiaryShares =
+    recordedBeneficiaryRows.length > 0
+      ? buildAllocationPartyShares(recordedBeneficiaryRows, effectiveParties)
+      : buildPartyShares(
+          attributions.filter((row) => row.role === "beneficiary"),
+        );
+  const derivedBeneficiaryShares = buildAllocationPartyShares(
+    effectiveBeneficiaryRows.filter((row) => row.basis !== "recorded"),
+    effectiveParties,
+  );
+  const beneficiaryShares =
+    explicitBeneficiaryShares.length > 0
+      ? explicitBeneficiaryShares
+      : derivedBeneficiaryShares;
+  const derivedBeneficiaryBasis =
+    effectiveBeneficiaryRows.find((row) => row.basis !== "recorded")?.basis ??
+    null;
+
+  const distinctSettlementAccounts = new Map<
+    string,
+    { accountShortcode: string; accountName: string }
+  >();
+  for (const txRow of settlement?.transactions ?? []) {
+    distinctSettlementAccounts.set(txRow.accountShortcode, {
+      accountShortcode: txRow.accountShortcode,
+      accountName: txRow.accountName,
+    });
+  }
+  const soleSettlementAccount =
+    distinctSettlementAccounts.size === 1
+      ? [...distinctSettlementAccounts.values()][0]!
+      : null;
+
+  const beneficiarySource: {
+    tier: ProvenanceLayerTier;
+    layerKey: ProvenanceLayerKey;
+    sourceLabel: string;
+    sourceRef: EntityRef | null;
+  } =
+    explicitBeneficiaryShares.length > 0
+      ? {
+          tier: "member_override",
+          layerKey: "manual",
+          sourceLabel: "ExpenseAttribution (beneficiary)",
+          sourceRef: subject,
+        }
+      : derivedBeneficiaryBasis === "derived_from_payment"
+        ? {
+            tier: "bank_settlement",
+            layerKey: "bank",
+            sourceLabel: soleSettlementAccount
+              ? `Account ${soleSettlementAccount.accountName}`
+              : "Payment account owner",
+            sourceRef: soleSettlementAccount
+              ? {
+                  entityKind: "financialAccount",
+                  entityId: soleSettlementAccount.accountShortcode,
+                }
+              : null,
+          }
+        : derivedBeneficiaryBasis === "derived_from_purchaser"
+          ? {
+              tier: "primary_evidence",
+              layerKey: "order",
+              sourceLabel: expenseRow?.purchaseShortcode
+                ? `Purchase ${expenseRow.purchaseShortcode} purchaser`
+                : "Order purchaser",
+              sourceRef: expenseRow?.purchaseShortcode
+                ? {
+                    entityKind: "purchase",
+                    entityId: expenseRow.purchaseShortcode,
+                  }
+                : null,
+            }
+          : {
+              tier: "derived_rule",
+              layerKey: "policy",
+              sourceLabel: "Household default",
+              sourceRef: null,
+            };
+
   const funderRole = buildFunderRole({
     funderShares,
-    cardShares,
-    fallbackAccount: settlement?.transactions[0] ?? null,
+    cardShares: derivedFunderShares,
+    fallbackAccount: soleSettlementAccount,
     explicitSourceRef: subject,
     whyField: "funders",
   });
+
+  const hasUnownedFunder = effectiveFunderRows.some(
+    (row) => row.basis === "unowned_account",
+  );
+  const funderUnsetCandidate = (() => {
+    if (funderRole.shares.length > 0 && !hasUnownedFunder) return [];
+    const hasNotYetPaid = effectiveFunderRows.some(
+      (row) => row.basis === "not_yet_paid",
+    );
+    const isUnpriced = expenseRow?.cost === null;
+    return [
+      makeCandidate({
+        idSeed: `${code}:funder:unset`,
+        layerKey: "bank",
+        sourceLabel: hasUnownedFunder
+          ? soleSettlementAccount
+            ? `Account ${soleSettlementAccount.accountName}`
+            : "Payment account"
+          : expenseRow?.purchaseShortcode
+            ? `Purchase ${expenseRow.purchaseShortcode}`
+            : "Funder attribution",
+        value: isUnpriced
+          ? "Unpriced — add cost to attribute"
+          : hasNotYetPaid
+            ? "Committed, not yet paid"
+            : hasUnownedFunder
+              ? "Paid from an account with no funding owner recorded for this date"
+              : expenseRow?.purchaseShortcode
+                ? "No qualifying bank settlement linked to Purchase"
+                : "Not linked to a Purchase",
+        status: "unset",
+        entityRef: hasUnownedFunder
+          ? soleSettlementAccount
+            ? {
+                entityKind: "financialAccount",
+                entityId: soleSettlementAccount.accountShortcode,
+              }
+            : null
+          : expenseRow?.purchaseShortcode
+            ? {
+                entityKind: "purchase",
+                entityId: expenseRow.purchaseShortcode,
+              }
+            : null,
+      }),
+    ];
+  })();
 
   facts.push(
     makeFactRow({
@@ -380,25 +634,26 @@ export async function loadExpenseProvenance(
               }),
             ]
           : []),
-        ...(cardShares.length > 0
+        ...(derivedFunderShares.length > 0
           ? [
               makeCandidate({
                 idSeed: `${code}:funder:card`,
                 layerKey: "bank",
-                sourceLabel: settlement?.transactions[0]
-                  ? `Account ${settlement.transactions[0].accountName}`
-                  : "Payment account",
-                value: summarizeShares(cardShares),
+                sourceLabel: soleSettlementAccount
+                  ? `Account ${soleSettlementAccount.accountName}`
+                  : "Payment accounts",
+                value: summarizeShares(derivedFunderShares),
                 status: funderShares.length === 0 ? "won" : "overridden",
-                entityRef: settlement?.transactions[0]
+                entityRef: soleSettlementAccount
                   ? {
                       entityKind: "financialAccount",
-                      entityId: settlement.transactions[0].accountShortcode,
+                      entityId: soleSettlementAccount.accountShortcode,
                     }
                   : null,
               }),
             ]
           : []),
+        ...funderUnsetCandidate,
       ],
     }),
     makeFactRow({
@@ -414,11 +669,11 @@ export async function loadExpenseProvenance(
           ? [
               makeCandidate({
                 idSeed: `${code}:beneficiary`,
-                layerKey: "manual",
-                sourceLabel: "ExpenseAttribution (beneficiary)",
+                layerKey: beneficiarySource.layerKey,
+                sourceLabel: beneficiarySource.sourceLabel,
                 value: summarizeShares(beneficiaryShares),
                 status: "won",
-                entityRef: subject,
+                entityRef: beneficiarySource.sourceRef,
               }),
             ]
           : [
@@ -445,11 +700,11 @@ export async function loadExpenseProvenance(
       funderRole,
       buildBeneficiaryRole({
         shares: beneficiaryShares,
-        sourceLabel: "ExpenseAttribution (beneficiary)",
-        sourceRef: subject,
+        sourceLabel: beneficiarySource.sourceLabel,
+        sourceRef: beneficiarySource.sourceRef,
         whyField: "beneficiaries",
-        tier: "member_override",
-        layerKey: "manual",
+        tier: beneficiarySource.tier,
+        layerKey: beneficiarySource.layerKey,
       }),
       {
         role: "physical_owner",

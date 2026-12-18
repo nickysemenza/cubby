@@ -181,6 +181,7 @@ import {
   financialTransaction,
   financialTransactionAllocation,
   importSourceClaim,
+  inventoryEntry,
   ledgerParty,
   purchase,
   purchasePaymentEvidence,
@@ -193,7 +194,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
-import { AppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
@@ -2390,6 +2391,7 @@ type OrderScopeDecisions = {
   lineChoices: Map<string, OrderLineDecisionChoice>;
   lineRecordChoices: Map<string, typeof decision.$inferSelect>;
   sourceHead: { observationId: string; supersedes: string[] } | null;
+  supersededByObservationId: Map<string, string>;
   reimport: { priorPurchaseId: PurchaseId; observationId: string } | null;
   reimportPurchases: Array<{
     purchaseId: PurchaseId;
@@ -2797,11 +2799,16 @@ async function loadOrderScopeDecisions(
   }
 
   let sourceHead: { observationId: string; supersedes: string[] } | null = null;
+  const supersededByObservationId = new Map<string, string>();
   const headField = orderSourceHeadField(observation);
-  const headRow = latestAssignment.get(headField);
-  if (headRow?.kind === "set") {
-    const parsed = reviewedOrderHead.safeParse(headRow.value);
-    if (parsed.success) sourceHead = parsed.data;
+  for (const [field, row] of latestAssignment) {
+    if (!field.startsWith("source-head:") || row.kind !== "set") continue;
+    const parsed = reviewedOrderHead.safeParse(row.value);
+    if (!parsed.success) continue;
+    if (field === headField) sourceHead = parsed.data;
+    for (const supersededId of parsed.data.supersedes) {
+      supersededByObservationId.set(supersededId, parsed.data.observationId);
+    }
   }
 
   const reimport = parseReimportDecision(latestAssignment.get("reimport"));
@@ -2818,6 +2825,7 @@ async function loadOrderScopeDecisions(
     lineChoices,
     lineRecordChoices,
     sourceHead,
+    supersededByObservationId,
     reimport,
     reimportPurchases,
     allScopeDecisions: latestAssignment,
@@ -3328,8 +3336,17 @@ async function loadPostingWindowTransactions(
   },
 ): Promise<(typeof financialTransaction.$inferSelect)[]> {
   const amounts = [...new Set(input.paymentReads.map((p) => p.amountMinor))];
-  const minDate = shiftPlainDate(input.date, -POSTING_WINDOW_DAYS);
-  const maxDate = shiftPlainDate(input.date, POSTING_WINDOW_DAYS);
+  const anchorDates = [
+    input.date,
+    ...input.paymentReads.flatMap((p) =>
+      p.chargedAt ? [p.chargedAt.toISOString().slice(0, 10)] : [],
+    ),
+  ].sort();
+  const minDate = shiftPlainDate(anchorDates[0]!, -POSTING_WINDOW_DAYS);
+  const maxDate = shiftPlainDate(
+    anchorDates[anchorDates.length - 1]!,
+    POSTING_WINDOW_DAYS,
+  );
   return repositoryQueries(tx)
     .select()
     .from(financialTransaction)
@@ -4003,34 +4020,346 @@ async function foldBankOrder(
   }
 }
 
+async function writeOrderSourceHeadDecision(
+  tx: Database,
+  input: {
+    eventKey: string;
+    observation: typeof sourceOrderObservation.$inferSelect;
+    supersedes: readonly string[];
+    actor: ActorContext;
+  },
+): Promise<void> {
+  const { eventKey, observation, supersedes, actor } = input;
+  if (supersedes.length === 0) return;
+  const q = repositoryQueries(tx);
+  const subject = `purchaseEvent:${eventKey}`;
+  const slot = orderSourceHeadField(observation);
+  const [prev] = await q
+    .select()
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, subject),
+        eq(decision.channel, "assignment"),
+        eq(decision.slot, slot),
+      ),
+    )
+    .orderBy(desc(decision.at), desc(decision.id))
+    .limit(1);
+  const prevParsed = reviewedOrderHead.safeParse(
+    prev?.kind === "set" ? prev.value : null,
+  );
+  const mergedSupersedes = [
+    ...new Set([
+      ...(prevParsed.success ? prevParsed.data.supersedes : []),
+      ...supersedes,
+    ]),
+  ];
+  if (
+    prevParsed.success &&
+    prevParsed.data.observationId === observation.id &&
+    prevParsed.data.supersedes.length === mergedSupersedes.length
+  ) {
+    return;
+  }
+  await q.insert(decision).values({
+    channel: "assignment",
+    subject,
+    slot,
+    field: slot,
+    kind: "set",
+    value: {
+      observationId: observation.id,
+      supersedes: mergedSupersedes,
+    },
+    actorKind: "system",
+    actorId: actor.userId ?? null,
+  });
+}
+
+async function rewriteOrderExpensesFromRevision(
+  tx: Database,
+  input: {
+    observation: typeof sourceOrderObservation.$inferSelect;
+    eventKey: string;
+    scopeDecisions: OrderScopeDecisions;
+    existingRow: typeof purchase.$inferSelect;
+    existingItemLines: readonly (typeof expense.$inferSelect)[];
+    priorOtherObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
+    booking: ReturnType<typeof orderBookingInput>;
+    enrichment: PurchaseEnrichmentIncoming;
+    orderDate: string | null;
+    orderTotalMinor: bigint | null;
+    provenance: AuditProvenance;
+    actor: ActorContext;
+  },
+): Promise<boolean> {
+  const {
+    observation,
+    eventKey,
+    scopeDecisions,
+    existingRow,
+    existingItemLines,
+    priorOtherObs,
+    booking,
+    enrichment,
+    orderDate,
+    orderTotalMinor,
+    provenance,
+    actor,
+  } = input;
+
+  const usedIds = new Set<string>();
+  const matchedPairs: Array<{
+    stableLine: string;
+    line: (typeof booking.lines)[number];
+    matched: typeof expense.$inferSelect;
+    resolvedProductId: EntityId<"product"> | null;
+  }> = [];
+  const newLinesToInsert: typeof booking.lines = [];
+
+  for (const line of booking.lines) {
+    const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
+    const choice = scopeDecisions.lineChoices.get(stableLine);
+    const incomingProductId =
+      choice?.kind === "existing" && choice.productId
+        ? parseEntityId("product", choice.productId)
+        : choice?.kind !== "expense_only" && line.productId
+          ? parseEntityId(
+              "product",
+              await resolveCanonicalEntityId(tx, line.productId),
+            )
+          : null;
+    const candidates = existingItemLines.filter(
+      (e) =>
+        !usedIds.has(e.id) &&
+        e.lineKind === line.lineKind &&
+        sameLineTitle(e.name, line.title) &&
+        (incomingProductId === null ||
+          e.productId === null ||
+          e.productId === incomingProductId),
+    );
+    // Avoid matching arbitrarily when duplicate-titled lines carry distinct product bindings.
+    const distinctBindings = new Set(
+      candidates.map((c) => c.productId ?? "__none__"),
+    );
+    const matched =
+      candidates.length === 1 || distinctBindings.size === 1
+        ? candidates[0]
+        : undefined;
+    if (matched) {
+      usedIds.add(matched.id);
+      matchedPairs.push({
+        stableLine,
+        line,
+        matched,
+        resolvedProductId: matched.productId ?? incomingProductId,
+      });
+    } else {
+      newLinesToInsert.push(line);
+    }
+  }
+  const removedIds = existingItemLines
+    .filter((e) => !usedIds.has(e.id))
+    .map((e) => e.id);
+
+  const q = repositoryQueries(tx);
+  // Refuse to soft-delete any line that already backs received InventoryEntry rows.
+  if (removedIds.length > 0) {
+    const [linkedInventory] = await q
+      .select({ id: inventoryEntry.id })
+      .from(inventoryEntry)
+      .where(
+        and(
+          inArray(inventoryEntry.sourceExpenseId, removedIds),
+          notDeleted(inventoryEntry),
+        ),
+      )
+      .limit(1);
+    if (linkedInventory) return false;
+  }
+
+  const now = new Date();
+  await q
+    .update(purchase)
+    .set({
+      statedTotal: orderTotalMinor,
+      ...planPurchaseEnrichment(existingRow, enrichment),
+      updatedAt: now,
+    })
+    .where(eq(purchase.id, existingRow.id));
+  await withKernelApply(provenance, () =>
+    logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: existingRow.id,
+      action: "update",
+      changes: {
+        statedTotal: {
+          from: existingRow.statedTotal?.toString() ?? null,
+          to: orderTotalMinor?.toString() ?? null,
+        },
+      },
+    }),
+  );
+
+  const lineEntries: Array<{ stableLine: string; expenseId: string }> = [];
+  for (const { stableLine, line, matched, resolvedProductId } of matchedPairs) {
+    lineEntries.push({ stableLine, expenseId: matched.id });
+    const nextProductId = resolvedProductId;
+    const nextQty =
+      nextProductId !== null
+        ? line.quantity !== undefined && line.quantity !== null
+          ? line.quantity
+          : (matched.productQuantity ?? 1)
+        : matched.productQuantity;
+    const costChanged = matched.cost !== line.amountMinor;
+    const productChanged = nextProductId !== matched.productId;
+    const qtyChanged = nextQty !== matched.productQuantity;
+    if (costChanged || productChanged || qtyChanged) {
+      await q
+        .update(expense)
+        .set({
+          cost: line.amountMinor,
+          productId: nextProductId,
+          productQuantity: nextQty,
+          updatedAt: now,
+        })
+        .where(eq(expense.id, matched.id));
+      await withKernelApply(provenance, () =>
+        logAuditEntry(tx, actor, {
+          entityKind: "expense",
+          entityId: matched.id,
+          action: "update",
+          changes: {
+            ...(costChanged
+              ? {
+                  cost: {
+                    from: matched.cost?.toString() ?? null,
+                    to: line.amountMinor?.toString() ?? null,
+                  },
+                }
+              : {}),
+            ...(productChanged
+              ? {
+                  productId: {
+                    from: matched.productId ?? null,
+                    to: nextProductId ?? null,
+                  },
+                }
+              : {}),
+            ...(qtyChanged
+              ? {
+                  productQuantity: {
+                    from: matched.productQuantity ?? null,
+                    to: nextQty ?? null,
+                  },
+                }
+              : {}),
+          },
+        }),
+      );
+    }
+  }
+
+  if (removedIds.length > 0) {
+    await q
+      .update(expense)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(inArray(expense.id, removedIds));
+    await softDeleteEntityRows(tx, "expense", removedIds, now);
+    await withKernelApply(provenance, () =>
+      Promise.all(
+        removedIds.map((removedId) =>
+          logAuditEntry(tx, actor, {
+            entityKind: "expense",
+            entityId: removedId,
+            action: "update",
+            changes: {
+              deletedAt: { from: null, to: now.toISOString() },
+            },
+          }),
+        ),
+      ),
+    );
+  }
+
+  if (newLinesToInsert.length > 0) {
+    const inserted = await insertItemizedOrderExpenses(tx, {
+      purchaseId: existingRow.id,
+      date: orderDate ?? existingRow.date,
+      defaultTrade:
+        scopeDecisions.headerDefaultTrade ?? existingRow.defaultTrade,
+      booking: { ...booking, lines: newLinesToInsert },
+      eventKey,
+      observationId: observation.id,
+      lineChoices: scopeDecisions.lineChoices,
+      actor,
+    });
+    lineEntries.push(...inserted);
+  }
+
+  await writeLineRecordDecisions(tx, {
+    eventKey,
+    entries: lineEntries,
+    actor,
+  });
+  await writeOrderSourceHeadDecision(tx, {
+    eventKey,
+    observation,
+    supersedes: priorOtherObs.map((p) => p.id),
+    actor,
+  });
+  return true;
+}
+
 async function applyBankOrderFold(
   tx: Database,
   input: {
     windowDays: number;
     observation: typeof sourceOrderObservation.$inferSelect;
     effectiveVendorId: VendorId;
+    vendorRow: typeof vendor.$inferSelect;
     eventKey: string;
+    scopeDecisions: OrderScopeDecisions;
     survivorRow: typeof purchase.$inferSelect;
     bankDuplicateRow: typeof purchase.$inferSelect;
     bankDuplicateExpenses: readonly (typeof expense.$inferSelect)[];
     bankDuplicateAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     survivorExpenses: readonly (typeof expense.$inferSelect)[];
     survivorAllocs?: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+    priorAcceptedObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
+    memberEditedExpenseIds: ReadonlySet<string>;
+    booking: ReturnType<typeof orderBookingInput>;
+    candidate: NonNullable<
+      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+    >;
     enrichment: PurchaseEnrichmentIncoming;
+    orderDate: string | null;
+    orderTotalMinor: bigint | null;
+    purchaserId: LedgerPartyId | null;
     actor: ActorContext;
   },
 ): Promise<ReconcilePurchaseOrderResult> {
   const {
     observation,
     effectiveVendorId,
+    vendorRow,
     eventKey,
+    scopeDecisions,
     survivorRow,
     bankDuplicateRow,
     bankDuplicateExpenses,
     bankDuplicateAllocs,
     survivorExpenses,
     survivorAllocs = [],
+    priorAcceptedObs,
+    memberEditedExpenseIds,
+    booking,
+    candidate,
     enrichment,
+    orderDate,
+    orderTotalMinor,
+    purchaserId,
     actor,
   } = input;
 
@@ -4055,15 +4384,219 @@ async function applyBankOrderFold(
   const survivorTotalMinor = sumMinor(
     survivorVendorExpenses.map((e) => e.cost!),
   );
-  if (bankSettledMinor !== 0n && survivorTotalMinor !== bankSettledMinor) {
+
+  // Never fold a cancelled Purchase or an offset-bearing graph into a live charge.
+  if (
+    survivorRow.lifecycleDisposition === "cancelled" ||
+    bankDuplicateRow.lifecycleDisposition === "cancelled" ||
+    survivorExpenses.some((e) => e.offsetsExpenseId !== null) ||
+    bankDuplicateExpenses.some((e) => e.offsetsExpenseId !== null)
+  ) {
     return {
       kind: "conservation_mismatch",
-      reason: "bank_duplicate_amount_mismatch",
+      reason: "bank_duplicate_cancelled_or_offset",
       observationId: observation.id,
       purchaseId: survivorRow.id,
       expectedMinor: survivorTotalMinor,
       actualMinor: bankSettledMinor,
     };
+  }
+
+  let activeSurvivorExpenses: readonly (typeof expense.$inferSelect)[] =
+    survivorExpenses;
+  let promotedTransactions: (typeof financialTransaction.$inferSelect)[] = [];
+  let supersededIds = new Set<string>();
+  let appliedFoldRevision = false;
+
+  if (bankSettledMinor !== 0n && survivorTotalMinor !== bankSettledMinor) {
+    const q = repositoryQueries(tx);
+    const priorOtherObs = priorAcceptedObs.filter(
+      (o) =>
+        o.id !== observation.id &&
+        !scopeDecisions.supersededByObservationId.has(o.id),
+    );
+    const hasDisqualifyingSurvivorGraph =
+      survivorRefundIds.size > 0 ||
+      survivorExpenses.some(
+        (e) => e.economicRole === "vendor" && (e.cost === null || e.future),
+      );
+    const canTryBankRevision =
+      !hasDisqualifyingSurvivorGraph &&
+      booking.totalMinor === bankSettledMinor &&
+      booking.date !== null &&
+      candidate.payments.length > 0 &&
+      survivorAllocs.length === 0 &&
+      bankDuplicateRow.orderId === null &&
+      grossBankAllocs.length > 0 &&
+      priorOtherObs.length > 0 &&
+      priorOtherObs.every(
+        (p) =>
+          p.sourceKind === observation.sourceKind &&
+          p.checksum !== observation.checksum,
+      ) &&
+      survivorVendorExpenses.every((e) => !memberEditedExpenseIds.has(e.id));
+
+    let verifiedBankTxs: (typeof financialTransaction.$inferSelect)[] | null =
+      null;
+    if (canTryBankRevision && booking.date) {
+      const paymentReads = orderPaymentReads(candidate.payments, booking.date);
+      const paidSum = sumMinor(paymentReads.map((p) => p.amountMinor));
+      if (paidSum === booking.totalMinor) {
+        // Check the FULL posting window (unallocated + bankDuplicateRow rows) so an
+        // equally plausible unallocated posting makes the match ambiguous instead of
+        // blindly promoting the selected lump.
+        const rawWindowTxs = await loadPostingWindowTransactions(tx, {
+          paymentReads,
+          date: booking.date,
+          kinds: ["purchase"],
+        });
+        const windowTxIds = rawWindowTxs.map((row) => row.id);
+        const windowAccountIds = [
+          ...new Set(rawWindowTxs.map((row) => row.accountId)),
+        ];
+        const [windowAllocs, windowAccounts] =
+          windowTxIds.length > 0
+            ? await Promise.all([
+                q
+                  .select()
+                  .from(financialTransactionAllocation)
+                  .where(
+                    and(
+                      inArray(
+                        financialTransactionAllocation.transactionId,
+                        windowTxIds,
+                      ),
+                      notDeleted(financialTransactionAllocation),
+                    ),
+                  ),
+                q
+                  .select()
+                  .from(financialAccount)
+                  .where(
+                    and(
+                      inArray(financialAccount.id, windowAccountIds),
+                      notDeleted(financialAccount),
+                    ),
+                  ),
+              ])
+            : [[], []];
+        const allocsByTx = new Map<
+          string,
+          (typeof financialTransactionAllocation.$inferSelect)[]
+        >();
+        for (const alloc of windowAllocs) {
+          const list = allocsByTx.get(alloc.transactionId) ?? [];
+          list.push(alloc);
+          allocsByTx.set(alloc.transactionId, list);
+        }
+        const accountById = new Map(windowAccounts.map((a) => [a.id, a]));
+        const merchantNames = [
+          candidate.merchant,
+          vendorRow.name,
+          ...(vendorRow.aliases ?? []),
+        ];
+        const chargeCandidates: ChargeMatchRead[] = [];
+        const txById = new Map<
+          string,
+          typeof financialTransaction.$inferSelect
+        >();
+        for (const row of rawWindowTxs) {
+          const rowAllocs = allocsByTx.get(row.id) ?? [];
+          // Include unallocated postings AND postings allocated to bankDuplicateRow.
+          if (rowAllocs.some((a) => a.purchaseId !== bankDuplicateRow.id)) {
+            continue;
+          }
+          const charge = await sellerCompatibleCharge(tx, {
+            row,
+            account: accountById.get(row.accountId),
+            effectiveVendorId,
+            purchaserId,
+            merchantAccepts: () =>
+              merchantMatchesNames(
+                row.merchant,
+                row.rawDescription,
+                merchantNames,
+              ),
+          });
+          if (!charge) continue;
+          txById.set(row.id, row);
+          chargeCandidates.push(charge);
+        }
+
+        const matched = completePaymentMatches(paymentReads, chargeCandidates);
+        const expectedTxIds = new Set<string>(
+          grossBankAllocs.map((a) => a.transactionId),
+        );
+        if (
+          matched &&
+          matched.length === paymentReads.length &&
+          matched.length === grossBankAllocs.length &&
+          matched.length === expectedTxIds.size &&
+          matched.every((leg) => {
+            const matchedTx = txById.get(leg.transactionId);
+            const txAllocs = allocsByTx.get(leg.transactionId) ?? [];
+            return (
+              expectedTxIds.has(leg.transactionId) &&
+              matchedTx !== undefined &&
+              matchedTx.status === "posted" &&
+              matchedTx.kind === "purchase" &&
+              matchedTx.amount === leg.amountMinor &&
+              txAllocs.length === 1 &&
+              txAllocs[0]!.purchaseId === bankDuplicateRow.id &&
+              txAllocs[0]!.amountMinor === leg.amountMinor
+            );
+          })
+        ) {
+          verifiedBankTxs = matched.map((leg) =>
+            txById.get(leg.transactionId)!,
+          );
+        }
+      }
+    }
+
+    if (!verifiedBankTxs) {
+      return {
+        kind: "conservation_mismatch",
+        reason: "bank_duplicate_amount_mismatch",
+        observationId: observation.id,
+        purchaseId: survivorRow.id,
+        expectedMinor: survivorTotalMinor,
+        actualMinor: bankSettledMinor,
+      };
+    }
+
+    const rewritten = await rewriteOrderExpensesFromRevision(tx, {
+      observation,
+      eventKey,
+      scopeDecisions,
+      existingRow: survivorRow,
+      existingItemLines: survivorVendorExpenses,
+      priorOtherObs,
+      booking,
+      enrichment,
+      orderDate,
+      orderTotalMinor,
+      provenance: buildOrderProvenance(eventKey, observation.id),
+      actor,
+    });
+    if (!rewritten) {
+      return {
+        kind: "conservation_mismatch",
+        reason: "bank_duplicate_amount_mismatch",
+        observationId: observation.id,
+        purchaseId: survivorRow.id,
+        expectedMinor: survivorTotalMinor,
+        actualMinor: bankSettledMinor,
+      };
+    }
+
+    activeSurvivorExpenses = await q
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, survivorRow.id), notDeleted(expense)));
+    promotedTransactions = verifiedBankTxs;
+    supersededIds = new Set(priorOtherObs.map((p) => p.id));
+    appliedFoldRevision = true;
   }
 
   const sources = await readFoldSources(tx, [
@@ -4077,11 +4610,18 @@ async function applyBankOrderFold(
   );
   const retired = await retireMatchingBankLumpFromLoaded(
     tx,
-    survivorExpenses.filter((row) => !survivorRefundIds.has(row.id)),
+    activeSurvivorExpenses.filter((row) => !survivorRefundIds.has(row.id)),
     gross,
     actor,
   );
-  if (!retired)
+  if (!retired) {
+    if (appliedFoldRevision) {
+      // Throw inside the foldBankOrder savepoint so the revision rolls back atomically.
+      throw createAppError(
+        "PURCHASE_SOURCE_CONVERGENCE_REFUSED",
+        "Bank duplicate lump could not be retired after applying the revised order receipt.",
+      );
+    }
     return {
       kind: "conservation_mismatch",
       reason: "bank_lump_not_replaceable",
@@ -4090,10 +4630,18 @@ async function applyBankOrderFold(
       expectedMinor: survivorTotalMinor,
       actualMinor: sumMinor(gross.map((row) => row.cost ?? 0n)),
     };
+  }
   await withTransaction(tx, async (inner) => {
     await foldChargeInto(inner, bankDuplicateRow.id, survivorRow.id, actor);
     await validateProductPolicy(inner, { purchaseId: survivorRow.id });
   });
+  if (promotedTransactions.length > 0) {
+    await promoteOrderProvenTransactions(tx, {
+      purchaseId: survivorRow.id,
+      transactions: promotedTransactions,
+      actor,
+    });
+  }
   const [current] = await repositoryQueries(tx)
     .select()
     .from(purchase)
@@ -4107,8 +4655,11 @@ async function applyBankOrderFold(
     survivorRow.id,
     effectiveVendorId,
   );
+  if (enrichment.orderId || survivorRow.orderId) {
+    await writeExactOrderEmailLinks(tx, survivorRow.id);
+  }
   for (const source of sources) {
-    if (source.id === observation.id) continue;
+    if (source.id === observation.id || supersededIds.has(source.id)) continue;
     assertFoldResult(
       await reconcileOrderObservationTarget(
         tx,
@@ -6181,93 +6732,23 @@ async function tryHandleBankProvenOrderRevision(
   });
   if (!bankProof || bankProof.length === 0) return null;
 
+  const rewritten = await rewriteOrderExpensesFromRevision(tx, {
+    observation,
+    eventKey,
+    scopeDecisions,
+    existingRow,
+    existingItemLines,
+    priorOtherObs,
+    booking,
+    enrichment,
+    orderDate,
+    orderTotalMinor,
+    provenance,
+    actor,
+  });
+  if (!rewritten) return null;
+
   const q = repositoryQueries(tx);
-  const now = new Date();
-  await q
-    .update(purchase)
-    .set({
-      statedTotal: orderTotalMinor,
-      ...planPurchaseEnrichment(existingRow, enrichment),
-      updatedAt: now,
-    })
-    .where(eq(purchase.id, existingRow.id));
-  await withKernelApply(provenance, () =>
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: existingRow.id,
-      action: "update",
-      changes: {
-        statedTotal: {
-          from: existingRow.statedTotal?.toString() ?? null,
-          to: orderTotalMinor?.toString() ?? null,
-        },
-      },
-    }),
-  );
-
-  const usedIds = new Set<string>();
-  const lineEntries: Array<{ stableLine: string; expenseId: string }> = [];
-  const newLinesToInsert: typeof booking.lines = [];
-
-  for (const line of booking.lines) {
-    const stableLine = line.binding?.stableLineId ?? String(line.lineIndex);
-    const matched = existingItemLines.find(
-      (e) =>
-        !usedIds.has(e.id) &&
-        e.lineKind === line.lineKind &&
-        sameLineTitle(e.name, line.title),
-    );
-    if (matched) {
-      usedIds.add(matched.id);
-      lineEntries.push({ stableLine, expenseId: matched.id });
-      if (matched.cost !== line.amountMinor) {
-        await q
-          .update(expense)
-          .set({ cost: line.amountMinor, updatedAt: now })
-          .where(eq(expense.id, matched.id));
-        await withKernelApply(provenance, () =>
-          logAuditEntry(tx, actor, {
-            entityKind: "expense",
-            entityId: matched.id,
-            action: "update",
-            changes: {
-              cost: {
-                from: matched.cost?.toString() ?? null,
-                to: line.amountMinor?.toString() ?? null,
-              },
-            },
-          }),
-        );
-      }
-    } else {
-      newLinesToInsert.push(line);
-    }
-  }
-  const removedIds = existingItemLines
-    .filter((e) => !usedIds.has(e.id))
-    .map((e) => e.id);
-  if (removedIds.length > 0) {
-    await q
-      .update(expense)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(inArray(expense.id, removedIds));
-    await softDeleteEntityRows(tx, "expense", removedIds, now);
-  }
-  if (newLinesToInsert.length > 0) {
-    const inserted = await insertItemizedOrderExpenses(tx, {
-      purchaseId: existingRow.id,
-      date: orderDate ?? existingRow.date,
-      defaultTrade:
-        scopeDecisions.headerDefaultTrade ?? existingRow.defaultTrade,
-      booking: { ...booking, lines: newLinesToInsert },
-      eventKey,
-      observationId: observation.id,
-      lineChoices: scopeDecisions.lineChoices,
-      actor,
-    });
-    lineEntries.push(...inserted);
-  }
-
   for (const leg of bankProof) {
     await q.insert(financialTransactionAllocation).values({
       transactionId: leg.tx.id,
@@ -6283,16 +6764,9 @@ async function tryHandleBankProvenOrderRevision(
     actor,
   });
 
-  await writeLineRecordDecisions(tx, {
-    eventKey,
-    entries: lineEntries,
-    actor,
-  });
-  await linkObservationToPurchase(
-    tx,
-    observation,
-    existingRow.id,
-    effectiveVendorId,
+  await linkOrderSource(tx, input, { emailLinks: true });
+  await withTransaction(tx, (inner) =>
+    refreshPurchaseReadSnapshots(inner, [existingRow.id]),
   );
   return {
     kind: "noop",
@@ -6669,6 +7143,28 @@ async function handleExistingOrderPurchase(
     return {
       kind: "noop",
       reason: "incomplete_order_linked",
+      purchaseId: existingRow.id,
+      purchaseShortcode: existingRow.shortcode,
+    };
+  }
+
+  // Case A0: Already superseded by a newer source-head observation on this Purchase.
+  const supersedingObsId = scopeDecisions.supersededByObservationId.get(
+    observation.id,
+  );
+  if (
+    supersedingObsId &&
+    priorAcceptedObs.some((o) => o.id === supersedingObsId)
+  ) {
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      existingRow.id,
+      effectiveVendorId,
+    );
+    return {
+      kind: "noop",
+      reason: "superseded_by_source_head",
       purchaseId: existingRow.id,
       purchaseShortcode: existingRow.shortcode,
     };
@@ -8049,11 +8545,20 @@ async function reconcileRegularOrderObservationTarget(
       const bankDuplicateRow = graph.purchaseRowById.get(
         match.bankDuplicate.id,
       )!;
+      const priorAcceptedObs = collectPriorAcceptedObservations(
+        survivorRow.id,
+        observation,
+        graph.observationsByPurchase.get(survivorRow.id) ?? [],
+        priorScopeObservations,
+        scopeDecisions.reimportPurchases,
+      );
       return foldBankOrder(tx, {
         windowDays,
         observation,
         effectiveVendorId,
+        vendorRow,
         eventKey,
+        scopeDecisions,
         survivorRow,
         bankDuplicateRow,
         bankDuplicateExpenses:
@@ -8062,7 +8567,14 @@ async function reconcileRegularOrderObservationTarget(
           graph.allocsByPurchase.get(bankDuplicateRow.id) ?? [],
         survivorExpenses: graph.expensesByPurchase.get(survivorRow.id) ?? [],
         survivorAllocs: graph.allocsByPurchase.get(survivorRow.id),
+        priorAcceptedObs,
+        memberEditedExpenseIds: graph.memberEditedExpenseIds,
+        booking,
+        candidate,
         enrichment,
+        orderDate,
+        orderTotalMinor,
+        purchaserId,
         actor,
       });
     }

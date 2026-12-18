@@ -262,6 +262,35 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "unsettledOrdersWithBankDuplicates",
+    problemClass: PROBLEM_CLASS.unsettledOrdersWithBankDuplicates,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result pairs an unsettled itemized order Purchase with a nearby bank-booked lump Purchase.",
+    },
+    freshness: { kind: "live" },
+    title: "Unsettled orders with nearby bank duplicates",
+    description:
+      "Unsettled itemized order Purchases sitting next to a same-vendor bank-booked lump Purchase at a matching or near-matching total (often caused by an estimated confirmation whose final receipt was linked without revising totals).",
+    emptyMessage:
+      "No unsettled order Purchases with nearby bank-booked duplicates found.",
+    source: {
+      kind: "derived",
+      diagnostic: "unsettled-orders-with-bank-duplicates",
+      grain: "group",
+      operations: [
+        { label: "Find unsettled itemized accepted-order Purchases" },
+        {
+          label:
+            "Match against nearby same-vendor bank-booked lumps within tolerance",
+        },
+        { label: "Exclude pairs with explicit distinct decisions" },
+      ],
+    },
+  }),
+  defineProblem({
     key: "shipmentFulfillmentAnomalies",
     problemClass: PROBLEM_CLASS.shipmentFulfillmentAnomalies,
     executionLane: "fast",

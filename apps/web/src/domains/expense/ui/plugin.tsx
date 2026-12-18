@@ -5,6 +5,7 @@ import {
   headerAction,
   listSlotsFrom,
   named,
+  reportDetailSlot,
   sectionAction,
 } from "~/domains/plugin-helpers";
 import {
@@ -38,6 +39,7 @@ const tracker = lazyEntityActionModule(
 
 export const plugin = defineEntityWebPlugin("expense")({
   detailSlots: {
+    "attribution-summary": reportDetailSlot("expense.attribution-summary"),
     settlement: detailSlot(() =>
       named(import("./expense-settlement-body"), "ExpenseSettlement"),
     ),

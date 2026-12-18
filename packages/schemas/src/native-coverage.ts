@@ -411,6 +411,7 @@ export const nativeCoverage = {
       // `entityReport.get` blocks (stats, chart, table, note).
       "project.budget",
       "project.contribution",
+      "expense.attribution-summary",
       "location.contents-valuation",
       "vendor.mail-search",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry

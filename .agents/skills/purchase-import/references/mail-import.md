@@ -290,8 +290,17 @@ recovery when Code Mode is unavailable.
      Email supplies evidence. Settle the refund, including combined credits,
      through the [settlement writer](financial-settlement.md) when proved.
      A supported link to an existing Purchase does not require another
-     extraction preview. Unlinked related originals still need extraction;
-     linking never manufactures itemization or resolves unknown Product facts.
+     extraction preview, **except** when a final delivery/checkout receipt
+     replaces an earlier estimated order confirmation (substitutions, weighed
+     produce, or a different final total/card charge where nothing was charged
+     at the original estimate and the charge posts at the revised total —
+     distinct from a post-charge partial refund per
+     [financial settlement](financial-settlement.md)). In that case, import the
+     final receipt as an order observation (`prepare` + `commit`) instead of
+     linking it as a confirmation so reconciliation revises the Purchase and
+     absorbs any duplicate bank-lump Purchase. Unlinked related originals still
+     need extraction; linking never manufactures itemization or resolves unknown
+     Product facts.
      When that Purchase is not itemized yet (`known.purchases[].imported` is
      false), link the notice and itemize from the order confirmation. Import an
      eligible held or supporting confirmation first if the Purchase is absent.

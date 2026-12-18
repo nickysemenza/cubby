@@ -29,6 +29,7 @@ import {
   findCookbookSourceCoverageGaps,
   findDependencyCycles,
   findDuplicateIssuerOrderIds,
+  findUnsettledOrdersWithBankDuplicates,
   findDuplicateSettledMoney,
   findReferentialLivenessViolations,
   findShipmentFulfillmentAnomalies,
@@ -229,6 +230,9 @@ export const diagnosticAdapters = {
   },
   "duplicate-settled-money": listed((db) => findDuplicateSettledMoney(db)),
   "duplicate-issuer-order-ids": listed((db) => findDuplicateIssuerOrderIds(db)),
+  "unsettled-orders-with-bank-duplicates": listed((db) =>
+    findUnsettledOrdersWithBankDuplicates(db),
+  ),
   "shipment-fulfillment-anomalies": {
     sample: async (db, _options, limit) => ({
       ...(await findShipmentFulfillmentAnomalies(db, limit)),

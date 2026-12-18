@@ -116,7 +116,7 @@ export async function orderProofDependencies(
         WHERE r."ledgerPartyId" IS NOT DISTINCT FROM o."ledgerPartyId" AND r."orderKey" = o."orderKey"
           AND (r."createdAt", r.id) > (o."createdAt", o.id))
       AND NOT EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.channel = ${"assignment"} AND d.subject = c.event
+        WHERE d.channel = ${"assignment"} AND d.subject IN (c.event, 'purchaseEvent:' || c.event)
           AND d.kind = ${"set"} AND d.field LIKE 'source-head:%'
           AND d.value->'supersedes' ? c.id) AS head,
       coalesce((SELECT account."ledgerPartyId"

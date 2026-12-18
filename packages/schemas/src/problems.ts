@@ -485,6 +485,24 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
+  // Unsettled itemized order Purchases sitting beside a nearby bank-booked lump
+  // duplicate (e.g., an estimated grocery confirmation whose final receipt
+  // posted at a slightly different total and booked as a separate lump).
+  unsettledOrdersWithBankDuplicates: detector(
+    "fast",
+    "coverage",
+    z.object({
+      vendorId: vendorShortcode,
+      vendorName: z.string().min(1),
+      orderPurchaseId: purchaseShortcode,
+      bankPurchaseId: purchaseShortcode,
+      orderDate: z.string().min(1),
+      bankDate: z.string().min(1),
+      orderTotalMinor: z.number().int(),
+      bankTotalMinor: z.number().int(),
+      description: z.string().min(1),
+    }),
+  ),
   // Cross-check anomalies across Shipments, ShopOrders, Purchases, and delivery Emails.
   shipmentFulfillmentAnomalies: detector(
     "fast",
@@ -744,6 +762,7 @@ export const PROBLEM_DECISION = {
   incompleteTransactionImports: "personal",
   duplicateSettledMoney: null,
   duplicateIssuerOrderIds: "merge",
+  unsettledOrdersWithBankDuplicates: null,
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
   cookbookSourceCoverageGaps: null,
