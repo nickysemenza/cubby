@@ -72,7 +72,18 @@ it.each(["challenge", "refusal", "complete", "full"])(
             origin: new URL(url).origin,
             title: "Listing " + visited.length,
             kind: "product",
-            links: [],
+            links:
+              mode === "complete"
+                ? Array.from({ length: 40 }, (_, index) => ({
+                    ref: "l" + index,
+                    kind: "other",
+                    label:
+                      index === 0
+                        ? "View receipt"
+                        : "Item " + index + " 🧶".repeat(75),
+                    href: first + "/long-link-" + index,
+                  }))
+                : [],
             images: [],
             text: mode === "full" ? "X".repeat(7000) : "Synthetic".repeat(4000),
             identifiers: {},
@@ -152,6 +163,9 @@ it.each(["challenge", "refusal", "complete", "full"])(
             ? [first, second, third]
             : [first, second],
       );
+      expect(transcript.includes("View receipt")).toBe(mode === "complete");
+      expect(transcript.includes("omittedLinks")).toBe(mode === "complete");
+      expect(transcript).not.toContain("/long-link-");
       expect(transcript).toContain("Listing 1");
       expect(transcript).not.toContain("Synthetic".repeat(200));
       expect(transcript).toContain(
