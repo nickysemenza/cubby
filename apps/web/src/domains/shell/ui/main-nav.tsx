@@ -71,7 +71,11 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
       {/* Rendered only with content: an empty auto-margin row splits the free
           space with the account controls and strands them mid-header. */}
       {(onSearchClick || !authed) && (
-        <Row align="center" gap="sm" className="ml-auto shrink-0">
+        <Row
+          align="center"
+          gap="sm"
+          className={cn("ml-auto shrink-0", authed && "hidden md:flex")}
+        >
           {/* Search Button */}
           {onSearchClick && (
             <Button
@@ -93,7 +97,7 @@ export function MainNav({ className, onSearchClick, ...props }: MainNavProps) {
             <Link
               to="/auth/$authView"
               params={{ authView: "sign-in" }}
-              className="text-sm font-medium"
+              className="inline-flex min-h-11 items-center rounded-full px-2.5 text-sm font-medium text-foreground-strong transition-colors hover:bg-fill-2 md:min-h-8"
             >
               Sign In
             </Link>

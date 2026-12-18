@@ -124,11 +124,11 @@ export function UrgencyBadge({
         data-testid="needs-you-urgency"
         className={cn("inline-flex items-center gap-1", className)}
       >
-        <Badge variant="destructive" size="sm" radius="full">
+        <Badge variant="signal" size="sm" radius="full">
           Alert
         </Badge>
         {item.anomaly ? (
-          <Badge variant="outline" size="sm" radius="full">
+          <Badge variant="urgency" size="sm" radius="full">
             {ANOMALY_LABELS[item.anomaly.code]}
           </Badge>
         ) : null}

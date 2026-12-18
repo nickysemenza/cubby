@@ -79,11 +79,18 @@ function BottomNavItem({
       {...rest}
     >
       {Icon && (
-        <Icon
-          className={cn("size-5", iconClassName)}
-          weight={active ? "fill" : "regular"}
-          aria-hidden="true"
-        />
+        <span
+          className={cn(
+            "inline-flex items-center justify-center rounded-full px-3 py-0.5 transition-colors",
+            active && "bg-action-create-surface",
+          )}
+        >
+          <Icon
+            className={cn("size-5", !active && iconClassName)}
+            weight={active ? "fill" : "regular"}
+            aria-hidden="true"
+          />
+        </span>
       )}
       <span className="text-2xs font-medium">{label}</span>
     </Comp>

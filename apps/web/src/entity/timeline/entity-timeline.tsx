@@ -49,7 +49,6 @@ import { MoveDownIcon } from "~/ui/icons/move-down.gen";
 import { MoveUpIcon } from "~/ui/icons/move-up.gen";
 import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { TimeIcon } from "~/ui/icons/time.gen";
-import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
@@ -274,7 +273,7 @@ function ControlsBand({
     <div
       role="toolbar"
       aria-label="Timeline controls"
-      className="flex h-10 [scrollbar-width:none] items-center gap-3 overflow-x-auto border-b border-border bg-card px-2 [&::-webkit-scrollbar]:hidden"
+      className="flex h-10 [scrollbar-width:none] items-center gap-3 overflow-x-auto border-b border-border bg-card px-3 md:px-4 [&::-webkit-scrollbar]:hidden"
     >
       {hasRows && (
         <Picker
@@ -323,7 +322,7 @@ function ControlsBand({
         }}
       />
       {cohort && (
-        <span className="ml-auto shrink-0 font-mono text-2xs text-slate tabular-nums">
+        <span className="ml-auto shrink-0 rounded-full bg-fill-2 px-2 py-0.5 font-mono text-2xs text-slate tabular-nums">
           {cohort}
         </span>
       )}
@@ -350,64 +349,78 @@ function Controls({
   const fromId = useId();
   const toId = useId();
   return (
-    <Row align="end" justify="between" wrap gap="sm">
-      <Row align="end" wrap gap="sm">
-        <DateRangeShortcuts
-          onSelect={(bounds) => {
-            setDateRevision((revision) => revision + 1);
-            onChange({ from: bounds.dateFrom, to: bounds.dateTo });
-          }}
-        />
-        <label htmlFor={fromId} className="text-xs text-muted-foreground">
-          From
-          <DatePickerInput
-            key={`from-${dateRevision}`}
-            id={fromId}
-            value={from ?? null}
-            max={to}
-            clearable
-            onChange={(value) => onChange({ from: value ?? undefined })}
-            className="mt-1 w-40"
+    <Panel
+      tone="default"
+      flush
+      role="toolbar"
+      aria-label="Timeline controls"
+      className="px-3 py-2.5"
+    >
+      <Row align="end" justify="between" wrap gap="sm">
+        <Row align="end" wrap gap="sm">
+          <DateRangeShortcuts
+            onSelect={(bounds) => {
+              setDateRevision((revision) => revision + 1);
+              onChange({ from: bounds.dateFrom, to: bounds.dateTo });
+            }}
           />
-        </label>
-        <label htmlFor={toId} className="text-xs text-muted-foreground">
-          To
-          <DatePickerInput
-            key={`to-${dateRevision}`}
-            id={toId}
-            value={to ?? null}
-            min={from}
-            clearable
-            onChange={(value) => onChange({ to: value ?? undefined })}
-            className="mt-1 w-40"
+          <label htmlFor={fromId} className="text-xs text-muted-foreground">
+            From
+            <DatePickerInput
+              key={`from-${dateRevision}`}
+              id={fromId}
+              value={from ?? null}
+              max={to}
+              clearable
+              onChange={(value) => onChange({ from: value ?? undefined })}
+              className="mt-1 w-40"
+            />
+          </label>
+          <label htmlFor={toId} className="text-xs text-muted-foreground">
+            To
+            <DatePickerInput
+              key={`to-${dateRevision}`}
+              id={toId}
+              value={to ?? null}
+              min={from}
+              clearable
+              onChange={(value) => onChange({ to: value ?? undefined })}
+              className="mt-1 w-40"
+            />
+          </label>
+        </Row>
+        <Row align="center" wrap gap="xs">
+          <Picker
+            mode="segmented"
+            label="Timeline order"
+            options={ORDER_OPTIONS}
+            value={order}
+            iconOnlyOnPhone
+            onValueChange={(value) => {
+              const choice = ORDER_OPTIONS.find(
+                (option) => option.value === value,
+              );
+              if (choice) onChange({ order: choice.value });
+            }}
           />
-        </label>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => onChange({ order: order === "desc" ? "asc" : "desc" })}
-        >
-          {order === "desc" ? <MoveDownIcon /> : <MoveUpIcon />}
-          {order === "desc" ? "Newest first" : "Oldest first"}
-        </Button>
+          {hasRows && (
+            <Picker
+              mode="segmented"
+              label="Timeline mode"
+              options={MODE_OPTIONS}
+              value={mode}
+              iconOnlyOnPhone
+              onValueChange={(value) => {
+                const choice = MODE_OPTIONS.find(
+                  (option) => option.value === value,
+                );
+                if (choice) onChange({ mode: choice.value });
+              }}
+            />
+          )}
+        </Row>
       </Row>
-      {hasRows && (
-        <Picker
-          mode="segmented"
-          label="Timeline mode"
-          options={MODE_OPTIONS}
-          value={mode}
-          iconOnlyOnPhone
-          onValueChange={(value) => {
-            const choice = MODE_OPTIONS.find(
-              (option) => option.value === value,
-            );
-            if (choice) onChange({ mode: choice.value });
-          }}
-        />
-      )}
-    </Row>
+    </Panel>
   );
 }
 
@@ -446,7 +459,10 @@ function EventLine({
       leading={<RecordDot color={kindColor(event.kind)} label={label} />}
       primary={
         <>
-          <TimelineLink link={event.link} className="min-w-0 truncate">
+          <TimelineLink
+            link={event.link}
+            className="min-w-0 truncate font-medium"
+          >
             {event.label}
           </TimelineLink>
           <EnumPill
@@ -530,25 +546,31 @@ function EventsView({
   return (
     <Stack gap="md">
       {dated.length > 0 ? (
-        <RecordList variant="timeline" aria-label="Timeline events">
-          {dated.map((group) => (
-            <EventGroup key={group.key} group={group} kindLabel={kindLabel} />
-          ))}
-        </RecordList>
+        <Panel tone="default" flush className="px-3.5 py-2.5">
+          <RecordList variant="timeline" aria-label="Timeline events">
+            {dated.map((group) => (
+              <EventGroup key={group.key} group={group} kindLabel={kindLabel} />
+            ))}
+          </RecordList>
+        </Panel>
       ) : null}
       {undated.length > 0 ? (
         <section aria-label="Date unknown">
-          <h3 className="mb-1 text-sm font-medium">Date unknown</h3>
-          <RecordList variant="timeline">
-            {undated.map((group) => (
-              <EventGroup
-                key={group.key}
-                group={group}
-                kindLabel={kindLabel}
-                showDate={false}
-              />
-            ))}
-          </RecordList>
+          <h3 className="mb-1.5 text-xs font-semibold text-muted-foreground">
+            Date unknown
+          </h3>
+          <Panel tone="default" flush className="px-3.5 py-2.5">
+            <RecordList variant="timeline">
+              {undated.map((group) => (
+                <EventGroup
+                  key={group.key}
+                  group={group}
+                  kindLabel={kindLabel}
+                  showDate={false}
+                />
+              ))}
+            </RecordList>
+          </Panel>
         </section>
       ) : null}
     </Stack>
@@ -605,7 +627,7 @@ function LifecyclesView({
               <Row
                 align="center"
                 gap="sm"
-                className="sticky left-0 z-10 min-w-0 border-r border-border bg-background p-2"
+                className="sticky left-0 z-10 min-w-0 border-r border-border bg-card p-2"
               >
                 {row.imageUrl && (
                   <img
@@ -668,7 +690,7 @@ function LifecyclesView({
                     )}
                   >
                     <span
-                      className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-background"
+                      className="absolute top-3.5 size-3 -translate-x-1/2 rounded-full border-2 border-card shadow-xs"
                       style={{
                         left: `${position(marker.date)}%`,
                         backgroundColor: kindColor(marker.kind),

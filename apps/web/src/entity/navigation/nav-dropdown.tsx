@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { IconTile } from "~/ui/domain/icon-tile";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import {
   DropdownMenu,
@@ -11,6 +12,7 @@ import {
 
 import {
   type NavGroup,
+  navCurrentClass,
   navItemLinkProps,
   navIconClass,
   useActiveTo,
@@ -41,18 +43,28 @@ export const NavDropdown = ({ group }: { group: NavGroup }) => {
       <DropdownMenuContent align="start" className="w-44">
         {children.map((item) => {
           const ItemIcon = item.icon;
+          const active = item.to === activeTo;
           return (
             <DropdownMenuItem
               key={item.to}
-              render={
-                <Link {...navItemLinkProps(item, item.to === activeTo)} />
-              }
-              className={cn("gap-2", item.to === activeTo && "bg-accent")}
+              render={<Link {...navItemLinkProps(item, active)} />}
+              className={cn("gap-2", active && navCurrentClass)}
             >
-              <ItemIcon
-                className={navIconClass(item)}
-                weight={item.to === activeTo ? "bold" : "regular"}
-              />
+              {!active && item.domain ? (
+                <IconTile
+                  size="xs"
+                  domain={item.domain}
+                  variant="solid"
+                  className="size-4.5 rounded-[5px] [&>svg]:size-2.5"
+                >
+                  <ItemIcon weight="bold" />
+                </IconTile>
+              ) : (
+                <ItemIcon
+                  className={active ? undefined : navIconClass(item)}
+                  weight={active ? "bold" : "regular"}
+                />
+              )}
               {item.label}
             </DropdownMenuItem>
           );
