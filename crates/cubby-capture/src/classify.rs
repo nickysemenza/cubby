@@ -575,21 +575,33 @@ fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
     }
 }
 
+struct PassiveDecisionInput<'a> {
+    bundle: &'a PageBundle,
+    page: Option<&'a Url>,
+    kind: &'a str,
+    order_id: Option<&'a str>,
+    conflicting: bool,
+    ld_numbers: &'a [String],
+    lines: &'a [InspectedLine],
+    total: Option<f64>,
+    receipt_signals: bool,
+}
+
 /// Computes the strict deterministic passive-browsing decision.
 /// Requires positive proof of a coherent single-order receipt; never relies on
 /// site blocklists.
-#[expect(clippy::too_many_arguments)]
-fn compute_passive_decision(
-    bundle: &PageBundle,
-    page: Option<&Url>,
-    kind: &str,
-    order_id: Option<&str>,
-    conflicting: bool,
-    ld_numbers: &[String],
-    lines: &[InspectedLine],
-    total: Option<f64>,
-    receipt_signals: bool,
-) -> PassiveDecision {
+fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision {
+    let PassiveDecisionInput {
+        bundle,
+        page,
+        kind,
+        order_id,
+        conflicting,
+        ld_numbers,
+        lines,
+        total,
+        receipt_signals,
+    } = input;
     if bundle.challenge {
         return PassiveDecision::Ignore {
             reason: "challenge".to_owned(),
@@ -1158,17 +1170,17 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     }
 
     let is_order = kind == "order";
-    let passive_decision = compute_passive_decision(
+    let passive_decision = compute_passive_decision(PassiveDecisionInput {
         bundle,
-        page.as_ref(),
+        page: page.as_ref(),
         kind,
-        order_id.as_deref(),
+        order_id: order_id.as_deref(),
         conflicting,
-        &ld_numbers,
-        &lines,
+        ld_numbers: &ld_numbers,
+        lines: &lines,
         total,
-        is_order && receipt_signals,
-    );
+        receipt_signals: is_order && receipt_signals,
+    });
     PageInspection {
         kind: kind.to_owned(),
         title: bundle.title.clone(),

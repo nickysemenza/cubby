@@ -26,12 +26,12 @@ publish = false
 # native build never links the JavaScript boundary crates.
 #
 # To build against a sibling ingredient-parser working copy, drop a gitignored
-# cubby/.cargo/local.toml with a
+# cubby/.cargo/config.toml with a
 # `[patch."https://github.com/nickysemenza/ingredient-parser"]` table mapping
 # each crate to `path = "../ingredient-parser/crates/<crate>"` alongside
-# `[resolver] lockfile-path = ".cargo/local.lock"` (Cargo 1.97+) and pass
-# `--config .cargo/local.toml` so Cargo does not dirty the tracked Cargo.lock
-# during local cross-repo development.
+# `[resolver] lockfile-path = ".cargo/local.lock"` (Cargo 1.97+) so Cargo does
+# not dirty the tracked Cargo.lock during local cross-repo development. Remove
+# it afterwards so local builds match the pinned rev CI uses.
 [workspace.dependencies]
 ingredient = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d" }
 recipe = { git = "https://github.com/nickysemenza/ingredient-parser", rev = "d4b5e98e7972754e8d047ad3cc05cdba4bc0a46d" }
@@ -47,19 +47,18 @@ wasm-bindgen = "0.2"
 uniffi = "0.33"
 
 # Every member inherits this policy, including WASM and Apple builds.
-# CI and `crates/check.sh` deny warnings via Cargo 1.97's `CARGO_BUILD_WARNINGS=deny`
-# so local iterative builds aren't blocked by unused variables while gates fail on
-# rustc, Clippy, and Cargo manifest lints alike.
+[workspace.lints.rust]
+warnings = "deny"
+
 [workspace.lints.cargo]
-unused_dependencies = "warn"
-unused_workspace_dependencies = "warn"
-missing_lints_inheritance = "warn"
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+missing_lints_inheritance = "deny"
 
 # Mirror upstream ingredient-parser's gate. A panic at the wasm boundary is a
 # hard browser crash (wasm builds abort on panic), and at the FFI boundary
 # UniFFI's catch_unwind is only a last resort, so forbid the macros that produce
-# one in production code. recipebridge's tests opt out with a crate-level
-# `#![cfg_attr(test, allow(...))]`; cubby-ffi's do not.
+# one in production code. Workspace `clippy.toml` allows them in tests.
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

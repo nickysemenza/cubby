@@ -50,9 +50,6 @@ wasm = [
 # serde/ingredient code, so the parity suite runs without a wasm runtime.
 rstest = "0.29"
 
-# The shared no-panic gate (see the workspace Cargo.toml). Tests legitimately
-# unwrap/expect — allowed via `#![cfg_attr(test, allow(...))]` in lib.rs and
-# crate-level `allow` attributes in each `tests/` file.
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 

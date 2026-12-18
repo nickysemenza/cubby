@@ -2,8 +2,6 @@
 //! transcoding (`codecs` / `wasm`), plus native perceptual photo hashing and
 //! Multi-Index Hashing linked by `cubby-ffi` (`photo_hash`).
 
-#![cfg_attr(test, expect(clippy::unwrap_used))]
-
 #[cfg(feature = "codecs")]
 mod image_inspect;
 #[cfg(feature = "codecs")]

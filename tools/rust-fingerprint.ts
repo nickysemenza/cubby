@@ -226,7 +226,6 @@ export const rustFingerprintForGraph = (
         .filter(
           ([name]) =>
             name !== "RUST_LOG" &&
-            name !== "CARGO_BUILD_WARNINGS" &&
             !ignoredEnv.includes(name) &&
             /^(CARGO_|RUST|WASM_|CC$|CFLAGS$|AR$)/u.test(name),
         )

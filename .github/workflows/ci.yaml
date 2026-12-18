@@ -323,8 +323,6 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 25
     env:
-      # crates/check.sh defaults to a target dir outside the checkout, but
-      # rust-cache only saves the `workspaces` target below.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -340,7 +338,12 @@ jobs:
           prefix-key: rust-gate-v4
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: false
-      - run: sh crates/check.sh
+      - run: |
+          cargo fmt --all --check
+          cargo clippy --locked --profile ci --workspace --all-targets
+          cargo clippy --locked --profile ci --all-targets -p recipebridge -p cubby-media -p cubby-html -p cubby-capture --features recipebridge/wasm,cubby-media/wasm,cubby-html/wasm,cubby-capture/wasm
+          cargo clippy --locked --profile ci --all-targets -p cubby-media --no-default-features
+          cargo test --locked --profile ci --workspace
 
   # PRs run package tests on macOS. Manual CI also compiles the iOS app,
   # extensions and test targets on the same runner.
