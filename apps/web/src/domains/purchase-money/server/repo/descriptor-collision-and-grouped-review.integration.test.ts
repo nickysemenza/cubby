@@ -570,6 +570,68 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
   });
 
+  it("keeps the same review when a reimbursement makes gross allocations equal the order total", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic equipment store",
+    });
+    const date = "2026-10-01";
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-REIMBURSED-42",
+      date,
+      totalMinor: 4200n,
+    });
+    const tx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: date,
+      postedDate: date,
+      amount: 4200n,
+    });
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId: order.id,
+        transactionId: tx.id,
+        amountMinor: 4200n,
+        confirmsMerchant: false,
+      },
+    ]);
+    await seedBankLump({
+      vendorId: vendor.id,
+      memberId: member.id,
+      accountId: account.id,
+      merchant: vendor.name,
+      date,
+      amountMinor: 4200n,
+    });
+    const report = () => findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db);
+    expect(await report()).toHaveLength(0);
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: order.id,
+        date,
+        name: "Reimbursement",
+        cost: 4200n,
+        costType: "materials",
+        trade: "other",
+        economicRole: "reimbursement",
+        lineBasis: "allocation",
+        lineKind: "principal",
+        bookingTransactionCode: tx.shortcode,
+      },
+    ]);
+    const focused = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    expect(focused[0]?.item.remainingCapacityMinor).toBe(4200);
+    expect(await report()).toEqual(focused);
+  });
+
   it("supports multi-lump subsets, overflow ambiguity, partially settled orders, and delayed forward-window charges", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
