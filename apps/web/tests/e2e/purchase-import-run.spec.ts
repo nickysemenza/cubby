@@ -130,17 +130,15 @@ function importOrder(
     { check: `${prefix}-commit`, includes: "created" },
   ];
 }
-/** Retained originals in the order Pi claims them (received time, then id). */
+/**
+ * Retained originals in the order Pi claims them: admission locks and freezes
+ * its roster through this same read, and the claim walks that roster.
+ */
 async function claimOrder(seed: Seed): Promise<Source[]> {
   const rows = await readRetainedMail(getFixtureDb(), {
     ledgerPartyIds: [seed.member.id],
     orderMailIds: seed.events.map(({ orderMailId }) => orderMailId),
   });
-  rows.sort(
-    (a, b) =>
-      (a.receivedAt?.getTime() ?? 0) - (b.receivedAt?.getTime() ?? 0) ||
-      a.id.localeCompare(b.id),
-  );
   return rows.map((row) => ({
     mailboxId: row.mailboxId,
     messageId: row.messageId,
@@ -316,13 +314,13 @@ test("imports saved order mail from its Email page and follows the live Run to t
   if (!runShortcode) throw new Error("Import result has no Run");
   await runLink.click();
   await expect(page).toHaveURL(new RegExp(`/runs/${runShortcode}$`, "u"));
-  // Lower report sections load once in view, as a member scrolling here sees.
-  await page
-    .getByRole("region", { name: "Work", exact: true })
-    .scrollIntoViewIfNeeded();
-  await expect(
-    page.getByRole("region", { name: "Work", exact: true }),
-  ).toContainText("passes");
+  // The Run's summary lens counts its agent passes in the machinery band.
+  const machinery = page.getByRole("region", {
+    name: "Run machinery",
+    exact: true,
+  });
+  await machinery.scrollIntoViewIfNeeded();
+  await expect(machinery.getByText(/^\d+ pass(?:es)?$/u)).toBeVisible();
   await expect.poll(async () => agent.emitted()).toContain("mail-read");
   const activeRun = await runByShortcode(runShortcode);
   expect(

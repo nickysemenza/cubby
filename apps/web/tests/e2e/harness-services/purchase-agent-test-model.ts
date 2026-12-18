@@ -31,6 +31,8 @@ const record = (entry: string) => {
  * agent may abandon a slow model request and ask again.
  */
 let released = new Set<string>();
+/** Each handoff text, keyed to the scripted claim call that produced it. */
+let handoffClaims = new Map<string, string>();
 
 function sse(event: object) {
   return `data: ${JSON.stringify(event)}\n\n`;
@@ -165,20 +167,21 @@ function messagesInput(messages: AnthropicMessage[]): InputItem[] {
   });
 }
 
+/** The text a request's transcript shows, in order. */
+function itemTexts(input: InputItem[]) {
+  return input.flatMap((item) =>
+    typeof item.content === "string"
+      ? [item.content]
+      : (item.content ?? []).flatMap((part) => (part.text ? [part.text] : [])),
+  );
+}
+
 /** Read only the tagged messages a researcher actually sees in its transcript. */
 function signals(input: InputItem[]) {
-  return input
-    .flatMap((item) =>
-      typeof item.content === "string"
-        ? [item.content]
-        : (item.content ?? []).flatMap((part) =>
-            part.text ? [part.text] : [],
-          ),
-    )
-    .flatMap((text) => {
-      const signal = parseSignal(text);
-      return signal ? [signal] : [];
-    });
+  return itemTexts(input).flatMap((text) => {
+    const signal = parseSignal(text);
+    return signal ? [signal] : [];
+  });
 }
 
 function selectedScript(input: InputItem[]) {
@@ -226,6 +229,51 @@ function configureScript(configured: ScriptConfiguration) {
   emitted = [];
   requests = [];
   released = new Set();
+  handoffClaims = new Map();
+}
+
+/**
+ * `work-item-context.ts` hands each newly claimed Email off through pi's
+ * reset: the next request starts at a user entry carrying the claim, and the
+ * claim call that produced it leaves the context. Keep these bytes in step
+ * with `HANDOFF_MARKER`; the claim JSON is the entry's last line.
+ */
+const HANDOFF_MARKER = "[cubby:work-item-handoff]\n";
+
+/**
+ * Restore a handed-off claim as the output of the scripted claim call that
+ * produced it, so the script resumes after that call instead of claiming
+ * again. The producer is the latest claim this model emitted when the
+ * handoff first appeared; an agent retry of the same request reuses it.
+ */
+function withHandoffClaim(input: InputItem[], steps: ScriptStep[]) {
+  const text = itemTexts(input).findLast((item) =>
+    item.startsWith(HANDOFF_MARKER),
+  );
+  if (!text) return input;
+  let claimCall = handoffClaims.get(text);
+  if (!claimCall) {
+    const claims = new Set(
+      steps.flatMap((step) =>
+        "call" in step && step.tool === "claim_next_import_work"
+          ? [step.call]
+          : [],
+      ),
+    );
+    claimCall = emitted.findLast((entry) => claims.has(entry));
+    if (!claimCall) return input;
+    handoffClaims.set(text, claimCall);
+  }
+  if (input.some((item) => item.call_id === claimCall)) return input;
+  return [
+    { type: "function_call", call_id: claimCall },
+    {
+      type: "function_call_output",
+      call_id: claimCall,
+      output: text.slice(text.lastIndexOf("\n") + 1),
+    },
+    ...input,
+  ];
 }
 
 /** Every JSON reading of a tool output: agent text, MCP content, structured content. */
@@ -419,7 +467,7 @@ export default {
     const wire: Wire = url.pathname.endsWith("/messages")
       ? "messages"
       : "responses";
-    const input =
+    const transcript =
       wire === "messages"
         ? messagesInput(body.messages ?? [])
         : (body.input ?? []).map((item) => ({
@@ -433,6 +481,8 @@ export default {
                   ? "function_call_output"
                   : item.type,
           }));
+    const steps = selectedScript(transcript);
+    const input = withHandoffClaim(transcript, steps);
     const normalized = {
       ...body,
       input,
@@ -454,7 +504,6 @@ export default {
           : body.reasoning,
     };
     checkInference(normalized);
-    const steps = selectedScript(input);
     const requestBody = JSON.stringify(normalized);
     const browserCalls = new Set(
       steps.flatMap((step) =>
@@ -463,7 +512,7 @@ export default {
           : [],
       ),
     );
-    const violation = finishNudgeViolation(input, browserCalls);
+    const violation = finishNudgeViolation(transcript, browserCalls);
     if (violation) violations.push(violation);
 
     // Mail import requests carry only the current work item
