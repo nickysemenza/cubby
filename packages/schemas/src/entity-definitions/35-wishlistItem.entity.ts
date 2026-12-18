@@ -163,6 +163,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 25 },
           columnGroup: "Wishlist",
+          width: "md",
         },
         validation: {
           read: z.array(z.string()).default([]),
