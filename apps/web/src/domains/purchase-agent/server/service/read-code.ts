@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-durable/codemode";
 import { z } from "zod";
 
+import { BrowserInvestigationDoc } from "./browser-tools";
 import {
   scriptActionDisposition,
   codeCatalogTool,
@@ -101,7 +102,7 @@ function boundedReadCodeTool(
   return {
     ...tool,
     deferred: true,
-    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls. Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls.${purpose === "purchase_repair" ? ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.' : ""} Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,
@@ -150,6 +151,30 @@ function boundedReadCodeTool(
       await api.commit(async (tx) => {
         const store = await tx.doc(CodemodeStoreDoc, api.conversationId);
         store.values = {};
+        // Only the host can carry a position between scripts. Never retain
+        // script writes, pages, or the cursor of a filtered lookup.
+        if (purpose === "purchase_repair") {
+          const { accountScan: scan } = await tx.doc(
+            BrowserInvestigationDoc,
+            api.conversationId,
+          );
+          if (scan) {
+            store.values.accountScan = {
+              loaded: scan.loaded,
+              total: scan.total,
+              nextSelection:
+                scan.afterPurchase || scan.evidence
+                  ? {
+                      accountRevision: scan.revision,
+                      ...(scan.afterPurchase && {
+                        afterPurchase: scan.afterPurchase,
+                      }),
+                      ...(scan.evidence && { evidenceCursor: scan.evidence }),
+                    }
+                  : null,
+            };
+          }
+        }
         const admission = await tx.doc(ScriptAdmission, api.taskId);
         if (!admission.deadline) {
           admission.deadline = Date.now() + options.timeout_ms;

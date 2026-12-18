@@ -1,6 +1,7 @@
 import {
   parseEntityId,
   parseShortcodeFor,
+  type PurchaseId,
   type PurchaseShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -333,6 +334,54 @@ export async function recordOrderMemory(
     });
 }
 
+// Check again under the action savepoint. A saved number is evidence
+// only while the same member, vendor and purchase still own that locator.
+export async function automaticOrderSource(
+  db: Database,
+  member: CaptureMember,
+  input: {
+    vendorId: VendorId;
+    purchaseId: PurchaseId;
+    orderId: string;
+    destination: string | undefined;
+    requireSavedNumber: boolean;
+    lock: boolean;
+  },
+) {
+  const key = orderMemoryKey(input.orderId);
+  if (!key) return null;
+  const query = repositoryQueries(db)
+    .select({
+      purchaseId: browserOrderLocator.purchaseId,
+      orderId: browserOrderLocator.orderId,
+      detailUrl: browserOrderLocator.detailUrl,
+      verifiedAt: browserOrderLocator.verifiedAt,
+    })
+    .from(browserOrderLocator)
+    .where(
+      and(
+        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+        eq(browserOrderLocator.vendorId, input.vendorId),
+        eq(browserOrderLocator.orderKey, key),
+      ),
+    )
+    .limit(1);
+  const [row] = await (input.lock ? query.for("no key update") : query);
+  if (row?.purchaseId && row.purchaseId !== input.purchaseId) return null;
+  if (row?.orderId && orderMemoryKey(row.orderId) !== key) return null;
+  if (
+    input.requireSavedNumber &&
+    (!row?.verifiedAt ||
+      !row.orderId ||
+      row.purchaseId !== input.purchaseId ||
+      !row.detailUrl)
+  )
+    return null;
+  const raw = input.destination ?? row?.detailUrl;
+  const source = raw ? verifiedPageUrl(raw) : null;
+  return row?.detailUrl && row.detailUrl !== source ? null : source;
+}
+
 export type OrderLocatorUpsertResult =
   | { written: false }
   | {
@@ -366,7 +415,7 @@ export async function upsertOrderLocatorForRepair(
     orderId: string | null;
     purchaseId: string | null;
     detailUrl: string;
-    onlyIfEmptyOrMatchingDetailUrl: boolean;
+    requireMatchingLocator: boolean;
   },
 ): Promise<OrderLocatorUpsertResult> {
   const detailUrl = verifiedPageUrl(input.detailUrl);
@@ -438,9 +487,9 @@ export async function upsertOrderLocatorForRepair(
       .limit(1);
     if (!cur) continue;
     if (
-      input.onlyIfEmptyOrMatchingDetailUrl &&
-      cur.detailUrl &&
-      cur.detailUrl !== detailUrl
+      input.requireMatchingLocator &&
+      ((cur.purchaseId && cur.purchaseId !== purchaseEntityId) ||
+        (cur.detailUrl && cur.detailUrl !== detailUrl))
     ) {
       return { written: false };
     }

@@ -83,6 +83,7 @@ export function supportsOrderFinding(
   pages: readonly BrowserCommandObservation[],
   source: string,
   finding: { orderId: string; orderDate?: string },
+  proof: "history_or_detail" | "complete_detail" = "history_or_detail",
 ) {
   const expected = browserOrderKey(finding.orderId);
   if (!expected) return false;
@@ -121,7 +122,9 @@ export function supportsOrderFinding(
       (dates.size !== 1 || !dates.has(finding.orderDate))
     )
       return false;
-    detail = true;
+    if (proof !== "complete_detail" || !page.truncated) detail = true;
   }
-  return detail || (paired && !finding.orderDate);
+  return (
+    detail || (proof === "history_or_detail" && paired && !finding.orderDate)
+  );
 }

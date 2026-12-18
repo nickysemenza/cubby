@@ -535,10 +535,67 @@ A hosted memory fix remains unproven.
 J1 · A shortened account page dropped secondary receipt URLs when the
 server rebuilt its index. In the PostgreSQL fixture, seven orders with
 long notes must return all 14 links exactly once. In a separate synthetic
-account, Terra followed the evidence cursor and then the purchase cursor.
+account, the adapter requested GPT-6.3 Astra. Pi followed the evidence
+cursor and then the purchase cursor.
 It returned all three saved paths in three reads and 14.4 seconds without
 opening a browser page. Earlier trials sent an invalid optional field in
 the test response. They provide no evidence about navigation.
+
+J1 · In a synthetic account with 27 Purchases, looking up an order on the
+second page took two sequential context reads. One filtered `repair_context`
+read now returns that order and excludes a requested number from outside
+the account. Test the same `orderNumbers` selection through Pi and keep
+it across both cursors. A filtered result does not establish absence or
+finish a full reconciliation. In a synthetic account with 126 orders, Pi
+selected all three printed numbers in one filtered read. It returned both
+dates, left a similar suffix unmatched and reported a partial scan. With
+GPT-6.3 Astra at low effort, the corrected pair took 7.81 seconds without
+preload and 7.47 seconds with it. Both used two model turns. Preload
+added an unfiltered read. An earlier control failed because the fixture
+rejected a valid first filtered read. The paired trial predates the
+filteredOrderNumbers response field. Hosted latency remains unmeasured.
+
+J1 · A missing order number can call for a receipt or an online lookup.
+Two synthetic accounts differed only in vendor policy. With the same
+prompt and preloaded context, GPT-6.3 Astra at low effort left the number
+unknown for receipt-only in 3.32 seconds with no browser calls. For online
+history it read one simulated page and returned the printed number in
+7.86 seconds. Each condition ran once. The harness disables member questions
+and includes CLI startup. Live navigation and intervention rates remain open.
+A policy edit between account pages invalidates the old cursor.
+
+J1 · A new order can land ahead of a saved cursor. In the PostgreSQL
+fixture, adding order 27 invalidates the continuation after order 25.
+A fresh scan includes the new order. Pass `nextSelection` unchanged to
+keep the account revision and any order filter through both cursors.
+The revision covers the ordered purchase list, printed numbers and dates.
+Nested evidence has its own page revision. Run progress counts consecutive
+orders loaded with all evidence fragments. Filtered reads do not advance it.
+
+In a scripted local Code Mode test, Pi loaded 100 of 126 synthetic orders
+in four reads. An insert between SQLite sessions caused MCP to refuse the
+old cursor. After restarting the scan, two scripts read all 127 orders
+exactly once. A final session read no more pages. The host rebuilt
+`load("accountScan")` from saved progress despite a bogus script value.
+The test took 1.39 seconds with local PostgreSQL and a scripted model.
+It measures recovery between scripts and excludes model latency.
+
+In a separate synthetic replay using GPT-6.3 Astra, Pi returned all three
+receipt paths in order. It kept the revision through an evidence cursor
+and a purchase cursor in 12.90 seconds, with three model turns and no
+navigation. This leaves source verification, hosted replay after eviction
+and large-account latency open.
+
+J1, G4 · Six synthetic PostgreSQL cases reproduced automatic acceptance
+of unsupported order numbers or receipt links. For automatic repair, require
+a complete detail page with the same printed number as the Purchase or its
+verified saved receipt. An exact history row still supports discovery.
+Check the saved binding again during apply. Test undo both before and after
+a subsequent edit. A matching Mail event can reopen a missing original
+or change an Email link. Hold those number changes for review and check
+again before undo. PostgreSQL tests cover a changed Vendor, a later
+Mail event and an independent note edit. Live repair and undo remain
+unverified.
 
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact

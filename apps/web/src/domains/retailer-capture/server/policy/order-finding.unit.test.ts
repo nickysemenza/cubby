@@ -55,6 +55,24 @@ it("requires the exact order at the final URL or a unique observed row binding",
     ),
   ).toBe(false);
 });
+it("requires a complete detail for automatic repair even with an exact history row", () => {
+  const accepts = (...pages: BrowserCommandObservation[]) =>
+    supportsOrderFinding(pages, source, order, "complete_detail");
+  expect(accepts(history)).toBe(false);
+  expect(accepts(history, { ...detail, truncated: true })).toBe(false);
+  const loading = {
+    ...detail,
+    incomplete: {
+      reason: "loading",
+      retryable: true,
+      textChars: 0,
+      linkCount: 0,
+    },
+  };
+  expect(accepts(history, loading)).toBe(false);
+  expect(accepts(history, loading, detail)).toBe(true);
+  expect(accepts(detail, { ...detail, text: "Order #OTHER-888" })).toBe(false);
+});
 it("requires a unique order date on the same detail when a date is supplied", () => {
   const dated = { ...order, orderDate: "2026-01-14" };
   expect(supportsOrderFinding([detail], source, dated)).toBe(true);

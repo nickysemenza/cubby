@@ -648,6 +648,9 @@ export const browserLiveStateSchema = z.object({
     ])
     .optional(),
   stageLabel: z.string().optional(),
+  savedOrders: z
+    .object({ loaded: z.int().nonnegative(), total: z.int().nonnegative() })
+    .optional(),
   activeUrl: z.string().optional(),
   observationsUsed: z.number().int().nonnegative(),
   maxObservations: z.number().int().positive(),

@@ -168,25 +168,29 @@ type BrowserTarget = {
 // A detail URL seen on a history page can name an order outside the
 // requested dates. Revisit and redirect paths must honor that binding too.
 // A new link still needs its own origin and observation checks.
-async function orderBinding(
+export async function orderBinding(
   db: Database,
   { input, member }: BrowserTarget,
   url: string,
 ) {
-  if (input.targetKind !== "vendor_account") return null;
+  if (input.targetKind === "product") return null;
+  // An initial URL can itself be a saved locator. Check its current vendor
+  // before letting the Run's original start URL authorize another visit.
+  const account = input.targetKind === "vendor_account";
   const [binding] = await repositoryQueries(db)
     .select({
       allowed: sql<boolean | null>`bool_and(coalesce(${and(
-        eq(
-          browserOrderLocator.vendorId,
-          parseEntityId("vendor", input.vendorId),
-        ),
-        eq(
-          purchase.vendorAccountId,
-          parseEntityId("vendorAccount", input.vendorAccountId),
-        ),
-        eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
-        purchaseWindow(input.reconciliation),
+        eq(purchase.vendorId, browserOrderLocator.vendorId),
+        account
+          ? and(
+              eq(
+                purchase.vendorAccountId,
+                parseEntityId("vendorAccount", input.vendorAccountId),
+              ),
+              eq(purchase.vendorId, parseEntityId("vendor", input.vendorId)),
+              purchaseWindow(input.reconciliation),
+            )
+          : undefined,
         memberOwnsPurchase(member),
         notDeleted(purchase),
       )},false))`,
@@ -196,7 +200,12 @@ async function orderBinding(
     .where(
       and(
         eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-        isNotNull(browserOrderLocator.purchaseId),
+        account
+          ? isNotNull(browserOrderLocator.purchaseId)
+          : eq(
+              browserOrderLocator.purchaseId,
+              parseEntityId("purchase", input.purchaseId),
+            ),
         eq(browserOrderLocator.detailUrl, url),
       ),
     );
@@ -357,19 +366,6 @@ async function collectAuthorizedStartUrls(
   }
 
   const purchaseId = parseEntityId("purchase", loaded.input.purchaseId);
-  const locators = await q
-    .select({ detailUrl: browserOrderLocator.detailUrl })
-    .from(browserOrderLocator)
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, loaded.member.ledgerPartyId),
-        eq(browserOrderLocator.purchaseId, purchaseId),
-        eq(browserOrderLocator.detailUrl, requestedUrl),
-      ),
-    )
-    .limit(1);
-  for (const loc of locators) add(loc.detailUrl);
-
   const [purchaseRow] = await q
     .select({ vendorId: purchase.vendorId })
     .from(purchase)

@@ -63,6 +63,7 @@ import {
   searchRepairProductCandidatesInput,
   verifyStagedImageInput,
   type PurchaseRepairContextResult,
+  type repairContextSelection,
   type searchRepairProductCandidatesResult,
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -98,6 +99,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { calculateFinancialReconciliation } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import {
   bindStagedImageUpload,
@@ -110,7 +112,10 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -193,6 +198,7 @@ import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
+  automaticOrderSource,
   orderMemoryKey,
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
@@ -215,6 +221,7 @@ import {
   deliverPurchaseRepairSignal,
   hasConnectedBrowserGrant,
   loadActivePurchaseRepairRun,
+  orderBinding,
 } from "./browser-command-lifecycle";
 import type { ActiveGrant } from "./capture-endpoint";
 import { findProductMatch } from "./context-lookup";
@@ -696,9 +703,9 @@ async function repairOrderPages(
           inArray(purchase.id, ids),
           eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
           isNotNull(browserOrderLocator.detailUrl),
+          eq(browserOrderLocator.vendorId, purchase.vendorId),
           account &&
             and(
-              eq(browserOrderLocator.vendorId, account.vendorId),
               eq(purchase.vendorAccountId, account.vendorAccountId),
               eq(purchase.vendorId, account.vendorId),
             ),
@@ -1450,16 +1457,18 @@ async function loadProductRepairContextBranch(
 }
 
 const ACCOUNT_CONTEXT_PAGE_SIZE = 25;
+type AccountSelection = z.infer<typeof repairContextSelection>;
 
 async function loadVendorAccountContextPurchases(
   db: Database,
   member: CaptureMember,
   vendorAccountId: VendorAccountId,
   vendorId: VendorId,
+  selection: AccountSelection,
   focusPurchaseShortcodes?: readonly string[],
-  afterPurchase?: string,
   reconciliation?: AccountReconciliationRequest,
 ) {
+  const { afterPurchase, orderNumbers } = selection;
   const q = repositoryQueries(db);
   const cols = {
     id: purchase.id,
@@ -1471,6 +1480,7 @@ async function loadVendorAccountContextPurchases(
     notes: purchase.notes,
   };
   const scope = and(
+    orderNumbers && vendorOrderIdsSql(purchase.orderId, orderNumbers),
     purchaseWindow(reconciliation),
     eq(purchase.vendorAccountId, vendorAccountId),
     eq(purchase.vendorId, vendorId),
@@ -1480,32 +1490,59 @@ async function loadVendorAccountContextPurchases(
   const focused = focusPurchaseShortcodes?.length
     ? inArray(purchase.shortcode, focusPurchaseShortcodes)
     : sql`false::boolean`;
-  // A member may correct a purchase date between reads. Seek by immutable
-  // creation time and shortcode, preserving database timestamp precision.
-  const [anchor] = afterPurchase
-    ? await q
-        .select({ created: sql<string>`${purchase.createdAt}::text` })
-        .from(purchase)
-        .where(and(scope, eq(purchase.shortcode, afterPurchase)))
-        .limit(1)
-    : [];
-  if (afterPurchase && !anchor)
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The account page changed. Restart from the first page.",
-    );
-  const after =
-    anchor && afterPurchase
-      ? sql`(${focused},${purchase.createdAt},${purchase.shortcode}) <
-     (${focusPurchaseShortcodes?.includes(afterPurchase) ?? false}::boolean,${anchor.created},${afterPurchase})`
-      : undefined;
+  // Rank and fingerprint only the authorized headers, in the same statement
+  // as the page. Nested evidence keeps its own per-page revision.
+  const ranked = q.$with("ranked_orders").as(
+    q
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+        date: purchase.date,
+        position:
+          sql<number>`(row_number() over (order by ${focused} desc, ${purchase.createdAt} desc, ${purchase.shortcode} desc))::int`.as(
+            "position",
+          ),
+      })
+      .from(purchase)
+      .where(scope),
+  );
+  const summary = q.$with("order_scope").as(
+    q
+      .select({
+        total: sql<number>`count(*)::int`.as("total"),
+        anchor:
+          sql<number>`coalesce(max(${ranked.position}) filter (where ${ranked.shortcode} = ${afterPurchase ?? null}),0)`.as(
+            "anchor",
+          ),
+        digest: sql<string>`encode(sha256(convert_to(string_agg(
+        json_build_array(${ranked.shortcode},${ranked.orderId},${ranked.date})::text, ',' order by ${ranked.position}
+      ),'UTF8')),'hex')`.as("digest"),
+      })
+      .from(ranked),
+  );
   const rows = await q
-    .select({ ...cols, remaining: sql<number>`(count(*) OVER ())::int` })
-    .from(purchase)
-    .where(and(scope, after))
-    .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
+    .with(ranked, summary)
+    .select({
+      ...cols,
+      total: summary.total,
+      anchor: summary.anchor,
+      digest: summary.digest,
+    })
+    .from(ranked)
+    .crossJoin(summary)
+    .innerJoin(purchase, eq(purchase.id, ranked.id))
+    .where(sql`${ranked.position} > ${summary.anchor}`)
+    .orderBy(asc(ranked.position))
     .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
-  return rows;
+  const first = rows[0];
+  return {
+    rows,
+    anchor: first?.anchor,
+    digest: first?.digest,
+    totalPurchases: first?.total ?? 0,
+    purchaseOffset: first?.anchor ?? 0,
+  };
 }
 
 async function loadAccountRepairContextBranch(
@@ -1516,32 +1553,52 @@ async function loadAccountRepairContextBranch(
   >["member"],
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
-  afterPurchase?: string,
+  selection: AccountSelection = {},
 ): Promise<PurchaseRepairContextResult> {
   const q = repositoryQueries(db);
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
-  const [[vendorRow], accountPage] = await Promise.all([
-    q
-      .select({
-        shortcode: vendor.shortcode,
-        name: vendor.name,
-        orderEvidence: vendor.orderEvidence,
-        ...accountSiteColumns,
-      })
-      .from(vendor)
-      .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-      .limit(1),
-    loadVendorAccountContextPurchases(
-      db,
-      member,
+  const { orderNumbers } = selection;
+  const [[vendorRow], { rows: accountPage, anchor, digest, ...progress }] =
+    await Promise.all([
+      q
+        .select({
+          shortcode: vendor.shortcode,
+          name: vendor.name,
+          orderEvidence: vendor.orderEvidence,
+          ...accountSiteColumns,
+        })
+        .from(vendor)
+        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+        .limit(1),
+      loadVendorAccountContextPurchases(
+        db,
+        member,
+        vendorAccountId,
+        vendorId,
+        selection,
+        input.focusPurchaseShortcodes,
+        input.reconciliation,
+      ),
+    ]);
+  const orderEvidence = vendorRow?.orderEvidence ?? null;
+  const accountRevision = await sha256Hex(
+    JSON.stringify([
       vendorAccountId,
-      vendorId,
-      input.focusPurchaseShortcodes,
-      afterPurchase,
       input.reconciliation,
-    ),
-  ]);
+      orderNumbers,
+      digest,
+      orderEvidence,
+    ]),
+  );
+  if (
+    (selection.afterPurchase && !anchor) ||
+    (selection.accountRevision && selection.accountRevision !== accountRevision)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The account page changed. Restart from the first page.",
+    );
   const { byPurchase: locatorByPurchase, destinations } =
     await repairOrderPages(
       db,
@@ -1571,7 +1628,10 @@ async function loadAccountRepairContextBranch(
       locatorDetailUrl: locatorUrl,
     };
   });
-  const index = accountIndex(headers, accountPage[0]?.remaining ?? 0);
+  const index = accountIndex(
+    headers,
+    progress.totalPurchases - progress.purchaseOffset,
+  );
   const purchaseIds = index.purchases.map((row) => row.id);
   const included = new Set(purchaseIds);
   const savedOrderUrls = [
@@ -1596,7 +1656,7 @@ async function loadAccountRepairContextBranch(
     return {
       ...row,
       gaps: computePurchaseGaps({
-        orderEvidence: vendorRow?.orderEvidence ?? null,
+        orderEvidence,
         orderId: row.orderId ?? null,
         orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
@@ -1612,6 +1672,7 @@ async function loadAccountRepairContextBranch(
 
   return {
     targetKind: "vendor_account",
+    orderEvidence,
     mode: input.mode,
     ...(input.reconciliation && { reconciliation: input.reconciliation }),
     purchase: null,
@@ -1621,7 +1682,10 @@ async function loadAccountRepairContextBranch(
       vendorName: vendorRow?.name ?? input.vendorName,
       vendorWebsite,
       savedOrderUrls,
+      ...progress,
+      accountRevision,
       knownOrderIds: index.knownOrderIds,
+      ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,
       remainingPurchases: index.remainingPurchases,
       ...(input.focusOrderIds?.length
@@ -1647,7 +1711,7 @@ async function loadAccountRepairContextBranch(
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
-  afterPurchase?: string,
+  selection: AccountSelection = {},
 ): Promise<PurchaseRepairContextResult> {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded) {
@@ -1657,7 +1721,12 @@ export async function loadPurchaseRepairContext(
     );
   }
   const { input, member } = loaded;
-  if (afterPurchase && input.targetKind !== "vendor_account")
+  if (
+    (selection.afterPurchase ||
+      selection.orderNumbers ||
+      selection.accountRevision) &&
+    input.targetKind !== "vendor_account"
+  )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "Only Vendor Account investigations have purchase pages.",
@@ -1683,10 +1752,13 @@ export async function loadPurchaseRepairContext(
       member,
       verifiedInitialUrl,
       hasConnectedBrowser,
-      afterPurchase,
+      selection,
     );
   }
 
+  const staleInitial =
+    verifiedInitialUrl &&
+    (await orderBinding(db, loaded, verifiedInitialUrl)) === false;
   return loadSavedOrderContext(
     db,
     member,
@@ -1695,7 +1767,7 @@ export async function loadPurchaseRepairContext(
       mode: input.mode,
       reconciliation: input.reconciliation,
       allowedOrigins: input.allowedOrigins,
-      initialUrl: verifiedInitialUrl,
+      initialUrl: staleInitial ? null : verifiedInitialUrl,
       hasConnectedBrowser,
     },
   );
@@ -1796,6 +1868,7 @@ export async function loadSavedOrderContext(
   return {
     targetKind: "purchase",
     mode: options.mode,
+    orderEvidence: vendorRow?.orderEvidence ?? null,
     ...(options.reconciliation && { reconciliation: options.reconciliation }),
     purchase: {
       id: purchaseRow.id,
@@ -3089,6 +3162,62 @@ async function classifyCreateProductTier(
   return !hasStrongCatalogMatch && !hasSkuCollision ? 2 : 3;
 }
 
+// A URL in a page's links proves neither the destination nor which
+// Purchase it belongs to. Bind one side independently before filling the other.
+async function supportsAutomaticOrderRepair(
+  db: Database,
+  member: CaptureMember,
+  action: Extract<
+    BrowserRepairAction,
+    { kind: "update_purchase_metadata" | "record_browser_evidence" }
+  >,
+  target:
+    | Pick<PartitionPurchaseInfo, "id" | "vendorId" | "orderId">
+    | undefined,
+  observations: readonly BrowserCommandObservation[],
+  lock: boolean,
+) {
+  const number =
+    action.kind === "update_purchase_metadata" ? action.orderId : undefined;
+  const destination =
+    action.kind === "update_purchase_metadata"
+      ? action.orderLocatorUrl
+      : action.detailUrl;
+  if (!number && !destination) return true;
+  if (
+    !target?.vendorId ||
+    (number && target.orderId !== null && number !== target.orderId)
+  )
+    return false;
+  if (target.orderId && !destination) return true;
+  const orderId = target.orderId ?? number;
+  if (!orderId) return false;
+  const source = await automaticOrderSource(db, member, {
+    vendorId: target.vendorId,
+    purchaseId: target.id,
+    orderId,
+    destination,
+    requireSavedNumber: !target.orderId,
+    lock,
+  });
+  return (
+    !!source &&
+    supportsOrderFinding(
+      observations,
+      source,
+      { orderId },
+      "complete_detail",
+    ) &&
+    (target.orderId === orderId ||
+      !(await orderNumberTouchesMail(
+        db,
+        member.ledgerPartyId,
+        target.vendorId,
+        [orderId],
+      )))
+  );
+}
+
 async function classifyActionAutoTier(
   db: Database,
   member: CaptureMember,
@@ -3097,37 +3226,33 @@ async function classifyActionAutoTier(
   prodInfoByCode: ReadonlyMap<string, PartitionProductInfo>,
   observedEvidence: RunObservedEvidence,
 ): Promise<1 | 2 | 3 | 4> {
-  const observedUrls = observedEvidence.urls;
-
   if (action.kind === "attach_parcel_line") return 3;
   if (action.kind === "note_financial_discrepancy") return 4;
 
-  if (action.kind === "record_browser_evidence") {
-    const normalized = action.detailUrl
-      ? (parseVerifiedBrowserUrl(action.detailUrl)?.toString() ?? null)
-      : null;
-    const conflicts = Boolean(
-      normalized &&
+  if (
+    action.kind === "record_browser_evidence" ||
+    action.kind === "update_purchase_metadata"
+  ) {
+    const url =
+      action.kind === "record_browser_evidence"
+        ? action.detailUrl
+        : action.orderLocatorUrl;
+    if (
+      url &&
       pInfo?.locatorDetailUrl &&
-      pInfo.locatorDetailUrl !== normalized,
-    );
-    return (!normalized || observedUrls.has(normalized)) && !conflicts ? 1 : 3;
-  }
-
-  if (action.kind === "update_purchase_metadata") {
-    const overwritesOrder = Boolean(
-      action.orderId && pInfo?.orderId && pInfo.orderId !== action.orderId,
-    );
-    const normalizedLoc = action.orderLocatorUrl
-      ? (parseVerifiedBrowserUrl(action.orderLocatorUrl)?.toString() ?? null)
-      : null;
-    const conflictsLoc = Boolean(
-      normalizedLoc &&
-      pInfo?.locatorDetailUrl &&
-      pInfo.locatorDetailUrl !== normalizedLoc,
-    );
-    const observedOk = !normalizedLoc || observedUrls.has(normalizedLoc);
-    return !overwritesOrder && !conflictsLoc && observedOk ? 1 : 3;
+      pInfo.locatorDetailUrl !== parseVerifiedBrowserUrl(url)?.toString()
+    )
+      return 3;
+    return (await supportsAutomaticOrderRepair(
+      db,
+      member,
+      action,
+      pInfo,
+      observedEvidence.observations,
+      false,
+    ))
+      ? 1
+      : 3;
   }
 
   if (action.kind === "attach_product_cover") {
@@ -5446,6 +5571,23 @@ async function applyUpdateProductMetadataAction(
   };
 }
 
+// Purchase edits can reconcile Mail inside the writer. Check again after it
+// runs so a dependency that appeared mid-write rolls back with the savepoint.
+async function checkRepairMailEffects(
+  db: Database,
+  partyId: LedgerPartyId,
+  vendorId: VendorId | null,
+  numbers: readonly string[],
+) {
+  if (
+    !vendorId ||
+    (await orderNumberTouchesMail(db, partyId, vendorId, numbers))
+  )
+    throw new Error(
+      "Review the linked mail before changing this order number.",
+    );
+}
+
 async function applyUpdatePurchaseMetadataAction(
   ctx: ApplyRepairContext,
   action: Extract<BrowserRepairAction, { kind: "update_purchase_metadata" }>,
@@ -5504,6 +5646,17 @@ async function applyUpdatePurchaseMetadataAction(
         data: patch,
       }),
     );
+    if (
+      ctx.decisionSource === "auto" &&
+      action.orderId &&
+      action.orderId !== beforeOrderId
+    )
+      await checkRepairMailEffects(
+        ctx.db,
+        ctx.member.ledgerPartyId,
+        ctx.vendorId,
+        [action.orderId],
+      );
     changed = true;
   }
   if (action.orderLocatorUrl && ctx.vendorId) {
@@ -5523,13 +5676,13 @@ async function applyUpdatePurchaseMetadataAction(
             orderId: ctx.runningOrderId.value,
             purchaseId: ctx.purchaseId,
             detailUrl: parsed.toString(),
-            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+            requireMatchingLocator: ctx.requireUnlinkedForAuto,
           },
         );
         if (!locResult.written) {
           throw createAppError(
             "RUN_CONTROL_REFUSED",
-            "Order locator already points to a different URL; refusing automatic overwrite.",
+            "The order locator changed. Review the purchase and URL before replacing it.",
           );
         }
         writtenOrderKey = key;
@@ -5619,13 +5772,13 @@ async function applyRecordBrowserEvidenceAction(
             orderId: ctx.runningOrderId.value,
             purchaseId: ctx.purchaseId,
             detailUrl: parsed.toString(),
-            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+            requireMatchingLocator: ctx.requireUnlinkedForAuto,
           },
         );
         if (!locResult.written) {
           throw createAppError(
             "RUN_CONTROL_REFUSED",
-            "Order locator already points to a different URL; refusing automatic overwrite.",
+            "The order locator changed. Review the purchase and URL before replacing it.",
           );
         }
         writtenOrderKey = key;
@@ -5727,6 +5880,23 @@ async function applySingleRepairAction(
   ctx: ApplyRepairContext,
   action: BrowserRepairAction,
 ): Promise<BrowserRepairActionOutcome> {
+  if (
+    ctx.decisionSource === "auto" &&
+    (action.kind === "record_browser_evidence" ||
+      action.kind === "update_purchase_metadata") &&
+    !(await supportsAutomaticOrderRepair(
+      ctx.db,
+      ctx.member,
+      action,
+      ctx.purchaseRow ?? undefined,
+      ctx.observedEvidence?.observations ?? [],
+      true,
+    ))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The observed order no longer matches this purchase.",
+    );
   if (action.kind === "attach_parcel_line") {
     if (
       ctx.decisionSource !== "member" ||
@@ -6801,22 +6971,38 @@ async function undoPurchaseMetadataInTx(
   );
   if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
   const [cur] = await repositoryQueries(txDb)
-    .select({ orderId: purchase.orderId, notes: purchase.notes })
+    .select({
+      vendorId: purchase.vendorId,
+      orderId: purchase.orderId,
+      notes: purchase.notes,
+    })
     .from(purchase)
     .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
     .for("no key update")
     .limit(1);
   if (!cur) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
   const patch: Record<string, unknown> = {};
-  if (undo.before?.orderId !== undefined) {
+  let numbers: string[] = [];
+  // Receipts snapshot both fields. Only restore what the action changed.
+  if (
+    undo.before?.orderId !== undefined &&
+    undo.before.orderId !== undo.after?.orderId
+  ) {
     if ((cur.orderId ?? null) !== (undo.after?.orderId ?? null)) {
       throw new Error(
         `${undo.purchaseShortcode} orderId was modified after Pi updated it; undo skipped.`,
       );
     }
+    numbers = [cur.orderId, undo.before.orderId].filter(
+      (value): value is string => !!value,
+    );
+    await checkRepairMailEffects(txDb, partyId, cur.vendorId, numbers);
     patch.orderId = undo.before.orderId;
   }
-  if (undo.before?.notes !== undefined) {
+  if (
+    undo.before?.notes !== undefined &&
+    undo.before.notes !== undo.after?.notes
+  ) {
     if ((cur.notes ?? null) !== (undo.after?.notes ?? null)) {
       throw new Error(
         `${undo.purchaseShortcode} notes were modified after Pi updated them; undo skipped.`,
@@ -6834,6 +7020,8 @@ async function undoPurchaseMetadataInTx(
         data: patch,
       }),
     );
+    if (numbers.length)
+      await checkRepairMailEffects(txDb, partyId, cur.vendorId, numbers);
   }
   if (undo.vendorId && undo.orderKey) {
     await restoreOrderLocatorInTx(tx, partyId, undo);
@@ -7002,11 +7190,16 @@ async function undoSingleActionInTx(
     (undo.kind === "link_expense_product" && undo.expenseShortcode)
   ) {
     const [target] = await repositoryQueries(txDb)
-      .select({ id: purchase.id })
+      .select({ id: purchase.id, orderId: purchase.orderId })
       .from(purchase)
       .where(
         and(
           order ? eq(purchase.shortcode, order) : undefined,
+          undo.vendorId &&
+            (undo.kind === "update_purchase_metadata" ||
+              undo.kind === "record_browser_evidence")
+            ? eq(purchase.vendorId, parseEntityId("vendor", undo.vendorId))
+            : undefined,
           undo.kind === "link_expense_product" && undo.expenseShortcode
             ? exists(
                 repositoryQueries(txDb)
@@ -7035,6 +7228,8 @@ async function undoSingleActionInTx(
         "RUN_CONTROL_REFUSED",
         "The purchase is no longer available to this member.",
       );
+    if (undo.orderKey && orderMemoryKey(target.orderId ?? "") !== undo.orderKey)
+      throw new Error("The order changed after the receipt link was saved.");
   }
   if (undo.kind === "attach_parcel_line") {
     if (!undo.parcel)

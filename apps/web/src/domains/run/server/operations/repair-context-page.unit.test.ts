@@ -83,7 +83,7 @@ describe("repair evidence continuation", () => {
     }));
     const order = {
       id: crypto.randomUUID(),
-      shortcode: "PUR-1234",
+      shortcode: "PUR-6789",
       vendorShortcode: null,
       vendorAccountShortcode: null,
       vendorName: "Synthetic",
@@ -180,6 +180,25 @@ describe("repair evidence continuation", () => {
     );
     const first = await repairContextPage(input);
     expect(first.nextEvidence).toBeDefined();
+    // Identical matching rows cannot turn a filtered read into a full scan.
+    const filtered = {
+      ...input,
+      vendorAccount: {
+        ...input.vendorAccount,
+        filteredOrderNumbers: ["SYN-1234"],
+      },
+    };
+    const partial = await repairContextPage(filtered, undefined, "PUR-2345");
+    expect(partial.nextSelection).toEqual({
+      orderNumbers: ["SYN-1234"],
+      afterPurchase: "PUR-2345",
+      evidenceCursor: partial.nextEvidence,
+    });
+    expect(partial.vendorAccount?.filteredOrderNumbers).toEqual(["SYN-1234"]);
+    expect(partial.nextEvidence).toBeDefined();
+    await expect(
+      repairContextPage(input, partial.nextEvidence),
+    ).rejects.toThrow("The evidence changed");
     const rows = [];
     const destinations = [];
     let page = first;
@@ -194,6 +213,7 @@ describe("repair evidence continuation", () => {
       page = await repairContextPage(input, page.nextEvidence);
     }
     expect(page.nextEvidence).toBeUndefined();
+    expect(page.nextSelection).toEqual({ afterPurchase: order.shortcode });
     expect(destinations).toEqual(input.vendorAccount.savedOrderUrls);
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);

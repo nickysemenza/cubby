@@ -683,7 +683,10 @@ function RunHeaderSummary({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
         <span className="min-w-0 truncate">{summaryText}</span>
-        <span className="shrink-0 tabular-nums">
+        <span className="max-w-full tabular-nums">
+          {browserState.savedOrders
+            ? `${browserState.savedOrders.loaded}/${browserState.savedOrders.total} saved orders loaded · `
+            : ""}
           {browserState.observationsUsed}/{browserState.maxObservations} pages
           {stagedCount > 0
             ? ` · ${stagedCount} photo${stagedCount === 1 ? "" : "s"}`

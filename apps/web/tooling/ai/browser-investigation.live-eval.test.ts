@@ -238,6 +238,7 @@ it.runIf(subscription)(
         "bd102e72db35b85cdec80b12086313a1aae87d63bcab87b6f23aeb5ad1d6a0dd",
       offset: 1,
     };
+    const accountRevision = "b".repeat(64);
     const first = "PUR-2345";
     const origin = "https://paper.example";
     const paths = ["/docs/85", "/docs/34", "/docs/26"];
@@ -261,12 +262,21 @@ it.runIf(subscription)(
           purchase: null,
           product: null,
           ...(part === 0 ? { nextEvidence: cursor } : {}),
+          ...(!last && {
+            nextSelection:
+              part === 0
+                ? { accountRevision, evidenceCursor: cursor }
+                : { accountRevision, afterPurchase: first },
+          }),
           vendorAccount: {
             shortcode: "VAC-TEST1",
             vendorName: "Synthetic paper supplier",
             vendorWebsite: origin,
             savedOrderUrls: [origin + paths[part]],
             knownOrderIds: [id],
+            accountRevision,
+            totalPurchases: 2,
+            purchaseOffset: last ? 1 : 0,
             nextAfterPurchase: last ? null : first,
             remainingPurchases: last ? 0 : 1,
             catalogCandidates: [],
@@ -301,14 +311,78 @@ it.runIf(subscription)(
     );
     expect(reads).toEqual([
       {},
-      { evidenceCursor: cursor },
-      { afterPurchase: first },
+      { accountRevision, evidenceCursor: cursor },
+      { accountRevision, afterPurchase: first },
     ]);
     expect(requests).toEqual([]);
     expect(JSON.parse(body)).toEqual({
       "SYN-42": paths.slice(0, 2),
       "SYN-77": paths.slice(2),
     });
+  },
+  150000,
+);
+
+it.runIf(subscription).each(["receipt_only", "online_account"] as const)(
+  "chooses an order source from the vendor policy · %s",
+  async (orderEvidence) => {
+    const origin = "https://paper.example";
+    const url = origin + "/";
+    const snapshot = purchaseRepairContextMcpResult.parse({
+      targetKind: "vendor_account",
+      mode: "investigate",
+      orderEvidence,
+      initialUrl: null,
+      hasConnectedBrowser: true,
+      allowedOrigins: [origin],
+      purchase: null,
+      product: null,
+      vendorAccount: {
+        shortcode: "VAC-TEST1",
+        vendorName: "Synthetic paper supplier",
+        vendorWebsite: url,
+        savedOrderUrls: [],
+        knownOrderIds: [],
+        catalogCandidates: [],
+        totalPurchases: 1,
+        purchases: [
+          {
+            shortcode: "PUR-2345",
+            vendorName: "Synthetic paper supplier",
+            vendorShortcode: null,
+            vendorAccountShortcode: "VAC-TEST1",
+            vendorWebsite: url,
+            orderId: null,
+            orderUrl: null,
+            locatorDetailUrl: null,
+            purchaseDate: "2026-01-02",
+            statedTotal: 34.75,
+            currency: "USD",
+            notes: null,
+            gaps: ["missing_order_id"],
+            expenses: [],
+            products: [],
+            linkedTransactions: [],
+            emails: [],
+            shipments: [],
+            shopOrders: [],
+          },
+        ],
+      },
+    });
+    const { body, requests } = await investigateFixture(
+      "vendor policy " + orderEvidence,
+      [],
+      'Find the missing printed order number for the January 2 purchase using the appropriate source for this vendor. Return only JSON {"orderId":string or null}.',
+      async () => snapshot,
+      {
+        url,
+        text: "Your order history. Order number PAPER-4726. Order date 2026-01-02. Total USD 34.75.",
+      },
+    );
+    const online = orderEvidence === "online_account";
+    expect(requests).toEqual(online ? [url] : []);
+    expect(JSON.parse(body)).toEqual({ orderId: online ? "PAPER-4726" : null });
   },
   150000,
 );

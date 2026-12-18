@@ -118,6 +118,7 @@ export type BrowserInvestigationDocState = {
   productShortcode?: string;
   targetLabel?: string;
   inspectedProducts?: Record<string, string>;
+  accountScan?: AccountScan;
   initialRead?: { generation: string; json: string };
   stage:
     | "inspecting_cubby"
@@ -207,6 +208,12 @@ export function projectBrowserLiveState(
       : {}),
     ...(doc.productShortcode ? { productShortcode: doc.productShortcode } : {}),
     ...(doc.targetLabel ? { targetLabel: doc.targetLabel } : {}),
+    ...(doc.accountScan && {
+      savedOrders: {
+        loaded: doc.accountScan.loaded,
+        total: doc.accountScan.total,
+      },
+    }),
     stage: doc.stage,
     stageLabel: doc.stageLabel,
     ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),
@@ -868,7 +875,7 @@ const askMemberInput = z.strictObject({
   sourcePage: repairContextSelection
     .optional()
     .describe(
-      "When openUrl comes from a later saved page, supply the same afterPurchase and evidenceCursor used to read it.",
+      "When openUrl comes from a later saved page, supply the same orderNumbers, afterPurchase and evidenceCursor used to read it.",
     ),
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
@@ -957,10 +964,89 @@ export function publicProductResearchExtension(input: {
 
 type SavedEvidence = z.output<typeof purchaseRepairContextMcpResult>;
 
+type AccountScan = {
+  revision: string;
+  total: number;
+  loaded: number;
+  afterPurchase: string | null;
+  evidence: { revision: string; offset: number } | null;
+};
+
+// Count only a continuous prefix of complete saved orders. A lookup, a
+// replayed page or the last fragment in isolation cannot advance the scan.
+export function recordAccountPage(
+  doc: Pick<BrowserInvestigationDocState, "accountScan">,
+  data: SavedEvidence,
+  selection: z.input<typeof repairContextSelection> = {},
+) {
+  const account = data.vendorAccount;
+  if (!account || account.filteredOrderNumbers || selection.orderNumbers)
+    return;
+  const {
+    accountRevision: revision,
+    totalPurchases: total,
+    purchaseOffset: offset,
+  } = account;
+  if (!revision || total === undefined || offset === undefined) return;
+  const scan = doc.accountScan;
+  const cursor = selection.evidenceCursor;
+  if (offset === 0 && !cursor && !selection.afterPurchase) {
+    if (
+      scan?.revision === revision &&
+      (scan.loaded > 0 ||
+        (scan.evidence &&
+          data.nextEvidence?.revision === scan.evidence.revision &&
+          data.nextEvidence.offset <= scan.evidence.offset))
+    )
+      return;
+  } else if (
+    !scan ||
+    scan.revision !== revision ||
+    scan.loaded !== offset ||
+    scan.afterPurchase !== (selection.afterPurchase ?? null) ||
+    scan.evidence?.revision !== cursor?.revision ||
+    scan.evidence?.offset !== cursor?.offset
+  )
+    return;
+  doc.accountScan = {
+    revision,
+    total,
+    loaded: offset + (data.nextEvidence ? 0 : account.purchases.length),
+    afterPurchase:
+      (data.nextEvidence
+        ? selection.afterPurchase
+        : account.nextAfterPurchase) ?? null,
+    evidence: data.nextEvidence ?? null,
+  };
+}
+
+// MCP reads and direct inspections supply the same saved evidence. Only a
+// direct inspection changes the active browser step and page.
+export function recordSavedEvidence(
+  doc: BrowserInvestigationDocState,
+  data: SavedEvidence,
+  selection?: z.input<typeof repairContextSelection>,
+) {
+  recordAccountPage(doc, data, selection);
+  const products = [
+    ...(data.product ? [data.product] : []),
+    ...(data.purchase?.products ?? []),
+    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
+  ];
+  // Retain only labels already returned to this conversation. The
+  // proposal writer independently checks the current Product name.
+  if (!products.length) return;
+  const labels = doc.inspectedProducts ?? {};
+  for (const item of products) labels[item.shortcode] = item.name;
+  doc.inspectedProducts = labels;
+}
+
 function recordInspection(
   doc: BrowserInvestigationDocState,
   data: SavedEvidence,
+  selection?: z.input<typeof repairContextSelection>,
 ) {
+  recordSavedEvidence(doc, data, selection);
   const label =
     data.targetKind === "vendor_account" && data.vendorAccount
       ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
@@ -973,16 +1059,6 @@ function recordInspection(
   doc.purchaseShortcode = data.purchase?.shortcode ?? "";
   doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
   doc.productShortcode = data.product?.shortcode ?? "";
-  const products = [
-    ...(data.product ? [data.product] : []),
-    ...(data.purchase?.products ?? []),
-    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
-  ];
-  // Retain only labels already returned to this conversation. The
-  // proposal writer independently checks the current Product name.
-  const labels = doc.inspectedProducts ?? {};
-  for (const item of products) labels[item.shortcode] = item.name;
-  doc.inspectedProducts = labels;
   doc.targetLabel = label;
   doc.stage = "analyzing";
   doc.stageLabel = `Loaded ${label}`;
@@ -1123,17 +1199,14 @@ export function browserRepairExtension(input: {
         outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES },
         replay: "safe",
         execute: async (args, api, context) => {
-          const data = await loadContext(
-            api,
-            context,
-            repairContextSelection.parse(args),
-          );
+          const selection = repairContextSelection.parse(args);
+          const data = await loadContext(api, context, selection);
           const label = await api.commit(async (tx) => {
             const doc = await tx.doc(
               BrowserInvestigationDoc,
               api.conversationId,
             );
-            return recordInspection(doc, data);
+            return recordInspection(doc, data, selection);
           }, context);
           await api.details(
             {

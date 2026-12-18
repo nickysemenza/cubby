@@ -1,8 +1,29 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type PurchaseId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
+import type { repairContextSelection } from "@cubby/schemas/purchase-agent-services";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { createModels } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  createModels,
+  fauxProvider,
+  fauxAssistantMessage,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
@@ -22,10 +43,12 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import {
+  cubbyMcpExtension,
   loadPurchaseRepairMcpContext,
   runMcpClient,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
+import { readCodeExtension } from "~/domains/purchase-agent/server/service/read-code";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   listSettledPurchaseRepairSignals,
@@ -50,6 +73,7 @@ import {
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
+import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -63,6 +87,7 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  email as emailTable,
   sourceOrderObservation,
   entityLink,
   orderMailEvent,
@@ -88,6 +113,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -1193,6 +1219,7 @@ describe("non-agent host service authority", () => {
       return snapshot;
     }
     return {
+      vendor,
       owned,
       db,
       order,
@@ -1210,6 +1237,7 @@ describe("non-agent host service authority", () => {
   async function reviewedParcelFixture(reference: "primary" | "alternate") {
     const url = "https://store.example/orders/TEST-495";
     const {
+      vendor,
       owned,
       db,
       order,
@@ -1274,6 +1302,7 @@ describe("non-agent host service authority", () => {
     return {
       url,
       member,
+      vendor,
       owned,
       db,
       order,
@@ -1286,6 +1315,379 @@ describe("non-agent host service authority", () => {
       generation,
     };
   }
+
+  it("drops a previous vendor's saved order URL from context and browser reads", async () => {
+    const initial = "https://store.example/orders/old";
+    const other = "https://store.example/orders/other";
+    const { db, owned, generation, order, member, vendor, invoke, load } =
+      await parcelFixture(initial);
+    await load();
+    await db.insert(browserOrderLocator).values({
+      ledgerPartyId: member.id,
+      vendorId: vendor.id,
+      purchaseId: order.id,
+      orderKey: "order:other",
+      verifiedAt: new Date(),
+      detailUrl: other,
+    });
+    const read = (url: string) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url,
+      });
+    expect(await read(other)).toMatchObject({ status: "queued" });
+    const replacement = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Replacement",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: replacement.id,
+      ledgerPartyId: member.id,
+    });
+    await db
+      .update(purchase)
+      .set({ vendorId: replacement.id, vendorAccountId: account.id })
+      .where(eq(purchase.id, order.id));
+    const result = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: owned.shortcode },
+    });
+    expect.soft(result.structuredContent).toMatchObject({
+      initialUrl: null,
+      purchase: { orderUrl: null, locatorDetailUrl: null },
+    });
+    for (const url of [initial, other])
+      expect.soft(await read(url)).toMatchObject({ status: "refused" });
+  });
+
+  function repairMail(
+    partyId: LedgerPartyId,
+    vendorId: VendorId | null,
+    number: string,
+  ) {
+    return syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId: "repair-test",
+      messageId: "synthetic-order",
+      vendorId: vendorId,
+      sender: "receipt@example.test",
+      subject: "Synthetic order",
+      receivedAt: new Date(),
+      rawChecksum: "a".repeat(64),
+      content: {
+        bodyText: "Order " + number,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+  }
+
+  it.each(["apply", "undo"] as const)(
+    "keeps order and audit consistent when Mail arrives during %s",
+    async (phase) => {
+      const { db, vendor, order, owned, generation, member } =
+        await reviewedParcelFixture("primary");
+      const orderId = "TEST-495";
+      await db
+        .update(purchase)
+        .set({ orderId: null })
+        .where(eq(purchase.id, order.id));
+      await db
+        .update(browserOrderLocator)
+        .set({ orderKey: orderMemoryKey(orderId)!, orderId })
+        .where(eq(browserOrderLocator.purchaseId, order.id));
+      await db
+        .update(browserAgentCommand)
+        .set({
+          observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${"Order #" + orderId}::text)`,
+        })
+        .where(eq(browserAgentCommand.runId, owned.id));
+      const proposalId = crypto.randomUUID();
+      const apply = () =>
+        saveBrowserRepairProposal(ctx.db, owned.id, {
+          generation,
+          proposalId,
+          piTaskId: "order",
+          proposal: {
+            summary: "Check number",
+            findings: [],
+            actions: [
+              {
+                id: "repair",
+                label: "Order",
+                rationale: "Order detail",
+                kind: "update_purchase_metadata",
+                purchaseShortcode: order.shortcode,
+                orderId,
+              },
+            ],
+          },
+        });
+      const undo = () =>
+        undoBrowserRepairProposal(ctx.db, ctx.actor, member, owned.shortcode, {
+          proposalId,
+        });
+      if (phase === "undo") await apply();
+      const snapshot = async () => ({
+        purchase: await db
+          .select({ orderId: purchase.orderId, updatedAt: purchase.updatedAt })
+          .from(purchase)
+          .where(eq(purchase.id, order.id)),
+        audit: await db
+          .select({ id: auditLog.id })
+          .from(auditLog)
+          .where(eq(auditLog.entityId, order.id))
+          .orderBy(auditLog.id),
+      });
+      const before = await snapshot();
+      expect(before.purchase[0]?.orderId).toBe(
+        phase === "undo" ? orderId : null,
+      );
+      const mail = await repairMail(member.id, vendor.id, orderId);
+      // SHARE permits the writer's row lock and preflight. Release the
+      // UPDATE only once PostgreSQL confirms it is waiting on this connection.
+      const ready = Promise.withResolvers<void>();
+      const arrival = db.transaction(async (tx) => {
+        await tx.execute(sql`LOCK TABLE "Purchase" IN SHARE MODE`);
+        await tx.insert(orderMailEvent).values({
+          orderMailId: mail.id,
+          event: "placed",
+          orderId,
+          sourceKey: "order-race",
+        });
+        ready.resolve();
+        await expect
+          .poll(
+            async () => {
+              const rows = await tx.execute(
+                sql`SELECT 1 FROM pg_locks
+          WHERE relation='"Purchase"'::regclass AND mode='RowExclusiveLock'
+            AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
+                "objects",
+              );
+              return rows.length;
+            },
+            { timeout: 5000 },
+          )
+          .toBe(1);
+      });
+      await Promise.race([ready.promise, arrival]);
+      const [, result] = await Promise.all([
+        arrival,
+        phase === "apply" ? apply() : undo(),
+      ]);
+      expect(result).toMatchObject(
+        phase === "apply"
+          ? { applyResult: { failedCount: 1, appliedCount: 0 } }
+          : { failedCount: 1, undoneCount: 0 },
+      );
+      expect(await snapshot()).toEqual(before);
+      expect(
+        await db
+          .select({ orderId: orderMailEvent.orderId })
+          .from(orderMailEvent)
+          .where(eq(orderMailEvent.orderMailId, mail.id)),
+      ).toEqual([{ orderId }]);
+    },
+  );
+
+  it.each([
+    ["unsupported", "number", "review"],
+    ["different", "number", "review"],
+    ["truncated", "number", "review"],
+    ["unbound", "number", "review"],
+    ["unverified", "number", "review"],
+    ["mail before", "number", "review"],
+    ["deleted original", "number", "review"],
+    ["vendorless", "number", "review"],
+    ["other purchase", "locator", "review"],
+    ["wrong locator", "locator", "review"],
+    ["wrong detail", "detail", "review"],
+    ["matched", "number", "undo"],
+    ["notes edited", "number", "undo"],
+    ["unrelated mail", "number", "undo"],
+    ["matching detail", "detail", "undo"],
+    ["matching locator", "locator", "undo"],
+    ["edited", "number", "preserve"],
+    ["vendor changed", "number", "preserve"],
+    ["mail after", "number", "preserve"],
+    ["detail order edited", "detail", "preserve"],
+    ["locator order edited", "locator", "preserve"],
+  ] as const)(
+    "checks the observed order against the purchase before automatic repair (%s)",
+    async (scenario, field, outcome) => {
+      const { db, vendor, order, owned, generation, url, member } =
+        await reviewedParcelFixture("primary");
+      const orderId = "TEST-495";
+      const locator = field !== "number";
+      if (!locator)
+        await db
+          .update(purchase)
+          .set({ orderId: null })
+          .where(eq(purchase.id, order.id));
+      if (scenario !== "unbound")
+        await db
+          .update(browserOrderLocator)
+          .set({ orderKey: orderMemoryKey(orderId)!, orderId })
+          .where(eq(browserOrderLocator.purchaseId, order.id));
+      if (
+        scenario === "unverified" ||
+        scenario === "matching locator" ||
+        scenario === "other purchase"
+      ) {
+        const patch =
+          scenario !== "other purchase"
+            ? { verifiedAt: null, detailUrl: null }
+            : {
+                purchaseId: (
+                  await insertWithShortcode(ctx.db, "purchase", {
+                    vendorId: vendor.id,
+                    date: "2026-01-02",
+                  })
+                ).id,
+              };
+        await db
+          .update(browserOrderLocator)
+          .set(patch)
+          .where(eq(browserOrderLocator.purchaseId, order.id));
+      }
+      if (scenario !== "unsupported") {
+        const text =
+          "Order #" +
+          (scenario === "different" || scenario.startsWith("wrong")
+            ? "OTHER-888"
+            : orderId);
+        await db
+          .update(browserAgentCommand)
+          .set({
+            observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${text}::text, 'truncated', ${scenario === "truncated"}::boolean)`,
+          })
+          .where(eq(browserAgentCommand.runId, owned.id));
+      }
+      const addMail = async (number: string) => {
+        const mail = await repairMail(
+          member.id,
+          scenario === "vendorless" ? null : vendor.id,
+          number,
+        );
+        if (scenario === "deleted original")
+          await db
+            .update(emailTable)
+            .set({ status: "deleted" })
+            .where(eq(emailTable.orderMailId, mail.id));
+        await insertAndReturn(ctx.db, orderMailEvent, {
+          orderMailId: mail.id,
+          event: "placed",
+          orderId: number,
+          sourceKey: "order-repair-test",
+        });
+      };
+      if (
+        scenario === "mail before" ||
+        scenario === "vendorless" ||
+        scenario === "deleted original"
+      )
+        await addMail(orderId);
+      if (scenario === "unrelated mail") await addMail("UNRELATED-1");
+      const proposalId = crypto.randomUUID();
+      const base = {
+        id: "repair",
+        label: "Order",
+        rationale: "Order details",
+        purchaseShortcode: order.shortcode,
+      };
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "order",
+        proposal: {
+          summary: "Check number",
+          findings: [],
+          actions: [
+            field === "detail"
+              ? {
+                  ...base,
+                  kind: "record_browser_evidence",
+                  detailUrl: url.replace("store.example", "STORE.example"),
+                }
+              : {
+                  ...base,
+                  kind: "update_purchase_metadata",
+                  ...(locator ? { orderLocatorUrl: url } : { orderId }),
+                },
+          ],
+        },
+      });
+      const numberChanged =
+        scenario === "edited" ||
+        scenario === "locator order edited" ||
+        scenario === "detail order edited";
+      const matched = outcome !== "review";
+      expect(result.autoApprovedActionIds).toEqual(matched ? ["repair"] : []);
+      expect(result.pendingReviewActionIds).toEqual(matched ? [] : ["repair"]);
+      const current = async () =>
+        (
+          await db
+            .select({ orderId: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, order.id))
+        )[0]?.orderId;
+      expect(await current()).toBe(matched || locator ? orderId : null);
+      if (!matched) return;
+      if (numberChanged)
+        await db
+          .update(purchase)
+          .set({ orderId: "MEMBER-123" })
+          .where(eq(purchase.id, order.id));
+      if (scenario === "notes edited")
+        await db
+          .update(purchase)
+          .set({ notes: "Keep this note" })
+          .where(eq(purchase.id, order.id));
+      if (scenario === "vendor changed") {
+        const replacement = await insertWithShortcode(ctx.db, "vendor", {
+          name: "Replacement",
+        });
+        const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+          vendorId: replacement.id,
+          ledgerPartyId: member.id,
+        });
+        await db
+          .update(purchase)
+          .set({ vendorId: replacement.id, vendorAccountId: account.id })
+          .where(eq(purchase.id, order.id));
+      }
+      if (scenario === "mail after") await addMail(orderId);
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      const held = outcome === "preserve";
+      expect(undo.undoneCount).toBe(held ? 0 : 1);
+      const [row] = await db
+        .select({ notes: purchase.notes })
+        .from(purchase)
+        .where(eq(purchase.id, order.id));
+      expect(row?.notes).toBe(
+        scenario === "notes edited" ? "Keep this note" : null,
+      );
+      expect(await current()).toBe(
+        numberChanged ? "MEMBER-123" : locator || held ? orderId : null,
+      );
+      const [saved] = await db
+        .select({ detailUrl: browserOrderLocator.detailUrl })
+        .from(browserOrderLocator)
+        .where(eq(browserOrderLocator.purchaseId, order.id));
+      expect(saved?.detailUrl).toBe(
+        scenario === "matching locator" ? null : url,
+      );
+    },
+  );
 
   it
     .runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")
@@ -1822,6 +2224,7 @@ describe("non-agent host service authority", () => {
           purchase: z.object({ gaps: z.array(z.string()) }),
         })
         .parse(result.structuredContent);
+      expect(result.structuredContent).toMatchObject({ orderEvidence });
       expect(purchase.gaps.includes("missing_order_url")).toBe(
         orderEvidence === "online_account",
       );
@@ -1982,8 +2385,8 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
-  it("keeps each order's alternate destinations on its own account page", async () => {
-    const { party, env } = await services();
+  async function paperAccount() {
+    const { party, env, owned, host } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic paper supplier",
@@ -1994,6 +2397,329 @@ describe("non-agent host service authority", () => {
       vendorId: vendor.id,
       ledgerPartyId: party.id,
     });
+    return {
+      party,
+      vendor,
+      account,
+      owned,
+      host,
+      seed: async () => {
+        for (let i = 0; i < 126; i++) {
+          await insertWithShortcode(ctx.db, "purchase", {
+            vendorId: vendor.id,
+            vendorAccountId: account.id,
+            createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+            date:
+              i === 0 ? "2026-08-14" : i === 12 ? "2026-09-27" : "2026-10-01",
+            orderId: "PAPER-" + (3100 + i),
+          });
+        }
+      },
+      start: async () => {
+        const invoke = memberClient();
+        const start = await withCfEnv(
+          {
+            ...env,
+            BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+              send: vi.fn(async () => {}),
+            }),
+          },
+          () =>
+            invoke("run", {
+              action: "start_repair",
+              input: {
+                vendorAccountShortcode: account.shortcode,
+                mode: "repair",
+              },
+            }),
+        );
+        const { runId } = z
+          .object({ runId: z.string() })
+          .parse(start.structuredContent);
+        return { invoke, runId };
+      },
+    };
+  }
+
+  it("resumes a Code Mode account scan across SQLite restarts", async () => {
+    const { vendor, account, owned, host, seed } = await paperAccount();
+    await seed();
+    const generation = crypto.randomUUID();
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "vendor_account",
+          mode: "repair",
+          vendorAccountId: account.id,
+          vendorAccountShortcode: account.shortcode,
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const dir = await mkdtemp(join(tmpdir(), "pi-account-"));
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    const context = BACKGROUND_CONTEXT;
+    const offsets: number[] = [];
+    const orders: string[] = [];
+    async function scan(restart = false) {
+      const faux = fauxProvider();
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const registry = createRegistry();
+      registry.install(createToolSearchExtension());
+      registry.install(
+        readCodeExtension(
+          new CodemodeSandbox(),
+          "purchase_repair",
+          () => "saved",
+        ),
+      );
+      registry.install(
+        cubbyMcpExtension(
+          purchaseAgentToolCatalog("purchase_repair"),
+          async (...args) => {
+            const result = await invoke(...args);
+            if (!result.isError) {
+              const { vendorAccount: page } = z
+                .object({
+                  vendorAccount: z.object({
+                    purchaseOffset: z.number(),
+                    knownOrderIds: z.array(z.string()),
+                  }),
+                })
+                .parse(result.structuredContent);
+              offsets.push(page.purchaseOffset);
+              orders.push(...page.knownOrderIds);
+            }
+            return result;
+          },
+          async () => generation,
+          owned.id,
+          true,
+        ),
+      );
+      const pi = await Harness.open(
+        await openNodeSqliteStorage(join(dir, "session.sqlite")),
+        { models, registry },
+        context,
+      );
+      try {
+        const root = await pi.root(context);
+        await root.configure(
+          {
+            model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          },
+          context,
+        );
+        let last = "";
+        faux.setResponses([
+          () =>
+            fauxAssistantMessage(
+              fauxToolCall("tool_search", { query: "codemode" }),
+              { stopReason: "toolUse" },
+            ),
+          () =>
+            fauxAssistantMessage(
+              fauxToolCall("codemode", {
+                code: `
+                  const scan = load("accountScan");
+                  text("start=" + (scan?.loaded ?? 0));
+                  let input = scan && !${restart} ? scan.nextSelection : {};
+                  for (let i = 0; i < 4 && input; i++) {
+                    const page = await tools.mcp__cubby__run_read({ action: "repair_context", input });
+                    input = page.nextSelection;
+                  }
+                  store("accountScan", { loaded: 999 });
+                `,
+              }),
+              { stopReason: "toolUse" },
+            ),
+          (request) => {
+            last = JSON.stringify(request.messages.at(-1));
+            return fauxAssistantMessage("Done");
+          },
+        ]);
+        const submission = await root.submit(
+          { type: "input", content: "Read saved orders" },
+          context,
+        );
+        expect((await submission.wait(context)).status).toBe("done");
+        return last;
+      } finally {
+        await pi.close(context);
+      }
+    }
+    try {
+      expect(await scan()).toContain("start=0");
+      expect(offsets).toEqual([0, 25, 50, 75]);
+      await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        createdAt: new Date("2026-10-02T00:00:00Z"),
+        date: "2026-10-02",
+        orderId: "PAPER-3226",
+      });
+      expect(await scan()).toContain("Restart from the first page");
+      expect(offsets).toEqual([0, 25, 50, 75]);
+      orders.length = 0;
+      expect(await scan(true)).toContain("start=100");
+      expect(await scan()).toContain("start=100");
+      expect(await scan()).toContain("start=127");
+      expect(offsets).toEqual([0, 25, 50, 75, 0, 25, 50, 75, 100, 125]);
+      expect(orders.sort()).toEqual(
+        Array.from({ length: 127 }, (_, i) => "PAPER-" + (3100 + i)),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+    "matches printed orders beyond the first hundred without scanning the account",
+    async () => {
+      const { investigateFixture, preload } =
+        await import("tooling/ai/browser-investigation");
+      const { purchaseRepairContextMcpResult } =
+        await import("@cubby/schemas/purchase-agent-services");
+      const { start, seed } = await paperAccount();
+      await seed();
+      const { invoke, runId } = await start();
+      // Verify the fixture outside Pi. A model may start with the filter directly.
+      const load = async (selection: typeof repairContextSelection._input) => {
+        const response = await invoke("run_read", {
+          action: "repair_context",
+          input: { runId, ...selection },
+        });
+        return purchaseRepairContextMcpResult.parse(response.structuredContent);
+      };
+      const first = (await load({})).vendorAccount;
+      expect(first?.remainingPurchases).toBe(101);
+      expect(first?.knownOrderIds).not.toContain("PAPER-3100");
+      expect(first?.knownOrderIds).not.toContain("PAPER-3112");
+      const reads: unknown[] = [];
+      const { body, requests } = await investigateFixture(
+        "printed order lookup",
+        [],
+        "A store history page shows PAPER-3112, PAPER-3100-2 and PAPER-3100. What purchase dates are saved in this account for these printed numbers? Use only saved evidence. Return only JSON with dates mapping each printed number to its ISO date or null for no exact match, and fullScan indicating whether you reviewed the whole account.",
+        async (selection) => {
+          reads.push(selection);
+          return load(selection);
+        },
+        undefined,
+        undefined,
+        preload ? 2 : 1,
+      );
+      expect(reads.slice(0, -1)).toEqual(preload ? [{}] : []);
+      expect(reads.at(-1)).toEqual({
+        orderNumbers: expect.arrayContaining([
+          "PAPER-3112",
+          "PAPER-3100-2",
+          "PAPER-3100",
+        ]),
+      });
+      expect(requests).toEqual([]);
+      expect(JSON.parse(body)).toEqual({
+        dates: {
+          "PAPER-3112": "2026-09-27",
+          "PAPER-3100-2": null,
+          "PAPER-3100": "2026-08-14",
+        },
+        fullScan: false,
+      });
+    },
+    150000,
+  );
+
+  it("restarts account scans when an earlier order would be skipped", async () => {
+    const { vendor, account, start } = await paperAccount();
+    const add = (i: number) =>
+      insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+        date: "2026-10-01",
+        orderId: "BOOK-" + i,
+      });
+    for (let i = 0; i < 26; i++) await add(i);
+    const { runId, invoke } = await start();
+    const page = (input: Record<string, string> = {}) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { runId, ...input },
+      });
+    const result = z.object({
+      vendorAccount: z.object({
+        accountRevision: z.hash("sha256"),
+        totalPurchases: z.number(),
+        purchaseOffset: z.number(),
+        nextAfterPurchase: z.string().nullable(),
+        knownOrderIds: z.array(z.string()),
+      }),
+    });
+    const initial = await page();
+    const first = result.parse(initial.structuredContent).vendorAccount;
+    expect(first).toMatchObject({ totalPurchases: 26, purchaseOffset: 0 });
+    const { nextSelection: next } = z
+      .object({
+        nextSelection: z.strictObject({
+          afterPurchase: z.string(),
+          accountRevision: z.hash("sha256"),
+        }),
+      })
+      .parse(initial.structuredContent);
+    expect(next).toEqual({
+      afterPurchase: first.nextAfterPurchase,
+      accountRevision: first.accountRevision,
+    });
+    const end = await page(next);
+    expect(end.structuredContent).not.toHaveProperty("nextSelection");
+    const last = result.parse(end.structuredContent).vendorAccount;
+    expect(last).toMatchObject({
+      totalPurchases: 26,
+      purchaseOffset: 25,
+      knownOrderIds: ["BOOK-0"],
+      nextAfterPurchase: null,
+    });
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ orderEvidence: "receipt_only" })
+      .where(eq(vendorTable.id, vendor.id));
+    expect((await page(next)).isError).toBe(true);
+    const receiptPage = await page();
+    expect(receiptPage.structuredContent).toMatchObject({
+      orderEvidence: "receipt_only",
+    });
+    const receiptNext = z
+      .object({
+        nextSelection: z.object({
+          afterPurchase: z.string(),
+          accountRevision: z.string(),
+        }),
+      })
+      .parse(receiptPage.structuredContent).nextSelection;
+    await add(26);
+    const stale = await page(receiptNext);
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale.content)).toContain(
+      "Restart from the first page",
+    );
+    const fresh = result.parse((await page()).structuredContent).vendorAccount;
+    expect(fresh.accountRevision).not.toBe(first.accountRevision);
+    expect(fresh.knownOrderIds[0]).toBe("BOOK-26");
+    expect(fresh.totalPurchases).toBe(27);
+  });
+
+  it("keeps each order's alternate destinations on its own account page", async () => {
+    const { party, vendor, account, start } = await paperAccount();
     const urls = new Map<string, string[]>();
     for (let i = 0; i < 7; i++) {
       const row = await insertWithShortcode(ctx.db, "purchase", {
@@ -2028,23 +2754,7 @@ describe("non-agent host service authority", () => {
           })),
         );
     }
-    const invoke = memberClient();
-    const start = await withCfEnv(
-      {
-        ...env,
-        BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
-          send: vi.fn(async () => {}),
-        }),
-      },
-      () =>
-        invoke("run", {
-          action: "start_repair",
-          input: { vendorAccountShortcode: account.shortcode, mode: "repair" },
-        }),
-    );
-    const { runId } = z
-      .object({ runId: z.string() })
-      .parse(start.structuredContent);
+    const { invoke, runId } = await start();
     const result = z.object({
       allowedOrigins: z.array(z.string()),
       vendorAccount: z.object({
@@ -2093,6 +2803,117 @@ describe("non-agent host service authority", () => {
       afterPurchase = index.nextAfterPurchase;
     }
     expect(seen).toEqual(new Set(urls.keys()));
+    // A history page can name orders outside the first saved page.
+    const selected = async (orderNumbers: string[], afterPurchase?: string) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { runId, orderNumbers, ...(afterPurchase && { afterPurchase }) },
+      });
+    const matched = result.parse(
+      (await selected(["#paper-0", "PAPER-0", "PAPER-6", "PAPER-0-2"]))
+        .structuredContent,
+    ).vendorAccount;
+    expect(matched.knownOrderIds.toSorted()).toEqual(["PAPER-0", "PAPER-6"]);
+    expect(matched.remainingPurchases).toBe(0);
+    expect(matched.savedOrderUrls.toSorted()).toEqual(
+      matched.purchases.flatMap((row) => urls.get(row.shortcode)!).toSorted(),
+    );
+    expect((await selected(["PAPER-0-2"])).structuredContent).toMatchObject({
+      vendorAccount: {
+        filteredOrderNumbers: ["PAPER-0-2"],
+        purchases: [],
+        savedOrderUrls: [],
+        remainingPurchases: 0,
+      },
+    });
+    expect(
+      (await selected(["PAPER-3"], matched.purchases[0]!.shortcode)).isError,
+    ).toBe(true);
+    expect((await selected([])).isError).toBe(true);
+  });
+
+  async function linkedSources(
+    partyId: LedgerPartyId,
+    purchaseId: PurchaseId,
+    vendorId: VendorId,
+    marker: string,
+  ) {
+    await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: partyId,
+      linkedPurchaseId: purchaseId,
+      shopOrderId: "synthetic-" + marker,
+      source: "shopify",
+      displayName: marker,
+      rawPayload: { private: "Synthetic private payload" },
+    });
+    const mail = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId: "synthetic-" + marker,
+      messageId: "synthetic-" + marker,
+      vendorId: vendorId,
+      sender: "receipt@example.test",
+      subject: marker,
+      receivedAt: new Date(),
+      rawChecksum: "e".repeat(64),
+      content: {
+        bodyText: "Synthetic private body for SYN-0",
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    const event = await insertAndReturn(ctx.db, orderMailEvent, {
+      orderMailId: mail.id,
+      event: "placed",
+      orderId: "SYN-0",
+      sourceKey: "synthetic-" + marker,
+    });
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event.id,
+      purchaseId: purchaseId,
+      decision: "linked",
+      evidenceChecksum: "e".repeat(64),
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+  }
+
+  it("keeps an unnumbered purchase in full scans without treating linked sources as an order match", async () => {
+    const { party, vendor, account, start } = await paperAccount();
+    const target = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId: null,
+    });
+    await linkedSources(party.id, target.id, vendor.id, "receipt");
+    const { runId, invoke } = await start();
+    const page = async (orderNumbers?: string[]) =>
+      (
+        await invoke("run_read", {
+          action: "repair_context",
+          input: { runId, ...(orderNumbers && { orderNumbers }) },
+        })
+      ).structuredContent;
+    expect(await page(["SYN-0"])).toMatchObject({
+      vendorAccount: { purchases: [], filteredOrderNumbers: ["SYN-0"] },
+    });
+    const full = await page();
+    expect(full).toMatchObject({
+      vendorAccount: {
+        totalPurchases: 1,
+        knownOrderIds: [],
+        purchases: [
+          {
+            shortcode: target.shortcode,
+            orderId: null,
+            gaps: expect.arrayContaining(["missing_order_id"]),
+            emails: [{ subject: "receipt" }],
+            shopOrders: [{ name: "receipt" }],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(full)).not.toContain("Synthetic private");
   });
 
   it("drops account context when a repair target changes owners", async () => {
@@ -2244,43 +3065,7 @@ describe("non-agent host service authority", () => {
       ]);
     for (const owner of [party, other]) {
       const marker = owner.id === party.id ? "visible" : "unrelated";
-      await insertWithShortcode(ctx.db, "shopOrder", {
-        ledgerPartyId: owner.id,
-        linkedPurchaseId: target.id,
-        shopOrderId: "synthetic-" + marker,
-        source: "shopify",
-        displayName: marker,
-        rawPayload: {},
-      });
-      const mail = await syntheticRetainedMail(ctx.db, {
-        ledgerPartyId: owner.id,
-        mailboxId: "synthetic-" + marker,
-        messageId: "synthetic-" + marker,
-        vendorId: vendor.id,
-        sender: "receipt@example.test",
-        subject: marker,
-        receivedAt: new Date(),
-        rawChecksum: "e".repeat(64),
-        content: {
-          bodyText: "Synthetic private body",
-          bodyHtml: null,
-          snippet: null,
-        },
-      });
-      const event = await insertAndReturn(ctx.db, orderMailEvent, {
-        orderMailId: mail.id,
-        event: "placed",
-        orderId: "SYN-0",
-        sourceKey: "synthetic-" + marker,
-      });
-      await seedEmailLinkDecision(ctx.db, {
-        eventId: event.id,
-        purchaseId: target.id,
-        decision: "linked",
-        evidenceChecksum: "e".repeat(64),
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "member",
-      });
+      await linkedSources(owner.id, target.id, vendor.id, marker);
       const bank = await insertWithShortcode(ctx.db, "financialAccount", {
         name: "Synthetic tender",
         identity: { kind: "bank_account", accountType: "checking" },
@@ -2325,6 +3110,7 @@ describe("non-agent host service authority", () => {
     const foreign = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
       displayLabel: "Other account",
+      orderId: "FOREIGN-42",
       date: "2026-10-01",
     });
     const bindings = {
@@ -2474,6 +3260,22 @@ describe("non-agent host service authority", () => {
     expect(last.nextAfterPurchase).toBeNull();
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
+    // Retrieve a last-page order directly without disclosing another account.
+    const lookup = await invoke("run_read", {
+      ...read,
+      input: {
+        ...read.input,
+        orderNumbers: [last.knownOrderIds[0]!, "FOREIGN-42"],
+      },
+    });
+    expect(lookup.structuredContent).toMatchObject({
+      vendorAccount: {
+        purchases: [{ shortcode: last.purchases[0]!.shortcode }],
+        knownOrderIds: [last.knownOrderIds[0]],
+        remainingPurchases: 0,
+        nextAfterPurchase: null,
+      },
+    });
     const traversed = [...first.purchases, ...last.purchases];
     for (const row of traversed) {
       expect(row.gaps).toContain("missing_order_url");
@@ -2711,6 +3513,13 @@ describe("non-agent host service authority", () => {
     const bounded = await invoke("run_read", {
       action: "repair_context",
       input: { runId: refresh.runId },
+    });
+    const filteredOutside = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: refresh.runId, orderNumbers: last.knownOrderIds },
+    });
+    expect(filteredOutside.structuredContent).toMatchObject({
+      vendorAccount: { purchases: [], knownOrderIds: [], savedOrderUrls: [] },
     });
     expect(bounded.structuredContent).toMatchObject({
       initialUrl: historyUrl,

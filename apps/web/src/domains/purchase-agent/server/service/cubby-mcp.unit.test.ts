@@ -896,6 +896,7 @@ describe("Email work-item memory", () => {
 it("keeps the current Run and generation when inspecting the next evidence page", async () => {
   const calls: unknown[] = [];
   const selection = {
+    orderNumbers: ["SYN-123", "SYN-456"],
     afterPurchase: "PUR-2ABC",
     evidenceCursor: { revision: "a".repeat(64), offset: 12 },
   };
@@ -1051,59 +1052,108 @@ it("parks on the shared browser command and its original deadline", async () => 
   );
 });
 
-it("verifies an inspected cover with the exact catalog name even after another page", async () => {
-  const verifyStagedImage = vi
-    .fn()
-    .mockResolvedValue({ verdict: "product_photo" });
-  const loadContext = vi
-    .fn()
-    .mockResolvedValueOnce({
-      targetKind: "purchase",
-      purchase: {
-        shortcode: "PUR-AAAA",
-        products: [{ shortcode: "PRD-AAAA", name: "Lamp, 12 inch" }],
-      },
-    })
-    .mockResolvedValueOnce({
+it.each(["inspection", "Code Mode"])(
+  "verifies a cover with the exact catalog name after %s and a later page",
+  async (source) => {
+    const verifyStagedImage = vi
+      .fn()
+      .mockResolvedValue({ verdict: "product_photo" });
+    const loadContext = vi.fn().mockResolvedValue({
       targetKind: "vendor_account",
       vendorAccount: { shortcode: "VACCT-AAAA", purchases: [] },
     });
-  const tools = browserRepairExtension({
-    services: () => fromPartial({ verifyStagedImage }),
-    generationFor: async () => "fixture",
-    loadContext,
-  }).tools;
-  const inspect = tools?.find((t) => t.name === "inspect_target_purchase");
-  const verify = tools?.find((t) => t.name === "verify_staged_image");
-  if (!inspect || !verify) throw Error("Missing cover tools");
-  const doc = {};
-  const api = fromPartial<ToolExecutionApi>({
-    snapshot: vi.fn(async () => doc),
-    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
-      write({ doc: async () => doc }),
-    ),
-    details: vi.fn(),
-  });
-  const input = { productShortcode: "PRD-AAAA", stagedMediaKey: "IMG-AAAA" };
-  const check = () => verify.execute(input, api, BACKGROUND_CONTEXT);
-  expect(await check()).toMatchObject({ isError: true });
-  await inspect.execute({}, api, BACKGROUND_CONTEXT);
-  await inspect.execute({}, api, BACKGROUND_CONTEXT);
-  await check();
-  expect(verifyStagedImage).toHaveBeenCalledExactlyOnceWith({
-    stagedMediaKey: input.stagedMediaKey,
-    expectedProduct: "Lamp, 12 inch",
-  });
-  await verify.execute(
-    { stagedMediaKey: input.stagedMediaKey, expectedProduct: "New lamp" },
-    api,
-    BACKGROUND_CONTEXT,
-  );
-  expect(verifyStagedImage).toHaveBeenLastCalledWith({
-    stagedMediaKey: input.stagedMediaKey,
-    expectedProduct: "New lamp",
-  });
-});
+    const tools = browserRepairExtension({
+      services: () => fromPartial({ verifyStagedImage }),
+      generationFor: async () => "fixture",
+      loadContext,
+    }).tools;
+    const inspect = tools?.find((t) => t.name === "inspect_target_purchase");
+    const verify = tools?.find((t) => t.name === "verify_staged_image");
+    if (!inspect || !verify) throw Error("Missing cover tools");
+    const doc = {};
+    const api = fromPartial<ToolExecutionApi>({
+      snapshot: vi.fn(async () => doc),
+      commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+        write({ doc: async () => doc }),
+      ),
+      details: vi.fn(),
+    });
+    const input = { productShortcode: "PRD-AAAA", stagedMediaKey: "IMG-AAAA" };
+    const check = () => verify.execute(input, api, BACKGROUND_CONTEXT);
+    expect(await check()).toMatchObject({ isError: true });
+    if (source === "inspection") {
+      loadContext.mockResolvedValueOnce({
+        targetKind: "purchase",
+        purchase: {
+          shortcode: "PUR-AAAA",
+          products: [
+            { shortcode: input.productShortcode, name: "Lamp, 12 inch" },
+          ],
+        },
+      });
+      await inspect.execute({}, api, BACKGROUND_CONTEXT);
+    } else {
+      const read = cubbyMcpExtension(
+        purchaseAgentToolCatalog("purchase_repair"),
+        async () => ({
+          content: [],
+          structuredContent: {
+            targetKind: "product",
+            mode: "repair",
+            purchase: null,
+            vendorAccount: null,
+            product: {
+              shortcode: input.productShortcode,
+              name: "Lamp, 12 inch",
+              brand: null,
+              notes: null,
+              hasImage: false,
+              listingUrls: [],
+              externalIds: [],
+            },
+            allowedOrigins: [],
+            initialUrl: null,
+            hasConnectedBrowser: true,
+          },
+        }),
+        async () => "fixture",
+        "current-run",
+        true,
+      ).tools?.[0];
+      if (!read) throw Error("Missing repair context tool");
+      const scriptApi = fromPartial<ToolExecutionApi>({
+        ...api,
+        taskId: "product-page",
+        getTask: async () => fromPartial({ owner: "script" }),
+        snapshot: async () =>
+          fromPartial({ deadline: Date.now() + 10000, stopped: "" }),
+      });
+      await read.execute(
+        { action: "repair_context", input: {} },
+        scriptApi,
+        BACKGROUND_CONTEXT,
+      );
+    }
+    expect(doc).toMatchObject({
+      inspectedProducts: { "PRD-AAAA": "Lamp, 12 inch" },
+    });
+    await inspect.execute({}, api, BACKGROUND_CONTEXT);
+    await check();
+    expect(verifyStagedImage).toHaveBeenCalledExactlyOnceWith({
+      stagedMediaKey: input.stagedMediaKey,
+      expectedProduct: "Lamp, 12 inch",
+    });
+    await verify.execute(
+      { stagedMediaKey: input.stagedMediaKey, expectedProduct: "New lamp" },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(verifyStagedImage).toHaveBeenLastCalledWith({
+      stagedMediaKey: input.stagedMediaKey,
+      expectedProduct: "New lamp",
+    });
+  },
+);
 
 it("replays a cached browser read from its authorized receipt without a second visit", async () => {
   const url = "https://shop.example/lamp";
@@ -1265,3 +1315,63 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
     expect(grouped?.length).toBeLessThanOrEqual(flat?.length ?? 0);
   },
 );
+
+it("tracks a Code Mode account read once without exposing private progress state", async () => {
+  const revision = "a".repeat(64);
+  const page = {
+    targetKind: "vendor_account",
+    mode: "repair",
+    purchase: null,
+    product: null,
+    initialUrl: null,
+    hasConnectedBrowser: true,
+    allowedOrigins: [],
+    vendorAccount: {
+      shortcode: "VAC-TEST1",
+      vendorName: "Synthetic",
+      vendorWebsite: null,
+      accountRevision: revision,
+      totalPurchases: 0,
+      purchaseOffset: 0,
+      savedOrderUrls: [],
+      knownOrderIds: [],
+      purchases: [],
+      catalogCandidates: [],
+    },
+  };
+  const tool = cubbyMcpExtension(
+    purchaseAgentToolCatalog("purchase_repair"),
+    async () => ({ content: [], structuredContent: page }),
+    async () => "host",
+    "current-run",
+    true,
+  ).tools?.[0];
+  if (!tool) throw Error("Missing repair context tool");
+  const doc = {};
+  const api = fromPartial<ToolExecutionApi>({
+    taskId: "account-step",
+    getTask: async () => fromPartial({ owner: "script" }),
+    snapshot: async () =>
+      fromPartial({ deadline: Date.now() + 10000, stopped: "" }),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+  });
+  for (let i = 0; i < 2; i++) {
+    const result = await tool.execute(
+      { action: "repair_context", input: {} },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(result.structuredOutput).toEqual(page);
+  }
+  expect(doc).toEqual({
+    accountScan: {
+      revision,
+      total: 0,
+      loaded: 0,
+      evidence: null,
+      afterPurchase: null,
+    },
+  });
+});

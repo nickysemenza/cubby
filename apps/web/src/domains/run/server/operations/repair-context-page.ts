@@ -1,3 +1,4 @@
+import { purchaseShortcode } from "@cubby/schemas/identifiers";
 import {
   purchaseRepairContextMcpResult,
   REPAIR_CONTEXT_MAX_BYTES,
@@ -75,13 +76,33 @@ function sliceEvidence(context: Context, start: number, end: number) {
 export async function repairContextPage(
   raw: Context,
   cursor?: Cursor,
+  afterPurchase?: string,
 ): Promise<Context> {
   // Strip private IDs before measuring or hashing. Every continuation goes
   // through the normal Run authorization and current ownership checks.
   const context = purchaseRepairContextMcpResult.parse(raw);
+  // Measure the actual response including its next request. The cursor
+  // digest covers only saved facts, never the cursor it produces.
+  const account = context.vendorAccount;
+  function continuation(evidenceCursor?: Cursor) {
+    const after = evidenceCursor ? afterPurchase : account?.nextAfterPurchase;
+    if (!evidenceCursor && !after) return {};
+    return {
+      nextSelection: {
+        ...(account?.filteredOrderNumbers && {
+          orderNumbers: account.filteredOrderNumbers,
+        }),
+        ...(account?.accountRevision && {
+          accountRevision: account.accountRevision,
+        }),
+        ...(after && { afterPurchase: purchaseShortcode.parse(after) }),
+        ...(evidenceCursor && { evidenceCursor }),
+      },
+    };
+  }
+  const complete = { ...context, ...continuation() };
+  if (!cursor && bytes(complete) <= pageBytes) return complete;
   const encoded = JSON.stringify(context);
-  if (!cursor && encoder.encode(encoded).byteLength <= pageBytes)
-    return context;
   // Earlier account cursors counted evidence without saved destinations.
   const revision = await sha256Hex(
     context.vendorAccount?.savedOrderUrls.length
@@ -101,10 +122,14 @@ export async function repairContextPage(
       "RUN_CONTROL_REFUSED",
       "The evidence changed. Restart this purchase page.",
     );
-  const page = (end: number) => ({
-    ...sliceEvidence(context, start, end).result,
-    ...(end < count && { nextEvidence: { revision, offset: end } }),
-  });
+  const page = (end: number) => {
+    const nextEvidence = end < count ? { revision, offset: end } : undefined;
+    return {
+      ...sliceEvidence(context, start, end).result,
+      ...(nextEvidence && { nextEvidence }),
+      ...continuation(nextEvidence),
+    };
+  };
   let low = start;
   let high = count;
   while (low < high) {
