@@ -7,6 +7,7 @@ import SwiftUI
 
 /// The archive's sleep-stage nights. It asks `plot.catalog` first and keeps no frame unless that
 /// member's Health is readable, so a refused or unconnected member never sees a broken chart.
+/// A failed load drops the last nights too: they may be another range's, or no longer readable.
 @MainActor
 @Observable
 final class HealthSleepStagesModel {
@@ -15,6 +16,9 @@ final class HealthSleepStagesModel {
     private(set) var frame: PlotFrame?
     private(set) var failure: String?
     private var generation = 0
+
+    /// Time awake draws under the zero line, as on web, and never joins the night's total.
+    static let belowZeroStages: Set<String> = ["awake"]
 
     /// The stages query for `member` over `nights` ending `today`.
     static func request(member: LedgerPartyShortcode?, nights: Int, today: String) -> PlotQueryInput? {
@@ -32,6 +36,12 @@ final class HealthSleepStagesModel {
         frame.parts.contains { lane in lane.points.contains { ($0.value ?? 0) > 0 } }
     }
 
+    /// What a failed load says: nothing for a refusal (the member's Health is no longer readable,
+    /// so the section hides as a revoked catalog does), else a retryable message.
+    static func failureMessage(for error: any Error) -> String? {
+        (error as? CubbyAPIError)?.status == 403 ? nil : error.userMessage
+    }
+
     /// `member` nil reads the signed-in member, as `health.status` does.
     func load(member: LedgerPartyShortcode?, client: CubbyClient, now: Date = .now) async {
         generation += 1
@@ -46,18 +56,20 @@ final class HealthSleepStagesModel {
             else {
                 frame = nil
                 failure = nil
+                selection.release()
                 return
             }
             let output = try await client.plotQuery(request)
             try Task.checkCancellation()
             guard current == generation else { return }
-            frame = PlotAdapter.frame(output)
+            frame = PlotAdapter.frame(output, negativeKeys: Self.belowZeroStages)
             failure = nil
         } catch {
             guard !error.isCancellation, current == generation else { return }
-            Diagnostics.report(error, context: "health.sleep-stages")
-            // The last nights stay on screen; with none, the section stays hidden.
-            failure = error.userMessage
+            frame = nil
+            selection.release()
+            failure = Self.failureMessage(for: error)
+            if failure != nil { Diagnostics.report(error, context: "health.sleep-stages") }
         }
     }
 
@@ -79,16 +91,21 @@ struct HealthSleepStagesSection: View {
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        if let frame = model.frame, HealthSleepStagesModel.hasNights(frame) {
+        let frame = model.frame.flatMap { HealthSleepStagesModel.hasNights($0) ? $0 : nil }
+        // A failed load keeps the range and a retry on screen, never the last nights.
+        if frame != nil || model.failure != nil {
             Section {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ChoiceStrip(
                         "Range", selection: $model.nights, options: [(14, "14 nights"), (30, "30 nights")])
-                    PlotChart(
-                        frame: frame, mode: .stackedBar, title: "Sleep stages", selection: $model.selection,
-                        height: 140)
-                    PlotLegend(frame: frame, mode: .stackedBar, selection: $model.selection) { _, _ in
-                        EmptyView()
+                    if let frame {
+                        PlotChart(
+                            frame: frame, mode: .stackedBar, title: "Sleep stages",
+                            selection: $model.selection,
+                            height: 140)
+                        PlotLegend(frame: frame, mode: .stackedBar, selection: $model.selection) { _, _ in
+                            EmptyView()
+                        }
                     }
                 }
                 .sunroomRowOnPhone()
@@ -102,7 +119,7 @@ struct HealthSleepStagesSection: View {
                 Text("Sleep stages")
             } footer: {
                 Text(
-                    "Hours per night from Apple Health. Drag across the chart to read a night; tap to keep it."
+                    "Hours per night from Apple Health, with time awake below the line. Drag across the chart to read a night; tap to keep it."
                 )
             }
             .onChange(of: model.nights) {

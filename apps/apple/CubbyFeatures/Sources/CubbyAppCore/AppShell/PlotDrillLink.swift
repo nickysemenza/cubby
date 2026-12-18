@@ -7,8 +7,9 @@ extension PlotDrillDestination {
     package var route: Route { .entityList(entity, filters: filters) }
 }
 
-/// Opens the records behind one plot lane: the read bucket's when one is locked, else the whole
-/// window's. Draws nothing when the lane has no drill or its filters have no native list filter.
+/// Opens the records behind one plot lane: the read bucket's when one is locked (clamped to the
+/// window), else the whole window's. Draws nothing when the lane has no drill, its filters have no
+/// native list filter, or the bucket lies outside the window.
 package struct PlotDrillLink: View {
     package enum Style { case icon, text }
 
@@ -25,9 +26,8 @@ package struct PlotDrillLink: View {
     }
 
     package var body: some View {
-        if let drill = lane.drill,
-            let destination = PlotDrillMapper.destination(
-                drill, start: bucket?.start ?? frame.dateFrom, end: bucket?.end ?? frame.dateTo)
+        if let drill = lane.drill, let range = frame.drillRange(bucket),
+            let destination = PlotDrillMapper.destination(drill, start: range.start, end: range.end)
         {
             let title = PlotAdapter.drillTitle(lane, count: PlotAdapter.drillCount(lane, bucket: bucket))
             let scope = bucket.map { "in \(frame.label($0))" } ?? "in this range"

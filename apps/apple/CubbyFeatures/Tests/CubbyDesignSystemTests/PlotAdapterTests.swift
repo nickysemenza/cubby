@@ -56,6 +56,44 @@ struct PlotAdapterTests {
         PlotAdapter.frame(try JSONDecoder().decode(PlotQueryOutput.self, from: Data(Self.output.utf8)))
     }
 
+    /// One synthetic sleep-stage series over two nights.
+    private static func stage(_ key: String, tone: String, aggregation: String, _ values: [Double]) -> String
+    {
+        """
+        {
+          "id": "s-\(key)", "requestId": "r0", "metric": "health.sleep_stages", "label": "\(key)",
+          "unit": "hours", "missingPolicy": "gap", "aggregation": "\(aggregation)", "role": "named",
+          "rank": 0, "additive": true, "countNoun": ["night", "nights"],
+          "semanticTone": "\(tone)", "breakdownKey": "\(key)", "breakdownLabel": "\(key)", "emoji": null,
+          "values": [\(values.map { "\($0)" }.joined(separator: ","))], "compareValues": null,
+          "total": null, "compareTotal": null, "count": null, "drill": null
+        }
+        """
+    }
+
+    /// Deep, core and awake hours per night, the shape `health.sleep_stages` answers in.
+    private func sleepFrame(aggregation: String = "avg") throws -> PlotFrame {
+        let series = [
+            Self.stage("deep", tone: "sleep_deep", aggregation: aggregation, [1, 1.5]),
+            Self.stage("core", tone: "sleep_core", aggregation: aggregation, [4, 4.5]),
+            Self.stage("awake", tone: "sleep_awake", aggregation: aggregation, [0.5, 0.25]),
+        ].joined(separator: ",")
+        let json = """
+            {
+              "dateFrom": "2026-12-16", "dateTo": "2026-12-17", "granularity": "day", "compare": "none",
+              "compareRange": null,
+              "buckets": [
+                { "key": "2026-12-16", "label": "Dec 16", "start": "2026-12-16", "end": "2026-12-16", "isPartial": false },
+                { "key": "2026-12-17", "label": "Dec 17", "start": "2026-12-17", "end": "2026-12-17", "isPartial": false }
+              ],
+              "series": [\(series)],
+              "warnings": []
+            }
+            """
+        return PlotAdapter.frame(
+            try JSONDecoder().decode(PlotQueryOutput.self, from: Data(json.utf8)), negativeKeys: ["awake"])
+    }
+
     @Test func lanesKeepTheirBucketsStyleAndPartialTail() throws {
         let frame = try frame()
         #expect(frame.bucketIDs == ["2026-10", "2026-11", "2026-12"])
@@ -86,7 +124,73 @@ struct PlotAdapterTests {
         // Two observed nights of three: the mean ignores the gap.
         #expect(frame.lanes[2].figure == 7)
         #expect(frame.lanes[2].figureText == "7h")
-        #expect(frame.partsTotal(at: "2026-11") == 0)
+        #expect(frame.lanes[0].aggregation == .sum && frame.lanes[0].sums)
+        #expect(frame.lanes[2].aggregation == .avg && !frame.lanes[2].sums)
+    }
+
+    @Test func onlySummedAdditivePartsInOneUnitAddAcrossLanes() throws {
+        let frame = try frame()
+        // Money and averaged hours share no total.
+        #expect(!frame.sumsParts)
+        #expect(frame.partsTotal(at: "2026-10") == nil)
+        #expect(frame.summary == "3 series")
+        let spend = PlotFrame(
+            dateFrom: frame.dateFrom, dateTo: frame.dateTo, buckets: frame.buckets,
+            lanes: Array(frame.lanes.prefix(2)))
+        #expect(spend.sumsParts)
+        #expect(spend.partsTotal(at: "2026-10") == 12500)
+        #expect(spend.partsTotal(at: "2026-11") == 0)
+        #expect(spend.summary == "Total $173")
+    }
+
+    @Test func averagedSleepStagesHaveNoTotalAndAwakeDrawsBelowZero() throws {
+        let frame = try sleepFrame()
+        let awake = try #require(frame.lanes.first { $0.id == "s-awake" })
+        #expect(awake.belowZero)
+        #expect(!frame.lanes[0].belowZero)
+        #expect(frame.mirrorsBelowZero)
+        // Drawn under the line, still labelled as positive time.
+        #expect(awake.plotted(0.5) == -0.5)
+        #expect(frame.lanes[0].plotted(1) == 1)
+        #expect(awake.points.map(\.valueText) == ["30m", "15m"])
+        #expect(awake.figureText == "45m")
+        // Stage hours per night are averaged: no cross-lane total, in the header or at rest.
+        #expect(!frame.sumsParts)
+        #expect(frame.partsTotal(at: "2026-12-16") == nil)
+        #expect(frame.summary == "3 series")
+        #expect(frame.summedParts.map(\.id) == ["s-deep", "s-core"])
+    }
+
+    @Test func summedStagesTotalWithoutTheAwakeLane() throws {
+        let frame = try sleepFrame(aggregation: "sum")
+        #expect(frame.sumsParts)
+        #expect(frame.partsTotal(at: "2026-12-16") == 5)
+        #expect(frame.partsTotal(at: "2026-12-17") == 6)
+        #expect(frame.summary == "Total 11h")
+    }
+
+    @Test func readoutsRankPartsAndNeverTheRollup() throws {
+        func lane(_ id: String, _ role: PlotSeriesRole, _ values: [Double?]) -> PlotLane {
+            PlotLane(
+                id: id, label: id, metric: .expenseSpendingNet, role: role,
+                style: PlotSeriesStyle(ink: .category(0)), unit: .currencyCents, additive: true,
+                aggregation: .sum,
+                points: values.enumerated().map {
+                    PeriodPoint(id: "b\($0.offset)", label: "", value: $0.element, valueText: "")
+                },
+                countNoun: PlotCountNoun(singular: "expense", plural: "expenses"))
+        }
+        let frame = PlotFrame(
+            dateFrom: "", dateTo: "", buckets: [],
+            lanes: [
+                lane("total", .rollup, [900]), lane("a", .named, [100]), lane("b", .named, [-450]),
+                lane("c", .named, [nil]), lane("d", .named, [50]), lane("e", .named, [75]),
+            ])
+        #expect(frame.leading(at: "b0").map(\.id) == ["b", "a", "e"])
+        let lone = PlotFrame(
+            dateFrom: "", dateTo: "", buckets: [],
+            lanes: [lane("total", .rollup, [900]), lane("a", .named, [100])])
+        #expect(lone.leading(at: "b0").map(\.id) == ["a"])
     }
 
     @Test(arguments: [
@@ -159,6 +263,23 @@ struct PlotAdapterTests {
         #expect(window.filters[from] == ["2026-10-01"])
     }
 
+    @Test func drillsClampTheReadBucketToTheWindowAndSkipDisjointOnes() throws {
+        let full = try frame()
+        // The window opens mid-October and closes before December.
+        let frame = PlotFrame(
+            dateFrom: "2026-10-15", dateTo: "2026-11-20", buckets: full.buckets, lanes: full.lanes)
+        let october = try #require(frame.drillRange(frame.buckets[0]))
+        #expect(october.start == "2026-10-15" && october.end == "2026-10-31")
+        let november = try #require(frame.drillRange(frame.buckets[1]))
+        #expect(november.start == "2026-11-01" && november.end == "2026-11-20")
+        #expect(frame.drillRange(frame.buckets[2]) == nil)
+        let window = try #require(frame.drillRange(nil))
+        #expect(window.start == "2026-10-15" && window.end == "2026-11-20")
+        // A bucket inside the window keeps its own dates.
+        let inside = try #require(full.drillRange(full.buckets[1]))
+        #expect(inside.start == "2026-11-01" && inside.end == "2026-11-30")
+    }
+
     @Test func aDrillWithAnUndeclaredFilterOpensNothing() throws {
         let json = """
             { "entity": "expense", "filters": [{ "id": "notAFilter", "value": "x" }], "supportsPivot": false }
@@ -190,7 +311,7 @@ struct PlotAdapterTests {
         let shipments = PlotLane(
             id: "s", label: "Shipments", metric: .shipmentCount, role: .named,
             style: PlotSeriesStyle(ink: .category(1)),
-            unit: .count, additive: true,
+            unit: .count, additive: true, aggregation: .sum,
             points: PlotAdapter.points(frame.buckets, values: [1, 0, 3], unit: .count),
             countNoun: PlotCountNoun(singular: "shipment", plural: "shipments"))
         #expect(
@@ -208,7 +329,7 @@ struct PlotAdapterTests {
             PlotLane(
                 id: id, label: id, metric: .expenseSpendingNet, role: role,
                 style: PlotSeriesStyle(ink: .category(0)),
-                unit: .currencyCents, additive: true, points: [], total: total,
+                unit: .currencyCents, additive: true, aggregation: .sum, points: [], total: total,
                 countNoun: PlotCountNoun(singular: "expense", plural: "expenses"))
         }
         let ranked = PlotAdapter.ranked([

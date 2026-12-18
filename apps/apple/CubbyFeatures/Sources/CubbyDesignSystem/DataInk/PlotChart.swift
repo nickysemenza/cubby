@@ -82,7 +82,10 @@ package struct PlotChart<Accessory: View>: View {
 
     private var timeChart: some View {
         let keys = frame.bucketIDs
-        let crossesZero = frame.lanes.contains { lane in lane.points.contains { ($0.value ?? 0) < 0 } }
+        let crossesZero = frame.lanes.contains { lane in
+            lane.points.contains { lane.plotted($0.value ?? 0) < 0 }
+        }
+        let mirrored = frame.mirrorsBelowZero
         return Chart {
             if crossesZero {
                 RuleMark(y: .value("Zero", 0))
@@ -94,7 +97,8 @@ package struct PlotChart<Accessory: View>: View {
             case .area: areas
             case .line, .donut: lines(frame.parts)
             }
-            if mode != .line { lines(frame.lanes.filter { $0.role == .rollup }) }
+            // Parts never hold a rollup, so every mode draws it once, over them.
+            lines(frame.lanes.filter { $0.role == .rollup })
             compareLines
             if let active = frame.bucket(selection.active) {
                 RuleMark(x: .value("Period", active.key))
@@ -123,9 +127,13 @@ package struct PlotChart<Accessory: View>: View {
                     .foregroundStyle(CubbyTokens.hairline)
                 if let number = value.as(Double.self) {
                     AxisValueLabel {
-                        Text(PlotAxis.tick(number, unit: frame.lanes.first?.unit ?? .count))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        // A mirrored lane still reads in positive magnitudes below zero.
+                        Text(
+                            PlotAxis.tick(
+                                mirrored ? abs(number) : number, unit: frame.lanes.first?.unit ?? .count)
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
             }
@@ -153,14 +161,20 @@ package struct PlotChart<Accessory: View>: View {
             ForEach(lane.points) { point in
                 if let value = point.value {
                     if mode == .bar && parts.count > 1 {
-                        BarMark(x: .value("Period", point.id), y: .value("Value", value), width: .ratio(0.8))
-                            .position(by: .value("Series", lane.id))
-                            .foregroundStyle(by: .value("Series", lane.id))
-                            .opacity(opacity(lane: lane, point: point))
+                        BarMark(
+                            x: .value("Period", point.id), y: .value("Value", lane.plotted(value)),
+                            width: .ratio(0.8)
+                        )
+                        .position(by: .value("Series", lane.id))
+                        .foregroundStyle(by: .value("Series", lane.id))
+                        .opacity(opacity(lane: lane, point: point))
                     } else {
-                        BarMark(x: .value("Period", point.id), y: .value("Value", value), width: .ratio(0.72))
-                            .foregroundStyle(by: .value("Series", lane.id))
-                            .opacity(opacity(lane: lane, point: point))
+                        BarMark(
+                            x: .value("Period", point.id), y: .value("Value", lane.plotted(value)),
+                            width: .ratio(0.72)
+                        )
+                        .foregroundStyle(by: .value("Series", lane.id))
+                        .opacity(opacity(lane: lane, point: point))
                     }
                 }
             }
@@ -172,7 +186,7 @@ package struct PlotChart<Accessory: View>: View {
             ForEach(lane.points) { point in
                 if let value = point.value {
                     AreaMark(
-                        x: .value("Period", point.id), y: .value("Value", value),
+                        x: .value("Period", point.id), y: .value("Value", lane.plotted(value)),
                         stacking: frame.parts.count > 1 ? .standard : .unstacked
                     )
                     .foregroundStyle(by: .value("Series", lane.id))
@@ -191,7 +205,7 @@ package struct PlotChart<Accessory: View>: View {
         ForEach(PeriodSeries.segments(lane.points, partialLast: lane.isPartialLast)) { segment in
             ForEach(segment.points) { point in
                 LineMark(
-                    x: .value("Period", point.id), y: .value("Value", point.value ?? 0),
+                    x: .value("Period", point.id), y: .value("Value", lane.plotted(point.value ?? 0)),
                     series: .value("Run", "\(lane.id)/\(segment.id)")
                 )
                 .foregroundStyle(by: .value("Series", lane.id))
@@ -202,9 +216,11 @@ package struct PlotChart<Accessory: View>: View {
                 )
                 .opacity(lane.style.markOpacity)
                 if segment.points.count == 1 || point.id == selection.active {
-                    PointMark(x: .value("Period", point.id), y: .value("Value", point.value ?? 0))
-                        .symbolSize(point.id == selection.active ? 36 : 12)
-                        .foregroundStyle(by: .value("Series", lane.id))
+                    PointMark(
+                        x: .value("Period", point.id), y: .value("Value", lane.plotted(point.value ?? 0))
+                    )
+                    .symbolSize(point.id == selection.active ? 36 : 12)
+                    .foregroundStyle(by: .value("Series", lane.id))
                 }
             }
         }
@@ -218,7 +234,8 @@ package struct PlotChart<Accessory: View>: View {
                     ForEach(Array(PeriodSeries.runs(compare).enumerated()), id: \.offset) { index, run in
                         ForEach(run) { point in
                             LineMark(
-                                x: .value("Period", point.id), y: .value("Value", point.value ?? 0),
+                                x: .value("Period", point.id),
+                                y: .value("Value", lane.plotted(point.value ?? 0)),
                                 series: .value("Run", "compare/\(lane.id)/\(index)")
                             )
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -251,8 +268,9 @@ package struct PlotChart<Accessory: View>: View {
 
     // MARK: Donut
 
+    /// The positive parts of one whole; a below-zero lane is not a share of it.
     private var slices: [PlotLane] {
-        frame.parts.filter { ($0.figure ?? 0) > 0 }
+        frame.summedParts.filter { ($0.figure ?? 0) > 0 }
     }
 
     private var donut: some View {
@@ -329,13 +347,12 @@ private struct PlotReadoutHeader<Accessory: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             if let bucket = reading.bucket {
                 Text(frame.label(bucket)).foregroundStyle(CubbyTokens.graphiteSecondary)
-                if let unit = frame.parts.first?.unit, frame.parts.count > 1,
-                    frame.parts.allSatisfy(\.additive)
-                {
-                    Text(PlotAdapter.format(frame.partsTotal(at: bucket.key), unit: unit))
+                // Only summed additive parts have a total; time awake never joins it.
+                if let unit = frame.summedParts.first?.unit, let total = frame.partsTotal(at: bucket.key) {
+                    Text(PlotAdapter.format(total, unit: unit))
                         .foregroundStyle(CubbyTokens.foreground)
                 }
-                ForEach(leading(at: bucket)) { lane in
+                ForEach(frame.leading(at: bucket.key)) { lane in
                     HStack(spacing: CubbyTokens.Space.xs) {
                         PlotSwatch(style: lane.style)
                         Text(lane.points.first { $0.id == bucket.key }?.valueText ?? "—")
@@ -355,20 +372,6 @@ private struct PlotReadoutHeader<Accessory: View>: View {
                 Text(frame.summary).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
-    }
-
-    /// The largest lanes at the bucket, so the line stays one line.
-    private func leading(at bucket: PlotBucket) -> [PlotLane] {
-        let limit = frame.parts.count > 1 ? 3 : 1
-        return
-            frame.lanes
-            .filter { lane in lane.points.first { $0.id == bucket.key }?.value != nil }
-            .sorted { abs(value($0, bucket)) > abs(value($1, bucket)) }
-            .prefix(limit).map { $0 }
-    }
-
-    private func value(_ lane: PlotLane, _ bucket: PlotBucket) -> Double {
-        lane.points.first { $0.id == bucket.key }?.value ?? 0
     }
 }
 
@@ -398,7 +401,7 @@ package struct PlotLegend<Trailing: View>: View {
                 if index > 0 {
                     Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
                 }
-                row(lane, bucket: bucket, parts: frame.parts)
+                row(lane, bucket: bucket, parts: frame.summedParts)
             }
         }
     }
@@ -413,7 +416,7 @@ package struct PlotLegend<Trailing: View>: View {
                 .foregroundStyle(CubbyTokens.foreground)
                 .lineLimit(1)
             Spacer(minLength: CubbyTokens.Space.sm)
-            if mode == .donut, lane.role != .rollup {
+            if mode == .donut, lane.role != .rollup, !lane.belowZero {
                 Text(PlotAdapter.share(lane, of: parts)).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             Text(value).foregroundStyle(CubbyTokens.foreground)

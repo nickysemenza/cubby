@@ -18,6 +18,8 @@ package struct SpendingBreakdownView: View {
     @State private var failure: String?
     @State private var loading = false
     @State private var selection = MarkSelection()
+    /// Each load's turn: a range change or refresh overtakes a slower earlier answer.
+    @State private var generation = 0
 
     package init() {}
 
@@ -88,8 +90,12 @@ package struct SpendingBreakdownView: View {
     private func load() async {
         guard let window = PlotAdapter.monthWindow(endingOn: HouseholdDay.string(for: .now), months: months)
         else { return }
+        generation += 1
+        let current = generation
         loading = true
-        defer { loading = false }
+        defer {
+            if current == generation { loading = false }
+        }
         do {
             let output = try await appModel.client.plotQuery(
                 PlotQueryInput(
@@ -99,11 +105,12 @@ package struct SpendingBreakdownView: View {
                             metric: .expenseSpendingNet, groupBy: .value(.spendingCategory), topN: 6)
                     ]))
             try Task.checkCancellation()
+            guard current == generation else { return }
             frame = PlotAdapter.frame(output)
             selection.prune(to: mode.readsBuckets ? frame?.bucketIDs ?? [] : frame?.lanes.map(\.id) ?? [])
             failure = nil
         } catch {
-            guard !error.isCancellation else { return }
+            guard !error.isCancellation, current == generation else { return }
             Diagnostics.report(error, context: "finance.spending.breakdown")
             failure = error.userMessage
         }

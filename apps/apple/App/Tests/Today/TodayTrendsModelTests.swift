@@ -78,12 +78,20 @@ struct TodayTrendsModelTests {
         }
     }
 
+    @Test func aRefusedSleepStagesLoadHidesWhileOtherFailuresOfferARetry() {
+        let refused = CubbyAPIError(status: 403, operationID: "plot.query", detail: nil)
+        #expect(HealthSleepStagesModel.failureMessage(for: refused) == nil)
+        let failed = CubbyAPIError(status: 500, operationID: "plot.query", detail: nil)
+        #expect(HealthSleepStagesModel.failureMessage(for: failed) != nil)
+        #expect(HealthSleepStagesModel.belowZeroStages == ["awake"])
+    }
+
     @Test func rowsWithNothingObservedAreDropped() {
         func lane(_ id: String, _ values: [Double?]) -> PlotLane {
             PlotLane(
                 id: id, label: id, metric: .healthSleepDuration, role: .named,
                 style: PlotSeriesStyle(ink: .category(0)),
-                unit: .hours, additive: false,
+                unit: .hours, additive: false, aggregation: .avg,
                 points: values.enumerated().map {
                     PeriodPoint(id: "\($0.offset)", label: "", value: $0.element, valueText: "")
                 },

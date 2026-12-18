@@ -574,7 +574,7 @@ private struct PlotChartSpecimen: View {
             return PlotLane(
                 id: id, label: label, metric: .expenseSpendingNet, role: role,
                 style: .resolve(role: role, rank: rank, tone: nil), unit: .currencyCents, additive: true,
-                points: points,
+                aggregation: .sum, points: points,
                 comparePoints: points.map { point in
                     PeriodPoint(
                         id: point.id, label: point.label, value: point.value.map { $0 * 0.9 }, valueText: "")

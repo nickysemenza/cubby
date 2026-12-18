@@ -4,6 +4,13 @@ import Foundation
 /// One series of a `plot.query` answer, ready to draw: its buckets as `PeriodPoint`s in its own
 /// unit, its style, and where its records live.
 nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
+    /// How the server folds a bucket's samples (the wire's `aggregation`). Only a sum adds up
+    /// across lanes.
+    package enum Aggregation: Hashable, Sendable {
+        case sum, avg, min, max, count, p50, p90
+        case unrecognized(String)
+    }
+
     package let id: String
     package let label: String
     package let metric: PlotMetricId
@@ -11,6 +18,7 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
     package let style: PlotSeriesStyle
     package let unit: PlotUnit
     package let additive: Bool
+    package let aggregation: Aggregation
     package let points: [PeriodPoint]
     /// The same buckets one comparison period earlier, when the query asked for one.
     package let comparePoints: [PeriodPoint]?
@@ -22,12 +30,16 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
     package let drill: PlotDrillTarget?
     /// The last bucket is still filling (this month so far).
     package let isPartialLast: Bool
+    /// Drawn under the zero line, as web `negativeKeys` draws time awake under the sleep stages.
+    /// Its values, labels and figure stay positive, and it never joins a cross-lane total.
+    package let belowZero: Bool
 
     package nonisolated init(
         id: String, label: String, metric: PlotMetricId, role: PlotSeriesRole, style: PlotSeriesStyle,
-        unit: PlotUnit, additive: Bool, points: [PeriodPoint], comparePoints: [PeriodPoint]? = nil,
-        total: Double? = nil, compareTotal: Double? = nil, count: Int? = nil,
-        countNoun: PlotCountNoun, drill: PlotDrillTarget? = nil, isPartialLast: Bool = false
+        unit: PlotUnit, additive: Bool, aggregation: Aggregation, points: [PeriodPoint],
+        comparePoints: [PeriodPoint]? = nil, total: Double? = nil, compareTotal: Double? = nil,
+        count: Int? = nil, countNoun: PlotCountNoun, drill: PlotDrillTarget? = nil,
+        isPartialLast: Bool = false, belowZero: Bool = false
     ) {
         self.id = id
         self.label = label
@@ -36,6 +48,7 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
         self.style = style
         self.unit = unit
         self.additive = additive
+        self.aggregation = aggregation
         self.points = points
         self.comparePoints = comparePoints
         self.total = total
@@ -44,7 +57,14 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
         self.countNoun = countNoun
         self.drill = drill
         self.isPartialLast = isPartialLast
+        self.belowZero = belowZero
     }
+
+    /// Additive and summed over the window, so it can join a cross-lane total.
+    package nonisolated var sums: Bool { additive && aggregation == .sum }
+
+    /// Where a value draws: a below-zero lane mirrors under the zero line.
+    package nonisolated func plotted(_ value: Double) -> Double { belowZero ? -abs(value) : value }
 
     /// The window's figure: the total of an additive series, else the mean of observed buckets.
     package nonisolated var figure: Double? {
@@ -108,22 +128,37 @@ nonisolated package struct PlotFrame: Hashable, Sendable {
     /// Lanes a stack or donut adds up; a rollup is drawn over its parts, never inside them.
     package nonisolated var parts: [PlotLane] { lanes.filter { $0.role != .rollup } }
 
+    /// The parts a cross-lane total adds: a below-zero lane (time awake) never joins it.
+    package nonisolated var summedParts: [PlotLane] { parts.filter { !$0.belowZero } }
+
+    /// Whether several parts add up to one figure, as web `resolvePlotReadout` decides: each is
+    /// additive and summed, in one unit. Average sleep-stage hours per night have no total.
+    package nonisolated var sumsParts: Bool {
+        let summed = summedParts
+        guard parts.count > 1, let unit = summed.first?.unit else { return false }
+        return summed.allSatisfy { $0.sums && $0.unit == unit }
+    }
+
     /// The window in words: its total (or the lone lane's figure) and its change against the
     /// comparison period.
     package nonisolated var summary: String {
         let parts = parts
         guard let unit = parts.first?.unit else { return "No data" }
-        let additive = parts.allSatisfy(\.additive)
-        let figure: Double? =
-            parts.count == 1 ? parts[0].figure : additive ? parts.compactMap(\.figure).reduce(0, +) : nil
+        let summed = summedParts
+        var figure: Double?
+        var compare: Double?
+        if parts.count == 1 {
+            figure = parts[0].figure
+            compare = parts[0].compareFigure
+        } else if sumsParts {
+            figure = summed.compactMap(\.figure).reduce(0, +)
+            if summed.allSatisfy({ $0.compareFigure != nil }) {
+                compare = summed.compactMap(\.compareFigure).reduce(0, +)
+            }
+        }
         guard let figure else { return "\(parts.count) series" }
-        let compare: Double? =
-            parts.count == 1
-            ? parts[0].compareFigure
-            : parts.allSatisfy({ $0.compareFigure != nil })
-                ? parts.compactMap(\.compareFigure).reduce(0, +) : nil
         let delta = PlotAdapter.delta(figure, from: compare, unit: unit).map { " · \($0)" } ?? ""
-        let prefix = additive && parts.count > 1 ? "Total " : ""
+        let prefix = parts.count > 1 ? "Total " : ""
         return "\(prefix)\(PlotAdapter.format(figure, unit: unit))\(delta)"
     }
 
@@ -136,10 +171,36 @@ nonisolated package struct PlotFrame: Hashable, Sendable {
         return PlotAdapter.delta(current, from: previous, unit: lane.unit)
     }
 
-    /// The sum of every part at one bucket, nil when no part observed anything.
+    /// The parts' total at one bucket: nil unless they add up (`sumsParts`) and one observed
+    /// something.
     package nonisolated func partsTotal(at key: String) -> Double? {
-        let values = parts.compactMap { lane in lane.points.first { $0.id == key }?.value }
+        guard sumsParts else { return nil }
+        let values = summedParts.compactMap { lane in lane.points.first { $0.id == key }?.value }
         return values.isEmpty ? nil : values.reduce(0, +)
+    }
+
+    /// The largest parts at one bucket, so a readout stays one line. A rollup is their total,
+    /// which a readout states once at most, so it never ranks among them.
+    package nonisolated func leading(at key: String) -> [PlotLane] {
+        let limit = parts.count > 1 ? 3 : 1
+        func value(_ lane: PlotLane) -> Double? { lane.points.first { $0.id == key }?.value }
+        return parts.filter { value($0) != nil }
+            .sorted { abs(value($0) ?? 0) > abs(value($1) ?? 0) }
+            .prefix(limit).map { $0 }
+    }
+
+    /// Whether any lane draws under the zero line, so the value axis labels magnitudes.
+    package nonisolated var mirrorsBelowZero: Bool { lanes.contains(where: \.belowZero) }
+
+    /// The dates a drill opens: the read bucket's, clamped to the window (a month bucket can
+    /// start before a window that opens mid-month), or the whole window. Nil when the bucket lies
+    /// wholly outside the window, so no link promises records the chart never counted.
+    package nonisolated func drillRange(_ bucket: PlotBucket?) -> (start: String, end: String)? {
+        guard let bucket else { return (dateFrom, dateTo) }
+        // ISO civil dates order as strings.
+        let start = max(bucket.start, dateFrom)
+        let end = min(bucket.end, dateTo)
+        return start <= end ? (start, end) : nil
     }
 }
 
@@ -147,10 +208,25 @@ nonisolated package enum PlotAdapter {
     /// The longest window the server accepts (`plot.query`: twenty years of days).
     package nonisolated static let maxSpanDays = 7_305
 
-    package nonisolated static func frame(_ output: PlotQueryOutput) -> PlotFrame {
+    /// `negativeKeys` names the breakdown keys drawn under the zero line (`["awake"]` on sleep
+    /// stages), as web `PlotCanvas` takes them.
+    package nonisolated static func frame(_ output: PlotQueryOutput, negativeKeys: Set<String> = [])
+        -> PlotFrame
+    {
         let partial = output.buckets.last?.isPartial == true
         let lanes = output.series.map { series in
             let noun = PlotCountNoun(singular: series.countNoun.element1, plural: series.countNoun.element2)
+            let aggregation: PlotLane.Aggregation =
+                switch series.aggregation {
+                case .sum: .sum
+                case .avg: .avg
+                case .min: .min
+                case .max: .max
+                case .count: .count
+                case .p50: .p50
+                case .p90: .p90
+                case .unrecognized(let value): .unrecognized(value)
+                }
             return PlotLane(
                 id: series.id,
                 label: series.label,
@@ -159,6 +235,7 @@ nonisolated package enum PlotAdapter {
                 style: .resolve(role: series.role, rank: series.rank, tone: series.semanticTone),
                 unit: series.unit,
                 additive: series.additive,
+                aggregation: aggregation,
                 points: points(output.buckets, values: series.values, unit: series.unit),
                 comparePoints: series.compareValues.map {
                     points(output.buckets, values: $0, unit: series.unit)
@@ -168,7 +245,8 @@ nonisolated package enum PlotAdapter {
                 count: series.count,
                 countNoun: noun,
                 drill: series.drill,
-                isPartialLast: partial
+                isPartialLast: partial,
+                belowZero: series.breakdownKey.map { negativeKeys.contains($0) } ?? false
             )
         }
         return PlotFrame(
