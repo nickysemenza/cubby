@@ -316,6 +316,16 @@ export async function executePlotQuery(
     warnings.push(...res.warnings);
   }
 
+  if (
+    compareSpine &&
+    compareSpine.buckets.length !== spine.buckets.length &&
+    rawSeries.some((s) => s.compareTotal !== null)
+  ) {
+    warnings.push(
+      "The periods have different numbers of calendar buckets. Compare the period totals instead of individual points.",
+    );
+  }
+
   const trimmed = input.trimLeadingEmpty
     ? trimLeadingEmptyBuckets({
         buckets: spine.buckets,

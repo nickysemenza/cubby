@@ -83,7 +83,7 @@ describe("plot time spine", () => {
     ).toBeNull();
   });
 
-  it("shifts rolling non-aligned windows by exact civil days with no gap", () => {
+  it("aligns rolling windows to disjoint matching calendar buckets", () => {
     // 1Y rolling window (Dec 17, 2025 -> Dec 16, 2026, 365 days) under month granularity
     expect(
       computeCompareRange(
@@ -96,7 +96,7 @@ describe("plot time spine", () => {
       dateFrom: "2024-12-17",
       dateTo: "2025-12-16",
     });
-    // 90-day rolling window ending Dec 16, 2026 -> Jun 20..Sep 17, 2026
+    // Keep the same elapsed days in the first and last partial months.
     expect(
       computeCompareRange(
         "2026-09-18",
@@ -105,8 +105,8 @@ describe("plot time spine", () => {
         "month",
       ),
     ).toEqual({
-      dateFrom: "2026-06-20",
-      dateTo: "2026-09-17",
+      dateFrom: "2026-06-18",
+      dateTo: "2026-09-16",
     });
     // Non-aligned weekly window shifts by exact inclusive days
     expect(
@@ -119,6 +119,28 @@ describe("plot time spine", () => {
     ).toEqual({
       dateFrom: "2026-02-18",
       dateTo: "2026-03-03",
+    });
+    expect(
+      computeCompareRange(
+        "2026-03-04",
+        "2026-03-13",
+        "previous_period",
+        "week",
+      ),
+    ).toEqual({
+      dateFrom: "2026-02-18",
+      dateTo: "2026-02-27",
+    });
+    expect(
+      computeCompareRange(
+        "2026-03-01",
+        "2026-03-14",
+        "previous_period",
+        "month",
+      ),
+    ).toEqual({
+      dateFrom: "2026-02-01",
+      dateTo: "2026-02-14",
     });
     // Unequal bucket counts refuse index-padded overlays
     expect(pairCompareValues([10, 20, 30], 4)).toBeNull();
