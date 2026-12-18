@@ -122,19 +122,30 @@ export const emailPurchaseAssociationsSql = (
  UNION ${emailLinkedDecisionPurchasesSql(includeDeleted, accountOwnerScope)}
 `;
 /** Current accepted sources and active lifecycle links for requested Purchases. */
-export const purchaseEmailSourcesSql = (purchaseIds: SQL): SQL => sql`
+// Ordinary context can surface changed sources for review. Reading the body
+// requires an explicit binding at the current revision of the original.
+export const purchaseEmailSourcesSql = (
+  purchaseIds: SQL,
+  options?: { currentEvidenceOnly: true },
+): SQL => sql`
  WITH requested_purchases AS MATERIALIZED (${purchaseIds})
  SELECT accepted."boundPurchaseId" AS "purchaseId", e.id AS "emailId"
  FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM requested_purchases)`)} accepted
  JOIN "Email" e ON e.id=accepted."emailId" AND e."ledgerPartyId"=accepted."ledgerPartyId"
+ ${options?.currentEvidenceOnly ? sql`AND accepted.checksum=e.checksum` : sql``}
  UNION
  SELECT decision."purchaseId", decision."emailId"
  FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT id FROM requested_purchases`)} decision
  JOIN requested_purchases requested ON requested.id=decision."purchaseId"
  WHERE decision.active AND decision.decision=${emailPurchaseLinkState.enum.linked}
+ ${
+   options?.currentEvidenceOnly
+     ? sql`AND EXISTS (SELECT FROM "Email" linked WHERE linked.id=decision."emailId" AND ${notDeleted("linked")} AND linked.checksum=decision."evidenceChecksum")`
+     : sql`
  UNION
  SELECT bound."purchaseId", bound."emailId"
- FROM ${emailAutomaticBindingsSql(sql`coalesce(target."mergedIntoId", target.id) IN (SELECT id FROM requested_purchases)`)} bound
+ FROM ${emailAutomaticBindingsSql(sql`coalesce(target."mergedIntoId", target.id) IN (SELECT id FROM requested_purchases)`)} bound`
+ }
 `;
 
 export const purchaseAssociatedEmailsSql = (purchaseId: SQL): SQL => sql`

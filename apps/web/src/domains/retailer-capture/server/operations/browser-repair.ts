@@ -13,6 +13,8 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import {
   browserEvidenceRef,
+  browserInterventionKind,
+  savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserApprovalDecisionInput,
   browserInterventionDecisionInput,
@@ -406,13 +408,19 @@ async function releaseUnusedRunStagedMedia(
     );
 }
 
-async function readPendingInterventionFromAgent(runId: RunId): Promise<{
-  interventionId: string;
-  taskId: string;
-  kind: "sign_in" | "captcha" | "missing_url" | "clarification";
-  prompt?: string;
-  openUrl?: string | null;
-} | null> {
+const browserProgress = z.object({
+  pendingIntervention: z
+    .object({
+      interventionId: z.string(),
+      taskId: z.string(),
+      kind: browserInterventionKind,
+      prompt: z.string().optional(),
+      openUrl: z.string().nullish(),
+    })
+    .nullish(),
+  savedOrders: savedOrderProgress.optional().catch(undefined),
+});
+async function readBrowserProgressFromAgent(runId: RunId) {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) return null;
   const stub = agents.getByName(
@@ -424,16 +432,8 @@ async function readPendingInterventionFromAgent(runId: RunId): Promise<{
     }),
   );
   if (!response.ok) return null;
-  const body = (await response.json().catch(() => null)) as {
-    pendingIntervention?: {
-      interventionId: string;
-      taskId: string;
-      kind: "sign_in" | "captcha" | "missing_url" | "clarification";
-      prompt?: string;
-      openUrl?: string | null;
-    } | null;
-  } | null;
-  return body?.pendingIntervention ?? null;
+  return browserProgress.safeParse(await response.json().catch(() => null))
+    .data;
 }
 
 // ---- Start a purchase_repair Run -----------------------------------------
@@ -4236,7 +4236,8 @@ export async function respondBrowserIntervention(
   }
 
   // Verify the matching pending intervention BEFORE mutating Run scope or waking Pi.
-  const pending = await readPendingInterventionFromAgent(scope.public.runId);
+  const pending = (await readBrowserProgressFromAgent(scope.public.runId))
+    ?.pendingIntervention;
   if (
     !pending ||
     pending.interventionId !== input.interventionId ||
@@ -5675,23 +5676,24 @@ async function applyUpdatePurchaseMetadataAction(
   > | null = null;
 
   const patch: Record<string, unknown> = {};
-  if (action.orderId) {
-    if (
-      ctx.requireUnlinkedForAuto &&
-      beforeOrderId &&
-      beforeOrderId !== action.orderId
-    ) {
-      return {
-        actionId: action.id,
-        kind: action.kind,
-        status: "failed",
-        detail: `${ctx.purchaseRow.shortcode} already has orderId ${beforeOrderId}; refusing automatic overwrite.`,
-        decisionSource: ctx.decisionSource,
-        ...(ctx.tier ? { tier: ctx.tier } : {}),
-      };
-    }
-    patch.orderId = action.orderId;
-    ctx.runningOrderId.value = action.orderId;
+  // The proposal names a missing value, not a previous number that the
+  // member agreed to replace. Recheck under the purchase lock on every apply.
+  const fillNumber =
+    action.orderId && action.orderId !== beforeOrderId ? action.orderId : null;
+  if (fillNumber) {
+    if (beforeOrderId !== null)
+      throw new Error(
+        "This purchase already has a different order number. Review the current purchase.",
+      );
+    // Mail reconciliation has its own effects that this action cannot undo.
+    await checkRepairMailEffects(
+      ctx.db,
+      ctx.member.ledgerPartyId,
+      ctx.vendorId,
+      [fillNumber],
+    );
+    patch.orderId = fillNumber;
+    ctx.runningOrderId.value = fillNumber;
   }
   if (action.notes) {
     ctx.runningNotes.value = ctx.runningNotes.value
@@ -5710,16 +5712,12 @@ async function applyUpdatePurchaseMetadataAction(
         data: patch,
       }),
     );
-    if (
-      ctx.decisionSource === "auto" &&
-      action.orderId &&
-      action.orderId !== beforeOrderId
-    )
+    if (fillNumber)
       await checkRepairMailEffects(
         ctx.db,
         ctx.member.ledgerPartyId,
         ctx.vendorId,
-        [action.orderId],
+        [fillNumber],
       );
     changed = true;
   }
@@ -7839,6 +7837,7 @@ export async function readBrowserRunStatusForGrant(
   const [row] = await q
     .select({
       id: runTable.id,
+      currentTarget: currentRepairTarget(),
       shortcode: runTable.shortcode,
       status: runTable.status,
       notes: runTable.notes,
@@ -7864,7 +7863,7 @@ export async function readBrowserRunStatusForGrant(
 
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
 
-  const [latestProposal, commands, pendingIntervention, attachedScreenshots] =
+  const [latestProposal, commands, progress, attachedScreenshots] =
     await Promise.all([
       q
         .select({
@@ -7892,7 +7891,7 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(asc(browserAgentCommand.createdAt))
         .limit(12),
       row.status === "running"
-        ? readPendingInterventionFromAgent(row.id)
+        ? readBrowserProgressFromAgent(row.id)
         : Promise.resolve(null),
       q
         .select({
@@ -7907,6 +7906,7 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(desc(browserRunScreenshot.createdAt))
         .limit(10),
     ]);
+  const pendingIntervention = progress?.pendingIntervention;
   let targetShortcode: string | null = null;
   let targetLabel: string | null = null;
   if (parsedInput.success) {
@@ -7995,6 +7995,15 @@ export async function readBrowserRunStatusForGrant(
   return {
     runShortcode: sc,
     status: statusNormalized,
+    ...(row.currentTarget &&
+      parsedInput.success &&
+      parsedInput.data.targetKind !== "product" && {
+        reconciliation: parsedInput.data.reconciliation,
+        savedOrders:
+          parsedInput.data.targetKind === "vendor_account"
+            ? progress?.savedOrders
+            : undefined,
+      }),
     stage,
     summary: latestProposal?.proposal.summary ?? row.notes ?? null,
     targetLabel,

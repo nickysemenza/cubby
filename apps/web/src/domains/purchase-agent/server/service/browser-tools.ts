@@ -4,6 +4,7 @@ import {
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
   browserRepairProposalPayload,
+  savedOrderProgress,
   type BrowserCommandImage,
   type BrowserCommandLink,
   type BrowserCommandObservation,
@@ -177,6 +178,12 @@ export const BrowserInvestigationDoc = defineDoc<BrowserInvestigationDocState>({
   checkpointWhen: () => true,
 });
 
+export function projectSavedOrders(
+  doc: BrowserInvestigationDocState | undefined,
+) {
+  return doc?.accountScan && savedOrderProgress.safeParse(doc.accountScan).data;
+}
+
 export function projectBrowserLiveState(
   doc: BrowserInvestigationDocState | undefined,
 ): BrowserLiveState | undefined {
@@ -208,12 +215,7 @@ export function projectBrowserLiveState(
       : {}),
     ...(doc.productShortcode ? { productShortcode: doc.productShortcode } : {}),
     ...(doc.targetLabel ? { targetLabel: doc.targetLabel } : {}),
-    ...(doc.accountScan && {
-      savedOrders: {
-        loaded: doc.accountScan.loaded,
-        total: doc.accountScan.total,
-      },
-    }),
+    savedOrders: projectSavedOrders(doc),
     stage: doc.stage,
     stageLabel: doc.stageLabel,
     ...(doc.activeUrl ? { activeUrl: doc.activeUrl } : {}),

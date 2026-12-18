@@ -1419,6 +1419,9 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
     );
     const name = "mcp__cubby__run_read";
     const repair = purpose === "purchase_repair";
+    expect(callable.find((t) => t.name === name)?.outputLimits?.maxBytes).toBe(
+      repair ? 192 * 1024 : undefined,
+    );
     const matches = discover(catalog, "api", [
       repair ? name : { query: "run", namespace: "cubby" },
     ]);

@@ -15,9 +15,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { BrowserInvestigationDoc } from "~/domains/purchase-agent/server/service/browser-tools";
 import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 
-import { readStoredAgentConversation } from "../service/agent-transcript";
+import {
+  readStoredAgentConversation,
+  readStoredBrowserProgress,
+} from "../service/agent-transcript";
 
 describe("purchase agent host observation", () => {
   it("answers a cold stream from retained storage without constructing the agent", async () => {
@@ -39,6 +43,35 @@ describe("purchase agent host observation", () => {
           .exec("SELECT name FROM sqlite_master WHERE name = 'cubby_state'")
           .toArray(),
       ).toEqual([]);
+    });
+  });
+
+  it("serves saved order counts without exposing the private cursor or resuming Pi", async () => {
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(crypto.randomUUID(), "purchase_repair"),
+    );
+    await runInDurableObject(stub, async (_instance, state) => {
+      const pi = await Harness.open(
+        await openPiSessionStore(state.storage),
+        { models: createModels(), registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      );
+      const root = await pi.root(BACKGROUND_CONTEXT);
+      await root.commit(async (tx) => {
+        const doc = await tx.doc(BrowserInvestigationDoc, ROOT_CONVERSATION_ID);
+        doc.accountScan = {
+          loaded: 25,
+          total: 77,
+          afterPurchase: "PUR-SYN22",
+          revision: "a".repeat(64),
+          evidence: { revision: "b".repeat(64), offset: 3 },
+        };
+      }, BACKGROUND_CONTEXT);
+      await pi.close(BACKGROUND_CONTEXT);
+      expect(readStoredBrowserProgress(state.storage.sql)).toEqual({
+        pendingIntervention: null,
+        savedOrders: { loaded: 25, total: 77 },
+      });
     });
   });
 

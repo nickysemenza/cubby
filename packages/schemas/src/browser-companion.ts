@@ -10,6 +10,7 @@ import {
   browserCommandObservation,
   reconciliationRequest,
   accountReconciliationRequest,
+  savedOrderProgress,
 } from "./browser-repair";
 import {
   financialAccountShortcode,
@@ -771,6 +772,8 @@ export type BrowserInvestigateOut = z.infer<typeof browserInvestigateOut>;
 
 /** `GET /api/capture/runs/:shortcode`: live Run status for popup and Side Panel. */
 export const browserRunStatusOut = z.object({
+  reconciliation: accountReconciliationRequest.optional(),
+  savedOrders: savedOrderProgress.optional(),
   runShortcode: runShortcode,
   status: z.enum(["running", "completed", "failed", "cancelled"]),
   stage: z.string().nullable(),

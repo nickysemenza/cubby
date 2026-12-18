@@ -14,6 +14,7 @@ import {
 } from "~/domains/browser-companion/ui/chrome-bridge";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
@@ -148,7 +149,7 @@ function stagedMediaKeyOf(action: BrowserRepairAction): string | null {
   return null;
 }
 
-function compactActionSubtitle(action: BrowserRepairAction): string {
+function proposedChange(action: BrowserRepairAction): string | null {
   if (action.kind === "attach_parcel_line")
     return `Attach ${action.quantity} · ${action.trackingNumber}`;
   if (action.kind === "link_expense_product") {
@@ -163,7 +164,7 @@ function compactActionSubtitle(action: BrowserRepairAction): string {
         .filter(Boolean)
         .join(" · ");
     }
-    return action.rationale;
+    return null;
   }
   if (action.kind === "record_browser_evidence") {
     if (action.detailUrl) return action.detailUrl;
@@ -192,7 +193,7 @@ function compactActionSubtitle(action: BrowserRepairAction): string {
   if (action.kind === "note_financial_discrepancy") {
     return action.note;
   }
-  return action.rationale;
+  return null;
 }
 
 function RunMediaThumb({
@@ -277,7 +278,7 @@ function ChangeRowItem({
   onUndo: (ids: string[]) => void;
 }) {
   const mediaKey = stagedMediaKeyOf(action);
-  const subtitle = compactActionSubtitle(action);
+  const change = proposedChange(action);
   const entityIds = actionEntityIds(action, outcome);
   const statusGlyph =
     effectiveStatus === "applied"
@@ -382,11 +383,19 @@ function ChangeRowItem({
             {new URL(action.sourceUrl).hostname} · “{action.evidenceQuote}”
           </p>
         ) : null}
-        <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-          {effectiveStatus === "failed" || effectiveStatus === "undone"
-            ? (outcome?.detail ?? subtitle)
-            : subtitle}
-        </p>
+        {change && change !== action.rationale ? (
+          <p className="mt-0.5 wrap-anywhere whitespace-pre-wrap">{change}</p>
+        ) : null}
+        <div className="mt-0.5 wrap-anywhere text-muted-foreground">
+          <ShortcodeProse>{action.rationale}</ShortcodeProse>
+        </div>
+        {(effectiveStatus === "failed" || effectiveStatus === "undone") &&
+        outcome?.status === effectiveStatus &&
+        outcome.detail ? (
+          <p className="mt-0.5 text-2xs wrap-anywhere text-muted-foreground">
+            {outcome.detail}
+          </p>
+        ) : null}
       </div>
 
       {canUndo ? (
@@ -547,9 +556,9 @@ function EvidenceDrawer({
                       {finding.title}
                     </span>
                   </Row>
-                  <p className="mt-0.5 text-muted-foreground">
-                    {finding.detail}
-                  </p>
+                  <div className="mt-0.5 wrap-anywhere text-muted-foreground">
+                    <ShortcodeProse>{finding.detail}</ShortcodeProse>
+                  </div>
                   {finding.evidenceQuote ? (
                     <blockquote className="mt-1 border-l-2 border-border pl-2 text-2xs text-muted-foreground italic">
                       “{finding.evidenceQuote}”

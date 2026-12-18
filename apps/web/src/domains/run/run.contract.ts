@@ -28,6 +28,8 @@ import {
   purchaseRepairContextMcpResult,
   REPAIR_EVIDENCE_GUIDANCE,
   repairContextRequest,
+  repairReceiptRequest,
+  repairReceiptResult,
   searchRepairProductCandidatesInput,
   searchRepairProductCandidatesResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -362,6 +364,13 @@ export const runContract = defineContract(
       readPolicy: "strong",
       input: memberBrowserPageInput,
       output: memberBrowserPage,
+    }),
+    repairReceipt: query({
+      description:
+        "Read one linked Email’s retained text for a purchase in an active private repair Run. Members supply runId. Delegated repairs omit it. Pass continuation with the same shortcodes until absent. Truncated text cannot prove absence.",
+      readPolicy: "strong",
+      input: repairReceiptRequest.extend({ runId: runShortcode.optional() }),
+      output: repairReceiptResult,
     }),
     repairProducts: query({
       description:

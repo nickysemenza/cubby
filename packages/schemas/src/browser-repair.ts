@@ -611,6 +611,11 @@ export const browserInterventionKind = z.enum([
   "clarification",
 ]);
 
+// Keep account cursors, revisions and partial evidence inside Pi.
+export const savedOrderProgress = z
+  .object({ loaded: z.int().nonnegative(), total: z.int().nonnegative() })
+  .refine(({ loaded, total }) => loaded <= total);
+
 /**
  * Live durable state projected from Pi's `BrowserInvestigationDoc` + `LiveDoc`
  * into `AgentConversation`, so the Run & Purchase UIs render live status,
@@ -648,9 +653,7 @@ export const browserLiveStateSchema = z.object({
     ])
     .optional(),
   stageLabel: z.string().optional(),
-  savedOrders: z
-    .object({ loaded: z.int().nonnegative(), total: z.int().nonnegative() })
-    .optional(),
+  savedOrders: savedOrderProgress.optional(),
   activeUrl: z.string().optional(),
   observationsUsed: z.number().int().nonnegative(),
   maxObservations: z.number().int().positive(),

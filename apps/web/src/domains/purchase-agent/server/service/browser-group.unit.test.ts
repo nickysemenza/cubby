@@ -507,4 +507,6 @@ it("counts a continuous prefix of saved evidence across retries and lookups", ()
     vendorAccount: { ...first.vendorAccount!, accountRevision: "c".repeat(64) },
   });
   expect(progress()).toEqual({ loaded: 2, total: 3 });
+  doc.accountScan!.loaded = 4;
+  expect(progress()).toBeUndefined();
 });

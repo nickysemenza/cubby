@@ -149,6 +149,25 @@ test("a dated account reconciliation excludes the current page and order hints",
         to: "2026-05-30",
       },
     });
+    const [status] = harness.mock.runStatuses.values();
+    if (!status) throw Error("Missing account reconciliation");
+    status.reconciliation = {
+      mode: "fill_gaps",
+      from: "2026-05-01",
+      to: "2026-05-30",
+    };
+    status.savedOrders = { loaded: 25, total: 77 };
+    const progress = popup.locator(".run-progress");
+    await expect(progress).toContainText(
+      "Fill gaps · 2026-05-01 to 2026-05-30",
+    );
+    await expect(progress).toContainText("25 of 77 saved orders loaded");
+    status.savedOrders = { loaded: 77, total: 77 };
+    await expect(progress).toContainText("77 of 77 saved orders loaded");
+    await expect(progress).not.toContainText("verified");
+    expect(
+      await progress.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
   } finally {
     await harness.cleanup();
   }

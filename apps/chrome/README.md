@@ -54,7 +54,9 @@ prior successes. Either date bound on an account is inclusive and excludes
 undated purchases. Setting a date also detaches the current page in the
 extension. On eligible pages, **Attach this page** supplies current page
 evidence and starts checked. Clear it to start without that attachment.
-Identical requests join the active Run. You can start from saved evidence
+Identical requests join the active Run. The popup and side panel show the
+mode and selected dates. On an account scan the count tracks saved orders
+loaded into Pi. An order can still need review after it loads. You can start from saved evidence
 in Work without Capture on this browser. Site visits require a connected,
 unpaused browser with access. Product investigations have their own action.
 

@@ -2303,6 +2303,36 @@ function buildRunSwitcher(
   return switcher;
 }
 
+function appendRunProgress(
+  card: HTMLElement,
+  status: RunStatusResponse | null,
+) {
+  const scope = status?.reconciliation;
+  const saved = status?.savedOrders;
+  if (!scope && !saved) return;
+  const progress = element("div", { className: "run-summary run-progress" });
+  if (scope) {
+    const { from, to } = scope;
+    const mode = scope.mode === "refresh_all" ? "Refresh all" : "Fill gaps";
+    let dates = "";
+    if (from && to) dates = `${from} to ${to}`;
+    else if (from) dates = `From ${from}`;
+    else if (to) dates = `Through ${to}`;
+    progress.append(
+      element("div", { text: dates ? `${mode} · ${dates}` : mode }),
+    );
+  }
+  if (saved) {
+    const orders = saved.total === 1 ? "order" : "orders";
+    const text =
+      saved.total === 0
+        ? "No saved orders in this selection"
+        : `${saved.loaded} of ${saved.total} saved ${orders} loaded`;
+    progress.append(element("div", { text }));
+  }
+  card.append(progress);
+}
+
 function buildRunSummaryElement(
   run: SessionState["activeRuns"][number],
   subtitle: string,
@@ -2453,6 +2483,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
       ? proposal.summary
       : status?.summary || status?.stage || `Checking ${run.targetLabel}…`;
   card.append(buildRunSummaryElement(run, subtitle));
+  appendRunProgress(card, status);
   if (state.paused || runPollConsecutiveFailures > 0 || configSyncFailed) {
     card.append(
       element("p", {
