@@ -91,10 +91,15 @@ import {
   TableRow,
 } from "~/ui/primitives/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import {
+  summarizeDailyExtremes,
+  summarizeSpendingTakeaway,
+} from "./spending-insights";
 import type { SpendingSearch } from "./spending-search";
 import { SparkRange, SparkTrend, useSparklines } from "./spending-sparks";
 
@@ -233,17 +238,24 @@ function buildSpendingKpis({
   buckets,
   compare,
   onReviewUnpriced,
+  onInspectGross,
+  onInspectCredits,
 }: {
   totalSeries: PlotSeriesOut | null;
   buckets: readonly PlotBucket[];
   compare: PlotCompareMode;
   onReviewUnpriced: () => void;
+  onInspectGross: () => void;
+  onInspectCredits: () => void;
 }): KeyNumber[] {
   const netCents = totalSeries?.total ?? null;
+  const grossCents = totalSeries?.meta?.grossCents ?? null;
   const creditsCents = totalSeries?.meta?.creditsCents ?? null;
   const unpricedCount = totalSeries?.meta?.unpricedCount ?? 0;
   const expenseCount = totalSeries?.count ?? 0;
   const hasCredits = creditsCents !== null && creditsCents > 0;
+  const hasGross = grossCents !== null && grossCents > 0;
+  const refundRate = hasCredits && hasGross ? creditsCents / grossCents : null;
   const netDelta = formatPlotDelta(
     netCents,
     totalSeries?.compareTotal ?? null,
@@ -298,12 +310,19 @@ function buildSpendingKpis({
       id: "gross",
       label: "Gross spend",
       icon: ReceiptIcon,
-      value: formatPlotValue(
-        totalSeries?.meta?.grossCents ?? null,
-        "currency_cents",
-      ),
+      value: formatPlotValue(grossCents, "currency_cents"),
       money: true,
-      context: "Positive charges before credits",
+      context: hasGross ? (
+        <button
+          type="button"
+          onClick={onInspectGross}
+          className="text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          Positive charges · Open ›
+        </button>
+      ) : (
+        "Positive charges before credits"
+      ),
     },
     {
       id: "credits",
@@ -314,7 +333,19 @@ function buildSpendingKpis({
         : formatPlotValue(creditsCents ?? 0, "currency_cents"),
       money: true,
       tone: hasCredits ? "positive" : undefined,
-      context: "Returns, rebates, adjustments",
+      context: hasCredits ? (
+        <button
+          type="button"
+          onClick={onInspectCredits}
+          className="text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {refundRate !== null
+            ? `${formatPercent(refundRate, { maximumFractionDigits: 1 })} of gross · Credits ›`
+            : "Credit contributions ›"}
+        </button>
+      ) : (
+        "Returns, rebates, adjustments"
+      ),
     },
     {
       id: "expenses",
@@ -336,6 +367,78 @@ function buildSpendingKpis({
         ),
     },
   ];
+}
+
+/** Top summary header: takeaway, period/freshness metadata, and How calculated. */
+function SpendingSummaryHeader({
+  isLoading,
+  takeaway,
+  dateFrom,
+  dateTo,
+  importedThrough,
+  hasPartialBucket,
+  unpricedCount,
+}: {
+  isLoading: boolean;
+  takeaway: string;
+  dateFrom: string;
+  dateTo: string;
+  importedThrough: string | null | undefined;
+  hasPartialBucket: boolean;
+  unpricedCount: number;
+}) {
+  return (
+    <div className="space-y-1.5 border-b border-border pb-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold tracking-[-0.02em] text-foreground-strong">
+          {isLoading ? "Loading spending summary…" : takeaway}
+        </h2>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {formatHumanDateRange(dateFrom, dateTo)}
+        </span>
+      </div>
+      <p className="my-0 text-xs text-muted-foreground">
+        Expense posting date ·{" "}
+        {importedThrough
+          ? `Bank imports through ${importedThrough}`
+          : "Import coverage unknown"}
+        {hasPartialBucket ? " · latest period is partial" : ""}
+        {unpricedCount > 0
+          ? ` · ${formatCount(unpricedCount)} unpriced excluded`
+          : ""}
+      </p>
+      <Disclosure summary="How calculated" className="text-xs">
+        <dl className="grid gap-1.5 pt-1 text-xs text-muted-foreground sm:grid-cols-[auto_1fr] sm:gap-x-4">
+          <dt className="font-medium text-foreground">Formula</dt>
+          <dd>
+            Net spend = gross charges − credits &amp; refunds, summed in
+            allocated integer cents. Tax, shipping, and fees follow the items
+            they were charged on.
+          </dd>
+          <dt className="font-medium text-foreground">Allocated vs receipt</dt>
+          <dd>
+            Charts and breakdowns report allocated shares in cents; drilling
+            into the expense ledger opens the full underlying receipt lines.
+            Credit drills return negative credit contributions only.
+          </dd>
+          <dt className="font-medium text-foreground">
+            Date basis &amp; freshness
+          </dt>
+          <dd>
+            Grouped by settled expense posting date in household USD.{" "}
+            {importedThrough
+              ? `Latest recorded import horizon: ${importedThrough}.`
+              : "Import completeness is unknown; missing days are not inferred as $0."}
+          </dd>
+          <dt className="font-medium text-foreground">Exclusions</dt>
+          <dd>
+            Future committed expenses are excluded. Unpriced expenses are
+            excluded from dollar totals and linked above for review.
+          </dd>
+        </dl>
+      </Disclosure>
+    </div>
+  );
 }
 
 export function SpendingWorkbench({
@@ -416,6 +519,28 @@ export function SpendingWorkbench({
       ],
     }),
     enabled: activeTab === "vendors",
+    placeholderData: (prev) => prev,
+  });
+
+  // Projects tab: topN=10 shows project spend drivers alongside unassigned spend.
+  const projectsQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare,
+      trimLeadingEmpty: isAllTime || undefined,
+      series: [
+        {
+          seriesKey: "prj",
+          metric: "expense.spending_net",
+          groupBy: "project",
+          topN: 10,
+          filters: scopeFilters,
+        },
+      ],
+    }),
+    enabled: activeTab === "projects",
     placeholderData: (prev) => prev,
   });
 
@@ -593,6 +718,9 @@ export function SpendingWorkbench({
     buckets: heroQuery.data?.buckets ?? [],
     compare,
     onReviewUnpriced: () => openLedger({ cost: "none", future: "false" }),
+    onInspectGross: () => openLedger({ costSign: "positive", future: "false" }),
+    onInspectCredits: () =>
+      openLedger({ costSign: "negative", future: "false" }),
   });
 
   const compareLabel = heroQuery.data?.compareRange
@@ -601,17 +729,45 @@ export function SpendingWorkbench({
         heroQuery.data.compareRange.dateTo,
       )
     : null;
+  const hasPartialBucket = Boolean(heroQuery.data?.buckets.at(-1)?.isPartial);
+  const takeaway = useMemo(
+    () =>
+      summarizeSpendingTakeaway({
+        totalSeries,
+        categorySeries,
+        positiveDenominator,
+        compare,
+        parentLabel: parentCode
+          ? (search.parentLabel ?? "Category")
+          : undefined,
+      }),
+    [
+      categorySeries,
+      compare,
+      parentCode,
+      positiveDenominator,
+      search.parentLabel,
+      totalSeries,
+    ],
+  );
 
-  const evidenceActions = (selection: PlotEvidenceSelection) =>
-    canDrillIntoSubcategories(selection.series) ? (
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => drillIntoCategory(selection.series)}
-      >
-        Drill into subcategories
-      </Button>
-    ) : null;
+  const evidenceActions = (selection: PlotEvidenceSelection) => (
+    <Stack gap="xs">
+      <p className="my-0 text-2xs text-muted-foreground">
+        Chart totals use allocated cents; linked rows show full receipt lines
+        when an expense splits across categories or projects.
+      </p>
+      {canDrillIntoSubcategories(selection.series) ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => drillIntoCategory(selection.series)}
+        >
+          Drill into subcategories
+        </Button>
+      ) : null}
+    </Stack>
+  );
 
   return (
     <PlotEvidenceInspector
@@ -636,6 +792,16 @@ export function SpendingWorkbench({
                 parentLabel: undefined,
               });
             }}
+          />
+
+          <SpendingSummaryHeader
+            isLoading={heroQuery.isLoading && !heroQuery.data}
+            takeaway={takeaway}
+            dateFrom={displayedDateFrom}
+            dateTo={displayedDateTo}
+            importedThrough={importedThrough}
+            hasPartialBucket={hasPartialBucket}
+            unpricedCount={totalSeries?.meta?.unpricedCount ?? 0}
           />
 
           <KeyNumbers
@@ -667,10 +833,13 @@ export function SpendingWorkbench({
                   Categories over time
                 </TabsTrigger>
                 <TabsTrigger value="vendors">Vendors</TabsTrigger>
+                <TabsTrigger value="projects">Projects</TabsTrigger>
                 <TabsTrigger value="ytd">YTD pace</TabsTrigger>
                 <TabsTrigger value="distribution">Distribution</TabsTrigger>
                 <TabsTrigger value="flow">Money flow</TabsTrigger>
-                <TabsTrigger value="anomalies">Anomalies</TabsTrigger>
+                <TabsTrigger value="anomalies">
+                  Anomalies &amp; recurring
+                </TabsTrigger>
               </TabsList>
             </div>
 
@@ -731,6 +900,14 @@ export function SpendingWorkbench({
                         future: "false",
                       })
                     }
+                    onSelectCreditDay={(date) =>
+                      openLedger({
+                        dateFrom: date,
+                        dateTo: date,
+                        costSign: "negative",
+                        future: "false",
+                      })
+                    }
                   />
                 ) : null}
               </Stack>
@@ -744,6 +921,17 @@ export function SpendingWorkbench({
                 csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
                 onInspect={inspectIn(vendorsQuery.data)}
                 onInspectSeries={(s) => inspectSeries(s, vendorsQuery.data)}
+              />
+            </TabsContent>
+
+            <TabsContent value="projects" className="mt-4">
+              <SpendingProjectsTab
+                error={projectsQuery.error}
+                isLoading={projectsQuery.isLoading}
+                data={projectsQuery.data}
+                csvFilename={`cubby-spending-projects-${dateFrom}-${dateTo}.csv`}
+                onInspect={inspectIn(projectsQuery.data)}
+                onInspectSeries={(s) => inspectSeries(s, projectsQuery.data)}
               />
             </TabsContent>
 
@@ -991,15 +1179,148 @@ function SpendingVendorsTab({
   );
 }
 
-/** Daily net spend as a calendar heatmap; a day opens its expenses. */
+/** Two-column Projects tab: ranked project spend drivers + over-time trend. */
+function SpendingProjectsTab({
+  error,
+  isLoading,
+  data,
+  csvFilename,
+  onInspect,
+  onInspectSeries,
+}: {
+  error: unknown;
+  isLoading: boolean;
+  data: PlotQueryOutput | undefined;
+  csvFilename: string;
+  onInspect: (target: PlotInspectTarget) => void;
+  onInspectSeries: (series: PlotSeriesOut) => void;
+}) {
+  const tokens = useChartTokens();
+  const projectView = useMemo(() => {
+    if (!data) return null;
+    const { plotted } = splitRollupSeries(data.series);
+    const named = plotted.filter((s) => s.role === "named");
+    const gaps = plotted.filter(
+      (s) => s.role === "unresolved" && hasCurrentGapData(s),
+    );
+    const other = plotted.find((s) => s.role === "other") ?? null;
+    const topSevenNamed = named.slice(0, 7);
+    const topSevenIds = new Set(topSevenNamed.map((s) => s.id));
+    const listedTotal = [...named, ...gaps].reduce(
+      (sum, s) => sum + (s.total ?? 0),
+      0,
+    );
+    const timePlotData: PlotQueryOutput = {
+      ...data,
+      series: [...topSevenNamed, ...gaps],
+    };
+    return {
+      named,
+      gaps,
+      other,
+      topSevenCount: topSevenNamed.length,
+      topSevenIds,
+      listedTotal,
+      timePlotData,
+    };
+  }, [data]);
+
+  if (error) {
+    return <QueryErrorSheet label="project spending" error={error} />;
+  }
+  if (isLoading && !projectView) {
+    return (
+      <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
+        <Skeleton className="h-[420px] w-full rounded-sheet" />
+        <Skeleton className="h-[420px] w-full rounded-sheet" />
+      </div>
+    );
+  }
+  if (!projectView) return null;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[5fr_7fr]">
+      <ChartCard
+        eyebrow="Project spend drivers"
+        hero={formatPlotValue(projectView.listedTotal, "currency_cents")}
+        meta="Allocated net spend by project · non-project spend stays separate"
+        rows={[]}
+        rowsLabel="Projects by net spend"
+        total={null}
+        hideRowsToggle
+        footer={
+          projectView.other ? (
+            <p className="text-2xs text-muted-foreground">
+              + {projectView.other.label} ·{" "}
+              <span className="font-mono tabular-nums">
+                {formatPlotValue(projectView.other.total, "currency_cents")}
+              </span>
+            </p>
+          ) : null
+        }
+      >
+        <ChartRows
+          label="Projects by net spend"
+          formatValue={(val) => formatPlotValue(val, "currency_cents")}
+          total={null}
+          rows={[...projectView.named, ...projectView.gaps].map(
+            (s): ChartRowsDatum => {
+              const style = resolvePlotSeriesStyle(s, tokens);
+              return {
+                key: s.id,
+                label: (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{seriesDisplayLabel(s)}</span>
+                    <PlotSeriesRoleBadge series={s} />
+                  </span>
+                ),
+                value: s.total,
+                color:
+                  s.role === "named"
+                    ? projectView.topSevenIds.has(s.id)
+                      ? style.color
+                      : tokens.resolveColor("var(--chart-remainder)")
+                    : style.color,
+                pattern: style.pattern ?? undefined,
+                detail:
+                  s.count !== null
+                    ? formatSeriesSampleCount(s, s.count)
+                    : undefined,
+                onSelect: s.drill ? () => onInspectSeries(s) : undefined,
+              };
+            },
+          )}
+        />
+      </ChartCard>
+
+      <PlotCanvas
+        data={projectView.timePlotData}
+        layout="breakdown"
+        title={`Top ${Math.max(1, projectView.topSevenCount)} projects over time`}
+        subtitle="Click any bar to inspect allocated project expenses"
+        height={360}
+        hideRemainder
+        showNetLine
+        deltaPolarity="up-bad"
+        onInspect={onInspect}
+        csvFilename={csvFilename}
+      />
+    </div>
+  );
+}
+
+/** Daily net spend as a calendar heatmap with accessible extreme-day chips. */
 function DailySpendCalendar({
   data,
   onSelectDay,
+  onSelectCreditDay,
 }: {
   data: PlotQueryOutput;
   onSelectDay: (date: string) => void;
+  onSelectCreditDay: (date: string) => void;
 }) {
   const series = data.series[0];
+  const extremes = useMemo(() => summarizeDailyExtremes(data), [data]);
   const days = useMemo(
     () =>
       data.buckets.flatMap((bucket, i) => {
@@ -1011,23 +1332,75 @@ function DailySpendCalendar({
     [data.buckets, series],
   );
   if (!series) return null;
-  const partial = data.buckets.at(-1)?.isPartial;
+  const partial = extremes.hasPartialLast;
   return (
-    <ActivityCalendarCard
-      days={days}
-      from={data.dateFrom}
-      to={data.dateTo}
-      title="Daily spend"
-      meta={`${formatHumanDateRange(data.dateFrom, data.dateTo)} · darker days spent more · click a day for its expenses`}
-      rowsLabel="Net spend by day"
-      formatCount={(dollars) => formatCurrency(dollars)}
-      describeDay={(day) =>
-        `${day.date} · ${formatCurrency(day.count)} net` +
-        (partial && day.date === data.dateTo ? " · so far" : "")
-      }
-      onSelectDay={onSelectDay}
-      footer="Credits and refunds can net a day to zero or below; those days stay unshaded."
-    />
+    <Stack gap="xs">
+      {extremes.peakDays.length > 0 || extremes.creditDays.length > 0 ? (
+        <Panel tone="default" flush className="px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-foreground-strong">
+              Daily pace &amp; unusual days
+            </span>
+            {extremes.meanDailyCents !== null ? (
+              <span className="font-mono text-muted-foreground tabular-nums">
+                Mean{" "}
+                {formatPlotValue(extremes.meanDailyCents, "currency_cents")}
+                /day across {formatCount(extremes.observedDays)} of{" "}
+                {formatCount(extremes.totalDays)} days
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            {extremes.peakDays.map((day) => (
+              <button
+                key={`peak-${day.date}`}
+                type="button"
+                onClick={() => onSelectDay(day.date)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-sheet px-2.5 py-0.5 text-xs transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <span className="text-muted-foreground">
+                  {day.label}
+                  {day.isPartial ? " (partial)" : ""}
+                </span>
+                <span className="font-mono font-medium text-foreground-strong tabular-nums">
+                  {formatPlotValue(day.cents, "currency_cents")}
+                </span>
+              </button>
+            ))}
+            {extremes.creditDays.map((day) => (
+              <button
+                key={`credit-${day.date}`}
+                type="button"
+                onClick={() => onSelectCreditDay(day.date)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-sheet px-2.5 py-0.5 text-xs transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <span className="text-muted-foreground">
+                  Credit {day.label}
+                </span>
+                <span className="font-mono font-medium text-positive tabular-nums">
+                  {formatPlotValue(day.cents, "currency_cents")}
+                </span>
+              </button>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
+      <ActivityCalendarCard
+        days={days}
+        from={data.dateFrom}
+        to={data.dateTo}
+        title="Daily spend"
+        meta={`${formatHumanDateRange(data.dateFrom, data.dateTo)} · darker days spent more · click a day for its expenses`}
+        rowsLabel="Net spend by day"
+        formatCount={(dollars) => formatCurrency(dollars)}
+        describeDay={(day) =>
+          `${day.date} · ${formatCurrency(day.count)} net` +
+          (partial && day.date === data.dateTo ? " · so far" : "")
+        }
+        onSelectDay={onSelectDay}
+        footer="Credits and refunds can net a day to zero or below; those days stay unshaded and appear above as credit days."
+      />
+    </Stack>
   );
 }
 
@@ -1154,7 +1527,9 @@ function SpendingCategoryTable({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Category</TableHead>
+              <TableHead className="sticky left-0 z-10 bg-sheet">
+                Category
+              </TableHead>
               <TableHead className="text-right">Window</TableHead>
               <TableHead className="text-right" aria-live="polite">
                 {bucket
@@ -1211,7 +1586,7 @@ function SpendingCategoryTable({
                     inspectable && "cursor-pointer hover:bg-muted/40",
                   )}
                 >
-                  <TableCell>
+                  <TableCell className="sticky left-0 z-10 bg-sheet">
                     <Row gap="xs" align="center">
                       <ChartSwatch
                         color={style.color}

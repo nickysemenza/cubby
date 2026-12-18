@@ -1,0 +1,253 @@
+import type { HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
+import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
+import { describe, expect, it } from "vite-plus/test";
+
+import { groupContributionGaps } from "./household-contribution-format";
+import {
+  accountingChecks,
+  buildContributionTakeaway,
+  formatSignedPosition,
+} from "./household-contribution-ledger";
+import {
+  summarizeDailyExtremes,
+  summarizeSpendingTakeaway,
+} from "./spending-insights";
+
+const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
+  since: "2030-01-01",
+  asOf: "2030-03-31",
+  parties: [
+    {
+      party: { id: "LPY-A234", kind: "member", name: "Alex" },
+      consumed: 400,
+      initiallyOutlaid: 550,
+      transfersSent: 25,
+      transfersReceived: 50,
+      internalMoves: { count: 1, amount: 100 },
+      netContribution: 525,
+      position: 125,
+    },
+    {
+      party: { id: "LPY-B234", kind: "member", name: "Blair" },
+      consumed: 400,
+      initiallyOutlaid: 250,
+      transfersSent: 50,
+      transfersReceived: 25,
+      internalMoves: { count: 0, amount: 0 },
+      netContribution: 275,
+      position: -125,
+    },
+  ],
+  unattributed: { consumption: 50, funding: 50 },
+  checks: {
+    expenseTotal: 850,
+    consumedTotal: 800,
+    fundedTotal: 800,
+    transferNet: 0,
+    positionNet: 0,
+  },
+  gaps: [
+    {
+      code: "beneficiary_assumed_household",
+      amount: 1200,
+      count: 14,
+      targetIds: [],
+    },
+    {
+      code: "missing_funders",
+      amount: 19.99,
+      targetIds: ["EXP-2A3B"],
+    },
+    {
+      code: "missing_funders",
+      amount: 30.01,
+      targetIds: ["EXP-4C5D"],
+    },
+    {
+      code: "unpriced_expense",
+      targetIds: ["EXP-6E7F"],
+    },
+  ],
+  gapsTruncated: false,
+};
+
+describe("contributions reporting helpers", () => {
+  it("formats signed positions with explicit signs and exact cents", () => {
+    expect(formatSignedPosition(125)).toBe("+$125.00");
+    expect(formatSignedPosition(-125.5)).toBe("−$125.50");
+    expect(formatSignedPosition(0)).toBe("$0.00");
+  });
+
+  it("distinguishes passing accounting invariants from unattributed amounts", () => {
+    const checks = accountingChecks(SYNTHETIC_LEDGER);
+    expect(checks).toHaveLength(4);
+    expect(checks.every((check) => check.ok)).toBe(true);
+  });
+
+  it("summarizes party positions in a one-line takeaway", () => {
+    expect(buildContributionTakeaway(SYNTHETIC_LEDGER)).toContain(
+      "Alex is +$125.00 ahead, Blair is −$125.00 behind",
+    );
+    const balanced: HouseholdContributionLedgerOut = {
+      ...SYNTHETIC_LEDGER,
+      parties: SYNTHETIC_LEDGER.parties.map((p) => ({ ...p, position: 0 })),
+    };
+    expect(buildContributionTakeaway(balanced)).toContain(
+      "all positions are settled at $0",
+    );
+  });
+
+  it("groups reconciliation gaps by reason, sums exact cents, and orders actionable first", () => {
+    const groups = groupContributionGaps(SYNTHETIC_LEDGER.gaps);
+    expect(groups.map((g) => g.code)).toEqual([
+      "missing_funders",
+      "unpriced_expense",
+      "beneficiary_assumed_household",
+    ]);
+    expect(groups[0]).toMatchObject({
+      code: "missing_funders",
+      actionable: true,
+      recordCount: 2,
+      totalAmount: 50,
+      hasExpandableRecords: true,
+    });
+    expect(groups[1]).toMatchObject({
+      code: "unpriced_expense",
+      actionable: true,
+      recordCount: 1,
+      totalAmount: undefined,
+      hasExpandableRecords: true,
+    });
+    expect(groups[2]).toMatchObject({
+      code: "beneficiary_assumed_household",
+      actionable: false,
+      recordCount: 14,
+      totalAmount: 1200,
+      hasExpandableRecords: false,
+    });
+  });
+});
+
+describe("spending reporting helpers", () => {
+  it("extracts daily pace, peak spend days, and credit days without inferring missing days", () => {
+    const daily: PlotQueryOutput = {
+      asOfDate: "2030-03-05",
+      dateFrom: "2030-03-01",
+      dateTo: "2030-03-05",
+      granularity: "day",
+      compare: "none",
+      compareRange: null,
+      buckets: [
+        {
+          key: "2030-03-01",
+          label: "Mar 1",
+          start: "2030-03-01",
+          end: "2030-03-01",
+          isPartial: false,
+        },
+        {
+          key: "2030-03-02",
+          label: "Mar 2",
+          start: "2030-03-02",
+          end: "2030-03-02",
+          isPartial: false,
+        },
+        {
+          key: "2030-03-03",
+          label: "Mar 3",
+          start: "2030-03-03",
+          end: "2030-03-03",
+          isPartial: false,
+        },
+        {
+          key: "2030-03-04",
+          label: "Mar 4",
+          start: "2030-03-04",
+          end: "2030-03-04",
+          isPartial: false,
+        },
+        {
+          key: "2030-03-05",
+          label: "Mar 5",
+          start: "2030-03-05",
+          end: "2030-03-05",
+          isPartial: true,
+        },
+      ],
+      series: [
+        {
+          id: "day",
+          requestId: "day",
+          metric: "expense.spending_net",
+          label: "Net spend",
+          unit: "currency_cents",
+          aggregation: "sum",
+          role: "total",
+          breakdownKey: null,
+          values: [5000, null, -12000, 45000, 10000],
+          total: 48000,
+          compareValues: null,
+          compareTotal: null,
+          count: 4,
+          drill: null,
+          meta: null,
+        },
+      ],
+    };
+
+    const summary = summarizeDailyExtremes(daily);
+    expect(summary.observedDays).toBe(4);
+    expect(summary.totalDays).toBe(5);
+    expect(summary.meanDailyCents).toBe(12000);
+    expect(summary.hasPartialLast).toBe(true);
+    expect(summary.peakDays.map((d) => d.date)).toEqual([
+      "2030-03-04",
+      "2030-03-05",
+      "2030-03-01",
+    ]);
+    expect(summary.creditDays.map((d) => [d.date, d.cents])).toEqual([
+      ["2030-03-03", -12000],
+    ]);
+  });
+
+  it("summarizes spending takeaway with comparison delta and top category share", () => {
+    const totalSeries: PlotSeriesOut = {
+      id: "cat:total",
+      requestId: "cat",
+      metric: "expense.spending_net",
+      label: "Total",
+      unit: "currency_cents",
+      aggregation: "sum",
+      role: "total",
+      breakdownKey: null,
+      values: [100000],
+      total: 100000,
+      compareValues: [80000],
+      compareTotal: 80000,
+      count: 12,
+      drill: null,
+      meta: null,
+    };
+    const categorySeries: PlotSeriesOut[] = [
+      {
+        ...totalSeries,
+        id: "cat:groceries",
+        label: "Groceries",
+        role: "named",
+        breakdownKey: "SPC-2A3B",
+        total: 60000,
+        values: [60000],
+      },
+    ];
+    const line = summarizeSpendingTakeaway({
+      totalSeries,
+      categorySeries,
+      positiveDenominator: 100000,
+      compare: "previous_period",
+    });
+    expect(line).toContain("$1,000");
+    expect(line).toContain("12 expenses");
+    expect(line).toContain("vs prior period");
+    expect(line).toContain("led by Groceries (60%)");
+  });
+});

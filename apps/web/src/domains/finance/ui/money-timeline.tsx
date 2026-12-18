@@ -18,19 +18,32 @@ import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
 import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { WaterfallChart } from "~/ui/data-ink/waterfall-chart";
 import { Picker } from "~/ui/forms/picker";
+import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Kbd } from "~/ui/primitives/kbd";
 
 export interface MoneyMonth {
   month: string;
   /** Historical net spend or projected outflow. Cash-flow net is a separate driver. */
   value: number | null;
-  running: number;
+  /** Cumulative total; null on months outside the cumulative span (e.g. history before forecast). */
+  running: number | null;
+  /** Distinguishes recorded history from forward forecast when both share a timeline. */
+  kind?: "history" | "forecast";
+  /** Optional short badge or coverage note for the month (e.g. "Incomplete"). */
+  statusLabel?: string;
+  /** Optional primary drill action invoked on Enter when this month is selected. */
+  primaryOpen?: () => void;
   details: {
     key?: string;
     color?: string;
     pattern?: SunroomPattern;
     label: string;
+    provenance?: string;
     amount: number;
+    tone?: "positive" | "destructive";
     open?: () => void;
   }[];
   evidence?: ReactNode;
@@ -45,11 +58,19 @@ export function MoneyTimeline({
   months,
   linked = false,
   projection,
+  boundaryIndex,
+  boundaryLabel,
+  defaultIndex,
   onClick,
 }: {
   months: MoneyMonth[];
   linked?: boolean;
   projection?: unknown[];
+  /** Index where forecast starts when recorded history and forecast share one axis. */
+  boundaryIndex?: number;
+  boundaryLabel?: string;
+  /** Initial idle month index (defaults to first forecast month, or latest month). */
+  defaultIndex?: number;
   onClick?: (event: EChartClickEvent) => void;
 }) {
   const tokens = useChartTokens();
@@ -60,28 +81,99 @@ export function MoneyTimeline({
   const [range, setRange] = useState(0);
   const [showBridge, setShowBridge] = useState(false);
   const rail = useRef<HTMLDivElement>(null);
+
   const visible = useMemo(
     () => (range ? months.slice(-range) : months),
     [months, range],
   );
+  const visibleBoundary = useMemo(() => {
+    if (boundaryIndex === undefined || range !== 0) return undefined;
+    return boundaryIndex > 0 && boundaryIndex < visible.length
+      ? boundaryIndex
+      : undefined;
+  }, [boundaryIndex, range, visible.length]);
+
   const locked = visible.some((m) => m.month === selected);
   const focus = visible.findIndex(
     (m) => m.month === (locked ? selected : preview),
   );
-  const index = focus >= 0 ? focus : projection ? 0 : visible.length - 1;
+  const fallbackIndex =
+    defaultIndex !== undefined &&
+    defaultIndex >= 0 &&
+    defaultIndex < visible.length
+      ? defaultIndex
+      : visibleBoundary !== undefined
+        ? visibleBoundary
+        : projection
+          ? 0
+          : visible.length - 1;
+  const index = focus >= 0 ? focus : fallbackIndex;
   const current = visible[index];
   const previous = visible[index - 1]?.value;
+
   const option = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
     const labels = visible.map((m) => monthLabel(m.month));
     const blue = tokens.resolveColor("var(--brand-domain-finance)");
     const credit = tokens.resolveColor("var(--positive)");
+    const borderStrong = tokens.resolveColor("var(--border-strong)");
+    const muted = tokens.resolveColor("var(--muted-foreground)");
+    const forecastShade = tokens.resolveColor("var(--fill-1)");
+
+    const boundarySeries =
+      visibleBoundary !== undefined
+        ? [0, 1].map((gridIndex) => ({
+            id: `__boundary_${gridIndex}__`,
+            type: "line",
+            data: [],
+            silent: true,
+            xAxisIndex: gridIndex,
+            yAxisIndex: gridIndex,
+            markLine: {
+              symbol: ["none", "none"],
+              silent: true,
+              lineStyle: {
+                color: borderStrong,
+                width: 1.5,
+                type: "dashed",
+              },
+              label:
+                gridIndex === 0
+                  ? {
+                      show: true,
+                      position: "insideEndTop",
+                      formatter: boundaryLabel ?? "Forecast",
+                      color: muted,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      distance: 4,
+                    }
+                  : { show: false },
+              data: [{ xAxis: visibleBoundary }],
+            },
+            ...(gridIndex === 0
+              ? {
+                  markArea: {
+                    silent: true,
+                    itemStyle: { color: forecastShade },
+                    data: [
+                      [
+                        { xAxis: visibleBoundary },
+                        { xAxis: visible.length - 1 },
+                      ],
+                    ],
+                  },
+                }
+              : {}),
+          }))
+        : [];
+
     return {
       ...orchardBaseOption(tokens),
       animation: false,
       grid: [
-        { left: 58, right: 12, top: 12, height: 167 },
-        { left: 58, right: 12, top: 210, height: 60 },
+        { left: 58, right: 12, top: 18, height: 162 },
+        { left: 58, right: 12, top: 212, height: 58 },
       ],
       tooltip: { trigger: "axis", showContent: false },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
@@ -126,6 +218,7 @@ export function MoneyTimeline({
               },
             ]
           : []),
+        ...boundarySeries,
         ...(projection ?? [
           {
             name: "Monthly net",
@@ -143,13 +236,14 @@ export function MoneyTimeline({
           },
         ]),
         {
-          name: projection ? "Running outflow" : "Running net",
+          name: projection ? "Running forecast outflow" : "Running net",
           type: "line",
           xAxisIndex: 1,
           yAxisIndex: 1,
           step: "end",
           showSymbol: false,
           silent: true,
+          connectNulls: false,
           lineStyle: {
             color: blue,
             width: 2,
@@ -159,7 +253,8 @@ export function MoneyTimeline({
         },
       ],
     };
-  }, [tokens, visible, projection]);
+  }, [tokens, visible, projection, visibleBoundary, boundaryLabel]);
+
   useEffect(() => {
     if (!rows) return;
     const container = rail.current;
@@ -173,18 +268,26 @@ export function MoneyTimeline({
     )
       container.scrollTop = row.offsetTop - container.clientHeight / 2;
   }, [index, rows, visible]);
-  const peak = visible.reduce<MoneyMonth | undefined>(
+
+  const peakPool = useMemo(() => {
+    const forecast = visible.filter((m) => m.kind === "forecast");
+    return forecast.length > 0 ? forecast : visible;
+  }, [visible]);
+
+  const peak = peakPool.reduce<MoneyMonth | undefined>(
     (best, m) =>
       m.value !== null && (!best || m.value > (best.value ?? -Infinity))
         ? m
         : best,
     undefined,
   );
+
   if (!current)
     return <p className="text-sm text-muted-foreground">No dated entries.</p>;
 
   function select(i: number) {
-    const m = visible[i];
+    const clamped = Math.max(0, Math.min(visible.length - 1, i));
+    const m = visible[clamped];
     if (m) {
       setPreview(undefined);
       setSelected(m.month);
@@ -196,6 +299,62 @@ export function MoneyTimeline({
     setSelected(undefined);
     setSegment(undefined);
   }
+
+  function handleTimelineKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      select(index - 1);
+      return;
+    }
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      select(index + 1);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      select(0);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      select(visible.length - 1);
+      return;
+    }
+    if (event.key === "Escape" && (locked || preview)) {
+      event.preventDefault();
+      event.stopPropagation();
+      release();
+      return;
+    }
+    if (event.key === "Enter" && current) {
+      if (
+        locked &&
+        segment &&
+        onClick &&
+        current.details.some(
+          (detail) => detail.key === segment.seriesId && detail.open,
+        )
+      ) {
+        event.preventDefault();
+        onClick(segment);
+        return;
+      }
+      if (current.primaryOpen) {
+        event.preventDefault();
+        current.primaryOpen();
+        return;
+      }
+      const firstOpenable = current.details.find((detail) => detail.open);
+      if (firstOpenable?.open) {
+        event.preventDefault();
+        firstOpenable.open();
+      }
+    }
+  }
+
+  const isHistory = current.kind === "history";
+
   return (
     <section
       className="@container min-w-0 border-y border-border py-2"
@@ -203,7 +362,7 @@ export function MoneyTimeline({
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <h3 className="mr-auto text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
-          {projection ? "Drivers" : "Monthly net"}
+          {projection ? "History & forecast drivers" : "Monthly net"}
         </h3>
         {peak && (
           <button
@@ -278,10 +437,23 @@ export function MoneyTimeline({
           ) : null
         }
       />
-      <div className="grid min-w-0 gap-3 @min-[680px]:grid-cols-[minmax(0,1fr)_16rem]">
-        <div className="relative min-w-0">
+      <div className="grid min-w-0 gap-3 @min-[680px]:grid-cols-[minmax(0,1fr)_17rem]">
+        <div
+          role="toolbar"
+          aria-orientation="horizontal"
+          tabIndex={0}
+          aria-roledescription="interactive monthly timeline"
+          aria-label={
+            (projection
+              ? "Recorded history and projected outflow by month"
+              : "Monthly and cumulative net") +
+            ` — ${monthLabel(current.month)}: ${amount(current.value)}. Use left and right arrow keys to step months, Enter to open records, Escape to release.`
+          }
+          onKeyDown={handleTimelineKeyDown}
+          className="relative min-w-0 rounded-control focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
           <div
-            className="relative h-[300px]"
+            className="relative h-[290px]"
             onPointerLeave={() => setPreview(undefined)}
             onPointerCancel={() => setPreview(undefined)}
           >
@@ -292,7 +464,7 @@ export function MoneyTimeline({
               }}
               ariaLabel={
                 projection
-                  ? "Projected and cumulative outflow"
+                  ? "Recorded history and projected cumulative outflow"
                   : "Monthly and cumulative net"
               }
               interactive
@@ -302,18 +474,27 @@ export function MoneyTimeline({
                   !visible[event.dataIndex]
                 )
                   return;
+                const clickedMonth = visible[event.dataIndex]!.month;
+                if (
+                  locked &&
+                  selected === clickedMonth &&
+                  (!onClick || segment?.seriesId === event.seriesId)
+                ) {
+                  release();
+                  return;
+                }
                 select(event.dataIndex);
                 if (onClick) setSegment(event);
               }}
             />
-            <span className="pointer-events-none absolute top-[184px] left-[58px] text-2xs text-muted-foreground">
+            <span className="pointer-events-none absolute top-[188px] left-[58px] text-2xs text-muted-foreground">
               {projection
-                ? "Cumulative outflow"
+                ? "Cumulative forecast outflow"
                 : "Cumulative net from first posting"}
             </span>
             <div
               aria-hidden
-              className="pointer-events-none absolute inset-x-0 top-3 bottom-[30px] mr-3 ml-[58px]"
+              className="pointer-events-none absolute inset-x-0 top-4 bottom-[20px] mr-3 ml-[58px]"
             >
               <div
                 className="absolute h-full border-l border-foreground/60"
@@ -321,89 +502,127 @@ export function MoneyTimeline({
               />
             </div>
           </div>
-          <input
-            className="absolute inset-x-0 bottom-0 h-4 w-full cursor-pointer accent-foreground opacity-50 hover:opacity-100 focus-visible:opacity-100 pointer-coarse:h-7"
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && (locked || preview)) {
-                event.stopPropagation();
-                release();
-              }
-            }}
-            aria-label="Inspect month"
-            type="range"
-            min={0}
-            max={visible.length - 1}
-            value={index}
-            aria-valuetext={
-              monthLabel(current.month) + " " + amount(current.value)
-            }
-            onChange={(e) => select(e.currentTarget.valueAsNumber)}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-2xs text-muted-foreground">
+            <span>
+              Click a month to pin · <Kbd>←</Kbd> <Kbd>→</Kbd> step ·{" "}
+              <Kbd>Enter</Kbd> open · <Kbd>Esc</Kbd> release
+            </span>
+            {visibleBoundary !== undefined ? (
+              <span className="font-mono tabular-nums">
+                History ({visibleBoundary}M) | Forecast (
+                {visible.length - visibleBoundary}M)
+              </span>
+            ) : null}
+          </div>
         </div>
         <div className="min-w-0 text-xs @min-[680px]:border-l @min-[680px]:border-border @min-[680px]:pl-3">
           <div className="flex items-center justify-between gap-1 py-1 font-semibold">
             <Button
               variant="ghost"
-              size="xs"
+              size="icon-xs"
               aria-label="Previous month"
               disabled={!index}
               onClick={() => select(index - 1)}
               className="rounded-full"
             >
-              ‹
+              <ChevronLeftIcon className="size-3.5" aria-hidden="true" />
             </Button>
-            {monthLabel(current.month)}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{monthLabel(current.month)}</span>
+              {current.kind ? (
+                <Badge
+                  variant={isHistory ? "secondary" : "info"}
+                  size="xs"
+                  radius="full"
+                >
+                  {isHistory ? "Recorded" : "Forecast"}
+                </Badge>
+              ) : null}
+            </div>
             <Button
               variant="ghost"
-              size="xs"
+              size="icon-xs"
               aria-label="Next month"
               disabled={index === visible.length - 1}
               onClick={() => select(index + 1)}
               className="rounded-full"
             >
-              ›
+              <ChevronRightIcon className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
+          {current.statusLabel ? (
+            <p className="mb-1 text-2xs text-warning-ink">
+              {current.statusLabel}
+            </p>
+          ) : null}
           <dl className="divide-y divide-border">
             {current.details.map(
-              ({ key, label, amount: value, open, color, pattern }) => (
+              ({
+                key,
+                label,
+                provenance,
+                amount: value,
+                tone,
+                open,
+                color,
+                pattern,
+              }) => (
                 <div
                   key={key ?? label}
-                  className="flex justify-between gap-2 py-1"
+                  className="flex items-start justify-between gap-2 py-1"
                 >
-                  <dt>
-                    {color && (
-                      <ChartSwatch
-                        color={color}
-                        pattern={pattern}
-                        className="mr-1"
-                      />
-                    )}
-                    {open ? (
-                      <button
-                        type="button"
-                        className="text-link hover:underline"
-                        onClick={open}
-                      >
-                        {label}
-                      </button>
-                    ) : (
-                      label
-                    )}
+                  <dt className="min-w-0">
+                    <span className="inline-flex items-center">
+                      {color && (
+                        <ChartSwatch
+                          color={color}
+                          pattern={pattern}
+                          className="mr-1.5"
+                        />
+                      )}
+                      {open ? (
+                        <button
+                          type="button"
+                          className="text-left text-link hover:underline focus-visible:rounded-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          onClick={open}
+                        >
+                          {label}
+                        </button>
+                      ) : (
+                        label
+                      )}
+                    </span>
+                    {provenance ? (
+                      <span className="block text-2xs text-muted-foreground">
+                        {provenance}
+                      </span>
+                    ) : null}
                   </dt>
-                  <dd className="font-mono tabular-nums">{amount(value)}</dd>
+                  <dd
+                    className={
+                      tone === "positive"
+                        ? "shrink-0 font-mono text-positive tabular-nums"
+                        : tone === "destructive"
+                          ? "shrink-0 font-mono text-destructive tabular-nums"
+                          : "shrink-0 font-mono tabular-nums"
+                    }
+                  >
+                    {amount(value)}
+                  </dd>
                 </div>
               ),
             )}
             <div className="flex flex-wrap justify-between gap-2 py-1.5">
-              <dt>
+              <dt className="font-medium text-foreground-strong">
                 {current.value === null
                   ? "No entries"
-                  : projection
-                    ? "Outflow"
-                    : "Month net"}
+                  : isHistory
+                    ? "Recorded net"
+                    : projection
+                      ? "Forecast outflow"
+                      : "Month net"}
               </dt>
-              <dd className="font-mono text-base tabular-nums">
+              <dd className="font-mono text-base font-medium text-foreground-strong tabular-nums">
                 {amount(current.value)}
               </dd>
             </div>
@@ -415,12 +634,16 @@ export function MoneyTimeline({
                 </dd>
               </div>
             )}
-            <div className="flex justify-between gap-2 py-1">
-              <dt>{projection ? "Running outflow" : "Running net"}</dt>
-              <dd className="font-mono tabular-nums">
-                {amount(current.running)}
-              </dd>
-            </div>
+            {current.running !== null ? (
+              <div className="flex justify-between gap-2 py-1">
+                <dt>
+                  {projection ? "Running forecast outflow" : "Running net"}
+                </dt>
+                <dd className="font-mono tabular-nums">
+                  {amount(current.running)}
+                </dd>
+              </div>
+            ) : null}
           </dl>
           {current.evidence}
         </div>
@@ -437,10 +660,10 @@ export function MoneyTimeline({
       ) : null}
       {rows && (
         <div className="border-t border-border text-xs">
-          <div className="grid grid-cols-[1fr_1.25fr_1.25fr] px-2 py-1 text-right text-muted-foreground">
+          <div className="grid grid-cols-[1.2fr_1fr_1fr] px-2 py-1 text-right text-muted-foreground">
             <span className="text-left">Month</span>
-            <span>{projection ? "Outflow" : "Net"}</span>
-            <span>{projection ? "Cumulative" : "Running net"}</span>
+            <span>{projection ? "Monthly" : "Net"}</span>
+            <span>{projection ? "Cumulative forecast" : "Running net"}</span>
           </div>
           <div ref={rail} className="relative max-h-48 overflow-y-auto">
             {visible.map((m, i) => (
@@ -450,9 +673,16 @@ export function MoneyTimeline({
                 aria-pressed={i === index}
                 onClick={() => select(i)}
                 onFocus={() => select(i)}
-                className="grid w-full grid-cols-[1fr_1.25fr_1.25fr] border-t border-border px-2 py-1 text-right font-mono tabular-nums hover:bg-muted aria-pressed:bg-info-surface aria-pressed:text-link"
+                className="grid w-full grid-cols-[1.2fr_1fr_1fr] border-t border-border px-2 py-1 text-right font-mono tabular-nums hover:bg-muted aria-pressed:bg-info-surface aria-pressed:text-link"
               >
-                <span className="text-left">{monthLabel(m.month)}</span>
+                <span className="flex items-center gap-1.5 text-left">
+                  <span>{monthLabel(m.month)}</span>
+                  {m.kind ? (
+                    <span className="font-sans text-2xs text-muted-foreground">
+                      {m.kind === "history" ? "hist" : "plan"}
+                    </span>
+                  ) : null}
+                </span>
                 <span>{amount(m.value)}</span>
                 <span>{amount(m.running)}</span>
               </button>
@@ -485,9 +715,14 @@ function TimelineReadout({
   const current = visible[index];
   if (!current) return null;
   const previous = visible[index - 1];
-  const windowTotal = visible.reduce((sum, m) => sum + (m.value ?? 0), 0);
+  const forecastMonths = visible.filter((m) => m.kind === "forecast");
+  const totalPool = forecastMonths.length > 0 ? forecastMonths : visible;
+  const windowTotal = totalPool.reduce((sum, m) => sum + (m.value ?? 0), 0);
+  const sameKind =
+    previous &&
+    (!current.kind || !previous.kind || current.kind === previous.kind);
   const change =
-    current.value !== null && previous?.value != null
+    sameKind && current.value !== null && previous?.value != null
       ? current.value - previous.value
       : null;
   const idleNote = projection ? "projected outflow" : "net";
@@ -497,9 +732,15 @@ function TimelineReadout({
       state={locked ? "locked" : scrubbing ? "scrub" : "idle"}
       status={
         scrubbing
-          ? (locked ? "Locked · " : "Scrub · ") + monthLabel(current.month)
+          ? (locked ? "Pinned · " : "Preview · ") +
+            monthLabel(current.month) +
+            (current.kind === "history"
+              ? " (recorded)"
+              : current.kind === "forecast"
+                ? " (forecast)"
+                : "")
           : projection
-            ? `${visible.length} months`
+            ? `${totalPool.length} forecast months`
             : "Window"
       }
       value={amount(scrubbing ? current.value : windowTotal)}
@@ -519,8 +760,10 @@ function TimelineReadout({
       }
       context={
         scrubbing
-          ? `running ${amount(current.running)}`
-          : "Hover, drag or use the slider to read a month"
+          ? current.running !== null
+            ? `running ${amount(current.running)}`
+            : "recorded history"
+          : "Hover to preview, click to pin, or use ←/→ keys"
       }
       onUnlock={onUnlock}
       action={bridge}

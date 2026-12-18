@@ -1,6 +1,6 @@
 import type { CashFlowProjectionOut } from "@cubby/schemas/cash-flow";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -17,9 +17,10 @@ import {
   LineSwatch,
 } from "~/ui/data-ink/chart-card";
 import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
+import { Picker } from "~/ui/forms/picker";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
-import { MoneyTimeline } from "./money-timeline";
+import { MoneyTimeline, type MoneyMonth } from "./money-timeline";
 
 /** A clicked segment's source: a baseline bucket's Ledger rows or a project. */
 export type CashFlowSegmentTarget =
@@ -29,6 +30,7 @@ export type CashFlowSegmentTarget =
 interface CashFlowPlotSegment {
   key: string;
   label: string;
+  provenance: string;
   /** The bucket's record identity, for its mark; null for a grouped or plain series. */
   mark: { entity: ShortcodeEntity; id: string; emoji: string | null } | null;
   color: string;
@@ -37,6 +39,7 @@ interface CashFlowPlotSegment {
   target: CashFlowSegmentTarget | null;
 }
 
+const HISTORY_COLOR = "var(--chart-remainder)";
 const BASELINE_REGULAR_COLOR = "var(--chart-1)";
 const BASELINE_IRREGULAR_COLOR = "var(--chart-seq-3)";
 const TOP_ENVELOPE_COLORS = [
@@ -53,6 +56,8 @@ const SCENARIO_IN_COLOR = "var(--chart-positive)";
 const CASH_FLOW_NET_COLOR = "var(--foreground-strong)";
 
 const TOP_ENVELOPE_LIMIT = 4;
+
+type HistorySpan = "6" | "12" | "0";
 
 interface PreparedCashFlow {
   /** Compact, scannable series plotted in the stacked bar chart (<= 9 series). */
@@ -139,6 +144,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "baseline:regular",
       label: hasIrregularBaseline ? "Baseline · regular" : "Baseline",
+      provenance: "Trailing 12-month mean (regular categories)",
       mark: null,
       color: BASELINE_REGULAR_COLOR,
       target: null,
@@ -148,6 +154,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "baseline:irregular",
       label: hasRegularBaseline ? "Baseline · irregular" : "Baseline",
+      provenance: "Trailing 12-month mean (<3 active months)",
       mark: null,
       color: BASELINE_IRREGULAR_COLOR,
       target: null,
@@ -157,6 +164,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: `envelope:${env.id}`,
       label: env.name,
+      provenance: "Scheduled project envelope",
       mark: { entity: "project", id: env.id, emoji: env.emoji },
       color: topEnvelopeColorById.get(env.id)!,
       target: { kind: "project", id: env.id },
@@ -166,6 +174,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "envelope:other",
       label: `Other projects (${otherEnvelopes.length})`,
+      provenance: "Remaining scheduled project envelopes",
       mark: null,
       color: OTHER_ENVELOPES_COLOR,
       target: null,
@@ -175,6 +184,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "committed",
       label: "Committed",
+      provenance: "Recorded future expenses (hatched)",
       mark: null,
       color: COMMITTED_COLOR,
       pattern: "hatch",
@@ -185,6 +195,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "committedCredit",
       label: "Committed credits",
+      provenance: "Recorded future refunds/credits (hatched)",
       mark: null,
       color: COMMITTED_CREDIT_COLOR,
       pattern: "hatch",
@@ -195,6 +206,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "scenarioOutflow",
       label: "Scenario outflow",
+      provenance: "Hypothetical URL-only outflow (dotted)",
       mark: null,
       color: SCENARIO_OUT_COLOR,
       pattern: "dots",
@@ -205,6 +217,7 @@ function prepareCashFlowData(
     chartSegments.push({
       key: "scenarioInflow",
       label: "Scenario inflow",
+      provenance: "Hypothetical URL-only inflow (dotted)",
       mark: null,
       color: SCENARIO_IN_COLOR,
       pattern: "dots",
@@ -261,6 +274,9 @@ function prepareCashFlowData(
       segment: {
         key: `baseline:${row.key}`,
         label: row.label,
+        provenance: row.irregular
+          ? "Trailing 12-month irregular baseline"
+          : "Trailing 12-month regular baseline",
         mark: {
           entity: "spendingCategory",
           id: row.key,
@@ -282,6 +298,7 @@ function prepareCashFlowData(
       segment: {
         key: `envelope:${env.id}`,
         label: info.name,
+        provenance: "Scheduled project envelope",
         mark: { entity: "project", id: info.id, emoji: info.emoji },
         color: topEnvelopeColorById.get(env.id) ?? OTHER_ENVELOPES_COLOR,
         target: { kind: "project", id: info.id },
@@ -294,6 +311,7 @@ function prepareCashFlowData(
       segment: {
         key: "committed",
         label: "Committed",
+        provenance: "Recorded future expenses",
         mark: null,
         color: COMMITTED_COLOR,
         pattern: "hatch",
@@ -310,6 +328,7 @@ function prepareCashFlowData(
       segment: {
         key: "committedCredit",
         label: "Committed credits",
+        provenance: "Recorded future refunds/credits",
         mark: null,
         color: COMMITTED_CREDIT_COLOR,
         pattern: "hatch",
@@ -326,6 +345,7 @@ function prepareCashFlowData(
       segment: {
         key: "scenarioOutflow",
         label: "Scenario outflow",
+        provenance: "Hypothetical URL-only outflow",
         mark: null,
         color: SCENARIO_OUT_COLOR,
         pattern: "dots",
@@ -339,6 +359,7 @@ function prepareCashFlowData(
       segment: {
         key: "scenarioInflow",
         label: "Scenario inflow",
+        provenance: "Hypothetical URL-only inflow",
         mark: null,
         color: SCENARIO_IN_COLOR,
         pattern: "dots",
@@ -388,10 +409,10 @@ export function cashFlowBridge(
 }
 
 /**
- * Monthly stacked outflow above the axis (collapsed baseline, top-4 envelopes +
- * Other projects, committed, outflow scenarios), committed credits & inflow
- * scenarios below it (`stackStrategy: "samesign"`), and a native ECharts net
- * line overlaid when scenarios are active.
+ * Recorded history separated from the forward stacked forecast at a labeled
+ * boundary: historical net spend sits to the left; collapsed baseline, top-4
+ * envelopes + Other projects, hatched commitments, dotted URL scenarios, and
+ * the modeled net line sit to the right.
  */
 export function CashFlowChart({
   data,
@@ -406,6 +427,7 @@ export function CashFlowChart({
   showNet: boolean;
 }) {
   const tokens = useChartTokens();
+  const [historySpan, setHistorySpan] = useState<HistorySpan>("6");
 
   const view = useMemo(() => {
     const prepared = prepareCashFlowData(data, showNet);
@@ -413,10 +435,52 @@ export function CashFlowChart({
       prepared.chartSegments.map((segment) => [segment.key, segment]),
     );
     const netColor = tokens.resolveColor(CASH_FLOW_NET_COLOR);
+    const historyColor = tokens.resolveColor(HISTORY_COLOR);
+    const historyCount =
+      historySpan === "0"
+        ? 0
+        : Math.min(Number(historySpan), data.history.months.length);
+    const historySlice =
+      historyCount > 0 ? data.history.months.slice(-historyCount) : [];
 
-    const series: unknown[] = prepared.chartSegments.map((segment) => {
+    const series: unknown[] = [];
+
+    if (historySlice.length > 0) {
+      series.push({
+        id: "recordedHistory",
+        name: "Recorded history",
+        type: "bar",
+        stack: "cash-flow",
+        stackStrategy: "samesign",
+        barMaxWidth: 32,
+        itemStyle: {
+          color: historyColor,
+          borderRadius: [4, 4, 2, 2],
+          borderColor: tokens.card,
+          borderWidth: 1.5,
+        },
+        data: [
+          ...historySlice.map((h) => ({
+            value: h.hasRecordedAmounts ? h.recorded : 0,
+            ...(h.hasUnpricedExpenses
+              ? {
+                  itemStyle: {
+                    ...patternedItemStyle(HISTORY_COLOR, "hatch", tokens),
+                    borderRadius: [4, 4, 2, 2],
+                    borderColor: tokens.card,
+                    borderWidth: 1.5,
+                  },
+                }
+              : {}),
+          })),
+          ...prepared.months.map(() => null),
+        ],
+      });
+    }
+
+    for (const segment of prepared.chartSegments) {
       const style = patternedItemStyle(segment.color, segment.pattern, tokens);
-      return {
+      series.push({
         id: segment.key,
         name: segment.label,
         type: "bar",
@@ -436,9 +500,12 @@ export function CashFlowChart({
           borderColor: tokens.card,
           borderWidth: 1.5,
         },
-        data: prepared.months.map((month) => month.values[segment.key] ?? 0),
-      };
-    });
+        data: [
+          ...historySlice.map(() => null),
+          ...prepared.months.map((month) => month.values[segment.key] ?? 0),
+        ],
+      });
+    }
 
     if (showNet) {
       series.push({
@@ -449,6 +516,7 @@ export function CashFlowChart({
         z: 10,
         symbol: "circle",
         symbolSize: 4,
+        connectNulls: false,
         itemStyle: {
           color: tokens.card,
           borderColor: netColor,
@@ -458,34 +526,78 @@ export function CashFlowChart({
           color: netColor,
           width: 1.5,
         },
-        data: prepared.months.map((month) => month.net),
+        data: [
+          ...historySlice.map(() => null),
+          ...prepared.months.map((month) => month.net),
+        ],
       });
     }
 
+    const historyMonths: MoneyMonth[] = historySlice.map((h) => {
+      const openLedger = () =>
+        onOpen({ kind: "ledger", filter: h.ledgerFilter });
+      return {
+        month: h.month,
+        value: h.hasRecordedAmounts ? h.recorded : null,
+        running: null,
+        kind: "history",
+        statusLabel: h.hasUnpricedExpenses
+          ? "Incomplete · contains unpriced expenses"
+          : !h.hasRecordedAmounts
+            ? "No priced entries recorded"
+            : undefined,
+        primaryOpen: openLedger,
+        details: [
+          {
+            key: `history:${h.month}`,
+            label: "Recorded net spend",
+            provenance:
+              "Observed household expenses (excludes project envelopes)",
+            amount: h.recorded,
+            color: HISTORY_COLOR,
+            pattern: h.hasUnpricedExpenses ? "hatch" : undefined,
+            open: openLedger,
+          },
+        ],
+      };
+    });
+
     let running = 0;
-    const months = data.months.map((m, i) => {
+    const forecastMonths: MoneyMonth[] = data.months.map((m, i) => {
       running += Math.round(m.outflow * 100);
       const values = prepared.months[i]?.values ?? {};
       const commitments = data.commitments.filter((row) => {
         const month = (row.scenarioDate ?? row.date).slice(0, 7);
         return month === m.month || (i === 0 && month < m.month);
       });
+      const scenarioDelta = m.outflow - m.currentPlanOutflow;
       return {
         month: m.month,
         value: m.outflow,
         running: running / 100,
+        kind: "forecast",
         bridge: cashFlowBridge(values, showNet ? m.scenarioInflow : 0),
         details: [
           ...prepared.chartSegments.flatMap((segment) => {
             const amount = values[segment.key];
             if (!amount) return [];
             const target = segment.target;
+            const provenance =
+              segment.key === "committed" && m.committedOverdue > 0
+                ? `${segment.provenance} · includes ${formatCurrency(m.committedOverdue)} overdue`
+                : segment.provenance;
             return [
               {
                 key: segment.key,
                 label: segment.label,
+                provenance,
                 amount:
                   segment.key === "scenarioInflow" ? m.scenarioInflow : amount,
+                tone:
+                  segment.key === "scenarioInflow" ||
+                  segment.key === "committedCredit"
+                    ? ("positive" as const)
+                    : undefined,
                 color: segment.color,
                 pattern: segment.pattern,
                 open: target ? () => onOpen(target) : undefined,
@@ -494,12 +606,36 @@ export function CashFlowChart({
           }),
           ...(showNet
             ? [
-                { label: "Current plan", amount: m.currentPlanOutflow },
                 {
-                  label: "Outflow change",
-                  amount: m.outflow - m.currentPlanOutflow,
+                  key: "__plan__",
+                  label: "Current plan outflow",
+                  provenance: "Without URL scenarios or moves",
+                  amount: m.currentPlanOutflow,
                 },
-                { label: "Modeled net", amount: m.net },
+                {
+                  key: "__delta__",
+                  label: "Scenario delta",
+                  provenance: "Change vs current plan",
+                  amount: scenarioDelta,
+                  tone:
+                    scenarioDelta > 0
+                      ? ("destructive" as const)
+                      : scenarioDelta < 0
+                        ? ("positive" as const)
+                        : undefined,
+                },
+                {
+                  key: "__modeled_net__",
+                  label: "Modeled net",
+                  provenance: "Scenario inflow − forecast outflow",
+                  amount: m.net,
+                  tone:
+                    m.net > 0
+                      ? ("positive" as const)
+                      : m.net < 0
+                        ? ("destructive" as const)
+                        : undefined,
+                },
               ]
             : []),
         ],
@@ -523,6 +659,7 @@ export function CashFlowChart({
         ) : null,
       };
     });
+
     const segmentTotals = new Map<string, number>();
     for (const segment of prepared.chartSegments) {
       segmentTotals.set(
@@ -534,8 +671,15 @@ export function CashFlowChart({
       );
     }
 
-    return { prepared, byKey, series, months, segmentTotals };
-  }, [data, showNet, tokens, onOpen]);
+    return {
+      prepared,
+      byKey,
+      series,
+      months: [...historyMonths, ...forecastMonths],
+      historyCount: historyMonths.length,
+      segmentTotals,
+    };
+  }, [data, showNet, tokens, onOpen, historySpan]);
 
   const firstMonth = data.months[0]?.month;
   const lastMonth = data.months.at(-1)?.month;
@@ -548,27 +692,38 @@ export function CashFlowChart({
     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-2">
       <ChartInlineLegend
         className="pt-0"
-        items={view.prepared.chartSegments.map((segment) => {
-          const rawTotal = view.segmentTotals.get(segment.key) ?? 0;
-          const displayTotal =
-            segment.key === "scenarioInflow" ? Math.abs(rawTotal) : rawTotal;
-          return {
-            key: segment.key,
-            label: (
-              <RecordBucketLabel
-                entity={segment.mark?.entity ?? null}
-                id={segment.mark?.id ?? ""}
-                emoji={segment.mark?.emoji}
-                size={12}
-              >
-                {segment.label}
-              </RecordBucketLabel>
-            ),
-            value: formatCurrency(displayTotal),
-            color: segment.color,
-            pattern: segment.pattern,
-          };
-        })}
+        items={[
+          ...(view.historyCount > 0
+            ? [
+                {
+                  key: "recordedHistory",
+                  label: `Recorded history (${view.historyCount}M)`,
+                  color: HISTORY_COLOR,
+                },
+              ]
+            : []),
+          ...view.prepared.chartSegments.map((segment) => {
+            const rawTotal = view.segmentTotals.get(segment.key) ?? 0;
+            const displayTotal =
+              segment.key === "scenarioInflow" ? Math.abs(rawTotal) : rawTotal;
+            return {
+              key: segment.key,
+              label: (
+                <RecordBucketLabel
+                  entity={segment.mark?.entity ?? null}
+                  id={segment.mark?.id ?? ""}
+                  emoji={segment.mark?.emoji}
+                  size={12}
+                >
+                  {segment.label}
+                </RecordBucketLabel>
+              ),
+              value: formatCurrency(displayTotal),
+              color: segment.color,
+              pattern: segment.pattern,
+            };
+          }),
+        ]}
       />
       {showNet ? (
         <span className="inline-flex items-center gap-1.5 text-xs">
@@ -594,8 +749,28 @@ export function CashFlowChart({
       )}
       meta={
         showNet
-          ? "Modeled net · solid line shows inflow minus outflow · inflows and credits plot below $0"
-          : "Projected outflow · outflows appear above $0 · credits appear below $0"
+          ? "Recorded history left of boundary · forecast right · inflows & credits plot below $0"
+          : "Recorded history left of boundary · projected outflow right · credits plot below $0"
+      }
+      actions={
+        data.history.months.length > 0 ? (
+          <Picker
+            mode="segmented"
+            compact
+            label="Recorded history shown"
+            value={historySpan}
+            onValueChange={(next) => {
+              if (next === "6" || next === "12" || next === "0") {
+                setHistorySpan(next);
+              }
+            }}
+            options={[
+              { value: "6", label: "6M hist" },
+              { value: "12", label: "12M hist" },
+              { value: "0", label: "Forecast only" },
+            ]}
+          />
+        ) : undefined
       }
       legend={
         legend != null ? (
@@ -627,7 +802,20 @@ export function CashFlowChart({
       <MoneyTimeline
         months={view.months}
         projection={view.series}
+        boundaryIndex={view.historyCount > 0 ? view.historyCount : undefined}
+        boundaryLabel="Forecast →"
+        defaultIndex={view.historyCount}
         onClick={(event) => {
+          if (event.seriesId === "recordedHistory") {
+            const month =
+              typeof event.dataIndex === "number"
+                ? data.history.months
+                    .slice(-view.historyCount)
+                    .at(event.dataIndex)
+                : undefined;
+            if (month) onOpen({ kind: "ledger", filter: month.ledgerFilter });
+            return;
+          }
           const segment = event.seriesId
             ? view.byKey.get(event.seriesId)
             : undefined;
