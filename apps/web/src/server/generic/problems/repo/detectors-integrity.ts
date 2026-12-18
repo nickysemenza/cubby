@@ -898,7 +898,37 @@ export async function findUnsettledOrdersWithBankDuplicates(
     purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
   );
   const result = await getDb(db).execute<UnsettledOrderBankDuplicateRow>(sql`
-    WITH unsettled_orders AS (
+    WITH accepted_purchase_ids AS MATERIALIZED (
+      SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
+      FROM "SourceOrderObservation" o
+      LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+      WHERE o."purchaseId" IS NOT NULL
+      UNION
+      SELECT DISTINCT coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS purchase_id
+      FROM "Decision" reimport
+      LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+      WHERE reimport.channel = ${decisionChannel.enum.assignment}
+        AND reimport.field = 'reimport-purchase'
+        AND reimport.kind = ${decisionKind.enum.set}
+        AND reimport.value->>'observationId' IS NOT NULL
+    ),
+    settled_purchase_totals AS MATERIALIZED (
+      SELECT
+        fta."purchaseId" AS purchase_id,
+        bool_or(ft.status <> ${financialTransactionStatus.enum.void}) AS has_non_void,
+        coalesce(
+          sum(fta."amountMinor") FILTER (WHERE ft.status = ${financialTransactionStatus.enum.posted}),
+          0
+        )::bigint AS posted_minor
+      FROM "FinancialTransactionAllocation" fta
+      JOIN "FinancialTransaction" ft
+        ON ft.id = fta."transactionId"
+       AND ${notDeleted("ft")}
+       AND ft.kind IN (${settlementKindsSql})
+      WHERE ${notDeleted("fta")}
+      GROUP BY fta."purchaseId"
+    ),
+    unsettled_orders AS (
       SELECT
         p.id,
         p.shortcode,
@@ -914,37 +944,14 @@ export async function findUnsettledOrdersWithBankDuplicates(
       FROM "Purchase" p
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      LEFT JOIN accepted_purchase_ids ap ON ap.purchase_id = p.id
+      LEFT JOIN settled_purchase_totals spt ON spt.purchase_id = p.id
       JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
       WHERE ${notDeleted("p")}
         AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
         AND p.date IS NOT NULL
-        AND (
-          p."orderId" IS NOT NULL
-          OR EXISTS (
-            SELECT 1 FROM "SourceOrderObservation" o
-            LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
-            WHERE coalesce(owner."mergedIntoId", o."purchaseId") = p.id
-          )
-          OR EXISTS (
-            SELECT 1 FROM "Decision" reimport
-            LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
-            WHERE reimport.channel = ${decisionChannel.enum.assignment}
-              AND reimport.field = 'reimport-purchase'
-              AND reimport.kind = ${decisionKind.enum.set}
-              AND reimport.value->>'observationId' IS NOT NULL
-              AND coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) = p.id
-          )
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM "FinancialTransactionAllocation" fta
-          JOIN "FinancialTransaction" ft
-            ON ft.id = fta."transactionId"
-           AND ${notDeleted("ft")}
-           AND ft.status <> ${financialTransactionStatus.enum.void}
-           AND ft.kind IN (${settlementKindsSql})
-          WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
-        )
+        AND (p."orderId" IS NOT NULL OR ap.purchase_id IS NOT NULL)
+        AND NOT coalesce(spt.has_non_void, false)
       GROUP BY p.id, p.shortcode, p."vendorId", v.shortcode, v.name, p.date, p."purchaserOverrideId", va."ledgerPartyId", p."statedTotalMinor"
       HAVING bool_or(e."lineBasis" = ${expenseLineBasisSchema.enum.item_line})
     ),
@@ -955,38 +962,18 @@ export async function findUnsettledOrdersWithBankDuplicates(
         p."vendorId",
         p.date,
         coalesce(p."purchaserOverrideId", va."ledgerPartyId") AS effective_purchaser_id,
-        (
-          SELECT sum(fta."amountMinor")::bigint
-          FROM "FinancialTransactionAllocation" fta
-          JOIN "FinancialTransaction" ft
-            ON ft.id = fta."transactionId"
-           AND ${notDeleted("ft")}
-           AND ft.status = ${financialTransactionStatus.enum.posted}
-           AND ft.kind IN (${settlementKindsSql})
-          WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
-        ) AS bank_minor
+        spt.posted_minor AS bank_minor
       FROM "Purchase" p
+      JOIN settled_purchase_totals spt ON spt.purchase_id = p.id AND spt.posted_minor > 0
       LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      LEFT JOIN accepted_purchase_ids ap ON ap.purchase_id = p.id
       JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
       WHERE ${notDeleted("p")}
         AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
         AND p."orderId" IS NULL
         AND p.date IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM "SourceOrderObservation" o
-          LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
-          WHERE coalesce(owner."mergedIntoId", o."purchaseId") = p.id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "Decision" reimport
-          LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
-          WHERE reimport.channel = ${decisionChannel.enum.assignment}
-            AND reimport.field = 'reimport-purchase'
-            AND reimport.kind = ${decisionKind.enum.set}
-            AND reimport.value->>'observationId' IS NOT NULL
-            AND coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) = p.id
-        )
-      GROUP BY p.id, p.shortcode, p."vendorId", p.date, p."purchaserOverrideId", va."ledgerPartyId"
+        AND ap.purchase_id IS NULL
+      GROUP BY p.id, p.shortcode, p."vendorId", p.date, p."purchaserOverrideId", va."ledgerPartyId", spt.posted_minor
       HAVING count(e.id) = 1
          AND bool_and(e."lineBasis" = ${expenseLineBasisSchema.enum.allocation} AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor})
     ),
