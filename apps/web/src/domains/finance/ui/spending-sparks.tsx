@@ -101,7 +101,7 @@ export function SparkTrend({
       describe={(i) =>
         (data.buckets[i]?.label ?? "") +
         ", " +
-        (entry.values[i] == null ? "no spend" : format(entry.values[i]!)) +
+        (entry.values[i] == null ? "no spend" : format(entry.values[i])) +
         (data.buckets[i]?.isPartial ? " · partial" : "")
       }
       formatValue={format}

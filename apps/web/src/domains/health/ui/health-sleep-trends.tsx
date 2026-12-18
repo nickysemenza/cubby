@@ -70,7 +70,7 @@ function VitalSpark({
         describe={(i) =>
           (buckets[i]?.label ?? "") +
           ", " +
-          (series.values[i] == null ? "no reading" : format(series.values[i]!))
+          (series.values[i] == null ? "no reading" : format(series.values[i]))
         }
         formatValue={format}
       />

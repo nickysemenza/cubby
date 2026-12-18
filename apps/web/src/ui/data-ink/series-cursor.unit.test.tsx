@@ -25,6 +25,7 @@ function Row({ name, periods }: { name: string; periods: readonly string[] }) {
           selection,
           spacing: "bars",
         })}
+        type="button"
       />
       <output data-testid={name}>
         {selection.cursor

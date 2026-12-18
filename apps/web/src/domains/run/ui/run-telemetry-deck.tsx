@@ -620,13 +620,14 @@ function useDeckTelemetry(
     [data.run?.operations],
   );
   const usageTimeline = data.aiUsage.data?.timeline;
+  const phases = data.run?.health.phases;
+  const endedAt = data.run?.endedAt;
   const clock = useMemo(() => {
-    const phases = data.run?.health.phases ?? [];
     const start = Math.min(
       runStartMs,
-      ...phases.map((phase) => Date.parse(phase.startedAt)),
+      ...(phases ?? []).map((phase) => Date.parse(phase.startedAt)),
     );
-    const closed = data.run?.endedAt ? Date.parse(data.run.endedAt) : data.now;
+    const closed = endedAt ? Date.parse(endedAt) : data.now;
     const end = Math.max(
       start + 1,
       closed,
@@ -634,14 +635,7 @@ function useDeckTelemetry(
       usageTimeline?.at(-1)?.atMs ?? start,
     );
     return { start, end };
-  }, [
-    runStartMs,
-    data.run?.health.phases,
-    data.run?.endedAt,
-    data.now,
-    operations,
-    usageTimeline,
-  ]);
+  }, [runStartMs, phases, endedAt, data.now, operations, usageTimeline]);
   const samples = useMemo(
     () =>
       telemetrySamples(clock, usageTimeline, operations, data.waterfallMarkers),

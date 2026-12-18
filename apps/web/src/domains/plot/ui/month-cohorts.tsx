@@ -65,7 +65,7 @@ export function CohortSpark({
       describe={(i) =>
         monthLabel(recentMonths[i] ?? "") +
         ", " +
-        (recent[i] == null ? "none" : format(recent[i]!)) +
+        (recent[i] == null ? "none" : format(recent[i])) +
         (recentMonths[i] === through ? " · so far" : "")
       }
       formatValue={format}
@@ -121,7 +121,7 @@ export function CohortBars({
         </span>
         <span>
           <span className="text-foreground">
-            {at < 0 ? total : values[at] == null ? "none" : format(values[at]!)}
+            {at < 0 ? total : values[at] == null ? "none" : format(values[at])}
           </span>
           {extra ? ` · ${extra}` : ""}
         </span>
@@ -137,7 +137,7 @@ export function CohortBars({
         describe={(i) =>
           monthLabel(months[i] ?? "") +
           ", " +
-          (values[i] == null ? "none" : format(values[i]!)) +
+          (values[i] == null ? "none" : format(values[i])) +
           (detail?.(i) ? ", " + detail(i) : "") +
           (months[i] === through ? " · so far" : "")
         }

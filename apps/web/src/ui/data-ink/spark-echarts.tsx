@@ -131,6 +131,7 @@ function ScrubFrame({
             ? "bars"
             : (fraction) => Math.round(fraction * last),
       })}
+      type="button"
       data-slot="spark-scrub"
       className={cn(
         "inline-flex shrink-0 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring",
