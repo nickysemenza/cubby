@@ -1533,25 +1533,10 @@ async function loadVendorAccountContextPurchases(
     .orderBy(asc(ranked.position))
     .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
   const first = rows[0];
-  const accountRevision = await sha256Hex(
-    JSON.stringify([
-      vendorAccountId,
-      reconciliation,
-      orderNumbers,
-      first?.digest,
-    ]),
-  );
-  if (
-    (afterPurchase && !first?.anchor) ||
-    (selection.accountRevision && selection.accountRevision !== accountRevision)
-  )
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "The account page changed. Restart from the first page.",
-    );
   return {
     rows,
-    accountRevision,
+    anchor: first?.anchor,
+    digest: first?.digest,
     totalPurchases: first?.total ?? 0,
     purchaseOffset: first?.anchor ?? 0,
   };
@@ -1571,27 +1556,46 @@ async function loadAccountRepairContextBranch(
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
   const { orderNumbers } = selection;
-  const [[vendorRow], { rows: accountPage, ...progress }] = await Promise.all([
-    q
-      .select({
-        shortcode: vendor.shortcode,
-        name: vendor.name,
-        orderEvidence: vendor.orderEvidence,
-        ...accountSiteColumns,
-      })
-      .from(vendor)
-      .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
-      .limit(1),
-    loadVendorAccountContextPurchases(
-      db,
-      member,
+  const [[vendorRow], { rows: accountPage, anchor, digest, ...progress }] =
+    await Promise.all([
+      q
+        .select({
+          shortcode: vendor.shortcode,
+          name: vendor.name,
+          orderEvidence: vendor.orderEvidence,
+          ...accountSiteColumns,
+        })
+        .from(vendor)
+        .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
+        .limit(1),
+      loadVendorAccountContextPurchases(
+        db,
+        member,
+        vendorAccountId,
+        vendorId,
+        selection,
+        input.focusPurchaseShortcodes,
+        input.reconciliation,
+      ),
+    ]);
+  const orderEvidence = vendorRow?.orderEvidence ?? null;
+  const accountRevision = await sha256Hex(
+    JSON.stringify([
       vendorAccountId,
-      vendorId,
-      selection,
-      input.focusPurchaseShortcodes,
       input.reconciliation,
-    ),
-  ]);
+      orderNumbers,
+      digest,
+      orderEvidence,
+    ]),
+  );
+  if (
+    (selection.afterPurchase && !anchor) ||
+    (selection.accountRevision && selection.accountRevision !== accountRevision)
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The account page changed. Restart from the first page.",
+    );
   const { byPurchase: locatorByPurchase, destinations } =
     await repairOrderPages(
       db,
@@ -1649,7 +1653,7 @@ async function loadAccountRepairContextBranch(
     return {
       ...row,
       gaps: computePurchaseGaps({
-        orderEvidence: vendorRow?.orderEvidence ?? null,
+        orderEvidence,
         orderId: row.orderId ?? null,
         orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
@@ -1665,6 +1669,7 @@ async function loadAccountRepairContextBranch(
 
   return {
     targetKind: "vendor_account",
+    orderEvidence,
     mode: input.mode,
     ...(input.reconciliation && { reconciliation: input.reconciliation }),
     purchase: null,
@@ -1675,6 +1680,7 @@ async function loadAccountRepairContextBranch(
       vendorWebsite,
       savedOrderUrls,
       ...progress,
+      accountRevision,
       knownOrderIds: index.knownOrderIds,
       ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,
@@ -1856,6 +1862,7 @@ export async function loadSavedOrderContext(
   return {
     targetKind: "purchase",
     mode: options.mode,
+    orderEvidence: vendorRow?.orderEvidence ?? null,
     ...(options.reconciliation && { reconciliation: options.reconciliation }),
     purchase: {
       id: purchaseRow.id,

@@ -1846,6 +1846,7 @@ describe("non-agent host service authority", () => {
           purchase: z.object({ gaps: z.array(z.string()) }),
         })
         .parse(result.structuredContent);
+      expect(result.structuredContent).toMatchObject({ orderEvidence });
       expect(purchase.gaps.includes("missing_order_url")).toBe(
         orderEvidence === "online_account",
       );
@@ -2310,8 +2311,25 @@ describe("non-agent host service authority", () => {
       knownOrderIds: ["BOOK-0"],
       nextAfterPurchase: null,
     });
+    await getDb(ctx.db)
+      .update(vendorTable)
+      .set({ orderEvidence: "receipt_only" })
+      .where(eq(vendorTable.id, vendor.id));
+    expect((await page(next)).isError).toBe(true);
+    const receiptPage = await page();
+    expect(receiptPage.structuredContent).toMatchObject({
+      orderEvidence: "receipt_only",
+    });
+    const receiptNext = z
+      .object({
+        nextSelection: z.object({
+          afterPurchase: z.string(),
+          accountRevision: z.string(),
+        }),
+      })
+      .parse(receiptPage.structuredContent).nextSelection;
     await add(26);
-    const stale = await page(next);
+    const stale = await page(receiptNext);
     expect(stale.isError).toBe(true);
     expect(JSON.stringify(stale.content)).toContain(
       "Restart from the first page",

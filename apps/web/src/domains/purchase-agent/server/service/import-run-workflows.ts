@@ -93,7 +93,12 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      Use \`url\` for full detail when a preview is insufficient. Stop on challenges.
      Cite each Expense reference and check the observed
      variant independently. A saved link alone does not verify an image.
-   - If the target has no URL, call \`ask_member\` with \`kind: "missing_url"\`.
+   - Follow the vendor’s orderEvidence policy. For receipt_only, use receipts
+     and report any remaining gap without asking for an order URL or login.
+     For not_expected, skip missing order IDs and links. A null policy leaves
+     online history unknown. Use saved links when relevant. A vendor homepage
+     alone does not establish an order history.
+   - Only when a needed online source is established but lacks a URL, call \`ask_member\` with \`kind: "missing_url"\`.
    - Keep observations focused (budget: ${BROWSER_COMMAND_MAX_OBSERVATIONS} max; 1–5 is usually plenty).
 4. Before proposing ANY staged cover image (\`attach_product_cover\` or
    \`createProduct.stagedMediaKey\`), call \`verify_staged_image\` (Clef vision)
@@ -113,8 +118,8 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        in \`findings\` and optionally propose \`note_financial_discrepancy\` (never
        silently alter financial spend).
    - **\`vendor_account\`**:
-     - Navigate to the store's Orders / Order History page (ask member to sign
-       in if needed).
+     - For online_account or an evidenced history, inspect the Orders page
+       (ask the member to sign in if needed).
      - For each history page, pass its printed order numbers together in \`orderNumbers\`
        to \`inspect_target_purchase\`. Keep the same filter through both cursors.
        A filtered page cannot prove absence or complete an account scan.
