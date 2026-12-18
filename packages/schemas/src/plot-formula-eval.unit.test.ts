@@ -14,7 +14,7 @@ import {
 function makeSeries(
   overrides: Partial<PlotFormulaSourceSeries> & {
     requestId: string;
-    values: (number | null)[];
+    values: readonly (number | null)[];
   },
 ): PlotFormulaSourceSeries {
   return {
