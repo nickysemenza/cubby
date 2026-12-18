@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { TEST_CHART_TOKENS as tokens } from "./chart-tokens.fixtures";
 import {
   bulletBarOption,
   bulletMax,
@@ -9,7 +10,6 @@ import {
   sparkLineOption,
   trendColor,
 } from "./spark-options";
-import { TEST_CHART_TOKENS as tokens } from "./test-chart-tokens";
 
 type AnySeries = Record<string, unknown> & { id?: string; data?: unknown[] };
 

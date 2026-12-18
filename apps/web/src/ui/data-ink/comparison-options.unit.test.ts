@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { TEST_CHART_TOKENS as tokens } from "./chart-tokens.fixtures";
 import {
   rankMovers,
   signed,
@@ -9,7 +10,6 @@ import {
   waterfallBars,
   waterfallOption,
 } from "./comparison-options";
-import { TEST_CHART_TOKENS as tokens } from "./test-chart-tokens";
 
 const fmt = (value: number) => "$" + value;
 

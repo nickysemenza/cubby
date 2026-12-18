@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { TEST_CHART_TOKENS as tokens } from "~/ui/data-ink/test-chart-tokens";
+import { TEST_CHART_TOKENS as tokens } from "~/ui/data-ink/chart-tokens.fixtures";
 
 import {
   bandSeries,
