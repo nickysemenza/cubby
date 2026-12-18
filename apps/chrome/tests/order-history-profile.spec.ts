@@ -10,9 +10,11 @@ import {
   ACCOUNT,
   connect,
   fireAlarm,
+  FIRST_ORDER,
   launch,
   LIST_URL,
   orderList,
+  orderPage,
   ORDERS,
   popupFor,
   visit,
@@ -501,6 +503,246 @@ for (const [site, route, menu, path, id] of [
         ],
         ["evidencePause:" + grant + ":" + newDigest]: false,
       });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  test(`existing ${site} grant converts explicitly via Use this order history`, async () => {
+    const harness = await launch("consented");
+    try {
+      const origin = "https://www." + site + ".com";
+      const url = origin + route;
+      const siblingUrl = "https://orders." + site + ".com" + route;
+      const detailUrl = origin + "/orders/" + FIRST_ORDER;
+      const listHtml = await orderList(Object.keys(ORDERS));
+      const detailHtml = await orderPage(FIRST_ORDER);
+      const withAccount = (html: string, accountId: string) =>
+        html.replace(
+          "<main>",
+          `<nav id="${menu}"><a href="${path}${accountId}">Profile</a></nav><main>`,
+        );
+      await harness.serve(url, withAccount(listHtml, id + "X"));
+      await harness.serve(url + "?page=2", withAccount(listHtml, id));
+      await harness.serve(detailUrl, withAccount(detailHtml, id));
+      await harness.serve(siblingUrl, withAccount(listHtml, id));
+
+      const options = await connect(harness);
+      const grant = harness.mock.config.grant.id;
+      const digest = await sha256Hex(site + ":" + id);
+      const key = site + ":" + grant;
+      const pause = "evidencePause:" + grant + ":" + digest;
+      const profiles = "orderHistoryProfiles:" + grant;
+      let newDigest = digest;
+      const stored = () =>
+        harness.worker.evaluate(
+          async (keys) => chrome.storage.local.get(keys),
+          [key, pause, profiles, "evidencePause:" + grant + ":" + newDigest],
+        );
+      await harness.worker.evaluate(
+        async (values) => chrome.storage.local.set(values),
+        { [key]: digest, [pause]: true },
+      );
+
+      const section = options.locator("#order-history-profiles");
+      const status = section.getByRole("status");
+      const anyUseHistory = section.getByRole("button", {
+        name: "Use this order history",
+      });
+      const history = await visit(harness, url);
+      const openSettings = async () => {
+        await popupFor(options, history);
+        await expect(options.locator("#page-state")).toHaveText(
+          "No matching record in Cubby.",
+        );
+        await options.locator("#settings > summary").click();
+      };
+
+      // Without trusted Cubby account context, explicit conversion is hidden.
+      await openSettings();
+      await expect(section).toContainText("Saved sign-in");
+      await expect(anyUseHistory).toHaveCount(0);
+
+      const accountContext = {
+        vendorAccount: {
+          shortcode: shopAccount.vendorAccountId,
+          vendorName: shopAccount.vendorName,
+        },
+      };
+      harness.mock.contexts.set(origin + "/", accountContext);
+      harness.mock.contexts.set(
+        new URL(siblingUrl).origin + "/",
+        accountContext,
+      );
+
+      // Query string on the order history URL is not eligible.
+      await history.goto(url + "?page=2");
+      await openSettings();
+      await expect(section).toContainText("Saved sign-in");
+      await expect(anyUseHistory).toHaveCount(0);
+
+      // A single-order page on the exact origin is not an order history page.
+      await history.goto(detailUrl);
+      await openSettings();
+      await expect(section).toContainText("Saved sign-in");
+      await expect(anyUseHistory).toHaveCount(0);
+
+      // A query-free order history page on a sibling origin is not exact origin.
+      await history.goto(siblingUrl);
+      await openSettings();
+      await expect(
+        section.getByRole("button", {
+          name: "Enable checks for this account",
+        }),
+      ).toBeVisible();
+      await expect(anyUseHistory).toHaveCount(0);
+
+      await history.goto(url);
+      await openSettings();
+      const savedRow = section
+        .locator("#order-history-controls > .actions")
+        .filter({ hasText: "Saved sign-in" });
+      const useHistory = savedRow.getByRole("button", {
+        name: "Use this order history",
+      });
+      await expect(savedRow).toContainText("Order checks paused");
+      await expect(useHistory).toBeVisible();
+
+      // Refuse conversion when signed into another store account.
+      await useHistory.click();
+      await expect(status).toHaveText(
+        "Sign in to the original store account to resume.",
+      );
+      expect(await stored()).toEqual({ [key]: digest, [pause]: true });
+
+      // Switch to the original account; on rolling redesign expose the new
+      // origin-bound marker alongside the old marker.
+      await history
+        .locator("#" + menu + " a")
+        .evaluate((a, href) => a.setAttribute("href", href), path + id);
+      if (site === "ebay") {
+        await history.evaluate((accountId) => {
+          const nav = document.createElement("nav");
+          nav.setAttribute("aria-label", "My account");
+          nav.dataset.accountId = accountId;
+          nav.innerHTML = `<a rel="me" href="/members/${accountId}">Profile</a>`;
+          document.body.prepend(nav);
+        }, id);
+        newDigest = await sha256Hex(JSON.stringify([origin, "/members/" + id]));
+        expect(newDigest).not.toBe(digest);
+      }
+
+      // Refuse conversion when server context changed after the popup opened.
+      harness.mock.contexts.set(origin + "/", { vendorAccount: null });
+      await useHistory.click();
+      await expect(status).toHaveText(
+        "The Cubby account for this store could not be verified.",
+      );
+      expect(await stored()).toEqual({ [key]: digest, [pause]: true });
+      harness.mock.contexts.set(origin + "/", accountContext);
+
+      const retiredUseHistory = await useHistory.elementHandle();
+      await useHistory.click();
+      await expect(status).toHaveText(
+        "Order history saved. Your pause setting is unchanged.",
+      );
+      const expectedProfile = {
+        vendorAccount: shopAccount.vendorAccountId,
+        historyUrl: url,
+        accountIdentityDigest: digest,
+      };
+      await expect.poll(stored).toEqual({
+        [key]: null,
+        [pause]: true,
+        [profiles]: [expectedProfile],
+      });
+      await expect
+        .poll(() => retiredUseHistory.evaluate((node) => node.isConnected))
+        .toBe(false);
+      expect(
+        await retiredUseHistory.evaluate((node) => node.matches(":disabled")),
+      ).toBe(true);
+      await expect(
+        section.locator("#order-history-controls > .actions"),
+      ).toHaveCount(1);
+      await expect(section).not.toContainText("Saved sign-in");
+      await expect(anyUseHistory).toHaveCount(0);
+      await expect(
+        section.getByRole("button", { name: "Add another account" }),
+      ).toHaveCount(0);
+      await expect(
+        section.getByRole("button", {
+          name: "Enable checks for this account",
+        }),
+      ).toHaveCount(0);
+      await expect(
+        section.getByRole("link", {
+          name: shopAccount.vendorName + " order history",
+        }),
+      ).toHaveAttribute("href", url);
+      await expect(section).toContainText("Order checks paused");
+      await expect(
+        section.getByRole("button", { name: "Check this account" }),
+      ).toHaveCount(0);
+
+      await openSettings();
+      await expect(anyUseHistory).toHaveCount(0);
+      // Verify resume of the migrated profile: refuse wrong account, then resume.
+      const verify = section.getByRole("button", {
+        name: "Verify this account",
+      });
+      await expect(verify).toBeVisible();
+      await history
+        .locator("#" + menu + " a")
+        .evaluate((a, href) => a.setAttribute("href", href), path + id + "X");
+      await verify.click();
+      await expect(status).toHaveText(
+        "Sign in to the original store account to resume.",
+      );
+      expect(await stored()).toEqual({
+        [key]: null,
+        [pause]: true,
+        [profiles]: [expectedProfile],
+      });
+      await history
+        .locator("#" + menu + " a")
+        .evaluate((a, href) => a.setAttribute("href", href), path + id);
+      await verify.click();
+      await expect(status).toHaveText("Account verified for eligible checks.");
+      await expect.poll(stored).toEqual({
+        [key]: null,
+        [pause]: false,
+        [profiles]: [expectedProfile],
+      });
+      await expect(section).not.toContainText("Order checks paused");
+      await expect(verify).toHaveCount(0);
+      await expect(
+        section.getByRole("button", { name: "Check this account" }),
+      ).toBeVisible();
+      // The next discovery uses the selected history, without sending
+      // its path or offering the previous order-number route in parallel.
+      harness.mock.setEvidence(() => ({
+        action: "claim",
+        version: 1,
+        claim: null,
+      }));
+      await options.evaluate(
+        (grantId) => chrome.runtime.sendMessage({ type: "check-now", grantId }),
+        grant,
+      );
+      const body = harness.mock.callsTo("commands/next").at(-1)?.body;
+      expect(body).toMatchObject({
+        histories: [
+          {
+            vendorAccount: shopAccount.vendorAccountId,
+            accountIdentityDigest: digest,
+            history: { origin, key: await sha256Hex(url) },
+          },
+        ],
+        evidence: { action: "claim" },
+      });
+      expect(body).not.toHaveProperty("evidence." + site + "Profile");
+      expect(JSON.stringify(body)).not.toContain(url);
     } finally {
       await harness.cleanup();
     }

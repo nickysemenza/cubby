@@ -1,6 +1,7 @@
 import {
   browserCarrierOrigins,
   parcelCarrierName,
+  previousProfileSites,
   browserHistoryProfile,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-repair";
@@ -37,6 +38,7 @@ import {
 import {
   BROAD_ORIGINS,
   carrierEligibility,
+  orderCheckAccess,
   hasBroadAccess,
   hasHostPermission,
   isConfigFresh,
@@ -58,10 +60,10 @@ import {
   type ExtensionState,
   type SessionState,
   verificationTabs,
-  evidencePaused,
   resumeCarrierChecks,
   consumeVerificationTab,
   orderEnrollments,
+  evidencePaused,
   type OrderEnrollment,
   updateOrderHistoryProfile,
   carrierSites,
@@ -983,9 +985,13 @@ async function proveOrderHistory(
     message.textContent = changed;
     return;
   }
+  const replace =
+    existing && "site" in existing && "vendorAccount" in target
+      ? existing
+      : undefined;
   const proofRequest = {
     kind: "enroll_order" as const,
-    ...(existing
+    ...(existing && !replace
       ? { accountIdentityDigest: existing.accountIdentityDigest }
       : {}),
   };
@@ -1006,13 +1012,22 @@ async function proveOrderHistory(
     return;
   }
   const { identity: accountIdentityDigest, previousIdentity } = proof.result;
-  if (existing && existing.accountIdentityDigest !== accountIdentityDigest) {
+  if (
+    existing &&
+    existing.accountIdentityDigest !== accountIdentityDigest &&
+    !(replace && previousIdentity === existing.accountIdentityDigest)
+  ) {
     message.textContent = "Sign in to the original store account to resume.";
     return;
   }
   const profile =
-    existing ??
-    browserHistoryProfile.safeParse({ ...target, accountIdentityDigest }).data;
+    existing && !replace
+      ? existing
+      : browserHistoryProfile.safeParse({
+          ...target,
+          accountIdentityDigest:
+            replace?.accountIdentityDigest ?? accountIdentityDigest,
+        }).data;
   if (!profile) {
     message.textContent = changed;
     return;
@@ -1046,7 +1061,7 @@ async function proveOrderHistory(
   const outcome = await updateOrderHistoryProfile(
     grantId,
     profile,
-    existing ? "resume" : "enroll",
+    existing && !replace ? "resume" : "enroll",
     async (current) => {
       if (!proof?.documentId || !(await unchanged(current))) return false;
       // Hydration can switch accounts without changing the active tab or URL.
@@ -1064,12 +1079,16 @@ async function proveOrderHistory(
         (await unchanged(await readState()))
       );
     },
-    previousIdentity,
+    replace ? accountIdentityDigest : previousIdentity,
+    replace,
   );
   message.textContent = {
-    updated: existing
-      ? "Account verified for eligible checks."
-      : "Order checks enabled.",
+    busy: "A check is in progress. Try again when it finishes.",
+    updated: replace
+      ? "Order history saved. Your pause setting is unchanged."
+      : existing
+        ? "Account verified for eligible checks."
+        : "Order checks enabled.",
     enrolled: "This account is already enrolled.",
     limit: "You can enable checks for up to 20 accounts.",
     changed,
@@ -1090,10 +1109,16 @@ async function renderOrderHistoryControls(
     return;
   }
   const profiles = await orderEnrollments(grantId);
-  const paused = await Promise.all(
-    profiles.map((profile) =>
-      evidencePaused(grantId, profile.accountIdentityDigest),
-    ),
+  const access = await Promise.all(
+    profiles.map(async (profile) => {
+      const status = await orderCheckAccess(grantId, state, profile);
+      // Revoking host access must not hide a saved pause or prevent a new one.
+      const paused =
+        status === "verification_paused" ||
+        (status !== "eligible" &&
+          (await evidencePaused(grantId, profile.accountIdentityDigest)));
+      return { status, paused };
+    }),
   );
   if (signal.aborted) return;
   const list = byId("order-history-controls");
@@ -1179,9 +1204,37 @@ async function renderOrderHistoryControls(
         ),
       );
     }
-    if (paused[index]) {
+    if (
+      previous &&
+      target &&
+      trustedInfo &&
+      new URL(target.historyUrl).origin === profile.origin &&
+      !profiles.some(
+        (entry) =>
+          "vendorAccount" in entry &&
+          entry.vendorAccount === target.vendorAccount,
+      )
+    ) {
+      row.append(
+        button("Use this order history", () =>
+          proveOrderHistory(trustedInfo, grantId, target, profile),
+        ),
+      );
+    }
+    const status = access[index]?.status;
+    if (status === "denied" || status === "permission_missing") {
+      row.append(
+        element("span", {
+          text:
+            status === "denied"
+              ? "This site is blocked in Capture settings."
+              : "Allow site access in Chrome to check this account.",
+        }),
+      );
+    }
+    if (access[index]?.paused) {
       row.append(element("span", { text: "Order checks paused" }));
-      if (previous) {
+      if (previous && status === "verification_paused") {
         row.append(
           button("Verify this account", async () => {
             if (!info || URL.parse(info.url)?.origin !== profile.origin) {
@@ -1199,6 +1252,8 @@ async function renderOrderHistoryControls(
         );
       } else if (
         info &&
+        !previous &&
+        status === "verification_paused" &&
         target?.historyUrl === profile.historyUrl &&
         target.vendorAccount === profile.vendorAccount
       ) {
@@ -1209,7 +1264,7 @@ async function renderOrderHistoryControls(
         );
       }
     } else {
-      if (!previous && ready) {
+      if (!previous && ready && status === "eligible") {
         row.append(
           button("Check this account", async () => {
             const status = byId("order-history-message");
@@ -6147,6 +6202,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
         (key) =>
           ["connection", "config", "paused", "activity"].includes(key) ||
           key.startsWith("orderHistoryProfiles:") ||
+          previousProfileSites.some((site) => key.startsWith(site + ":")) ||
           key.startsWith("parcelReview:") ||
           key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),

@@ -34,6 +34,7 @@ import {
   writeConfig,
   type CachedConfig,
   type Connection,
+  type OrderEnrollment,
   type ExtensionState,
 } from "./state.ts";
 
@@ -234,6 +235,32 @@ export async function isKnownUrlOffline(
   return false;
 }
 
+async function checkAccess(
+  grantId: string,
+  state: ExtensionState,
+  url: string,
+  scope: string,
+) {
+  if (isDenied(url, state)) return "denied";
+  if (!(await hasHostPermission(url))) return "permission_missing";
+  return (await evidencePaused(grantId, scope))
+    ? "verification_paused"
+    : "eligible";
+}
+
+export function orderCheckAccess(
+  grantId: string,
+  state: ExtensionState,
+  entry: OrderEnrollment,
+) {
+  return checkAccess(
+    grantId,
+    state,
+    "site" in entry ? entry.origin : entry.historyUrl,
+    entry.accountIdentityDigest,
+  );
+}
+
 type ParcelSiteStatus =
   | "disabled"
   | "package_paused"
@@ -262,11 +289,7 @@ export async function carrierEligibility(
     let status: ParcelSiteStatus;
     if (!enabled.includes(site)) status = "disabled";
     else if (packagesPaused) status = "package_paused";
-    else if (isDenied(origin, state)) status = "denied";
-    else if (!(await hasHostPermission(origin))) status = "permission_missing";
-    else if (await evidencePaused(grantId, origin))
-      status = "verification_paused";
-    else status = "eligible";
+    else status = await checkAccess(grantId, state, origin, origin);
     entries.push({ site, origin, status });
   }
   return { enabled, packagesPaused, sites: entries };

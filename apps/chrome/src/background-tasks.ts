@@ -58,6 +58,7 @@ import {
 } from "./compact-bundle.ts";
 import {
   carrierEligibility,
+  orderCheckAccess,
   deniedDomains,
   hasHostPermission,
   isCubbyOrigin,
@@ -74,6 +75,8 @@ import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   type orderProfile,
+  RUNNER_LOCK,
+  evidenceScopeLock,
   orderEnrollments,
   orderHistoryProfiles,
   observedHistoryPages,
@@ -94,7 +97,6 @@ import {
   type ExtensionState,
 } from "./state.ts";
 
-const RUNNER_LOCK = "cubby-runner";
 const LOAD_TIMEOUT = 15_000;
 // Reserve one slot for an explicit check or retry even while both unattended
 // slots are leased. All slots share the same origin/profile locks.
@@ -2938,11 +2940,7 @@ async function evidenceScope(
     )
       continue;
     const url = "site" in entry ? entry.origin : entry.historyUrl;
-    if (
-      isDenied(url, state) ||
-      (await evidencePaused(grantId, entry.accountIdentityDigest)) ||
-      !(await hasHostPermission(url))
-    )
+    if ((await orderCheckAccess(grantId, state, entry)) !== "eligible")
       continue;
     if ("site" in entry) {
       previous[`${entry.site}Profile`] = entry.accountIdentityDigest;
@@ -2982,7 +2980,7 @@ function dispatchEvidence(
   if (!(wait > 0)) return Promise.resolve(undefined);
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
-    .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
+    .request(evidenceScopeLock(origin, profile), { signal }, () =>
       executeEvidenceClaim(
         connection,
         grantId,

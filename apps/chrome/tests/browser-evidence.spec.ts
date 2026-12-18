@@ -1910,6 +1910,17 @@ test("local check diagnostics explain the current grant without leaking parcel d
     await connect(harness);
     await harness.worker.evaluate(() =>
       chrome.storage.local.set({
+        "orderHistoryProfiles:00000000-0000-4000-8000-000000000001": [
+          {
+            vendorAccount: "VACCT-SHP22",
+            historyUrl: "https://shop.example/private-history",
+            accountIdentityDigest: "b".repeat(64),
+          },
+        ],
+        ["evidencePause:00000000-0000-4000-8000-000000000001:" +
+        "b".repeat(64)]: true,
+        "amazon:00000000-0000-4000-8000-000000000001": "a".repeat(64),
+        "ebay:other": "d".repeat(64),
         "parcelReview:00000000-0000-4000-8000-000000000001": ["ups", "fedex"],
         "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
         "evidencePause:other:https://www.fedex.com": true,
@@ -1922,6 +1933,18 @@ test("local check diagnostics explain the current grant without leaking parcel d
       data: {
         browserPaused: false,
         quietHours: expect.any(Boolean),
+        orders: [
+          {
+            origin: "https://shop.example",
+            enrollment: "history",
+            status: "verification_paused",
+          },
+          {
+            origin: "https://www.amazon.com",
+            enrollment: "saved_sign_in",
+            status: "eligible",
+          },
+        ],
         sites: expect.arrayContaining([
           { origin: "https://www.ups.com", status: "verification_paused" },
           { origin: "https://www.fedex.com", status: "eligible" },
@@ -1978,6 +2001,62 @@ test("local check diagnostics distinguish missing site access from a denied site
       id: "local",
       ok: false,
       error: "No active browser connection.",
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("switching history cannot strand a claim or an active account read", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const grant = harness.mock.config.grant.id;
+    const result = await options.evaluate(async (grantId) => {
+      const local: typeof import("../src/state.ts") = await import(
+        chrome.runtime.getURL("state.js")
+      );
+      const digest = "c".repeat(64);
+      const key = "amazon:" + grantId;
+      await chrome.storage.local.set({ [key]: digest });
+      const [saved] = await local.orderEnrollments(grantId);
+      if (!saved || !("site" in saved))
+        throw new Error("Missing saved sign-in");
+      const target = {
+        vendorAccount:
+          "VACCT-SHP22" as import("@cubby/schemas/browser-repair").BrowserHistoryProfile["vendorAccount"],
+        historyUrl: saved.origin + "/orders",
+        accountIdentityDigest: digest,
+      };
+      const convert = () =>
+        local.updateOrderHistoryProfile(
+          grantId,
+          target,
+          "enroll",
+          async () => true,
+          digest,
+          saved,
+        );
+      const results = [];
+      for (const lock of [
+        local.RUNNER_LOCK,
+        local.evidenceScopeLock(saved.origin, digest),
+      ]) {
+        results.push(await navigator.locks.request(lock, convert));
+      }
+      const unchanged = await local.orderEnrollments(grantId);
+      await chrome.storage.local.remove(key);
+      results.push(await convert());
+      return {
+        results,
+        unchanged: JSON.stringify(unchanged) === JSON.stringify([saved]),
+        profiles: await local.orderHistoryProfiles(grantId),
+      };
+    }, grant);
+    expect(result).toEqual({
+      results: ["busy", "busy", "changed"],
+      unchanged: true,
+      profiles: [],
     });
   } finally {
     await harness.cleanup();

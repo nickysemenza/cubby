@@ -62,6 +62,7 @@ import {
 import { waitForStableDom } from "./compact-bundle.ts";
 import {
   carrierEligibility,
+  orderCheckAccess,
   deniedDomains,
   hasHostPermission,
   isConfigFresh,
@@ -88,6 +89,7 @@ import {
   dismissActiveRun,
   evidencePaused,
   effectiveCarriers,
+  orderEnrollments,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -1028,6 +1030,13 @@ async function inspectChecks(
   if (!connection || connection.refusedAt || connection.signedOut || !grantId)
     return disconnected;
   const { sites } = await carrierEligibility(grantId, state);
+  const orders = await Promise.all(
+    (await orderEnrollments(grantId)).map(async (entry) => ({
+      origin: "site" in entry ? entry.origin : new URL(entry.historyUrl).origin,
+      enrollment: "site" in entry ? "saved_sign_in" : "history",
+      status: await orderCheckAccess(grantId, state, entry),
+    })),
+  );
   const current = await readState();
   if (
     !sameConnection(current.connection, connection) ||
@@ -1041,6 +1050,7 @@ async function inspectChecks(
     data: {
       browserPaused: current.paused,
       quietHours: isQuietHoursNow(current.config?.config.quietHours),
+      orders,
       sites: sites.map(({ origin, status }) => ({ origin, status })),
     },
   };

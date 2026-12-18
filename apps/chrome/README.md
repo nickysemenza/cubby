@@ -149,7 +149,10 @@ wider period.
 **Saved sign-in** identifies an older enrollment tied to this browser and
 the original store account. For newer enrollments, Capture shows the vendor
 name when Cubby confirms that the open page matches the saved Vendor Account.
-To resume a paused check, open
+To switch a saved sign-in to account-based checks, open the original
+account’s order list and choose **Use this order history**. Capture verifies
+the account twice and saves the page on this browser. The switch keeps
+paused checks paused. To resume a paused check, open
 the original store account and choose **Verify this account**. Stopping a
 check removes its enrollment. To enable it again, use the signed-in order
 list and matching Cubby Vendor Account.
@@ -205,7 +208,7 @@ does not reset the three attempts per page or extend the approval.
 
 - With the Chrome native host installed, run
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'`
-  to see which package sites can run on this browser. Browser pause and
+  to see site access for package checks and saved order accounts on this browser. Browser pause and
   quiet hours are shown separately. A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
