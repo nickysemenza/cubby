@@ -939,6 +939,19 @@ export function compactPageBundle(limits: {
     }
     counts.orderReferences = refs;
   };
+  // An overlay anchor can take its accessible name from a visible heading
+  // beside it. Resolve the complete label before checking for action words.
+  const referencedLabel = (anchor: HTMLAnchorElement) => {
+    const ids = anchor.getAttribute("aria-labelledby")?.trim();
+    if (!ids) return "";
+    const parts = [];
+    for (const id of ids.split(/\s+/u)) {
+      const node = document.getElementById(id);
+      if (!node || !navigationVisible(node)) return "";
+      parts.push(walkText(node, false, navigationVisible));
+    }
+    return clean(parts.join(" "));
+  };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -978,8 +991,11 @@ export function compactPageBundle(limits: {
       const path = linkPath(parsed);
       if (!path) return "unsafeUrl";
       const printed = clean(walkText(anchor, false, navigationVisible));
-      if (LINK_ACTION.test(printed)) return "action";
-      return { href, parsed, path, printed };
+      const referenced =
+        parsed.origin === location.origin ? "" : referencedLabel(anchor);
+      if (LINK_ACTION.test(printed) || LINK_ACTION.test(referenced))
+        return "action";
+      return { href, parsed, path, printed: printed || referenced };
     };
 
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
@@ -2589,7 +2605,8 @@ export function compactPageBundle(limits: {
 
   /**
    * Same-row (order number, detail link) pairs on an order list. A link
-   * counts only when it is an HTTPS same-origin `<a href>` the row itself
+   * counts only when it is an HTTPS anchor (same origin or an exact
+   * order match on a commanded subdomain) the row itself
    * carries, is not an action (Buy again, Track, Cancel, Return, Invoice
    * PDF), and its row names exactly one order; a row naming two, or holding
    * two candidate links, is skipped. No URL is ever built from a number.

@@ -72,7 +72,12 @@ import {
   sendHeartbeat,
   syncConfig,
 } from "./config-sync.ts";
-import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
+import {
+  hostOf,
+  isDeniedUrl,
+  safeOrderDetailUrl,
+  orderLinkDomain,
+} from "./deny-list.ts";
 import {
   inspectBundle,
   receiptFingerprint,
@@ -860,7 +865,15 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
-  const bundle = await readBundle(tabId, "diagnostics").catch(() => null);
+  // Project the same visible references as a command on this page. Local
+  // diagnostics have no lease and cannot follow any of them.
+  const bundle = await readBundle(
+    tabId,
+    "diagnostics",
+    null,
+    undefined,
+    orderLinkDomain(tab.url),
+  ).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
   const evidenceAccess = await inspectEvidenceAccess(
