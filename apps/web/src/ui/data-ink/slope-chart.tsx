@@ -55,7 +55,7 @@ function SlopeBody({
   currentLabel,
   title,
   ariaLabel,
-  formatValue = (value: number) => formatCurrency(value),
+  formatValue = formatCurrency,
   polarity = "expense",
   height = 160,
   onSelectItem,
@@ -68,6 +68,10 @@ function SlopeBody({
   const selection = useSeriesCursor((key) => keys.includes(key));
   const [hovered, setHovered] = useState<string | null>(null);
   const activeKey = selection.cursor?.period ?? null;
+  // A native pointer hover already focuses the series. Only redraw for
+  // keyboard focus or a lock that should survive the pointer leaving.
+  const focusKey =
+    selection.cursor?.locked || activeKey !== hovered ? activeKey : null;
   const option = useMemo(
     () =>
       slopeOption({
@@ -77,20 +81,9 @@ function SlopeBody({
         currentLabel,
         formatValue,
         polarity,
-        // Pointer hover uses ECharts' own series focus; only keyboard or a
-        // lock redraws the option.
-        activeKey: activeKey === hovered ? null : activeKey,
+        activeKey: focusKey,
       }),
-    [
-      items,
-      tokens,
-      priorLabel,
-      currentLabel,
-      formatValue,
-      polarity,
-      activeKey,
-      hovered,
-    ],
+    [items, tokens, priorLabel, currentLabel, formatValue, polarity, focusKey],
   );
   const active = ranked.find((item) => item.key === activeKey);
   const top = ranked[0];

@@ -32,6 +32,7 @@ import type {
   EChartsCoreOption,
   EChartsType,
 } from "echarts/core";
+import { LabelLayout } from "echarts/features";
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 
@@ -40,6 +41,7 @@ import { useChartTokens, type ChartTokens } from "~/lib/chart-theme";
 import { BucketSync, brushRange, normalizeBucket } from "./echarts-sync";
 
 echarts.use([
+  LabelLayout,
   BarChart,
   BoxplotChart,
   LineChart,

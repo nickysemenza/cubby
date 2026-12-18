@@ -288,6 +288,7 @@ export function slopeOption({
         data: [item.prior, item.current],
         symbol: "circle",
         symbolSize: 6,
+        labelLayout: { moveOverlap: "shiftY" },
         lineStyle: {
           color,
           width: steep.has(item.key) || active ? 2.5 : 1.5,
@@ -297,6 +298,8 @@ export function slopeOption({
         label: {
           ...labelBase,
           position: "left",
+          width: 88,
+          overflow: "truncate",
           color: tokens.foreground,
           opacity: dimmed ? 0.35 : 1,
           formatter: (params: { dataIndex: number }) =>

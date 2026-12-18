@@ -60,7 +60,7 @@ function WaterfallBody({
   title,
   ariaLabel,
   totalLabel = "Net",
-  formatValue = (value: number) => formatCurrency(value),
+  formatValue = formatCurrency,
   formatAxis = formatCompactCurrency,
   height = 180,
   onSelectStep,

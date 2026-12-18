@@ -1085,18 +1085,29 @@ function ActivityCalendarSpecimen() {
   );
 }
 
+function sampleLatency(time: number) {
+  return {
+    time,
+    value: 140 + Math.round(30 * Math.sin(time / 3) + 15 * Math.cos(time)),
+  };
+}
+
 function LivelineSpecimen() {
-  const [data] = useState(() => {
+  const [data, setData] = useState(() => {
     const now = Math.floor(Date.now() / 1000);
-    return Array.from({ length: 60 }, (_, i) => ({
-      time: now - 59 + i,
-      value: 120 + Math.round(30 * Math.sin(i / 3) + i),
-    }));
+    return Array.from({ length: 60 }, (_, i) => sampleLatency(now - 59 + i));
   });
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const point = sampleLatency(Math.floor(Date.now() / 1000));
+      setData((history) => [...history.slice(-59), point]);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   return (
     <LivelineCard
-      paused
-      ariaLabel="Tool latency in milliseconds, paused sample"
+      ariaLabel="Tool latency in milliseconds, simulated stream"
+      formatValue={(value) => Math.round(value) + " ms"}
       data={data}
       value={data.at(-1)?.value ?? 0}
     />
