@@ -12,124 +12,65 @@ type ServerRouteEntry = {
   readonly stubImportPath: string;
 };
 
-type RoutePageEntry = {
-  readonly target: string;
-  readonly exportNames: readonly string[];
-};
-
-const ROUTE_PAGE_PREFIX = "#web/route-page/";
-
+// Keep the router's module augmentation independent of page implementations.
+// Package imports still resolve to the original TSX at runtime. Only the leaf
+// checks below import both types, so edits cannot flow back into the router.
 function collectRoutePageImports(
-  routeFilePath: string,
-  routeSource: string,
-  exportsByTarget: Map<string, Set<string>>,
-): void {
-  if (!routeSource.includes(ROUTE_PAGE_PREFIX)) return;
-  const parsed = parseSync(routeFilePath, routeSource);
-  for (const imp of parsed.module.staticImports) {
-    const spec = imp.moduleRequest.value;
-    if (!spec.startsWith(ROUTE_PAGE_PREFIX)) continue;
-    const target = spec.slice(ROUTE_PAGE_PREFIX.length);
-    if (
-      !target ||
-      target.startsWith("/") ||
-      target.includes("..") ||
-      target.includes("\\") ||
-      /\.[cm]?[jt]sx?$/u.test(target)
-    ) {
+  file: string,
+  pages: Map<string, Set<string>>,
+) {
+  const prefix = "#web/route-page/";
+  const source = readFileSync(file, "utf8");
+  if (!source.includes(prefix)) return;
+  for (const { moduleRequest, entries } of parseSync(file, source).module
+    .staticImports) {
+    if (!moduleRequest.value.startsWith(prefix)) continue;
+    const target = moduleRequest.value.slice(prefix.length);
+    if (!/^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u.test(target) || !entries.length)
       throw new Error(
-        `Invalid route-page import ${JSON.stringify(spec)} in ${routeFilePath}`,
+        `Expected a named page import from a domain UI module in ${file}`,
       );
+    const names = pages.get(target) ?? new Set<string>();
+    for (const { importName, isType } of entries) {
+      if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
+        throw new Error(`Expected a named page component in ${file}`);
+      names.add(importName.name);
     }
-    if (imp.entries.length === 0) {
-      throw new Error(
-        `Side-effect route-page import ${JSON.stringify(spec)} is not allowed in ${routeFilePath}`,
-      );
-    }
-    const names = exportsByTarget.get(target) ?? new Set<string>();
-    for (const entry of imp.entries) {
-      if (entry.isType) {
-        throw new Error(
-          `Type-only route-page import ${JSON.stringify(spec)} is not allowed in ${routeFilePath}`,
-        );
-      }
-      if (
-        String(entry.importName.kind) !== "Name" ||
-        !entry.importName.name ||
-        !/^[A-Za-z_$][\w$]*$/u.test(entry.importName.name)
-      ) {
-        throw new Error(
-          `Route-page import ${JSON.stringify(spec)} in ${routeFilePath} must use named component exports`,
-        );
-      }
-      names.add(entry.importName.name);
-    }
-    exportsByTarget.set(target, names);
-  }
-  for (const exp of parsed.module.staticExports) {
-    for (const entry of exp.entries) {
-      if (entry.moduleRequest?.value.startsWith(ROUTE_PAGE_PREFIX)) {
-        throw new Error(
-          `Re-exporting ${JSON.stringify(entry.moduleRequest.value)} is not allowed in ${routeFilePath}`,
-        );
-      }
-    }
-  }
-  for (const dyn of parsed.module.dynamicImports) {
-    const raw = routeSource.slice(
-      dyn.moduleRequest.start,
-      dyn.moduleRequest.end,
-    );
-    if (raw.includes(ROUTE_PAGE_PREFIX)) {
-      throw new Error(
-        `Dynamic route-page import ${raw} is not allowed in ${routeFilePath}`,
-      );
-    }
+    pages.set(target, names);
   }
 }
 
-function renderRoutePageTypeStub(entry: RoutePageEntry): string {
-  const declarations = entry.exportNames.map(
-    (name) => `export declare const ${name}: () => ReactNode;`,
-  );
+function routePageArtifacts(pages: Map<string, Set<string>>) {
+  const targets = [...pages.keys()].sort();
   return [
-    generatedHeader.trimEnd(),
-    'import type { ReactNode } from "react";',
-    "",
-    ...declarations,
-    "",
-  ].join("\n");
-}
-
-function renderRoutePageChecks(entries: readonly RoutePageEntry[]): string {
-  const assertions = entries.flatMap(({ target, exportNames }) =>
-    exportNames.map(
-      (name) =>
-        `  ${JSON.stringify(`${target}#${name}`)}: AssertRoutePageComponent<\n` +
-        `    typeof import(${JSON.stringify(`./route-pages/${target}.gen`)}).${name},\n` +
-        `    typeof import(${JSON.stringify(`~/domains/${target}`)}).${name}\n` +
-        "  >;",
-    ),
-  );
-  return [
-    generatedHeader.trimEnd(),
-    'import type { ReactNode } from "react";',
-    "",
-    "type RoutePageComponent = () => ReactNode;",
-    "",
-    "type AssertRoutePageComponent<",
-    "  Stub extends RoutePageComponent,",
-    "  Impl extends Stub,",
-    "> = Impl;",
-    "",
-    "type RoutePageAssertions = {",
-    ...assertions,
-    "};",
-    "",
-    "export type VerifiedRoutePageModules =",
-    "  RoutePageAssertions extends Record<string, unknown> ? true : never;",
-    "",
-  ].join("\n");
+    ...targets.map((target) => ({
+      relativePath: `apps/web/src/lib/generated/route-pages/${target}.gen.ts`,
+      source:
+        generatedHeader +
+        [...pages.get(target)!]
+          .sort()
+          .map(
+            (name) =>
+              `export declare const ${name}: () => import("react").ReactNode;\n`,
+          )
+          .join(""),
+    })),
+    {
+      relativePath: "apps/web/src/lib/generated/route-page-checks.gen.ts",
+      source:
+        generatedHeader +
+        [
+          "type Check<Page, Implementation extends Page> = Implementation;",
+          "export type VerifiedRoutePageModules = {",
+          ...targets.map(
+            (target) =>
+              `  "${target}": Check<typeof import("#web/route-page/${target}"), typeof import("~/domains/${target}.tsx")>;`,
+          ),
+          "};",
+          "",
+        ].join("\n"),
+    },
+  ];
 }
 
 function renderServerRouteStubs(entries: readonly ServerRouteEntry[]): string {
@@ -185,7 +126,6 @@ function renderServerRouteChecks(entries: readonly ServerRouteEntry[]): string {
     "",
     "export type VerifiedServerRouteModules =",
     "  AssertServerRouteModules<ServerRouteModules>;",
-    'export type { VerifiedRoutePageModules } from "~/lib/generated/route-page-checks.gen";',
     "",
   ].join("\n");
 }
@@ -234,11 +174,7 @@ declare module '@tanstack/react-start' {
     const normalizedFile = node.filePath.replace(/^\.?\//u, "");
     if (!normalizedFile.includes("(generated)/")) {
       const absoluteFile = resolve(webRoot, "src/routes", normalizedFile);
-      collectRoutePageImports(
-        absoluteFile,
-        readFileSync(absoluteFile, "utf8"),
-        routePageExportsByTarget,
-      );
+      collectRoutePageImports(absoluteFile, routePageExportsByTarget);
     }
     if (
       !node.createFileRouteProps?.has("server") ||
@@ -255,23 +191,10 @@ declare module '@tanstack/react-start' {
   const serverRoutes = [...serverRoutesById.values()].sort((a, b) =>
     a.routeId.localeCompare(b.routeId),
   );
-  const routePages: RoutePageEntry[] = [...routePageExportsByTarget.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([target, exportNames]) => ({
-      target,
-      exportNames: [...exportNames].sort(),
-    }));
   return [
     { relativePath: "apps/web/src/routeTree.gen.ts", source: tree },
     { relativePath: "apps/web/src/lib/generated/router-paths.gen.ts", source },
-    ...routePages.map((entry) => ({
-      relativePath: `apps/web/src/lib/generated/route-pages/${entry.target}.gen.ts`,
-      source: renderRoutePageTypeStub(entry),
-    })),
-    {
-      relativePath: "apps/web/src/lib/generated/route-page-checks.gen.ts",
-      source: renderRoutePageChecks(routePages),
-    },
+    ...routePageArtifacts(routePageExportsByTarget),
     {
       relativePath: "apps/web/src/server/http/routes/route-stubs.gen.ts",
       source: renderServerRouteStubs(serverRoutes),
