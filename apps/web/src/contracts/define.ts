@@ -273,6 +273,7 @@ export function operationCommandRequest<
     kind: "operation",
     operation: `${contract.domain}.${member}`,
     // Match the operation's JSON transport: omit absent optional fields, preserving nulls.
+    // oxlint-disable-next-line unicorn/prefer-structured-clone -- intentional JSON wire normalization (drops undefined, serializes Dates).
     body: JSON.parse(JSON.stringify(body)),
     bindings,
   });

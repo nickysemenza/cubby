@@ -694,7 +694,7 @@ describe("suggestFields", () => {
       idOf: (c) => c.id,
       labelOf: (c) => c.title,
       renderLine: (c) => c.title,
-    } as ReferenceSuggestSpec<Option>;
+    };
     const suggest = (
       probability: number,
       choiceIndex: number,

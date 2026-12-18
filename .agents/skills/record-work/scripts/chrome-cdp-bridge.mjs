@@ -388,7 +388,9 @@ export async function createBridgeServer({
         settled = true;
         try {
           ws?.close();
-        } catch {}
+        } catch {
+          // Best-effort close on connect timeout.
+        }
         reject(new Error(`CDP connect timed out after ${defaultTimeout}ms`));
       }, defaultTimeout);
 
@@ -493,7 +495,7 @@ export async function createBridgeServer({
       } catch (err) {
         clearTimeout(timer);
         pending.delete(id);
-        reject(err);
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
   }
@@ -567,7 +569,7 @@ export async function createBridgeServer({
           READY_POLL_INTERVAL_MS,
           Math.max(10, deadline - Date.now()),
         );
-        await new Promise((r) => setTimeout(r, sleepMs));
+        await new Promise((resolve) => setTimeout(resolve, sleepMs));
       }
       throw new Error(
         `Document readiness (${waitUntil}) timed out after ${clampTimeoutMs(timeoutMs, defaultTimeout)}ms`,
@@ -626,7 +628,7 @@ export async function createBridgeServer({
         Math.max(0, deadline - Date.now()),
       );
       if (sleepMs <= 0) break;
-      await new Promise((r) => setTimeout(r, sleepMs));
+      await new Promise((resolve) => setTimeout(resolve, sleepMs));
     }
     const wanted = [
       condition.selector && `selector ${JSON.stringify(condition.selector)}`,
@@ -666,7 +668,7 @@ export async function createBridgeServer({
     return { closed: closedIds, failed };
   }
 
-  let server;
+  const serverRef = { current: null };
   let releasePromise = null;
   let teardownPromise = null;
 
@@ -700,13 +702,18 @@ export async function createBridgeServer({
       teardownPromise = new Promise((resolve) => {
         try {
           ws?.close();
-        } catch {}
+        } catch {
+          // Best-effort close during teardown.
+        }
         const finish = () => {
           try {
             if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
-          } catch {}
+          } catch {
+            // Best-effort socket unlink during teardown.
+          }
           resolve();
         };
+        const server = serverRef.current;
         if (!server?.listening) {
           finish();
           return;
@@ -951,9 +958,11 @@ export async function createBridgeServer({
   if (!ws) throw new Error("CDP WebSocket closed before listening");
   try {
     if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
-  } catch {}
+  } catch {
+    // Best-effort cleanup of a stale socket file.
+  }
 
-  server = http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     let body = "";
     let bytes = 0;
     let aborted = false;
@@ -1008,9 +1017,10 @@ export async function createBridgeServer({
       try {
         fs.chmodSync(socketPath, 0o600);
         logger.log?.(`[chrome-cdp-bridge] listening on ${socketPath}`);
+        serverRef.current = server;
         resolve();
       } catch (err) {
-        reject(err);
+        reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
   });

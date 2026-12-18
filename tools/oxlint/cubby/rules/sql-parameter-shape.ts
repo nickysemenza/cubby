@@ -106,7 +106,7 @@ export const sqlParameterShapeRule = defineRule({
       TaggedTemplateExpression(node) {
         if (!isSqlTag(node.tag)) return;
         for (const [index, expression] of node.quasi.expressions.entries()) {
-          const preceding = node.quasi.quasis[index]!.value.raw;
+          const preceding = node.quasi.quasis[index]?.value.raw ?? "";
           if (/\bANY\s*\(\s*$/i.test(preceding)) {
             if (
               expression.type !== "CallExpression" ||

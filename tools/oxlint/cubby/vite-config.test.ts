@@ -79,7 +79,13 @@ const importCases: Record<string, string[]> = {
     "pgPool",
     "web",
   ],
-  "apps/web/src/ui/surfaces/overlay.tsx": ["icon", "testOnly", "pgPool", "web"],
+  "apps/web/src/ui/surfaces/overlay.tsx": [
+    "icon",
+    "testOnly",
+    "pgPool",
+    "web",
+    "picker",
+  ],
   "apps/web/src/ui/icons/search.gen.ts": [
     "dialog",
     "testOnly",
@@ -150,7 +156,8 @@ test("only the owning modules drop the icon or dialog bans", () => {
     const missing = always.filter((name) => !importBans[name]!(options));
     const owner = files.includes("apps/web/src/ui/icon.ts")
       ? ["icon"]
-      : files.includes("apps/web/src/ui/primitives/dialog.tsx")
+      : files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
+          files.includes("apps/web/src/ui/surfaces/overlay.tsx")
         ? ["dialog"]
         : [];
     assert.deepEqual(missing, owner, files.join(", "));

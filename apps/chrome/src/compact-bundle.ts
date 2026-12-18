@@ -2511,7 +2511,6 @@ export function compactPageBundle(limits: {
       let row: Element | null = anchor;
       for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
         if (row === document.body || row.matches("main, html, body")) {
-          row = null;
           break;
         }
         const rowText = elementText(row);
@@ -2525,7 +2524,6 @@ export function compactPageBundle(limits: {
         if (!ids.length) continue;
         if (ids.length > 1) {
           ambiguous.add(row);
-          row = null;
           break;
         }
         const orderId = ids[0]!;

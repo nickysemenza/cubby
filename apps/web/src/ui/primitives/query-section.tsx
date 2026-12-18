@@ -6,10 +6,11 @@ import {
 import {
   createContext,
   type ReactNode,
-  type RefObject,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
 } from "react";
 
@@ -58,8 +59,10 @@ export function QuerySection({
   return (
     <QueryErrorResetBoundary>
       {({ reset }) => (
-        <SectionErrorContext
-          value={{ title, resetQueries: reset, errorFallback }}
+        <SectionErrorProvider
+          title={title}
+          resetQueries={reset}
+          errorFallback={errorFallback}
         >
           <CatchBoundary
             getResetKey={() => resetKey}
@@ -67,10 +70,28 @@ export function QuerySection({
           >
             <SlowArrival fallback={fallback}>{children}</SlowArrival>
           </CatchBoundary>
-        </SectionErrorContext>
+        </SectionErrorProvider>
       )}
     </QueryErrorResetBoundary>
   );
+}
+
+function SectionErrorProvider({
+  title,
+  resetQueries,
+  errorFallback,
+  children,
+}: {
+  title: string;
+  resetQueries: () => void;
+  errorFallback?: (display: ReactNode) => ReactNode;
+  children: ReactNode;
+}) {
+  const value = useMemo(
+    () => ({ title, resetQueries, errorFallback }),
+    [title, resetQueries, errorFallback],
+  );
+  return <SectionErrorContext value={value}>{children}</SectionErrorContext>;
 }
 
 /** Where a fallback showed, and what already sat beside it. */
@@ -89,9 +110,19 @@ function SlowArrival({
   fallback: ReactNode;
 }) {
   const site = useRef<FallbackSite | null>(null);
+  const recordSite = useCallback((next: FallbackSite) => {
+    site.current = next;
+  }, []);
+  const takeSite = useCallback(() => {
+    const arrived = site.current;
+    site.current = null;
+    return arrived;
+  }, []);
   return (
-    <Suspense fallback={<FallbackMark site={site}>{fallback}</FallbackMark>}>
-      <ArrivalFade site={site} />
+    <Suspense
+      fallback={<FallbackMark onMark={recordSite}>{fallback}</FallbackMark>}
+    >
+      <ArrivalFade takeSite={takeSite} />
       {children}
     </Suspense>
   );
@@ -99,17 +130,17 @@ function SlowArrival({
 
 function FallbackMark({
   children,
-  site,
+  onMark,
 }: {
   children: ReactNode;
-  site: RefObject<FallbackSite | null>;
+  onMark: (site: FallbackSite) => void;
 }) {
   const marker = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const parent = marker.current?.parentElement;
     if (!parent) return;
-    site.current = { parent, siblings: new Set(parent.children) };
-  }, [site]);
+    onMark({ parent, siblings: new Set(parent.children) });
+  }, [onMark]);
   return (
     <>
       <span ref={marker} hidden />
@@ -118,10 +149,9 @@ function FallbackMark({
   );
 }
 
-function ArrivalFade({ site }: { site: RefObject<FallbackSite | null> }) {
+function ArrivalFade({ takeSite }: { takeSite: () => FallbackSite | null }) {
   useEffect(() => {
-    const arrived = site.current;
-    site.current = null;
+    const arrived = takeSite();
     if (
       !arrived ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
@@ -133,6 +163,6 @@ function ArrivalFade({ site }: { site: RefObject<FallbackSite | null> }) {
           duration: 120,
           easing: "cubic-bezier(0.2, 0, 0, 1)",
         });
-  }, [site]);
+  }, [takeSite]);
   return null;
 }

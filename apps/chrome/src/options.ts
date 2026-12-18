@@ -4585,7 +4585,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       ...(destination === "order" ? { intent: "save" as const } : {}),
       targets,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
-    }).then((outcome) => {
+    }).then(async (outcome) => {
       if (reqSeq !== clipSaveSeq || clipKey !== reqClipKey) return;
       save.disabled = false;
       clipResult.replaceChildren();
@@ -4605,7 +4605,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
           " ",
           entityLinks(state.connection.origin, response.entity.shortcode),
         );
-      void loadContext(info).then(() => render());
+      await loadContext(info);
+      await render();
     });
   });
 }
@@ -5670,7 +5671,7 @@ reenableBrowserBtn.addEventListener("click", () => {
 devOriginForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const raw = devOriginInput.value.trim();
-  let origin = "";
+  let origin: string;
   try {
     origin = new URL(raw).origin;
   } catch {
@@ -5688,18 +5689,20 @@ devOriginForm.addEventListener("submit", (event) => {
     'button[type="submit"]',
   );
   if (submitBtn) submitBtn.disabled = true;
-  void sendToWorker<boolean>({ type: "set-dev-origin", origin })
-    .catch(() => false)
-    .then(async (ok) => {
-      if (submitBtn) submitBtn.disabled = false;
-      if (ok) {
-        const latest = await readState();
-        await loadPage(latest, {
-          mode: isSidePanel ? "known_only" : "active",
-        }).catch(() => {});
-      }
-      await render();
-    });
+  void (async () => {
+    const ok = await sendToWorker<boolean>({
+      type: "set-dev-origin",
+      origin,
+    }).catch(() => false);
+    if (submitBtn) submitBtn.disabled = false;
+    if (ok) {
+      const latest = await readState();
+      await loadPage(latest, {
+        mode: isSidePanel ? "known_only" : "active",
+      }).catch(() => {});
+    }
+    await render();
+  })();
 });
 
 function triggerStagedUpdateReload() {

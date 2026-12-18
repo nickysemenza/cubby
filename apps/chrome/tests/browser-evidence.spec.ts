@@ -267,9 +267,10 @@ test("scheduled update activates after its own evidence poll drains", async () =
           done: (value: unknown) => void,
         ) => {
           if (request.cmd === "check") {
-            void chrome.storage.session
-              .set({ nativeAttempt: request.cmd })
-              .then(() => done({ ok: true, stagedVersion: "99.0.0.1" }));
+            void (async () => {
+              await chrome.storage.session.set({ nativeAttempt: request.cmd });
+              done({ ok: true, stagedVersion: "99.0.0.1" });
+            })();
           } else {
             void chrome.storage.session.set({ nativeAttempt: request.cmd });
             done({ ok: false });

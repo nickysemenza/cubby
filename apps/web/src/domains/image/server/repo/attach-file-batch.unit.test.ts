@@ -32,7 +32,7 @@ function harness(headers?: Headers) {
     context: { headers: new Headers(), db: { scope: "batch" } },
   } as unknown as Principal;
   let runs = 0;
-  let refuseBeforeRun: unknown = null;
+  let refuseBeforeRun: Error | null = null;
   const context: AttachFileBatchContext = {
     principal,
     itemPrincipal: () => principal,
@@ -52,7 +52,7 @@ function harness(headers?: Headers) {
   return {
     context,
     runs: () => runs,
-    refuse: (error: unknown) => {
+    refuse: (error: Error) => {
       refuseBeforeRun = error;
     },
   };

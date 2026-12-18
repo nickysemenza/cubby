@@ -129,6 +129,8 @@ function queryRecord(query: Query) {
       if (parsed.success) id = parsed.data.id;
       break;
     }
+    default:
+      break;
   }
   return id ? parseShortcode(id) : null;
 }

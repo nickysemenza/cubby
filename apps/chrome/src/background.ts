@@ -677,15 +677,20 @@ chrome.storage.onChanged.addListener((changes, area) => {
       deniedSignature(changes["config"]?.newValue);
   const resumed = changes["paused"]?.newValue === false;
   if (!policyChanged && !resumed) return;
-  void chrome.tabs
-    .query({ active: true, currentWindow: true })
-    .then(([tab]) => {
+  void (async () => {
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
       if (tab?.id !== undefined && !tab.incognito) {
-        void refreshOfflineBadge(tab.id, tab.url).catch(() => {});
+        await refreshOfflineBadge(tab.id, tab.url).catch(() => {});
         scheduleSettled(tab.id);
       }
-    })
-    .catch(() => {});
+    } catch {
+      // Tab query can reject if the browser window closes mid-event.
+    }
+  })();
 });
 
 chrome.permissions.onAdded.addListener(() => {
@@ -1601,7 +1606,7 @@ async function runPopupStatementDiff(request: {
       });
       const rows = injected?.[0]?.result;
       if (Array.isArray(rows)) {
-        transactions = rows.slice(0, 150) as ExtractedStatementRow[];
+        transactions = rows.slice(0, 150);
       }
     } catch {
       return {

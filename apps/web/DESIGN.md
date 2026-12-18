@@ -120,15 +120,15 @@ Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two r
 
 These Oxlint rules hold the system in place (`vite.config.ts`, `tools/oxlint/cubby/`):
 
-| Invariant                                                             | Enforcer                                                                                                                                                        |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Semantic tokens only, no `dark:` / palette classes / rgba shadows     | `cubby/no-dark-variant`, `cubby/no-hardcoded-color-class`, `cubby/no-inline-rgba-shadow`                                                                        |
-| Nothing renders under 11px (`text-2xs`)                               | `cubby/no-sub-floor-text-size`                                                                                                                                  |
-| Entity shortcodes render as pills                                     | `cubby/no-raw-entity-shortcode`, `cubby/no-placeholder-entity-ref-name`                                                                                         |
-| Icons come from the registry (`packages/schemas/src/values/icons.ts`) | `cubby/no-direct-icon-import`                                                                                                                                   |
-| Owned primitives instead of raw elements                              | `cubby/no-raw-kbd`, `cubby/no-raw-table`, `cubby/no-raw-details`, `cubby/no-native-select`, `eslint/no-restricted-imports`, `cubby/no-native-number-date-input` |
-| Ordinary overlays go through `Overlay`                                | `cubby/no-ordinary-dialog-bypass`                                                                                                                               |
-| One record-list engine                                                | `cubby/no-direct-column-layout`                                                                                                                                 |
-| Layer boundaries                                                      | `cubby/domain-layers`, `cubby/no-domain-barrel`                                                                                                                 |
-| Formatting through shared helpers                                     | `cubby/no-undefined-money-class`                                                                                                                                |
-| Data safety (never relaxed for UI work)                               | `cubby/require-soft-delete-filter`, `cubby/purchase-agent-boundary`                                                                                             |
+| Invariant                                                             | Enforcer                                                                                                                           |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Semantic tokens only, no `dark:` / palette classes / rgba shadows     | `cubby/no-dark-variant`, `cubby/no-hardcoded-color-class`, `cubby/no-inline-rgba-shadow`                                           |
+| Nothing renders under 11px (`text-2xs`)                               | `cubby/no-sub-floor-text-size`                                                                                                     |
+| Entity shortcodes render as pills                                     | `cubby/no-raw-entity-shortcode`, `cubby/no-placeholder-entity-ref-name`                                                            |
+| Icons come from the registry (`packages/schemas/src/values/icons.ts`) | `eslint/no-restricted-imports` (`@phosphor-icons/*`)                                                                               |
+| Owned primitives instead of raw elements                              | `react/forbid-elements` (`kbd`, `table`, `details`, `select`), `eslint/no-restricted-imports`, `cubby/no-native-number-date-input` |
+| Ordinary overlays go through `Overlay`                                | `eslint/no-restricted-imports` (dialog/sheet primitives)                                                                           |
+| One record-list engine                                                | `eslint/no-restricted-properties` (`setColumnOrder`, `setColumnPinning`, `column.pin`)                                             |
+| Layer boundaries                                                      | `cubby/domain-layers`                                                                                                              |
+| Formatting through shared helpers                                     | `cubby/no-undefined-money-class`, `cubby/no-inline-display-format`                                                                 |
+| Data safety (never relaxed for UI work)                               | `cubby/require-soft-delete-filter`, `vite.config.ts` purchase-agent boundary override                                              |

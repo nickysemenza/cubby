@@ -65,7 +65,9 @@ function unguardedTables(body: string) {
   )) {
     const table = quoted
       ? sqlNameToVar.has(quoted) && quoted
-      : varNames.has(interpolated!) && varToSqlName.get(interpolated!);
+      : interpolated !== undefined &&
+        varNames.has(interpolated) &&
+        varToSqlName.get(interpolated);
     if (!table) continue;
     const alias =
       rawAlias && !KEYWORDS.has(rawAlias.toUpperCase()) ? rawAlias : undefined;
@@ -121,10 +123,10 @@ export const requireSoftDeleteFilterRule = defineRule({
           node.arguments.length === 0
         )
           return;
-        const body = context.sourceCode.text.slice(
-          node.arguments[0]!.start,
-          node.arguments.at(-1)!.end,
-        );
+        const firstArg = node.arguments[0];
+        const lastArg = node.arguments.at(-1);
+        if (!firstArg || !lastArg) return;
+        const body = context.sourceCode.text.slice(firstArg.start, lastArg.end);
         const table = drizzleTable.exec(body)?.[1];
         // `liveLinks(kind)` is the EntityLink live-row filter (kind + deletedAt).
         if (

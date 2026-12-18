@@ -15,7 +15,7 @@ const copyWithLegacyBrowserCommand = (text: string): boolean => {
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.style.cssText = "position:fixed;top:0;left:0;opacity:0";
-  document.body.appendChild(textarea);
+  document.body.append(textarea);
   try {
     textarea.select();
     return document.execCommand("copy");

@@ -6,8 +6,8 @@ import type { AgentConversation } from "@cubby/schemas/agent-conversation";
  * The agent (`domains/purchase-agent/server/`) reads untrusted vendor pages, mail, and
  * photos. It receives no `env`, database, binding, or secret — only
  * `purchaseAgentEnvironment` below, whose services are bound to one Run — and
- * the `cubby/purchase-agent-boundary` lint rule keeps its directory from
- * importing anything that could reach them.
+ * the purchase-agent boundary override in `vite.config.ts` keeps its directory
+ * from importing anything that could reach them.
  *
  * Its runtime (Agents SDK, pi, MCP client, ~1.5 MB) stays off every page
  * request: this module is on the Worker entry's static graph, so it holds only
@@ -365,7 +365,9 @@ class PurchaseImportRunAgentHost
     const running = work();
     const settled = () => this.admitted.delete(running);
     this.admitted.add(running);
-    running.then(settled, settled);
+    void running.finally(settled).catch(() => {
+      // SILENT: caller awaits the returned `running` promise directly.
+    });
     return running;
   }
 

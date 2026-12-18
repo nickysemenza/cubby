@@ -661,8 +661,12 @@ function LiveEntityRelationTable({
     }),
     enabled: !plan.derived && visibleIds.length > 0,
   });
-  const evidence = new Map(
-    evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
+  const evidence = useMemo(
+    () =>
+      new Map(
+        evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
+      ),
+    [evidenceQuery.data?.items],
   );
   // A direct reference prints no path. A route every row shares prints once in
   // the band's gutter ("via Purchases"); only routes that differ by row earn

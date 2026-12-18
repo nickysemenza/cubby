@@ -38,6 +38,7 @@ export function wasmMemorySnapshot() {
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
+  // oxlint-disable-next-line unicorn/no-typeof-undefined -- compile-time Vite define absent under Node/Vitest.
   flag: boolean | undefined = typeof __CF_WORKERS__ === "undefined"
     ? undefined
     : __CF_WORKERS__,
