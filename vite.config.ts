@@ -331,7 +331,6 @@ function test(
       ],
       output: [],
       untrackedEnv: [
-        "CUBBY_TEST_DATABASE_URL",
         "DATABASE_URL",
         "E2E_DATABASE_URL",
         "DB_CHECK_ADMIN_URL",

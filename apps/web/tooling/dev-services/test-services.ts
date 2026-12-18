@@ -3,33 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { signalStatus, spawnToExit } from "cubby/tooling/run";
-import { dropDatabase, withPostgresClient } from "../db/schema-template.ts";
-import { validateTestAdminUrl } from "../test/test-service-config.ts";
-
-async function dropRunDatabases(url: string, prefix: string) {
-  await withPostgresClient(url, async (admin) => {
-    // A killed command can leave CREATE DATABASE running on the server.
-    // Wait for that run's admin sessions to exit before listing its databases.
-    await admin.query(
-      "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()",
-      [prefix],
-    );
-    const { rows } = await admin.query<{ datname: string }>(
-      "SELECT datname FROM pg_database WHERE starts_with(datname, $1)",
-      [prefix],
-    );
-    const errors: unknown[] = [];
-    for (const { datname } of rows) {
-      try {
-        await dropDatabase(admin, datname);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length)
-      throw new AggregateError(errors, "Test database cleanup failed");
-  });
-}
+import { startPostgres } from "./postgres.ts";
 
 export async function runWithTestServices(
   command: readonly string[],
@@ -40,16 +14,13 @@ export async function runWithTestServices(
       "Usage: node tooling/dev-services/test-services.ts -- <command> [arguments]",
     );
 
-  const external = process.env.CUBBY_TEST_DATABASE_URL;
   const run = randomBytes(12).toString("hex");
-  const prefix = `cubby_test_${run}_`;
   const directory = await mkdtemp(join(tmpdir(), "cubby-test-"));
   const detached = process.platform !== "win32";
   let group: number | undefined;
   let interrupted: NodeJS.Signals | undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let stop: (() => Promise<void>) | undefined;
-  let url: string | undefined;
 
   function signalChild(signal: NodeJS.Signals) {
     if (!group) return;
@@ -79,24 +50,17 @@ export async function runWithTestServices(
   process.on("SIGTERM", onTerm);
   let status = 1;
   try {
-    if (external) {
-      url = validateTestAdminUrl(external);
-    } else {
-      const { startPostgres } = await import("./postgres.ts");
-      const postgres = await startPostgres(join(directory, "postgres"));
-      stop = postgres.stop;
-      url = validateTestAdminUrl(postgres.url);
-    }
+    const postgres = await startPostgres(join(directory, "postgres"));
+    stop = postgres.stop;
     if (!interrupted) {
       status = await spawnToExit(executable, args, {
         detached,
         stdio: "inherit",
         env: {
           ...process.env,
-          CUBBY_TEST_DATABASE_URL: url,
+          CUBBY_TEST_DATABASE_URL: postgres.url,
           CUBBY_TEST_DIRECTORY: directory,
           CUBBY_TEST_RUN: run,
-          PGAPPNAME: prefix,
         },
         onSpawn: (child) => {
           group = child.pid;
@@ -107,9 +71,8 @@ export async function runWithTestServices(
     if (killTimer) clearTimeout(killTimer);
     try {
       // A test subprocess can outlive its leader. Stop the group before
-      // dropping databases so it cannot keep creating or using them.
+      // shutting down its database.
       if (detached || interrupted) signalChild("SIGKILL");
-      if (external && url && group) await dropRunDatabases(url, prefix);
     } finally {
       try {
         await stop?.();
