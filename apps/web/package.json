@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "imports": {
+    "#web/browser-operation-dispatch": {
+      "types": "./src/integrations/tanstack-query/browser-operation-dispatch.d.ts",
+      "default": "./src/server/operation-runtime/browser-operation-dispatch.ts"
+    },
     "#web/tooling/*": "./tooling/*",
     "#web/tests/*": "./tests/*",
     "#web/src/*": "./src/*"

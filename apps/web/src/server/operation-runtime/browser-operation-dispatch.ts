@@ -1,12 +1,20 @@
 import { handleOperationRequest } from "~/server/operation-runtime/operation-dispatch.server";
 
+type DispatchContract = typeof import("#web/browser-operation-dispatch");
+type DispatchModule = typeof import("./browser-operation-dispatch");
+type VerifiedContractRequest = DispatchModule extends DispatchContract
+  ? DispatchContract extends DispatchModule
+    ? Request
+    : never
+  : never;
+
 /**
  * The `/api/operations` entry for the Worker route and the SSR transport. Its
- * declaration carries only wire types, so the client program imports it
- * without reaching server implementations.
+ * `#web/browser-operation-dispatch` alias resolves to a wire-only declaration
+ * during typechecking so the client program never traces server implementations.
  */
 export function handleBrowserOperationDispatch(
   request: Request,
 ): Promise<Response> {
-  return handleOperationRequest(request);
+  return handleOperationRequest(request satisfies VerifiedContractRequest);
 }

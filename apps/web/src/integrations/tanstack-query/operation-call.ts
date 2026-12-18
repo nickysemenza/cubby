@@ -131,7 +131,7 @@ async function dispatchServerOperation(
   const [{ getRequest }, { handleBrowserOperationDispatch }] =
     await Promise.all([
       import("@tanstack/react-start/server"),
-      import("~/server/operation-runtime/browser-operation-dispatch"),
+      import("#web/browser-operation-dispatch"),
     ]);
   const page = getRequest();
   const headers = new Headers(page.headers);
