@@ -68,9 +68,9 @@ describe("batched plot reads", () => {
       ]);
 
     const health = await readRunHealthRows(ctx.db, run.id, endedAt);
-    expect(health.passes).toEqual([]);
-    expect(health.stepDurations).toEqual([
+    expect(health.passes).toEqual([
       {
+        source: "step",
         key: "scan",
         label: "Scan",
         sampleCount: 1,
@@ -152,8 +152,9 @@ describe("batched plot reads", () => {
     const anchor = await sample(4, 200);
     await sample(5, 800);
     const health = await readRunHealthRows(ctx.db, anchor.id, new Date());
-    expect(health.stepDurations).toEqual([
+    expect(health.passes).toEqual([
       {
+        source: "step",
         key: "scan",
         label: "Step 4",
         sampleCount: 2,

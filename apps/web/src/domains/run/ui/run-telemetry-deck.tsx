@@ -417,70 +417,85 @@ function DeckInspector({
             and raw payload.
           </StatusText>
         ) : selection.kind === "pass" ? (
-          <Stack gap="sm">
-            <div className="flex items-center justify-between gap-2">
-              <strong className="font-mono text-foreground-strong">
-                {selection.pass.name}
-              </strong>
-              <Badge
-                variant={
-                  selection.pass.stage === "stuck" ||
-                  selection.pass.attempts >= selection.pass.maxAttempts
-                    ? "warning"
-                    : "secondary"
-                }
-                size="xs"
-              >
-                {kernelStageLabel(selection.pass.stage)}
-              </Badge>
-            </div>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
-              <dt className="text-muted-foreground">Key</dt>
-              <dd className="break-all text-foreground">
-                {selection.pass.key}
-              </dd>
-              <dt className="text-muted-foreground">Attempts</dt>
-              <dd className="text-foreground">
-                {selection.pass.attempts} / {selection.pass.maxAttempts}
-              </dd>
-              {selection.pass.waitCause ? (
-                <>
-                  <dt className="text-muted-foreground">Wait</dt>
-                  <dd className="text-foreground">
-                    {waitCauseLabel(selection.pass.waitCause)}
-                  </dd>
-                </>
+          "source" in selection.pass ? (
+            <Stack gap="sm">
+              <strong>{selection.pass.label}</strong>
+              <span>
+                Elapsed {formatDuration(selection.pass.lastDurationMs)}
+              </span>
+              <span>
+                Median {formatDuration(selection.pass.p50DurationMs)} ·{" "}
+                {formatCount(selection.pass.sampleCount)} samples
+              </span>
+            </Stack>
+          ) : (
+            <Stack gap="sm">
+              <div className="flex items-center justify-between gap-2">
+                <strong className="font-mono text-foreground-strong">
+                  {selection.pass.name}
+                </strong>
+                <Badge
+                  variant={
+                    selection.pass.stage === "stuck" ||
+                    selection.pass.attempts >= selection.pass.maxAttempts
+                      ? "warning"
+                      : "secondary"
+                  }
+                  size="xs"
+                >
+                  {kernelStageLabel(selection.pass.stage)}
+                </Badge>
+              </div>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs tabular-nums">
+                <dt className="text-muted-foreground">Key</dt>
+                <dd className="break-all text-foreground">
+                  {selection.pass.key}
+                </dd>
+                <dt className="text-muted-foreground">Attempts</dt>
+                <dd className="text-foreground">
+                  {selection.pass.attempts} / {selection.pass.maxAttempts}
+                </dd>
+                {selection.pass.waitCause ? (
+                  <>
+                    <dt className="text-muted-foreground">Wait</dt>
+                    <dd className="text-foreground">
+                      {waitCauseLabel(selection.pass.waitCause)}
+                    </dd>
+                  </>
+                ) : null}
+                {selection.pass.availableAt ? (
+                  <>
+                    <dt className="text-muted-foreground">Available</dt>
+                    <dd className="text-foreground">
+                      {formatInstant(selection.pass.availableAt, "dateTime")}
+                    </dd>
+                  </>
+                ) : null}
+              </dl>
+              {selection.pass.lastError ? (
+                <CodeBlock className="border-destructive/30 text-destructive">
+                  <CodeBlockHeader
+                    label="Last error"
+                    value={selection.pass.lastError}
+                  />
+                  <CodeBlockContent>
+                    {selection.pass.lastError}
+                  </CodeBlockContent>
+                </CodeBlock>
               ) : null}
-              {selection.pass.availableAt ? (
-                <>
-                  <dt className="text-muted-foreground">Available</dt>
-                  <dd className="text-foreground">
-                    {formatInstant(selection.pass.availableAt, "dateTime")}
-                  </dd>
-                </>
+              {selection.pass.cursor !== null ? (
+                <CodeBlock>
+                  <CodeBlockHeader
+                    label="Cursor"
+                    value={JSON.stringify(selection.pass.cursor, null, 2)}
+                  />
+                  <CodeBlockContent>
+                    {JSON.stringify(selection.pass.cursor, null, 2)}
+                  </CodeBlockContent>
+                </CodeBlock>
               ) : null}
-            </dl>
-            {selection.pass.lastError ? (
-              <CodeBlock className="border-destructive/30 text-destructive">
-                <CodeBlockHeader
-                  label="Last error"
-                  value={selection.pass.lastError}
-                />
-                <CodeBlockContent>{selection.pass.lastError}</CodeBlockContent>
-              </CodeBlock>
-            ) : null}
-            {selection.pass.cursor !== null ? (
-              <CodeBlock>
-                <CodeBlockHeader
-                  label="Cursor"
-                  value={JSON.stringify(selection.pass.cursor, null, 2)}
-                />
-                <CodeBlockContent>
-                  {JSON.stringify(selection.pass.cursor, null, 2)}
-                </CodeBlockContent>
-              </CodeBlock>
-            ) : null}
-          </Stack>
+            </Stack>
+          )
         ) : selection.kind === "reasoning" ? (
           <Stack gap="sm">
             <div className="flex items-center justify-between gap-2">
@@ -920,10 +935,29 @@ export function RunTelemetryDeck({
             ) : (
               <ul className="grid gap-1">
                 {health.debug.passes.map((pass) => {
+                  if ("source" in pass)
+                    return (
+                      <li key={pass.key}>
+                        <button
+                          type="button"
+                          className="flex w-full justify-between gap-2 py-1"
+                          onClick={() => {
+                            setSelection({ kind: "pass", pass });
+                            setInspectorTab("details");
+                          }}
+                        >
+                          <span>
+                            {pass.label} · {formatDuration(pass.lastDurationMs)}
+                          </span>
+                          <PassSparkline durations={pass.durationHistory} />
+                        </button>
+                      </li>
+                    );
                   const exhausted =
                     pass.stage === "stuck" || pass.attempts >= pass.maxAttempts;
                   const activePass =
                     selection?.kind === "pass" &&
+                    "name" in selection.pass &&
                     selection.pass.name === pass.name &&
                     selection.pass.key === pass.key;
                   return (

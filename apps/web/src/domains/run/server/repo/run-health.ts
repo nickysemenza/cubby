@@ -34,7 +34,8 @@ export const runWaitSql = (id: SQL) => sql`
       OR (s.state = ${runStepState.enum.waiting} AND s."pausedUntil" > now()))
   ORDER BY s."pausedUntil" NULLS LAST, s.position LIMIT 1`;
 
-type PassDebug = RunHealth["debug"]["passes"][number];
+type PassObservation = RunHealth["debug"]["passes"][number];
+type PassDebug = Exclude<PassObservation, { source: "step" }>;
 type WorkOperation = {
   kind: string;
   state: string;
@@ -51,7 +52,7 @@ type StepDurationSample = {
 
 export function summarizeStepDurations(
   samples: readonly StepDurationSample[],
-): NonNullable<RunHealth["debug"]["stepDurations"]> {
+): Extract<PassObservation, { source: "step" }>[] {
   const groups = groupBy(samples, ({ key }) => key);
   return Object.entries(groups).map(([key, entries]) => {
     const ordered = entries.toSorted((a, b) => a.at.localeCompare(b.at));
@@ -60,6 +61,7 @@ export function summarizeStepDurations(
     const midpoint = (sorted.length - 1) / 2;
     return {
       key,
+      source: "step",
       label: last.label,
       durationHistory: ordered.map(({ at, ms }) => ({ at, ms })),
       lastDurationMs: last.ms,
@@ -71,8 +73,7 @@ export function summarizeStepDurations(
 }
 
 type RunHealthRows = {
-  passes: PassDebug[];
-  stepDurations?: RunHealth["debug"]["stepDurations"];
+  passes: PassObservation[];
   waitingOn: RunWaitingOn | null;
   stallReason: string | null;
 };
@@ -130,8 +131,7 @@ export async function readRunHealthRows(
   return {
     // The Pass ledger was retired. Step timestamps measure elapsed step time,
     // including any pauses, and carry no lease or queue timing semantics.
-    passes: [],
-    stepDurations: summarizeStepDurations(row?.steps ?? []),
+    passes: summarizeStepDurations(row?.steps ?? []),
     waitingOn: row?.waitingOn ?? null,
     stallReason: null,
   };
@@ -172,7 +172,8 @@ export function buildRunHealth(
 ): RunHealth {
   const { passes } = rows;
   const active = passes.filter(
-    (p) => p.stage !== "ended" && p.stage !== "done",
+    (p): p is PassDebug =>
+      !("source" in p) && p.stage !== "ended" && p.stage !== "done",
   );
   const actualLease = runLease(active, input.now);
   const funding =
@@ -248,7 +249,7 @@ export function buildRunHealth(
     stallReason: verdict === "stalled" ? stallReason : null,
     lastWatchdogNudgeAt: input.lastWatchdogNudgeAt,
     externalGate: ended ? null : externalGate,
-    debug: { passes, stepDurations: rows.stepDurations ?? [] },
+    debug: { passes },
   };
 }
 

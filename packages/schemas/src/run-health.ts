@@ -61,9 +61,11 @@ export const runHealth = z.object({
   lastWatchdogNudgeAt: timestamp.nullable(),
   externalGate: providerGateState.nullable().default(null),
   debug: z.object({
-    stepDurations: z
-      .array(
+    // A measured step carries wall time only. It cannot be retried or hold a lease.
+    passes: z.array(
+      z.union([
         z.object({
+          source: z.literal("step"),
           key: z.string(),
           label: z.string(),
           durationHistory,
@@ -71,23 +73,21 @@ export const runHealth = z.object({
           p50DurationMs: z.number().nonnegative(),
           sampleCount: z.number().int().positive(),
         }),
-      )
-      .optional(),
-    passes: z.array(
-      z.object({
-        name: z.string(),
-        key: z.string(),
-        stage: kernelStage,
-        cursor: z.json().nullable(),
-        claimToken: z.string().nullable(),
-        claimDeadline: timestamp.nullable(),
-        availableAt: timestamp.nullable(),
-        waitCause: kernelWaitCause.nullable(),
-        attempts: z.number(),
-        maxAttempts: z.number(),
-        durationHistory,
-        lastError: z.string().nullable(),
-      }),
+        z.object({
+          name: z.string(),
+          key: z.string(),
+          stage: kernelStage,
+          cursor: z.json().nullable(),
+          claimToken: z.string().nullable(),
+          claimDeadline: timestamp.nullable(),
+          availableAt: timestamp.nullable(),
+          waitCause: kernelWaitCause.nullable(),
+          attempts: z.number(),
+          maxAttempts: z.number(),
+          durationHistory,
+          lastError: z.string().nullable(),
+        }),
+      ]),
     ),
   }),
 });

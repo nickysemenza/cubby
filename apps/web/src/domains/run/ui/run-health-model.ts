@@ -105,9 +105,10 @@ export function verdictReason(health: RunHealth, nowMs: number): string | null {
 /** Passes whose attempts are spent: the slice `retry_failed_slice` re-admits. */
 export const failedPasses = (health: RunHealth) =>
   health.debug.passes.filter(
-    (pass) =>
-      pass.stage === "stuck" ||
-      (pass.lastError !== null && pass.attempts >= pass.maxAttempts),
+    (pass): pass is Exclude<typeof pass, { source: "step" }> =>
+      "stage" in pass &&
+      (pass.stage === "stuck" ||
+        (pass.lastError !== null && pass.attempts >= pass.maxAttempts)),
   );
 
 /**

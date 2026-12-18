@@ -93,13 +93,13 @@ describe("buildRunHealth on a long step", () => {
   });
 });
 
-it("reports measured step samples without creating passes, phases or wake times", () => {
+it("reports measured step samples without creating claims, phases or wake times", () => {
   const stepDurations = summarizeStepDurations([
     { key: "scan", label: "Scan", at: now.toISOString(), ms: 8 },
     { key: "scan", label: "Scan", at: minutesAgo(1).toISOString(), ms: 0 },
   ]);
   const health = buildRunHealth(
-    { passes: [], stepDurations, waitingOn: null, stallReason: null },
+    { passes: stepDurations, waitingOn: null, stallReason: null },
     {
       ...base,
       heartbeat: null,
@@ -107,10 +107,10 @@ it("reports measured step samples without creating passes, phases or wake times"
     },
   );
   expect(health.debug).toEqual({
-    passes: [],
-    stepDurations: [
+    passes: [
       {
         key: "scan",
+        source: "step",
         label: "Scan",
         sampleCount: 2,
         lastDurationMs: 8,

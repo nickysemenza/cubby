@@ -98,16 +98,18 @@ export function RunDebugDrawer({
             <ul aria-label="Passes" className="grid min-w-0 gap-2">
               {passes.map((pass) => (
                 <li
-                  key={`${pass.name}:${pass.key}`}
+                  key={`${"source" in pass ? pass.source : pass.name}:${pass.key}`}
                   className="grid min-w-0 gap-1 border-t border-border pt-2"
                 >
                   <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
-                    <span className="font-medium">{pass.name}</span>
+                    <span className="font-medium">
+                      {"source" in pass ? pass.label : pass.name}
+                    </span>
                     <span className="font-mono text-xs break-all text-muted-foreground">
                       {pass.key}
                     </span>
                     <span className="text-xs text-muted-foreground">
-                      {kernelStageLabel(pass.stage)}
+                      {"source" in pass ? "Step" : kernelStageLabel(pass.stage)}
                     </span>
                   </p>
                   <FactsDensityProvider density="compact">
@@ -182,6 +184,24 @@ function gateFacts(gate: RunHealth["externalGate"]): Fact[] {
 }
 
 function passFacts(pass: RunHealth["debug"]["passes"][number]): Fact[] {
+  if ("source" in pass)
+    return [
+      {
+        label: "Elapsed",
+        value: formatDuration(pass.lastDurationMs),
+        className: mono,
+      },
+      {
+        label: "Median",
+        value: formatDuration(pass.p50DurationMs),
+        className: mono,
+      },
+      {
+        label: "Samples",
+        value: formatCount(pass.sampleCount),
+        className: mono,
+      },
+    ];
   const history = pass.durationHistory;
   return [
     {
