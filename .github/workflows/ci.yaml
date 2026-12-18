@@ -78,7 +78,6 @@ jobs:
               - '{.rustfmt,rustfmt,.clippy,clippy}.toml'
               - 'packages/schemas/golden-vectors/**'
               - '.github/workflows/ci.yaml'
-              - '{vite.config.ts,.gitignore}'
             chrome:
               - 'tools/{ensure,wasm,rust-fingerprint}.ts'
               - 'vite.config.ts'
@@ -291,11 +290,12 @@ jobs:
     if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 25
+    env:
+      # crates/check.sh defaults to a target dir outside the checkout, but
+      # rust-cache only saves the `workspaces` target below.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/setup-node-with-deps
-        with:
-          workspace-filter: cubby
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2
         with:
           cache: false
@@ -304,7 +304,8 @@ jobs:
         with:
           workspaces: ". -> target"
           # Root workspace profiles are not part of rust-cache's member manifest hash.
-          prefix-key: rust-gate-v3
+          # Retire entries saved while builds wrote outside the cached target.
+          prefix-key: rust-gate-v4
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: false
       - run: sh crates/check.sh
