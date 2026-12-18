@@ -61,6 +61,8 @@ import {
 } from "./clip.ts";
 import { waitForStableDom } from "./compact-bundle.ts";
 import {
+  carrierEligibility,
+  orderCheckAccess,
   deniedDomains,
   hasHostPermission,
   isConfigFresh,
@@ -87,6 +89,7 @@ import {
   dismissActiveRun,
   evidencePaused,
   effectiveCarriers,
+  orderEnrollments,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -1012,6 +1015,47 @@ async function handleBridgeLocalInspect(
     : { ok: false, error: result.message };
 }
 
+async function inspectChecks(
+  senderOrigin: string | null,
+): Promise<BridgeResponse> {
+  if (senderOrigin !== null)
+    return { ok: false, error: "Not permitted from web pages." };
+  const state = await readState();
+  const { connection, config } = state;
+  const grantId = config?.config.grant.id;
+  const disconnected = {
+    ok: false as const,
+    error: "No active browser connection.",
+  };
+  if (!connection || connection.refusedAt || connection.signedOut || !grantId)
+    return disconnected;
+  const { sites } = await carrierEligibility(grantId, state);
+  const orders = await Promise.all(
+    (await orderEnrollments(grantId)).map(async (entry) => ({
+      origin: "site" in entry ? entry.origin : new URL(entry.historyUrl).origin,
+      enrollment: "site" in entry ? "saved_sign_in" : "history",
+      status: await orderCheckAccess(grantId, state, entry),
+    })),
+  );
+  const current = await readState();
+  if (
+    !sameConnection(current.connection, connection) ||
+    current.connection?.refusedAt ||
+    current.connection?.signedOut ||
+    current.config?.config.grant.id !== grantId
+  )
+    return disconnected;
+  return {
+    ok: true,
+    data: {
+      browserPaused: current.paused,
+      quietHours: isQuietHoursNow(current.config?.config.quietHours),
+      orders,
+      sites: sites.map(({ origin, status }) => ({ origin, status })),
+    },
+  };
+}
+
 /** Handles typed commands from the Cubby web app bridge or local native host. */
 async function handleBridgeCommand(
   command: string,
@@ -1105,6 +1149,9 @@ async function handleBridgeCommand(
       if (denied) return denied;
       return bridgeCaptureUrl(data);
     }
+
+    case "inspectChecks":
+      return inspectChecks(senderOrigin);
 
     case "inspectActiveTab":
     case "inspectUrl":

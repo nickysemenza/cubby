@@ -23,7 +23,6 @@ import {
   singleParcelExcerpt,
   parcelIdentifierSource,
   browserReceiptCharges,
-  browserCarrierOrigins,
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
@@ -58,6 +57,8 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import {
+  carrierEligibility,
+  orderCheckAccess,
   deniedDomains,
   hasHostPermission,
   isCubbyOrigin,
@@ -74,6 +75,8 @@ import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   type orderProfile,
+  RUNNER_LOCK,
+  evidenceScopeLock,
   orderEnrollments,
   orderHistoryProfiles,
   observedHistoryPages,
@@ -91,9 +94,9 @@ import {
   type IdleObservation,
   type RunnerTab,
   type Connection,
+  type ExtensionState,
 } from "./state.ts";
 
-const RUNNER_LOCK = "cubby-runner";
 const LOAD_TIMEOUT = 15_000;
 // Reserve one slot for an explicit check or retry even while both unattended
 // slots are leased. All slots share the same origin/profile locks.
@@ -2915,7 +2918,7 @@ async function executeEvidenceClaim(
 
 async function evidenceScope(
   grantId: string,
-  state: Awaited<ReturnType<typeof readState>>,
+  state: ExtensionState,
   selected?: BrowserHistoryProfile,
 ) {
   const previous: Partial<
@@ -2937,11 +2940,7 @@ async function evidenceScope(
     )
       continue;
     const url = "site" in entry ? entry.origin : entry.historyUrl;
-    if (
-      isDenied(url, state) ||
-      (await evidencePaused(grantId, entry.accountIdentityDigest)) ||
-      !(await hasHostPermission(url))
-    )
+    if ((await orderCheckAccess(grantId, state, entry)) !== "eligible")
       continue;
     if ("site" in entry) {
       previous[`${entry.site}Profile`] = entry.accountIdentityDigest;
@@ -2953,17 +2952,11 @@ async function evidenceScope(
       history: { origin: new URL(url).origin, key: await sha256Hex(url) },
     });
   }
-  const enabled = selected ? [] : await effectiveCarriers(grantId);
-  const carriers = [];
-  for (const site of enabled) {
-    const origin = browserCarrierOrigins[site];
-    if (
-      !isDenied(origin, state) &&
-      !(await evidencePaused(grantId, origin)) &&
-      (await hasHostPermission(origin))
-    )
-      carriers.push(site);
-  }
+  const carriers = selected
+    ? []
+    : (await carrierEligibility(grantId, state)).sites
+        .filter((entry) => entry.status === "eligible")
+        .map((entry) => entry.site);
   return { histories, carriers, previous };
 }
 
@@ -2987,7 +2980,7 @@ function dispatchEvidence(
   if (!(wait > 0)) return Promise.resolve(undefined);
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
-    .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
+    .request(evidenceScopeLock(origin, profile), { signal }, () =>
       executeEvidenceClaim(
         connection,
         grantId,

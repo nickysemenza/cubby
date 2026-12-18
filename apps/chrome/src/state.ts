@@ -845,18 +845,43 @@ export async function orderHistoryProfiles(
   return profiles;
 }
 
+export const RUNNER_LOCK = "cubby-runner";
+export const evidenceScopeLock = (origin: string, digest: string) =>
+  `cubby-evidence:${origin}:${digest}`;
+
+// Claims read the current enrollment under RUNNER_LOCK, then hand off to
+// the profile lock. Never switch paths between claim and observation.
+function withIdleProfile<T>(profile: PreviousProfile, save: () => Promise<T>) {
+  return navigator.locks.request(
+    RUNNER_LOCK,
+    { ifAvailable: true },
+    (runner) => {
+      if (!runner) return "busy" as const;
+      return navigator.locks.request(
+        evidenceScopeLock(profile.origin, profile.accountIdentityDigest),
+        { ifAvailable: true },
+        (scope) => (scope ? save() : ("busy" as const)),
+      );
+    },
+  );
+}
+
 export function updateOrderHistoryProfile(
   grantId: string,
   profile: OrderEnrollment,
   action: "enroll" | "pause" | "resume" | "revoke",
   validate?: (state: ExtensionState) => Promise<boolean>,
   previousIdentity?: string,
+  replace?: PreviousProfile,
 ) {
-  return writeInOrder(async () => {
+  const save = async (): Promise<
+    "changed" | "updated" | "limit" | "enrolled"
+  > => {
     const stored = await orderHistoryProfiles(grantId);
     const digest = profile.accountIdentityDigest;
     const pauseKey = evidencePauseKey(grantId, digest);
     const previous = "site" in profile;
+    if (replace && (previous || action !== "enroll")) return "changed";
     const existing = previous
       ? undefined
       : stored.find((entry) => entry.vendorAccount === profile.vendorAccount);
@@ -869,9 +894,19 @@ export function updateOrderHistoryProfile(
     } else if (action === "enroll") {
       if (!browserHistoryProfile.safeParse(profile).success) return "changed";
       const legacy = await previousProfiles(grantId);
+      const original =
+        replace &&
+        legacy.find(
+          (entry) =>
+            entry.site === replace.site &&
+            entry.origin === new URL(profile.historyUrl).origin &&
+            entry.accountIdentityDigest === replace.accountIdentityDigest &&
+            digest === entry.accountIdentityDigest,
+        );
+      if (replace && !original) return "changed";
       if (
         existing ||
-        [...stored, ...legacy].some(
+        [...stored, ...legacy.filter((entry) => entry !== original)].some(
           (entry) =>
             entry.accountIdentityDigest === digest ||
             entry.accountIdentityDigest === previousIdentity,
@@ -892,8 +927,17 @@ export function updateOrderHistoryProfile(
       (state.paused || !validate || !(await validate(state)))
     )
       return "changed";
-    if (action !== "pause") await clearVerificationScope(grantId, digest);
     const key = orderHistoryKey(grantId);
+    if (replace) {
+      // One storage update retires the old claim format. The original
+      // digest keeps both the pause and the verification handoff intact.
+      await chrome.storage.local.set({
+        [key]: [...stored, profile],
+        [replace.site + ":" + grantId]: null,
+      });
+      return "updated";
+    }
+    if (action !== "pause") await clearVerificationScope(grantId, digest);
     if (action === "enroll") {
       await chrome.storage.local.set({
         [key]: [...stored, profile],
@@ -912,7 +956,10 @@ export function updateOrderHistoryProfile(
       await chrome.storage.local.set({ [pauseKey]: action === "pause" });
     }
     return "updated";
-  });
+  };
+  return writeInOrder(async () =>
+    replace ? withIdleProfile(replace, save) : save(),
+  );
 }
 
 const ORDER_VERIFICATION_TTL_MS = 30 * 60_000;

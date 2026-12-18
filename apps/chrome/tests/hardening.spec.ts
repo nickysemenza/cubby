@@ -859,6 +859,10 @@ test("Cubby-origin bridge survives reinjection and reports session changes", asy
     });
 
     // Local-only inspection commands are refused from web pages.
+    expect(await bridgeCall("inspectChecks")).toMatchObject({
+      ok: false,
+      error: "Not permitted from web pages.",
+    });
     const webInspect = await bridgeCall("inspectUrl", {
       url: "https://shop.example/item",
     });

@@ -5,10 +5,9 @@
  * Playwright test profiles so tests never touch the host binary.
  */
 import { UPDATER_ENABLED } from "./capture-origins.ts";
-import { readSession } from "./state.ts";
+import { readSession, RUNNER_LOCK } from "./state.ts";
 
 const UPDATER_HOST = "com.cubby.capture.updater";
-const RUNNER_LOCK = "cubby-runner";
 const ACTIVE_RUN_STALE_MS = 30 * 60_000;
 
 export type UpdaterStatus = {
