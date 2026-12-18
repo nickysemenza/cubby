@@ -1,25 +1,10 @@
 import { z } from "zod";
 import { shortcodeSchema } from "./identifier-fields";
 import { plainDate } from "./base-entity";
-import { shipmentPurpose } from "./shipment-fields";
+import { shipmentEventKind, shipmentPurpose } from "./shipment-fields";
 
 const text = z.string().trim().min(1);
-export const shipmentEventKind = z.enum([
-  "label_created",
-  "vendor_shipped",
-  "carrier_possession",
-  "in_transit",
-  "out_for_delivery",
-  "delivery_attempt",
-  // A seller or carrier notice that the parcel is late; pair it with an
-  // `estimate` observation carrying the revised ETA when one is printed.
-  "delayed",
-  "delivered",
-  "exception",
-  "returned",
-  "cancelled",
-  "unknown",
-]);
+export { shipmentEventKind } from "./shipment-fields";
 
 // Local timestamps remain evidence; they are never silently interpreted in the server timezone.
 const shipmentEventTime = z.union([

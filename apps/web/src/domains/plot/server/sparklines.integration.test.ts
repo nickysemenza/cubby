@@ -1,0 +1,166 @@
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { readRunHealthRows } from "~/domains/run/server/repo/run-health";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { runStep } from "~/server/db/schema";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+import { executePlotQuery } from "./engine";
+import { executePlotSparklines } from "./sparklines";
+
+describe("batched plot reads", () => {
+  const ctx = withTestDb();
+  const dates = {
+    dateFrom: "2026-04-01",
+    dateTo: "2026-05-31",
+    granularity: "month",
+  } as const;
+
+  it("reads measured steps and shows Run history through grouped counts and purpose sparks", async () => {
+    const run = await insertFieldsFixture(ctx.db, "run", {
+      purpose: "derived_refresh",
+      trigger: "scheduled",
+      actorName: "Synthetic agent",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "synthetic@example.test",
+      createdAt: new Date("2026-04-06T18:00:00Z"),
+      status: "completed",
+      routine: true,
+    });
+    const startedAt = new Date("2026-04-06T18:00:02Z");
+    const endedAt = new Date("2026-04-06T18:00:03.234Z");
+    await getDb(ctx.db)
+      .insert(runStep)
+      .values([
+        {
+          runId: run.id,
+          key: "scan",
+          label: "Scan",
+          position: 0,
+          state: "done",
+          startedAt,
+          endedAt,
+        },
+        {
+          runId: run.id,
+          key: "pending",
+          label: "Pending",
+          position: 1,
+          state: "queued",
+        },
+      ]);
+
+    const health = await readRunHealthRows(ctx.db, run.id, endedAt);
+    expect(health.passes).toEqual([]);
+    expect(health.stepDurations).toEqual([
+      {
+        key: "scan",
+        label: "Scan",
+        sampleCount: 1,
+        lastDurationMs: 1234,
+        p50DurationMs: 1234,
+        durationHistory: [{ at: endedAt.toISOString(), ms: 1234 }],
+      },
+    ]);
+
+    const actor = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const regular = await executePlotQuery(
+      actor,
+      {
+        ...dates,
+        series: [{ metric: "run.count", groupBy: "routine" }],
+        compare: "none",
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    const routine = regular.series.find(
+      ({ breakdownKey }) => breakdownKey === "true",
+    );
+    expect(routine?.values).toEqual([1, 0]);
+    expect(routine?.drill?.filters).toContainEqual({
+      id: "routine",
+      value: true,
+    });
+    const sparklines = await executePlotSparklines(actor, {
+      ...dates,
+      metric: "run.count",
+      dimension: "purpose",
+      ids: ["derived_refresh", "bad-purpose"],
+    });
+    expect(sparklines.seriesById).toMatchObject({
+      derived_refresh: { values: [1, null] },
+    });
+    expect(Object.keys(sparklines.seriesById)).toEqual(["derived_refresh"]);
+  });
+
+  it("matches parent category allocations and preserves an observed zero", async () => {
+    const parent = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Example parent",
+    });
+    const child = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Example child",
+      parentId: parent.id,
+    });
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      name: "Zero-cost synthetic line",
+      lineKind: "principal",
+      costType: "materials",
+      cost: 0n,
+      date: "2026-04-06",
+      spendingCategoryId: child.id,
+    });
+    const actor = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const spark = await executePlotSparklines(actor, {
+      ...dates,
+      metric: "expense.spending_net",
+      dimension: "spendingCategory",
+      ids: [child.shortcode],
+      filters: { spendingCategoryParent: parent.shortcode },
+    });
+    expect(spark.seriesById[child.shortcode]).toMatchObject({
+      values: [0, null],
+      total: 0,
+      min: 0,
+    });
+  });
+
+  it("returns an empty Mail coverage series for a visible Vendor and omits deleted Vendors", async () => {
+    const live = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Vendor",
+    });
+    const deleted = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Deleted Synthetic Vendor",
+      deletedAt: new Date("2026-04-07T18:00:00Z"),
+    });
+    const actor = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const { seriesById } = await executePlotSparklines(actor, {
+      ...dates,
+      metric: "email.count",
+      dimension: "vendor",
+      ids: [live.shortcode, deleted.shortcode],
+    });
+    expect(seriesById).toEqual({
+      [live.shortcode]: {
+        values: [null, null],
+        total: 0,
+        min: null,
+        p50: null,
+        max: null,
+        latest: null,
+        priorPeriodDeltaPct: null,
+      },
+    });
+  });
+});

@@ -1639,6 +1639,34 @@ export const { definition, readSchemas } = defineEntityModel(
         ],
       },
     },
+    analytics: {
+      measures: [
+        {
+          id: "count",
+          label: "Financial transactions",
+          shortLabel: "Transactions",
+          domain: "finance",
+          description: "Recorded financial transactions over time.",
+          dateField: "postedDate",
+          value: "count",
+          defaultChart: "bar",
+          countNoun: ["financial transaction", "financial transactions"],
+          dimensions: [
+            { groupBy: "accountId", field: "accountId", filterId: "accountId" },
+            { groupBy: "kind", field: "kind", filterId: "kind" },
+            { groupBy: "status", field: "status", filterId: "status" },
+            { groupBy: "proofTier", field: "proofTier", filterId: "proofTier" },
+          ],
+          filters: [
+            { key: "accountId", filterId: "accountId" },
+            { key: "kind", filterId: "kind" },
+            { key: "status", filterId: "status" },
+            { key: "proofTier", filterId: "proofTier" },
+          ],
+          supportsCompare: true,
+        },
+      ],
+    },
     extensions: {
       ports: {
         reports: true,

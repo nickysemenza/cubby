@@ -61,6 +61,18 @@ export const runHealth = z.object({
   lastWatchdogNudgeAt: timestamp.nullable(),
   externalGate: providerGateState.nullable().default(null),
   debug: z.object({
+    stepDurations: z
+      .array(
+        z.object({
+          key: z.string(),
+          label: z.string(),
+          durationHistory,
+          lastDurationMs: z.number().nonnegative(),
+          p50DurationMs: z.number().nonnegative(),
+          sampleCount: z.number().int().positive(),
+        }),
+      )
+      .optional(),
     passes: z.array(
       z.object({
         name: z.string(),

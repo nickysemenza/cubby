@@ -11,6 +11,7 @@ import {
   shipmentExtraTrackingNumbers,
   shipmentPurpose,
   shipmentEventSummarySchema,
+  shipmentStatusSchema,
 } from "../shipment-fields";
 import { defineEntity, defineEntityModel } from "./definition";
 
@@ -316,7 +317,12 @@ const { definition, readSchemas } = defineEntityModel({
     },
   },
   model: {
-    grouping: ["purchaseAssociationReviewed", "vendorId"],
+    grouping: [
+      "purchaseAssociationReviewed",
+      "vendorId",
+      "shipmentStatus",
+      "activityDate",
+    ],
     fields: [
       readField("id", "identifier", shortcodeSchema("shipment"), {
         display: { list: false },
@@ -584,6 +590,27 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: readOnly(z.string().nullable()),
       },
+      readField("shipmentStatus", "text", shipmentStatusSchema.nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Tracking events" }],
+        },
+        display: { columnGroup: "Events", list: false, detail: false },
+      }),
+      readField("activityDate", "date", z.iso.date().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Tracking events" }],
+        },
+        display: {
+          columnGroup: "Events",
+          format: "plainDate",
+          list: false,
+          detail: false,
+        },
+      }),
       {
         key: "eventSpanHours",
         kind: "number",
@@ -638,6 +665,15 @@ const { definition, readSchemas } = defineEntityModel({
         type: "date",
         fromResult: { key: "eventSummary", path: ["lastEventDate"] },
       },
+      shipmentStatus: {
+        type: "enum",
+        options: [...shipmentStatusSchema.options],
+        fromResult: { key: "eventSummary", path: ["shipmentStatus"] },
+      },
+      activityDate: {
+        type: "date",
+        fromResult: { key: "eventSummary", path: ["activityDate"] },
+      },
       eventSpanHours: {
         type: "number",
         fromResult: { key: "eventSummary", path: ["eventSpanHours"] },
@@ -665,7 +701,11 @@ const { definition, readSchemas } = defineEntityModel({
         publishes: "derivedValue",
         resultSchema: shipmentEventSummarySchema,
         inputs: [
-          { table: "Shipment", match: { id: "id" }, columns: ["deletedAt"] },
+          {
+            table: "Shipment",
+            match: { id: "id" },
+            columns: ["createdAt", "deletedAt"],
+          },
           {
             table: "ShipmentObservation",
             match: { shipmentId: "id" },
@@ -907,6 +947,34 @@ const { definition, readSchemas } = defineEntityModel({
         },
         placeholder: "Filter by last event...",
         options: presenceOptions("Has date"),
+      },
+      {
+        columnId: "activityDate",
+        kind: "range",
+        deriveSchema: true,
+        derived: true,
+        range: { kind: "date" },
+        wire: {
+          kind: "range",
+          from: "activityDateFrom",
+          to: "activityDateTo",
+          presence: "activityDatePresenceFilter",
+        },
+        placeholder: "Filter by activity date...",
+        options: presenceOptions("Has date"),
+      },
+      {
+        columnId: "shipmentStatus",
+        kind: "multiselect",
+        deriveSchema: true,
+        schemaFromRead: true,
+        derived: true,
+        placeholder: "Filter by shipment status...",
+        options: shipmentStatusSchema.options.map((value) => ({
+          value,
+          label:
+            value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " "),
+        })),
       },
       {
         columnId: "displayName",

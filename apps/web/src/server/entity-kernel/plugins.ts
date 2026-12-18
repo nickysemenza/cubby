@@ -525,6 +525,11 @@ export async function loadPurchaseAgentProtocolHooks() {
   return { completeOperation, failOperation, insertOperation, readOperation };
 }
 
+export async function loadEmailCoverageWindowHook() {
+  return (await import("~/domains/email/server/repo/email"))
+    .seedEmailCoverageWindow;
+}
+
 export async function loadEmailQualityCheckHooks() {
   const { emailLinkedSql, historyHeldEmailSql } =
     await import("~/domains/email/server/repo/email-sql");

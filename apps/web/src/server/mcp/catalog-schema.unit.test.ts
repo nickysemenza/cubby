@@ -549,6 +549,8 @@ describe("MCP catalog schemas", () => {
       "entity.bulkUpdate.ids",
       // Trace also accepts a member-owned provider message ID or an entity UUID.
       "entity_graph_read.trace.id",
+      // The dimension selects the expected kind, or a Run purpose vocabulary.
+      "plot.sparklines.ids",
       "entity.create.data.externalIds[].id",
       "entity.create.data.sections[].id",
       "entity.create.data.sections[].ingredients[].id",

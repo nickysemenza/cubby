@@ -5,9 +5,11 @@ import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures
 import {
   ledgerPartyShortcode,
   projectShortcode,
+  shortcodeSchema,
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import { partyFilter } from "./pagination";
 import {
   plotAggregationSchema,
   plotCompareModeSchema,
@@ -55,6 +57,9 @@ export {
   type PlotUnit,
 };
 
+/** @public Stable names for Swift plot models. */
+export { plotSemanticToneSchema, plotSeriesRoleSchema, plotUnitSchema };
+
 export const plotMetricIdSchema = z.enum([
   // Finance (backed exclusively by Expense derived reads)
   "expense.spending_net",
@@ -84,16 +89,11 @@ export const plotMetricIdSchema = z.enum([
   "shipment.count",
   "shipment.transit_p50_hours",
   "shipment.transit_p90_hours",
-  // Entity-declared measures (compiled via readGroupedQuery)
-  "purchase.count",
-  "meal.count",
-  "task.completed",
-  "gardenEntry.count",
-  "inventory.received",
   // System / AI
   "ai.charged_cost",
   "ai.standard_cost",
   "ai.calls_count",
+  ...ENTITY_ANALYTICS_MEASURES.map(({ id }) => id),
 ]);
 export type PlotMetricId = z.infer<typeof plotMetricIdSchema>;
 
@@ -109,6 +109,20 @@ const plotSeriesFiltersSchema = z
     lineKind: z.string().min(1).optional(),
     includeFuture: z.boolean().optional(),
     member: ledgerPartyShortcode.optional(),
+    purpose: z.string().min(1).optional(),
+    trigger: z.string().min(1).optional(),
+    status: z.string().min(1).optional(),
+    routine: z.boolean().optional(),
+    ledgerPartyId: partyFilter(ledgerPartyShortcode).optional(),
+    vendorId: vendorShortcode.optional(),
+    classification: z.string().min(1).optional(),
+    importOutcome: z.string().min(1).optional(),
+    plantId: shortcodeSchema("plant").optional(),
+    locationId: shortcodeSchema("location").optional(),
+    outcome: z.string().min(1).optional(),
+    accountId: shortcodeSchema("financialAccount").optional(),
+    kind: z.string().min(1).optional(),
+    proofTier: z.string().min(1).optional(),
   })
   .optional();
 
@@ -148,6 +162,27 @@ const plainDateSchema = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
   .refine(isValidCalendarDate, "Expected a valid calendar date");
 
+function validatePlotDateRange(
+  input: { dateFrom: string; dateTo: string },
+  ctx: z.RefinementCtx,
+) {
+  if (input.dateFrom > input.dateTo) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["dateTo"],
+      message: "dateTo must be on or after dateFrom",
+    });
+    return;
+  }
+  if (calendarDaysBetween(input.dateFrom, input.dateTo) > MAX_PLOT_SPAN_DAYS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["dateTo"],
+      message: `Date range cannot exceed ${MAX_PLOT_SPAN_DAYS} days`,
+    });
+  }
+}
+
 export const plotQueryInputSchema = z
   .object({
     dateFrom: plainDateSchema,
@@ -158,28 +193,11 @@ export const plotQueryInputSchema = z
     trimLeadingEmpty: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
   })
-  .superRefine((input, ctx) => {
-    if (input.dateFrom > input.dateTo) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["dateTo"],
-        message: "dateTo must be on or after dateFrom",
-      });
-      return;
-    }
-    if (
-      calendarDaysBetween(input.dateFrom, input.dateTo) > MAX_PLOT_SPAN_DAYS
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["dateTo"],
-        message: `Date range cannot exceed ${MAX_PLOT_SPAN_DAYS} days`,
-      });
-    }
-  });
+  .superRefine(validatePlotDateRange);
 export type PlotQueryInput = z.infer<typeof plotQueryInputSchema>;
 
-const plotBucketSchema = z.object({
+/** @public Shared time bucket in generated Swift plot models. */
+export const plotBucketSchema = z.object({
   key: z.string(),
   label: z.string(),
   start: plainDateSchema,
@@ -188,6 +206,70 @@ const plotBucketSchema = z.object({
 });
 export type PlotBucket = z.infer<typeof plotBucketSchema>;
 
+const plotSparklineMetrics = {
+  "expense.spending_net": ["spendingCategory", "vendor", "project"],
+  "expense.spending_gross": ["spendingCategory", "vendor", "project"],
+  "purchase.count": ["vendor"],
+  "financialTransaction.count": ["accountId"],
+  "run.count": ["purpose"],
+  "email.count": ["vendor"],
+} as const;
+
+export const plotSparklinesInputSchema = z
+  .object({
+    metric: z.enum([
+      "expense.spending_net",
+      "expense.spending_gross",
+      "purchase.count",
+      "financialTransaction.count",
+      "run.count",
+      "email.count",
+    ]),
+    dimension: plotGroupBySchema.extract([
+      "spendingCategory",
+      "vendor",
+      "accountId",
+      "purpose",
+      "project",
+    ]),
+    ids: z.array(z.string().min(1)).min(1).max(100),
+    dateFrom: plainDateSchema,
+    dateTo: plainDateSchema,
+    granularity: plotGranularitySchema.default("month"),
+    filters: plotSeriesFiltersSchema,
+  })
+  .superRefine((input, ctx) => {
+    validatePlotDateRange(input, ctx);
+    const dimensions: readonly string[] = plotSparklineMetrics[input.metric];
+    if (!dimensions.includes(input.dimension)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["dimension"],
+        message: "Dimension is unavailable for this metric.",
+      });
+    }
+  });
+
+export const plotSparklinesOutputSchema = z.object({
+  asOfDate: plainDateSchema,
+  buckets: z.array(plotBucketSchema),
+  unit: plotUnitSchema,
+  seriesById: z.record(
+    z.string(),
+    z.object({
+      values: z.array(z.number().nullable()),
+      total: z.number(),
+      min: z.number().nullable(),
+      p50: z.number().nullable(),
+      max: z.number().nullable(),
+      latest: z.number().nullable(),
+      priorPeriodDeltaPct: z.number().nullable(),
+    }),
+  ),
+});
+export type PlotSparklinesInput = z.infer<typeof plotSparklinesInputSchema>;
+export type PlotSparklinesOutput = z.infer<typeof plotSparklinesOutputSchema>;
+
 /** Typed filter item matching `savedViews.filters` (`{ id, value }`). */
 const plotDrillFilterSchema = z.object({
   id: z.string().min(1),
@@ -195,8 +277,8 @@ const plotDrillFilterSchema = z.object({
 });
 export type PlotDrillFilter = z.infer<typeof plotDrillFilterSchema>;
 
-/** Typed drill-down target pointing straight back to an entity list or kernel pivot. */
-const plotDrillTargetSchema = z.object({
+/** @public Generated drill target for an entity list or kernel pivot. */
+export const plotDrillTargetSchema = z.object({
   entity: entitySchema,
   filters: z.array(plotDrillFilterSchema),
   /** True when the entity list supports opening this slice directly in Pivot view. */

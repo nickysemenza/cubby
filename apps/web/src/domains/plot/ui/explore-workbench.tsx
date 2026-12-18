@@ -101,6 +101,20 @@ const GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
   aiModel: "Model",
   aiProvider: "Provider",
   aiTransport: "Transport",
+  purpose: "Purpose",
+  trigger: "Trigger",
+  status: "Status",
+  routine: "Routine",
+  ledgerPartyId: "Member",
+  vendorId: "Vendor",
+  classification: "Classification",
+  importOutcome: "Import outcome",
+  plantId: "Plant",
+  locationId: "Location",
+  outcome: "Outcome",
+  accountId: "Account",
+  kind: "Kind",
+  proofTier: "Proof",
 };
 
 const DEFAULT_SERIES: PlotSeriesRequest[] = [

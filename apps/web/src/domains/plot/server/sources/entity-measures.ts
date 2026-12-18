@@ -1,16 +1,24 @@
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
   ENTITY_ANALYTICS_MEASURE_BY_ID,
+  type CompiledEntityAnalyticsMeasure,
   type PlotDrillFilter,
   type PlotDrillTarget,
 } from "@cubby/schemas/plot";
-import { sql } from "drizzle-orm";
+import { runPurpose } from "@cubby/schemas/run-fields";
+import {
+  CURRENT_MEMBER_FILTER,
+  UNRESOLVABLE_ENTITY_FILTER,
+} from "@cubby/schemas/values/filter";
+import { and, sql } from "drizzle-orm";
 
-import { gardenEntryScaffold } from "~/domains/garden/server/repo/garden";
-import { inventoryScaffold } from "~/domains/inventory/server/repo/crud";
-import { mealScaffold } from "~/domains/meal/server/repo/crud";
-import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
-import { taskScaffold } from "~/domains/task/server/repo/lookup";
+import { textArrayParam } from "~/server/db/helpers/array-param";
+import { type EntityKernelEntity } from "~/server/entity-kernel/contracts";
+import {
+  loadEmailCoverageWindowHook,
+  loadEntityScaffold,
+  resolveCurrentMemberLedgerParty,
+} from "~/server/entity-kernel/plugins";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { entitySubtreeToggle } from "~/server/generic/list/repo/declared-filters";
 import { readGroupedQuery } from "~/server/generic/list/repo/grouped-query";
@@ -25,32 +33,22 @@ import {
 import { bucketKeyForDate, type TimeSpine } from "../spine";
 import { type PlotSourceContext, type PlotSourceResult } from "../types";
 
-const scaffolds = {
-  gardenEntry: gardenEntryScaffold,
-  inventory: inventoryScaffold,
-  meal: mealScaffold,
-  purchase: purchaseScaffold,
-  task: taskScaffold,
-};
+type Dimension = CompiledEntityAnalyticsMeasure["dimensions"][number];
 
-function hasScaffold(entity: string): entity is keyof typeof scaffolds {
-  return Object.hasOwn(scaffolds, entity);
-}
-
-export async function runEntityPlotSource(
+async function prepareEntityCount(
   ctx: PlotSourceContext,
-): Promise<PlotSourceResult> {
-  const measure = ENTITY_ANALYTICS_MEASURE_BY_ID.get(ctx.request.metric);
-  if (!measure || !hasScaffold(measure.entity)) {
-    throw new Error(`No list scaffold for plot measure ${ctx.request.metric}`);
-  }
-  const { entity, dateField } = measure;
-  const scaffold = scaffolds[entity];
+  measure: CompiledEntityAnalyticsMeasure,
+  dimensionOverride?: Dimension,
+) {
+  // The generator requires every measure to name a bound kernel repository.
+  const entity = measure.entity as EntityKernelEntity;
+  const { dateField } = measure;
+  const scaffold = await loadEntityScaffold(entity);
   const table = SHORTCODE_TABLE[entity];
-  const db = ctx.operationContext.db;
-  const dimension = measure.dimensions.find(
-    ({ groupBy }) => groupBy === ctx.request.groupBy,
-  );
+  const { db, actorContext, usdaClient } = ctx.operationContext;
+  const dimension =
+    dimensionOverride ??
+    measure.dimensions.find(({ groupBy }) => groupBy === ctx.request.groupBy);
   const descriptors = descriptorsFor(entity);
   const date = descriptors.find(
     ({ columnId }) => columnId === measure.dateFilterId,
@@ -61,15 +59,19 @@ export async function runEntityPlotSource(
   const { from, to } = date.wire;
   const filters: Record<string, unknown> = {};
   const drillFilters: PlotDrillFilter[] = [];
-  const addFilter = (filterId: string, value: string) => {
+  const addFilter = (
+    filterId: string,
+    value: string[] | boolean,
+    drillValue = value,
+  ) => {
     const descriptor = descriptors.find(
       ({ columnId }) => columnId === filterId,
     );
     if (descriptor?.wire.kind !== "param") {
       throw new Error(`Missing filter ${filterId} for ${measure.id}`);
     }
-    filters[descriptor.wire.name] = [value];
-    drillFilters.push({ id: filterId, value: [value] });
+    filters[descriptor.wire.name] = value;
+    drillFilters.push({ id: filterId, value: drillValue });
 
     const subtree = entitySubtreeToggle(entity)(filterId);
     if (subtree) {
@@ -79,8 +81,26 @@ export async function runEntityPlotSource(
   };
   for (const { key, filterId } of measure.filters) {
     const value = ctx.request.filters?.[key];
-    if (typeof value === "string") addFilter(filterId, value);
+    if (key === "ledgerPartyId" && value === CURRENT_MEMBER_FILTER) {
+      const party = await resolveCurrentMemberLedgerParty(db, actorContext);
+      addFilter(
+        filterId,
+        [party?.shortcode ?? UNRESOLVABLE_ENTITY_FILTER],
+        [value],
+      );
+    } else if (typeof value === "string") {
+      addFilter(filterId, [value]);
+    } else if (typeof value === "boolean") {
+      addFilter(filterId, value);
+    }
   }
+  // An explicit purpose selects operational history in the Run repository.
+  // Carry the same population through rollup and drill readers.
+  if (entity === "run" && ctx.request.filters?.purpose === undefined)
+    addFilter("purpose", [...runPurpose.options]);
+  const dimensionDescriptor = descriptors.find(
+    ({ columnId }) => columnId === dimension?.filterId,
+  );
   const dimensionSubtree = dimension
     ? entitySubtreeToggle(entity)(dimension.filterId)
     : undefined;
@@ -93,7 +113,13 @@ export async function runEntityPlotSource(
               ({ id }) =>
                 id !== dimension.filterId && id !== dimensionSubtree?.key,
             ),
-            { id: dimension.filterId, value: [groupKey] },
+            {
+              id: dimension.filterId,
+              value:
+                dimensionDescriptor?.kind === "boolean"
+                  ? groupKey === "true"
+                  : [groupKey],
+            },
             ...(dimensionSubtree
               ? [{ id: dimensionSubtree.key, value: false }]
               : []),
@@ -104,7 +130,7 @@ export async function runEntityPlotSource(
     dateFilterId: date.columnId,
   });
 
-  async function readPeriod(spine: TimeSpine): Promise<BucketedFacts> {
+  async function readPeriod(spine: TimeSpine, keys?: readonly string[]) {
     const request = withListGroupBy(
       {
         ...filters,
@@ -118,22 +144,61 @@ export async function runEntityPlotSource(
     );
     // The scaffold compiles declared filters, root soft deletes and group SQL
     // through the same path as the entity list and pivot.
-    const listContext = await scaffold.context(db, {
-      filters: request,
-      readIntent: "count",
-    });
-    const result = await readGroupedQuery({
+    const coverageWindow =
+      keys && dimensionOverride?.field === "coverageVendorId"
+        ? await (
+            await loadEmailCoverageWindowHook()
+          )(db, keys, spine.effectiveDateFrom, spine.effectiveDateTo)
+        : undefined;
+    const listContext = (
+      await scaffold.context(
+        db,
+        {
+          filters: request,
+          readIntent: coverageWindow ? "page" : "count",
+          includeMetrics: false,
+        },
+        coverageWindow,
+        { projection: false },
+      )
+    ).withReader({ actor: actorContext, usdaClient });
+    const groups = scaffold.group(request, listContext);
+    const groupKey = groups[0]?.key;
+    return readGroupedQuery({
       db,
       source: table,
       id: sql`${table.id}`,
       code: sql`${table.shortcode}`,
-      where: scaffold.where(request, { context: listContext }),
-      groups: scaffold.group(request, listContext),
+      where: and(
+        scaffold.where(request, { context: listContext }),
+        keys && groupKey
+          ? sql`${groupKey} = ANY(${textArrayParam(keys)})`
+          : undefined,
+      ),
+      groups,
       metrics: [],
       order: [sql`${table.id}`],
       limit: 0,
       offset: 0,
     });
+  }
+
+  return { dimension, drill, readPeriod };
+}
+
+export async function runEntityPlotSource(
+  ctx: PlotSourceContext,
+  measure = ENTITY_ANALYTICS_MEASURE_BY_ID.get(ctx.request.metric),
+): Promise<PlotSourceResult> {
+  if (!measure)
+    throw new Error(`No list scaffold for plot measure ${ctx.request.metric}`);
+  const { dimension, drill, readPeriod } = await prepareEntityCount(
+    ctx,
+    measure,
+  );
+
+  async function facts(spine: TimeSpine): Promise<BucketedFacts> {
+    const result = await readPeriod(spine);
     const bucketTotals = Array<number>(spine.buckets.length).fill(0);
     const groups = new Map<string, BucketedFactGroup>();
     const indexForDay = (day: string) =>
@@ -174,10 +239,33 @@ export async function runEntityPlotSource(
     };
   }
 
-  const current = await readPeriod(ctx.spine);
-  const previous = ctx.compareSpine ? await readPeriod(ctx.compareSpine) : null;
+  const current = await facts(ctx.spine);
+  const previous = ctx.compareSpine ? await facts(ctx.compareSpine) : null;
   return {
     series: foldSeries(ctx, current, { previous, emitRollup: true }),
     warnings: [],
   };
+}
+
+export async function readEntitySparklineBuckets(
+  ctx: PlotSourceContext,
+  keys: readonly string[],
+) {
+  const measure = ENTITY_ANALYTICS_MEASURE_BY_ID.get(ctx.request.metric);
+  if (!measure) throw new Error(`No entity measure for ${ctx.request.metric}`);
+  // Mail coverage can attribute one Email to multiple Vendors. Independent
+  // sparklines count that membership without advertising an additive stack.
+  const coverageVendor: Dimension | undefined =
+    ctx.request.metric === "email.count"
+      ? {
+          groupBy: "vendor",
+          field: "coverageVendorId",
+          filterId: "coverageVendorId",
+        }
+      : undefined;
+  const { readPeriod } = await prepareEntityCount(ctx, measure, coverageVendor);
+  const { groups } = await readPeriod(ctx.spine, keys);
+  return groups.flatMap(({ path: [key, day], count }) =>
+    key !== undefined && day !== undefined ? [{ key, day, value: count }] : [],
+  );
 }

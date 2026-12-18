@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildRunHealth } from "./run-health";
+import { buildRunHealth, summarizeStepDurations } from "./run-health";
 
 const now = new Date("2026-01-15T20:00:00.000Z");
 const minutesAgo = (minutes: number) =>
@@ -91,4 +91,39 @@ describe("buildRunHealth on a long step", () => {
     expect(health.nextWakeAt).toBeNull();
     expect(health.wakeSource).toBeNull();
   });
+});
+
+it("reports measured step samples without creating passes, phases or wake times", () => {
+  const stepDurations = summarizeStepDurations([
+    { key: "scan", label: "Scan", at: now.toISOString(), ms: 8 },
+    { key: "scan", label: "Scan", at: minutesAgo(1).toISOString(), ms: 0 },
+  ]);
+  const health = buildRunHealth(
+    { passes: [], stepDurations, waitingOn: null, stallReason: null },
+    {
+      ...base,
+      heartbeat: null,
+      progress: [],
+    },
+  );
+  expect(health.debug).toEqual({
+    passes: [],
+    stepDurations: [
+      {
+        key: "scan",
+        label: "Scan",
+        sampleCount: 2,
+        lastDurationMs: 8,
+        p50DurationMs: 4,
+        durationHistory: [
+          { at: minutesAgo(1).toISOString(), ms: 0 },
+          { at: now.toISOString(), ms: 8 },
+        ],
+      },
+    ],
+  });
+  expect(health.phases).toEqual([]);
+  expect(health.lease).toBeNull();
+  expect(health.nextWakeAt).toBeNull();
+  expect(summarizeStepDurations([])).toEqual([]);
 });

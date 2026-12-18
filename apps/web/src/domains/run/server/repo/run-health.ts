@@ -8,6 +8,7 @@ import {
 import { runStepState } from "@cubby/schemas/run-step";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { isoText } from "~/domains/run/server/repo/run-timing";
 import {
@@ -40,22 +41,70 @@ type WorkOperation = {
   completedAt: Date | null;
 };
 
+type StepDurationSample = {
+  key: string;
+  label: string;
+  at: string;
+  ms: number;
+};
+
+export function summarizeStepDurations(
+  samples: readonly StepDurationSample[],
+): NonNullable<RunHealth["debug"]["stepDurations"]> {
+  const groups = groupBy(samples, ({ key }) => key);
+  return Object.entries(groups).map(([key, entries]) => {
+    const ordered = entries.toSorted((a, b) => a.at.localeCompare(b.at));
+    const last = ordered.at(-1)!;
+    const sorted = ordered.map(({ ms }) => ms).sort((a, b) => a - b);
+    const midpoint = (sorted.length - 1) / 2;
+    return {
+      key,
+      label: last.label,
+      durationHistory: ordered.map(({ at, ms }) => ({ at, ms })),
+      lastDurationMs: last.ms,
+      p50DurationMs:
+        (sorted[Math.floor(midpoint)]! + sorted[Math.ceil(midpoint)]!) / 2,
+      sampleCount: ordered.length,
+    };
+  });
+}
+
+type RunHealthRows = {
+  passes: PassDebug[];
+  stepDurations?: RunHealth["debug"]["stepDurations"];
+  waitingOn: RunWaitingOn | null;
+  stallReason: string | null;
+};
+
 export async function readRunHealthRows(
   db: RepositoryQueryInput,
   runId: string,
   _now: Date,
-) {
+): Promise<RunHealthRows> {
+  const id = sql`${runId}::uuid`;
   const facts = await repositoryQueries(db).execute<{
     waitingOn: RunWaitingOn | null;
-  }>(
-    sql`SELECT (SELECT row_to_json(w) FROM (${runWaitSql(sql`${runId}::uuid`)}) w) AS "waitingOn"`,
-  );
-  const passes: PassDebug[] = [];
-  const stallReason: string | null = null;
+    steps: StepDurationSample[] | null;
+  }>(sql`
+    SELECT
+      (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn",
+      (SELECT json_agg(sample ORDER BY sample.at) FROM (
+        SELECT s.key, s.label, ${isoText(sql`s."endedAt"`)} AS at,
+          EXTRACT(epoch FROM s."endedAt" - s."startedAt") * 1000 AS ms
+        FROM "RunStep" s
+        WHERE s."runId" = ${id} AND s."endedAt" >= s."startedAt"
+        ORDER BY s."endedAt" DESC, s.position DESC
+        LIMIT 100
+      ) sample) AS steps
+  `);
+  const row = facts.rows[0];
   return {
-    passes,
-    waitingOn: facts.rows[0]?.waitingOn ?? null,
-    stallReason,
+    // The Pass ledger was retired. Step timestamps measure elapsed step time,
+    // including any pauses, and carry no lease or queue timing semantics.
+    passes: [],
+    stepDurations: summarizeStepDurations(row?.steps ?? []),
+    waitingOn: row?.waitingOn ?? null,
+    stallReason: null,
   };
 }
 
@@ -125,7 +174,6 @@ export function buildRunHealth(
   const phases = runPhases(
     input.progress,
     input.endedAt,
-    passes,
     verdict,
     phaseWaitCause.safeParse(waitingOn?.cause).data ?? null,
   );
@@ -171,7 +219,7 @@ export function buildRunHealth(
     stallReason: verdict === "stalled" ? stallReason : null,
     lastWatchdogNudgeAt: input.lastWatchdogNudgeAt,
     externalGate: ended ? null : externalGate,
-    debug: { passes },
+    debug: { passes, stepDurations: rows.stepDurations ?? [] },
   };
 }
 
@@ -239,7 +287,6 @@ function runLease(active: PassDebug[], now: Date) {
 function runPhases(
   progress: RunProgressEvent[],
   endedAtDate: Date | null,
-  passes: PassDebug[],
   verdict: RunHealth["verdict"],
   waitCause: PassDebug["waitCause"],
 ) {
@@ -258,17 +305,6 @@ function runPhases(
       waitCause: endedAt ? null : waitCause,
     };
   });
-  for (const pass of passes)
-    for (const sample of pass.durationHistory)
-      phases.push({
-        phase: pass.name,
-        label: pass.name,
-        startedAt: new Date(Date.parse(sample.at) - sample.ms).toISOString(),
-        endedAt: sample.at,
-        durationMs: sample.ms,
-        state: "ended",
-        waitCause: null,
-      });
   phases.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   return phases;
 }

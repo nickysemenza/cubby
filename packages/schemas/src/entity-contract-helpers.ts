@@ -196,14 +196,20 @@ type ResolvedBaseSchema<
       ? ReturnType<typeof enumOf<Spec["options"]>>
       : z.ZodString;
 
+type NonNullFilterSchema<S> =
+  S extends z.ZodNullable<infer Inner> ? NonNullFilterSchema<Inner> : S;
+
 type CompiledMultiselectValue<
   Read extends ReadMap,
   Spec extends Extract<DerivedFilterFieldSpec, { kind: "multiselect" }>,
 > = Spec["noValue"] extends true
   ? z.ZodUnion<
-      [ResolvedBaseSchema<Read, Spec>, z.ZodLiteral<typeof FILTER_NONE>]
+      [
+        NonNullFilterSchema<ResolvedBaseSchema<Read, Spec>>,
+        z.ZodLiteral<typeof FILTER_NONE>,
+      ]
     >
-  : ResolvedBaseSchema<Read, Spec>;
+  : NonNullFilterSchema<ResolvedBaseSchema<Read, Spec>>;
 
 type OneOrManyOf<S> = S extends z.ZodTypeAny
   ? ReturnType<typeof oneOrMany<S>>
@@ -302,7 +308,7 @@ export function compileDerivedFilterFields<
         break;
       }
       case "multiselect": {
-        const base =
+        let base =
           spec.readKey !== undefined
             ? fieldSchemas.read[spec.readKey]!
             : spec.schema !== undefined
@@ -310,6 +316,7 @@ export function compileDerivedFilterFields<
               : spec.options !== undefined
                 ? z.enum(spec.options)
                 : z.string();
+        while (base instanceof z.ZodNullable) base = base.unwrap() as z.ZodType;
         const value = spec.noValue ? base.or(z.literal(FILTER_NONE)) : base;
         out[key] = withDescription(
           oneOrMany(value).optional(),

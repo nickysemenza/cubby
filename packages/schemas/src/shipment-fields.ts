@@ -108,6 +108,27 @@ export function shipmentTrackingIdentityNumber(value: string) {
   return USPS_TRACKING_NUMBER_PATTERN.exec(normalized)?.[1] ?? normalized;
 }
 
+export const shipmentEventKind = z.enum([
+  "label_created",
+  "vendor_shipped",
+  "carrier_possession",
+  "in_transit",
+  "out_for_delivery",
+  "delivery_attempt",
+  // A seller or carrier notice that the parcel is late; pair it with an
+  // `estimate` observation carrying the revised ETA when one is printed.
+  "delayed",
+  "delivered",
+  "exception",
+  "returned",
+  "cancelled",
+  "unknown",
+]);
+export const shipmentStatusSchema = z.enum([
+  ...shipmentEventKind.options,
+  "created",
+]);
+
 /** Reconciled event facts are published as one revision for all list projections. */
 export const shipmentEventSummarySchema = z.object({
   firstEventDate: z.string().nullable(),
@@ -115,6 +136,11 @@ export const shipmentEventSummarySchema = z.object({
   eventSpanHours: z.number().nonnegative().nullable(),
   eventSpanLabel: z.string().nullable(),
   eventCount: z.number().int().nonnegative(),
+  shipmentStatus: shipmentStatusSchema.optional(),
+  activityDate: z
+    .string()
+    .refine((value) => z.iso.date().safeParse(value).success)
+    .optional(),
 });
 
 /**
