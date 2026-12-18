@@ -246,7 +246,7 @@ describe("plot options", () => {
         sampleCounts: [30, 28, 15],
         eligibleCounts: [31, 28, 15],
         quality: ["observed", "observed", "partial"],
-      } as PlotSeriesOut["meta"],
+      },
     });
     const opt = option({
       plotted: [hrv],

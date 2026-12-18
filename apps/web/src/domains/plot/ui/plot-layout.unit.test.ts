@@ -43,7 +43,15 @@ describe("plot layout resolution", () => {
   it("keeps rollups out of the drawn breakdown", () => {
     const named = series({ id: "a" });
     const rollup = series({ id: "t", role: "rollup", breakdownKey: null });
-    const { plotted, rollups } = splitRollupSeries([named, rollup]);
+    const { plotted, rollups } = splitRollupSeries([
+      named,
+      series({
+        id: "subtotal",
+        role: "rollup",
+        path: [{ dimension: "vendor", key: "vendor", label: "Example" }],
+      }),
+      rollup,
+    ]);
     expect(plotted).toEqual([named]);
     expect(rollups).toEqual([rollup]);
   });

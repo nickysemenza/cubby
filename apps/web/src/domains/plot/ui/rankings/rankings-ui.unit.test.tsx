@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { RANKING_REPORTS, RankingReport } from "./index";
+import {
+  RANKING_REPORTS,
+  RankingReport,
+  type RankingReportProps,
+} from "./index";
 
 const memberOne = testShortcode("ledgerParty", "synthetic ui member one");
 const memberTwo = testShortcode("ledgerParty", "synthetic ui member two");
@@ -463,13 +467,7 @@ afterEach(() => {
 
 function renderWithHarness(
   report: string,
-  options?: {
-    data?: PlotRankingsOutput;
-    onChangeReport?: ReturnType<typeof vi.fn>;
-    onChangeScope?: ReturnType<typeof vi.fn>;
-    onChangeMember?: ReturnType<typeof vi.fn>;
-    onChangeRecipePool?: ReturnType<typeof vi.fn>;
-  },
+  options?: Partial<RankingReportProps>,
 ) {
   const onChangeReport = options?.onChangeReport ?? vi.fn();
   const harness = createBrowserTestHarness();

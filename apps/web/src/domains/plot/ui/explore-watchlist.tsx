@@ -94,6 +94,7 @@ export function ExploreWatchlist({
   >();
   for (const s of activePanelData?.series ?? []) {
     if (s.role === "rollup") {
+      if (s.path?.length) continue;
       summaryByMetric.set(s.metric, {
         swatch: resolvePlotSeriesStyle(s, tokens).color,
         total: s.total,

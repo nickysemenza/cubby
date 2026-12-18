@@ -443,11 +443,12 @@ export function ActivityCalendarCard({
                   state === "partial" ||
                   state === "estimated" ||
                   state === "projected";
+                const stateAttributes = { "data-state": state };
                 return cloneElement(block, {
                   role: onSelectDay ? "button" : "gridcell",
                   tabIndex: activity.date === activeFocusDate ? 0 : -1,
                   "aria-label": label,
-                  "data-state": state,
+                  ...stateAttributes,
                   ...(isMissing
                     ? {
                         fill: "transparent",

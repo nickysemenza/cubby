@@ -240,7 +240,7 @@ function resolveRefMatch<
     return { match: byReq[0]!, status: "ok", reason: null };
   }
 
-  const rollup = byReq.find((s) => s.role === "rollup");
+  const rollup = byReq.find((s) => s.role === "rollup" && !s.path?.length);
   if (rollup) {
     return { match: rollup, status: "ok", reason: null };
   }

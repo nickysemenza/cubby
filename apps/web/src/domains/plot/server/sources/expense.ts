@@ -299,17 +299,19 @@ function pivotSourceSubquery(
 
   const base = getDb(db)
     .select({
-      bucketKey: bucketExpr,
-      expenseId: expense.id,
-      expenseCost: expense.cost,
-      expenseFuture: expense.future,
-      attributedCents: sql<number>`allocation."attributedCents"::bigint`,
-      k0: d0 ? d0.keyExpr : sql<string | null>`null::text`,
-      l0: d0 ? d0.labelExpr : sql<string | null>`null::text`,
-      k1: d1 ? d1.keyExpr : sql<string | null>`null::text`,
-      l1: d1 ? d1.labelExpr : sql<string | null>`null::text`,
-      k2: d2 ? d2.keyExpr : sql<string | null>`null::text`,
-      l2: d2 ? d2.labelExpr : sql<string | null>`null::text`,
+      bucketKey: bucketExpr.as("bucketKey"),
+      expenseId: sql<string>`${expense.id}`.as("expenseId"),
+      expenseCost: sql<number | null>`${expense.cost}`.as("expenseCost"),
+      expenseFuture: sql<boolean>`${expense.future}`.as("expenseFuture"),
+      attributedCents: sql<number>`allocation."attributedCents"::bigint`.as(
+        "attributedCents",
+      ),
+      k0: (d0 ? d0.keyExpr : sql<string | null>`null::text`).as("k0"),
+      l0: (d0 ? d0.labelExpr : sql<string | null>`null::text`).as("l0"),
+      k1: (d1 ? d1.keyExpr : sql<string | null>`null::text`).as("k1"),
+      l1: (d1 ? d1.labelExpr : sql<string | null>`null::text`).as("l1"),
+      k2: (d2 ? d2.keyExpr : sql<string | null>`null::text`).as("k2"),
+      l2: (d2 ? d2.labelExpr : sql<string | null>`null::text`).as("l2"),
     })
     .from(expense)
     .innerJoin(
@@ -423,12 +425,30 @@ function buildExpensePivotQuery(
       bucketKey: sql<
         string | null
       >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`,
-      k0: sql<string | null>`pivot_src."k0"`,
-      l0: sql<string | null>`pivot_src."l0"`,
-      k1: sql<string | null>`pivot_src."k1"`,
-      l1: sql<string | null>`pivot_src."l1"`,
-      k2: sql<string | null>`pivot_src."k2"`,
-      l2: sql<string | null>`pivot_src."l2"`,
+      k0:
+        dimensions.length > 0
+          ? sql<string | null>`pivot_src."k0"`
+          : sql<null>`null::text`,
+      l0:
+        dimensions.length > 0
+          ? sql<string | null>`pivot_src."l0"`
+          : sql<null>`null::text`,
+      k1:
+        dimensions.length > 1
+          ? sql<string | null>`pivot_src."k1"`
+          : sql<null>`null::text`,
+      l1:
+        dimensions.length > 1
+          ? sql<string | null>`pivot_src."l1"`
+          : sql<null>`null::text`,
+      k2:
+        dimensions.length > 2
+          ? sql<string | null>`pivot_src."k2"`
+          : sql<null>`null::text`,
+      l2:
+        dimensions.length > 2
+          ? sql<string | null>`pivot_src."l2"`
+          : sql<null>`null::text`,
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)

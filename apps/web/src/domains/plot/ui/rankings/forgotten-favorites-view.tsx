@@ -105,13 +105,21 @@ function formatCostCents(cents: number | null): string {
 }
 
 /** Cross-domain analysis: Forgotten favorites — highly ranked recipes sorted by days since last eaten. */
-export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
+type Criteria = PlotRankingsOutput["forgottenFavorites"]["criteria"];
+export interface CriteriaControls {
+  criteria?: Partial<Criteria>;
+  onChangeCriteria?: (criteria: Criteria) => void;
+}
+export function ForgottenFavoritesView({
+  data,
+  criteria,
+  onChangeCriteria,
+}: { data: PlotRankingsOutput } & CriteriaControls) {
   const initial = data.forgottenFavorites.criteria;
-  const [maxRank, setMaxRank] = useState<number>(initial.maxRank);
-  const [minDays, setMinDays] = useState<number>(initial.minDaysSinceEaten);
-  const [minComparisons, setMinComparisons] = useState<number>(
-    initial.minComparisons,
-  );
+  const [local, setLocal] = useState(initial);
+  const current = onChangeCriteria ? { ...initial, ...criteria } : local;
+  const update = onChangeCriteria ?? setLocal;
+  const { maxRank, minDaysSinceEaten: minDays, minComparisons } = current;
   const maxRankId = useId();
   const minDaysId = useId();
   const minComparisonsId = useId();
@@ -172,7 +180,10 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
                 value={maxRank}
                 onValueChange={(next) => {
                   if (next !== null && Number.isFinite(next) && next >= 1) {
-                    setMaxRank(Math.min(200, Math.round(next)));
+                    update({
+                      ...current,
+                      maxRank: Math.min(200, Math.round(next)),
+                    });
                   }
                 }}
                 className="w-20"
@@ -195,7 +206,10 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
                 value={minDays}
                 onValueChange={(next) => {
                   if (next !== null && Number.isFinite(next) && next >= 1) {
-                    setMinDays(Math.min(3650, Math.round(next)));
+                    update({
+                      ...current,
+                      minDaysSinceEaten: Math.min(3650, Math.round(next)),
+                    });
                   }
                 }}
                 className="w-24"
@@ -218,7 +232,10 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
                 value={minComparisons}
                 onValueChange={(next) => {
                   if (next !== null && Number.isFinite(next) && next >= 0) {
-                    setMinComparisons(Math.min(50, Math.round(next)));
+                    update({
+                      ...current,
+                      minComparisons: Math.min(50, Math.round(next)),
+                    });
                   }
                 }}
                 className="w-20"
@@ -231,9 +248,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
                 size="xs"
                 variant="ghost"
                 onClick={() => {
-                  setMaxRank(initial.maxRank);
-                  setMinDays(initial.minDaysSinceEaten);
-                  setMinComparisons(initial.minComparisons);
+                  update(initial);
                 }}
               >
                 Reset

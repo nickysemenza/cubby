@@ -19,7 +19,10 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { RankingEvolutionView } from "./evolution-view";
 import { FoodFavoritesView } from "./food-favorites-view";
-import { ForgottenFavoritesView } from "./forgotten-favorites-view";
+import {
+  ForgottenFavoritesView,
+  type CriteriaControls,
+} from "./forgotten-favorites-view";
 import { MethodComparisonView } from "./method-comparison-view";
 
 export interface RankingReportDescriptor {
@@ -57,7 +60,7 @@ export const RANKING_REPORTS: readonly RankingReportDescriptor[] = [
 
 export type RankingReportId = (typeof RANKING_REPORTS)[number]["id"];
 
-export interface RankingReportProps {
+export interface RankingReportProps extends CriteriaControls {
   data: PlotRankingsOutput;
   report: string;
   onChangeReport: (id: string) => void;
@@ -88,6 +91,8 @@ export function RankingReport({
   onChangeScope,
   onChangeMember,
   onChangeRecipePool,
+  criteria,
+  onChangeCriteria,
 }: RankingReportProps) {
   const activeReport =
     RANKING_REPORTS.find((entry) => entry.id === report) ?? RANKING_REPORTS[0]!;
@@ -206,7 +211,11 @@ export function RankingReport({
       ) : activeReport.id === "food-favorites" ? (
         <FoodFavoritesView data={data} />
       ) : activeReport.id === "forgotten-favorites" ? (
-        <ForgottenFavoritesView data={data} />
+        <ForgottenFavoritesView
+          data={data}
+          criteria={criteria}
+          onChangeCriteria={onChangeCriteria}
+        />
       ) : (
         <MethodComparisonView data={data} />
       )}

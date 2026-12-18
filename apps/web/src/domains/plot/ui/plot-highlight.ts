@@ -183,7 +183,6 @@ function matchSeriesDimension(
 function usesPartialLineSplit(
   layout: EffectivePlotLayout,
   breakdownMode: BreakdownDisplayMode,
-  series: PlotSeriesOut,
   plottedCount: number,
   prefersBar: boolean,
 ): boolean {
@@ -341,7 +340,6 @@ export function resolvePlotHighlight(opts: {
       const isPartialLine = usesPartialLineSplit(
         layout,
         breakdownMode,
-        m.series,
         plotted.length,
         prefersBar,
       );

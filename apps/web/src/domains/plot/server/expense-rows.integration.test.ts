@@ -1,11 +1,12 @@
 import { plotExpenseRowsOutputSchema } from "@cubby/schemas/plot";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
+import { executePlotQuery } from "./engine";
 import { executePlotExpenseRows } from "./expense-rows";
 import { OTHER_BUCKET } from "./fold";
 
@@ -174,6 +175,51 @@ describe("executePlotExpenseRows", () => {
       }),
     );
 
+    for (const dimensions of [
+      ["spendingCategory"],
+      ["spendingCategory", "vendor"],
+      ["spendingCategory", "vendor", "project"],
+    ] as const) {
+      const chart = await executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "spend",
+              metric: "expense.spending_net",
+              dimensions: [...dimensions],
+            },
+          ],
+          formulas: [
+            {
+              id: "all",
+              label: "Net",
+              expression: { nodes: [{ op: "ref", requestId: "spend" }] },
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      );
+      expect(chart.formulas?.[0]?.total).toBe(
+        allContributions.summary.allocatedNetCents,
+      );
+      expect(
+        chart.series.find((s) => s.role === "rollup" && !s.path?.length)?.total,
+      ).toBe(allContributions.summary.allocatedNetCents);
+      expect(
+        chart.series
+          .filter(
+            (s) =>
+              s.path?.length === dimensions.length &&
+              s.path[0]?.key === catAlpha.shortcode,
+          )
+          .reduce((sum, s) => sum + (s.total ?? 0), 0),
+      ).toBe(alphaDrill.summary.allocatedNetCents);
+    }
     expect(alphaDrill.distinctExpenseCount).toBe(2);
     expect(alphaDrill.contributingRowCount).toBe(2);
     expect(alphaDrill.summary).toEqual({

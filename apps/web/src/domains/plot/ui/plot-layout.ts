@@ -51,8 +51,8 @@ export function splitRollupSeries(series: readonly PlotSeriesOut[]): {
   const plotted: PlotSeriesOut[] = [];
   const rollups: PlotSeriesOut[] = [];
   for (const s of series) {
-    if (s.role === "rollup") rollups.push(s);
-    else plotted.push(s);
+    if (s.role !== "rollup") plotted.push(s);
+    else if (!s.path?.length) rollups.push(s);
   }
   return { plotted, rollups };
 }

@@ -262,17 +262,17 @@ export function resolveFormulaDependencySeries(
         s.breakdownKey === dependency.groupPath![0]!.key
       );
     });
-    if (matched.length === 1) return matched[0]!;
+    return matched.length === 1 ? matched[0]! : null;
   }
 
   if (dependency.breakdownKey != null) {
     const matched = byReq.filter(
       (s) => s.breakdownKey === dependency.breakdownKey,
     );
-    if (matched.length === 1) return matched[0]!;
+    return matched.length === 1 ? matched[0]! : null;
   }
 
-  const rollup = byReq.find((s) => s.role === "rollup");
+  const rollup = byReq.find((s) => s.role === "rollup" && !s.path?.length);
   if (rollup) return rollup;
 
   return byReq.length === 1 ? byReq[0]! : null;

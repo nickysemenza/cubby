@@ -53,7 +53,8 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
   const rankings = useQuery({
     ...plot.rankings.queryOptions(
       plotRankingsInputSchema.parse({
-        ...state,
+        member,
+        recipePool: state.recipePool,
         dateFrom,
         dateTo,
         scope:
@@ -88,8 +89,7 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
     );
   const switchReport = (next: string) =>
     onChange(plotReportStateSchema.parse({ id: next, member }));
-  const members =
-    outings.data?.members ?? rankings.data?.availableMembers ?? [];
+  const members = outings.data?.members ?? [];
   const pick = (
     key: keyof PlotReportState,
     label: string,
@@ -224,16 +224,6 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
             ],
             "outing",
           )}
-        {(id === "ranking-evolution" || id === "method-comparison") &&
-          pick(
-            "scope",
-            "Ranking pool",
-            [
-              { id: "outing_sets:shows", name: "Live shows" },
-              { id: "recipes", name: "Recipes" },
-            ],
-            "outing_sets:shows",
-          )}
       </Row>
       {wellness && events.data ? (
         <Wellness
@@ -252,6 +242,13 @@ export function PlotReport({ state, dateFrom, dateTo, onChange }: Props) {
       ) : rankings.data ? (
         <Rankings
           data={rankings.data}
+          criteria={state}
+          onChangeCriteria={(criteria) => onChange({ ...state, ...criteria })}
+          onChangeMember={(member) => onChange({ ...state, member })}
+          onChangeScope={(scope) => onChange({ ...state, scope })}
+          onChangeRecipePool={(recipePool) =>
+            onChange({ ...state, recipePool })
+          }
           report={id}
           onChangeReport={switchReport}
         />

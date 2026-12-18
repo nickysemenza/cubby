@@ -53,6 +53,8 @@ export const plotReportStateSchema = z.object({
   includeHistoricalTicketFallback: z.boolean().optional(),
   tasteSort: plotOutingsInputSchema.shape.tasteSort.unwrap().optional(),
   scope: rankingScopeSchema.optional(),
+  recipePool: z.enum(["all", "tried"]).optional(),
+  minComparisons: z.number().int().min(0).max(50).optional(),
   maxRank: z.number().int().min(1).max(200).optional(),
   minDaysSinceEaten: z.number().int().min(1).max(3650).optional(),
 });
