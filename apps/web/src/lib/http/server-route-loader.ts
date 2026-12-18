@@ -15,19 +15,21 @@ type LoadedServerRouteModule = {
 
 const SERVER_ROUTE_PREFIX = "../../server/http/routes/";
 const SERVER_ROUTE_SUFFIX = ".ts";
-const SERVER_ROUTE_ID = Symbol("serverRouteId");
+export const SERVER_ROUTE_ID = Symbol("serverRouteId");
 
 // Native Vite lazy glob: Vite/Rolldown emits one lazy server chunk per route
 // handler module, while TypeScript does not traverse the glob into the server
 // implementation graph from `routeTree.gen.ts`. All server-only routes are
 // pruned from the client route tree by TanStack Start.
-const serverRouteModules = import.meta.glob<LoadedServerRouteModule>([
-  "../../server/http/routes/**/*.ts",
-  "!../../server/http/routes/**/*.test.ts",
-  "!../../server/http/routes/**/*.impl.ts",
-  "!../../server/http/routes/**/*.gen.ts",
-  "!../../server/http/routes/route-types.ts",
-]);
+const serverRouteModules = import.meta.env.SSR
+  ? import.meta.glob<LoadedServerRouteModule>([
+      "../../server/http/routes/**/*.ts",
+      "!../../server/http/routes/**/*.test.ts",
+      "!../../server/http/routes/**/*.impl.ts",
+      "!../../server/http/routes/**/*.gen.ts",
+      "!../../server/http/routes/route-types.ts",
+    ])
+  : undefined;
 
 // Omit `params` from the stub callback type so TanStack Router keeps
 // `ResolveParams<TPath>` on `Route["types"]["allParams"]` instead of widening
@@ -67,7 +69,7 @@ export function lazyServerRoute<
   methods: Methods,
 ): LazyServerRouteHandlers<RouteId, Methods[number]> {
   const key = `${SERVER_ROUTE_PREFIX}${serverRouteRelativePath(routeId)}${SERVER_ROUTE_SUFFIX}`;
-  const load = serverRouteModules[key];
+  const load = serverRouteModules?.[key];
   if (!load) {
     throw new Error(
       `Missing server HTTP route handler module for ${routeId} (${key})`,

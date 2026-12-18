@@ -3,8 +3,10 @@ import {
   browserInterventionDecisionInput,
   browserUndoDecisionInput,
 } from "@cubby/schemas/browser-repair";
+import { runShortcode } from "@cubby/schemas/purchase-import";
 import { z } from "zod";
 
+import { AppError } from "~/server/errors/app-error";
 import { importRunMember } from "~/server/http/import-run-member";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
@@ -30,17 +32,21 @@ export const handlers: ServerRouteHandlers<"/api/import/runs/$publicId/browser-d
       const member = await importRunMember(request);
       if (member instanceof Response) return member;
       const { context, party } = member;
-      if (!party) {
+      const id = runShortcode.safeParse(params.publicId);
+      const headers = { "Cache-Control": "private, no-store" };
+      if (!id.success)
         return Response.json(
-          { error: "Member identity is required" },
-          { status: 403 },
+          { error: "Invalid run identifier" },
+          { status: 400, headers },
         );
-      }
       const parsed = decisionRequestSchema.safeParse(
         await request.json().catch(() => null),
       );
       if (!parsed.success) {
-        return Response.json({ error: parsed.error.message }, { status: 400 });
+        return Response.json(
+          { error: parsed.error.message },
+          { status: 400, headers },
+        );
       }
       const {
         decideBrowserRepairProposal,
@@ -48,34 +54,54 @@ export const handlers: ServerRouteHandlers<"/api/import/runs/$publicId/browser-d
         undoBrowserRepairProposal,
       } =
         await import("~/domains/retailer-capture/server/operations/browser-repair");
-      if (parsed.data.kind === "approval") {
-        const result = await decideBrowserRepairProposal(
+      try {
+        if (parsed.data.kind === "approval") {
+          const result = await decideBrowserRepairProposal(
+            context.db,
+            { userId: context.auth.userId },
+            party,
+            id.data,
+            parsed.data.payload,
+          );
+          return Response.json(result, { status: 200, headers });
+        }
+        if (parsed.data.kind === "undo") {
+          const result = await undoBrowserRepairProposal(
+            context.db,
+            { userId: context.auth.userId },
+            party,
+            id.data,
+            parsed.data.payload,
+          );
+          return Response.json(result, { status: 200, headers });
+        }
+        const result = await respondBrowserIntervention(
           context.db,
           { userId: context.auth.userId },
           party,
-          params.publicId,
+          id.data,
+          parsed.data.taskId,
           parsed.data.payload,
         );
-        return Response.json(result, { status: 200 });
+        return Response.json(result, { status: 200, headers });
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        if (error.reason === "FOREIGN_ORIGIN")
+          return Response.json(
+            { error: "Run is unavailable" },
+            { status: 403, headers },
+          );
+        if (error.reason === "OPERATION_KIND_UNSUPPORTED")
+          return Response.json(
+            { error: "Invalid decision" },
+            { status: 400, headers },
+          );
+        if (error.reason === "RUN_CONTROL_REFUSED")
+          return Response.json(
+            { error: error.message },
+            { status: 409, headers },
+          );
+        throw error;
       }
-      if (parsed.data.kind === "undo") {
-        const result = await undoBrowserRepairProposal(
-          context.db,
-          { userId: context.auth.userId },
-          party,
-          params.publicId,
-          parsed.data.payload,
-        );
-        return Response.json(result, { status: 200 });
-      }
-      const result = await respondBrowserIntervention(
-        context.db,
-        { userId: context.auth.userId },
-        party,
-        params.publicId,
-        parsed.data.taskId,
-        parsed.data.payload,
-      );
-      return Response.json(result, { status: 200 });
     },
   };

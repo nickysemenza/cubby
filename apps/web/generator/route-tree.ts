@@ -4,6 +4,8 @@ import { Generator, getConfig } from "@tanstack/router-generator";
 import { serverRouteRelativePath } from "../src/lib/http/route-handler.ts";
 import { routeFileIgnorePattern } from "../tooling/web-paths.ts";
 
+import { generatedHeader } from "./artifacts.ts";
+
 type ServerRouteEntry = {
   readonly routeId: string;
   readonly stubImportPath: string;
@@ -15,7 +17,7 @@ function renderServerRouteStubs(entries: readonly ServerRouteEntry[]): string {
       `  ${JSON.stringify(routeId)}: import(${JSON.stringify(stubImportPath)}).ServerRoute;`,
   );
   return [
-    "// Generated from routeTree.gen.ts by generator/route-tree.ts.",
+    generatedHeader.trimEnd(),
     'import type { LazyServerRouteId, LazyServerRouteStub } from "~/lib/http/server-route-loader";',
     "",
     "type RawServerRouteStubTable = {",
@@ -45,7 +47,7 @@ function renderServerRouteChecks(entries: readonly ServerRouteEntry[]): string {
       `  ${JSON.stringify(routeId)}: typeof import(${JSON.stringify(`./${serverRouteRelativePath(routeId)}`)}).handlers;`,
   );
   return [
-    "// Generated from routeTree.gen.ts by generator/route-tree.ts.",
+    generatedHeader.trimEnd(),
     'import type { ServerRouteStubTable } from "./route-stubs.gen";',
     'import type { ServerRouteHandlers } from "./route-types";',
     "",
@@ -103,11 +105,11 @@ declare module '@tanstack/react-start' {
   ].sort();
   const source = `// Generated from routeTree.gen.ts by generator/route-tree.ts.\nexport const ROUTER_PATHS = ${JSON.stringify(paths, null, 2)} as const;\n`;
   const crawling = await generator.getCrawlingResult();
+  if (!crawling) throw new Error("Missing TanStack route discovery result");
   const serverRoutesById = new Map<string, ServerRouteEntry>();
-  for (const node of crawling?.acc.routeNodes ?? []) {
+  for (const node of crawling.acc.routeNodes) {
     if (
       !node.createFileRouteProps?.has("server") ||
-      node.createFileRouteProps.size !== 1 ||
       typeof node.routePath !== "string"
     ) {
       continue;

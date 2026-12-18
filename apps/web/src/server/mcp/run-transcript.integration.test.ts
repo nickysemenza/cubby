@@ -188,6 +188,7 @@ describe("member Run transcript through MCP", () => {
         party: memberParty,
       });
       expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
     }
     for (const [method, suffix] of [
       ["GET", ""],

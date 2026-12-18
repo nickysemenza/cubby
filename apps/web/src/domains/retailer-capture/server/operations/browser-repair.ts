@@ -119,6 +119,7 @@ import {
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
 import type { RunPurposeLifecycle } from "~/domains/run/server/repo/purpose-lifecycle";
 import {
+  findRunScopeByShortcode,
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
@@ -3866,8 +3867,9 @@ export async function decideBrowserRepairProposal(
   },
 ) {
   const input = browserApprovalDecisionInput.parse(rawInput);
-  const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
+  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
   if (
+    !scope ||
     scope.public.purpose !== "purchase_repair" ||
     scope.actorUserId !== actor.userId ||
     scope.ledgerPartyId !== party.id
@@ -4089,8 +4091,9 @@ export async function respondBrowserIntervention(
   if (!Number.isSafeInteger(numericTaskId) || numericTaskId <= 0) {
     throw createAppError("OPERATION_KIND_UNSUPPORTED", "Invalid taskId.");
   }
-  const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
+  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
   if (
+    !scope ||
     scope.public.purpose !== "purchase_repair" ||
     scope.actorUserId !== actor.userId ||
     scope.ledgerPartyId !== party.id
@@ -4236,8 +4239,9 @@ export async function loadAuthorizedStagedImageBytes(
   body: ReadableStream<Uint8Array> | null;
   contentType: string;
 } | null> {
-  const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
+  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
   if (
+    !scope ||
     scope.public.purpose !== "purchase_repair" ||
     scope.actorUserId !== actor.userId ||
     scope.ledgerPartyId !== party.id
@@ -7100,8 +7104,9 @@ export async function undoBrowserRepairProposal(
   options?: { beforeWrite?: (tx: Database) => Promise<void> },
 ): Promise<BrowserRunUndoOut> {
   const input = browserUndoDecisionInput.parse(rawInput);
-  const scope = await loadRunScopeByShortcode(db, runShortcodeValue);
+  const scope = await findRunScopeByShortcode(db, runShortcodeValue);
   if (
+    !scope ||
     scope.public.purpose !== "purchase_repair" ||
     scope.actorUserId !== actor.userId ||
     scope.ledgerPartyId !== party.id

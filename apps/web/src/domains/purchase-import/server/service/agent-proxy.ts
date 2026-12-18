@@ -118,11 +118,12 @@ export async function proxyPurchaseAgentRequest(input: {
   context: AuthenticatedRequestContext;
   party: CurrentParty;
 }) {
+  const headers = { "Cache-Control": "private, no-store" };
   const parsed = runShortcode.safeParse(input.publicId);
   if (!parsed.success) {
     return Response.json(
       { error: "Invalid run identifier" },
-      { status: 400, headers: { "Cache-Control": "private, no-store" } },
+      { status: 400, headers },
     );
   }
   const publicId = parsed.data;
@@ -131,7 +132,8 @@ export async function proxyPurchaseAgentRequest(input: {
     publicId,
     readOnly: input.request.method === "GET" || input.request.method === "HEAD",
   });
-  if (!scope) return Response.json({ error: FOREIGN_RUN }, { status: 403 });
+  if (!scope)
+    return Response.json({ error: FOREIGN_RUN }, { status: 403, headers });
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
   if (
     !allowedSuffix.test(suffix) &&
@@ -139,7 +141,7 @@ export async function proxyPurchaseAgentRequest(input: {
   ) {
     return Response.json(
       { error: "Agent resource was not found" },
-      { status: 404 },
+      { status: 404, headers },
     );
   }
   if (
@@ -151,7 +153,7 @@ export async function proxyPurchaseAgentRequest(input: {
   ) {
     return Response.json(
       { error: "Terminal import runs are view-only" },
-      { status: 409 },
+      { status: 409, headers },
     );
   }
 
@@ -165,7 +167,7 @@ export async function proxyPurchaseAgentRequest(input: {
   if (!agents) {
     return Response.json(
       { error: "Purchase Agent conversation service is unavailable" },
-      { status: 503 },
+      { status: 503, headers },
     );
   }
 

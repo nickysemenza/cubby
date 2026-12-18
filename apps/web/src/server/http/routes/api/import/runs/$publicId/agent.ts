@@ -8,11 +8,6 @@ async function handler(input: {
   const member = await importRunMember(input.request);
   if (member instanceof Response) return member;
   const { context, party } = member;
-  if (!party)
-    return Response.json(
-      { error: "Member identity is required" },
-      { status: 403 },
-    );
   // Loaded on request: the proxy reaches run-control and the AI SDK stack.
   const { proxyPurchaseAgentRequest } =
     await import("~/domains/purchase-import/server/service/agent-proxy");

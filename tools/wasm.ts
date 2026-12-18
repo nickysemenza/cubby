@@ -67,6 +67,8 @@ export function wasmFingerprints(): Record<WasmArtifact, string> {
   } catch {
     tools.push("wasm-pack-managed optimizer");
   }
+  // Cargo unifies shared dependency features. The standalone key parity test
+  // flags when capture-web needs its own metadata resolution again.
   const features = [
     ...new Set(
       WASM_BUILDS.flatMap(({ crate, feature }) =>

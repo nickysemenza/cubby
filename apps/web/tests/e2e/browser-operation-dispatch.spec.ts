@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { browserOperationPath } from "~/lib/browser-operation-path";
 
+import { ensureMemberParty } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { expect, test } from "./support/e2e-test";
 
@@ -170,5 +171,31 @@ test("JSON operation calls round-trip entities and enforce HTTP auth", async ({
     }
   } finally {
     expect((await api.remove("vendor", id, { headers })).status()).toBe(200);
+  }
+});
+
+test("member import requests reject malformed and missing runs privately", async ({
+  page,
+  baseURL,
+}) => {
+  await ensureMemberParty(page, "Synthetic import member");
+  for (const [id, imageStatus, decisionStatus] of [
+    ["invalid", 400, 400],
+    ["RUN-22222", 404, 403],
+  ] as const) {
+    const root = `/api/import/runs/${id}`;
+    const image = await page.request.get(`${root}/staged-image/IMG-AAAA`);
+    const decision = await page.request.post(`${root}/browser-decision`, {
+      headers: { Origin: baseURL! },
+      data: {
+        kind: "intervention",
+        taskId: "1",
+        payload: { interventionId: "synthetic", action: "cancel" },
+      },
+    });
+    expect(image.status(), await image.text()).toBe(imageStatus);
+    expect(decision.status(), await decision.text()).toBe(decisionStatus);
+    for (const response of [image, decision])
+      expect(response.headers()["cache-control"]).toBe("private, no-store");
   }
 });

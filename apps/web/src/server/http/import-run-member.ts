@@ -9,5 +9,11 @@ export async function importRunMember(request: Request) {
     );
   }
   const context = requireActor(session);
-  return { context, party: await context.currentParty() };
+  const party = await context.currentParty();
+  if (!party)
+    return Response.json(
+      { error: "Member identity is required" },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } },
+    );
+  return { context, party };
 }

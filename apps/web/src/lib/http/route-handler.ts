@@ -23,5 +23,8 @@ export type HttpRouteHandlers<Params, Methods extends HttpMethod> = {
  * Leading `/.well-known/` becomes `well-known/` so no directory starts with `.`.
  */
 export function serverRouteRelativePath(routeId: string): string {
-  return routeId.replace(/^\/\./u, "/").replace(/^\//u, "");
+  return routeId
+    .replace(/\/$/u, "/index")
+    .replace(/^\/\./u, "/")
+    .replace(/^\//u, "");
 }

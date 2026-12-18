@@ -3,13 +3,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
 import { serverRouteRelativePath } from "~/lib/http/route-handler";
-import { lazyServerRoute } from "~/lib/http/server-route-loader";
+import {
+  lazyServerRoute,
+  SERVER_ROUTE_ID,
+} from "~/lib/http/server-route-loader";
 
 type FileRouteModule = {
   readonly Route: {
     readonly options?: {
       readonly server?: {
-        readonly handlers?: Record<string, unknown>;
+        readonly handlers?: Record<PropertyKey, unknown>;
       };
     };
   };
@@ -46,15 +49,19 @@ describe("lazy server HTTP routes", () => {
       const match = /createFileRoute\(\s*"([^"]+)"\s*,?\s*\)/u.exec(source);
       expect(match?.[1], `createFileRoute ID in ${relativeFile}`).toBeTruthy();
       expect(
-        module.Route.options?.server?.handlers,
+        module.Route.options?.server?.handlers?.[SERVER_ROUTE_ID],
         `server.handlers in ${relativeFile}`,
-      ).toBeDefined();
+      ).toBe(match![1]);
       expectedModules.push(`./${serverRouteRelativePath(match![1]!)}.ts`);
     }
 
     expect(Object.keys(serverHandlerModules).sort()).toEqual(
       expectedModules.sort(),
     );
+  });
+
+  it("maps index routes to index modules", () => {
+    expect(serverRouteRelativePath("/api/example/")).toBe("api/example/index");
   });
 
   it("throws immediately when binding an unknown route ID", () => {
