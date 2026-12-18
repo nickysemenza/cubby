@@ -191,7 +191,10 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { AppError, createAppError } from "~/server/errors/app-error";
@@ -212,6 +215,13 @@ const NON_MONEY_CANCELLATION_FIELDS = new Set([
   "costType",
   "name",
   "url",
+]);
+const NON_FINANCIAL_REVISION_FIELDS = new Set([
+  "productId",
+  "spendingCategoryId",
+  "projectId",
+  "trade",
+  "notes",
 ]);
 const BANK_SPENDING_KINDS = new Set<FinancialTransactionKind>([
   "purchase",
@@ -519,12 +529,13 @@ export async function loadProtectedExpenseIds(
         ),
       ),
     q
-      .select({ subject: decision.subject })
-      .from(decision)
+      .select({ subject: decisionCurrentState.subject })
+      .from(decisionCurrentState)
       .where(
         and(
-          eq(decision.channel, "assignment"),
-          inArray(decision.subject, subjects),
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.subject, subjects),
+          ne(decisionCurrentState.kind, "release"),
         ),
       ),
     q
@@ -545,6 +556,88 @@ export async function loadProtectedExpenseIds(
     }
   }
   return edited;
+}
+
+async function loadExpenseRevisionProtection(
+  tx: Database,
+  expenseIds: readonly ExpenseId[],
+): Promise<{
+  strictProtectedIds: Set<string>;
+  metadataProtectedIds: Set<string>;
+}> {
+  const strictProtectedIds = new Set<string>();
+  const metadataProtectedIds = new Set<string>();
+  if (expenseIds.length === 0) {
+    return { strictProtectedIds, metadataProtectedIds };
+  }
+  const q = repositoryQueries(tx);
+  const subjects = expenseIds.map((id) => `expense:${id}`);
+  const [auditRows, decisionRows, claims] = await Promise.all([
+    q
+      .select({ entityId: auditLog.entityId, changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "expense"),
+          inArray(auditLog.entityId, [...expenseIds]),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+        ),
+      ),
+    q
+      .select({
+        subject: decisionCurrentState.subject,
+        field: decisionCurrentState.field,
+        slot: decisionCurrentState.slot,
+      })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.subject, subjects),
+          ne(decisionCurrentState.kind, "release"),
+        ),
+      ),
+    q
+      .select({ id: ledgerSourceClaim.expenseId })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, [...expenseIds]),
+          notDeleted(ledgerSourceClaim),
+        ),
+      ),
+  ]);
+  for (const claim of claims) {
+    if (claim.id) strictProtectedIds.add(claim.id);
+  }
+  for (const row of auditRows) {
+    const keys =
+      row.changes &&
+      typeof row.changes === "object" &&
+      !Array.isArray(row.changes)
+        ? Object.keys(row.changes)
+        : [];
+    if (
+      keys.length > 0 &&
+      keys.every((key) => NON_FINANCIAL_REVISION_FIELDS.has(key))
+    ) {
+      metadataProtectedIds.add(row.entityId);
+    } else {
+      strictProtectedIds.add(row.entityId);
+    }
+  }
+  for (const row of decisionRows) {
+    if (!row.subject.startsWith("expense:")) continue;
+    const id = row.subject.slice("expense:".length);
+    const fieldName = row.field ?? row.slot;
+    if (fieldName && NON_FINANCIAL_REVISION_FIELDS.has(fieldName)) {
+      metadataProtectedIds.add(id);
+    } else {
+      strictProtectedIds.add(id);
+    }
+  }
+  return { strictProtectedIds, metadataProtectedIds };
 }
 
 async function buildPurchaseCapacities(
@@ -4085,6 +4178,7 @@ async function rewriteOrderExpensesFromRevision(
     scopeDecisions: OrderScopeDecisions;
     existingRow: typeof purchase.$inferSelect;
     existingItemLines: readonly (typeof expense.$inferSelect)[];
+    metadataProtectedIds?: ReadonlySet<string>;
     priorOtherObs: readonly (typeof sourceOrderObservation.$inferSelect)[];
     booking: ReturnType<typeof orderBookingInput>;
     enrichment: PurchaseEnrichmentIncoming;
@@ -4100,6 +4194,7 @@ async function rewriteOrderExpensesFromRevision(
     scopeDecisions,
     existingRow,
     existingItemLines,
+    metadataProtectedIds = new Set<string>(),
     priorOtherObs,
     booking,
     enrichment,
@@ -4162,6 +4257,18 @@ async function rewriteOrderExpensesFromRevision(
   const removedIds = existingItemLines
     .filter((e) => !usedIds.has(e.id))
     .map((e) => e.id);
+
+  // Refuse to soft-delete or alter product bindings on lines carrying member metadata edits/assignments.
+  if (
+    removedIds.some((id) => metadataProtectedIds.has(id)) ||
+    matchedPairs.some(
+      ({ matched, resolvedProductId }) =>
+        metadataProtectedIds.has(matched.id) &&
+        resolvedProductId !== matched.productId,
+    )
+  ) {
+    return false;
+  }
 
   const q = repositoryQueries(tx);
   // Refuse to soft-delete any line that already backs received InventoryEntry rows.
@@ -4353,7 +4460,6 @@ async function applyBankOrderFold(
     survivorExpenses,
     survivorAllocs = [],
     priorAcceptedObs,
-    memberEditedExpenseIds,
     booking,
     candidate,
     enrichment,
@@ -4410,6 +4516,10 @@ async function applyBankOrderFold(
 
   if (bankSettledMinor !== 0n && survivorTotalMinor !== bankSettledMinor) {
     const q = repositoryQueries(tx);
+    const revisionProtection = await loadExpenseRevisionProtection(
+      tx,
+      survivorVendorExpenses.map((e) => e.id),
+    );
     const priorOtherObs = priorAcceptedObs.filter(
       (o) =>
         o.id !== observation.id &&
@@ -4434,7 +4544,9 @@ async function applyBankOrderFold(
           p.sourceKind === observation.sourceKind &&
           p.checksum !== observation.checksum,
       ) &&
-      survivorVendorExpenses.every((e) => !memberEditedExpenseIds.has(e.id));
+      survivorVendorExpenses.every(
+        (e) => !revisionProtection.strictProtectedIds.has(e.id),
+      );
 
     let verifiedBankTxs: (typeof financialTransaction.$inferSelect)[] | null =
       null;
@@ -4571,6 +4683,7 @@ async function applyBankOrderFold(
       scopeDecisions,
       existingRow: survivorRow,
       existingItemLines: survivorVendorExpenses,
+      metadataProtectedIds: revisionProtection.metadataProtectedIds,
       priorOtherObs,
       booking,
       enrichment,
@@ -6698,7 +6811,6 @@ async function tryHandleBankProvenOrderRevision(
     scopeDecisions,
     existingRow,
     existingAllocs,
-    memberEditedExpenseIds,
     booking,
     candidate,
     enrichment,
@@ -6709,6 +6821,10 @@ async function tryHandleBankProvenOrderRevision(
   } = input;
   const { provenance, priorOtherObs, existingItemLines } = ctx;
 
+  const revisionProtection = await loadExpenseRevisionProtection(
+    tx,
+    existingItemLines.map((e) => e.id),
+  );
   if (
     priorOtherObs.length === 0 ||
     !priorOtherObs.every(
@@ -6717,7 +6833,9 @@ async function tryHandleBankProvenOrderRevision(
         p.checksum !== observation.checksum,
     ) ||
     existingAllocs.length > 0 ||
-    existingItemLines.some((e) => memberEditedExpenseIds.has(e.id))
+    existingItemLines.some((e) =>
+      revisionProtection.strictProtectedIds.has(e.id),
+    )
   ) {
     return null;
   }
@@ -6738,6 +6856,7 @@ async function tryHandleBankProvenOrderRevision(
     scopeDecisions,
     existingRow,
     existingItemLines,
+    metadataProtectedIds: revisionProtection.metadataProtectedIds,
     priorOtherObs,
     booking,
     enrichment,
