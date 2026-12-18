@@ -80,7 +80,8 @@ type DeclaredOperation = {
 };
 
 const CONTRACT_GLOBS = ["contracts/*.contract.ts", "domains/*/*.contract.ts"];
-const OVERRIDE_GLOB = "integrations/tanstack-query/operation-overrides/*.ts";
+const OVERRIDE_GLOB =
+  "integrations/tanstack-query/operation-overrides/**/*.{ts,tsx,js,jsx}";
 const HANDLER_LOADER_REL =
   "server/operation-runtime/operation-handlers.server.ts";
 const DISCOVERY_EXCLUDES = [
