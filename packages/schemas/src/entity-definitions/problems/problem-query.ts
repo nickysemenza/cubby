@@ -58,6 +58,7 @@ export type DiagnosticKey =
   | "incomplete-transaction-imports"
   | "duplicate-settled-money"
   | "duplicate-issuer-order-ids"
+  | "unsettled-orders-with-bank-duplicates"
   | "shipment-fulfillment-anomalies"
   | "cancellation-conservation-violations"
   | "cookbook-source-coverage-gaps"

@@ -71,11 +71,16 @@ import {
 } from "@cubby/schemas/entity-link-catalog";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
-import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import {
+  expenseLineBasisSchema,
+  expenseLineKindSchema,
+} from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
+  ORDER_BANK_MATCH_WINDOW_DAYS,
   financialTransactionKind,
   financialTransactionStatus,
+  purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import type { EntityRef } from "@cubby/schemas/identifiers";
 import {
@@ -866,6 +871,195 @@ export async function findDuplicateIssuerOrderIds(
       purchaseIds,
       statedTotalsMinor,
       description: `${row.vendorName} order ${row.normalizedOrderId} appears on ${purchaseIds.length} live Purchases: ${purchaseIds.join(", ")}.`,
+    });
+  });
+}
+
+type UnsettledOrderBankDuplicateRow = {
+  vendorId: string;
+  vendorName: string;
+  orderPurchaseId: string;
+  bankPurchaseId: string;
+  orderDate: string;
+  bankDate: string;
+  orderTotalMinor: string | number;
+  bankTotalMinor: string | number;
+};
+
+/**
+ * Finds unsettled, itemized, non-cancelled accepted-order Purchases sitting
+ * within `DEFAULT_MATCH_WINDOW_DAYS` of a same-vendor bank-booked lump Purchase
+ * at a matching or near-matching total (honoring explicit `distinct` decisions).
+ */
+export async function findUnsettledOrdersWithBankDuplicates(
+  db: Database,
+): Promise<ProblemItem<"unsettledOrdersWithBankDuplicates">[]> {
+  const settlementKindsSql = sql.raw(
+    purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
+  );
+  const result = await getDb(db).execute<UnsettledOrderBankDuplicateRow>(sql`
+    WITH unsettled_orders AS (
+      SELECT
+        p.id,
+        p.shortcode,
+        p."vendorId",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        p.date,
+        coalesce(p."purchaserOverrideId", va."ledgerPartyId") AS effective_purchaser_id,
+        coalesce(
+          p."statedTotalMinor",
+          sum(e."costMinor") FILTER (WHERE NOT e.future AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor} AND e."costMinor" IS NOT NULL)
+        )::bigint AS total_minor
+      FROM "Purchase" p
+      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
+        AND p.date IS NOT NULL
+        AND (
+          p."orderId" IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM "SourceOrderObservation" o
+            LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+            WHERE coalesce(owner."mergedIntoId", o."purchaseId") = p.id
+          )
+          OR EXISTS (
+            SELECT 1 FROM "Decision" reimport
+            LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+            WHERE reimport.channel = ${decisionChannel.enum.assignment}
+              AND reimport.field = 'reimport-purchase'
+              AND reimport.kind = ${decisionKind.enum.set}
+              AND reimport.value->>'observationId' IS NOT NULL
+              AND coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) = p.id
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "FinancialTransaction" ft
+            ON ft.id = fta."transactionId"
+           AND ${notDeleted("ft")}
+           AND ft.status <> ${financialTransactionStatus.enum.void}
+           AND ft.kind IN (${settlementKindsSql})
+          WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
+        )
+      GROUP BY p.id, p.shortcode, p."vendorId", v.shortcode, v.name, p.date, p."purchaserOverrideId", va."ledgerPartyId", p."statedTotalMinor"
+      HAVING bool_or(e."lineBasis" = ${expenseLineBasisSchema.enum.item_line})
+    ),
+    bank_lumps AS (
+      SELECT
+        p.id,
+        p.shortcode,
+        p."vendorId",
+        p.date,
+        coalesce(p."purchaserOverrideId", va."ledgerPartyId") AS effective_purchaser_id,
+        (
+          SELECT sum(fta."amountMinor")::bigint
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "FinancialTransaction" ft
+            ON ft.id = fta."transactionId"
+           AND ${notDeleted("ft")}
+           AND ft.status = ${financialTransactionStatus.enum.posted}
+           AND ft.kind IN (${settlementKindsSql})
+          WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
+        ) AS bank_minor
+      FROM "Purchase" p
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
+        AND p."orderId" IS NULL
+        AND p.date IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM "SourceOrderObservation" o
+          LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+          WHERE coalesce(owner."mergedIntoId", o."purchaseId") = p.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "Decision" reimport
+          LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+          WHERE reimport.channel = ${decisionChannel.enum.assignment}
+            AND reimport.field = 'reimport-purchase'
+            AND reimport.kind = ${decisionKind.enum.set}
+            AND reimport.value->>'observationId' IS NOT NULL
+            AND coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) = p.id
+        )
+      GROUP BY p.id, p.shortcode, p."vendorId", p.date, p."purchaserOverrideId", va."ledgerPartyId"
+      HAVING count(e.id) = 1
+         AND bool_and(e."lineBasis" = ${expenseLineBasisSchema.enum.allocation} AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor})
+    ),
+    ranked_pairs AS (
+      SELECT
+        u."vendorShortcode" AS "vendorId",
+        u."vendorName",
+        u.id AS order_uuid,
+        b.id AS bank_uuid,
+        u.shortcode AS "orderPurchaseId",
+        b.shortcode AS "bankPurchaseId",
+        u.date::text AS "orderDate",
+        b.date::text AS "bankDate",
+        u.total_minor AS "orderTotalMinor",
+        b.bank_minor AS "bankTotalMinor",
+        row_number() OVER (
+          PARTITION BY u.id
+          ORDER BY abs(u.total_minor - b.bank_minor) ASC, abs(b.date - u.date) ASC, b.shortcode ASC
+        ) AS pair_rank
+      FROM unsettled_orders u
+      JOIN bank_lumps b
+        ON b."vendorId" = u."vendorId"
+       AND b.id <> u.id
+       AND abs(b.date - u.date) <= ${ORDER_BANK_MATCH_WINDOW_DAYS}
+       AND (
+         u.effective_purchaser_id IS NULL
+         OR b.effective_purchaser_id IS NULL
+         OR u.effective_purchaser_id = b.effective_purchaser_id
+       )
+      WHERE u.total_minor > 0
+        AND b.bank_minor > 0
+        AND abs(u.total_minor - b.bank_minor) <= greatest(200, round(abs(u.total_minor) * 0.15))
+        AND NOT EXISTS (
+          SELECT 1 FROM "DecisionCurrentState" d
+          WHERE d.channel = ${decisionChannel.enum.identity}
+            AND d.kind = ${decisionKind.enum.distinct}
+            AND d.subject = 'purchase:' || least(u.id::text, b.id::text)
+            AND d.other = 'purchase:' || greatest(u.id::text, b.id::text)
+        )
+    )
+    SELECT
+      "vendorId",
+      "vendorName",
+      "orderPurchaseId",
+      "bankPurchaseId",
+      "orderDate",
+      "bankDate",
+      "orderTotalMinor",
+      "bankTotalMinor"
+    FROM ranked_pairs
+    WHERE pair_rank = 1
+    ORDER BY "orderDate" DESC, "orderPurchaseId"
+    LIMIT ${ROW_CAP}
+  `);
+
+  return result.rows.map((row) => {
+    const vendorId = parseShortcodeFor("vendor", row.vendorId);
+    const orderPurchaseId = parseShortcodeFor("purchase", row.orderPurchaseId);
+    const bankPurchaseId = parseShortcodeFor("purchase", row.bankPurchaseId);
+    const orderTotalMinor = Number(row.orderTotalMinor);
+    const bankTotalMinor = Number(row.bankTotalMinor);
+    const orderDollars = (orderTotalMinor / 100).toFixed(2);
+    const bankDollars = (bankTotalMinor / 100).toFixed(2);
+    return problemDetectors.unsettledOrdersWithBankDuplicates.item.parse({
+      vendorId,
+      vendorName: row.vendorName,
+      orderPurchaseId,
+      bankPurchaseId,
+      orderDate: row.orderDate,
+      bankDate: row.bankDate,
+      orderTotalMinor,
+      bankTotalMinor,
+      description: `${row.vendorName} unsettled order ${orderPurchaseId} ($${orderDollars}, ${row.orderDate}) sits beside bank-booked lump ${bankPurchaseId} ($${bankDollars}, ${row.bankDate}). Import the final receipt or reconcile them.`,
     });
   });
 }

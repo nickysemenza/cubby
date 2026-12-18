@@ -119,6 +119,11 @@ export const expensePresentation = defineEntityPresentation({
       },
       {
         kind: "slot",
+        id: "attribution-summary",
+        title: "Attribution",
+      },
+      {
+        kind: "slot",
         id: "settlement",
         title: "Settlement",
       },

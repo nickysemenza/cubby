@@ -233,6 +233,13 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
     },
 
     // --- Standing coverage backlogs ---
+    unsettledOrdersWithBankDuplicates: {
+      group: "coverage",
+      title: "Unsettled orders with nearby bank duplicates",
+      description:
+        "Unsettled itemized orders sitting next to a same-vendor bank-booked lump purchase (e.g., an estimated confirmation whose final receipt posted at a revised total).",
+      remediation: { kind: "route", to: "/work", label: "Review in Work" },
+    },
     weightSoldProducts: {
       group: "coverage",
       title: "Weight-sold products without weight mapping",
@@ -287,6 +294,7 @@ const DISPLAY_ORDER: readonly ProblemKey[] = [
   "shipmentFulfillmentAnomalies",
   "cookbookSourceCoverageGaps",
   "ingredientsWithPartialCoverage",
+  "unsettledOrdersWithBankDuplicates",
   "weightSoldProducts",
   "productsWithTitleDerivableSize",
   "productsWithBetterUpcData",

@@ -1,4 +1,7 @@
-import { type FinancialTransactionKind } from "@cubby/schemas/financial-transaction";
+import {
+  ORDER_BANK_MATCH_WINDOW_DAYS,
+  type FinancialTransactionKind,
+} from "@cubby/schemas/financial-transaction";
 import {
   parseEntityId,
   type EntityId,
@@ -29,7 +32,7 @@ export function sumMinor(values: readonly bigint[]): bigint {
   return values.reduce((acc, v) => acc + v, 0n);
 }
 
-export const DEFAULT_MATCH_WINDOW_DAYS = 14;
+export const DEFAULT_MATCH_WINDOW_DAYS = ORDER_BANK_MATCH_WINDOW_DAYS;
 
 /**
  * Purchasers are compatible when they match or when either side is unpinned

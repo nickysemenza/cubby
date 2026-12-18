@@ -27,6 +27,9 @@ import {
   merchantVendorInference,
 } from "./financial-transaction-fields";
 
+/** Default date window (days) when pairing an order Purchase with a bank charge. */
+export const ORDER_BANK_MATCH_WINDOW_DAYS = 14;
+
 export {
   merchantVendorInference,
   type FinancialTransactionSourceRef,
