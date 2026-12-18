@@ -306,6 +306,19 @@ async function settleExistingLink(
   return true;
 }
 
+function resolveExactLinkEvent(input: {
+  subject: string | null;
+  text: string;
+  signals?: EmailStructuredSignals;
+  memberSelected?: boolean;
+}) {
+  if (input.memberSelected) return null;
+  const event =
+    mailLifecycleEvent(input.subject, input.text) ??
+    structuredLifecycleEvent(input);
+  return event ?? null;
+}
+
 async function linkByExactEvidence(
   db: Database,
   input: {
@@ -321,11 +334,10 @@ async function linkByExactEvidence(
     candidates: readonly MailRuleCandidate[];
     actor: ActorContext;
     discovery?: true;
+    memberSelected?: boolean;
   },
 ) {
-  const event =
-    mailLifecycleEvent(input.subject, input.text) ??
-    structuredLifecycleEvent(input);
+  const event = resolveExactLinkEvent(input);
   if (!event) return false;
   // The link records package evidence only for references Cubby recognised.
   // An unknown carrier or an unrecognised tracking reference needs the
@@ -1095,6 +1107,7 @@ async function settleByRule(
   });
   if (decision.kind === "coordinator") {
     if (
+      !memberSelected &&
       retainedAttachments === 0 &&
       (await settleExistingLink(db, {
         source,
@@ -1109,6 +1122,7 @@ async function settleByRule(
     // Before spending a coordinator, an exact and unambiguous link settles a
     // lifecycle notice of a Purchase Cubby already holds.
     if (
+      !memberSelected &&
       retainedAttachments === 0 &&
       source.email.classification === "related" &&
       (await linkByExactEvidence(db, {
@@ -1123,6 +1137,7 @@ async function settleByRule(
         senderVendorId: proof?.vendor.id ?? null,
         candidates,
         actor,
+        memberSelected,
       }))
     )
       return "settled";

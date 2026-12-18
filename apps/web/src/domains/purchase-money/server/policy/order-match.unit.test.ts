@@ -16,7 +16,11 @@ import {
   type OrderMatchInput,
   matchOrderToExistingPurchases,
   matchOrderObservation,
+  receiptTarget,
   allocationsAgreeWithTenders,
+  foreignFxToleranceMinor,
+  isWithinForeignFxTolerance,
+  splitStoredValueCardResidual,
 } from "~/domains/purchase-money/server/policy/order-match";
 
 const VENDOR_ID = parseEntityId(
@@ -791,5 +795,382 @@ describe("allocationsAgreeWithTenders (split receipt tender guard)", () => {
     expect(
       allocationsAgreeWithTenders([card(3_500n), card(-1_000n)], split),
     ).toBe(true);
+  });
+});
+
+describe("foreign-currency FX bank-lump tolerance matching", () => {
+  const cardAlloc = (amountMinor: bigint) => ({
+    accountId: "00000000-0000-4000-8000-00000000c011",
+    storedValue: false,
+    amountMinor,
+  });
+
+  const makeLump = (
+    id: string,
+    amountMinor: bigint,
+  ): OrderPurchaseMatchCandidate => ({
+    id,
+    shortcode: "PUR-FXLMP1",
+    vendorId: VENDOR_ID,
+    vendorAccountId: null,
+    orderId: null,
+    date: "2026-08-15",
+    statedTotal: amountMinor,
+    purchaserId: MEMBER_A,
+    hasItemizedLines: false,
+    isReplaceableLump: true,
+    lumpCostMinor: amountMinor,
+    itemizedTotalMinor: null,
+    settledMinor: amountMinor,
+    allocationTransactionIds: [`tx-${id}`],
+    allocationAccounts: [cardAlloc(amountMinor)],
+  });
+
+  it("applies the ±3% band floored at 50c and capped at $2.00", () => {
+    expect(foreignFxToleranceMinor(1_000n)).toBe(50n);
+    expect(foreignFxToleranceMinor(3_000n)).toBe(90n);
+    expect(foreignFxToleranceMinor(10_000n)).toBe(200n);
+    expect(isWithinForeignFxTolerance(1_050n, 1_000n)).toBe(true);
+    expect(isWithinForeignFxTolerance(1_051n, 1_000n)).toBe(false);
+    expect(isWithinForeignFxTolerance(10_200n, 10_000n)).toBe(true);
+    expect(isWithinForeignFxTolerance(10_201n, 10_000n)).toBe(false);
+  });
+
+  it("matches a foreign-currency order to a replaceable USD bank lump within tolerance", () => {
+    const itemized: OrderPurchaseMatchCandidate = {
+      id: "pur-fx-itemized",
+      shortcode: "PUR-FXITM1",
+      vendorId: VENDOR_ID,
+      vendorAccountId: VENDOR_ACCOUNT_A,
+      orderId: "TRIP-FX-100",
+      date: "2026-08-14",
+      statedTotal: 2_000n,
+      sourceCurrency: "EUR",
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
+      itemizedTotalMinor: 2_000n,
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
+    const withinSpread = makeLump("pur-fx-lump-ok", 2_055n);
+    const foreignInput: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "TRIP-FX-100",
+      date: "2026-08-14",
+      totalMinor: null,
+      sourceCurrency: "EUR",
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: null,
+      distinctPurchaseIds: new Set(),
+    };
+    expect(
+      matchOrderToExistingPurchases(foreignInput, [itemized, withinSpread]),
+    ).toEqual({
+      kind: "merge_bank_into_itemized",
+      survivor: itemized,
+      bankDuplicate: withinSpread,
+    });
+
+    // Outside tolerance (+$0.65 on $20.00 where max spread is $0.60) does not fold.
+    const outsideSpread = makeLump("pur-fx-lump-far", 2_065n);
+    expect(
+      matchOrderToExistingPurchases(foreignInput, [itemized, outsideSpread]),
+    ).toEqual({
+      kind: "existing_order",
+      purchase: itemized,
+    });
+
+    // Domestic USD order never uses FX tolerance.
+    const usdInput: OrderMatchInput = {
+      ...foreignInput,
+      sourceCurrency: null,
+      totalMinor: 2_000n,
+    };
+    const usdItemized: OrderPurchaseMatchCandidate = {
+      ...itemized,
+      sourceCurrency: null,
+    };
+    expect(
+      matchOrderToExistingPurchases(usdInput, [usdItemized, withinSpread]),
+    ).toEqual({
+      kind: "existing_order",
+      purchase: usdItemized,
+    });
+  });
+});
+
+describe("stored_value + card-residual bank-lump matching", () => {
+  const cardAlloc = (amountMinor: bigint) => ({
+    accountId: "00000000-0000-4000-8000-00000000c021",
+    storedValue: false,
+    amountMinor,
+  });
+  const storedAlloc = (amountMinor: bigint) => ({
+    accountId: "00000000-0000-4000-8000-00000000c022",
+    storedValue: true,
+    amountMinor,
+  });
+
+  const splitPayments = [
+    { tender: "stored_value", amount: 15 },
+    { tender: "card", amount: 8.45 },
+  ];
+
+  it("extracts exact stored_value and single card residual splits", () => {
+    expect(splitStoredValueCardResidual(splitPayments, 2_345n)).toEqual({
+      storedValueMinor: 1_500n,
+      cardResidualMinor: 845n,
+    });
+    expect(
+      splitStoredValueCardResidual(
+        [{ tender: "stored_value", amount: 15 }],
+        1_500n,
+      ),
+    ).toBeNull();
+    // Unknown or omitted tenders never qualify as a card residual.
+    expect(
+      splitStoredValueCardResidual(
+        [
+          { tender: "stored_value", amount: 15 },
+          { tender: "unknown", amount: 8.45 },
+        ],
+        2_345n,
+      ),
+    ).toBeNull();
+    expect(
+      splitStoredValueCardResidual(
+        [{ tender: "stored_value", amount: 15 }, { amount: 8.45 }],
+        2_345n,
+      ),
+    ).toBeNull();
+    expect(
+      splitStoredValueCardResidual(
+        [
+          { tender: "stored_value", amount: 10 },
+          { tender: "card", amount: 5 },
+          { tender: "card", amount: 5 },
+        ],
+        2_000n,
+      ),
+    ).toBeNull();
+  });
+
+  it("matches a replaceable card lump equal to cardResidualMinor and passes receiptTarget", () => {
+    const cardLump: OrderPurchaseMatchCandidate = {
+      id: "pur-split-lump",
+      shortcode: "PUR-SPLMP1",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
+      date: "2026-08-20",
+      statedTotal: 845n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
+      lumpCostMinor: 845n,
+      itemizedTotalMinor: null,
+      settledMinor: 845n,
+      allocationTransactionIds: ["tx-card-845"],
+      allocationAccounts: [cardAlloc(845n)],
+    };
+    const itemized: OrderPurchaseMatchCandidate = {
+      id: "pur-split-order",
+      shortcode: "PUR-SPORD1",
+      vendorId: VENDOR_ID,
+      vendorAccountId: VENDOR_ACCOUNT_A,
+      orderId: "RIDE-SPLIT-1",
+      date: "2026-08-20",
+      statedTotal: 2_345n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: true,
+      isReplaceableLump: false,
+      lumpCostMinor: null,
+      itemizedTotalMinor: 2_345n,
+      settledMinor: 0n,
+      allocationTransactionIds: [],
+      allocationAccounts: [],
+    };
+    const input: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "RIDE-SPLIT-1",
+      date: "2026-08-20",
+      totalMinor: 2_345n,
+      payments: splitPayments,
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: null,
+      distinctPurchaseIds: new Set(),
+    };
+    const ownership = {
+      purchaserId: MEMBER_A,
+      purchaserOverrideId: null,
+      vendorAccountId: VENDOR_ACCOUNT_A,
+    };
+
+    // Order-first + card lump -> merge_bank_into_itemized.
+    const merged = receiptTarget(
+      input,
+      [itemized, cardLump],
+      14,
+      ownership,
+      false,
+      splitPayments,
+    );
+    expect("match" in merged && merged.match).toEqual({
+      kind: "merge_bank_into_itemized",
+      survivor: itemized,
+      bankDuplicate: cardLump,
+    });
+
+    // Also compatible when survivor already holds the stored_value allocation.
+    const withStoredAlloc: OrderPurchaseMatchCandidate = {
+      ...itemized,
+      settledMinor: 1_500n,
+      allocationTransactionIds: ["tx-stored-1500"],
+      allocationAccounts: [storedAlloc(1_500n)],
+    };
+    const mergedWithStored = receiptTarget(
+      input,
+      [withStoredAlloc, cardLump],
+      14,
+      ownership,
+      false,
+      splitPayments,
+    );
+    expect("match" in mergedWithStored && mergedWithStored.match).toEqual({
+      kind: "merge_bank_into_itemized",
+      survivor: withStoredAlloc,
+      bankDuplicate: cardLump,
+    });
+
+    // Bank-first card lump -> enrich_bank_purchase.
+    const enriched = receiptTarget(
+      input,
+      [cardLump],
+      14,
+      ownership,
+      false,
+      splitPayments,
+    );
+    expect("match" in enriched && enriched.match).toEqual({
+      kind: "enrich_bank_purchase",
+      purchase: cardLump,
+    });
+
+    // Refuses a gross card lump ($23.45 on card) for a split-tender receipt.
+    const grossCardLump: OrderPurchaseMatchCandidate = {
+      ...cardLump,
+      id: "pur-gross-card",
+      statedTotal: 2_345n,
+      lumpCostMinor: 2_345n,
+      settledMinor: 2_345n,
+      allocationAccounts: [cardAlloc(2_345n)],
+    };
+    const refused = receiptTarget(
+      input,
+      [grossCardLump],
+      14,
+      ownership,
+      false,
+      splitPayments,
+    );
+    expect("reason" in refused).toBe(true);
+
+    // Never matches a stored_value account lump as a card residual.
+    const storedLump: OrderPurchaseMatchCandidate = {
+      ...cardLump,
+      id: "pur-stored-lump",
+      allocationAccounts: [storedAlloc(845n)],
+    };
+    expect(matchOrderToExistingPurchases(input, [storedLump])).toEqual({
+      kind: "create_new",
+    });
+
+    // Refuses folding when survivor already has a card allocation that would
+    // duplicate or exceed tenders when combined with the card lump.
+    const alreadyCardSettled: OrderPurchaseMatchCandidate = {
+      ...itemized,
+      settledMinor: 845n,
+      allocationTransactionIds: ["tx-existing-card-845"],
+      allocationAccounts: [cardAlloc(845n)],
+    };
+    expect(
+      matchOrderToExistingPurchases(input, [alreadyCardSettled, cardLump]),
+    ).toEqual({
+      kind: "ambiguous",
+      candidates: [alreadyCardSettled, cardLump],
+      reason: "bank_duplicate_requires_review",
+    });
+
+    // Refuses folding when survivor's expenses (800c) are smaller than the
+    // split receipt total (1000c = 200c stored_value + 800c card), even though
+    // survivorTotal === cardLump (800c === 800c) and combined allocations match
+    // the receipt tenders (200c SV + 800c card = 1000c > 800c survivor).
+    const smallSplitPayments = [
+      { amount: 2, tender: "stored_value" },
+      { amount: 8, tender: "card" },
+    ] as const;
+    const smallSurvivor: OrderPurchaseMatchCandidate = {
+      ...itemized,
+      id: "pur-split-small-survivor",
+      shortcode: "PUR-SPSML1",
+      orderId: "RIDE-SPLIT-SMALL",
+      statedTotal: 800n,
+      itemizedTotalMinor: 800n,
+      settledMinor: 200n,
+      allocationTransactionIds: ["tx-sv-200"],
+      allocationAccounts: [storedAlloc(200n)],
+    };
+    const smallCardLump: OrderPurchaseMatchCandidate = {
+      ...cardLump,
+      id: "pur-split-small-lump",
+      shortcode: "PUR-SPSML2",
+      statedTotal: 800n,
+      lumpCostMinor: 800n,
+      settledMinor: 800n,
+      allocationTransactionIds: ["tx-card-800"],
+      allocationAccounts: [cardAlloc(800n)],
+    };
+    expect(
+      matchOrderToExistingPurchases(
+        {
+          ...input,
+          canonicalOrderId: "RIDE-SPLIT-SMALL",
+          totalMinor: 1_000n,
+          payments: smallSplitPayments,
+        },
+        [smallSurvivor, smallCardLump],
+      ),
+    ).toEqual({
+      kind: "ambiguous",
+      candidates: [smallSurvivor, smallCardLump],
+      reason: "bank_duplicate_requires_review",
+    });
+  });
+
+  it("verifies lump replacement conservation with stored_value split", () => {
+    expect(
+      checkLumpReplacementConservation({
+        lumpCostMinor: 845n,
+        settledAllocationsMinor: 845n,
+        orderTotalMinor: 2_345n,
+        newLineAmountsMinor: [2_000n, 345n],
+        storedValueMinor: 1_500n,
+      }),
+    ).toEqual({ ok: true, totalMinor: 2_345n });
+
+    expect(
+      checkLumpReplacementConservation({
+        lumpCostMinor: 845n,
+        settledAllocationsMinor: 845n,
+        orderTotalMinor: 2_345n,
+        newLineAmountsMinor: [2_000n, 345n],
+      }),
+    ).toMatchObject({
+      ok: false,
+      reason: "lines_sum_differs_from_lump_expense",
+    });
   });
 });

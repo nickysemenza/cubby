@@ -187,6 +187,11 @@ export function checkLumpReplacementConservation(input: {
   settledAllocationsMinor: bigint;
   orderTotalMinor: bigint | null;
   newLineAmountsMinor: readonly (bigint | null)[];
+  /**
+   * Positive stored-value tender on a split-tender receipt whose card residual
+   * matches the bank lump (`lump + storedValue === orderTotal`).
+   */
+  storedValueMinor?: bigint;
 }):
   | { ok: true; totalMinor: bigint | null }
   | {
@@ -216,6 +221,7 @@ export function checkLumpReplacementConservation(input: {
     (sum, amt) => sum + (amt ?? 0n),
     0n,
   );
+  const storedValueMinor = input.storedValueMinor ?? 0n;
   if (input.orderTotalMinor !== null && linesSum !== input.orderTotalMinor) {
     return {
       ok: false,
@@ -224,22 +230,25 @@ export function checkLumpReplacementConservation(input: {
       actualMinor: linesSum,
     };
   }
-  if (input.lumpCostMinor !== null && linesSum !== input.lumpCostMinor) {
+  if (
+    input.lumpCostMinor !== null &&
+    linesSum !== input.lumpCostMinor + storedValueMinor
+  ) {
     return {
       ok: false,
       reason: "lines_sum_differs_from_lump_expense",
-      expectedMinor: input.lumpCostMinor,
+      expectedMinor: input.lumpCostMinor + storedValueMinor,
       actualMinor: linesSum,
     };
   }
   if (
     input.settledAllocationsMinor !== 0n &&
-    linesSum !== input.settledAllocationsMinor
+    linesSum !== input.settledAllocationsMinor + storedValueMinor
   ) {
     return {
       ok: false,
       reason: "lines_sum_differs_from_settled_bank_charge",
-      expectedMinor: input.settledAllocationsMinor,
+      expectedMinor: input.settledAllocationsMinor + storedValueMinor,
       actualMinor: linesSum,
     };
   }

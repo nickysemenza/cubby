@@ -1020,6 +1020,47 @@ const followsFx = (row: {
   fxStatus: string | null;
 }) => row.sourceCurrency !== null && row.fxStatus !== "manual";
 
+/**
+ * Ensures every non-null `vendorAccountId` belongs to the effective `vendorId`
+ * on the Purchase so changing Vendor or assigning an account can never leave a
+ * cross-vendor `VendorAccount` attached (which breaks `PurchaseReadSnapshot`
+ * joins and account-owner attribution).
+ */
+async function assertVendorAccountsMatchVendors(
+  tx: DrizzleTransaction,
+  pairs: readonly {
+    vendorId: VendorId;
+    vendorAccountId: VendorAccountId | null | undefined;
+  }[],
+): Promise<void> {
+  const accountIds = [
+    ...new Set(
+      pairs
+        .map((pair) => pair.vendorAccountId)
+        .filter((id): id is VendorAccountId => id != null),
+    ),
+  ];
+  if (accountIds.length === 0) return;
+  const rows = await tx
+    .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
+    .from(vendorAccount)
+    .where(
+      and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
+    )
+    .orderBy(vendorAccount.id)
+    .for("share");
+  const ownerByAccountId = new Map(rows.map((row) => [row.id, row.vendorId]));
+  for (const { vendorId, vendorAccountId } of pairs) {
+    if (vendorAccountId == null) continue;
+    if (ownerByAccountId.get(vendorAccountId) !== vendorId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected VendorAccount belongs to a different Vendor than this Purchase. Clear or update vendorAccountId to match vendorId.",
+      );
+    }
+  }
+}
+
 async function createPurchases(
   tx: DrizzleTransaction,
   inputs: readonly PurchaseCreateInput[],
@@ -1036,6 +1077,13 @@ async function createPurchases(
     tx,
     "vendorAccount",
     inputs.map((data) => data.vendorAccountId),
+  );
+  await assertVendorAccountsMatchVendors(
+    tx,
+    inputs.map((_, index) => ({
+      vendorId: vendorIds[index]!,
+      vendorAccountId: vendorAccountIds[index] ?? null,
+    })),
   );
   const projectIds = await resolveOptional(
     tx,
@@ -1372,6 +1420,19 @@ export const updatePurchase = defineMutationWriter({
 
       // A Vendor or printed ID edit can move the Purchase to an occupied order key.
       const nextVendorId = resolvedVendorId ?? before.vendorId;
+      const nextVendorAccountId =
+        resolvedVendorAccountId === undefined
+          ? before.vendorAccountId
+          : resolvedVendorAccountId;
+      if (
+        nextVendorAccountId !== null &&
+        (nextVendorId !== before.vendorId ||
+          nextVendorAccountId !== before.vendorAccountId)
+      ) {
+        await assertVendorAccountsMatchVendors(tx, [
+          { vendorId: nextVendorId, vendorAccountId: nextVendorAccountId },
+        ]);
+      }
       const nextOrderId =
         data.orderId === undefined
           ? before.orderId
@@ -1540,6 +1601,17 @@ async function writeIndependentPurchaseUpdates(
   const accounts = await resolveReferences(
     "vendorAccount",
     edits.map(({ data }) => data.vendorAccountId),
+  );
+  await assertVendorAccountsMatchVendors(
+    tx,
+    edits.flatMap(({ id }, index) => {
+      const nextVendorAccountId = accounts[index];
+      if (nextVendorAccountId == null) return [];
+      const before = beforeByCode.get(id)!;
+      return [
+        { vendorId: before.vendorId, vendorAccountId: nextVendorAccountId },
+      ];
+    }),
   );
   const purchasers = await resolveMemberAssignees(
     tx,

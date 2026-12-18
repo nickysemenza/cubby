@@ -19,11 +19,13 @@ import { createExpense } from "~/domains/expense/server/repo/crud";
 import { readExpense } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import * as settlement from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import {
   linkExpensesToPurchaseWorkflow,
   splitExpenseWorkflow,
 } from "~/domains/purchase/server/operations/purchase.server";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
+import { updateVendorAccount } from "~/domains/vendor-account/server/repo/vendor-account";
 import {
   findOrCreateVendor,
   readVendorById,
@@ -42,6 +44,7 @@ import {
   expense,
   image,
   purchase,
+  vendorAccount,
 } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listAuditLog } from "~/server/generic/audit-log/operations/audit-log.server";
@@ -65,6 +68,7 @@ import {
   purchaseScaffold,
   splitExpense,
   updatePurchase,
+  updatePurchases,
 } from "./purchase";
 import { purchaseProductsRelationAdapter } from "./purchase-products";
 import { purchaseOperatorReport } from "./report-purchase-operator";
@@ -1308,6 +1312,184 @@ describe("purchase repository — deletion cascades", () => {
       .from(entityAttachment)
       .where(eq(entityAttachment.id, join.id));
     expect(joinRow?.deletedAt).toBeNull();
+  });
+
+  it("rejects setting or keeping a VendorAccount belonging to a different Vendor", async () => {
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Account Owner",
+      kind: "member",
+    });
+    const vendorA = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Retailer Alpha",
+    });
+    const vendorB = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Retailer Beta",
+    });
+    const accountA = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendorA.id,
+      ledgerPartyId: member.id,
+    });
+    const accountB = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendorB.id,
+      ledgerPartyId: member.id,
+    });
+
+    // createPurchase rejects cross-vendor vendorAccountId.
+    await expect(
+      createRepoEntity(ctx, "purchase", {
+        vendorId: vendorA.shortcode,
+        vendorAccountId: accountB.shortcode,
+        date: "2026-08-01",
+      }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Valid creation succeeds.
+    const created = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorA.shortcode,
+      vendorAccountId: accountA.shortcode,
+      date: "2026-08-01",
+    });
+
+    // Changing vendorId while keeping old vendorAccountId is rejected.
+    await expect(
+      updatePurchase(
+        ctx.db,
+        created.output.id,
+        { vendorId: vendorB.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Setting a mismatched vendorAccountId directly (single or batch) is rejected.
+    await expect(
+      updatePurchase(
+        ctx.db,
+        created.output.id,
+        { vendorAccountId: accountB.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    await expect(
+      updatePurchases(
+        ctx.db,
+        [
+          {
+            id: created.output.id,
+            data: { vendorAccountId: accountB.shortcode },
+          },
+        ],
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Moving vendorId together with the matching vendorAccountId succeeds.
+    const moved = await updatePurchase(
+      ctx.db,
+      created.output.id,
+      { vendorId: vendorB.shortcode, vendorAccountId: accountB.shortcode },
+      ctx.actor,
+    );
+    expect(moved.output.vendorId).toBe(vendorB.shortcode);
+    expect(moved.output.vendorAccountId).toBe(accountB.shortcode);
+
+    // Moving vendorId while clearing vendorAccountId to null also succeeds.
+    const cleared = await updatePurchase(
+      ctx.db,
+      created.output.id,
+      { vendorId: vendorA.shortcode, vendorAccountId: null },
+      ctx.actor,
+    );
+    expect(cleared.output.vendorId).toBe(vendorA.shortcode);
+    expect(cleared.output.vendorAccountId).toBeNull();
+
+    // Mirror guard (P2 #6): updateVendorAccount refuses changing vendorId while a live Purchase references it.
+    await updatePurchase(
+      ctx.db,
+      created.output.id,
+      { vendorId: vendorA.shortcode, vendorAccountId: accountA.shortcode },
+      ctx.actor,
+    );
+    await expect(
+      updateVendorAccount(
+        ctx.db,
+        accountA.shortcode,
+        { vendorId: vendorB.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    // Once detached from live Purchases, updating VendorAccount.vendorId succeeds.
+    const vendorC = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Retailer Gamma",
+    });
+    await updatePurchase(
+      ctx.db,
+      created.output.id,
+      { vendorAccountId: null },
+      ctx.actor,
+    );
+    await updateVendorAccount(
+      ctx.db,
+      accountA.shortcode,
+      { vendorId: vendorC.shortcode },
+      ctx.actor,
+    );
+    const [reparented] = await getDb(ctx.db)
+      .select({ vendorId: vendorAccount.vendorId })
+      .from(vendorAccount)
+      .where(eq(vendorAccount.id, accountA.id));
+    expect(reparented?.vendorId).toBe(vendorC.id);
+  });
+
+  it("excludes brand-only Vendors sharing a sibling retailer domain in loadSiblingVendorIds", async () => {
+    const syntheticSiblingGroups = [
+      ["alpha-mart.example", "alpha-fresh.example"],
+    ] as const;
+    const parentRetailer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Parent Marketplace",
+      website: "https://www.alpha-mart.example",
+    });
+    const siblingRetailer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Sibling Grocer",
+      website: "https://www.alpha-fresh.example",
+    });
+    const brandOnly = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Private Label Brand",
+      website: "https://www.alpha-fresh.example",
+    });
+    const unbookedRetailer = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Unbooked Grocer",
+      website: "https://www.alpha-fresh.example",
+    });
+    await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Branded Pantry Item",
+      brandId: brandOnly.id,
+    });
+    await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic Unbooked Grocer Branded Item",
+      brandId: unbookedRetailer.id,
+    });
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        sourceKind: "mail_message",
+        sourceExternalKey: "gmail:unbooked-sibling:1",
+        orderKey: `order:${unbookedRetailer.id}:SYN-UNBOOKED-1`,
+        vendorId: unbookedRetailer.id,
+        checksum: "a".repeat(64),
+        contentFingerprint: "a".repeat(64),
+        extraction: {
+          status: "unreadable",
+          detail: "synthetic unbooked observation",
+        },
+        productBindings: [],
+      });
+
+    const siblings = await loadSiblingVendorIds(ctx.db, parentRetailer.id, {
+      siblingDomainGroups: syntheticSiblingGroups,
+    });
+    expect(siblings).toEqual([siblingRetailer.id, unbookedRetailer.id].sort());
   });
 });
 

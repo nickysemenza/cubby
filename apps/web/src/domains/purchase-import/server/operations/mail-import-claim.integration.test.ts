@@ -17,6 +17,7 @@ import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
+  importExtractionOutcome,
   importWriterInput,
   preparePurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
@@ -70,6 +71,7 @@ import { describeToolError } from "~/server/mcp/tools/tool-error";
 import { activeEmailPurchaseDecision } from "~/server/testing/email-link.fixtures";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
+import { startMailImport } from "../repo/mail-import-run";
 import { requeueRecentUnsettled } from "../repo/mail-tracking-recovery";
 import { MAIL_IMPORT_RULE_REVISION } from "../service/mail-import-rule";
 import { preparePurchaseImport } from "./import-orders";
@@ -1877,5 +1879,197 @@ describe("Mail import claim", () => {
         invocation: "call-changed-while-pending",
       }),
     ).toEqual({ kind: "pending" });
+  });
+
+  it("sends reopened completed linked-only emails to extraction while preventing already-booked reimports from double-booking", async () => {
+    const { party, order, retain, itemize } = await world();
+    const existingOrder = await order("SYN-REOPEN-1");
+    await itemize(existingOrder.id, "synthetic-initial-booking-SYN-REOPEN-1");
+
+    // (a) A final-receipt delivery email previously linked-only (no accepted
+    // SourceOrderObservation) in an ended discovery Run.
+    const linkedOnlyReceipt = await retain(
+      "reopen-linked-only",
+      "Your order SYN-REOPEN-1 has been delivered",
+      "Order #SYN-REOPEN-1 was delivered today. Final receipt total: $47.20.",
+    );
+    const { owner: discoveryRun, pi: discoveryPi } = await admit(party, [
+      linkedOnlyReceipt,
+    ]);
+    await resolveMail(
+      ctx.db,
+      {
+        mailboxId,
+        messageId: linkedOnlyReceipt.messageId,
+        checksum: linkedOnlyReceipt.rawChecksum,
+        disposition: {
+          kind: "linked",
+          event: "delivered",
+          purchaseIds: [existingOrder.shortcode],
+        },
+      },
+      discoveryPi,
+      undefined,
+      recipient,
+    );
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, discoveryRun.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.orderMailId, linkedOnlyReceipt.id));
+
+    // Member selects the completed linked-only email -> reopens into foreground
+    // Run and reaches extraction (does NOT short-circuit in settleExistingLink).
+    const [foregroundRun] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [linkedOnlyReceipt.id],
+      expectedChecksums: [
+        {
+          orderMailId: linkedOnlyReceipt.id,
+          checksum: linkedOnlyReceipt.rawChecksum,
+        },
+      ],
+    });
+    expect(foregroundRun).toBeDefined();
+    expect(foregroundRun!.runId).not.toBe(discoveryRun.id);
+
+    const claimResult = await claimMailImportWork(ctx.db, foregroundRun!.runId);
+    expect(claimResult).toMatchObject({
+      kind: "email",
+      email: { messageId: linkedOnlyReceipt.messageId },
+    });
+
+    // (b1) An email that ALREADY has an accepted live SourceOrderObservation
+    // from an ended discovery Run is NOT reopened by member selection.
+    const alreadyBookedMail = await retain(
+      "already-booked-mail",
+      "Order confirmation SYN-REOPEN-1",
+      "Thank you for your order #SYN-REOPEN-1. Total: $42.00.",
+    );
+    const { owner: bookedDiscoveryRun } = await admit(party, [
+      alreadyBookedMail,
+    ]);
+    const bookedEmailRow = await emailOf(alreadyBookedMail);
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: party.id,
+        emailId: bookedEmailRow.id,
+        purchaseId: existingOrder.id,
+        vendorId: existingOrder.vendorId,
+        orderKey: "synthetic-booked-SYN-REOPEN-1",
+        sourceKind: "mail_message",
+        sourceExternalKey: `gmail:${mailboxId}:${alreadyBookedMail.messageId}`,
+        checksum: alreadyBookedMail.rawChecksum,
+        contentFingerprint: alreadyBookedMail.rawChecksum,
+        productBindings: [],
+        extraction: importExtractionOutcome.parse({
+          status: "ready",
+          candidate: {
+            merchant: "Synthetic Shop",
+            orderId: "SYN-REOPEN-1",
+            orderedAt: "2026-06-08",
+            printedGrandTotal: 42,
+            currency: "USD",
+            sourceEvent: "confirmation",
+            lines: [
+              {
+                title: "Synthetic grocery item",
+                amount: 42,
+                quantity: 1,
+                costType: "materials",
+                lineKind: "principal",
+              },
+            ],
+            payments: [{ amount: 42, tender: "card" }],
+            shipments: [],
+          },
+        }),
+      });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, bookedDiscoveryRun.id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed" })
+      .where(eq(emailTable.orderMailId, alreadyBookedMail.id));
+
+    await expect(
+      startMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        messageIds: [alreadyBookedMail.id],
+        expectedChecksums: [
+          {
+            orderMailId: alreadyBookedMail.id,
+            checksum: alreadyBookedMail.rawChecksum,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ reason: "MAIL_SOURCE_HELD_BY_RUN" });
+
+    // (b2) A related "Final receipt for your order ..." email (classified as
+    // "confirmation" by mail-import-rule.ts) reaches extraction when explicitly
+    // member-selected via startMailImport, instead of skipping via linkByExactEvidence.
+    const memberSelectedFinalReceipt = await retain(
+      "related-final-receipt",
+      "Final receipt for your order SYN-REOPEN-1",
+      "Final receipt for your order #SYN-REOPEN-1. Final Total: $44.25.",
+    );
+    await updateEmailStateWhere(
+      ctx.db,
+      {
+        classification: "related",
+        classificationStage: "decision",
+        classificationReason: "Synthetic related final receipt",
+      },
+      eq(emailTable.orderMailId, memberSelectedFinalReceipt.id),
+    );
+    const [finalReceiptRun] = await startMailImport(ctx.db, {
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      messageIds: [memberSelectedFinalReceipt.id],
+      expectedChecksums: [
+        {
+          orderMailId: memberSelectedFinalReceipt.id,
+          checksum: memberSelectedFinalReceipt.rawChecksum,
+        },
+      ],
+    });
+    expect(finalReceiptRun).toBeDefined();
+    expect(
+      await claimMailImportWork(ctx.db, finalReceiptRun!.runId),
+    ).toMatchObject({
+      kind: "email",
+      email: { messageId: memberSelectedFinalReceipt.messageId },
+    });
+
+    // (b3) In a discovery Run, a related confirmation email for an already-imported
+    // Purchase still settles via linkByExactEvidence without reaching extraction.
+    const duplicateConfirmation = await retain(
+      "related-duplicate-confirmation",
+      "Order confirmation SYN-REOPEN-1",
+      "Thank you for your order #SYN-REOPEN-1.",
+    );
+    await updateEmailStateWhere(
+      ctx.db,
+      {
+        classification: "related",
+        classificationStage: "decision",
+        classificationReason: "Synthetic related confirmation",
+      },
+      eq(emailTable.orderMailId, duplicateConfirmation.id),
+    );
+    const { owner: confirmDiscoveryRun } = await admit(party, [
+      duplicateConfirmation,
+    ]);
+    expect(await claimMailImportWork(ctx.db, confirmDiscoveryRun.id)).toEqual({
+      kind: "none",
+    });
   });
 });

@@ -159,6 +159,10 @@ export type OrderMatchInput = {
   canonicalOrderId: string | null;
   date: string | null;
   totalMinor: bigint | null;
+  /** Non-USD currency code when the order is priced in a foreign currency. */
+  sourceCurrency?: string | null;
+  /** Payment tenders on the order (used for split stored-value + card matching). */
+  payments?: readonly { tender?: string | null; amount: number }[];
   purchaserId: string | null;
   linkedPurchaseId: string | null;
   distinctPurchaseIds: ReadonlySet<string>;
@@ -172,6 +176,7 @@ export type OrderPurchaseMatchCandidate = {
   orderId: string | null;
   date: string | null;
   statedTotal: bigint | null;
+  sourceCurrency?: string | null;
   purchaserId: string | null;
   hasItemizedLines: boolean;
   isReplaceableLump: boolean;
@@ -218,6 +223,71 @@ function withinDateWindow(
   return Math.abs(plainDateDaysBetween(left, right)) <= windowDays;
 }
 
+const absMinor = (value: bigint) => (value < 0n ? -value : value);
+const minMinor = (left: bigint, right: bigint) => (left < right ? left : right);
+const maxMinor = (left: bigint, right: bigint) => (left > right ? left : right);
+
+export function isForeignCurrency(
+  sourceCurrency: string | null | undefined,
+): boolean {
+  return (
+    sourceCurrency != null && sourceCurrency !== "" && sourceCurrency !== "USD"
+  );
+}
+
+/**
+ * Allowed USD FX spread when matching a foreign-currency order against a single
+ * USD bank lump: ±3% of the reference USD total, floored at $0.50 and capped at $2.00.
+ */
+export function foreignFxToleranceMinor(referenceUsdMinor: bigint): bigint {
+  const absRef = absMinor(referenceUsdMinor);
+  return minMinor(200n, maxMinor(50n, (absRef * 3n) / 100n));
+}
+
+export function isWithinForeignFxTolerance(
+  bankAmountMinor: bigint,
+  referenceUsdMinor: bigint,
+): boolean {
+  if (bankAmountMinor <= 0n || referenceUsdMinor <= 0n) return false;
+  return (
+    absMinor(bankAmountMinor - referenceUsdMinor) <=
+    foreignFxToleranceMinor(referenceUsdMinor)
+  );
+}
+
+/**
+ * Extracts the exact `(storedValueMinor, cardResidualMinor)` split for a receipt
+ * paid by a positive `stored_value` tender plus a single positive card residual
+ * summing to `orderTotalMinor`.
+ */
+export function splitStoredValueCardResidual(
+  payments: readonly { tender?: string | null; amount: number }[] | undefined,
+  orderTotalMinor: bigint | null,
+): { storedValueMinor: bigint; cardResidualMinor: bigint } | null {
+  if (!payments || payments.length === 0 || orderTotalMinor === null) {
+    return null;
+  }
+  const positive = payments.filter((p) => p.amount > 0);
+  if (
+    positive.some((p) => p.tender !== "stored_value" && p.tender !== "card")
+  ) {
+    return null;
+  }
+  const storedValueMinor = sumMinor(
+    positive
+      .filter((p) => p.tender === "stored_value")
+      .map((p) => moneyToMinor(p.amount)),
+  );
+  const cardLegs = positive
+    .filter((p) => p.tender === "card")
+    .map((p) => moneyToMinor(p.amount));
+  if (storedValueMinor <= 0n || cardLegs.length !== 1) return null;
+  const cardResidualMinor = cardLegs[0]!;
+  if (cardResidualMinor <= 0n) return null;
+  if (storedValueMinor + cardResidualMinor !== orderTotalMinor) return null;
+  return { storedValueMinor, cardResidualMinor };
+}
+
 function candidateMatchesBankLump(
   orderInput: OrderMatchInput,
   candidate: OrderPurchaseMatchCandidate,
@@ -227,7 +297,32 @@ function candidateMatchesBankLump(
   if (!candidate.isReplaceableLump) return false;
   if (orderInput.totalMinor === null) return false;
   const bankAmount = candidate.lumpCostMinor ?? candidate.statedTotal;
-  if (bankAmount !== orderInput.totalMinor) return false;
+  if (bankAmount === null) return false;
+  let amountMatches = bankAmount === orderInput.totalMinor;
+  if (!amountMatches && isForeignCurrency(orderInput.sourceCurrency)) {
+    amountMatches = isWithinForeignFxTolerance(
+      bankAmount,
+      orderInput.totalMinor,
+    );
+  }
+  if (!amountMatches) {
+    const split = splitStoredValueCardResidual(
+      orderInput.payments,
+      orderInput.totalMinor,
+    );
+    if (
+      split !== null &&
+      bankAmount === split.cardResidualMinor &&
+      !candidate.allocationAccounts.some((a) => a.storedValue) &&
+      allocationsAgreeWithTenders(
+        candidate.allocationAccounts,
+        orderInput.payments!,
+      )
+    ) {
+      amountMatches = true;
+    }
+  }
+  if (!amountMatches) return false;
   if (!withinDateWindow(orderInput.date, candidate.date, windowDays)) {
     return false;
   }
@@ -252,6 +347,11 @@ function candidateMatchesItemizedWithoutOrderId(
 function hasCompatibleMergeAllocations(
   survivor: OrderPurchaseMatchCandidate,
   bankDuplicate: OrderPurchaseMatchCandidate,
+  splitCardResidual: {
+    storedValueMinor: bigint;
+    cardResidualMinor: bigint;
+  } | null = null,
+  payments?: readonly { tender?: string | null; amount: number }[],
 ): boolean {
   if (bankDuplicate.allocationTransactionIds.length === 0) return false;
   const survivorTxs = new Set(survivor.allocationTransactionIds);
@@ -259,6 +359,30 @@ function hasCompatibleMergeAllocations(
     bankDuplicate.allocationTransactionIds.some((id) => survivorTxs.has(id))
   ) {
     return false;
+  }
+  if (splitCardResidual !== null) {
+    if (!payments) return false;
+    if (bankDuplicate.allocationAccounts.some((a) => a.storedValue)) {
+      return false;
+    }
+    const orderTotalMinor =
+      splitCardResidual.storedValueMinor + splitCardResidual.cardResidualMinor;
+    const survivorTotalMinor =
+      survivor.itemizedTotalMinor ?? survivor.statedTotal;
+    if (survivorTotalMinor !== orderTotalMinor) {
+      return false;
+    }
+    const combined = [
+      ...survivor.allocationAccounts,
+      ...bankDuplicate.allocationAccounts,
+    ];
+    const combinedPositiveMinor = sumMinor(
+      combined.filter((a) => a.amountMinor > 0n).map((a) => a.amountMinor),
+    );
+    return (
+      combinedPositiveMinor <= survivorTotalMinor &&
+      allocationsAgreeWithTenders(combined, payments)
+    );
   }
   return survivor.settledMinor === 0n;
 }
@@ -357,10 +481,27 @@ export function matchOrderToExistingPurchases(
     }
   }
 
+  const effectiveBankInput: OrderMatchInput =
+    anchoredOrder &&
+    orderInput.totalMinor === null &&
+    (isForeignCurrency(orderInput.sourceCurrency) ||
+      isForeignCurrency(anchoredOrder.sourceCurrency))
+      ? {
+          ...orderInput,
+          sourceCurrency:
+            orderInput.sourceCurrency ?? anchoredOrder.sourceCurrency,
+          totalMinor:
+            anchoredOrder.itemizedTotalMinor ?? anchoredOrder.statedTotal,
+        }
+      : orderInput;
+  const splitCardResidual = splitStoredValueCardResidual(
+    effectiveBankInput.payments,
+    effectiveBankInput.totalMinor,
+  );
   const bankLumpMatches = live.filter(
     (c) =>
       c.id !== anchoredOrder?.id &&
-      candidateMatchesBankLump(orderInput, c, windowDays),
+      candidateMatchesBankLump(effectiveBankInput, c, windowDays),
   );
 
   if (anchoredOrder) {
@@ -372,7 +513,12 @@ export function matchOrderToExistingPurchases(
       );
       if (
         mergeViolations.length === 0 &&
-        hasCompatibleMergeAllocations(anchoredOrder, bankDuplicate)
+        hasCompatibleMergeAllocations(
+          anchoredOrder,
+          bankDuplicate,
+          splitCardResidual,
+          effectiveBankInput.payments,
+        )
       ) {
         return {
           kind: "merge_bank_into_itemized",
@@ -516,8 +662,12 @@ export function receiptTarget(
   explicit: boolean,
   payments: readonly { tender?: string | null; amount: number }[],
 ) {
+  const inputWithPayments =
+    input.payments === undefined && payments.length > 0
+      ? { ...input, payments }
+      : input;
   const matched = matchOrderObservation(
-    input,
+    inputWithPayments,
     candidates,
     windowDays,
     ownership,
@@ -527,7 +677,15 @@ export function receiptTarget(
     return {
       reason: "The selected receipt Purchase is unavailable or distinct.",
     };
-  if (hasBookedCardLeg(input, matched.match, candidates, payments, windowDays))
+  if (
+    hasBookedCardLeg(
+      inputWithPayments,
+      matched.match,
+      candidates,
+      payments,
+      windowDays,
+    )
+  )
     return {
       reason:
         "A statement Purchase may already cover this payment. Confirm the receipt target before booking.",
@@ -604,7 +762,7 @@ function hasBookedCardLeg(
       !c.allocationAccounts.some((a) => a.storedValue) &&
       residual.some((p) =>
         candidateMatchesBankLump(
-          { ...input, totalMinor: moneyToMinor(p.amount) },
+          { ...input, payments: undefined, totalMinor: moneyToMinor(p.amount) },
           c,
           windowDays,
         ),

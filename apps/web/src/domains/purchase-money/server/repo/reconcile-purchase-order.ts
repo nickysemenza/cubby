@@ -22,7 +22,12 @@ import {
 import { retailerIntakeKey } from "@cubby/schemas/retailer-intake";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
-import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
+import {
+  allocateProportionalMinor,
+  minorToMoney,
+  moneyToMinor,
+  sourceMinorToMajor,
+} from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
@@ -57,6 +62,8 @@ import { isRefundPairedLine } from "~/domains/financial-transaction/server/polic
 import { purchaseSettlementDirection } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
+import { getCachedExchangeRate } from "~/domains/fx/server/repo/exchange-rate";
+import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import {
   dismissNeedsYouForRecord,
   dismissNeedsYouByDedupeKey,
@@ -96,6 +103,10 @@ import {
   DEFAULT_MATCH_WINDOW_DAYS,
   sumMinor,
   arePurchasersCompatible,
+  allocationsAgreeWithTenders,
+  isForeignCurrency,
+  isWithinForeignFxTolerance,
+  splitStoredValueCardResidual,
   type BankPurchaseMatchCandidate,
   matchBankTransactionToPurchases,
   type OrderMatchInput,
@@ -222,6 +233,8 @@ const NON_FINANCIAL_REVISION_FIELDS = new Set([
   "projectId",
   "trade",
   "notes",
+  "importReview",
+  "acceptedSourceProduct",
 ]);
 const BANK_SPENDING_KINDS = new Set<FinancialTransactionKind>([
   "purchase",
@@ -589,6 +602,7 @@ async function loadExpenseRevisionProtection(
         subject: decisionCurrentState.subject,
         field: decisionCurrentState.field,
         slot: decisionCurrentState.slot,
+        actorKind: decisionCurrentState.actorKind,
       })
       .from(decisionCurrentState)
       .where(
@@ -631,7 +645,16 @@ async function loadExpenseRevisionProtection(
     if (!row.subject.startsWith("expense:")) continue;
     const id = row.subject.slice("expense:".length);
     const fieldName = row.field ?? row.slot;
-    if (fieldName && NON_FINANCIAL_REVISION_FIELDS.has(fieldName)) {
+    if (
+      fieldName === "importReview" ||
+      row.slot.startsWith("work:import-review:")
+    ) {
+      continue;
+    }
+    if (
+      (fieldName && NON_FINANCIAL_REVISION_FIELDS.has(fieldName)) ||
+      (fieldName === "productQuantity" && row.actorKind !== "member")
+    ) {
       metadataProtectedIds.add(id);
     } else {
       strictProtectedIds.add(id);
@@ -3311,6 +3334,24 @@ async function applyPurchaseEnrichment(
       .join("\n\n");
   }
   if (Object.keys(patch).length === 0 && nextNotes === undefined) return false;
+  if (patch.vendorAccountId) {
+    const [lockedAccount] = await repositoryQueries(tx)
+      .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
+      .from(vendorAccount)
+      .where(
+        and(
+          eq(vendorAccount.id, patch.vendorAccountId),
+          notDeleted(vendorAccount),
+        ),
+      )
+      .for("share");
+    if (!lockedAccount || lockedAccount.vendorId !== existing.vendorId) {
+      delete patch.vendorAccountId;
+      if (Object.keys(patch).length === 0 && nextNotes === undefined) {
+        return false;
+      }
+    }
+  }
   await repositoryQueries(tx)
     .update(purchase)
     .set({
@@ -4419,6 +4460,231 @@ async function rewriteOrderExpensesFromRevision(
   return true;
 }
 
+async function loadAllocationAccountsForAllocations(
+  tx: Database,
+  allocs: readonly (typeof financialTransactionAllocation.$inferSelect)[],
+): Promise<OrderPurchaseMatchCandidate["allocationAccounts"]> {
+  if (allocs.length === 0) return [];
+  const txIds = [...new Set(allocs.map((a) => a.transactionId))];
+  const rows = await repositoryQueries(tx)
+    .select({
+      id: financialTransaction.id,
+      accountId: financialTransaction.accountId,
+      identityKind: sql<string | null>`${financialAccount.identity}->>'kind'`,
+    })
+    .from(financialTransaction)
+    .innerJoin(
+      financialAccount,
+      and(
+        eq(financialAccount.id, financialTransaction.accountId),
+        notDeleted(financialAccount),
+      ),
+    )
+    .where(
+      and(
+        inArray(financialTransaction.id, txIds),
+        notDeleted(financialTransaction),
+        ne(financialTransaction.status, "void"),
+      ),
+    );
+  const byTxId = new Map(
+    rows.map((row) => [
+      row.id,
+      {
+        accountId: row.accountId,
+        storedValue:
+          row.identityKind === financialAccountIdentityKind.enum.stored_value,
+      },
+    ]),
+  );
+  return allocs.flatMap((alloc) => {
+    const account = byTxId.get(alloc.transactionId);
+    return account ? [{ ...account, amountMinor: alloc.amountMinor }] : [];
+  });
+}
+
+function classifyBankOrderAmountMismatch(input: {
+  survivorRow: typeof purchase.$inferSelect;
+  bankDuplicateRow: typeof purchase.$inferSelect;
+  survivorExpenses: readonly (typeof expense.$inferSelect)[];
+  survivorRefundIds: ReadonlySet<string>;
+  grossSurvivorAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+  survivorAllocAccounts: OrderPurchaseMatchCandidate["allocationAccounts"];
+  grossBankAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+  bankDuplicateAllocAccounts: OrderPurchaseMatchCandidate["allocationAccounts"];
+  bookingSourceCurrency: string | null;
+  bookingTotalMinor: bigint | null;
+  survivorTotalMinor: bigint;
+  bankSettledMinor: bigint;
+  payments: readonly { tender?: string | null; amount: number }[];
+}): {
+  hasDisqualifyingSurvivorGraph: boolean;
+  effectiveCurrency: string | null;
+  foreignCoverageComplete: boolean;
+  allowDirectMismatchFold: boolean;
+  preFoldRefusal: {
+    reason: string;
+    expectedMinor: bigint;
+    actualMinor: bigint;
+  } | null;
+} {
+  const {
+    survivorRow,
+    bankDuplicateRow,
+    survivorExpenses,
+    survivorRefundIds,
+    grossSurvivorAllocs,
+    survivorAllocAccounts,
+    grossBankAllocs,
+    bankDuplicateAllocAccounts,
+    bookingSourceCurrency,
+    bookingTotalMinor,
+    survivorTotalMinor,
+    bankSettledMinor,
+    payments,
+  } = input;
+  const hasDisqualifyingSurvivorGraph =
+    survivorRefundIds.size > 0 ||
+    survivorExpenses.some(
+      (e) => e.economicRole === "vendor" && (e.cost === null || e.future),
+    );
+  const effectiveCurrency = survivorRow.sourceCurrency ?? bookingSourceCurrency;
+  const allLiveVendorExpenses = survivorExpenses.filter(
+    (e) => !survivorRefundIds.has(e.id) && e.economicRole === "vendor",
+  );
+  const allForeignLinesPriced =
+    allLiveVendorExpenses.length > 0 &&
+    allLiveVendorExpenses.every(
+      (e) =>
+        !e.future &&
+        e.cost !== null &&
+        e.sourceCurrency === effectiveCurrency &&
+        e.sourceCostMinor !== null,
+    );
+  const foreignSourceSum = allForeignLinesPriced
+    ? allLiveVendorExpenses.reduce((sum, e) => sum + e.sourceCostMinor!, 0)
+    : 0;
+  const foreignCoverageComplete =
+    allForeignLinesPriced &&
+    foreignSourceSum > 0 &&
+    (survivorRow.sourceStatedTotalMinor === null ||
+      foreignSourceSum === survivorRow.sourceStatedTotalMinor);
+  if (
+    isForeignCurrency(effectiveCurrency) &&
+    bankSettledMinor !== 0n &&
+    !foreignCoverageComplete
+  ) {
+    return {
+      hasDisqualifyingSurvivorGraph,
+      effectiveCurrency,
+      foreignCoverageComplete,
+      allowDirectMismatchFold: false,
+      preFoldRefusal: {
+        reason: "bank_duplicate_amount_mismatch",
+        expectedMinor: survivorTotalMinor,
+        actualMinor: bankSettledMinor,
+      },
+    };
+  }
+  const combinedPositiveAllocMinor = sumMinor(
+    [...grossSurvivorAllocs, ...grossBankAllocs]
+      .filter((a) => a.amountMinor > 0n)
+      .map((a) => a.amountMinor),
+  );
+  if (
+    bankSettledMinor > 0n &&
+    combinedPositiveAllocMinor > survivorTotalMinor &&
+    (grossSurvivorAllocs.length > 0 || survivorTotalMinor === bankSettledMinor)
+  ) {
+    return {
+      hasDisqualifyingSurvivorGraph,
+      effectiveCurrency,
+      foreignCoverageComplete,
+      allowDirectMismatchFold: false,
+      preFoldRefusal: {
+        reason: "bank_duplicate_amount_mismatch",
+        expectedMinor: survivorTotalMinor,
+        actualMinor: combinedPositiveAllocMinor,
+      },
+    };
+  }
+  const receiptSplitResidual =
+    bookingTotalMinor !== null
+      ? splitStoredValueCardResidual(payments, bookingTotalMinor)
+      : null;
+  if (
+    bankSettledMinor > 0n &&
+    receiptSplitResidual !== null &&
+    bookingTotalMinor !== null &&
+    survivorTotalMinor !== bookingTotalMinor &&
+    survivorTotalMinor === bankSettledMinor
+  ) {
+    return {
+      hasDisqualifyingSurvivorGraph,
+      effectiveCurrency,
+      foreignCoverageComplete,
+      allowDirectMismatchFold: false,
+      preFoldRefusal: {
+        reason: "bank_duplicate_amount_mismatch",
+        expectedMinor: bookingTotalMinor,
+        actualMinor: survivorTotalMinor,
+      },
+    };
+  }
+  if (
+    hasDisqualifyingSurvivorGraph ||
+    bankDuplicateRow.orderId !== null ||
+    grossBankAllocs.length === 0
+  ) {
+    return {
+      hasDisqualifyingSurvivorGraph,
+      effectiveCurrency,
+      foreignCoverageComplete,
+      allowDirectMismatchFold: false,
+      preFoldRefusal: null,
+    };
+  }
+  const isForeignFxFold =
+    isForeignCurrency(effectiveCurrency) &&
+    survivorRow.fxStatus !== "manual" &&
+    grossSurvivorAllocs.length === 0 &&
+    bankSettledMinor > 0n &&
+    survivorTotalMinor > 0n &&
+    isWithinForeignFxTolerance(bankSettledMinor, survivorTotalMinor) &&
+    foreignCoverageComplete;
+  const splitCardResidual = splitStoredValueCardResidual(
+    payments,
+    bookingTotalMinor ?? survivorTotalMinor,
+  );
+  const combinedAllocAccounts = [
+    ...survivorAllocAccounts,
+    ...bankDuplicateAllocAccounts,
+  ];
+  const combinedPositiveMinor = sumMinor(
+    combinedAllocAccounts
+      .filter((a) => a.amountMinor > 0n)
+      .map((a) => a.amountMinor),
+  );
+  const isSplitCardResidualFold =
+    splitCardResidual !== null &&
+    (bookingTotalMinor === null || survivorTotalMinor === bookingTotalMinor) &&
+    bankSettledMinor === splitCardResidual.cardResidualMinor &&
+    survivorTotalMinor ===
+      bankSettledMinor + splitCardResidual.storedValueMinor &&
+    bankDuplicateAllocAccounts.length === grossBankAllocs.length &&
+    survivorAllocAccounts.length === grossSurvivorAllocs.length &&
+    !bankDuplicateAllocAccounts.some((a) => a.storedValue) &&
+    combinedPositiveMinor <= survivorTotalMinor &&
+    allocationsAgreeWithTenders(combinedAllocAccounts, payments);
+  return {
+    hasDisqualifyingSurvivorGraph,
+    effectiveCurrency,
+    foreignCoverageComplete,
+    allowDirectMismatchFold: isForeignFxFold || isSplitCardResidualFold,
+    preFoldRefusal: null,
+  };
+}
+
 async function applyBankOrderFold(
   tx: Database,
   input: {
@@ -4471,10 +4737,12 @@ async function applyBankOrderFold(
 
   const { expenseIds: bankRefundIds, allocationIds: bankRefundAllocIds } =
     await refundPairedGraphIds(tx, bankDuplicateExpenses, bankDuplicateAllocs);
-  const { expenseIds: survivorRefundIds } = await refundPairedGraphIds(
-    tx,
-    survivorExpenses,
-    survivorAllocs,
+  const {
+    expenseIds: survivorRefundIds,
+    allocationIds: survivorRefundAllocIds,
+  } = await refundPairedGraphIds(tx, survivorExpenses, survivorAllocs);
+  const grossSurvivorAllocs = survivorAllocs.filter(
+    (a) => !survivorRefundAllocIds.has(a.id),
   );
   const grossBankAllocs = bankDuplicateAllocs.filter(
     (a) => !bankRefundAllocIds.has(a.id),
@@ -4514,7 +4782,49 @@ async function applyBankOrderFold(
   let supersededIds = new Set<string>();
   let appliedFoldRevision = false;
 
-  if (bankSettledMinor !== 0n && survivorTotalMinor !== bankSettledMinor) {
+  const [verifiedSurvivorAllocAccounts, verifiedBankAllocAccounts] =
+    await Promise.all([
+      loadAllocationAccountsForAllocations(tx, grossSurvivorAllocs),
+      loadAllocationAccountsForAllocations(tx, grossBankAllocs),
+    ]);
+  const {
+    hasDisqualifyingSurvivorGraph,
+    effectiveCurrency,
+    foreignCoverageComplete,
+    allowDirectMismatchFold,
+    preFoldRefusal,
+  } = classifyBankOrderAmountMismatch({
+    survivorRow,
+    bankDuplicateRow,
+    survivorExpenses,
+    survivorRefundIds,
+    grossSurvivorAllocs,
+    survivorAllocAccounts: verifiedSurvivorAllocAccounts,
+    grossBankAllocs,
+    bankDuplicateAllocAccounts: verifiedBankAllocAccounts,
+    bookingSourceCurrency: booking.sourceCurrency,
+    bookingTotalMinor: booking.totalMinor,
+    survivorTotalMinor,
+    bankSettledMinor,
+    payments: candidate.payments,
+  });
+
+  if (preFoldRefusal) {
+    return {
+      kind: "conservation_mismatch",
+      reason: preFoldRefusal.reason,
+      observationId: observation.id,
+      purchaseId: survivorRow.id,
+      expectedMinor: preFoldRefusal.expectedMinor,
+      actualMinor: preFoldRefusal.actualMinor,
+    };
+  }
+
+  if (
+    bankSettledMinor !== 0n &&
+    survivorTotalMinor !== bankSettledMinor &&
+    !allowDirectMismatchFold
+  ) {
     const q = repositoryQueries(tx);
     const revisionProtection = await loadExpenseRevisionProtection(
       tx,
@@ -4525,11 +4835,6 @@ async function applyBankOrderFold(
         o.id !== observation.id &&
         !scopeDecisions.supersededByObservationId.has(o.id),
     );
-    const hasDisqualifyingSurvivorGraph =
-      survivorRefundIds.size > 0 ||
-      survivorExpenses.some(
-        (e) => e.economicRole === "vendor" && (e.cost === null || e.future),
-      );
     const canTryBankRevision =
       !hasDisqualifyingSurvivorGraph &&
       booking.totalMinor === bankSettledMinor &&
@@ -4726,6 +5031,7 @@ async function applyBankOrderFold(
     activeSurvivorExpenses.filter((row) => !survivorRefundIds.has(row.id)),
     gross,
     actor,
+    allowDirectMismatchFold ? { matchTotalMinor: bankSettledMinor } : undefined,
   );
   if (!retired) {
     if (appliedFoldRevision) {
@@ -4762,6 +5068,9 @@ async function applyBankOrderFold(
   await applyPurchaseEnrichment(tx, current!, enrichment, actor, {
     provenance: buildOrderProvenance(eventKey, observation.id),
   });
+  if (isForeignCurrency(effectiveCurrency) && foreignCoverageComplete) {
+    await snapForeignPurchasesFxAfterCommit(tx, [survivorRow.id]);
+  }
   await linkObservationToPurchase(
     tx,
     observation,
@@ -4801,6 +5110,173 @@ async function applyBankOrderFold(
   };
 }
 
+async function prepareEnrichBankLumpBooking(
+  tx: Database,
+  input: {
+    booking: ReturnType<typeof orderBookingInput>;
+    candidate: NonNullable<
+      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+    >;
+    lumpCostMinor: bigint | null;
+    settledMinor: bigint;
+    grossAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
+    orderDate: string | null;
+  },
+): Promise<
+  | {
+      ok: true;
+      effectiveBooking: ReturnType<typeof orderBookingInput>;
+      isForeignEnrichment: boolean;
+      splitCardResidual: {
+        storedValueMinor: bigint;
+        cardResidualMinor: bigint;
+      } | null;
+    }
+  | {
+      ok: false;
+      reason: string;
+      expectedMinor: bigint | null;
+      actualMinor: bigint | null;
+    }
+> {
+  const {
+    booking,
+    candidate,
+    lumpCostMinor,
+    settledMinor,
+    grossAllocs,
+    orderDate,
+  } = input;
+  if (
+    isForeignCurrency(booking.sourceCurrency) &&
+    booking.totalMinor === null &&
+    lumpCostMinor !== null &&
+    lumpCostMinor > 0n &&
+    (settledMinor === 0n || settledMinor === lumpCostMinor) &&
+    booking.sourceStatedTotalMinor !== null &&
+    booking.sourceStatedTotalMinor > 0 &&
+    booking.lines.length > 0 &&
+    booking.lines.every((line) => line.sourceCostMinor !== null)
+  ) {
+    const sourceSum = booking.lines.reduce(
+      (sum, line) => sum + (line.sourceCostMinor ?? 0),
+      0,
+    );
+    if (sourceSum === booking.sourceStatedTotalMinor) {
+      const cached = await getCachedExchangeRate(tx, {
+        baseCurrency: booking.sourceCurrency!,
+        date: orderDate ?? booking.date,
+      });
+      if (cached) {
+        const sourceMajor = sourceMinorToMajor(
+          booking.sourceStatedTotalMinor,
+          booking.sourceCurrency!,
+        );
+        const referenceUsdMinor = BigInt(
+          Math.round(sourceMajor * cached.rate * 100),
+        );
+        if (isWithinForeignFxTolerance(lumpCostMinor, referenceUsdMinor)) {
+          const shares = allocateProportionalMinor(
+            lumpCostMinor,
+            booking.lines.map((line) => BigInt(line.sourceCostMinor!)),
+          );
+          return {
+            ok: true,
+            effectiveBooking: {
+              ...booking,
+              policy: { ...booking.policy, unpriced: false },
+              totalMinor: lumpCostMinor,
+              lines: booking.lines.map((line, index) => ({
+                ...line,
+                amountMinor: shares[index]!,
+              })),
+            },
+            isForeignEnrichment: true,
+            splitCardResidual: null,
+          };
+        }
+      }
+    }
+  }
+  const splitCandidate = splitStoredValueCardResidual(
+    candidate.payments,
+    booking.totalMinor,
+  );
+  if (splitCandidate !== null) {
+    if (grossAllocs.length === 0) {
+      return {
+        ok: false,
+        reason: "split_tender_allocation_mismatch",
+        expectedMinor: splitCandidate.cardResidualMinor,
+        actualMinor: settledMinor,
+      };
+    }
+    const allocAccounts = await loadAllocationAccountsForAllocations(
+      tx,
+      grossAllocs,
+    );
+    if (
+      allocAccounts.length === grossAllocs.length &&
+      !allocAccounts.some((a) => a.storedValue) &&
+      settledMinor === splitCandidate.cardResidualMinor &&
+      allocationsAgreeWithTenders(allocAccounts, candidate.payments)
+    ) {
+      return {
+        ok: true,
+        effectiveBooking: booking,
+        isForeignEnrichment: false,
+        splitCardResidual: splitCandidate,
+      };
+    }
+    return {
+      ok: false,
+      reason: "split_tender_allocation_mismatch",
+      expectedMinor: splitCandidate.cardResidualMinor,
+      actualMinor: settledMinor,
+    };
+  }
+  const positivePayments = (candidate.payments ?? []).filter(
+    (p) => p.amount > 0,
+  );
+  const hasStoredValuePayment = positivePayments.some(
+    (p) => p.tender === "stored_value",
+  );
+  if (hasStoredValuePayment) {
+    const hasNonStoredValuePayment = positivePayments.some(
+      (p) => p.tender !== "stored_value",
+    );
+    if (hasNonStoredValuePayment || grossAllocs.length === 0) {
+      return {
+        ok: false,
+        reason: "split_tender_allocation_mismatch",
+        expectedMinor: booking.totalMinor ?? lumpCostMinor,
+        actualMinor: settledMinor,
+      };
+    }
+    const allocAccounts = await loadAllocationAccountsForAllocations(
+      tx,
+      grossAllocs,
+    );
+    if (
+      allocAccounts.length !== grossAllocs.length ||
+      !allocationsAgreeWithTenders(allocAccounts, candidate.payments)
+    ) {
+      return {
+        ok: false,
+        reason: "split_tender_allocation_mismatch",
+        expectedMinor: booking.totalMinor ?? lumpCostMinor,
+        actualMinor: settledMinor,
+      };
+    }
+  }
+  return {
+    ok: true,
+    effectiveBooking: booking,
+    isForeignEnrichment: false,
+    splitCardResidual: null,
+  };
+}
+
 async function executeEnrichBankPurchase(
   tx: Database,
   input: {
@@ -4812,6 +5288,9 @@ async function executeEnrichBankPurchase(
     bankExpenses: readonly (typeof expense.$inferSelect)[];
     bankAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     booking: ReturnType<typeof orderBookingInput>;
+    candidate: NonNullable<
+      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+    >;
     enrichment: PurchaseEnrichmentIncoming;
     orderDate: string | null;
     actor: ActorContext;
@@ -4826,6 +5305,7 @@ async function executeEnrichBankPurchase(
     bankExpenses,
     bankAllocs,
     booking,
+    candidate,
     enrichment,
     orderDate,
     actor,
@@ -4847,11 +5327,31 @@ async function executeEnrichBankPurchase(
   }
 
   const settledMinor = sumMinor(grossAllocs.map((a) => a.amountMinor));
+  const prepared = await prepareEnrichBankLumpBooking(tx, {
+    booking,
+    candidate,
+    lumpCostMinor: lumpExpense.cost,
+    settledMinor,
+    grossAllocs,
+    orderDate,
+  });
+  if (!prepared.ok) {
+    return {
+      kind: "conservation_mismatch",
+      reason: prepared.reason,
+      expectedMinor: prepared.expectedMinor,
+      actualMinor: prepared.actualMinor,
+      purchaseId: bankPurchaseRow.id,
+      observationId: observation.id,
+    };
+  }
+  const { effectiveBooking, isForeignEnrichment, splitCardResidual } = prepared;
   const conservation = checkLumpReplacementConservation({
     lumpCostMinor: lumpExpense.cost,
     settledAllocationsMinor: settledMinor,
-    orderTotalMinor: booking.totalMinor,
-    newLineAmountsMinor: booking.lines.map((l) => l.amountMinor),
+    orderTotalMinor: effectiveBooking.totalMinor,
+    newLineAmountsMinor: effectiveBooking.lines.map((l) => l.amountMinor),
+    storedValueMinor: splitCardResidual?.storedValueMinor,
   });
   if (!conservation.ok) {
     return {
@@ -4869,9 +5369,19 @@ async function executeEnrichBankPurchase(
 
   // Enrich Purchase (never overwrites non-null orderId/statedTotal/vendorAccountId).
   await applyPurchaseEnrichment(tx, bankPurchaseRow, enrichment, actor, {
-    appendReceiptDateNote: booking.dateFromReceipt,
+    appendReceiptDateNote: effectiveBooking.dateFromReceipt,
     provenance: buildOrderProvenance(eventKey, observation.id),
   });
+  if (
+    splitCardResidual !== null &&
+    effectiveBooking.totalMinor !== null &&
+    bankPurchaseRow.statedTotal === splitCardResidual.cardResidualMinor
+  ) {
+    await q
+      .update(purchase)
+      .set({ statedTotal: effectiveBooking.totalMinor, updatedAt: now })
+      .where(eq(purchase.id, bankPurchaseRow.id));
+  }
 
   // Soft-delete ONLY the lump allocation Expense, preserving FinancialTransactionAllocation.
   await q
@@ -4886,12 +5396,15 @@ async function executeEnrichBankPurchase(
     date: orderDate ?? bankPurchaseRow.date,
     defaultTrade:
       scopeDecisions.headerDefaultTrade ?? bankPurchaseRow.defaultTrade,
-    booking,
+    booking: effectiveBooking,
     eventKey,
     observationId: observation.id,
     lineChoices: scopeDecisions.lineChoices,
     actor,
   });
+  if (isForeignEnrichment) {
+    await snapForeignPurchasesFxAfterCommit(tx, [bankPurchaseRow.id]);
+  }
 
   const candidateAliases = observation.extraction.candidate?.orderAliases;
   if (candidateAliases?.length) {
@@ -5207,6 +5720,7 @@ async function loadOrderCandidateGraph(
         orderId: row.orderId,
         date: row.date,
         statedTotal: row.statedTotal,
+        sourceCurrency: row.sourceCurrency,
         purchaserId:
           row.purchaserOverrideId ??
           (row.vendorAccountId
@@ -6417,6 +6931,7 @@ async function handleAggregateLumpExistingOrderPurchase(
     existingAllocs,
     isReplaceableLump,
     booking,
+    candidate,
     enrichment,
     orderDate,
     orderTotalMinor,
@@ -6515,6 +7030,7 @@ async function handleAggregateLumpExistingOrderPurchase(
     bankExpenses: existingExpenses,
     bankAllocs: existingAllocs,
     booking,
+    candidate,
     enrichment,
     orderDate,
     actor,
@@ -7115,6 +7631,8 @@ async function convergeSiblingOrderVendor(
         .where(
           and(inArray(vendorAccount.id, accountIds), notDeleted(vendorAccount)),
         )
+        .orderBy(vendorAccount.id)
+        .for("share")
     : [];
   const incomingAccount = accounts.find(
     (row) =>
@@ -8044,6 +8562,7 @@ async function loadObservationReconcileContext(
           ),
         )
         .limit(1)
+        .for("share")
         .then((rows) => rows[0] ?? null)
     : null;
 
@@ -8461,6 +8980,29 @@ async function matchReceiptPayment(
     : match;
 }
 
+async function resolveOrderMatchTotalMinor(
+  tx: Database,
+  booking: ReturnType<typeof orderBookingInput>,
+  preLinkedPurchase: typeof purchase.$inferSelect | null,
+): Promise<bigint | null> {
+  if (booking.totalMinor !== null) return booking.totalMinor;
+  if (!isForeignCurrency(booking.sourceCurrency)) return null;
+  if (preLinkedPurchase?.statedTotal != null) {
+    return preLinkedPurchase.statedTotal;
+  }
+  if (booking.sourceStatedTotalMinor == null) return null;
+  const cached = await getCachedExchangeRate(tx, {
+    baseCurrency: booking.sourceCurrency!,
+    date: booking.date,
+  });
+  if (!cached) return null;
+  const sourceMajor = sourceMinorToMajor(
+    booking.sourceStatedTotalMinor,
+    booking.sourceCurrency!,
+  );
+  return BigInt(Math.round(sourceMajor * cached.rate * 100));
+}
+
 async function reconcileRegularOrderObservationTarget(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -8559,12 +9101,20 @@ async function reconcileRegularOrderObservationTarget(
     siblingVendorIds,
   });
 
+  const matchTotalMinor = await resolveOrderMatchTotalMinor(
+    tx,
+    initialBooking,
+    preLinkedPurchase,
+  );
+
   const matchInput: OrderMatchInput = {
     vendorId: effectiveVendorId,
     siblingVendorIds,
     canonicalOrderId: canonOrderId,
     date: initialBooking.date,
-    totalMinor: initialBooking.totalMinor,
+    totalMinor: matchTotalMinor,
+    sourceCurrency: initialBooking.sourceCurrency,
+    payments: candidate.payments,
     purchaserId: sourceOwnership.purchaserId,
     linkedPurchaseId,
     distinctPurchaseIds: graph.distinctPurchaseIds,
@@ -8709,6 +9259,7 @@ async function reconcileRegularOrderObservationTarget(
         bankExpenses: graph.expensesByPurchase.get(bankPurchaseRow.id) ?? [],
         bankAllocs: graph.allocsByPurchase.get(bankPurchaseRow.id) ?? [],
         booking,
+        candidate,
         enrichment,
         orderDate,
         actor,

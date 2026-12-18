@@ -4,6 +4,7 @@ import { and, inArray, ne, or, sql } from "drizzle-orm";
 import {
   areSiblingRetailerVendors,
   siblingRetailerDomains,
+  type SiblingRetailerDomainGroup,
 } from "~/domains/purchase-money/server/policy/sibling-retailers";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -44,13 +45,15 @@ export async function loadVendorDomains(
 export async function loadSiblingVendorIds(
   db: RepositoryQueryInput,
   source: VendorId | string | VendorDomainsRow,
+  options?: { siblingDomainGroups?: readonly SiblingRetailerDomainGroup[] },
 ): Promise<VendorId[]> {
   const row =
     typeof source === "string"
       ? ((await loadVendorDomains(db, [source])).get(source) ?? null)
       : source;
   if (!row) return [];
-  const domains = siblingRetailerDomains(row);
+  const groups = options?.siblingDomainGroups;
+  const domains = siblingRetailerDomains(row, groups);
   if (!domains.length) return [];
   const like = (domain: string) => `%${domain}%`;
   const rows = await repositoryQueries(db)
@@ -70,10 +73,33 @@ export async function loadSiblingVendorIds(
             sql`EXISTS (SELECT 1 FROM unnest(${vendor.browserDomains}) AS d WHERE lower(d) LIKE ${like(domain)})`,
           ]),
         ),
+        // Exclude brand-only Vendors sharing a retailer website (referenced only
+        // as Product.brandId, with no live Purchases, VendorAccounts,
+        // SourceOrderObservations, order email senders, or browser domains).
+        sql`NOT (
+          EXISTS (
+            SELECT 1 FROM "Product" p
+            WHERE p."brandId" = ${vendor.id} AND ${notDeleted("p")}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Purchase" pur
+            WHERE pur."vendorId" = ${vendor.id} AND ${notDeleted("pur")}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "VendorAccount" va
+            WHERE va."vendorId" = ${vendor.id} AND ${notDeleted("va")}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "SourceOrderObservation" soo
+            WHERE soo."vendorId" = ${vendor.id}
+          )
+          AND coalesce(array_length(${vendor.orderEmailSenders}, 1), 0) = 0
+          AND coalesce(array_length(${vendor.browserDomains}, 1), 0) = 0
+        )`,
       ),
     );
   return rows
-    .filter((candidate) => areSiblingRetailerVendors(row, candidate))
+    .filter((candidate) => areSiblingRetailerVendors(row, candidate, groups))
     .map((candidate) => parseEntityId("vendor", candidate.id))
     .toSorted();
 }

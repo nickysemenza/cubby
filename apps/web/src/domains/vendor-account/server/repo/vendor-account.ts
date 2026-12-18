@@ -375,6 +375,27 @@ export const updateVendorAccount = defineMutationWriter({
       ...refs,
     };
     await withTransaction(db, async (tx) => {
+      if (refs.vendorId) {
+        const [current] = await tx
+          .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
+          .from(vendorAccount)
+          .where(and(eq(vendorAccount.id, id), notDeleted(vendorAccount)))
+          .for("update")
+          .limit(1);
+        if (current && current.vendorId !== refs.vendorId) {
+          const [attachedPurchase] = await tx
+            .select({ id: purchase.id })
+            .from(purchase)
+            .where(and(eq(purchase.vendorAccountId, id), notDeleted(purchase)))
+            .limit(1);
+          if (attachedPurchase) {
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "Cannot change VendorAccount vendor while live Purchases reference this account. Move or clear vendorAccountId on those Purchases first.",
+            );
+          }
+        }
+      }
       await patchEntityRows(
         tx,
         actor,
