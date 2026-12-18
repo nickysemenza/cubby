@@ -1,9 +1,4 @@
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import type {
-  CompiledEntityAnalyticsMeasure,
-  PlotDrillFilter,
-  PlotDrillTarget,
-} from "@cubby/schemas/plot";
+import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -156,30 +151,6 @@ async function queryShipmentFacts(
 
 type ShipmentFact = Awaited<ReturnType<typeof queryShipmentFacts>>[number];
 
-function shipmentDrill(
-  ctx: PlotSourceContext,
-  group?: { id: "carrierId" | "vendorId"; value: string },
-): PlotDrillTarget {
-  const carrier = ctx.request.filters?.carrier;
-  const filters: PlotDrillFilter[] = [];
-  if (carrier && group?.id !== "carrierId")
-    filters.push({ id: "carrierId", value: [carrier] });
-  if (group) filters.push({ id: group.id, value: [group.value] });
-  return {
-    entity: "shipment",
-    filters,
-    supportsPivot: true,
-    // Activity can come from creation, a verified delivery, or another event.
-    // The list's lastEventDate filter cannot represent that date consistently.
-    pivotGroupBy:
-      ctx.request.groupBy === "carrier"
-        ? "carrierId"
-        : ctx.request.groupBy === "vendor"
-          ? "vendorId"
-          : undefined,
-  };
-}
-
 const shipmentCount: CompiledEntityAnalyticsMeasure = {
   id: "shipment.count",
   entity: "shipment",
@@ -254,7 +225,7 @@ function shipmentTransit(
   });
   const summary = plotSeries(ctx, {
     ...summarize(overall),
-    drill: shipmentDrill(ctx),
+    // No list predicate represents the verified acceptance-to-delivery sample.
   });
   if (!grouped) return [summary];
 
@@ -280,10 +251,6 @@ function shipmentTransit(
       breakdownLabel: carrier.label,
       rank: key === unknownKey ? 0 : rank,
       role: key === unknownKey ? "unresolved" : "named",
-      drill: shipmentDrill(ctx, {
-        id: "carrierId",
-        value: key === unknownKey ? FILTER_NONE : key,
-      }),
     }),
   );
   series.push({

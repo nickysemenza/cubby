@@ -419,9 +419,7 @@ it("shares transit observations and rolls up percentiles over all eligible shipm
   ]);
   const unresolved = result.series.filter(({ role }) => role === "unresolved");
   expect(unresolved.map(({ total }) => total)).toEqual([30, 30]);
-  expect(unresolved[0]?.drill?.filters).toEqual([
-    { id: "carrierId", value: [FILTER_NONE] },
-  ]);
+  expect(result.series.every((series) => !series.drill)).toBe(true);
 });
 
 it("resolves visible Vendors in bulk and reads the same number of grouped queries for any page size", async () => {

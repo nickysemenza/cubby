@@ -135,7 +135,7 @@ export interface PlotCanvasProps {
   /** Optional footnote rendered quietly below the legend. */
   footnote?: ReactNode;
   /**
-   * At 780px of card width and up, a 200px panel beside the chart lists every
+   * At 780px of viewport width and up, a 200px panel beside the chart lists every
    * series at the cursor's bucket (the window totals while idle). Spending only.
    */
   sideBreakdown?: boolean;
@@ -560,10 +560,13 @@ function useBucketHandlers(
     onBucketLeave: selection.leave,
     toggle(at: number) {
       const key = periods[at];
-      if (!key) return;
-      if (selection.cursor?.locked && selection.cursor.period === key)
+      if (!key) return false;
+      if (selection.cursor?.locked && selection.cursor.period === key) {
         selection.clear();
-      else selection.lock(key);
+        return false;
+      }
+      selection.lock(key);
+      return true;
     },
   };
 }
@@ -783,8 +786,12 @@ function PlotCanvasBody({
 
   const handleMainClick = (event: EChartClickEvent) => {
     const hit = resolvePlotClick(event, effectiveLayout, seriesById);
-    if (timeAxis && typeof event.dataIndex === "number")
-      handlers.toggle(event.dataIndex);
+    if (
+      timeAxis &&
+      typeof event.dataIndex === "number" &&
+      !handlers.toggle(event.dataIndex)
+    )
+      return;
     if (hit?.kind === "series") select(hit.series, hit.bucketIndex);
     if (hit?.kind === "bucket") {
       const bucket = data.buckets[hit.bucketIndex];
@@ -1093,7 +1100,7 @@ function PlotMainChart({
 /**
  * The ≥780px Spending inspector: every series at the cursor's bucket (or the
  * window totals while idle), largest first, each a drill link. Hidden below
- * 780px of card width, where the chart takes the full width.
+ * 780px of viewport width, where the chart takes the full width.
  */
 function SideBreakdown({
   data,
@@ -1120,7 +1127,7 @@ function SideBreakdown({
     .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
   return (
     <div className="@container/plot">
-      <div className="grid gap-2 @min-[780px]/plot:grid-cols-[minmax(0,1fr)_200px]">
+      <div className="grid gap-2 min-[780px]:grid-cols-[minmax(0,1fr)_200px]">
         {children}
         <section
           aria-label={
@@ -1128,7 +1135,7 @@ function SideBreakdown({
               ? `Breakdown for ${bucket.label}`
               : "Breakdown for the window"
           }
-          className="hidden min-w-0 border-l border-border pl-3 text-xs @min-[780px]/plot:block"
+          className="hidden min-w-0 border-l border-border pl-3 text-xs min-[780px]:block"
         >
           <p className="py-1 font-mono font-semibold text-foreground-strong tabular-nums">
             {bucket
@@ -1408,7 +1415,7 @@ function PlotLanesView({
                         if (isAuxSeriesId(e.seriesId)) return;
                         const at =
                           typeof e.dataIndex === "number" ? e.dataIndex : null;
-                        if (at !== null) handlers.toggle(at);
+                        if (at !== null && !handlers.toggle(at)) return;
                         onSelect?.(s, at);
                       }}
                     />

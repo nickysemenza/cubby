@@ -6,7 +6,7 @@ import { PlotCanvas } from "./plot-canvas";
 import { data, series } from "./plot-readout.fixtures";
 
 it("keeps the Spending inspector on the locked bucket and drops the split on mobile", async () => {
-  await page.viewport(1100, 800);
+  await page.viewport(780, 800);
   render(
     <PlotCanvas
       title="Spending"
@@ -27,7 +27,7 @@ it("keeps the Spending inspector on the locked bucket and drops the split on mob
   expect(side).toBeVisible();
   await userEvent.keyboard("{Escape}");
   expect(side.getAttribute("aria-label")).toBe("Breakdown for the window");
-  await page.viewport(390, 850);
+  await page.viewport(779, 850);
   await waitFor(() => expect(side).not.toBeVisible());
 });
 

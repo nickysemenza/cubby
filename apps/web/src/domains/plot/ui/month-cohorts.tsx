@@ -108,7 +108,7 @@ export function CohortBars({
   if (months.length === 0) return null;
   const extra = at < 0 ? null : (detail?.(at) ?? null);
   return (
-    <div className="grid gap-1.5">
+    <div className="grid grid-cols-1 gap-1.5">
       <p
         aria-live="polite"
         className="flex flex-wrap justify-between gap-x-3 font-mono text-xs text-muted-foreground tabular-nums"

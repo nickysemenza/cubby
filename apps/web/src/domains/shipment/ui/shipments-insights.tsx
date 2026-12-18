@@ -327,23 +327,8 @@ export function ShipmentsInsights() {
 
   const inspectVolume = (target: PlotInspectTarget) =>
     volumeQuery.data && evidence.inspect(target, volumeQuery.data);
-  const inspectTransit = (target: PlotInspectTarget) =>
-    transitQuery.data && evidence.inspect(target, transitQuery.data);
   const inspectStatus = (target: PlotInspectTarget) =>
     statusQuery.data && evidence.inspect(target, statusQuery.data);
-  const inspectCarrier = (s: PlotSeriesOut) =>
-    carrierTransitQuery.data &&
-    evidence.inspect(
-      {
-        series: s,
-        bucketIndex: null,
-        bucket: null,
-        value: s.total,
-        buckets: carrierTransitQuery.data.buckets,
-      },
-      carrierTransitQuery.data,
-    );
-
   return (
     <PlotEvidenceInspector
       selection={evidence.selection}
@@ -376,7 +361,7 @@ export function ShipmentsInsights() {
           ) : volumeQuery.isLoading && !volumeQuery.data ? (
             <Skeleton className="rounded-card h-[340px] w-full" />
           ) : volumeQuery.data ? (
-            <div className="grid gap-4 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="lg:col-span-2">
                 <PlotCanvas
                   data={volumeQuery.data}
@@ -440,7 +425,6 @@ export function ShipmentsInsights() {
               height={280}
               bandPairs={[{ lowMetric: P50, highMetric: P90 }]}
               deltaPolarity="up-bad"
-              onInspect={inspectTransit}
               csvFilename={`cubby-shipments-transit-${dateFrom}-${dateTo}.csv`}
             />
           ) : null}
@@ -459,17 +443,7 @@ export function ShipmentsInsights() {
                     className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-border/60 text-sm"
                   >
                     <span className="min-w-0">
-                      {row.series.drill ? (
-                        <button
-                          type="button"
-                          className="truncate text-left text-link hover:underline"
-                          onClick={() => inspectCarrier(row.series)}
-                        >
-                          {row.series.label}
-                        </button>
-                      ) : (
-                        <span className="truncate">{row.series.label}</span>
-                      )}
+                      <span className="truncate">{row.series.label}</span>
                       <span className="ml-2 text-xs text-muted-foreground">
                         {formatSeriesSampleCount(
                           row.series,
