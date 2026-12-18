@@ -127,8 +127,14 @@ function fakeDatabase(
           if (table === decision) return { orderBy: async () => [] };
           if (table === expense) return Promise.resolve([]);
           if (table === purchase) {
-            fxPurchaseIds.push(...new PgDialect().sqlToQuery(condition).params);
-            return Promise.resolve([]);
+            if (columns) {
+              fxPurchaseIds.push(
+                ...new PgDialect().sqlToQuery(condition).params,
+              );
+            }
+            return Object.assign(Promise.resolve([]), {
+              limit: async () => [],
+            });
           }
           throw new Error("Unexpected SELECT");
         },

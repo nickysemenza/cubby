@@ -1298,8 +1298,11 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       name: "Synthetic Production Pipeline Store",
     });
 
-    // Seed a +1c lump AND a 2-lump subset ($20 + $30 = $50) so ordinary single-lump
-    // enrichment cannot auto-settle the $50 order, forcing grouped duplicate review.
+    // Seed a +1c lump first so ordinary order ingestion creates the $50 order
+    // (rather than auto-settling or hitting the sum-only multi-lump booking hold),
+    // and then let the 2-lump subset ($20 + $30 = $50) arrive via ordinary bank
+    // transaction reconciliation so both order-side and lump-side hooks materialize
+    // the grouped duplicate review card without manual open calls.
     const { lump: plusOneLump } = await seedBankLump({
       accountId: account.id,
       vendorId: vendor.id,
@@ -1307,22 +1310,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       merchant: vendor.name,
       date: "2026-11-18",
       amountMinor: 5001n,
-    });
-    const { lump: splitLegA } = await seedBankLump({
-      accountId: account.id,
-      vendorId: vendor.id,
-      memberId: member.id,
-      merchant: vendor.name,
-      date: "2026-11-18",
-      amountMinor: 2000n,
-    });
-    const { lump: splitLegB } = await seedBankLump({
-      accountId: account.id,
-      vendorId: vendor.id,
-      memberId: member.id,
-      merchant: vendor.name,
-      date: "2026-11-18",
-      amountMinor: 3000n,
     });
 
     // Ordinary order ingestion via reconcilePurchaseOrder (NO manual openGroupedDuplicateSettlementReview!).
@@ -1356,11 +1343,49 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
         ...orderObservationFactKeys(obs),
       ],
     });
-    await reconcilePurchaseOrder(
+    const orderOutcome = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: obsId },
       { actor: ctx.actor },
     );
+    expect(orderOutcome.kind).toBe("created_from_order");
+
+    const splitTxA = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-18",
+      postedDate: "2026-11-18",
+      amount: 2000n,
+    });
+    const splitTxB = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-18",
+      postedDate: "2026-11-18",
+      amount: 3000n,
+    });
+    const splitOutcomeA = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: splitTxA.id },
+      { actor: ctx.actor },
+    );
+    const splitOutcomeB = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: splitTxB.id },
+      { actor: ctx.actor },
+    );
+    if (
+      splitOutcomeA.kind !== "created_from_transaction" ||
+      splitOutcomeB.kind !== "created_from_transaction"
+    ) {
+      throw new Error("Expected split legs to book as standalone bank lumps");
+    }
+    const splitLegA = { shortcode: splitOutcomeA.purchaseShortcode };
+    const splitLegB = { shortcode: splitOutcomeB.purchaseShortcode };
 
     // Also run convergeFinanceDuplicatesPage to verify catch-up idempotency.
     await convergeFinanceDuplicatesPage(ctx.db);

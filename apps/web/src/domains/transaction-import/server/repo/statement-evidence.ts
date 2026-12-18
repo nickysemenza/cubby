@@ -1,6 +1,6 @@
 import type { sourceTransactionRecord } from "~/server/db/schema";
 
-type OccurrenceIdentity = Pick<
+export type OccurrenceIdentity = Pick<
   typeof sourceTransactionRecord.$inferSelect,
   | "id"
   | "source"
@@ -12,7 +12,7 @@ type OccurrenceIdentity = Pick<
 >;
 
 /** A provider namespace or an immutable statement positions the two events independently. */
-function independentBankOccurrences(
+export function independentBankOccurrences(
   a: OccurrenceIdentity,
   b: OccurrenceIdentity,
 ): boolean {
