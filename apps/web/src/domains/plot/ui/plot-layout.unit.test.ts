@@ -5,6 +5,8 @@ import { drillListFilters } from "./plot-format";
 import {
   canUseShareLayout,
   formatSeriesSampleCount,
+  resolveBreakdownTotals,
+  resolveCardTotal,
   resolveEffectiveLayout,
   splitRollupSeries,
 } from "./plot-layout";
@@ -69,6 +71,85 @@ describe("plot layout resolution", () => {
     const sleep = series({ countNoun: ["night", "nights"] });
     expect(formatSeriesSampleCount(sleep, 1)).toBe("1 night");
     expect(formatSeriesSampleCount(sleep, 12)).toBe("12 nights");
+  });
+
+  it("excludes negativeKeys (such as sleep Awake) from compareTotal and card total", () => {
+    const deep = series({
+      id: "r0:asleepDeep",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "asleepDeep",
+      values: [1.5, 1.2],
+      compareValues: [1.4, 1.3],
+      total: 1.35,
+      compareTotal: 1.35,
+    });
+    const core = series({
+      id: "r0:asleepCore",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "asleepCore",
+      values: [4.5, 4.8],
+      compareValues: [4.2, 4.6],
+      total: 4.65,
+      compareTotal: 4.4,
+    });
+    const awake = series({
+      id: "r0:awake",
+      metric: "health.sleep_stages",
+      unit: "hours",
+      aggregation: "avg",
+      additive: true,
+      breakdownKey: "awake",
+      values: [0.8, 0.9],
+      compareValues: [0.7, 0.6],
+      total: 0.85,
+      compareTotal: 0.65,
+    });
+    const negativeKeys = new Set(["awake"]);
+    const totals = resolveBreakdownTotals({
+      data: {
+        dateFrom: "2030-01-01",
+        dateTo: "2030-01-02",
+        granularity: "day",
+        compare: "previous_period",
+        compareRange: null,
+        buckets: [
+          {
+            key: "2030-01-01",
+            label: "Jan 1",
+            start: "2030-01-01",
+            end: "2030-01-01",
+            isPartial: false,
+          },
+          {
+            key: "2030-01-02",
+            label: "Jan 2",
+            start: "2030-01-02",
+            end: "2030-01-02",
+            isPartial: false,
+          },
+        ],
+        series: [deep, core, awake],
+        warnings: [],
+      },
+      plotted: [deep, core, awake],
+      rollup: null,
+      layout: "breakdown",
+      breakdownMode: "amount",
+      hideRemainder: false,
+      showNetLine: false,
+      negativeKeys,
+    });
+    expect(totals.compareTotal?.[0]).toBeCloseTo(5.6, 6);
+    expect(totals.compareTotal?.[1]).toBeCloseTo(5.9, 6);
+    expect(
+      resolveCardTotal(null, [deep, core, awake], true, negativeKeys),
+    ).toBeCloseTo(6, 6);
   });
 });
 

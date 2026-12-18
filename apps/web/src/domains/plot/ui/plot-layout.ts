@@ -8,8 +8,8 @@ import { formatCount } from "~/lib/number-format";
 
 export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
-/** Suffixes PlotCanvas appends to derived ECharts series (compare, trend). */
-const AUX_SERIES_SUFFIX = /__(?:compare|trend)$/;
+/** Suffixes PlotCanvas appends to derived ECharts series (compare, trend, gap bridge). */
+const AUX_SERIES_SUFFIX = /__(?:compare|trend|gap_bridge)$/;
 /** The dashed tail `splitPartialLineSeries` draws into a partial bucket. */
 const PARTIAL_SUFFIX = /:partial$/;
 /** Synthetic overlay series drawn on breakdown charts. */
@@ -242,15 +242,19 @@ export function resolveBreakdownTotals(input: {
     s.breakdownKey !== null && negativeKeys.has(s.breakdownKey);
 
   let compareTotal: (number | null)[] | null = null;
-  if (rollup?.compareValues?.length === bucketCount) {
+  const included = plotted.filter((s) => !isNegated(s));
+  if (
+    rollup?.compareValues?.length === bucketCount &&
+    negativeKeys.size === 0 &&
+    !input.hideRemainder
+  ) {
     compareTotal = [...rollup.compareValues];
   } else if (
     !input.hideRemainder &&
     data.compare !== "none" &&
-    plotted.length > 0 &&
-    plotted.every((s) => s.compareValues?.length === bucketCount)
+    included.some((s) => s.compareValues?.length === bucketCount)
   ) {
-    compareTotal = sumCompareValues(plotted, bucketCount);
+    compareTotal = sumCompareValues(included, bucketCount);
   }
 
   const diverges =
@@ -276,15 +280,17 @@ export function resolveBreakdownTotals(input: {
   return { compareTotal, netTotal };
 }
 
-/** Donut slices draw positive totals only; negatives are footnoted. */
+/** Donut slices draw positive totals only; negatives (and `negativeKeys`) are footnoted/excluded. */
 export function summarizeDonut(
   layout: EffectivePlotLayout,
   plotted: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
 ): { positiveCount: number; omittedNegativeSum: number } {
   if (layout !== "donut") return { positiveCount: 0, omittedNegativeSum: 0 };
   let positiveCount = 0;
   let omittedNegativeSum = 0;
   for (const s of plotted) {
+    if (s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)) continue;
     const total = s.total ?? 0;
     if (total > 0) positiveCount += 1;
     else if (total < 0) omittedNegativeSum += total;
@@ -350,20 +356,29 @@ export function rollupForPlotted(
 
 /**
  * ChartCard's total line: the server rollup when present, else the sum of
- * additive summed siblings; null when a sum would be meaningless.
+ * additive summed siblings (excluding `negativeKeys`); null when a sum would
+ * be meaningless.
  */
 export function resolveCardTotal(
   rollup: PlotSeriesOut | null,
   plotted: readonly PlotSeriesOut[],
   singleUnit: boolean,
+  negativeKeys?: ReadonlySet<string>,
 ): number | null {
-  if (rollup?.total !== null && rollup?.total !== undefined) {
+  const hasNegated = (negativeKeys?.size ?? 0) > 0;
+  if (!hasNegated && rollup?.total !== null && rollup?.total !== undefined) {
     return rollup.total;
   }
+  const included = hasNegated
+    ? plotted.filter(
+        (s) => !(s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)),
+      )
+    : plotted;
   const summable =
     singleUnit &&
-    plotted.length > 0 &&
-    plotted.every((s) => s.additive) &&
-    plotted[0]?.aggregation === "sum";
-  return summable ? plotted.reduce((sum, s) => sum + (s.total ?? 0), 0) : null;
+    included.length > 0 &&
+    included.every((s) => s.additive) &&
+    (included[0]?.aggregation === "sum" ||
+      (hasNegated && included[0]?.aggregation === "avg"));
+  return summable ? included.reduce((sum, s) => sum + (s.total ?? 0), 0) : null;
 }

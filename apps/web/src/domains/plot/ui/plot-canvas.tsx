@@ -7,6 +7,7 @@ import type {
 import { type ReactNode, useMemo, useState } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
+import { formatCount } from "~/lib/number-format";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
 import {
   EChart,
@@ -45,9 +46,9 @@ import {
 import { PLOT_METRIC_ICONS } from "./plot-icons";
 import {
   canUseShareLayout,
+  formatSeriesSampleCount,
   hasAnyFiniteValue,
   isAuxSeriesId,
-  pearsonCorrelation,
   resolveBreakdownTotals,
   resolveCardTotal,
   resolveEffectiveLayout,
@@ -69,6 +70,7 @@ import {
   buildPlotMainOption,
   importHorizonIndex,
   lastNonEmptyLaneIndex,
+  resolveNormalizedIndexBase,
   resolveSeriesStyles,
   shortPlainDate,
   type BreakdownDisplayMode,
@@ -77,15 +79,40 @@ import {
 } from "./plot-options";
 import {
   priorBucketValue,
+  readSeriesBucketMeta,
   resolvePlotReadout,
   type PlotReadoutSource,
 } from "./plot-readout";
 import {
+  PlotRelationshipView,
+  type PlotRelationshipContext,
+  type PlotRelationshipPairInspection,
+  type PlotRelationshipState,
+} from "./plot-relationship";
+import {
+  findSingleInternalGaps,
+  isGapBridgeEligible,
+  isModeledTrendMetric,
+  resolveFocusBounds,
+  resolveLogScaleEligibility,
+  resolveYAxisScale,
+  type PlotGapMode,
+  type PlotScaleMode,
+} from "./plot-scale";
+import {
+  buildTrendlineSeries,
   rollingWindowForGranularity,
+  type BuiltTrendlineSeries,
   type PlotTrendlineMode,
 } from "./plot-trendline";
 
 export type { BreakdownDisplayMode } from "./plot-options";
+export type {
+  PlotRelationshipContext,
+  PlotRelationshipPairInspection,
+  PlotRelationshipState,
+} from "./plot-relationship";
+export type { PlotGapMode, PlotScaleMode } from "./plot-scale";
 
 /** What a click on a bar, slice, point, lane, or legend row selects. */
 export interface PlotInspectTarget {
@@ -158,6 +185,23 @@ export interface PlotCanvasProps {
   /** Optional footer slot inside ChartCard (e.g. Disclosure). */
   footer?: ReactNode;
   csvFilename?: string;
+  /** Optional controlled Y-axis scale mode (`auto`, `linear`, `zero`, `log`, `focus`). */
+  scaleMode?: PlotScaleMode;
+  defaultScaleMode?: PlotScaleMode;
+  onScaleModeChange?: (mode: PlotScaleMode) => void;
+  /** Optional controlled gap mode (`open` default, or `bridge_single` for single-bucket dashed connectors). */
+  gapMode?: PlotGapMode;
+  defaultGapMode?: PlotGapMode;
+  onGapModeChange?: (mode: PlotGapMode) => void;
+  /** Enable rich floating numeric tooltips on time-series charts (defaults to false; readout stays in header). */
+  showFloatingTooltip?: boolean;
+  /** Controlled URL-serializable state for Relationship (`scatter`) mode. */
+  relationship?: PlotRelationshipState;
+  onRelationshipChange?: (next: PlotRelationshipState) => void;
+  /** Member and date-basis context shown in Relationship mode. */
+  relationshipContext?: PlotRelationshipContext;
+  /** Invoked when the user inspects a paired point in Relationship mode. */
+  onInspectPair?: (target: PlotRelationshipPairInspection) => void;
 }
 
 function PlotEmptyCard({
@@ -237,11 +281,23 @@ function PlotOverflowMenu({
   tableLabel,
   onToggleTable,
   onDownload,
+  scaleControls,
+  gapControl,
 }: {
   canShowTable: boolean;
   tableLabel: string;
   onToggleTable: () => void;
   onDownload: () => void;
+  scaleControls?: {
+    mode: PlotScaleMode;
+    onChange: (mode: PlotScaleMode) => void;
+    logDisabledReason: string | null;
+    focusDisabledReason: string | null;
+  };
+  gapControl?: {
+    mode: PlotGapMode;
+    onChange: (mode: PlotGapMode) => void;
+  };
 }) {
   return (
     <DropdownMenu>
@@ -269,6 +325,47 @@ function PlotOverflowMenu({
           <DownloadIcon aria-hidden="true" className="size-3.5" />
           Download CSV
         </DropdownMenuItem>
+        {scaleControls ? (
+          <>
+            <DropdownMenuItem onClick={() => scaleControls.onChange("auto")}>
+              Scale: Auto{scaleControls.mode === "auto" ? " ✓" : ""}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => scaleControls.onChange("zero")}>
+              Scale: Zero-based{scaleControls.mode === "zero" ? " ✓" : ""}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => scaleControls.onChange("linear")}>
+              Scale: Local linear{scaleControls.mode === "linear" ? " ✓" : ""}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={Boolean(scaleControls.logDisabledReason)}
+              title={scaleControls.logDisabledReason ?? undefined}
+              onClick={() => scaleControls.onChange("log")}
+            >
+              Scale: Log (positive only)
+              {scaleControls.mode === "log" ? " ✓" : ""}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={Boolean(scaleControls.focusDisabledReason)}
+              title={scaleControls.focusDisabledReason ?? undefined}
+              onClick={() => scaleControls.onChange("focus")}
+            >
+              Scale: Focus range{scaleControls.mode === "focus" ? " ✓" : ""}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        {gapControl ? (
+          <DropdownMenuItem
+            onClick={() =>
+              gapControl.onChange(
+                gapControl.mode === "bridge_single" ? "open" : "bridge_single",
+              )
+            }
+          >
+            {gapControl.mode === "bridge_single"
+              ? "Keep single gaps open"
+              : "Bridge single-bucket gaps"}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -429,18 +526,81 @@ function windowContext(
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
+function bucketDateSpanLabel(bucket: PlotBucket): string {
+  if (bucket.start === bucket.end) return bucket.label;
+  return `${bucket.label} (${shortPlainDate(bucket.start)}–${shortPlainDate(bucket.end)})`;
+}
+
 function bucketStatus(bucket: PlotBucket, locked: boolean): string {
   return (
     (locked ? "Locked · " : "Scrub · ") +
-    bucket.label +
+    bucketDateSpanLabel(bucket) +
     (bucket.isPartial ? " · partial" : "")
   );
 }
 
+function formatReadoutBucketContext(opts: {
+  data: PlotQueryOutput;
+  source: PlotReadoutSource;
+  index: number;
+  bucket: PlotBucket;
+  primaryTrend: BuiltTrendlineSeries | null;
+}): string | undefined {
+  const { data, source, index, bucket, primaryTrend } = opts;
+  const parts: string[] = [];
+
+  if (primaryTrend) {
+    const modeled = primaryTrend.values[index];
+    if (modeled !== null && modeled !== undefined) {
+      const winCount = primaryTrend.sampleCounts?.[index];
+      const cov =
+        winCount !== undefined && primaryTrend.windowSize !== undefined
+          ? ` (${formatCount(winCount)}/${formatCount(primaryTrend.windowSize)})`
+          : "";
+      parts.push(
+        `${primaryTrend.label}: ${formatPlotValue(modeled, source.unit)}${cov}`,
+      );
+    }
+  }
+
+  const compareVal =
+    data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+  if (compareVal !== null) {
+    parts.push(
+      `${compareNoun(data)}: ${formatPlotValue(compareVal, source.unit)}`,
+    );
+  }
+
+  if (source.series) {
+    const meta = readSeriesBucketMeta(source.series, index);
+    if (meta.sampleCount !== null) {
+      const sampleText = formatSeriesSampleCount(
+        source.series,
+        meta.sampleCount,
+      );
+      parts.push(
+        meta.eligibleCount !== null && meta.eligibleCount > 0
+          ? `${sampleText} of ${formatCount(meta.eligibleCount)}`
+          : sampleText,
+      );
+    }
+    if (meta.quality && meta.quality !== "observed") {
+      parts.push(meta.quality);
+    }
+  }
+
+  if (bucket.isPartial) {
+    parts.push(`through ${shortPlainDate(data.dateTo)}`);
+  }
+
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
 /**
  * The Robinhood header: the window figure (and its change against the
- * compare range) while idle; the cursor bucket's figure and its change from
- * the bucket before while scrubbing or locked, with a drill link when locked.
+ * compare range) while idle; the cursor bucket's figure, modeled trend,
+ * comparison baseline, delta, and coverage while scrubbing or locked, with a
+ * drill link when locked.
  */
 function PlotReadout({
   data,
@@ -448,6 +608,7 @@ function PlotReadout({
   index,
   locked,
   multiple,
+  primaryTrend,
   importHorizonDate,
   polarity,
   onUnlock,
@@ -459,6 +620,7 @@ function PlotReadout({
   locked: boolean;
   /** Several measures drawn: name the one the figure reads. */
   multiple: boolean;
+  primaryTrend: BuiltTrendlineSeries | null;
   importHorizonDate?: string | null;
   polarity?: PlotDeltaPolarity;
   onUnlock: () => void;
@@ -493,8 +655,23 @@ function PlotReadout({
     );
   }
   const value = source.values[index] ?? null;
+  const compareVal =
+    data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+  const compareDelta =
+    compareVal !== null
+      ? formatPlotDelta(value, compareVal, source.unit)
+      : null;
   const prior = priorBucketValue(source.values, index);
-  const delta = prior ? formatPlotDelta(value, prior.value, source.unit) : null;
+  const priorDelta = prior
+    ? formatPlotDelta(value, prior.value, source.unit)
+    : null;
+  const activeDelta = compareDelta ?? priorDelta;
+  const activeDeltaLabel = compareDelta
+    ? `${compareDelta.text}${compareDelta.pctText ? ` (${compareDelta.pctText})` : ""} vs ${compareNoun(data)}`
+    : priorDelta
+      ? `${priorDelta.text} vs ${data.buckets[prior!.index]?.label ?? "prior"}`
+      : undefined;
+
   const drill =
     locked && onDrill && source.series?.drill && value != null ? (
       <Button
@@ -515,36 +692,58 @@ function PlotReadout({
         named +
         (value == null ? "No data" : formatPlotValue(value, source.unit))
       }
-      delta={
-        delta
-          ? `${delta.text} vs ${data.buckets[prior!.index]?.label ?? "prior"}`
-          : undefined
-      }
-      deltaTone={deltaTone(delta?.direction, polarity)}
-      context={bucket.isPartial ? "partial bucket" : undefined}
+      delta={activeDeltaLabel}
+      deltaTone={deltaTone(activeDelta?.direction, polarity)}
+      context={formatReadoutBucketContext({
+        data,
+        source,
+        index,
+        bucket,
+        primaryTrend,
+      })}
       onUnlock={onUnlock}
       action={drill}
     />
   );
 }
 
-/** Spoken text for one bucket: label, figure, partial. */
+/** Spoken text for one bucket: date span, raw value, modeled value, comparison, coverage, lock state. */
 function bucketValueText(
   data: PlotQueryOutput,
   source: PlotReadoutSource | null,
+  primaryTrend: BuiltTrendlineSeries | null,
   index: number,
   locked: boolean,
 ): string {
   const bucket = data.buckets[index];
   if (!bucket) return "";
+  const parts: string[] = [bucketDateSpanLabel(bucket)];
+  if (bucket.isPartial) parts.push("partial");
   const value = source?.values[index];
-  return (
-    bucket.label +
-    (bucket.isPartial ? ", partial" : "") +
-    ", " +
-    (value == null ? "no data" : formatPlotValue(value, source!.unit)) +
-    (locked ? ", locked" : "")
-  );
+  if (source) {
+    parts.push(value == null ? "no data" : formatPlotValue(value, source.unit));
+    const modeled = primaryTrend?.values[index];
+    if (primaryTrend && modeled !== null && modeled !== undefined) {
+      parts.push(
+        `${primaryTrend.label} ${formatPlotValue(modeled, source.unit)}`,
+      );
+    }
+    const compareVal =
+      data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+    if (compareVal !== null) {
+      parts.push(
+        `${compareNoun(data)} ${formatPlotValue(compareVal, source.unit)}`,
+      );
+    }
+    if (source.series) {
+      const meta = readSeriesBucketMeta(source.series, index);
+      if (meta.sampleCount !== null) {
+        parts.push(formatSeriesSampleCount(source.series, meta.sampleCount));
+      }
+    }
+  }
+  if (locked) parts.push("locked");
+  return parts.join(", ");
 }
 
 /** Pointer, touch and keyboard wiring shared by the main chart and lanes. */
@@ -568,6 +767,195 @@ function useBucketHandlers(
       selection.lock(key);
       return true;
     },
+  };
+}
+
+function formatIndexBaseNote(
+  effectiveLayout: EffectivePlotLayout,
+  plotted: readonly PlotSeriesOut[],
+  buckets: PlotQueryOutput["buckets"],
+): string | null {
+  if (effectiveLayout !== "normalized") return null;
+  const bases = plotted.map((s) => ({
+    s,
+    base: resolveNormalizedIndexBase(s, buckets),
+  }));
+  const valid = bases.filter((b) => b.base !== null);
+  const invalid = bases.filter((b) => b.base === null);
+  const parts: string[] = [];
+  if (valid.length > 0) {
+    const uniqueLabels = [...new Set(valid.map((b) => b.base!.baseLabel))];
+    parts.push(
+      uniqueLabels.length === 1
+        ? `Index = 100 at ${uniqueLabels[0]}`
+        : `Indexed to 100 at first non-zero bucket`,
+    );
+  }
+  if (invalid.length > 0) {
+    parts.push(
+      `${invalid.map((b) => b.s.label).join(", ")} cannot be indexed from zero`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function formatLinearTrendNote(
+  trendline: PlotTrendlineMode,
+  primaryTrend: BuiltTrendlineSeries | null,
+  series: PlotSeriesOut | null | undefined,
+  granularity: PlotQueryOutput["granularity"],
+): string | null {
+  if (
+    trendline !== "linear" ||
+    !primaryTrend ||
+    primaryTrend.slopePerBucket === undefined ||
+    primaryTrend.rSquared === undefined ||
+    !series
+  ) {
+    return null;
+  }
+  const sign =
+    primaryTrend.slopePerBucket > 0
+      ? "+"
+      : primaryTrend.slopePerBucket < 0
+        ? "−"
+        : "";
+  const slopeVal = formatPlotValue(
+    Math.abs(primaryTrend.slopePerBucket),
+    series.unit,
+    true,
+  );
+  return `Linear trend: ${sign}${slopeVal}/${granularity} · R² = ${formatCount(primaryTrend.rSquared, 2)}`;
+}
+
+function PlotFocusBanner({
+  min,
+  max,
+  aboveCount,
+  belowCount,
+  unit,
+  onReset,
+}: {
+  min: number;
+  max: number;
+  aboveCount: number;
+  belowCount: number;
+  unit: PlotSeriesOut["unit"];
+  onReset: () => void;
+}) {
+  const counts = [
+    aboveCount > 0 ? `${formatCount(aboveCount)} above` : null,
+    belowCount > 0 ? `${formatCount(belowCount)} below` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    <output className="flex flex-wrap items-center justify-between gap-2 rounded-well border border-border bg-well/60 px-3 py-1.5 text-xs">
+      <span className="text-muted-foreground">
+        Focused Y range ({formatPlotValue(min, unit, true)}–
+        {formatPlotValue(max, unit, true)}) ·{" "}
+        <span className="font-mono text-foreground tabular-nums">{counts}</span>{" "}
+        bounds
+      </span>
+      <Button type="button" size="xs" variant="outline" onClick={onReset}>
+        Return to full range
+      </Button>
+    </output>
+  );
+}
+
+function usePlotScaleAndTrendState({
+  data,
+  plotted,
+  effectiveLayout,
+  breakdownMode,
+  primaryUnit,
+  scaleMode,
+  trendline,
+  readout,
+  isolatedSeriesId,
+}: {
+  data: PlotQueryOutput;
+  plotted: readonly PlotSeriesOut[];
+  effectiveLayout: EffectivePlotLayout;
+  breakdownMode: BreakdownDisplayMode;
+  primaryUnit: PlotSeriesOut["unit"];
+  scaleMode: PlotScaleMode;
+  trendline: PlotTrendlineMode;
+  readout: PlotReadoutSource | null;
+  isolatedSeriesId: string | null;
+}) {
+  const activeIsolatedSeriesId =
+    isolatedSeriesId && plotted.some((s) => s.id === isolatedSeriesId)
+      ? isolatedSeriesId
+      : null;
+  const canIsolateSeries =
+    plotted.length > 1 &&
+    (effectiveLayout === "overlay" ||
+      effectiveLayout === "normalized" ||
+      (effectiveLayout === "breakdown" && breakdownMode === "trends"));
+
+  const primaryUnitSeries = useMemo(
+    () => plotted.filter((s) => s.unit === primaryUnit),
+    [plotted, primaryUnit],
+  );
+  const singleBarOverlay =
+    effectiveLayout === "overlay" &&
+    plotted.length === 1 &&
+    plotted[0]!.aggregation === "sum" &&
+    plotted[0]!.additive;
+  const scaleAllowed =
+    effectiveLayout === "overlay" || effectiveLayout === "lanes";
+  const resolvedScale = useMemo(
+    () =>
+      resolveYAxisScale({
+        mode: scaleAllowed ? scaleMode : "auto",
+        unit: primaryUnit,
+        seriesList: primaryUnitSeries,
+        barsPresent: singleBarOverlay,
+      }),
+    [primaryUnit, primaryUnitSeries, scaleAllowed, scaleMode, singleBarOverlay],
+  );
+  const logEligibility = useMemo(
+    () =>
+      resolveLogScaleEligibility(primaryUnitSeries.flatMap((s) => s.values)),
+    [primaryUnitSeries],
+  );
+  const focusEligibility = useMemo(
+    () =>
+      resolveFocusBounds(primaryUnitSeries, { barsPresent: singleBarOverlay }),
+    [primaryUnitSeries, singleBarOverlay],
+  );
+  const hasGapBridgeCandidates = useMemo(
+    () =>
+      scaleAllowed &&
+      plotted.some(
+        (s) =>
+          isGapBridgeEligible(s, singleBarOverlay) &&
+          findSingleInternalGaps(s.values).length > 0,
+      ),
+    [plotted, scaleAllowed, singleBarOverlay],
+  );
+  const primaryTrend = useMemo<BuiltTrendlineSeries | null>(() => {
+    const series = readout?.series;
+    if (!series || trendline === "none") return null;
+    const mode: PlotTrendlineMode =
+      trendline === "rolling" && isModeledTrendMetric(series.metric)
+        ? "none"
+        : trendline;
+    return buildTrendlineSeries(series.values, mode, data.granularity);
+  }, [data.granularity, readout, trendline]);
+
+  return {
+    activeIsolatedSeriesId,
+    canIsolateSeries,
+    singleBarOverlay,
+    scaleAllowed,
+    resolvedScale,
+    logEligibility,
+    focusEligibility,
+    hasGapBridgeCandidates,
+    primaryTrend,
   };
 }
 
@@ -604,12 +992,28 @@ function PlotCanvasBody({
   headerControls,
   footer,
   csvFilename,
+  scaleMode: controlledScaleMode,
+  defaultScaleMode = "auto",
+  onScaleModeChange,
+  gapMode: controlledGapMode,
+  defaultGapMode = "open",
+  onGapModeChange,
+  showFloatingTooltip = false,
+  relationship,
+  onRelationshipChange,
+  relationshipContext,
+  onInspectPair,
 }: PlotCanvasProps & { periods: readonly string[] }) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
     useState<BreakdownDisplayMode>("amount");
   const [internalTrendline, setInternalTrendline] =
     useState<PlotTrendlineMode>(defaultTrendline);
+  const [internalScaleMode, setInternalScaleMode] =
+    useState<PlotScaleMode>(defaultScaleMode);
+  const [internalGapMode, setInternalGapMode] =
+    useState<PlotGapMode>(defaultGapMode);
+  const [isolatedSeriesId, setIsolatedSeriesId] = useState<string | null>(null);
   const [showPivotTable, setShowPivotTable] = useState(false);
   const selection = useSeriesCursor((period) => periods.includes(period));
   const handlers = useBucketHandlers(periods, selection);
@@ -619,6 +1023,10 @@ function PlotCanvasBody({
   const setBreakdownMode = onBreakdownModeChange ?? setInternalBreakdownMode;
   const trendline = controlledTrendline ?? internalTrendline;
   const setTrendline = onTrendlineChange ?? setInternalTrendline;
+  const scaleMode = controlledScaleMode ?? internalScaleMode;
+  const setScaleMode = onScaleModeChange ?? setInternalScaleMode;
+  const gapMode = controlledGapMode ?? internalGapMode;
+  const setGapMode = onGapModeChange ?? setInternalGapMode;
 
   const negativeKeySet = useMemo(
     () => new Set(negativeKeys ?? []),
@@ -691,7 +1099,28 @@ function PlotCanvasBody({
       showNetLine,
     ],
   );
-  const donut = summarizeDonut(effectiveLayout, plotted);
+  const donut = summarizeDonut(effectiveLayout, plotted, negativeKeySet);
+  const {
+    activeIsolatedSeriesId,
+    canIsolateSeries,
+    singleBarOverlay,
+    scaleAllowed,
+    resolvedScale,
+    logEligibility,
+    focusEligibility,
+    hasGapBridgeCandidates,
+    primaryTrend,
+  } = usePlotScaleAndTrendState({
+    data,
+    plotted,
+    effectiveLayout,
+    breakdownMode,
+    primaryUnit,
+    scaleMode,
+    trendline,
+    readout,
+    isolatedSeriesId,
+  });
 
   const select = (series: PlotSeriesOut, bucketIndex: number | null) => {
     const bucket =
@@ -724,7 +1153,9 @@ function PlotCanvasBody({
   );
 
   const mainOption = useMemo<EChartsCoreOption | null>(() => {
-    if (effectiveLayout === "lanes") return null;
+    if (effectiveLayout === "lanes" || effectiveLayout === "scatter") {
+      return null;
+    }
     return buildPlotMainOption({
       data,
       plotted,
@@ -743,8 +1174,13 @@ function PlotCanvasBody({
       netTotal,
       importHorizonDate,
       bandPairs,
+      scaleMode,
+      gapMode,
+      showFloatingTooltip,
+      isolatedSeriesId: activeIsolatedSeriesId,
     });
   }, [
+    activeIsolatedSeriesId,
     averageLine,
     bandPairs,
     breakdownMode,
@@ -752,12 +1188,15 @@ function PlotCanvasBody({
     data,
     donutCenterLabel,
     effectiveLayout,
+    gapMode,
     importHorizonDate,
     negativeKeySet,
     netTotal,
     plotted,
     primaryUnit,
+    scaleMode,
     seriesById,
+    showFloatingTooltip,
     styles,
     tokens,
     trendline,
@@ -772,13 +1211,19 @@ function PlotCanvasBody({
       tokens,
       styles,
       trendline,
+      scaleMode,
+      gapMode,
+      showFloatingTooltip,
       importHorizonDate,
     });
   }, [
     data,
     effectiveLayout,
+    gapMode,
     importHorizonDate,
     plotted,
+    scaleMode,
+    showFloatingTooltip,
     styles,
     tokens,
     trendline,
@@ -828,6 +1273,26 @@ function PlotCanvasBody({
       )}
       onToggleTable={() => setShowPivotTable((v) => !v)}
       onDownload={() => downloadPlotCsv(data, csvFilename)}
+      scaleControls={
+        scaleAllowed
+          ? {
+              mode: scaleMode,
+              onChange: setScaleMode,
+              logDisabledReason: singleBarOverlay
+                ? "Log scale is unavailable on bar charts"
+                : logEligibility.reason,
+              focusDisabledReason: focusEligibility.reason,
+            }
+          : undefined
+      }
+      gapControl={
+        hasGapBridgeCandidates
+          ? {
+              mode: gapMode,
+              onChange: setGapMode,
+            }
+          : undefined
+      }
     />
   );
 
@@ -874,21 +1339,222 @@ function PlotCanvasBody({
     );
   }
 
-  const scatterR =
-    effectiveLayout === "scatter" && plotted.length >= 2
-      ? pearsonCorrelation(plotted[0]!.values, plotted[1]!.values)
-      : null;
+  const total = resolveCardTotal(rollup, plotted, singleUnit, negativeKeySet);
+  const focusBanner =
+    effectiveLayout === "overlay" &&
+    resolvedScale.effectiveMode === "focus" &&
+    resolvedScale.focusInfo ? (
+      <PlotFocusBanner
+        min={resolvedScale.focusInfo.min}
+        max={resolvedScale.focusInfo.max}
+        aboveCount={resolvedScale.focusInfo.aboveCount}
+        belowCount={resolvedScale.focusInfo.belowCount}
+        unit={primaryUnit}
+        onReset={() => setScaleMode("auto")}
+      />
+    ) : null;
+
+  return (
+    <PlotSingleCanvasCard
+      data={data}
+      periods={periods}
+      plotted={plotted}
+      styles={styles}
+      tokens={tokens}
+      layout={layout}
+      effectiveLayout={effectiveLayout}
+      breakdownMode={breakdownMode}
+      onBreakdownModeChange={setBreakdownMode}
+      shareAllowed={shareAllowed}
+      hideRemainder={hideRemainder}
+      primaryUnit={primaryUnit}
+      singleUnit={singleUnit}
+      total={total}
+      trendline={trendline}
+      rollingLabel={rollingLabel}
+      trendlineControl={trendlineControl}
+      headerControls={headerControls}
+      overflowMenu={overflowMenu}
+      summaryRows={summaryRows}
+      title={title}
+      subtitle={subtitle}
+      footer={footer}
+      footnote={footnote}
+      showPivotTable={showPivotTable}
+      mainOption={mainOption}
+      readout={readout}
+      primaryTrend={primaryTrend}
+      timeAxis={timeAxis}
+      height={height}
+      interactive={interactive}
+      selection={selection}
+      sideBreakdown={sideBreakdown}
+      importHorizonDate={importHorizonDate}
+      deltaPolarity={deltaPolarity}
+      netTotal={netTotal}
+      compareTotal={compareTotal}
+      omittedDonutNegativeSum={donut.omittedNegativeSum}
+      indexBaseNote={formatIndexBaseNote(
+        effectiveLayout,
+        plotted,
+        data.buckets,
+      )}
+      trendNote={formatLinearTrendNote(
+        trendline,
+        primaryTrend,
+        readout?.series,
+        data.granularity,
+      )}
+      gapBridgeNote={
+        gapMode === "bridge_single" && hasGapBridgeCandidates
+          ? "Dashed segments bridge single-bucket gaps only; no values are inserted."
+          : null
+      }
+      scaleNote={resolvedScale.fallbackReason}
+      focusBanner={focusBanner}
+      canIsolateSeries={canIsolateSeries}
+      isolatedSeriesId={activeIsolatedSeriesId}
+      onIsolateSeries={setIsolatedSeriesId}
+      relationship={relationship}
+      onRelationshipChange={onRelationshipChange}
+      relationshipContext={relationshipContext}
+      onInspectPair={onInspectPair}
+      onClick={handleMainClick}
+      onBrush={brush}
+      canSelect={canSelect}
+      select={select}
+      onDrill={
+        onInspect && readout?.series?.drill
+          ? (at) => select(readout.series!, at)
+          : undefined
+      }
+    />
+  );
+}
+
+function PlotSingleCanvasCard({
+  data,
+  periods,
+  plotted,
+  styles,
+  tokens,
+  layout,
+  effectiveLayout,
+  breakdownMode,
+  onBreakdownModeChange,
+  shareAllowed,
+  hideRemainder,
+  primaryUnit,
+  singleUnit,
+  total,
+  trendline,
+  rollingLabel,
+  trendlineControl,
+  headerControls,
+  overflowMenu,
+  summaryRows,
+  title,
+  subtitle,
+  footer,
+  footnote,
+  showPivotTable,
+  mainOption,
+  readout,
+  primaryTrend,
+  timeAxis,
+  height,
+  interactive,
+  selection,
+  sideBreakdown,
+  importHorizonDate,
+  deltaPolarity,
+  netTotal,
+  compareTotal,
+  omittedDonutNegativeSum,
+  indexBaseNote,
+  trendNote,
+  gapBridgeNote,
+  scaleNote,
+  focusBanner,
+  canIsolateSeries,
+  isolatedSeriesId,
+  onIsolateSeries,
+  relationship,
+  onRelationshipChange,
+  relationshipContext,
+  onInspectPair,
+  onClick,
+  onBrush,
+  canSelect,
+  select,
+  onDrill,
+}: {
+  data: PlotQueryOutput;
+  periods: readonly string[];
+  plotted: readonly PlotSeriesOut[];
+  styles: ReadonlyMap<string, PlotSeriesStyle>;
+  tokens: ReturnType<typeof useChartTokens>;
+  layout: PlotLayoutMode;
+  effectiveLayout: EffectivePlotLayout;
+  breakdownMode: BreakdownDisplayMode;
+  onBreakdownModeChange: (mode: BreakdownDisplayMode) => void;
+  shareAllowed: boolean;
+  hideRemainder: boolean;
+  primaryUnit: PlotSeriesOut["unit"];
+  singleUnit: boolean;
+  total: number | null;
+  trendline: PlotTrendlineMode;
+  rollingLabel: string;
+  trendlineControl: ReactNode;
+  headerControls?: ReactNode;
+  overflowMenu: ReactNode;
+  summaryRows: ReturnType<typeof buildPlotSummaryRows>;
+  title?: string;
+  subtitle?: string;
+  footer?: ReactNode;
+  footnote?: ReactNode;
+  showPivotTable: boolean;
+  mainOption: EChartsCoreOption | null;
+  readout: PlotReadoutSource | null;
+  primaryTrend: BuiltTrendlineSeries | null;
+  timeAxis: boolean;
+  height: number;
+  interactive: boolean;
+  selection: SeriesCursor;
+  sideBreakdown: boolean;
+  importHorizonDate?: string | null;
+  deltaPolarity?: PlotDeltaPolarity;
+  netTotal: readonly (number | null)[] | null;
+  compareTotal: readonly (number | null)[] | null;
+  omittedDonutNegativeSum: number;
+  indexBaseNote: string | null;
+  trendNote: string | null;
+  gapBridgeNote: string | null;
+  scaleNote: string | null;
+  focusBanner: ReactNode;
+  canIsolateSeries: boolean;
+  isolatedSeriesId: string | null;
+  onIsolateSeries: (id: string | null) => void;
+  relationship?: PlotRelationshipState;
+  onRelationshipChange?: (next: PlotRelationshipState) => void;
+  relationshipContext?: PlotRelationshipContext;
+  onInspectPair?: (target: PlotRelationshipPairInspection) => void;
+  onClick: (event: EChartClickEvent) => void;
+  onBrush?: (start: number, end: number) => void;
+  canSelect: (s: PlotSeriesOut) => boolean;
+  select: (s: PlotSeriesOut, i: number | null) => void;
+  onDrill?: (index: number) => void;
+}) {
   const shareReason = shareAllowed
     ? null
     : shareLayoutUnavailableReason(plotted);
   const namedCount = plotted.filter((s) => s.role === "named").length;
-
   const controls = (
     <Row gap="xs" align="center" className="flex-nowrap">
       {effectiveLayout === "breakdown" ? (
         <BreakdownModePicker
           value={breakdownMode}
-          onChange={setBreakdownMode}
+          onChange={onBreakdownModeChange}
           amountLabel={amountModeLabel(primaryUnit)}
           percentLabel={hideRemainder ? `% of top ${namedCount}` : "%"}
           shareReason={shareReason}
@@ -900,35 +1566,40 @@ function PlotCanvasBody({
     </Row>
   );
 
-  const total = resolveCardTotal(rollup, plotted, singleUnit);
-
-  const legend = (
-    <PlotLegend
-      series={plotted}
-      styles={styles}
-      layout={effectiveLayout}
-      breakdownMode={breakdownMode}
-      trendline={trendline}
-      rollingLabel={rollingLabel}
-      showNetTotal={netTotal !== null}
-      showCompareTotal={compareTotal !== null}
-      compareMode={data.compare}
-      scatterR={scatterR}
-      partialBucket={data.buckets.find((b) => b.isPartial) ?? null}
-      dateTo={data.dateTo}
-      omittedDonutNegativeSum={donut.omittedNegativeSum}
-      primaryUnit={primaryUnit}
-      layoutNote={layoutSwapNote(layout, effectiveLayout, plotted)}
-      footnote={footnote}
-      onSelectSeries={
-        interactive
-          ? (s) => {
-              if (canSelect(s)) select(s, null);
-            }
-          : undefined
-      }
-    />
-  );
+  const legend =
+    effectiveLayout === "scatter" ? undefined : (
+      <PlotLegend
+        series={plotted}
+        styles={styles}
+        layout={effectiveLayout}
+        breakdownMode={breakdownMode}
+        trendline={trendline}
+        rollingLabel={rollingLabel}
+        showNetTotal={netTotal !== null}
+        showCompareTotal={compareTotal !== null}
+        compareMode={data.compare}
+        scatterR={null}
+        partialBucket={data.buckets.find((b) => b.isPartial) ?? null}
+        dateTo={data.dateTo}
+        omittedDonutNegativeSum={omittedDonutNegativeSum}
+        primaryUnit={primaryUnit}
+        layoutNote={layoutSwapNote(layout, effectiveLayout, plotted)}
+        indexBaseNote={indexBaseNote}
+        gapBridgeNote={gapBridgeNote}
+        trendNote={trendNote}
+        scaleNote={scaleNote}
+        footnote={footnote}
+        isolatedSeriesId={canIsolateSeries ? isolatedSeriesId : null}
+        onIsolateSeries={canIsolateSeries ? onIsolateSeries : undefined}
+        onSelectSeries={
+          interactive
+            ? (s) => {
+                if (canSelect(s)) select(s, null);
+              }
+            : undefined
+        }
+      />
+    );
 
   const moneySeries =
     singleUnit && (primaryUnit === "usd" || primaryUnit === "currency_cents");
@@ -951,32 +1622,47 @@ function PlotCanvasBody({
     >
       {showPivotTable ? (
         <PlotPivotTable data={data} series={plotted} styles={styles} />
-      ) : mainOption ? (
-        <PlotMainChart
+      ) : effectiveLayout === "scatter" ? (
+        <PlotRelationshipView
           data={data}
-          periods={periods}
           plotted={plotted}
+          tokens={tokens}
           styles={styles}
-          option={mainOption}
-          readout={readout}
-          timeAxis={timeAxis}
           height={height}
-          title={title}
-          interactive={interactive}
-          selection={selection}
-          sideBreakdown={sideBreakdown}
-          importHorizonDate={importHorizonDate}
-          deltaPolarity={deltaPolarity}
-          onClick={handleMainClick}
-          onBrush={brush}
-          canSelect={canSelect}
-          select={select}
-          onDrill={
-            onInspect && readout?.series?.drill
-              ? (at) => select(readout.series!, at)
-              : undefined
+          value={relationship}
+          onChange={onRelationshipChange}
+          context={relationshipContext}
+          onInspectPair={onInspectPair}
+          onInspectSeries={
+            interactive ? (s, bucketIndex) => select(s, bucketIndex) : undefined
           }
         />
+      ) : mainOption ? (
+        <Stack gap="xs">
+          {focusBanner}
+          <PlotMainChart
+            data={data}
+            periods={periods}
+            plotted={plotted}
+            styles={styles}
+            option={mainOption}
+            readout={readout}
+            primaryTrend={primaryTrend}
+            timeAxis={timeAxis}
+            height={height}
+            title={title}
+            interactive={interactive}
+            selection={selection}
+            sideBreakdown={sideBreakdown}
+            importHorizonDate={importHorizonDate}
+            deltaPolarity={deltaPolarity}
+            onClick={onClick}
+            onBrush={onBrush}
+            canSelect={canSelect}
+            select={select}
+            onDrill={onDrill}
+          />
+        </Stack>
       ) : null}
     </ChartCard>
   );
@@ -990,6 +1676,7 @@ function PlotMainChart({
   styles,
   option,
   readout,
+  primaryTrend,
   timeAxis,
   height,
   title,
@@ -1010,6 +1697,7 @@ function PlotMainChart({
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   option: EChartsCoreOption;
   readout: PlotReadoutSource | null;
+  primaryTrend: BuiltTrendlineSeries | null;
   timeAxis: boolean;
   height: number;
   title?: string;
@@ -1042,6 +1730,14 @@ function PlotMainChart({
       className="relative h-[260px] min-w-0 rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring sm:h-(--plot-height)"
       style={{ ["--plot-height" as string]: `${height}px` }}
       onPointerLeave={timeAxis ? selection.leave : undefined}
+      onKeyDownCapture={(event) => {
+        // Enter on an already-locked bucket opens its records.
+        if (event.key === "Enter" && locked && onDrill && cursorAt >= 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          onDrill(cursorAt);
+        }
+      }}
     >
       {timeAxis ? (
         <ScrubRange
@@ -1051,6 +1747,7 @@ function PlotMainChart({
           valueText={bucketValueText(
             data,
             readout,
+            primaryTrend,
             cursorAt < 0 ? periods.length - 1 : cursorAt,
             locked,
           )}
@@ -1074,6 +1771,7 @@ function PlotMainChart({
         index={cursorAt}
         locked={locked}
         multiple={plotted.length > 1 && readout.kind === "series"}
+        primaryTrend={primaryTrend}
         importHorizonDate={importHorizonDate}
         polarity={deltaPolarity}
         onUnlock={selection.clear}

@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  findSingleInternalGaps,
+  isGapBridgeEligible,
+  isLonePoint,
+  isModeledTrendMetric,
+  resolveFocusBounds,
+  resolveLogScaleEligibility,
+  resolveYAxisScale,
+} from "./plot-scale";
+
+describe("plot-scale", () => {
+  it("finds only single-bucket internal gaps and leaves multi-bucket or edge gaps open", () => {
+    const values = [null, 10, null, 20, null, null, 30, null];
+    expect(findSingleInternalGaps(values)).toEqual([
+      {
+        gapIndex: 2,
+        prevIndex: 1,
+        prevValue: 10,
+        nextIndex: 3,
+        nextValue: 20,
+      },
+    ]);
+  });
+
+  it("identifies lone points that have no adjacent finite neighbors", () => {
+    const values = [null, 12, null, 14, 15, null, 20];
+    expect(isLonePoint(values, 0)).toBe(false);
+    expect(isLonePoint(values, 1)).toBe(true);
+    expect(isLonePoint(values, 3)).toBe(false);
+    expect(isLonePoint(values, 4)).toBe(false);
+    expect(isLonePoint(values, 6)).toBe(true);
+  });
+
+  it("permits gap bridging only on continuous non-bar gap series", () => {
+    expect(
+      isGapBridgeEligible({ missingPolicy: "gap", additive: false }, false),
+    ).toBe(true);
+    expect(
+      isGapBridgeEligible({ missingPolicy: "zero", additive: true }, false),
+    ).toBe(false);
+    expect(
+      isGapBridgeEligible({ missingPolicy: "gap", additive: false }, true),
+    ).toBe(false);
+  });
+
+  it("flags modeled trend metrics to avoid double smoothing", () => {
+    expect(isModeledTrendMetric("coaching.trend_weight")).toBe(true);
+    expect(isModeledTrendMetric("coaching.scale_weight")).toBe(false);
+  });
+
+  it("enforces positive-only log scale without forcing logs on zero or negative values", () => {
+    expect(resolveLogScaleEligibility([1, 2, 10]).eligible).toBe(true);
+    expect(resolveLogScaleEligibility([0, 2, 10]).eligible).toBe(false);
+    expect(resolveLogScaleEligibility([-5, 2, 10]).eligible).toBe(false);
+    expect(resolveLogScaleEligibility([4, 4, 4]).eligible).toBe(false);
+
+    const fallback = resolveYAxisScale({
+      mode: "log",
+      unit: "currency_cents",
+      seriesList: [{ id: "s", label: "Spend", values: [-100, 200, 500] }],
+      barsPresent: false,
+    });
+    expect(fallback.effectiveMode).toBe("auto");
+    expect(fallback.yAxisType).toBe("value");
+    expect(fallback.fallbackReason).toContain("strictly positive");
+  });
+
+  it("computes focus bounds and out-of-bounds counts for extreme outliers, and blocks bar clipping", () => {
+    const seriesList = [
+      {
+        id: "s",
+        label: "Daily",
+        values: [100, 110, 105, 115, 108, 112, 104, 118, 2500, -400],
+      },
+    ];
+    const focus = resolveFocusBounds(seriesList, { barsPresent: false });
+    expect(focus.eligible).toBe(true);
+    expect(focus.bounds?.aboveCount).toBe(1);
+    expect(focus.bounds?.belowCount).toBe(1);
+    expect(focus.bounds?.outOfBoundsCount).toBe(2);
+    expect(focus.bounds?.max).toBeLessThan(2500);
+    expect(focus.bounds?.min).toBeGreaterThan(-400);
+
+    const onBars = resolveYAxisScale({
+      mode: "focus",
+      unit: "currency_cents",
+      seriesList,
+      barsPresent: true,
+    });
+    expect(onBars.effectiveMode).toBe("auto");
+    expect(onBars.fallbackReason).toContain("clipped bars");
+  });
+});
