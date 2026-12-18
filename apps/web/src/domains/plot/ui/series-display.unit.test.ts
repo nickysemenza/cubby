@@ -86,6 +86,7 @@ describe("resolveSeriesDisplay", () => {
       metric: "coaching.scale_weight",
       missingPolicy: "gap",
       additive: false,
+      aggregation: "avg",
       compareValues: [165, 166, 167],
     });
     const resolved = resolveSeriesDisplay({
@@ -111,6 +112,7 @@ describe("resolveSeriesDisplay", () => {
       metric: "coaching.scale_weight",
       missingPolicy: "gap",
       additive: false,
+      aggregation: "avg",
       compareValues: [165, 166, 167],
     });
     const resolved = resolveSeriesDisplay({

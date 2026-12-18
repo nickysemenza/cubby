@@ -538,11 +538,11 @@ describe("ExploreInspector UI", () => {
       screen.getByRole("button", { name: /Inspect records/i }),
     ).toBeTruthy();
 
-    // Rows ledger shows Inspect for timing + Other expense (2 buttons), NOT for health.
+    // Rows ledger shows Inspect for timing, Other expense, and authorized health evidence.
     const rowInspectButtons = screen.getAllByRole("button", {
       name: /^Inspect$/,
     });
-    expect(rowInspectButtons).toHaveLength(2);
+    expect(rowInspectButtons).toHaveLength(3);
   });
 
   it("displays partial and conflicting series details in the filter preview before application", () => {

@@ -97,7 +97,7 @@ describe("canInspectPlotSeries", () => {
     expect(canInspectPlotSeries(timingOther)).toBe(true);
     expect(canInspectPlotSeries(shipmentCountNamed)).toBe(true);
     expect(canInspectPlotSeries(shipmentCountOther)).toBe(false);
-    expect(canInspectPlotSeries(healthSleep)).toBe(false);
+    expect(canInspectPlotSeries(healthSleep)).toBe(true);
   });
 });
 
@@ -280,34 +280,34 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
   });
 
   it("unlocks on second tap of an already-highlighted non-inspectable series", () => {
-    const healthSeries: PlotSeriesOut = makeSeries({
-      id: "health:sleep",
-      metric: "health.sleep_duration",
-      label: "Sleep",
-      unit: "hours",
-      aggregation: "avg",
-      additive: false,
-      values: [7.5, 7.2, 8.0],
-      total: 7.6,
+    const usageSeries: PlotSeriesOut = makeSeries({
+      id: "ai:calls",
+      metric: "ai.calls_count",
+      label: "Calls",
+      unit: "count",
+      aggregation: "count",
+      additive: true,
+      values: [7, 7, 8],
+      total: 22,
       drill: null,
     });
-    const plotData = makePlotData([healthSeries]);
+    const plotData = makePlotData([usageSeries]);
     const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
     const highlight: ExploreHighlight = {
       sourcePanelId: "p1",
-      series: healthSeries,
-      label: "Sleep",
+      series: usageSeries,
+      label: "Calls",
       bucketIndex: 1,
       bucket: plotData.buckets[1],
-      value: 7.2,
-      dateBasis: "health_day",
+      value: 7,
+      dateBasis: "ai_usage",
     };
 
     render(
       <PlotCanvas
         data={plotData}
         layout="overlay"
-        title="Sleep"
+        title="Calls"
         highlight={highlight}
         onSeriesClick={onSeriesClick}
       />,
@@ -315,13 +315,13 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
 
     // First tap locks bucket 1 and calls onSeriesClick.
     act(() => {
-      capturedCharts.at(-1)!.onClick!(markClick("health:sleep", 1));
+      capturedCharts.at(-1)!.onClick!(markClick("ai:calls", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
 
     // Second tap on same already-highlighted non-inspectable mark unlocks instead of dead-ending.
     act(() => {
-      capturedCharts.at(-1)!.onClick!(markClick("health:sleep", 1));
+      capturedCharts.at(-1)!.onClick!(markClick("ai:calls", 1));
     });
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
   });
