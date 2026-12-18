@@ -123,7 +123,10 @@ package struct PlotChart<Accessory: View>: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+            AxisMarks(
+                position: .trailing,
+                values: .automatic(desiredCount: mirrored ? 5 : 3, roundLowerBound: mirrored ? false : nil)
+            ) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(CubbyTokens.hairline)
                 if let number = value.as(Double.self) {
