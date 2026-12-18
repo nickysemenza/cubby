@@ -1,6 +1,7 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
+import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import type { HistoryReconcileOptions } from "~/domains/transaction-import/server/repo/statement-history";
 import type {
   DrainRunInput,
@@ -453,5 +454,54 @@ describe("executeDrainStatementHistoryPage", () => {
 
     expect(drain.events).toEqual(["transaction"]);
     expect(drain.accepted[0]?.bookAlways).toBe(false);
+  });
+
+  it("intercepts post-commit FX snaps and runs them inside the page transaction before the Expense drift check", async () => {
+    const foreignPurchaseId = parseEntityId(
+      "purchase",
+      "00000000-0000-4000-8000-00000000f001",
+    );
+    const snapped: string[][] = [];
+    const order: string[] = [];
+    let snappedMutatedPrior = false;
+    const drain = memoryDrain({
+      snapshots: [],
+      page: { ...page, nextAfter: null },
+      input: { ...input, ai: false },
+    });
+    const deps: DrainPageDependencies = {
+      ...drain.deps,
+      snapshotLedger: async () => {
+        order.push("snapshot");
+        return snappedMutatedPrior
+          ? snap("fx-changed", 11_000n)
+          : snap("orig", 10_500n);
+      },
+      acceptPage: async (tx, _actor, _selector) => {
+        order.push("accept");
+        await snapForeignPurchasesFxAfterCommit(tx, [foreignPurchaseId]);
+        return { ...page, nextAfter: null };
+      },
+      snapFxInTransaction: async (_tx, ids) => {
+        order.push("fx-snap");
+        snapped.push([...ids]);
+        snappedMutatedPrior = true;
+        return ids.length;
+      },
+    };
+
+    await executeDrainStatementHistoryPage(db, message, deps);
+
+    expect(order).toEqual(["snapshot", "accept", "fx-snap", "snapshot"]);
+    expect(snapped).toEqual([[foreignPurchaseId]]);
+    expect(drain.committed()).toMatchObject({
+      status: "needs_review",
+      progress: {
+        pagesCompleted: 0,
+        accepted: 0,
+        stopReason: "pre_existing_expense_changed",
+      },
+    });
+    expect(drain.enqueued).toEqual([]);
   });
 });

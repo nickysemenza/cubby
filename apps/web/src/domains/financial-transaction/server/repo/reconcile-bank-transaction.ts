@@ -203,6 +203,12 @@ export type ReconcileBankTransactionOptions = {
   /** Skip downstream `matchTransferPair` / `reconcilePurchaseOrder` convergence. */
   skipDownstream?: boolean;
   /**
+   * Caller is performing an explicit member `attach`/`supersede` whose selected
+   * `fields` govern any amount or status copy; still never auto-promotes status
+   * on an amount mismatch inside refresh.
+   */
+  allowAmountMismatchRefresh?: boolean;
+  /**
    * The live account roster from {@link loadLiveEnrichedAccounts}, loaded once
    * by a caller that reconciles many rows in one money-locked transaction.
    */
@@ -1437,6 +1443,7 @@ async function refreshAcceptedBankTransaction(
     acceptedTx,
     resolvedAccount,
     observationDescription,
+    effectiveAmount,
     dateKind,
     decisions,
     actor,
@@ -1449,10 +1456,18 @@ async function refreshAcceptedBankTransaction(
   const refresh = planAcceptedTransactionRefresh({
     acceptedTx,
     record,
+    effectiveAmount,
     observationDescription,
     dateKind,
     decisions,
   });
+  if (refresh.amountMismatch && !options?.allowAmountMismatchRefresh) {
+    return {
+      kind: "needs_review",
+      sourceRecordId: record.id,
+      reason: "amount_mismatch",
+    };
+  }
   const patchValues = {
     accountId: nextAccountId,
     ...refresh.patchValues,

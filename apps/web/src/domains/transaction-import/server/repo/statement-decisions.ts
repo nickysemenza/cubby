@@ -27,7 +27,10 @@ import type { Database } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
   financialTransactionAllocation,
@@ -115,6 +118,12 @@ async function insertDecisions(
     );
 }
 
+class BookingIntentWaiting extends Error {
+  constructor(readonly gaps: string[]) {
+    super("booking_intent_waiting");
+  }
+}
+
 function bankOutcomeGapMessage(
   outcome: ReconcileBankTransactionResult,
 ): string {
@@ -122,9 +131,13 @@ function bankOutcomeGapMessage(
     case "needs_account":
       return "Map the statement's financial account before booking.";
     case "needs_review":
-      return outcome.reason === "unclassified_statement_kind"
-        ? "Statement kind could only be inferred from amount sign; specify kindOverride to book."
-        : outcome.reason;
+      if (outcome.reason === "unclassified_statement_kind") {
+        return "Statement kind could only be inferred from amount sign; specify kindOverride to book.";
+      }
+      if (outcome.reason === "amount_mismatch") {
+        return "Statement observation amount does not match the accepted transaction; attach with explicit fields to revise it.";
+      }
+      return outcome.reason;
     case "ambiguous_duplicate":
       return "Multiple existing transactions match this statement line; review which transaction it attaches to.";
     case "skipped":
@@ -134,14 +147,44 @@ function bankOutcomeGapMessage(
   }
 }
 
-function purchaseOutcomeGaps(outcome: ReconcilePurchaseOrderResult): string[] {
+export function purchaseOutcomeGaps(
+  outcome: ReconcilePurchaseOrderResult,
+  options?: {
+    explicitPurchaseId?: string | null;
+    explicitReviewedVendorName?: boolean;
+  },
+): string[] {
   if (outcome.kind === "ambiguous") {
     return [
       "Multiple existing purchases match this bank charge; review the duplicate question.",
     ];
   }
-  if (outcome.kind === "conservation_mismatch") {
+  if (outcome.kind === "conservation_mismatch" || outcome.kind === "conflict") {
     return [outcome.reason];
+  }
+  if (outcome.kind === "noop") {
+    if (
+      typeof options?.explicitPurchaseId === "string" &&
+      outcome.reason !== "already_allocated" &&
+      outcome.reason !== "already_booked"
+    ) {
+      return [`Cannot bind to the selected Purchase (${outcome.reason}).`];
+    }
+    if (options?.explicitPurchaseId === null) {
+      return [
+        outcome.reason === "unresolved_vendor"
+          ? "Cannot create a standalone Purchase: the vendor could not be resolved. Provide a live vendorId or matching reviewedVendorName."
+          : `Cannot create a standalone Purchase (${outcome.reason}).`,
+      ];
+    }
+    if (
+      options?.explicitReviewedVendorName &&
+      outcome.reason === "unresolved_vendor"
+    ) {
+      return [
+        "The reviewed vendor name did not match a live Vendor; provide a live vendorId or matching reviewedVendorName.",
+      ];
+    }
   }
   return [];
 }
@@ -347,6 +390,101 @@ export async function decideStatement(
       };
     }
 
+    const bookingInput = input.application.booking;
+    let resolvedBookingPurchaseId: string | null | undefined;
+    let resolvedBookingVendorId: string | undefined;
+    let resolvedBookingCategoryId: string | undefined;
+    let resolvedBookingBeneficiaries:
+      | { partyId: string | null; weight: number }[]
+      | undefined;
+    const resolvedRejectedPurchaseIds: string[] = [];
+
+    if (bookingInput) {
+      if (bookingInput.purchaseId !== undefined) {
+        if (bookingInput.purchaseId === null) {
+          resolvedBookingPurchaseId = null;
+        } else {
+          if (input.application.action === "void")
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "Cannot bind a void transaction to a Purchase.",
+            );
+          const targetPurchase = await resolveLiveRecord(
+            tx,
+            bookingInput.purchaseId,
+          );
+          if (!targetPurchase || targetPurchase.entity !== "purchase")
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "The selected Purchase is not live.",
+            );
+          resolvedBookingPurchaseId = targetPurchase.id;
+        }
+      }
+      if (bookingInput.vendorId !== undefined) {
+        const targetVendor = await resolveLiveRecord(tx, bookingInput.vendorId);
+        if (!targetVendor || targetVendor.entity !== "vendor")
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The selected Vendor is not live.",
+          );
+        resolvedBookingVendorId = targetVendor.id;
+      }
+      if (bookingInput.spendingCategoryId !== undefined) {
+        const targetCategory = await resolveLiveRecord(
+          tx,
+          bookingInput.spendingCategoryId,
+        );
+        if (!targetCategory || targetCategory.entity !== "spendingCategory")
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The selected spending category is not live.",
+          );
+        resolvedBookingCategoryId = targetCategory.id;
+      }
+      if (bookingInput.beneficiaries !== undefined) {
+        resolvedBookingBeneficiaries = [];
+        for (const share of bookingInput.beneficiaries) {
+          if (share.partyId === null) {
+            resolvedBookingBeneficiaries.push({
+              partyId: null,
+              weight: share.weight,
+            });
+            continue;
+          }
+          const targetParty = await resolveLiveRecord(tx, share.partyId);
+          if (!targetParty || targetParty.entity !== "ledgerParty")
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "A selected beneficiary is not live.",
+            );
+          resolvedBookingBeneficiaries.push({
+            partyId: targetParty.id,
+            weight: share.weight,
+          });
+        }
+      }
+      for (const code of bookingInput.rejectedPurchaseIds) {
+        const rejected = await resolveLiveRecord(tx, code);
+        if (!rejected || rejected.entity !== "purchase") {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "A rejected Purchase is not live.",
+          );
+        }
+        if (
+          resolvedBookingPurchaseId &&
+          rejected.id === resolvedBookingPurchaseId
+        ) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The selected Purchase cannot also be listed in rejectedPurchaseIds.",
+          );
+        }
+        resolvedRejectedPurchaseIds.push(rejected.id);
+      }
+    }
+
     const assignments: DirectDecision[] = [];
     if (input.accountId)
       assignments.push({
@@ -404,6 +542,7 @@ export async function decideStatement(
       actor,
       kindHint: input.application.kindOverride ?? undefined,
       allowSignKind: action === "create" || action === "book",
+      allowAmountMismatchRefresh: attaching,
       skipDownstream: true,
     });
 
@@ -464,9 +603,10 @@ export async function decideStatement(
           : source.amount;
     if (source && fields.includes("status")) {
       const currentStatus = target?.status ?? source.status;
-      const incomingStatus = attachedExisting
-        ? (observation.providerStatus ?? source.status)
-        : source.status;
+      const incomingStatus =
+        attachedExisting || id === targetId
+          ? (observation.providerStatus ?? source.status)
+          : source.status;
       const nextStatus = promoteBankStatus(currentStatus, incomingStatus);
       if (nextStatus !== currentStatus) values.status = nextStatus;
     }
@@ -537,17 +677,63 @@ export async function decideStatement(
       .where(eq(sourceTransactionRecord.id, occurrence.id));
 
     const booking: DirectDecision[] = [];
-    for (const [field, value] of Object.entries(
-      input.application.booking ?? {},
-    )) {
-      if (value !== undefined)
+    if (bookingInput) {
+      if (resolvedBookingPurchaseId !== undefined)
         booking.push({
           channel: "assignment",
-          kind: value === null ? "none" : "set",
+          kind: resolvedBookingPurchaseId === null ? "none" : "set",
           subject: `purchaseEvent:${id}`,
-          field: field === "reviewedVendorName" ? "vendorName" : field,
-          value: jsonSnapshot.parse(value),
+          field: "purchaseId",
+          value: resolvedBookingPurchaseId,
         });
+      if (resolvedBookingVendorId !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${id}`,
+          field: "vendorId",
+          value: resolvedBookingVendorId,
+        });
+      if (bookingInput.reviewedVendorName !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${id}`,
+          field: "vendorName",
+          value: bookingInput.reviewedVendorName,
+        });
+      if (resolvedBookingCategoryId !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${id}`,
+          field: "spendingCategoryId",
+          value: resolvedBookingCategoryId,
+        });
+      if (bookingInput.costType !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${id}`,
+          field: "costType",
+          value: bookingInput.costType,
+        });
+      if (resolvedBookingBeneficiaries !== undefined)
+        booking.push({
+          channel: "assignment",
+          kind: "set",
+          subject: `purchaseEvent:${id}`,
+          field: "beneficiaries",
+          value: jsonSnapshot.parse(resolvedBookingBeneficiaries),
+        });
+      for (const rejectedId of resolvedRejectedPurchaseIds) {
+        booking.push({
+          channel: "identity",
+          kind: "distinct",
+          subject: `purchaseEvent:${id}`,
+          field: `purchase:${rejectedId}`,
+        });
+      }
     }
     if (action === "book")
       booking.push({
@@ -557,17 +743,19 @@ export async function decideStatement(
         field: "book",
         value: true,
       });
+
+    const bankCandidateDecisions: DirectDecision[] = [];
     for (const code of input.application.rejectedCandidateIds) {
       const other = await resolveLiveRecord(tx, code);
       if (other?.entity === "financialTransaction" && other.id !== id)
-        booking.push({
+        bankCandidateDecisions.push({
           channel: "identity",
           kind: "distinct",
           subject: `financialTransaction:${id}`,
           field: `financialTransaction:${other.id}`,
         });
     }
-    await insertDecisions(tx, actor, booking);
+    await insertDecisions(tx, actor, bankCandidateDecisions);
 
     const [finalTx] = await q
       .select()
@@ -580,15 +768,59 @@ export async function decideStatement(
 
     let gaps: string[] = [];
     if (isTransferPairKind(finalTx.kind)) {
+      if (resolvedBookingPurchaseId)
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Cannot bind a transfer transaction to a Purchase.",
+        );
+      await insertDecisions(tx, actor, booking);
       // Fungible legs pair deterministically; an unmatched leg waits for its twin.
       await matchTransferPair(tx, id, { actor });
     } else if (finalTx.status !== "void") {
-      const purchaseOutcome = await reconcilePurchaseOrder(
-        tx,
-        { kind: "transaction", transactionId: id },
-        { actor },
+      const gapOptions = {
+        explicitPurchaseId: resolvedBookingPurchaseId,
+        explicitReviewedVendorName:
+          bookingInput?.reviewedVendorName !== undefined,
+      };
+      if (bookingInput) {
+        // Roll back unapplied booking intent decisions when reconcile refuses or
+        // waits so a refused rebind/assignment never stays persisted and fires later.
+        try {
+          await repositoryTransactionDatabase(tx, async (spTx) => {
+            await insertDecisions(spTx, actor, booking);
+            const purchaseOutcome = await reconcilePurchaseOrder(
+              spTx,
+              { kind: "transaction", transactionId: id },
+              { actor },
+            );
+            const nextGaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+            if (nextGaps.length > 0) {
+              throw new BookingIntentWaiting(nextGaps);
+            }
+          });
+        } catch (error) {
+          if (error instanceof BookingIntentWaiting) {
+            gaps = error.gaps;
+          } else {
+            throw error;
+          }
+        }
+      } else {
+        await insertDecisions(tx, actor, booking);
+        const purchaseOutcome = await reconcilePurchaseOrder(
+          tx,
+          { kind: "transaction", transactionId: id },
+          { actor },
+        );
+        gaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+      }
+    } else if (resolvedBookingPurchaseId) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Cannot bind a void transaction to a Purchase.",
       );
-      gaps = purchaseOutcomeGaps(purchaseOutcome);
+    } else {
+      await insertDecisions(tx, actor, booking);
     }
 
     return {
