@@ -99,6 +99,7 @@ import {
   PlotEvidenceInspector,
   usePlotEvidence,
 } from "./plot-evidence-inspector";
+import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
 import {
   ALL_TIME_SEARCH_VALUE,
   formatHumanDateRange,
@@ -636,7 +637,7 @@ export function ExploreWorkbench({
   }, [commitState, deskState]);
 
   const inspectHighlight = useCallback(() => {
-    if (!highlight || !highlight.series.drill) return;
+    if (!highlight || !canInspectPlotSeries(highlight.series)) return;
     const panelData = dataByPanelId.get(highlight.sourcePanelId);
     if (!panelData) return;
     evidence.inspect(
@@ -663,7 +664,8 @@ export function ExploreWorkbench({
       const target = event.target as HTMLElement | null;
       const inEditable =
         target &&
-        (target.tagName === "INPUT" ||
+        ((target.tagName === "INPUT" &&
+          target.getAttribute("type") !== "range") ||
           target.tagName === "TEXTAREA" ||
           target.isContentEditable);
       if (inEditable) return;
@@ -676,7 +678,7 @@ export function ExploreWorkbench({
       if (
         event.key === "Enter" &&
         highlight &&
-        highlight.series.drill &&
+        canInspectPlotSeries(highlight.series) &&
         target?.tagName !== "BUTTON" &&
         target?.tagName !== "A"
       ) {
@@ -785,7 +787,7 @@ export function ExploreWorkbench({
         highlight.sourcePanelId === panel.id &&
         highlight.series.id === target.series.id &&
         highlight.bucketIndex === target.bucketIndex &&
-        target.series.drill &&
+        canInspectPlotSeries(target.series) &&
         query.data
       ) {
         evidence.inspect(target, query.data, {

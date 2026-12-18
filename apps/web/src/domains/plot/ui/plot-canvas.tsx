@@ -455,10 +455,11 @@ function layoutSwapNote(
   requested: PlotLayoutMode,
   effective: EffectivePlotLayout,
   plotted: readonly PlotSeriesOut[],
+  negativeKeySet: ReadonlySet<string>,
 ): string | null {
   if (requested === "auto" || requested === effective) return null;
   if (requested === "donut") {
-    const reason = shareLayoutUnavailableReason(plotted);
+    const reason = shareLayoutUnavailableReason(plotted, negativeKeySet);
     return `Donut unavailable: ${reason ?? "nothing to divide"}. Showing ${LAYOUT_NOUN[effective]}.`;
   }
   if (requested === "breakdown" && effective === "overlay") {
@@ -927,6 +928,32 @@ function formatLinearTrendNote(
   return `Linear trend: ${sign}${slopeVal}/${granularity} · R² = ${formatCount(primaryTrend.rSquared, 2)}`;
 }
 
+function laneFocus(series: PlotSeriesOut) {
+  return resolveFocusBounds([series], {
+    barsPresent: isBarSeriesForPlot(series),
+  });
+}
+function LaneFocusNotices({
+  series,
+  onReset,
+}: {
+  series: readonly PlotSeriesOut[];
+  onReset: () => void;
+}) {
+  return (
+    <>
+      {series.map((s) => {
+        const { bounds } = laneFocus(s);
+        return bounds ? (
+          <div key={s.id}>
+            <span className="text-xs">{seriesDisplayLabel(s)}</span>
+            <PlotFocusBanner {...bounds} unit={s.unit} onReset={onReset} />
+          </div>
+        ) : null;
+      })}
+    </>
+  );
+}
 function PlotFocusBanner({
   min,
   max,
@@ -1022,8 +1049,17 @@ function usePlotScaleAndTrendState({
   );
   const focusEligibility = useMemo(
     () =>
-      resolveFocusBounds(primaryUnitSeries, { barsPresent: singleBarOverlay }),
-    [primaryUnitSeries, singleBarOverlay],
+      effectiveLayout === "lanes"
+        ? (plotted.map(laneFocus).find((entry) => entry.eligible) ?? {
+            eligible: false,
+            bounds: null,
+            reason:
+              "Focus needs a line with at least five readings and a clear outlier",
+          })
+        : resolveFocusBounds(primaryUnitSeries, {
+            barsPresent: singleBarOverlay,
+          }),
+    [primaryUnitSeries, singleBarOverlay, effectiveLayout, plotted],
   );
   const hasGapBridgeCandidates = useMemo(
     () =>
@@ -1142,9 +1178,13 @@ function PlotCanvasBody({
     };
   }, [data.series, hideRemainder]);
 
-  const effectiveLayout = resolveEffectiveLayout(layout, plotted);
+  const effectiveLayout = resolveEffectiveLayout(
+    layout,
+    plotted,
+    negativeKeySet,
+  );
   const timeAxis = effectiveLayout !== "donut" && effectiveLayout !== "scatter";
-  const shareAllowed = canUseShareLayout(plotted);
+  const shareAllowed = canUseShareLayout(plotted, negativeKeySet);
   const breakdownMode: BreakdownDisplayMode =
     requestedBreakdownMode === "percent" && !shareAllowed
       ? "amount"
@@ -1425,31 +1465,40 @@ function PlotCanvasBody({
 
   if (effectiveLayout === "lanes") {
     return (
-      <PlotLanesView
-        data={data}
-        periods={periods}
-        plotted={plotted}
-        styles={styles}
-        laneOptions={laneOptions}
-        title={title}
-        subtitle={subtitle}
-        controls={
-          <>
-            {trendlineControl}
-            {headerControls}
-            {overflowMenu}
-          </>
-        }
-        showPivotTable={showPivotTable}
-        selection={selection}
-        polarity={deltaPolarity}
-        highlightResolution={highlightResolution}
-        hasSeriesClick={Boolean(onSeriesClick)}
-        onBrush={brush}
-        onSelect={interactive ? select : undefined}
-        onDrillSeries={canDrillAny ? drillSeries : undefined}
-        onBucketClick={onBucketClick}
-      />
+      <>
+        {" "}
+        {scaleMode === "focus" && (
+          <LaneFocusNotices
+            series={plotted}
+            onReset={() => setScaleMode("auto")}
+          />
+        )}
+        <PlotLanesView
+          data={data}
+          periods={periods}
+          plotted={plotted}
+          styles={styles}
+          laneOptions={laneOptions}
+          title={title}
+          subtitle={subtitle}
+          controls={
+            <>
+              {trendlineControl}
+              {headerControls}
+              {overflowMenu}
+            </>
+          }
+          showPivotTable={showPivotTable}
+          selection={selection}
+          polarity={deltaPolarity}
+          highlightResolution={highlightResolution}
+          hasSeriesClick={Boolean(onSeriesClick)}
+          onBrush={brush}
+          onSelect={interactive ? select : undefined}
+          onDrillSeries={canDrillAny ? drillSeries : undefined}
+          onBucketClick={onBucketClick}
+        />
+      </>
     );
   }
 
@@ -1479,6 +1528,7 @@ function PlotCanvasBody({
       effectiveLayout={effectiveLayout}
       breakdownMode={breakdownMode}
       onBreakdownModeChange={setBreakdownMode}
+      negativeKeySet={negativeKeySet}
       shareAllowed={shareAllowed}
       hideRemainder={hideRemainder}
       primaryUnit={primaryUnit}
@@ -1560,6 +1610,7 @@ function PlotSingleCanvasCard({
   effectiveLayout,
   breakdownMode,
   onBreakdownModeChange,
+  negativeKeySet,
   shareAllowed,
   hideRemainder,
   primaryUnit,
@@ -1620,6 +1671,7 @@ function PlotSingleCanvasCard({
   effectiveLayout: EffectivePlotLayout;
   breakdownMode: BreakdownDisplayMode;
   onBreakdownModeChange: (mode: BreakdownDisplayMode) => void;
+  negativeKeySet: ReadonlySet<string>;
   shareAllowed: boolean;
   hideRemainder: boolean;
   primaryUnit: PlotSeriesOut["unit"];
@@ -1673,7 +1725,7 @@ function PlotSingleCanvasCard({
 }) {
   const shareReason = shareAllowed
     ? null
-    : shareLayoutUnavailableReason(plotted);
+    : shareLayoutUnavailableReason(plotted, negativeKeySet);
   const namedCount = plotted.filter((s) => s.role === "named").length;
   const controls = (
     <Row gap="xs" align="center" className="flex-nowrap">
@@ -1709,7 +1761,12 @@ function PlotSingleCanvasCard({
         dateTo={data.dateTo}
         omittedDonutNegativeSum={omittedDonutNegativeSum}
         primaryUnit={primaryUnit}
-        layoutNote={layoutSwapNote(layout, effectiveLayout, plotted)}
+        layoutNote={layoutSwapNote(
+          layout,
+          effectiveLayout,
+          plotted,
+          negativeKeySet,
+        )}
         indexBaseNote={indexBaseNote}
         gapBridgeNote={gapBridgeNote}
         trendNote={trendNote}

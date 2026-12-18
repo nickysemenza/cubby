@@ -145,8 +145,15 @@ describe("explore-state: compatibility & disabled reasons", () => {
     expect(allTime.disabledReasons.previous_period).toContain("All time");
     expect(allTime.disabledReasons.prior_year).toContain("All time");
 
+    expect(
+      compatibleCompareModes(
+        [{ metric: "ai.charged_cost" }],
+        false,
+        METRIC_BY_ID,
+      ).disabledReasons.previous_period,
+    ).toBeUndefined();
     const nonComparable = compatibleCompareModes(
-      [{ metric: "ai.charged_cost" }],
+      [{ metric: "shipment.transit_p50_hours" }],
       false,
       METRIC_BY_ID,
     );
