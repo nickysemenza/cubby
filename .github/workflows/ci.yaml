@@ -241,7 +241,6 @@ jobs:
         with:
           name: vitest-failures-${{ matrix.shard }}
           path: |
-            apps/web/.vitest-results.json
             apps/web/.vitest/screenshots/
             apps/web/.vitest/attachments/
           include-hidden-files: true

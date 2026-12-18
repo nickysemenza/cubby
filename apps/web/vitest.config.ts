@@ -204,17 +204,13 @@ export default defineConfig({
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
 
-    // The default reporter covers terminal output; JSON preserves failed
-    // tests when output is truncated. CI also emits GitHub annotations; a
-    // failed shard uploads the JSON, screenshots and attachments.
+    // The default reporter covers terminal output. CI also emits GitHub
+    // annotations without job summaries; a failed shard uploads screenshots
+    // and attachments.
     reporters:
       process.env.GITHUB_ACTIONS === "true"
-        ? [
-            "default",
-            ["github-actions", { jobSummary: { enabled: false } }],
-            ["json", { outputFile: ".vitest-results.json" }],
-          ]
-        : ["default", ["json", { outputFile: ".vitest-results.json" }]],
+        ? ["default", ["github-actions", { jobSummary: { enabled: false } }]]
+        : ["default"],
     // Passing fixtures intentionally exercise error logging and transport
     // tracing. Printing those expected messages dominates terminal I/O in the
     // shared-graph suite; failed tests still retain their console output.
