@@ -719,3 +719,68 @@ test("local diagnostics count exact printed order references without restoring r
     /SYN|fixture|private/u,
   );
 });
+
+test("a commanded read pairs sibling order details while refusing untrusted and unscoped siblings", async () => {
+  const harness = await launch("consented");
+  const { context, mock } = harness;
+  const host = "www.store.example";
+  const url = `https://${host}/history`;
+  const firstDetail =
+    "https://orders.store.example/ord/show?orderId=SYN-1001&purchaseOrderId=123-456";
+  const secondDetail =
+    "https://orders.store.example/ord/show?orderId=SYN-1002&purchaseOrderId=789-012";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title><main>
+      <h1>Order history</h1><p>Orders placed</p>
+      <article>Order #SYN-1001 <a href="${firstDetail.replace("&", "&amp;")}">View order details</a></article>
+      <article>Order #SYN-1002 <a href="${secondDetail.replace("&", "&amp;")}">View order details</a></article>
+      <article>Order #SYN-1003 <a href="https://orders.other.example/ord/show?orderId=SYN-1003&amp;purchaseOrderId=345-678">View order details</a></article>
+      <article>Order #SYN-1004 <a href="https://orders.store.example/ord/show?orderId=SYN-9999&amp;purchaseOrderId=456-789">View order details</a></article>
+      <article>Order #SYN-1005 <a href="https://orders.store.example/ord/show?orderId=SYN-1005&amp;purchaseOrderId=567-890" onclick="return false">View order details</a></article>
+      <article>Order #SYN-1006 <a href="https://orders.store.example/ord/show?orderId=SYN-1006&amp;purchaseOrderId=678-901&amp;token=private">View order details</a></article>
+      <article>Order #SYN-1007 <a href="https://orders.store.example/ord/show?orderId=SYN-1007&amp;orderId=SYN-1008">View order details</a></article>
+      <a href="https://orders.store.example/orders">All orders</a>
+    </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.links.map((link) => link.href)).toEqual([
+      firstDetail,
+      secondDetail,
+    ]);
+    expect(result.observation.visibleOrders).toEqual([
+      { orderId: "SYN-1001", linkRef: "l1" },
+      { orderId: "SYN-1002", linkRef: "l2" },
+    ]);
+
+    const tab = await context.newPage();
+    await tab.goto(url);
+    const unscoped = await tab.evaluate(compactPageBundle, {
+      text: 4000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(unscoped.links).toEqual([]);
+    expect(unscoped.orderRows).toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});

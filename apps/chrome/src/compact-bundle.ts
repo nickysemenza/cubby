@@ -192,6 +192,8 @@ export type PageBundle = {
 
 export function compactPageBundle(limits: {
   diagnostics?: boolean;
+  /** Normalized host of a leased read. Absent for passive captures. */
+  orderLinkDomain?: string;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -268,6 +270,13 @@ export function compactPageBundle(limits: {
           "id",
           "v",
         ]);
+        if (
+          limits.orderLinkDomain &&
+          url.searchParams.size === 2 &&
+          url.searchParams.has("orderId") &&
+          url.searchParams.has("purchaseOrderId")
+        )
+          ALLOWLIST.add("purchaseOrderId");
         const kept = new URLSearchParams();
         const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
         if (rawQuery) {
@@ -937,8 +946,18 @@ export function compactPageBundle(limits: {
     const menus = new Map<Element, BundleLink[]>();
     const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
+    const details = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
     const here = safeUrl(location.href);
+    const atCapacity = (
+      anchor: HTMLAnchorElement,
+      room: boolean,
+      next: boolean,
+    ) =>
+      links.size >= 50 &&
+      !room &&
+      (pages.size >= 10 || (!next && !anchor.search)) &&
+      !pairedDetails.has(anchor.href);
     const navigationCandidate = (anchor: HTMLAnchorElement) => {
       if (!navigationVisible(anchor)) return "hidden";
       if (
@@ -951,7 +970,8 @@ export function compactPageBundle(limits: {
       const href = safeUrl(rawHref);
       if (!href || href.length > 2000) return "unsafeUrl";
       const parsed = new URL(href);
-      if (parsed.origin !== location.origin) return "otherOrigin";
+      if (parsed.origin !== location.origin && !pairedDetails.has(href))
+        return "otherOrigin";
       if (lostNonTrackingQueryParam(rawHref, href)) return "changedQuery";
       if (href === here) return "currentPage";
       if (navigation.has(href)) return "unranked";
@@ -983,11 +1003,7 @@ export function compactPageBundle(limits: {
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size < 10);
-      if (
-        links.size >= 50 &&
-        !room &&
-        (pages.size >= 10 || (!next && !anchor.search))
-      ) {
+      if (atCapacity(anchor, Boolean(room), next)) {
         if (dispositions && navigationVisible(anchor))
           dispositions.set(anchor, "excluded");
         continue;
@@ -1013,6 +1029,15 @@ export function compactPageBundle(limits: {
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
+      if (
+        parsed.origin !== location.origin &&
+        text &&
+        !anchor.closest(SITE_CHROME)
+      ) {
+        details.set(href, link);
+        navigation.add(href);
+        continue;
+      }
 
       if (
         text &&
@@ -1047,10 +1072,12 @@ export function compactPageBundle(limits: {
         if (menuLinks.length === 10) break;
       }
     }
-    const ranked = [...menuLinks, ...pages.values(), ...links.values()].slice(
-      0,
-      50,
-    );
+    const ranked = [
+      ...menuLinks,
+      ...pages.values(),
+      ...details.values(),
+      ...links.values(),
+    ].slice(0, 50);
     for (const link of ranked) {
       const anchor = sources.get(link)!;
       selectedAnchors.set(anchor, link);
@@ -2716,6 +2743,23 @@ export function compactPageBundle(limits: {
     return [...pairs.values()].slice(0, 100);
   };
 
+  const siblingOrderLink = (anchor: HTMLAnchorElement, url: URL) => {
+    const domain = limits.orderLinkDomain;
+    if (!domain || location.hostname.replace(/^www\./u, "") !== domain)
+      return false;
+    const params = url.searchParams;
+    return (
+      url.hostname.endsWith("." + domain) &&
+      !url.port &&
+      params.getAll("orderId").length === 1 &&
+      params.size === (params.has("purchaseOrderId") ? 2 : 1) &&
+      safeUrl(url.href) === url.href &&
+      navigationVisible(anchor) &&
+      !inactiveLink(anchor) &&
+      !anchor.closest("[onclick]")
+    );
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
@@ -2732,9 +2776,10 @@ export function compactPageBundle(limits: {
         continue;
       }
       url.hash = "";
+      const sibling = url.origin !== location.origin;
+      if (sibling && !siblingOrderLink(anchor, url)) continue;
       if (
         url.protocol !== "https:" ||
-        url.origin !== location.origin ||
         url.username ||
         url.password ||
         url.pathname === "/" ||
@@ -2753,7 +2798,7 @@ export function compactPageBundle(limits: {
       );
       if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
       const isDetailPath = isOrderDetailUrl(url);
-      const pathId = onListPath ? detailPathOrderId(url) : null;
+      const pathId = onListPath && !sibling ? detailPathOrderId(url) : null;
       let matched = false;
       let row: Element | null = anchor;
       for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
@@ -2774,6 +2819,11 @@ export function compactPageBundle(limits: {
           break;
         }
         const orderId = ids[0]!;
+        if (
+          sibling &&
+          (!labeled.length || url.searchParams.get("orderId") !== orderId)
+        )
+          break;
         const entry = byRow.get(row) ?? { orderId, links: [] };
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
@@ -3115,6 +3165,11 @@ export function compactPageBundle(limits: {
   const lines = ordersPossible ? readLines() : [];
   const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
   const orderRows = ordersPossible ? readOrderRows() : [];
+  const pairedDetails = new Set(
+    orderRows
+      .filter((row) => !row.conflictingDetail)
+      .map((row) => row.detailUrl),
+  );
   const queryOrderIds = readQueryOrderIds();
 
   // Extract structured offer price for shopping memory price-delta checks.

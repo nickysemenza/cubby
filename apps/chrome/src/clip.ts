@@ -158,6 +158,7 @@ export async function readBundle(
   modeOrLight: boolean | BundleReadMode | "diagnostics" = "evidence",
   sectionHint?: string | null,
   documentId?: string,
+  orderLinkDomain?: string,
 ): Promise<PageBundle | null> {
   const mode: BundleReadMode =
     typeof modeOrLight === "boolean"
@@ -180,6 +181,7 @@ export async function readBundle(
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...(orderLinkDomain && { orderLinkDomain }),
             ...(modeOrLight === "diagnostics" && { diagnostics: true }),
             ...(sectionHint ? { sectionHint } : {}),
             mode,
