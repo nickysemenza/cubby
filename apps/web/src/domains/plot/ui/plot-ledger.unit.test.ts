@@ -8,10 +8,15 @@ import {
   computeLedgerHeatScales,
   flattenLedgerTree,
   heatCellBackground,
+  ledgerSeriesCsvLabel,
   nextLedgerSort,
+  orderLedgerBuckets,
   paginateRows,
   pathNodeKey,
+  prepareFullLedgerCsvData,
+  resolveExpandedKeys,
   sortLedgerNodes,
+  toggleExpandedKey,
 } from "./plot-ledger-model";
 import { data, series } from "./plot-readout.fixtures";
 
@@ -341,5 +346,97 @@ describe("plot-ledger-model", () => {
     expect(
       nextLedgerSort({ column: "total", direction: "asc" }, "total"),
     ).toBeNull();
+  });
+
+  it("preserves the ['*', ...exceptions] expansion contract", () => {
+    const all = ["k1", "k2", "k3"];
+
+    expect([...resolveExpandedKeys([], all)]).toEqual([]);
+    expect(toggleExpandedKey([], "k1")).toEqual(["k1"]);
+    expect(toggleExpandedKey(["k1"], "k1")).toEqual([]);
+
+    expect([...resolveExpandedKeys(["*"], all)]).toEqual(["k1", "k2", "k3"]);
+    const collapsedOne = toggleExpandedKey(["*"], "k2");
+    expect(collapsedOne).toEqual(["*", "k2"]);
+    expect([...resolveExpandedKeys(collapsedOne, all)]).toEqual(["k1", "k3"]);
+
+    const reexpanded = toggleExpandedKey(collapsedOne, "k2");
+    expect(reexpanded).toEqual(["*"]);
+    expect([...resolveExpandedKeys(reexpanded, all)]).toEqual([
+      "k1",
+      "k2",
+      "k3",
+    ]);
+
+    expect([...resolveExpandedKeys(["*", "k1", "k2", "k3"], all)]).toEqual([]);
+  });
+
+  it("orders buckets chronologically while preserving original indices", () => {
+    const d = data([series({ id: "s1", values: [10, 20, 30], total: 60 })]);
+    const asc = orderLedgerBuckets(d.buckets, "asc");
+    expect(asc.map((b) => [b.bucket.key, b.index])).toEqual([
+      ["2030-01", 0],
+      ["2030-02", 1],
+      ["2030-03", 2],
+    ]);
+
+    const desc = orderLedgerBuckets(d.buckets, "desc");
+    expect(desc.map((b) => [b.bucket.key, b.index])).toEqual([
+      ["2030-03", 2],
+      ["2030-02", 1],
+      ["2030-01", 0],
+    ]);
+  });
+
+  it("prepares full unsampled CSV data with disambiguated hierarchical labels", () => {
+    const d = data([
+      pathSeries({
+        id: "r0:__rollup__",
+        role: "rollup",
+        label: "All shipments",
+        values: [10, 20, 30],
+        total: 60,
+      }),
+      pathSeries({
+        id: "r0:a/del",
+        label: "Delivered",
+        path: [
+          { dimension: "carrier", key: "a", label: "Carrier A" },
+          { dimension: "status", key: "del", label: "Delivered" },
+        ],
+        values: [6, 12, 18],
+        total: 36,
+      }),
+      pathSeries({
+        id: "r0:b/del",
+        label: "Delivered",
+        path: [
+          { dimension: "carrier", key: "b", label: "Carrier B" },
+          { dimension: "status", key: "del", label: "Delivered" },
+        ],
+        values: [4, 8, 12],
+        total: 24,
+      }),
+    ]);
+
+    const prepared = prepareFullLedgerCsvData(d);
+    expect(prepared.buckets).toHaveLength(3);
+    expect(prepared.series.map((s) => s.label)).toEqual([
+      "All shipments",
+      "Carrier A › Delivered",
+      "Carrier B › Delivered",
+    ]);
+    expect(
+      ledgerSeriesCsvLabel(
+        pathSeries({
+          id: "qualified",
+          label: "Carrier A · Delivered",
+          path: [
+            { dimension: "carrier", key: "a", label: "Carrier A" },
+            { dimension: "status", key: "del", label: "Delivered" },
+          ],
+        }),
+      ),
+    ).toBe("Carrier A · Delivered");
   });
 });

@@ -97,6 +97,11 @@ export interface PaginatedSlice<T> {
   endIndex: number;
 }
 
+export interface IndexedPlotBucket {
+  bucket: PlotBucket;
+  index: number;
+}
+
 /** Stable hierarchical node key for a `(requestId, path)` prefix. */
 export function pathNodeKey(
   requestId: string,
@@ -654,6 +659,77 @@ export function collectExpandableKeys(
   };
   walk(roots);
   return keys;
+}
+
+/**
+ * Resolve the effective set of expanded node keys from URL-compatible state.
+ * Preserves the `['*', ...exceptions]` contract: when `'*'` is present, every
+ * expandable key is expanded except those explicitly listed as exceptions.
+ */
+export function resolveExpandedKeys(
+  expandedKeys: readonly string[],
+  allExpandableKeys: readonly string[],
+): Set<string> {
+  if (expandedKeys.includes("*")) {
+    const exceptions = new Set(expandedKeys);
+    return new Set(allExpandableKeys.filter((key) => !exceptions.has(key)));
+  }
+  return new Set(expandedKeys);
+}
+
+/**
+ * Toggle a single node key in URL-compatible `expandedKeys`, preserving the
+ * `['*', ...exceptions]` contract without materializing every key.
+ */
+export function toggleExpandedKey(
+  expandedKeys: readonly string[],
+  key: string,
+): string[] {
+  const next = new Set(expandedKeys);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return [...next];
+}
+
+/** Pair each bucket with its original index and order chronologically across the full dataset. */
+export function orderLedgerBuckets(
+  buckets: readonly PlotBucket[],
+  direction: "asc" | "desc",
+): IndexedPlotBucket[] {
+  const indexed = buckets.map((bucket, index) => ({ bucket, index }));
+  return direction === "asc" ? indexed : indexed.reverse();
+}
+
+/** Disambiguate nested path series labels for CSV export without losing parent context. */
+export function ledgerSeriesCsvLabel(series: PlotSeriesOut): string {
+  if (!series.path || series.path.length === 0) return series.label;
+  const breadcrumb = series.path.map((seg) => seg.label).join(" › ");
+  const firstSegment = series.path[0]?.label;
+  if (
+    series.path.length > 1 &&
+    firstSegment &&
+    !series.label.includes(firstSegment)
+  ) {
+    return breadcrumb;
+  }
+  return series.label || breadcrumb;
+}
+
+/**
+ * Prepare the complete, unsampled `PlotQueryOutput` for CSV export with
+ * unambiguous hierarchical column labels while preserving every bucket and
+ * series regardless of current pagination, search, or collapse state.
+ */
+export function prepareFullLedgerCsvData(
+  data: PlotQueryOutput,
+): PlotQueryOutput {
+  return {
+    ...data,
+    series: data.series.map((series) => {
+      const label = ledgerSeriesCsvLabel(series);
+      return label === series.label ? series : { ...series, label };
+    }),
+  };
 }
 
 /** Compute per-unit heat scale across visible cells (excluding grand totals). */
