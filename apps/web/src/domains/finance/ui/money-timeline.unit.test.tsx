@@ -1,3 +1,4 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -112,12 +113,12 @@ describe("ContributionGapsTable grouped reconciliation", () => {
           {
             code: "missing_funders",
             amount: 42.5,
-            targetIds: ["EXP-2A3B"],
+            targetIds: [testShortcode("expense", "EXP-2A3B")],
           },
           {
             code: "missing_funders",
             amount: 17.5,
-            targetIds: ["EXP-4C5D"],
+            targetIds: [testShortcode("expense", "EXP-4C5D")],
           },
           {
             code: "beneficiary_assumed_household",

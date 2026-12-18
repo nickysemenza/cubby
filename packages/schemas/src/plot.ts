@@ -13,6 +13,21 @@ import {
 import { outingKindSchema } from "./outing-fields";
 import { partyFilter } from "./pagination";
 import {
+  PLOT_FORMULA_MAX_FORMULAS,
+  plotFormulaRequestSchema,
+  plotFormulaSeriesOutSchema,
+} from "./plot-formula";
+import { plotShipmentRowsInputSchema as shipmentRows } from "./plot-shipment-rows";
+export {
+  plotShipmentRowsOutputSchema,
+  type PlotShipmentRowsInput,
+  type PlotShipmentRowsOutput,
+  type PlotShipmentRow,
+} from "./plot-shipment-rows";
+export * from "./plot-formula";
+export * from "./plot-formula-eval";
+export * from "./plot-formula-starters";
+import {
   plotAggregationSchema,
   plotCompareModeSchema,
   plotDefaultChartSchema,
@@ -190,6 +205,10 @@ function validatePlotDateRange(
   }
 }
 
+export const plotShipmentRowsInputSchema = shipmentRows.superRefine(
+  validatePlotDateRange,
+);
+
 /** Outings stay on their own calendar and never become metric samples. */
 export const plotEventsInputSchema = z
   .strictObject({
@@ -223,9 +242,13 @@ export const plotQueryInputSchema = z
     /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
     trimLeadingEmpty: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
+    formulas: z
+      .array(plotFormulaRequestSchema)
+      .max(PLOT_FORMULA_MAX_FORMULAS)
+      .optional(),
   })
   .superRefine(validatePlotDateRange)
-  .superRefine(({ series }, ctx) => {
+  .superRefine(({ series, formulas }, ctx) => {
     const keys = new Set<string>();
     series.forEach((request, index) => {
       const key = request.seriesKey ?? `s${index}`;
@@ -246,6 +269,31 @@ export const plotQueryInputSchema = z
             "Choose each dimension once and omit groupBy when using dimensions.",
         });
       }
+    });
+    const ids = new Set<string>();
+    formulas?.forEach((formula, index) => {
+      if (keys.has(formula.id) || ids.has(formula.id))
+        ctx.addIssue({
+          code: "custom",
+          path: ["formulas", index, "id"],
+          message: "Choose a unique formula ID.",
+        });
+      ids.add(formula.id);
+      formula.expression.nodes.forEach((node, position) => {
+        if (node.op === "ref" && !keys.has(node.requestId))
+          ctx.addIssue({
+            code: "custom",
+            path: [
+              "formulas",
+              index,
+              "expression",
+              "nodes",
+              position,
+              "requestId",
+            ],
+            message: "Add the referenced measure to this query first.",
+          });
+      });
     });
   });
 export type PlotQueryInput = z.infer<typeof plotQueryInputSchema>;
@@ -435,6 +483,7 @@ export const plotQueryOutputSchema = z.object({
     .nullable(),
   buckets: z.array(plotBucketSchema),
   series: z.array(plotSeriesOutSchema),
+  formulas: z.array(plotFormulaSeriesOutSchema).optional(),
   warnings: z.array(z.string()),
 });
 export type PlotQueryOutput = z.infer<typeof plotQueryOutputSchema>;

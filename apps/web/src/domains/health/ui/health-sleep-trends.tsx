@@ -323,7 +323,21 @@ export function HealthSleepTrends({
           "var(--chart-neutral)",
       };
     });
-    return { segments, totalHours };
+    const unspecified = series.find(
+      (stage) => stage.breakdownKey === "asleepUnspecified",
+    );
+    const nights = positive[0]?.meta?.sampleCount;
+    const share = Math.round(((unspecified?.total ?? 0) / totalHours) * 100);
+    const previousHours = series.reduce(
+      (sum, stage) =>
+        stage.breakdownKey === "awake" ? sum : sum + (stage.compareTotal ?? 0),
+      0,
+    );
+    const previousShare =
+      previousHours > 0
+        ? Math.round(((unspecified?.compareTotal ?? 0) / previousHours) * 100)
+        : null;
+    return { segments, totalHours, nights, share, previousShare };
   }, [stages]);
 
   return (
@@ -416,7 +430,10 @@ export function HealthSleepTrends({
                 <p className="mt-1.5">
                   Nights are grouped by wake date (18:00–18:00 local window).
                   Overlapping device intervals are unioned so dual trackers
-                  never double-count. Missing nights stay blank.
+                  never double-count. Missing nights stay blank. Unspecified
+                  sleep counts toward time asleep. A change in how often a
+                  device reports stages can change the mix. Awake time is
+                  excluded.
                 </p>
               </Disclosure>
             }
@@ -428,11 +445,17 @@ export function HealthSleepTrends({
           <Panel tone="default" flush className="p-3.5">
             <WaffleChart
               title="Share of time asleep"
-              subtitle={
-                granularity === "week"
-                  ? "Weekly average share"
-                  : "Nightly average share"
-              }
+              subtitle={[
+                sleepWaffle.nights != null
+                  ? `${sleepWaffle.nights} recorded ${sleepWaffle.nights === 1 ? "night" : "nights"}`
+                  : "Average per recorded night",
+                `${sleepWaffle.share}% unspecified`,
+                sleepWaffle.previousShare !== null
+                  ? `${sleepWaffle.previousShare}% unspecified in the comparison period`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
               summary={formatHoursMinutes(sleepWaffle.totalHours)}
               segments={sleepWaffle.segments}
               total={sleepWaffle.totalHours}

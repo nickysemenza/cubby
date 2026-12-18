@@ -600,7 +600,7 @@ function CashFlowProjection({
       ? `${monthLabel(firstMonth.month)} – ${monthLabel(lastMonth.month)}`
       : undefined;
   const peakMonth = data.months.reduce(
-    (max, month) => (month.outflow > max.outflow ? month : max),
+    (max, month) => (!max || month.outflow > max.outflow ? month : max),
     data.months[0],
   );
   const scenarioDelta =

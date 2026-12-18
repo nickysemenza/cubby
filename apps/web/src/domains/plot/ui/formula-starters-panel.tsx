@@ -1,4 +1,12 @@
 import type { PlotDomain } from "@cubby/schemas/plot";
+import {
+  SHIPPED_PLOT_STARTERS,
+  encodeStarterUrlState,
+  filterPlotStarters,
+  formatFormulaExpression,
+  type PlotFormulaStarter,
+  type StarterUrlSearchParams,
+} from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
@@ -16,14 +24,6 @@ import { Tabs, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import {
-  SHIPPED_PLOT_STARTERS,
-  encodeStarterUrlState,
-  filterPlotStarters,
-  formatFormulaExpression,
-  type PlotFormulaStarter,
-  type StarterUrlSearchParams,
-} from "./formula-schema-bridge";
 import { PLOT_DOMAIN_ICONS } from "./plot-icons";
 
 export interface FormulaStartersPanelProps {

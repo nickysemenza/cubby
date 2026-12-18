@@ -1,4 +1,16 @@
 import type { PlotGranularity } from "@cubby/schemas/plot";
+import {
+  PLOT_FORMULA_MAX_DEPTH,
+  PLOT_FORMULA_MAX_NODES,
+  evaluatePlotFormula,
+  validateFormulaRequest,
+  type PlotFormulaDependency,
+  type PlotFormulaRatioMode,
+  type PlotFormulaRequest,
+  type PlotFormulaSeriesDescriptor,
+  type PlotFormulaSeriesOut,
+  type PlotFormulaSourceSeries,
+} from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useMemo, useRef, useState } from "react";
 
@@ -20,18 +32,6 @@ import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import {
-  PLOT_FORMULA_MAX_DEPTH,
-  PLOT_FORMULA_MAX_NODES,
-  evaluatePlotFormula,
-  validateFormulaRequest,
-  type PlotFormulaDependency,
-  type PlotFormulaRatioMode,
-  type PlotFormulaRequest,
-  type PlotFormulaSeriesDescriptor,
-  type PlotFormulaSeriesOut,
-  type PlotFormulaSourceSeries,
-} from "./formula-schema-bridge";
 import {
   buildFormulaTokenCatalog,
   compileTokensToExpression,

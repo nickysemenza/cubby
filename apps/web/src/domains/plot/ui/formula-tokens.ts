@@ -8,7 +8,7 @@ import {
   type PlotFormulaRatioMode,
   type PlotFormulaRatioScale,
   type PlotFormulaSeriesDescriptor,
-} from "./formula-schema-bridge";
+} from "@cubby/schemas/plot";
 
 /**
  * Searchable token model for the Cubby formula editor.

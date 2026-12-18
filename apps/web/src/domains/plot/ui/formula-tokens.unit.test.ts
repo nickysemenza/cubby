@@ -1,12 +1,12 @@
-import { describe, expect, it } from "vite-plus/test";
-
 import {
   SHIPPED_PLOT_STARTERS,
   evaluatePlotFormula,
   validateFormulaRequest,
   type PlotFormulaSeriesDescriptor,
   type PlotFormulaSourceSeries,
-} from "./formula-schema-bridge";
+} from "@cubby/schemas/plot";
+import { describe, expect, it } from "vite-plus/test";
+
 import {
   buildFormulaTokenCatalog,
   compileTokensToExpression,

@@ -1,5 +1,6 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
+  evaluatePlotFormulas,
   PLOT_METRIC_BY_ID,
   PLOT_METRICS,
   PLOT_PRESETS,
@@ -224,6 +225,7 @@ export async function executePlotQuery(
   };
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
+  const deniedRequestIds = new Set<string>();
   const authRefusal: { firstError?: AppError } = {};
   let succeededCount = 0;
 
@@ -308,6 +310,7 @@ export async function executePlotQuery(
         };
       } catch (error) {
         if (isAuthRefusal(error)) {
+          deniedRequestIds.add(sourceCtx.requestId);
           authRefusal.firstError ??= error;
           return {
             series: [],
@@ -376,6 +379,14 @@ export async function executePlotQuery(
     compareRange,
     buckets: trimmed.buckets,
     series: trimmed.series,
+    formulas: input.formulas?.length
+      ? evaluatePlotFormulas(input.formulas, {
+          bucketCount: trimmed.buckets.length,
+          granularity: input.granularity,
+          series: trimmed.series,
+          deniedRequestIds,
+        })
+      : undefined,
     warnings,
   };
 }

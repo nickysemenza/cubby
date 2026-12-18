@@ -801,6 +801,26 @@ describe("MCP catalog schemas", () => {
     ).toEqual([]);
   });
 
+  it("publishes chart dimensions and package timing without accepting event payloads", () => {
+    const plot = compiledMcpTools(
+      MCP_TOOL_BINDINGS,
+      MCP_TOOL_DECLARATIONS,
+    ).find((tool) => tool.name === "plot");
+    if (!plot) throw new Error("Missing plot tool");
+    const actions = describeMcpActions(plot, ["query", "events"]).actions;
+    const query = JSON.stringify(
+      actions.find((entry) => entry.action === "query")?.inputSchema,
+    );
+    expect(query).toContain("dimensions");
+    expect(query).toContain("shipment.order_to_delivery_p50_days");
+    const events = JSON.stringify(
+      actions.find((entry) => entry.action === "events")?.inputSchema,
+    );
+    expect(events).toContain("dateFrom");
+    expect(events).toContain("member");
+    expect(events).not.toContain("attendedSetDates");
+  });
+
   it("documents defaultSubstituteIngredientId override semantics on recipe create and update MCP schemas", () => {
     const entityTool = compiledMcpTools(
       MCP_TOOL_BINDINGS,

@@ -1,3 +1,4 @@
+import { outingShortcode } from "@cubby/schemas/identifiers";
 import type { PlotEventsInput, PlotEventsOutput } from "@cubby/schemas/plot";
 import { and, asc, eq, gte, isNull, lte, or } from "drizzle-orm";
 
@@ -80,8 +81,10 @@ export async function executePlotEvents(
   type Event = PlotEventsOutput["events"][number];
   const events = new Map<Event["outingId"], Event>();
   function include(record: (typeof attended)[number]) {
-    const value: Event = events.get(record.outingId) ?? {
+    const outingId = outingShortcode.parse(record.outingId);
+    const value: Event = events.get(outingId) ?? {
       ...record,
+      outingId,
       end: record.end ?? record.start,
       attendedSetDates: [],
     };

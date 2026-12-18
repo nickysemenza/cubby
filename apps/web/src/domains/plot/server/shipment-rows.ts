@@ -1,3 +1,8 @@
+import type {
+  PlotShipmentRow,
+  PlotShipmentRowsInput,
+  PlotShipmentRowsOutput,
+} from "@cubby/schemas/plot";
 import {
   shipmentEventKind,
   shipmentTimeBasis,
@@ -30,72 +35,8 @@ import {
   UNKNOWN_CARRIER_KEY,
   UNKNOWN_CARRIER_LABEL,
   type EvaluatedShipmentTiming,
-  type ShipmentTimingBasis,
   type ShipmentTimingExclusionReason,
 } from "./sources/shipment-timing";
-
-/**
- * Structural wire types matching `packages/schemas/src/plot-shipment-rows.ts`.
- * Replace with `@cubby/schemas/plot-shipment-rows` once root exports that subpath.
- */
-export interface PlotShipmentRowsInput {
-  dateFrom: string;
-  dateTo: string;
-  basis: ShipmentTimingBasis;
-  carrier?: string;
-  excludeCarriers?: string[];
-  inclusion: "all" | "eligible" | "excluded";
-  exclusionReason?: ShipmentTimingExclusionReason;
-  sortBy: "date" | "elapsed" | "carrier" | "merchant" | "status";
-  sortDir: "asc" | "desc";
-  page: number;
-  pageSize: number;
-}
-
-export interface PlotShipmentRow {
-  shipmentId: string;
-  shipmentName: string;
-  cohortDate: string;
-  orderDate: string | null;
-  purchaseId: string | null;
-  dispatchDate: string | null;
-  dispatchSourceKind: "vendor_shipped" | "carrier_possession" | null;
-  dispatchTimeBasis: "stated_event" | "notification_received" | "legacy" | null;
-  carrierScanAt: string | null;
-  carrierScanDate: string | null;
-  deliveredAt: string | null;
-  deliveredDate: string | null;
-  status: string;
-  carrierId: string | null;
-  carrierName: string;
-  carrierLogoUrl: string | null;
-  merchantId: string | null;
-  merchantName: string | null;
-  merchantLogoUrl: string | null;
-  merchantCount: number;
-  eligible: boolean;
-  elapsed: number | null;
-  exclusionReason: ShipmentTimingExclusionReason | null;
-  legacyTimeBasis: boolean;
-}
-
-export interface PlotShipmentRowsOutput {
-  basis: ShipmentTimingBasis;
-  unit: "days" | "hours";
-  dateFrom: string;
-  dateTo: string;
-  totalCohort: number;
-  eligibleCount: number;
-  excludedCount: number;
-  legacyTimeBasisCount: number;
-  p50: number | null;
-  p90: number | null;
-  exclusions: Array<{ reason: ShipmentTimingExclusionReason; count: number }>;
-  filteredTotal: number;
-  page: number;
-  pageSize: number;
-  rows: PlotShipmentRow[];
-}
 
 export const MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
 
@@ -434,10 +375,6 @@ async function queryEnrichedShipmentTimingFacts(
   });
 }
 
-/**
- * Authenticated operation handler for `plot.shipmentRows` (to be wired into
- * `plotContract` and `plotHandlers` by the root integration owner).
- */
 export async function executePlotShipmentRows(
   context: AuthenticatedOperationContext,
   input: PlotShipmentRowsInput,

@@ -188,16 +188,12 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
   },
   {
     id: "shipping-order-to-delivery",
-    title: "Order-to-delivery days",
+    title: "Order to package delivery",
     description:
       "Median and p90 calendar days from linked purchase date to confirmed delivery.",
     domain: "shipments",
-    featured: false,
-    availability: "needs_base_measure",
-    unavailableReason:
-      "Requires shipment.order_to_delivery_p50_days and p90_days base measures from the shipment provider.",
-    nextAction:
-      "Enable once shipment timing measures are registered in PLOT_METRICS.",
+    featured: true,
+    availability: "available",
     defaultDays: 365,
     granularity: "month",
     layout: "lanes",
@@ -216,11 +212,7 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
       "Calendar days from first qualifying dispatch notice to confirmed delivery.",
     domain: "shipments",
     featured: false,
-    availability: "needs_base_measure",
-    unavailableReason:
-      "Requires shipment.notice_to_delivery_p50_days base measure from the shipment provider.",
-    nextAction:
-      "Enable once notice-to-delivery timing measures are registered in PLOT_METRICS.",
+    availability: "available",
     defaultDays: 365,
     granularity: "month",
     layout: "overlay",

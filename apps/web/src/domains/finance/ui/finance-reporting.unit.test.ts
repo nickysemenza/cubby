@@ -1,5 +1,6 @@
 import type { HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { groupContributionGaps } from "./household-contribution-format";
@@ -18,7 +19,11 @@ const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
   asOf: "2030-03-31",
   parties: [
     {
-      party: { id: "LPY-A234", kind: "member", name: "Alex" },
+      party: {
+        id: testShortcode("ledgerParty", "LPY-A234"),
+        kind: "member",
+        name: "Alex",
+      },
       consumed: 400,
       initiallyOutlaid: 550,
       transfersSent: 25,
@@ -28,7 +33,11 @@ const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
       position: 125,
     },
     {
-      party: { id: "LPY-B234", kind: "member", name: "Blair" },
+      party: {
+        id: testShortcode("ledgerParty", "LPY-B234"),
+        kind: "member",
+        name: "Blair",
+      },
       consumed: 400,
       initiallyOutlaid: 250,
       transfersSent: 50,
@@ -56,16 +65,16 @@ const SYNTHETIC_LEDGER: HouseholdContributionLedgerOut = {
     {
       code: "missing_funders",
       amount: 19.99,
-      targetIds: ["EXP-2A3B"],
+      targetIds: [testShortcode("expense", "EXP-2A3B")],
     },
     {
       code: "missing_funders",
       amount: 30.01,
-      targetIds: ["EXP-4C5D"],
+      targetIds: [testShortcode("expense", "EXP-4C5D")],
     },
     {
       code: "unpriced_expense",
-      targetIds: ["EXP-6E7F"],
+      targetIds: [testShortcode("expense", "EXP-6E7F")],
     },
   ],
   gapsTruncated: false,
@@ -131,7 +140,7 @@ describe("contributions reporting helpers", () => {
 describe("spending reporting helpers", () => {
   it("extracts daily pace, peak spend days, and credit days without inferring missing days", () => {
     const daily: PlotQueryOutput = {
-      asOfDate: "2030-03-05",
+      warnings: [],
       dateFrom: "2030-03-01",
       dateTo: "2030-03-05",
       granularity: "day",
@@ -182,7 +191,14 @@ describe("spending reporting helpers", () => {
           label: "Net spend",
           unit: "currency_cents",
           aggregation: "sum",
-          role: "total",
+          role: "rollup",
+          missingPolicy: "zero",
+          rank: 0,
+          additive: true,
+          countNoun: ["expense", "expenses"],
+          semanticTone: null,
+          breakdownLabel: null,
+          emoji: null,
           breakdownKey: null,
           values: [5000, null, -12000, 45000, 10000],
           total: 48000,
@@ -190,7 +206,7 @@ describe("spending reporting helpers", () => {
           compareTotal: null,
           count: 4,
           drill: null,
-          meta: null,
+          meta: {},
         },
       ],
     };
@@ -218,7 +234,14 @@ describe("spending reporting helpers", () => {
       label: "Total",
       unit: "currency_cents",
       aggregation: "sum",
-      role: "total",
+      role: "rollup",
+      missingPolicy: "zero",
+      rank: 0,
+      additive: true,
+      countNoun: ["expense", "expenses"],
+      semanticTone: null,
+      breakdownLabel: null,
+      emoji: null,
       breakdownKey: null,
       values: [100000],
       total: 100000,
@@ -226,7 +249,7 @@ describe("spending reporting helpers", () => {
       compareTotal: 80000,
       count: 12,
       drill: null,
-      meta: null,
+      meta: {},
     };
     const categorySeries: PlotSeriesOut[] = [
       {

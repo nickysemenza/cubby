@@ -3,6 +3,8 @@ import {
   plotCatalogOutputSchema,
   plotEventsInputSchema,
   plotEventsOutputSchema,
+  plotShipmentRowsInputSchema,
+  plotShipmentRowsOutputSchema,
   plotQueryInputSchema,
   plotQueryOutputSchema,
   plotSparklinesInputSchema,
@@ -40,6 +42,16 @@ export const plotContract = defineContract(
         "List all available plotting metrics and code-defined chart presets across Finance, Health, Coaching, Shipments, Kitchen, Household, Garden, and System domains. Health and Coaching metrics are filtered by caller authorization.",
       cache: {
         tags: [["spendingCategory"], ["ledgerParty"]],
+        profile: "live-status",
+      },
+    }),
+    shipmentRows: query({
+      input: plotShipmentRowsInputSchema,
+      output: plotShipmentRowsOutputSchema,
+      description:
+        "Inspect package timing by confirmed delivery day, including eligible observations, exclusions and percentiles. Choose order, notice or verified carrier evidence.",
+      cache: {
+        tags: [["shipment"], ["purchase"], ["vendor"], ["expense"]],
         profile: "live-status",
       },
     }),

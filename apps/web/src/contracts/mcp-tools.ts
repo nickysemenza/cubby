@@ -199,7 +199,7 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   plot: {
     description:
-      "Query unified time-series and grouped breakdown analytics across Finance, Health, Coaching, Shipments, Kitchen, Household, Garden, and AI usage on one canonical time spine. Call plot.catalog first to discover metrics and presets.",
+      "Start with plot.catalog for available metrics and presets. Query day, week or month totals and compatible breakdowns across household domains. Use plot.events for attended outings on the same dates. Event markers never change totals.",
   },
   machinery_read: {
     description:

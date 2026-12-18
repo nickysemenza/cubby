@@ -752,7 +752,7 @@ export function CashFlowChart({
           ? "Recorded history left of boundary · forecast right · inflows & credits plot below $0"
           : "Recorded history left of boundary · projected outflow right · credits plot below $0"
       }
-      actions={
+      controls={
         data.history.months.length > 0 ? (
           <Picker
             mode="segmented"

@@ -102,3 +102,22 @@ describe("plot query dimension and measure identity", () => {
     expect(query([{ metric, seriesKey: "s1" }, { metric }])).toBe(false);
   });
 });
+
+it("binds formulas only to declared measures and keeps output IDs distinct", () => {
+  const query = (requestId: string, id: string) =>
+    plotQueryInputSchema.safeParse({
+      dateFrom: "2026-01-01",
+      dateTo: "2026-01-07",
+      series: [{ metric: "shipment.count", seriesKey: "shipments" }],
+      formulas: [
+        {
+          id,
+          label: "Package volume",
+          expression: { nodes: [{ op: "ref", requestId }] },
+        },
+      ],
+    });
+  expect(query("shipments", "volume").success).toBe(true);
+  expect(query("missing", "volume").success).toBe(false);
+  expect(query("shipments", "shipments").success).toBe(false);
+});
