@@ -168,12 +168,19 @@ for (const [suffix, scenario] of [
       try {
         const { mock, context } = harness;
         mock.setConfig((config) => {
-          config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+          const hour = new Date().getUTCHours();
+          config.quietHours =
+            scenario === "selected"
+              ? { timeZone: "UTC", startHour: hour, endHour: (hour + 2) % 24 }
+              : { timeZone: "UTC", startHour: 0, endHour: 0 };
         });
         const options = await connect(harness);
-        await expect
-          .poll(() => mock.callsTo("commands/next").length)
-          .toBeGreaterThan(0);
+        if (scenario === "selected")
+          expect(mock.callsTo("commands/next")).toHaveLength(0);
+        else
+          await expect
+            .poll(() => mock.callsTo("commands/next").length)
+            .toBeGreaterThan(0);
         const profile = browserHistoryProfile.parse({
           vendorAccount: shopAccount.vendorAccountId,
           historyUrl: LIST_URL,

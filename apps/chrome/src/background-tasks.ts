@@ -2321,6 +2321,7 @@ async function executeEvidenceClaim(
   claim: BrowserEvidenceClaim,
   capabilities: AgentCommandClaimResponse,
   slot: EvidenceSlot,
+  selectedHistory: boolean,
 ) {
   const allowReceipt = capabilities.receiptPreview === true;
   const allowReceiptCharges = capabilities.receiptCharges === true;
@@ -2408,7 +2409,9 @@ async function executeEvidenceClaim(
         (claim.target.kind === "carrier_tracking" &&
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
-      (!claim.automatic || !isQuietHoursNow(state.config?.config.quietHours)) &&
+      (!claim.automatic ||
+        selectedHistory ||
+        !isQuietHoursNow(state.config?.config.quietHours)) &&
       resolveActiveAgentGrantId(connection, state) === grantId
     );
   };
@@ -3005,6 +3008,7 @@ function dispatchEvidence(
   grantId: string,
   claim: BrowserEvidenceClaim,
   capabilities: AgentCommandClaimResponse,
+  selectedHistory: boolean,
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
   if (!origin) return Promise.resolve(undefined);
@@ -3019,7 +3023,14 @@ function dispatchEvidence(
   const signal = AbortSignal.timeout(wait);
   return navigator.locks
     .request(`cubby-evidence:${origin}:${profile}`, { signal }, () =>
-      executeEvidenceClaim(connection, grantId, claim, capabilities, slot),
+      executeEvidenceClaim(
+        connection,
+        grantId,
+        claim,
+        capabilities,
+        slot,
+        selectedHistory,
+      ),
     )
     .catch((error: unknown) => {
       if (error !== signal.reason) throw error;
@@ -3118,7 +3129,7 @@ export async function runAgentCommands(
   for (let i = 0; i < limit; i += 1) {
     const next = await navigator.locks.request(
       RUNNER_LOCK,
-      { ifAvailable: true },
+      history ? { signal: AbortSignal.timeout(5000) } : { ifAvailable: true },
       async (lock) => {
         if (!lock) return;
         const current = await readState();
@@ -3141,7 +3152,7 @@ export async function runAgentCommands(
             : undefined;
         const scope =
           slot !== undefined &&
-          !isQuietHoursNow(current.config?.config.quietHours)
+          (history || !isQuietHoursNow(current.config?.config.quietHours))
             ? await evidenceScope(grantId, current, history)
             : undefined;
         if (resumeParcel && !scope?.carriers.length) return;
@@ -3211,6 +3222,7 @@ export async function runAgentCommands(
             grantId,
             claim,
             res.body,
+            Boolean(checkHistory),
           ).finally(() => busyEvidenceSlots.delete(slot));
           return { kind: "evidence" as const, done, discover, run: claim.run };
         } finally {

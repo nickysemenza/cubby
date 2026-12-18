@@ -119,8 +119,8 @@ manual review.
 **Check this account** looks for one eligible order on the selected
 enrollment. It follows verified pages for that Run only. It leaves other
 accounts, parcels, Pi commands and the regular discovery schedule alone.
-The same pause, permission, quiet-hour and signed-in account checks apply
-on every page. Use **Reconcile now** on the Vendor Account to review a
+Explicit checks can run during quiet hours. Capture checks pause state,
+permissions and the signed-in account on every page. Use **Reconcile now** on the Vendor Account to review a
 wider period.
 
 Older enrollments stay tied to their original browser grant and signed-in

@@ -111,7 +111,10 @@ describe("browser evidence acquisition", () => {
   }
 
   it("checks only the selected enrollment even with a manual lease waiting", async () => {
-    const { db, vendor, account, approval, send } = await setup();
+    const { db, vendor, account, approval, send: dispatch } = await setup();
+    const midnight = at("2026-12-16T08:00:00Z");
+    const send = (request: BrowserEvidenceRequest) =>
+      dispatch(request, midnight);
     const profile = {
       vendorAccount: approval.vendorAccount,
       accountIdentityDigest: await sha256Hex("studio buyer"),
@@ -150,6 +153,9 @@ describe("browser evidence acquisition", () => {
     )
       throw new Error("Missing enrolled or manual Run");
     const { run, lease } = first.claim;
+    expect(await send({ action: "check", version, run, lease })).toMatchObject({
+      accepted: true,
+    });
     expect(
       await send({
         action: "report",
