@@ -290,14 +290,6 @@ export const domainLayersRule = defineRule({
         check(node, node.source, node.exportKind === "type");
       },
       ImportExpression(node) {
-        // TanStack strips server handlers from API routes in the browser build.
-        if (
-          filename.startsWith(`${SRC}routes/api/`) &&
-          node.source.type === "Literal" &&
-          typeof node.source.value === "string" &&
-          /^~\/domains\/[^/]+\/server\/operations\//u.test(node.source.value)
-        )
-          return;
         check(node, node.source, false);
       },
     };

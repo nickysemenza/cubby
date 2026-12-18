@@ -89,7 +89,7 @@ export type BookingLineCarry = {
   vetoes: { field: string; value: NonNullable<LineDecision["value"]> }[];
 };
 
-export function readFoldLines(
+export async function readFoldLines(
   db: RepositoryQueryClient,
   purchaseIds: PurchaseId[],
   options: { lock?: boolean; orderByShortcode?: boolean } = {},
@@ -118,10 +118,11 @@ export function readFoldLines(
     })
     .from(expense)
     .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
-  const ordered = options.orderByShortcode
-    ? query.orderBy(expense.shortcode)
-    : query;
-  return options.lock ? ordered.for("update") : ordered;
+  if (options.orderByShortcode) {
+    const ordered = query.orderBy(expense.shortcode);
+    return options.lock ? await ordered.for("update") : await ordered;
+  }
+  return options.lock ? await query.for("update") : await query;
 }
 
 export async function readFoldLineShares(

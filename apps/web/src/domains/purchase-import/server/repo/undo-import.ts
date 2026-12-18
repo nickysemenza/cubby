@@ -52,7 +52,7 @@ async function bookingRows(
     .select()
     .from(purchase)
     .where(and(eq(purchase.shortcode, code), isNull(purchase.deletedAt)));
-  const [record] = await (lock ? target.for("update") : target);
+  const [record] = lock ? await target.for("update") : await target;
   if (!record || !record.runId) return null;
   const rows = q
     .select()
@@ -60,7 +60,7 @@ async function bookingRows(
     .where(eq(expense.purchaseId, record.id))
     .orderBy(expense.id)
     .limit(26);
-  const lines = await (lock ? rows.for("update") : rows);
+  const lines = lock ? await rows.for("update") : await rows;
   if (
     !lines.length ||
     lines.length > 25 ||

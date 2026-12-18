@@ -417,7 +417,7 @@ export default defineConfig({
         dependsOn: ["web-wasm"],
         cache: false,
       },
-      "prepare-web": { command: "node -e 0", dependsOn: web, cache: false },
+      "prepare-web": { command: "true", dependsOn: web, cache: false },
       "check-web": {
         command: [
           "CUBBY_TASK=1 pnpm typecheck:all",

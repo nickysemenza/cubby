@@ -68,30 +68,28 @@ function runSummaryQuery(
   const client = getDb(db);
   // Select and bound the target Run rows before aggregating AiUsage (600k+ rows)
   // so `AiUsage_run_idx` only reads costs for the returned runs.
-  const targetRuns = client.$with("target_runs").as(
-    (() => {
-      const base = client
-        .select({
-          id: runTable.id,
-          shortcode: runTable.shortcode,
-          vendorAccountId: runTable.vendorAccountId,
-          trigger: runTable.trigger,
-          purpose: runTable.purpose,
-          status: runTable.status,
-          startedAt: runTable.startedAt,
-          endedAt: runTable.endedAt,
-          ordersSeen: runTable.ordersSeen,
-          imported: runTable.imported,
-          updated: runTable.updated,
-          skipped: runTable.skipped,
-          failureCode: runTable.failureCode,
-        })
-        .from(runTable)
-        .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
-        .orderBy(desc(runTable.startedAt));
-      return where ? base : base.limit(20);
-    })(),
-  );
+  const base = client
+    .select({
+      id: runTable.id,
+      shortcode: runTable.shortcode,
+      vendorAccountId: runTable.vendorAccountId,
+      trigger: runTable.trigger,
+      purpose: runTable.purpose,
+      status: runTable.status,
+      startedAt: runTable.startedAt,
+      endedAt: runTable.endedAt,
+      ordersSeen: runTable.ordersSeen,
+      imported: runTable.imported,
+      updated: runTable.updated,
+      skipped: runTable.skipped,
+      failureCode: runTable.failureCode,
+    })
+    .from(runTable)
+    .where(and(eq(runTable.ledgerPartyId, ledgerPartyId), where))
+    .orderBy(desc(runTable.startedAt));
+  const targetRuns = where
+    ? client.$with("target_runs").as(base)
+    : client.$with("target_runs").as(base.limit(20));
 
   return client
     .with(targetRuns)

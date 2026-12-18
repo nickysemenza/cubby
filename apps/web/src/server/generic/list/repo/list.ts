@@ -971,9 +971,11 @@ export function listScaffold<
           .orderBy(...page.orderBy);
         // SAFETY: closed reads carry identity and requested physical columns.
         // Bindings and field facts retain complete row inputs.
-        return (await (pageIds === null
-          ? rows.limit(page.limit).offset(page.offset)
-          : rows)) as Row[];
+        return (
+          pageIds === null
+            ? await rows.limit(page.limit).offset(page.offset)
+            : await rows
+        ) as Row[];
       },
     };
   };

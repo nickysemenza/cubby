@@ -2,6 +2,21 @@ import { expect, test } from "./support/e2e-test";
 
 test.use({ signedIn: false });
 
+test("import endpoints require a session before looking up a run", async ({
+  request,
+}) => {
+  const root = "/api/import/runs/invalid";
+  for (const response of [
+    await request.get(`${root}/agent`),
+    await request.get(`${root}/agent/stream`),
+    await request.post(`${root}/browser-decision`, { data: {} }),
+    await request.get(`${root}/staged-image/invalid`),
+  ]) {
+    expect(response.status(), response.url()).toBe(401);
+    expect(response.headers()["cache-control"]).toContain("no-store");
+  }
+});
+
 test("public home renders and protected detail redirects before rendering", async ({
   page,
 }) => {

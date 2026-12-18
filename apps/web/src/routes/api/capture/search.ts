@@ -1,16 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/capture/search", ["POST", "OPTIONS"]);
+
 export const Route = createFileRoute("/api/capture/search")({
-  server: {
-    handlers: {
-      POST: async (ctx) =>
-        (
-          await import("~/domains/retailer-capture/server/operations/capture-routes")
-        ).captureHandlers.search.POST(ctx),
-      OPTIONS: async (ctx) =>
-        (
-          await import("~/domains/retailer-capture/server/operations/capture-routes")
-        ).captureHandlers.search.OPTIONS(ctx),
-    },
-  },
+  server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;

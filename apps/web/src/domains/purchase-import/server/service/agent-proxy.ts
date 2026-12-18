@@ -1,5 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { browserLiveStateSchema } from "@cubby/schemas/browser-repair";
+import type { RunId } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
   ACTIVE_RUN_STATUSES,
@@ -14,7 +15,7 @@ import {
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
   controlRun,
-  loadRunScopeByShortcode,
+  findRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/domains/run/server/repo/run-control";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
@@ -43,7 +44,8 @@ async function loadMemberAgentRunScope(input: {
   party: CurrentParty;
   readOnly?: boolean;
 }) {
-  const scope = await loadRunScopeByShortcode(input.context.db, input.publicId);
+  const scope = await findRunScopeByShortcode(input.context.db, input.publicId);
+  if (!scope) return null;
   const ownsHistory =
     input.readOnly &&
     scope.public.purpose === "agent_work" &&
@@ -116,13 +118,22 @@ export async function proxyPurchaseAgentRequest(input: {
   context: AuthenticatedRequestContext;
   party: CurrentParty;
 }) {
-  const publicId = runShortcode.parse(input.publicId);
+  const headers = { "Cache-Control": "private, no-store" };
+  const parsed = runShortcode.safeParse(input.publicId);
+  if (!parsed.success) {
+    return Response.json(
+      { error: "Invalid run identifier" },
+      { status: 400, headers },
+    );
+  }
+  const publicId = parsed.data;
   const scope = await loadMemberAgentRunScope({
     ...input,
     publicId,
     readOnly: input.request.method === "GET" || input.request.method === "HEAD",
   });
-  if (!scope) return Response.json({ error: FOREIGN_RUN }, { status: 403 });
+  if (!scope)
+    return Response.json({ error: FOREIGN_RUN }, { status: 403, headers });
   const suffix = input.suffix?.replace(/^\/+|\/+$/gu, "") ?? "";
   if (
     !allowedSuffix.test(suffix) &&
@@ -130,7 +141,7 @@ export async function proxyPurchaseAgentRequest(input: {
   ) {
     return Response.json(
       { error: "Agent resource was not found" },
-      { status: 404 },
+      { status: 404, headers },
     );
   }
   if (
@@ -142,7 +153,7 @@ export async function proxyPurchaseAgentRequest(input: {
   ) {
     return Response.json(
       { error: "Terminal import runs are view-only" },
-      { status: 409 },
+      { status: 409, headers },
     );
   }
 
@@ -156,7 +167,7 @@ export async function proxyPurchaseAgentRequest(input: {
   if (!agents) {
     return Response.json(
       { error: "Purchase Agent conversation service is unavailable" },
-      { status: 503 },
+      { status: 503, headers },
     );
   }
 
@@ -226,7 +237,7 @@ export function createPurchaseAgentRequest(
 
 type BrowserRepairOverlayContext = {
   db: Database;
-  runId: Awaited<ReturnType<typeof loadRunScopeByShortcode>>["public"]["runId"];
+  runId: RunId;
 };
 
 /** Strip explicit `undefined` object properties before `z.json()` validation. */

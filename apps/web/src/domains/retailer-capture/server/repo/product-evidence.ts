@@ -171,7 +171,7 @@ export function repairProductSources(
     )
     .orderBy(asc(entityExternalId.id));
   return Promise.all([
-    requestedUrl ? external.limit(1) : external,
+    requestedUrl ? external.limit(1).execute() : external.execute(),
     q
       .select({
         url: browserProductEvidence.url,

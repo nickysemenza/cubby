@@ -104,18 +104,11 @@ export const command = (program: string, args: string[]) =>
     maxBuffer: 1 << 26,
   });
 
-// `extra` carries the tool versions and flags specific to one artifact
-// (wasm-pack, xcodebuild, the cargo profile); everything Cargo itself reads is
-// hashed here. `ignoredEnv` names build environment that only relocates
-// output (a tool cached apart from its target directory).
-export const rustFingerprint = (
+export const cargoMetadata = (
   manifestPath: string,
-  packageNames: string[],
-  extra: string[],
   features: string[] = [],
-  ignoredEnv: string[] = [],
   defaultFeatures = false,
-): string => {
+): CargoMetadata => {
   const metadataArgs = [
     "metadata",
     "--format-version=1",
@@ -133,7 +126,20 @@ export const rustFingerprint = (
   } catch {
     metadata = command("cargo", metadataArgs);
   }
-  const graph = parseCargoMetadata(metadata);
+  return parseCargoMetadata(metadata);
+};
+
+// `extra` carries the tool versions and flags specific to one artifact
+// (wasm-pack, xcodebuild, the cargo profile); everything Cargo itself reads is
+// hashed here. `ignoredEnv` names build environment that only relocates
+// output (a tool cached apart from its target directory).
+export const rustFingerprintForGraph = (
+  graph: CargoMetadata,
+  packageNames: string[],
+  extra: string[],
+  ignoredEnv: string[] = [],
+  rustcVersion = command("rustc", ["-vV"]),
+): string => {
   const nodes = new Map(graph.resolve.nodes.map((node) => [node.id, node]));
   const reachable = new Set<string>();
   const visit = (id: string) => {
@@ -210,7 +216,7 @@ export const rustFingerprint = (
       if (existsSync(path)) add(readFileSync(path, "utf8"));
     }
   }
-  add(command("rustc", ["-vV"]));
+  add(rustcVersion);
   for (const value of extra) add(value);
   add(
     JSON.stringify(
@@ -228,3 +234,18 @@ export const rustFingerprint = (
   );
   return hash.digest("hex");
 };
+
+export const rustFingerprint = (
+  manifestPath: string,
+  packageNames: string[],
+  extra: string[],
+  features: string[] = [],
+  ignoredEnv: string[] = [],
+  defaultFeatures = false,
+): string =>
+  rustFingerprintForGraph(
+    cargoMetadata(manifestPath, features, defaultFeatures),
+    packageNames,
+    extra,
+    ignoredEnv,
+  );

@@ -1,13 +1,10 @@
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 import {
   discoveryPreflightResponse,
   handleAiCatalogRequest,
 } from "~/server/mcp/server-card";
 
-export const handlers: HttpRouteHandlers<
-  Record<never, never>,
-  "GET" | "HEAD" | "OPTIONS"
-> = {
+export const handlers: ServerRouteHandlers<"/.well-known/ai-catalog.json"> = {
   GET: ({ request }) => handleAiCatalogRequest(request),
   HEAD: ({ request }) => handleAiCatalogRequest(request),
   OPTIONS: () => discoveryPreflightResponse(),

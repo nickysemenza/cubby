@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { handlers } from "~/server/http/routes/api/calendar-feed";
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/calendar/$token/$feed", ["GET", "HEAD"]);
 
 export const Route = createFileRoute("/api/calendar/$token/$feed")({
   server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;

@@ -1,6 +1,5 @@
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
 import { join } from "node:path";
-import react from "@vitejs/plugin-react";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { parseCLI } from "vite-plus/test/node";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
@@ -64,6 +63,9 @@ const browser =
   definesPreview || definesProject("capability")
     ? await browserPlugins()
     : undefined;
+const reactPlugin = definesProject("ui")
+  ? (await import("@vitejs/plugin-react")).default
+  : undefined;
 
 // One required owner per migrated capability; other previews remain opt-in.
 const requiredCapabilityTests = [
@@ -202,22 +204,23 @@ export default defineConfig({
             env: webTestEnv,
             include: mcpContractTests,
             pool: "threads",
-            // These files all import the complete MCP server. Sharing each
-            // worker's module graph avoids repeating that import setup when a
-            // worker receives more than one file; server instances remain
-            // test-owned and are still constructed as needed.
+            // These files all import the complete MCP server. Running them in
+            // one dedicated non-isolated worker group avoids duplicating the
+            // ~1 GB server graph across workers or recycling the worker against
+            // isolated scripts/packages files. Explicit CLI `--maxWorkers` and
+            // `VITEST_MAX_WORKERS` still override `maxWorkers`.
             isolate: false,
             // The first test or hook in a worker pays the complete server
             // import and catalog build, which outlast the fast tiers' budget on
             // a loaded host.
             testTimeout: 30_000,
             hookTimeout: 30_000,
-            maxWorkers: nodeMaxWorkers,
+            maxWorkers: 1,
             sequence: { groupOrder: 1 },
           },
         },
         {
-          plugins: [react()],
+          plugins: reactPlugin ? [reactPlugin()] : [],
           test: {
             name: "ui",
             env: webTestEnv,
@@ -236,7 +239,7 @@ export default defineConfig({
             unstubEnvs: true,
             // Run UI after Node projects so each phase can reuse its own
             // warmed module graph instead of mixing worker environments.
-            sequence: { groupOrder: 2 },
+            sequence: { groupOrder: 3 },
           },
         },
         ...(browser
@@ -334,7 +337,7 @@ export default defineConfig({
                     // runs do not launch `availableParallelism() - 1` headless
                     // browsers at once.
                     maxWorkers: 1,
-                    sequence: { groupOrder: name === "capability" ? 3 : 5 },
+                    sequence: { groupOrder: name === "capability" ? 4 : 6 },
                   },
                 }) satisfies TestProjectConfiguration,
             )
@@ -348,7 +351,7 @@ export default defineConfig({
             // Sequencing
             // stays a distinct serial group so its shared-worker singletons
             // above never interleave with the unit/UI/mcp-contract group.
-            sequence: { groupOrder: 4 },
+            sequence: { groupOrder: 5 },
           },
         },
         {
@@ -376,7 +379,7 @@ export default defineConfig({
             testTimeout: 30_000,
             // Projects in a shared sequence group use the same worker cap.
             maxWorkers: nodeMaxWorkers,
-            sequence: { groupOrder: 1 },
+            sequence: { groupOrder: 2 },
           },
         },
         {
@@ -387,7 +390,7 @@ export default defineConfig({
             root: join(import.meta.dirname, "../.."),
             include: ["packages/*/src/**/*.test.ts"],
             maxWorkers: nodeMaxWorkers,
-            sequence: { groupOrder: 1 },
+            sequence: { groupOrder: 2 },
           },
         },
         {
@@ -410,7 +413,7 @@ export default defineConfig({
             // runner per file; the suite passes under shuffled file orders.
             isolate: false,
             retry: serviceRetry,
-            sequence: { groupOrder: 3 },
+            sequence: { groupOrder: 4 },
           },
         },
         {

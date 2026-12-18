@@ -54,8 +54,9 @@ export async function canonicalShipment(
     .from(shipment)
     .where(
       and(eq(shipment.id, parseEntityId("shipment", id)), notDeleted(shipment)),
-    );
-  const [row] = await (lock ? query.for("update") : query).limit(1);
+    )
+    .limit(1);
+  const [row] = lock ? await query.for("update") : await query;
   if (!row) return constraintViolation("The Shipment is no longer available.");
   return row;
 }

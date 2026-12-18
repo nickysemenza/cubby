@@ -197,7 +197,7 @@ export async function findOrCreateWithShortcode<T extends ShortcodeType>(
       .from(table)
       .where(opts.where)
       .limit(1);
-    const rows = await (opts.lock ? query.for("update") : query);
+    const rows = opts.lock ? await query.for("update") : await query;
     // SAFETY: The projection is the full row of SHORTCODE_TABLE[entity].
     const [row] = rows as InferSelectModel<ShortcodeTableFor<T>>[];
     return row ? parseShortcodeRow(entity, row) : undefined;

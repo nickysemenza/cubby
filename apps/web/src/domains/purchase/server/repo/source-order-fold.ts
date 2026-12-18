@@ -477,7 +477,7 @@ export async function planDuplicateSourceOrder(
       ),
     )
     .orderBy(purchase.id);
-  const rows = await (lock ? query.for("update") : query);
+  const rows = lock ? await query.for("update") : await query;
   const survivor = rows.find((row) => row.id === survivorId),
     duplicate = rows.find((row) => row.id === duplicateId);
   if (!survivor || !duplicate) throw new Error("Review two live Purchases");

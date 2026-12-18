@@ -18,6 +18,7 @@ import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
 import { isServerModule } from "../web-paths.ts";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
+import { assertOperationDiscoveryInvariants } from "../../generator/operations/collect.ts";
 import config from "../../../../vite.config.ts";
 
 const repoRoot = resolve(
@@ -285,6 +286,10 @@ function findServerStaticImportCycles(webSrc: string, files: string[]) {
   const handWrittenCycles = importCycles(graph, serverRoot);
   return { nonSchemaCycles, handWrittenCycles };
 }
+
+test("operation contracts, handlers, and browser catalogs stay within bounded discovery and client-safe boundaries", () => {
+  assert.doesNotThrow(() => assertOperationDiscoveryInvariants());
+});
 
 test("Web server and non-server modules have no static import cycles", () => {
   const webSrc = join(repoRoot, "apps/web/src");

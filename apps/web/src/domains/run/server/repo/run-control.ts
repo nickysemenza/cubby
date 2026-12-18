@@ -268,15 +268,20 @@ export async function loadRunScope(db: Database, runId: RunId) {
   };
 }
 
-export async function loadRunScopeByShortcode(db: Database, publicId: string) {
+export async function findRunScopeByShortcode(db: Database, publicId: string) {
   const parsedPublicId = runShortcode.parse(publicId);
   const [row] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
     .where(eq(runTable.shortcode, parsedPublicId))
     .limit(1);
-  if (!row) throw new Error("Purchase import run was not found");
-  return loadRunScope(db, row.id);
+  return row ? loadRunScope(db, row.id) : null;
+}
+
+export async function loadRunScopeByShortcode(db: Database, publicId: string) {
+  const scope = await findRunScopeByShortcode(db, publicId);
+  if (!scope) throw new Error("Purchase import run was not found");
+  return scope;
 }
 
 /**
@@ -333,9 +338,9 @@ export async function loadAgentMcpAuth(
     )
     .where(eq(runTable.id, parsedRunId))
     .limit(1);
-  const [row] = await (lockRun
-    ? query.for(lockRun === true ? "share" : lockRun, { of: runTable })
-    : query);
+  const [row] = lockRun
+    ? await query.for(lockRun === true ? "share" : lockRun, { of: runTable })
+    : await query;
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
     throw createAppError(

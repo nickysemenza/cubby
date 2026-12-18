@@ -6,15 +6,15 @@ import {
   purchaseAgentConnectionRedirect,
 } from "~/domains/run/server/repo/agent-auth";
 import { APP_ORIGIN } from "~/lib/auth-constants";
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import {
   createRequestContext,
   requireActor,
 } from "~/server/http/request-context";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
-export const handlers: HttpRouteHandlers<Record<never, never>, "GET"> = {
+export const handlers: ServerRouteHandlers<"/api/import/agent/oauth/start"> = {
   GET: async ({ request }) => {
     try {
       const context = requireActor(

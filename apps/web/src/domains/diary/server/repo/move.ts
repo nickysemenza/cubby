@@ -86,9 +86,10 @@ export async function resolveTargetMeal(
       })
       .from(meal)
       .where(and(eq(meal.id, id), notDeleted(meal)));
-    const [row] = await (options?.lockTarget === false
-      ? named
-      : named.for("key share"));
+    const [row] =
+      options?.lockTarget === false
+        ? await named
+        : await named.for("key share");
     if (!row) throw createAppError("MEAL_NOT_FOUND", "Meal not found");
     if (
       row.date !== input.date ||
@@ -122,9 +123,10 @@ export async function resolveTargetMeal(
       ),
     )
     .orderBy(asc(meal.sortOrder), asc(meal.createdAt));
-  const rows = await (options?.lockTarget === false
-    ? candidates
-    : candidates.for("key share"));
+  const rows =
+    options?.lockTarget === false
+      ? await candidates
+      : await candidates.for("key share");
   if (rows.length > 1)
     throw createAppError(
       "CONSTRAINT_VIOLATION",

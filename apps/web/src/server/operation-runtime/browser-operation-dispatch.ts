@@ -2,8 +2,8 @@ import { handleOperationRequest } from "~/server/operation-runtime/operation-dis
 
 /**
  * The `/api/operations` entry for the Worker route and the SSR transport. Its
- * declaration carries only wire types, so the client program imports it
- * without reaching server implementations.
+ * `#web/browser-operation-dispatch` alias resolves to a wire-only declaration
+ * during typechecking so the client program never traces server implementations.
  */
 export function handleBrowserOperationDispatch(
   request: Request,

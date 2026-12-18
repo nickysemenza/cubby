@@ -77,7 +77,7 @@ export async function readOperation(
     .from(runOperation)
     .where(matchesKey(key))
     .limit(1);
-  const [row] = await (options.forUpdate ? query.for("update") : query);
+  const [row] = options.forUpdate ? await query.for("update") : await query;
   return row;
 }
 
@@ -128,9 +128,9 @@ export async function insertOperation(
         completedAt: row.state === "completed" ? new Date() : undefined,
       })),
     );
-    const inserted = await (
-      options.ifAbsent ? insert.onConflictDoNothing() : insert
-    ).returning({ id: runOperation.id });
+    const inserted = options.ifAbsent
+      ? await insert.onConflictDoNothing().returning({ id: runOperation.id })
+      : await insert.returning({ id: runOperation.id });
     return inserted.length;
   });
 }

@@ -23,7 +23,7 @@ export async function readMailImportSettings(
     .select({ metadata: appSettings.metadata })
     .from(appSettings)
     .where(eq(appSettings.id, SETTINGS_ID));
-  const [row] = await (lock ? query.for("update") : query);
+  const [row] = lock ? await query.for("update") : await query;
   return row
     ? mailImportSettings.parse(row.metadata)
     : mailImportSettings.parse({ enabledMailboxes: [] });

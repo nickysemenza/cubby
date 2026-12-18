@@ -1,13 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/research-pickup", ["POST"]);
+
 export const Route = createFileRoute("/api/research-pickup")({
-  server: {
-    handlers: {
-      POST: async ({ request }) => {
-        const { handleResearchPickup } =
-          await import("~/domains/run/server/operations/research-pickup-handler");
-        return handleResearchPickup(request);
-      },
-    },
-  },
+  server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;

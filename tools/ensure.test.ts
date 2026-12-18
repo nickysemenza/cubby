@@ -10,10 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vite-plus/test";
 import {
+  ROOT,
+  cargoMetadata,
+  command,
   rustFingerprint,
+  rustFingerprintForGraph,
   sourceDigest,
   sourceInputs,
 } from "./rust-fingerprint.ts";
+import { wasmFingerprints } from "./wasm.ts";
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-wasm-inputs-"));
@@ -98,6 +103,10 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   const apple = () => key(["ffi"]);
   const originalWasm = wasm();
   const originalApple = apple();
+  const graph = cargoMetadata(join(root, "Cargo.toml"), ["core/wasm"]);
+  const captureKey = () => rustFingerprintForGraph(graph, ["core"], []);
+  const originalCapture = captureKey();
+  assert.equal(originalCapture, key(["core"], ["core/wasm"]));
   put("ffi/src/lib.rs", "pub fn native_edit() {}\n");
   assert.equal(wasm(), originalWasm);
   assert.notEqual(apple(), originalApple);
@@ -105,6 +114,7 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   put("cookbook/src/lib.rs", "pub fn epub_edit() {}\n");
   assert.equal(apple(), editedApple);
   assert.notEqual(wasm(), originalWasm);
+  assert.equal(captureKey(), originalCapture);
   const editedWasm = wasm();
   put(
     "binding/Cargo.toml",
@@ -118,6 +128,7 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   assert.equal(apple(), bindingApple);
   put("wasm-only/src/lib.rs", "pub fn optional_binding_edit() {}\n");
   assert.notEqual(wasm(), editedWasm);
+  assert.notEqual(captureKey(), originalCapture);
   assert.equal(apple(), bindingApple);
   put(
     "Cargo.toml",
@@ -141,4 +152,60 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   vi.stubEnv("RUSTFLAGS", "-C debuginfo=1");
   assert.notEqual(apple(), lintApple);
   assert.notEqual(wasm(), lintWasm);
+});
+
+test("wasmFingerprints matches standalone Cargo resolution for both artifacts", (t) => {
+  const buildEnvKeys = [
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_JOBS",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+    "CARGO_PROFILE_RELEASE_LTO",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+    "CARGO_PROFILE_RELEASE_PANIC",
+    "CARGO_PROFILE_RELEASE_INCREMENTAL",
+  ] as const;
+  const savedEnv = new Map(buildEnvKeys.map((key) => [key, process.env[key]]));
+  t.onTestFinished(() => {
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const keys = wasmFingerprints();
+  const tools = [command("wasm-pack", ["--version"])];
+  try {
+    tools.push(command("wasm-opt", ["--version"]));
+  } catch {
+    tools.push("wasm-pack-managed optimizer");
+  }
+  const standaloneCaptureWeb = rustFingerprint(
+    join(ROOT, "crates/cubby-capture/Cargo.toml"),
+    ["cubby-capture"],
+    [...tools, "capture-web"],
+    ["cubby-capture/wasm"],
+    ["CARGO_TARGET_DIR"],
+    true,
+  );
+  const standaloneWasm = rustFingerprint(
+    join(ROOT, "Cargo.toml"),
+    [
+      "recipebridge",
+      "cubby-media",
+      "cubby-html",
+      "cubby-capture",
+      "recipebridge-cookbook",
+    ],
+    [...tools, "wasm"],
+    [
+      "recipebridge/wasm",
+      "cubby-media/wasm",
+      "cubby-html/wasm",
+      "cubby-capture/wasm",
+    ],
+    ["CARGO_TARGET_DIR"],
+    true,
+  );
+  assert.equal(keys["capture-web"], standaloneCaptureWeb);
+  assert.equal(keys.wasm, standaloneWasm);
+  assert.notEqual(keys["capture-web"], keys.wasm);
 });

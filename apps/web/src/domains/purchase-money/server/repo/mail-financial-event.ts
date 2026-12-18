@@ -130,7 +130,7 @@ export async function readMailFinancialSource(
       ),
     )
     .limit(1);
-  const [row] = await (lock ? query.for(lock, { of: emailTable }) : query);
+  const [row] = lock ? await query.for(lock, { of: emailTable }) : await query;
   if (
     !row ||
     row.message.classification !== "related" ||

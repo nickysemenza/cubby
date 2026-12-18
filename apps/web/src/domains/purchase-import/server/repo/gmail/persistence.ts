@@ -123,7 +123,7 @@ export const loadGmailCursor = async (
     .from(mailboxCursor)
     .where(mailboxWhere(input))
     .limit(1);
-  const [row] = await (input.lock ? query.for("update") : query);
+  const [row] = input.lock ? await query.for("update") : await query;
   return {
     historyId: row?.historyId ?? null,
     coverage: row?.coverage ? mailboxCoverage.parse(row.coverage) : null,

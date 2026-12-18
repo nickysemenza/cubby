@@ -2,7 +2,6 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import { requestUsdaRelease } from "~/domains/usda-release/server/service/client";
 import { env } from "~/env";
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import type { TimingResult } from "~/lib/perf/timing.contract";
 import { lookupUPCitemdb } from "~/server/clients/upc/upcitemdb";
 import { db } from "~/server/db";
@@ -15,6 +14,7 @@ import {
   BROWSER_AUTH,
   isChallenge,
 } from "~/server/http/authenticate";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 async function measure(
   label: string,
@@ -33,7 +33,7 @@ async function measure(
   }
 }
 
-export const handlers: HttpRouteHandlers<Record<never, never>, "GET"> = {
+export const handlers: ServerRouteHandlers<"/api/debug/timing"> = {
   GET: async ({ request }) => {
     // Production diagnostics expose infrastructure details only to members.
     const authenticated = await authenticate(request, BROWSER_AUTH);

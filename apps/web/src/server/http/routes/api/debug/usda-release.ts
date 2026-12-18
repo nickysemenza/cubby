@@ -2,7 +2,6 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { activeUsdaRelease } from "~/domains/usda-release/server/service/client";
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { db } from "~/server/db";
 import {
@@ -10,6 +9,7 @@ import {
   authenticate,
   isChallenge,
 } from "~/server/http/authenticate";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 const headers = { "Cache-Control": "private, no-store" };
 
@@ -53,10 +53,7 @@ async function withRelease(
  * Product links from superseded food revisions.
  */
 
-export const handlers: HttpRouteHandlers<
-  Record<never, never>,
-  "GET" | "POST"
-> = {
+export const handlers: ServerRouteHandlers<"/api/debug/usda-release"> = {
   GET: ({ request }) =>
     withRelease(request, async (release) => {
       const status = await timed(() => release.status());

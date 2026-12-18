@@ -64,7 +64,7 @@ const noMilestone = () =>
  * transplanted this month) — `mapPlantingItems` is what turns each populated,
  * in-range date into its own item.
  */
-export const loadCalendarPlantings = (
+export const loadCalendarPlantings = async (
   db: Database,
   input: CalendarRangeInput,
   endInclusive: string,
@@ -72,7 +72,7 @@ export const loadCalendarPlantings = (
   page?: { limit: number; offset: number },
 ) => {
   if (!calendarSourceMatches("planting", input)) {
-    return Promise.resolve([]);
+    return [];
   }
   const query = getDb(db)
     .select({
@@ -96,7 +96,7 @@ export const loadCalendarPlantings = (
       ),
     )
     .orderBy(asc(planting.id));
-  return page ? query.limit(page.limit).offset(page.offset) : query;
+  return page ? await query.limit(page.limit).offset(page.offset) : await query;
 };
 
 /** The Schedule includes fully undated Plantings in every visible window. */

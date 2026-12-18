@@ -272,9 +272,9 @@ const loadCalendarMeals = async <S extends z.ZodObject>(
       ),
     )
     .orderBy(asc(meal.date), asc(meal.id));
-  const codes = await (page
-    ? query.limit(page.limit).offset(page.offset)
-    : query);
+  const codes = page
+    ? await query.limit(page.limit).offset(page.offset)
+    : await query;
   const loaded = await mealScaffold.get(
     db,
     codes.map((row) => row.code),
@@ -311,9 +311,9 @@ const loadCalendarTasks = async <S extends z.ZodObject>(
       ),
     )
     .orderBy(asc(task.dueDate), asc(task.name), asc(task.id));
-  const codes = await (page
-    ? query.limit(page.limit).offset(page.offset)
-    : query);
+  const codes = page
+    ? await query.limit(page.limit).offset(page.offset)
+    : await query;
   const loaded = await taskScaffold.get(
     db,
     codes.map((row) => row.code),
