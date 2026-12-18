@@ -68,7 +68,12 @@ import {
   syncConfig,
 } from "./config-sync.ts";
 import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
-import { inspectBundle, receiptFingerprint, showsOrder } from "./inspect.ts";
+import {
+  inspectBundle,
+  receiptFingerprint,
+  reviewKind,
+  showsOrder,
+} from "./inspect.ts";
 import type { DebugSnapshot, Detected, WorkerRequest } from "./messages.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -725,7 +730,7 @@ async function detect(tabId: number): Promise<Detected | null> {
   }
   // Route competing order IDs to the account Pi action. Never send
   // speculative candidates, a receipt snippet or a private path in context.
-  if (inspection.kind === "order" && inspection.conflictingOrderIds) {
+  if (inspection.kind === "order" && reviewKind(inspection) === "order_list") {
     return {
       kind: "order_list",
       title: bundle.title,
