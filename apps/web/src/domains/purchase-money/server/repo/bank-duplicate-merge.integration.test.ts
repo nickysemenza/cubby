@@ -6778,6 +6778,123 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(singleAllocsAfter).toHaveLength(0);
+
+    // Case (c): Cancelled $60 purchase + $100 revision with one $60 payment fails
+    // conservation before linking, and even if a conflicting $100 revision is
+    // already linked, bank-triggered retry of the $60 charge refuses with
+    // conservation_mismatch instead of restoring the cancelled $60 purchase.
+    const orderIdConflictingSingle = "SYN-BANK-CANCEL-RETRY-3";
+    const conflictingDate = "2026-06-25";
+    const initialObs3 = await h.insertOrderObs(orderIdConflictingSingle, {
+      orderId: orderIdConflictingSingle,
+      merchant,
+      orderedAt: conflictingDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    const booked3 = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: initialObs3.id },
+      { actor: ctx.actor },
+    );
+    expect(booked3.kind).toBe("created_from_order");
+    if (booked3.kind !== "created_from_order") {
+      throw new Error(
+        "Expected created_from_order for third cancelled $60 setup",
+      );
+    }
+    const cancelledPurchaseId3 = parseEntityId("purchase", booked3.purchaseId);
+
+    const cancelObs3 = await h.insertOrderObs(orderIdConflictingSingle, {
+      orderId: orderIdConflictingSingle,
+      merchant,
+      orderedAt: conflictingDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "cancelled",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: cancelObs3.id },
+      { actor: ctx.actor },
+    );
+
+    const conflictingTx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-bank-retry-conflict-60",
+      date: "2026-06-26",
+    });
+
+    const revisionObs3 = await h.insertOrderObs(orderIdConflictingSingle, {
+      orderId: orderIdConflictingSingle,
+      merchant,
+      orderedAt: conflictingDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Original $60 leg", amount: 60, lineKind: "principal" },
+        { title: "Added $40 leg", amount: 40, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: "2026-06-26T12:00:00.000Z",
+          description: "Leg 1",
+        },
+      ],
+    });
+
+    const revResult3 = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: revisionObs3.id },
+      { actor: ctx.actor },
+    );
+    expect(revResult3.kind).toBe("conservation_mismatch");
+
+    const [revObsRow3] = await h.db
+      .select({ purchaseId: sourceOrderObservation.purchaseId })
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, revisionObs3.id));
+    expect(revObsRow3?.purchaseId).toBeNull();
+
+    // Even if a conflicting $100 revision observation is already linked, bank retry must still block.
+    await h.db
+      .update(sourceOrderObservation)
+      .set({ purchaseId: cancelledPurchaseId3 })
+      .where(eq(sourceOrderObservation.id, revisionObs3.id));
+
+    const linkedBankRetry = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: conflictingTx60.id },
+      { actor: ctx.actor },
+    );
+    expect(linkedBankRetry.kind).toBe("conservation_mismatch");
+
+    const [purchase3After] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, cancelledPurchaseId3));
+    expect(purchase3After?.lifecycleDisposition).toBe("cancelled");
+    expect(purchase3After?.statedTotal).toBe(0n);
+
+    const conflictingAllocsAfter = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, conflictingTx60.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(conflictingAllocsAfter).toHaveLength(0);
   });
 
   it("rolls back sibling vendor, account, and purchaser ownership changes when cancelled-order reinstatement refuses with conservation_mismatch", async () => {

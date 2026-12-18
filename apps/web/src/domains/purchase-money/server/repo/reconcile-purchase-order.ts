@@ -3061,24 +3061,22 @@ async function findBlockingCancelledRestorationObservation(
       }
       return { kind: "noop", reason: "awaiting_restoration_proof" };
     }
-    if (obs.purchaseId === null) {
-      const conflictingMinor =
-        paymentSum > 0n && paymentSum !== ft.amount
-          ? paymentSum
-          : obsTotalMinor !== null && obsTotalMinor !== ft.amount
-            ? obsTotalMinor
-            : null;
-      if (conflictingMinor !== null) {
-        return {
-          kind: "conservation_mismatch",
-          reason: "cancelled_order_reinstatement_mismatch",
-          purchaseId: row.id,
-          transactionId: ft.id,
-          observationId: obs.id,
-          expectedMinor: ft.amount,
-          actualMinor: conflictingMinor,
-        };
-      }
+    const conflictingMinor =
+      paymentSum > 0n && paymentSum !== ft.amount
+        ? paymentSum
+        : obsTotalMinor !== null && obsTotalMinor !== ft.amount
+          ? obsTotalMinor
+          : null;
+    if (conflictingMinor !== null) {
+      return {
+        kind: "conservation_mismatch",
+        reason: "cancelled_order_reinstatement_mismatch",
+        purchaseId: row.id,
+        transactionId: ft.id,
+        observationId: obs.id,
+        expectedMinor: ft.amount,
+        actualMinor: conflictingMinor,
+      };
     }
   }
   return null;
@@ -11023,6 +11021,25 @@ async function handleCancelledExistingOrderPurchase(
         observationId: observation.id,
         expectedMinor: restoreResult.restoredTotalMinor,
         actualMinor: restoreResult.proofTotalMinor,
+      };
+    }
+  }
+  if (!incomplete && candidate.payments.length > 0) {
+    const paymentSum = sumMinor(
+      candidate.payments.map((payment) => moneyToMinor(payment.amount)),
+    );
+    if (
+      paymentSum > 0n &&
+      booking.totalMinor !== null &&
+      paymentSum !== booking.totalMinor
+    ) {
+      return {
+        kind: "conservation_mismatch",
+        reason: "cancelled_order_reinstatement_mismatch",
+        purchaseId: existingRow.id,
+        observationId: observation.id,
+        expectedMinor: booking.totalMinor,
+        actualMinor: paymentSum,
       };
     }
   }

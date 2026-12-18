@@ -206,16 +206,17 @@ const GENERIC_PAYMENT_LABEL_RE =
 const GENERIC_CODE_PREFIX_RE =
   /^(?:visa|mastercard|mc|amex|discover|card|credit|debit|payment|pay|charge|chg|fee|autopay|auto|recurring|split|installment|inst|ending|last|acct|account|apple|google|paypal|venmo|zelle|ach|wire|check|cash|gift)$/iu;
 const PAYMENT_QUALIFIER_RE =
-  /(?<![a-z0-9])(?:(?:american[\s-]+express|credit[\s-]+card|debit[\s-]+card|gift[\s-]+card|stored[\s-]+value|card[\s-]+on[\s-]+file|apple[\s-]+pay|google[\s-]+pay|visa|mastercard|mc|amex|discover|card|acct|account|payment|pay|charge|chg|autopay|auto[\s-]?pay|recurring|paypal|venmo|zelle|ach|wire|check|cash)(?:[\s\-_#:•·*/.]*(?:(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?|no\.?|num(?:ber)?|id)[\s\-_#:•·*/.]*)?(?:(?:x{2,}|[*•·]+)[\s\-_#:•·*/.]*)?\d+)|(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?)[\s\-_#:•·*/.]*(?:(?:x{2,}|[*•·]+)[\s\-_#:•·*/.]*)?\d+|(?:x{2,}|[*•·]{2,}|[*•·])[\s\-_#:•·*/.]*\d{3,4})(?![a-z0-9])/giu;
+  /(?<![a-z0-9])(?:(?:(?:american[\s-]+express|credit[\s-]+card|debit[\s-]+card|gift[\s-]+card|stored[\s-]+value|card[\s-]+on[\s-]+file|apple[\s-]+pay|google[\s-]+pay|visa|mastercard|mc|amex|discover|card|acct|account|payment|pay|charge|chg|autopay|auto[\s-]?pay|recurring|paypal|venmo|zelle|ach|wire|check|cash)[\s\-–—_#:•·*/.()[\]]*)+(?:(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?|no\.?|num(?:ber)?|id)[\s\-–—_#:•·*/.()[\]]*)?(?:(?:x{2,}|[*•·]+)[\s\-–—_#:•·*/.()[\]]*)?\d+[)\]]*|(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?)[\s\-–—_#:•·*/.()[\]]*(?:(?:x{2,}|[*•·]+)[\s\-–—_#:•·*/.()[\]]*)?\d+[)\]]*|(?:x{2,}|[*•·]{2,}|[*•·])[\s\-–—_#:•·*/.()[\]]*\d{3,4}[)\]]*)(?![a-z0-9])/giu;
 const UNIT_KEYWORD_ID_RE =
-  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.-]+))|[\s:#_-]+)((?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*)\b/giu;
+  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_–—-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.–—-]+))|[\s:#_–—-]+)((?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*(?:[\s–—-]+\d+)*)\b/giu;
 const PREFIXED_UNIT_CODE_RE =
   /(?<![a-z0-9_-])([a-z]{2,}(?:[-_][a-z0-9]+)*[-_][a-z0-9]*\d[a-z0-9]*|[a-z]{2,}\d{3,}[a-z0-9]*)(?![a-z0-9_-])/giu;
 const HASH_UNIT_ID_RE =
-  /(?:([a-z]+)[\s:_-]*)?#((?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,})(?![a-z0-9_-])/giu;
-const LONG_NUMERIC_ID_RE = /(?<![a-z0-9_#-])(\d{6,})(?![a-z0-9_#-])/gu;
+  /(?:([a-z]+)[\s:_–—-]*)?#((?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,}(?:[\s–—-]+\d+)*)(?![a-z0-9_-])/giu;
+const LONG_NUMERIC_ID_RE =
+  /(?<![a-z0-9_#-])(\d+(?:[\s–—-]+\d+)*)(?![a-z0-9_#-])/gu;
 const LEADING_UNIT_PREFIX_RE =
-  /^(?:e-?ticket|ticket|tkt|invoice|inv|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt|number|num|no|id)(?:[\s\-_#:.]+|(?=\d))/iu;
+  /^(?:e-?ticket|ticket|tkt|invoice|inv|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt|number|num|no|id)(?:[\s\-–—_#:.]+|(?=\d))/iu;
 
 function canonicalizeUnitIdentifier(raw: string): string | null {
   let value = raw
@@ -230,7 +231,7 @@ function canonicalizeUnitIdentifier(raw: string): string | null {
     value = stripped.replace(/^[^a-z0-9]+/iu, "");
   }
 
-  const canonical = value.replace(/[\s\-_#:/.]+/gu, "");
+  const canonical = value.replace(/[\s\-–—_#:/.]+/gu, "");
   if (!canonical || !/\d/u.test(canonical)) return null;
   return canonical;
 }
@@ -246,9 +247,19 @@ export function extractNormalizedUnitIdentifiers(
   if (!sanitized || GENERIC_PAYMENT_LABEL_RE.test(sanitized)) return [];
 
   const identifiers = new Set<string>();
-  const addNormalized = (raw: string) => {
+  const coveredSpans: Array<readonly [number, number]> = [];
+  const isCovered = (match: RegExpExecArray) => {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    return coveredSpans.some(([s, e]) => start < e && end > s);
+  };
+  const addNormalized = (raw: string, match?: RegExpExecArray) => {
     const canonical = canonicalizeUnitIdentifier(raw);
-    if (canonical) identifiers.add(canonical);
+    if (!canonical) return;
+    identifiers.add(canonical);
+    if (match?.index !== undefined) {
+      coveredSpans.push([match.index, match.index + match[0].length]);
+    }
   };
 
   for (const match of sanitized.matchAll(UNIT_KEYWORD_ID_RE)) {
@@ -256,28 +267,30 @@ export function extractNormalizedUnitIdentifiers(
     if (!token) continue;
     const prefix = token.split(/[-_]/u)[0] ?? "";
     if (GENERIC_CODE_PREFIX_RE.test(prefix)) continue;
-    addNormalized(token);
+    addNormalized(token, match);
   }
 
   for (const match of sanitized.matchAll(PREFIXED_UNIT_CODE_RE)) {
     const token = match[1];
-    if (!token) continue;
+    if (!token || isCovered(match)) continue;
     const prefix = /^([a-z]+)/iu.exec(token)?.[1] ?? "";
     if (GENERIC_CODE_PREFIX_RE.test(prefix)) continue;
-    addNormalized(token);
+    addNormalized(token, match);
   }
 
   for (const match of sanitized.matchAll(HASH_UNIT_ID_RE)) {
     const precedingWord = match[1] ?? "";
     const token = match[2];
-    if (!token) continue;
+    if (!token || isCovered(match)) continue;
     if (precedingWord && GENERIC_CODE_PREFIX_RE.test(precedingWord)) continue;
-    addNormalized(token);
+    addNormalized(token, match);
   }
 
   for (const match of sanitized.matchAll(LONG_NUMERIC_ID_RE)) {
     const token = match[1];
-    if (token) addNormalized(token);
+    if (!token || token.replace(/\D/gu, "").length < 6 || isCovered(match))
+      continue;
+    addNormalized(token);
   }
 
   return [...identifiers].sort();
