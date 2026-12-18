@@ -1,7 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 
-import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
@@ -54,8 +53,20 @@ export interface MissingWeightLink {
   productShortcode: string | null;
 }
 
+type ScaleControlIngredient = Parameters<typeof getIngredientName>[0] & {
+  readonly id: string;
+  readonly amounts: readonly {
+    readonly value: number;
+    readonly unit: string;
+  }[];
+};
+
 interface RecipeScaleControlProps {
-  recipe: RecipeOut;
+  recipe: {
+    readonly sections: readonly {
+      readonly ingredients: readonly ScaleControlIngredient[];
+    }[];
+  };
   /** Costing rollup (for the totalWeight anchor); null while loading. */
   totals: CalculateTotalsResult | null;
   /** Ingredients blocking the total-weight anchor (no gram conversion). */
@@ -308,5 +319,3 @@ export function RecipeScaleControl({
     </Row>
   );
 }
-
-type RecipeOut = DetailRecordOf<"recipe">;

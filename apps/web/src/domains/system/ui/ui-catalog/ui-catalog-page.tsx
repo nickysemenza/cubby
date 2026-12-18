@@ -4,10 +4,14 @@ import {
   createElement,
   type ComponentType,
   type ErrorInfo,
+  memo,
   type ReactNode,
+  Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
 import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
@@ -36,6 +40,7 @@ import {
 import { CompletenessTable } from "./completeness-table";
 import { dataInkSpecimens } from "./layer-data-ink";
 import { domainSpecimens } from "./layer-domain";
+import { domainWidgetSpecimens } from "./layer-domain-widgets";
 import { entityChromeSpecimens } from "./layer-entity-chrome";
 import { formSpecimens } from "./layer-forms";
 import { machinerySpecimens } from "./layer-machinery";
@@ -51,6 +56,15 @@ import {
   type UiTheme,
 } from "./sandbox-context";
 import type { UiCatalogSearch, UiCatalogView } from "./search";
+import { TokenTweaker } from "./token-tweaker";
+import {
+  countTokenTweaks,
+  EMPTY_TOKEN_TWEAKS,
+  loadStoredTokenTweaks,
+  renderTokenOverridesCss,
+  saveStoredTokenTweaks,
+  type TokenTweaks,
+} from "./token-tweaker-state";
 
 import "./ui-catalog.css";
 
@@ -64,11 +78,18 @@ const RENDERERS: Record<UiSpecimenId, ComponentType> = {
   ...domainSpecimens,
   ...formSpecimens,
   ...entityChromeSpecimens,
+  ...domainWidgetSpecimens,
 };
 
 function matches(specimen: UiSpecimenMeta, needle: string) {
   if (!needle) return true;
-  return [specimen.title, specimen.id, specimen.note ?? "", ...specimen.files]
+  return [
+    specimen.title,
+    specimen.id,
+    specimen.note ?? "",
+    ...specimen.files,
+    ...(specimen.sourceFiles ?? []),
+  ]
     .join(" ")
     .toLocaleLowerCase()
     .includes(needle);
@@ -105,6 +126,23 @@ export function UiCatalogPage({
   const canvasTheme = theme === "light" || theme === "dark" ? theme : null;
   const rootRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const [tweakerOpen, setTweakerOpen] = useState(false);
+  const [tweaks, setTweaks] = useState<TokenTweaks>(EMPTY_TOKEN_TWEAKS);
+  const hydratedTweaks = useRef(false);
+
+  useEffect(() => {
+    const stored = loadStoredTokenTweaks();
+    hydratedTweaks.current = true;
+    if (countTokenTweaks(stored) > 0) setTweaks(stored);
+  }, []);
+
+  useEffect(() => {
+    if (!hydratedTweaks.current) return;
+    saveStoredTokenTweaks(tweaks);
+  }, [tweaks]);
+
+  const tweakCount = useMemo(() => countTokenTweaks(tweaks), [tweaks]);
+  const overrideCss = useMemo(() => renderTokenOverridesCss(tweaks), [tweaks]);
 
   // The sticky bar's real height drives the rail's offset and every jump
   // target's scroll margin, so neither slides under the bar when it wraps.
@@ -145,14 +183,24 @@ export function UiCatalogPage({
     return () => window.removeEventListener("keydown", onKey);
   }, [capture, onSearchChange]);
 
-  const visible = UI_SPECIMENS.filter((specimen) => matches(specimen, needle));
-  const counts = new Map<string, number>([["all", visible.length]]);
-  for (const specimen of visible)
-    counts.set(specimen.layer, (counts.get(specimen.layer) ?? 0) + 1);
-  const layers = UI_CATALOG_LAYERS.filter(
-    (layer) =>
-      (view === "all" || view === layer.id) &&
-      counts.get(layer.id) !== undefined,
+  const visible = useMemo(
+    () => UI_SPECIMENS.filter((specimen) => matches(specimen, needle)),
+    [needle],
+  );
+  const counts = useMemo(() => {
+    const map = new Map<string, number>([["all", visible.length]]);
+    for (const specimen of visible)
+      map.set(specimen.layer, (map.get(specimen.layer) ?? 0) + 1);
+    return map;
+  }, [visible]);
+  const layers = useMemo(
+    () =>
+      UI_CATALOG_LAYERS.filter(
+        (layer) =>
+          (view === "all" || view === layer.id) &&
+          counts.get(layer.id) !== undefined,
+      ),
+    [view, counts],
   );
   const showAudit = view === "all" || view === "audit";
 
@@ -165,32 +213,44 @@ export function UiCatalogPage({
     pendingJump.current = null;
   }, [view, reducedMotion]);
 
-  const jumpToSpecimen = (specimenId: string) => {
-    const anchor = specimenAnchor(specimenId);
-    if (view === "audit") {
-      pendingJump.current = anchor;
-      onSearchChange({ layer: undefined, q: undefined });
-    } else {
-      document.getElementById(anchor)?.scrollIntoView({
-        behavior: reducedMotion ? "auto" : "smooth",
-      });
-    }
-  };
+  const jumpToSpecimen = useCallback(
+    (specimenId: string) => {
+      const anchor = specimenAnchor(specimenId);
+      if (view === "audit") {
+        pendingJump.current = anchor;
+        onSearchChange({ layer: undefined, q: undefined });
+      } else {
+        document.getElementById(anchor)?.scrollIntoView({
+          behavior: reducedMotion ? "auto" : "smooth",
+        });
+      }
+    },
+    [view, onSearchChange, reducedMotion],
+  );
 
   return (
     <SandboxProvider value={sandbox}>
+      {overrideCss ? (
+        <style data-ui-catalog-token-overrides>{overrideCss}</style>
+      ) : null}
       <div ref={rootRef} data-ui-catalog className="space-y-4">
         {capture ? null : (
           <SandboxBar
             search={search}
             onSearchChange={onSearchChange}
             barRef={barRef}
+            tweakerOpen={tweakerOpen}
+            tweakCount={tweakCount}
+            onToggleTweaker={() => setTweakerOpen((open) => !open)}
           />
         )}
         <div
           className={cn(
             "grid min-w-0 gap-6",
-            !capture && "lg:grid-cols-[11rem_minmax(0,1fr)]",
+            !capture &&
+              (tweakerOpen
+                ? "lg:grid-cols-[11rem_minmax(0,1fr)] xl:grid-cols-[11rem_minmax(0,1fr)_20rem]"
+                : "lg:grid-cols-[11rem_minmax(0,1fr)]"),
           )}
         >
           {capture ? null : (
@@ -203,43 +263,24 @@ export function UiCatalogPage({
               }
             />
           )}
-          <TableDensityOverrideContext value={densityOverride}>
-            <ColorSchemeOverrideProvider value={canvasTheme}>
-              <div
-                data-testid="ui-catalog-canvas"
-                data-theme={canvasTheme ?? undefined}
-                data-table-density={dense ? "dense" : undefined}
-                className={cn(
-                  "min-w-0 space-y-7 bg-background text-foreground",
-                  canvasTheme && "rounded-sheet border border-border p-3",
-                )}
-              >
-                {layers.map((layer) => (
-                  <LayerSection
-                    key={layer.id}
-                    layer={layer.id}
-                    label={layer.label}
-                    blurb={layer.blurb}
-                    specimens={visible.filter(
-                      (specimen) => specimen.layer === layer.id,
-                    )}
-                    split={theme === "split"}
-                  />
-                ))}
-                {layers.length === 0 && view !== "audit" ? (
-                  <EmptyState size="page" description="Try a shorter search.">
-                    No components match “{search.q}”.
-                  </EmptyState>
-                ) : null}
-                {showAudit ? (
-                  <CompletenessTable
-                    query={needle}
-                    onJumpToSpecimen={jumpToSpecimen}
-                  />
-                ) : null}
-              </div>
-            </ColorSchemeOverrideProvider>
-          </TableDensityOverrideContext>
+          <CatalogCanvas
+            canvasTheme={canvasTheme}
+            dense={dense}
+            densityOverride={densityOverride}
+            layers={layers}
+            visible={visible}
+            split={theme === "split"}
+            showAudit={showAudit}
+            needle={needle}
+            onJumpToSpecimen={jumpToSpecimen}
+          />
+          {!capture && tweakerOpen ? (
+            <TokenTweaker
+              tweaks={tweaks}
+              onChange={setTweaks}
+              onClose={() => setTweakerOpen(false)}
+            />
+          ) : null}
         </div>
         {capture ? (
           <Button
@@ -255,6 +296,72 @@ export function UiCatalogPage({
     </SandboxProvider>
   );
 }
+
+/**
+ * Memoized so live CSS-variable tweaks in `TokenTweaker` update styles at 60fps
+ * without re-rendering every specimen subtree.
+ */
+const CatalogCanvas = memo(function CatalogCanvas({
+  canvasTheme,
+  dense,
+  densityOverride,
+  layers,
+  visible,
+  split,
+  showAudit,
+  needle,
+  onJumpToSpecimen,
+}: {
+  canvasTheme: "light" | "dark" | null;
+  dense: boolean;
+  densityOverride: TableDensityOverride;
+  layers: readonly (typeof UI_CATALOG_LAYERS)[number][];
+  visible: readonly UiSpecimenMeta[];
+  split: boolean;
+  showAudit: boolean;
+  needle: string;
+  onJumpToSpecimen: (specimenId: string) => void;
+}) {
+  return (
+    <TableDensityOverrideContext value={densityOverride}>
+      <ColorSchemeOverrideProvider value={canvasTheme}>
+        <div
+          data-testid="ui-catalog-canvas"
+          data-theme={canvasTheme ?? undefined}
+          data-table-density={dense ? "dense" : undefined}
+          className={cn(
+            "min-w-0 space-y-7 bg-background text-foreground",
+            canvasTheme && "rounded-sheet border border-border p-3",
+          )}
+        >
+          {layers.map((layer) => (
+            <LayerSection
+              key={layer.id}
+              layer={layer.id}
+              label={layer.label}
+              blurb={layer.blurb}
+              specimens={visible.filter(
+                (specimen) => specimen.layer === layer.id,
+              )}
+              split={split}
+            />
+          ))}
+          {layers.length === 0 && !showAudit ? (
+            <EmptyState size="page" description="Try a shorter search.">
+              No components match “{needle}”.
+            </EmptyState>
+          ) : null}
+          {showAudit ? (
+            <CompletenessTable
+              query={needle}
+              onJumpToSpecimen={onJumpToSpecimen}
+            />
+          ) : null}
+        </div>
+      </ColorSchemeOverrideProvider>
+    </TableDensityOverrideContext>
+  );
+});
 
 function LayerSection({
   layer,
@@ -298,7 +405,9 @@ function SpecimenCard({
   const render = RENDERERS[specimen.id];
   const body = (
     <SpecimenBoundary key={stress ? "worst" : "normal"} title={specimen.title}>
-      {createElement(render)}
+      <Suspense fallback={<div data-ui-catalog-suspending={specimen.id} />}>
+        {createElement(render)}
+      </Suspense>
     </SpecimenBoundary>
   );
   const titleId = `${specimenAnchor(specimen.id)}-title`;
@@ -321,20 +430,23 @@ function SpecimenCard({
             Overlay
           </Badge>
         ) : null}
-        {specimen.files.length > 0 ? (
+        {specimen.files.length > 0 ||
+        (specimen.sourceFiles && specimen.sourceFiles.length > 0) ? (
           <ul
             aria-label="Source files"
             className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 font-mono text-2xs text-muted-foreground sm:ml-auto"
           >
-            {specimen.files.map((file) => (
-              <li
-                key={file}
-                data-specimen-file={file}
-                className="min-w-0 [overflow-wrap:anywhere]"
-              >
-                {file}
-              </li>
-            ))}
+            {[...specimen.files, ...(specimen.sourceFiles ?? [])].map(
+              (file) => (
+                <li
+                  key={file}
+                  data-specimen-file={file}
+                  className="min-w-0 [overflow-wrap:anywhere]"
+                >
+                  {file}
+                </li>
+              ),
+            )}
           </ul>
         ) : null}
         {specimen.note ? (

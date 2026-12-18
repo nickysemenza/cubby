@@ -1,5 +1,4 @@
 import type { Amount } from "@cubby/schemas/codec";
-import type { SectionIngredientOut } from "@cubby/schemas/recipe";
 import type { RecipeYield, YieldAmount } from "@cubby/schemas/recipe-shared";
 import { match } from "ts-pattern";
 
@@ -26,10 +25,21 @@ export type ScaleAnchor =
   | { type: "totalWeight"; grams: number }
   | { type: "ingredient"; rowId: string; newValue: number };
 
+type ScalableRecipeLine = {
+  readonly id: string;
+  readonly amounts: readonly Amount[];
+};
+
+type ScalableRecipe = {
+  readonly sections: readonly {
+    readonly ingredients: readonly ScalableRecipeLine[];
+  }[];
+};
+
 const findRow = (
-  recipe: RecipeOut,
+  recipe: ScalableRecipe,
   rowId: string,
-): SectionIngredientOut | undefined => {
+): ScalableRecipeLine | undefined => {
   for (const section of recipe.sections) {
     const found = section.ingredients.find((i) => i.id === rowId);
     if (found) return found;
@@ -46,7 +56,7 @@ const findRow = (
  */
 export const resolveScaleFactor = (
   anchor: ScaleAnchor,
-  recipe: RecipeOut,
+  recipe: ScalableRecipe,
   totals: CalculateTotalsResult | null,
   currentFactor: number,
 ): number =>

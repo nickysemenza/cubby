@@ -47,11 +47,21 @@ it("draws every specimen, then holds up side-by-side, worst-case and 28px densit
       render(<Host />, { wrapper: harness.wrapper });
     });
 
-    const canvas = await screen.findByTestId("ui-catalog-canvas");
+    const canvas = await screen
+      .findByTestId("ui-catalog-canvas")
+      .catch((cause) => {
+        if (errors.length > 0) {
+          throw new Error(
+            `Catalog failed to mount; captured errors: ${JSON.stringify(errors, null, 2)}`,
+            { cause },
+          );
+        }
+        throw cause;
+      });
     const cards = canvas.querySelectorAll("[data-specimen]");
     expect(cards).toHaveLength(UI_SPECIMENS.length);
     for (const specimen of UI_SPECIMENS) {
-      for (const file of specimen.files) {
+      for (const file of [...specimen.files, ...(specimen.sourceFiles ?? [])]) {
         expect(
           canvas.querySelector(`[data-specimen-file="${file}"]`),
         ).not.toBeNull();
@@ -105,6 +115,34 @@ it("draws every specimen, then holds up side-by-side, worst-case and 28px densit
         `${node.getAttribute("data-ui-catalog-error")}: ${node.textContent}`,
     );
     expect(failed).toEqual([]);
+
+    // Exercise the live token tweaker drawer: apply an override and reset it.
+    await userEvent.click(bar.getByRole("button", { name: /Tokens/i }));
+    const tweaker = await screen.findByTestId("ui-catalog-token-tweaker");
+    const canvasLightHex = within(tweaker).getByRole("textbox", {
+      name: "canvas light hex",
+    });
+    await userEvent.clear(canvasLightHex);
+    await userEvent.type(canvasLightHex, "eef4e8");
+    await waitFor(() => {
+      const styleTag = document.querySelector(
+        "style[data-ui-catalog-token-overrides]",
+      );
+      expect(styleTag?.textContent).toContain("--brand-canvas: #eef4e8;");
+    });
+    await userEvent.click(
+      within(tweaker).getByRole("button", {
+        name: "Reset all token overrides",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        document.querySelector("style[data-ui-catalog-token-overrides]"),
+      ).toBeNull();
+    });
+    await userEvent.click(
+      within(tweaker).getByRole("button", { name: "Close token tweaker" }),
+    );
 
     // Let late effects, lazy charts and rejected loaders surface before judging.
     await new Promise((resolve) => setTimeout(resolve, 500));

@@ -58,7 +58,7 @@ Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event g
 
 ### Kitchen Sink
 
-Open **System → UI** (`/system/ui`) to browse the web component catalog. **Examples** uses synthetic records and local state. Reset restores the samples. Examples inherit the same colors and spacing as the app. Use the layer links or search by component name or file. The URL preserves theme, table density, stress data, reduced motion and capture settings.
+Open **System → UI** (`/system/ui`) to browse the web component catalog across the six `src/ui/` layers plus **Entity chrome** (`src/entity/`) and **Domain widgets** (`src/domains/*/ui/`). **Examples** uses synthetic records and local state. Reset restores the samples. Examples inherit the same colors and spacing as the app. Use the layer links or search by component name or file. The URL preserves theme, table density, stress data, reduced motion and capture settings, and the **Tokens** drawer lets you tweak `--brand-*` colors, radii, spacing and motion live in memory (with **Copy CSS** / **Copy diff**).
 
 When adding a component under `src/ui/`, register its file in `src/domains/system/ui/ui-catalog/catalog.ts` and render it in the corresponding `layer-*.tsx`. For a file with nothing to render, add its path and reason to `NON_VISUAL_UI_FILES`. **Completeness** links files to their examples. The completeness unit test rejects missing, stale and duplicate entries. The Chromium preview test renders the whole catalog and exercises both themes, worst-case data and dense rows.
 

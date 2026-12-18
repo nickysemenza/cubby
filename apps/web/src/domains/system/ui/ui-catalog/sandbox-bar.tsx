@@ -10,9 +10,11 @@ import {
 import { formatCount } from "~/lib/number-format";
 import { Picker } from "~/ui/forms/picker";
 import { SearchField } from "~/ui/forms/search-field";
+import { AppearanceIcon } from "~/ui/icons/appearance.gen";
 import { MaximizeIcon } from "~/ui/icons/maximize.gen";
 import { OptionsIcon } from "~/ui/icons/options.gen";
 import { PauseIcon } from "~/ui/icons/pause.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 
 import { UI_CATALOG_LAYERS } from "./catalog";
@@ -57,10 +59,16 @@ export function SandboxBar({
   search,
   onSearchChange,
   barRef,
+  tweakerOpen = false,
+  tweakCount = 0,
+  onToggleTweaker,
 }: {
   search: UiCatalogSearch;
   onSearchChange: Patch;
   barRef?: Ref<HTMLDivElement>;
+  tweakerOpen?: boolean;
+  tweakCount?: number;
+  onToggleTweaker?: () => void;
 }) {
   const controlsId = useId();
   const [open, setOpen] = useState(false);
@@ -149,6 +157,28 @@ export function SandboxBar({
             <PauseIcon />
             <span className="md:max-2xl:sr-only">Reduce motion</span>
           </Button>
+          {onToggleTweaker ? (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-pressed={tweakerOpen}
+              className="aria-pressed:bg-well"
+              title="Live token tweaker"
+              onClick={onToggleTweaker}
+            >
+              <AppearanceIcon />
+              <span>Tokens</span>
+              {tweakCount > 0 ? (
+                <Badge
+                  variant="signal"
+                  size="xs"
+                  className="font-mono tabular-nums"
+                >
+                  {formatCount(tweakCount)}
+                </Badge>
+              ) : null}
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"

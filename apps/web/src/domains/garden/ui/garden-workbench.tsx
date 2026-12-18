@@ -521,16 +521,7 @@ function PlanView({
   );
 }
 
-export function GardenWorkbench({
-  mode,
-  year,
-  crop,
-  location,
-  onModeChange,
-  onYearChange,
-  onCropChange,
-  onLocationChange,
-}: {
+interface GardenWorkbenchProps {
   mode: GardenMode;
   year: number;
   crop?: GardenCropKey;
@@ -539,14 +530,86 @@ export function GardenWorkbench({
   onYearChange: (year: number) => void;
   onCropChange: (crop?: GardenCropKey) => void;
   onLocationChange: (location?: string) => void;
-}) {
-  const planActive = mode === "plan";
-  const plantings = useAllEntityRecords("planting", undefined, {
-    enabled: planActive,
-  });
-  const plants = useAllEntityRecords("plant", undefined, {
-    enabled: planActive,
-  });
+}
+
+function GardenToolbar({
+  mode,
+  year,
+  crop,
+  onModeChange,
+  onYearChange,
+  onCropChange,
+  extra,
+}: Pick<
+  GardenWorkbenchProps,
+  "mode" | "year" | "crop" | "onModeChange" | "onYearChange" | "onCropChange"
+> & { extra?: ReactNode }) {
+  const yearOptions = useMemo(
+    (): PickerOption[] =>
+      Array.from({ length: 7 }, (_, index) => year - 3 + index)
+        .filter((choice) => choice >= 2000 && choice <= 2100)
+        .map((choice) => ({ value: String(choice), label: String(choice) })),
+    [year],
+  );
+  return (
+    <Toolbar
+      label="Garden workbench"
+      className="border-b border-border pb-2.5"
+      start={
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+          <Picker
+            mode="segmented"
+            label="Switch view"
+            options={modes}
+            value={mode}
+            onValueChange={(next) => {
+              const choice = modes.find((option) => option.value === next);
+              if (choice) onModeChange(choice.value);
+            }}
+            iconOnlyOnPhone
+          />
+          <ToolbarField label="Year" className="w-32 shrink-0">
+            <Picker
+              mode="choose"
+              label="Year"
+              options={yearOptions}
+              value={String(year)}
+              onValueChange={(next) => {
+                if (next) onYearChange(Number(next));
+              }}
+            />
+          </ToolbarField>
+          <ToolbarField label="Crop" className="min-w-36 flex-1 sm:max-w-60">
+            <Picker
+              label="Crop"
+              options={CROP_OPTIONS}
+              value={crop ?? ""}
+              onValueChange={(next) => {
+                const parsed = gardenCropKey.safeParse(next);
+                onCropChange(parsed.success ? parsed.data : undefined);
+              }}
+            />
+          </ToolbarField>
+          {extra}
+        </div>
+      }
+    />
+  );
+}
+
+/** Plan mode alone needs live planting/plant metadata and records. */
+function GardenPlanWorkbench({
+  mode,
+  year,
+  crop,
+  location,
+  onModeChange,
+  onYearChange,
+  onCropChange,
+  onLocationChange,
+}: GardenWorkbenchProps) {
+  const plantings = useAllEntityRecords("planting");
+  const plants = useAllEntityRecords("plant");
   const locationOptions = useMemo((): PickerOption[] => {
     // Location ids are record codes and never shown; a nameless or unloaded
     // location reads as a generic label instead.
@@ -567,90 +630,63 @@ export function GardenWorkbench({
         .map(([id, name]) => ({ value: id, label: name })),
     ];
   }, [location, plantings.records]);
-  const yearOptions = useMemo(
-    (): PickerOption[] =>
-      Array.from({ length: 7 }, (_, index) => year - 3 + index)
-        .filter((choice) => choice >= 2000 && choice <= 2100)
-        .map((choice) => ({ value: String(choice), label: String(choice) })),
-    [year],
-  );
 
   return (
     <Stack gap="lg" className="max-md:px-2">
-      <Toolbar
-        label="Garden workbench"
-        className="border-b border-border pb-2.5"
-        start={
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+      <GardenToolbar
+        mode={mode}
+        year={year}
+        crop={crop}
+        onModeChange={onModeChange}
+        onYearChange={onYearChange}
+        onCropChange={onCropChange}
+        extra={
+          <ToolbarField
+            label="Location"
+            className="min-w-52 flex-1 sm:max-w-64"
+          >
             <Picker
-              mode="segmented"
-              label="Switch view"
-              options={modes}
-              value={mode}
-              onValueChange={(next) => {
-                const choice = modes.find((option) => option.value === next);
-                if (choice) onModeChange(choice.value);
-              }}
-              iconOnlyOnPhone
+              label="Current location"
+              options={locationOptions}
+              value={location ?? ""}
+              onValueChange={(next) => onLocationChange(next || undefined)}
             />
-            <ToolbarField label="Year" className="w-32 shrink-0">
-              <Picker
-                mode="choose"
-                label="Year"
-                options={yearOptions}
-                value={String(year)}
-                onValueChange={(next) => {
-                  if (next) onYearChange(Number(next));
-                }}
-              />
-            </ToolbarField>
-            <ToolbarField label="Crop" className="min-w-36 flex-1 sm:max-w-60">
-              <Picker
-                label="Crop"
-                options={CROP_OPTIONS}
-                value={crop ?? ""}
-                onValueChange={(next) => {
-                  const parsed = gardenCropKey.safeParse(next);
-                  onCropChange(parsed.success ? parsed.data : undefined);
-                }}
-              />
-            </ToolbarField>
-            {/* Location only narrows recorded plantings, so it appears with
-                the Plan view instead of resting disabled beside the others. */}
-            {planActive && (
-              <ToolbarField
-                label="Location"
-                className="min-w-52 flex-1 sm:max-w-64"
-              >
-                <Picker
-                  label="Current location"
-                  options={locationOptions}
-                  value={location ?? ""}
-                  onValueChange={(next) => onLocationChange(next || undefined)}
-                />
-              </ToolbarField>
-            )}
-          </div>
+          </ToolbarField>
         }
       />
-      {mode === "timing" ? (
+      <PlanView
+        year={year}
+        crop={crop}
+        location={location}
+        plantings={plantings}
+        plants={plants}
+        onCropChange={onCropChange}
+        onLocationChange={onLocationChange}
+      />
+    </Stack>
+  );
+}
+
+export function GardenWorkbench(props: GardenWorkbenchProps) {
+  if (props.mode === "plan") return <GardenPlanWorkbench {...props} />;
+  return (
+    <Stack gap="lg" className="max-md:px-2">
+      <GardenToolbar
+        mode={props.mode}
+        year={props.year}
+        crop={props.crop}
+        onModeChange={props.onModeChange}
+        onYearChange={props.onYearChange}
+        onCropChange={props.onCropChange}
+      />
+      {props.mode === "timing" ? (
         <TimingView
-          year={year}
-          crop={crop}
-          onOpenPractice={() => onModeChange("practice")}
+          year={props.year}
+          crop={props.crop}
+          onOpenPractice={() => props.onModeChange("practice")}
         />
-      ) : mode === "practice" ? (
-        <PracticeView crop={crop} />
       ) : (
-        <PlanView
-          year={year}
-          crop={crop}
-          location={location}
-          plantings={plantings}
-          plants={plants}
-          onCropChange={onCropChange}
-          onLocationChange={onLocationChange}
-        />
+        <PracticeView crop={props.crop} />
       )}
     </Stack>
   );
