@@ -102,6 +102,32 @@ statement amount's sign.
 is exactly one allocation, NULL for a split. NULL there means "not exactly one
 purchase", never "unsettled" — read `allocations` for the general case.
 
+## One Purchase, several card charges (airlines and travel)
+
+Airlines routinely bill a single multi-passenger reservation as separate card
+charges — one posted charge per ticketed passenger (often identical dollar
+amounts on the same day) plus separate charges for seats, bags, or pet fees —
+even though the confirmation Email shows one combined booking total. Automatic
+single-lump matching will not absorb a multi-charge split, leaving both the
+itemized confirmation Purchase and N generic bank-lump Purchases live
+(double-counting the trip).
+
+Before folding multiple equal-amount charges into one booking Purchase, verify
+they are genuinely distinct tickets rather than bank-feed duplicates:
+
+1. Check `SourceTransactionRecord` for distinct provider/statement transaction
+   IDs and `status = posted` on each `FinancialTransaction`.
+2. Confirm on the itinerary or eTicket receipt that each equal-amount charge
+   corresponds to its own passenger and distinct eTicket number (for example,
+   two consecutive eTicket numbers at `$250.00` each plus a `$40.00` seat fee
+   summing to `$540.00`).
+3. Watch for travel-portal / OTA bookings (such as a card-issuer travel portal
+   confirmation whose statement charges post under the operating airline's
+   merchant name): allocate each posted airline charge onto the single
+   itemized booking Purchase with `confirmsMerchant: false`, then soft-delete
+   the redundant single-line bank-lump Expenses and Purchases so the booking
+   reconciles once (`sum(allocations) == booking total`).
+
 ## Financial evidence intake
 
 Use [financial-evidence-import](../../financial-evidence-import/SKILL.md) for
