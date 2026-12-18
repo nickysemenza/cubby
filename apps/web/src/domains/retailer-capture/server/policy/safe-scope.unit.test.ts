@@ -38,6 +38,10 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/orders/view?id=https%3A%2F%2Fother.test",
     "https://shop.example.test/history?page=2&Page=4",
     "https://shop.example.test/history?page=next",
+    "https://shop.example.test/detail?purchaseOrderId=ABC-123",
+    "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=ABC-123&orderId=SYN-999",
+    "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=cancel-123",
+    "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=ABC%26123",
     "https://shop.example.test/history?page=0",
     "https://shop.example.test/history?page=2%26action%3Dcancel",
     "https://shop.example.test/history?id=1&id=2",
@@ -58,6 +62,7 @@ describe("safe page URL verifier", () => {
     "https://shop.example.test/history/payments",
     "https://shop.example.test/orders/edition",
     "https://shop.example.test/history?page=22",
+    "https://shop.example.test/detail?orderId=SYN-123&purchaseOrderId=ABC-123",
   ])("keeps %s", (url) => {
     expect(verifiedPageUrl(url)).toBe(url);
   });

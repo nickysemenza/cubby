@@ -74,6 +74,12 @@ Pi can request read-only browser commands for an active investigation
 scoped to a Purchase, Vendor Account or Product. A read needs an authorized
 starting URL. A reread needs a starting URL or a page already visited in the
 Run. A follow needs a verified link from an earlier observation in that Run.
+During a commanded read, Capture can pair an order with a detail link on
+a subdomain of the requested site when the link's order ID matches the
+number printed on the same card. It keeps both identifiers when the link
+also carries a purchase order ID. This does not enroll a sign-in or expand
+automatic order checks.
+
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
 permission, deny policy and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to

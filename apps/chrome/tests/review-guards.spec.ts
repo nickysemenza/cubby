@@ -121,6 +121,15 @@ test("observed marketplace links stay on the exact origin without granting store
     detail + "%252Fcancel",
   ])
     expect(safeOrderDetailUrl(url, list, [], "observed"), url).toBe(false);
+  expect(
+    safeOrderDetailUrl(
+      "https://tenant.shop.app/detail?orderId=SYN-1",
+      list,
+      [],
+      "observed",
+      "SYN-1",
+    ),
+  ).toBe(false);
   const storage = "https://s3.example.com/orders";
   expect(safeOrderDetailUrl(storage, storage, [], "observed")).toBe(false);
 });

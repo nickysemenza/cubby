@@ -10,6 +10,7 @@ const READ_ONLY_PARAMS: ReadonlySet<string> = new Set([
   "page",
   "id",
   "orderid",
+  "purchaseorderid",
   "order_id",
   "ordernumber",
   "order_number",
@@ -96,6 +97,22 @@ export function verifiedPageUrl(value: string): string | null {
   // with U+FFFD, so invalid escapes are always refused.
   const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
   if (rawQuery) {
+    // A secondary purchase reference is meaningful only alongside the
+    // order identifier. Keep the pair intact or refuse the whole URL.
+    if (
+      [...url.searchParams.keys()].some(
+        (key) => key.toLowerCase() === "purchaseorderid",
+      )
+    ) {
+      if (
+        url.searchParams.size !== 2 ||
+        !["orderId", "purchaseOrderId"].every((key) => {
+          const id = url.searchParams.get(key);
+          return id && /^[a-z0-9-]{3,23}$/iu.test(id) && /\d/u.test(id);
+        })
+      )
+        return null;
+    }
     const seen = new Set<string>();
     for (const pair of rawQuery.split("&")) {
       const eq = pair.indexOf("=");
