@@ -13,6 +13,11 @@ import {
   purchaseRepairContextMcpResult,
   repairContextRequest,
 } from "@cubby/schemas/purchase-agent-services";
+import {
+  commitPurchaseImportInput,
+  commitPurchaseImportOut,
+  preparePurchaseImportOut,
+} from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
@@ -437,6 +442,106 @@ export function mailAttemptOutcome(
   return mailWriterOutcome({ result, stage });
 }
 
+// A single Mail preparation already fixes the order. Keep the canonical
+// commit contract for explicit order IDs, nested writers and multi-order work.
+const commitFields = commitPurchaseImportInput.shape;
+const lineDecisions = z.strictObject({
+  prepareOperationId: commitFields.prepareOperationId,
+  defaultTrade: commitFields.defaultTrade,
+  resolutions: z
+    .array(
+      commitFields.resolutions.element.omit({ stableOrderId: true }).strict(),
+    )
+    .min(1)
+    .max(500),
+});
+// Read only the keys needed for binding, without copying candidate payloads.
+const prepared = preparePurchaseImportOut.shape;
+const preparedOrder = prepared.orders.element.shape;
+const receiptKeys = z.object({
+  state: z.literal("completed"),
+  kind: z.literal("prepare_purchase_import"),
+  runId: prepared.runId,
+  operationId: prepared.operationId,
+  result: z.object({
+    runId: prepared.runId,
+    operationId: prepared.operationId,
+    orders: z.tuple([
+      z.object({
+        stableOrderId: preparedOrder.stableOrderId,
+        source: z.object({ kind: z.literal("mail_message") }),
+        lines: z.array(
+          preparedOrder.lines.element.pick({
+            stableLineId: true,
+            requiresProductResolution: true,
+          }),
+        ),
+      }),
+    ]),
+  }),
+});
+
+async function bindLineDecisions(
+  invoke: ReturnType<typeof runMcpClient>,
+  stamped: JsonObject,
+  signal?: AbortSignal,
+) {
+  const parsed = lineDecisions.safeParse(stamped.input);
+  if (!parsed.success) return;
+  const { prepareOperationId, resolutions } = parsed.data;
+  const execution = z
+    .object({
+      runId: z.string(),
+      generation: z.string(),
+      operationId: z.string(),
+    })
+    .parse(stamped._runExecution);
+  const receipt = await invoke(
+    "purchase_import_read",
+    {
+      action: "operation_status",
+      input: {},
+      _runExecution: { ...execution, operationId: prepareOperationId },
+    },
+    signal,
+  );
+  const keys = receiptKeys.safeParse(receipt.structuredContent);
+  if (
+    receipt.isError ||
+    !keys.success ||
+    keys.data.runId !== keys.data.result.runId ||
+    keys.data.operationId !== prepareOperationId ||
+    keys.data.result.operationId !== prepareOperationId
+  )
+    throw Error("Use one completed prepared Mail order from the current Run.");
+  const [order] = keys.data.result.orders;
+  const required = new Set(
+    order.lines
+      .filter((l) => l.requiresProductResolution)
+      .map((l) => l.stableLineId),
+  );
+  if (
+    resolutions.some((r) => !required.delete(r.stableLineId)) ||
+    required.size
+  )
+    throw Error("Supply exactly one decision per required prepared line.");
+  return {
+    runId: keys.data.runId,
+    orderId: order.stableOrderId,
+    operationId: execution.operationId,
+    args: {
+      ...stamped,
+      input: {
+        ...parsed.data,
+        resolutions: resolutions.map((r) => ({
+          ...r,
+          stableOrderId: order.stableOrderId,
+        })),
+      },
+    },
+  };
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -556,9 +661,16 @@ export function cubbyMcpExtension(
             runId,
           );
           const mcpStartMs = Date.now();
+          const bound =
+            runId &&
+            !script &&
+            tool.name === "purchase_import" &&
+            args.action === "commit"
+              ? await bindLineDecisions(invoke, stamped, context.abortSignal)
+              : undefined;
           const response = await invoke(
             tool.name,
-            stamped,
+            bound?.args ?? stamped,
             context.abortSignal,
           );
           const mcpEndMs = Date.now();
@@ -591,13 +703,24 @@ export function cubbyMcpExtension(
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
-          if (
-            !runId ||
-            result.isError ||
-            tool.name !== "purchase_import" ||
-            args.action !== "mail_resolve"
-          )
+          if (!runId || result.isError || tool.name !== "purchase_import")
             return result;
+          if (args.action !== "mail_resolve") {
+            if (!bound) return result;
+            const commit = commitPurchaseImportOut.safeParse(
+              response.structuredContent,
+            );
+            if (
+              !commit.success ||
+              commit.data.runId !== bound.runId ||
+              commit.data.operationId !== bound.operationId ||
+              commit.data.items.length !== 1 ||
+              commit.data.items[0]?.stableOrderId !== bound.orderId ||
+              commit.data.items[0].outcome === "conflict" ||
+              !commit.data.items[0].purchaseId
+            )
+              return result;
+          }
           const next = await api.executeTool(
             CLAIM_IMPORT_WORK_TOOL,
             {},

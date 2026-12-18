@@ -253,6 +253,10 @@ const syntheticOwnOrder = {
     ],
   },
 };
+const deferredOrder = {
+  ...syntheticOwnOrder,
+  subject: "Synthetic Shop order SYN-1001 requires Product decisions",
+};
 // No order keyword precedes the ID. The sender supplies the same token in
 // the hidden preview and visible receipt. Keep the indexed order case too.
 const citedIdQuote = "Your purchase · SYN-1001";
@@ -406,6 +410,7 @@ const synthetic = [
   parcelCase,
   citedOrder,
   ...(subscription ? [hostedReceipt] : []),
+  ...(scripted ? [deferredOrder] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -772,7 +777,8 @@ describe("isolated Mail coordinator replay", () => {
                 if (
                   !inputUrl &&
                   (sample.subject === citedOrder.subject ||
-                    sample.subject === syntheticOwnOrder.subject) &&
+                    sample.subject === syntheticOwnOrder.subject ||
+                    sample.subject === deferredOrder.subject) &&
                   status === "completed"
                 ) {
                   const db = getDb(ctx.db);
@@ -1013,6 +1019,32 @@ describe("isolated Mail coordinator replay", () => {
             });
           let observedOutcome: z.infer<typeof mailImportOutcome> | null = null;
           if (scripted) {
+            const deferProducts = sample.subject === deferredOrder.subject;
+            const afterExtraction: ScriptStep[] = deferProducts
+              ? [
+                  { check: "extract", includes: '"needs_resolution"' },
+                  {
+                    call: "decide",
+                    tool: "mcp__cubby__purchase_import",
+                    args: {
+                      action: "commit",
+                      input: {
+                        prepareOperationId: from(
+                          "extract",
+                          "preparation.operationId",
+                        ),
+                        resolutions: ["line-1", "line-2"].map(
+                          (stableLineId) => ({
+                            stableLineId,
+                            resolution: { kind: "new" },
+                          }),
+                        ),
+                      },
+                    },
+                  },
+                  { check: "decide", includes: '"nextWork":{"kind":"none"}' },
+                ]
+              : [{ check: "extract", includes: '"nextWork":{"kind":"none"}' }];
             const scenario = await startScenarioHarness(
               ctx.databaseUrl,
               {
@@ -1092,12 +1124,17 @@ describe("isolated Mail coordinator replay", () => {
                                 payments: [],
                               },
                             },
-                            products: [{ kind: "new" }, { kind: "new" }, null],
+                            ...(deferProducts
+                              ? {}
+                              : {
+                                  products: [
+                                    { kind: "new" },
+                                    { kind: "new" },
+                                    null,
+                                  ],
+                                }),
                           }),
-                          {
-                            check: "extract",
-                            includes: '"nextWork":{"kind":"none"}',
-                          },
+                          ...afterExtraction,
                         ]
                       : [call("claim", "claim_next_import_work")],
                 // Each handoff resets the transcript. Use the current claim to
@@ -1223,7 +1260,10 @@ describe("isolated Mail coordinator replay", () => {
                     reads[0]?.checksum !== reads[1]?.checksum
                   )
                     throw new Error(
-                      "The initial and repeated claims must agree on the original Email and checksum",
+                      "The initial and repeated claims must agree on the original Email and checksum. Reads: " +
+                        reads.length +
+                        " claims: " +
+                        claims.length,
                     );
                 }
                 const empty = z.strictObject({ kind: z.literal("none") });

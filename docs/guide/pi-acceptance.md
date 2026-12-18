@@ -431,3 +431,18 @@ Two local workerd trials per case measured 82.4 MiB retained for 80
 scripted turns and 82.8 MiB with a local trace sink. Before forced garbage
 collection the corresponding readings were 216.5 and 227.7 MiB. These are
 inspector readings. Production reset causality and peak memory remain open.
+
+### Deferred Product decisions on one receipt
+
+J1, J14 · Scripted Mail case 6 defers two Product decisions and leaves
+the tax line alone. Pi sends the preparation ID once and one choice per
+required line. Verify that the saved Purchase has the printed order ID,
+the sender Vendor and the expected lines. Require one empty claim after
+commit. Multiple orders, duplicate choices and missing decisions must
+stop before the writer. A conflict must leave the Email in place.
+
+With Code Mode available, one subscription-backed Luna replay of case 2
+settled in 11.05 s using one extraction call. The earlier sample took
+30.36 s to settle in three turns. Luna chose the ordinary path, so this
+comparison cannot establish a speedup from deferred decisions. Measure
+receipt reuse on a naturally deferred order before claiming a live gain.
