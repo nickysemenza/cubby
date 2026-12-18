@@ -192,7 +192,7 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
               values: history.map((day) => day.browserMs),
             },
           ].map(({ label, value, cap, format, values }) => (
-            <div key={label} className="grid gap-1.5">
+            <div key={label} className="grid min-w-0 grid-cols-1 gap-1.5">
               <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
                 <span>{label}</span>
                 <span className="font-mono tabular-nums">
