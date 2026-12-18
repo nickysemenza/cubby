@@ -59,9 +59,14 @@ function ToggleGroup({
     const root = rootRef.current;
     if (!root) return;
     const measure = () => {
-      const active = root.querySelector<HTMLElement>(
+      const activeItems = root.querySelectorAll<HTMLElement>(
         '[data-slot="toggle-group-item"][aria-pressed="true"], [data-slot="toggle-group-item"][data-pressed]',
       );
+      if (activeItems.length !== 1) {
+        setIndicator(null);
+        return;
+      }
+      const active = activeItems[0];
       if (!active || active.offsetWidth <= 0) {
         setIndicator(null);
         return;
@@ -77,6 +82,7 @@ function ToggleGroup({
       );
     };
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
