@@ -2062,3 +2062,152 @@ test("switching history cannot strand a claim or an active account read", async 
     await harness.cleanup();
   }
 });
+
+test("scheduled poll drains multiple automatic parcels before recording lastTracking", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const targets = [
+      {
+        kind: "carrier_tracking" as const,
+        carrier: "usps" as const,
+        trackingNumber: "9400000000000000000000",
+      },
+      {
+        kind: "carrier_tracking" as const,
+        carrier: "ups" as const,
+        trackingNumber: "1Z0000000000000000",
+      },
+    ];
+    for (const target of targets) {
+      const url = browserEvidenceDestination(target)!.href;
+      await harness.context.route(
+        (candidate) => candidate.href === url,
+        (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<title>Tracking</title><main><p data-testid="tracking-number">${target.trackingNumber}</p><p data-testid="tracking-status">Delivered</p></main>`,
+          }),
+      );
+    }
+
+    const page = await connect(harness);
+    await expect
+      .poll(() => harness.mock.callsTo("commands/next").length)
+      .toBeGreaterThan(0);
+
+    const grantId = harness.mock.config.grant.id;
+    const lastTrackingKey = `lastTracking:${grantId}`;
+    const readLastTracking = () =>
+      harness.worker.evaluate(
+        async (key) => (await chrome.storage.local.get(key))[key],
+        lastTrackingKey,
+      );
+
+    await page.locator("#tracking-sites summary").click();
+    await page.getByRole("checkbox", { name: "USPS" }).check();
+    await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(
+          async (key) => (await chrome.storage.local.get(key))[key],
+          `parcelReview:${grantId}`,
+        ),
+      )
+      .toEqual(expect.arrayContaining(["usps", "ups"]));
+    await page.close();
+    expect(await readLastTracking()).toBeUndefined();
+
+    const claims: BrowserEvidenceClaim[] = targets.map((target, index) => ({
+      automatic: true as const,
+      run: (index === 0
+        ? "RUN-AAAA"
+        : "RUN-BBBB") as BrowserEvidenceClaim["run"],
+      lease: crypto.randomUUID(),
+      expiresAt: new Date(Date.now() + 90_000).toISOString(),
+      target,
+    }));
+    const claimRequests: Array<{
+      pendingOnly: boolean;
+      carriers: string[] | undefined;
+      offered: string | null;
+      lastTrackingBefore: unknown;
+    }> = [];
+    const reports: Array<{ run: string; trackingNumber: string }> = [];
+    const lastTrackingAtReport: unknown[] = [];
+
+    harness.mock.setEvidence(async (request) => {
+      switch (request.action) {
+        case "claim": {
+          const lastTrackingBefore = await readLastTracking();
+          const pendingOnly = request.pendingOnly === true;
+          const next =
+            !pendingOnly &&
+            claims[0] &&
+            claims[0].target.kind === "carrier_tracking" &&
+            request.carriers?.includes(claims[0].target.carrier)
+              ? claims.shift()!
+              : null;
+          claimRequests.push({
+            pendingOnly,
+            carriers: request.carriers,
+            offered: next?.run ?? null,
+            lastTrackingBefore,
+          });
+          return { action: "claim", version: 1, claim: next };
+        }
+        case "check":
+          return { action: "check", version: 1, accepted: true };
+        case "report": {
+          if (request.result.kind === "parcel_page") {
+            reports.push({
+              run: request.run,
+              trackingNumber: request.result.trackingNumber,
+            });
+          }
+          lastTrackingAtReport.push(await readLastTracking());
+          return {
+            action: "report",
+            version: 1,
+            accepted: true,
+            verifiedStatus: "delivered",
+          };
+        }
+        default:
+          throw new Error(`Unexpected evidence action: ${request.action}`);
+      }
+    });
+
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(readLastTracking).toEqual(expect.any(Number));
+    const recordedAt = await readLastTracking();
+
+    expect(reports).toEqual([
+      { run: "RUN-AAAA", trackingNumber: targets[0]!.trackingNumber },
+      { run: "RUN-BBBB", trackingNumber: targets[1]!.trackingNumber },
+    ]);
+    expect(lastTrackingAtReport).toEqual([undefined, undefined]);
+    expect(claimRequests).toEqual(
+      ["RUN-AAAA", "RUN-BBBB", null].map((offered) => ({
+        pendingOnly: false,
+        carriers: expect.arrayContaining(["usps", "ups"]),
+        offered,
+        lastTrackingBefore: undefined,
+      })),
+    );
+
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => claimRequests.length).toBe(4);
+    expect(claimRequests[3]).toEqual({
+      pendingOnly: true,
+      carriers: expect.arrayContaining(["usps", "ups"]),
+      offered: null,
+      lastTrackingBefore: recordedAt,
+    });
+    expect(await readLastTracking()).toBe(recordedAt);
+  } finally {
+    await harness.cleanup();
+  }
+});

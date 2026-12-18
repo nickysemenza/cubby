@@ -3098,8 +3098,9 @@ export async function runAgentCommands(
 
   const lastKey = "lastTracking:" + grantId;
   const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
-  let discoveryDue =
+  const discoveryDue =
     requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
+  let pendingHistory = false;
   let reported = 0;
   let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
 
@@ -3143,7 +3144,7 @@ export async function runAgentCommands(
           checkHistory,
           resumeHistory,
           resumeParcel,
-          discoveryDue,
+          discoveryDue && !pendingHistory,
           i > 0,
         );
         if (slot !== undefined) busyEvidenceSlots.add(slot);
@@ -3179,7 +3180,14 @@ export async function runAgentCommands(
           const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
           if (!evidence.success || evidence.data.action !== "claim") return;
           const claim = evidence.data.claim;
-          if (discover && !resumeParcel && !checkHistory && !claim)
+          // The server returns one lease at a time. A concurrent poll may see
+          // an empty queue while a busy site's next parcel is still hidden.
+          if (
+            discover &&
+            !selectedEvidence &&
+            !claim &&
+            busyEvidenceSlots.size === 1
+          )
             await chrome.storage.local.set({ [lastKey]: Date.now() });
           // A regular poll may already own the continuation. A valid empty
           // reply ends this click without erasing acknowledged page reports.
@@ -3205,7 +3213,7 @@ export async function runAgentCommands(
             res.body,
             selectedEvidence,
           ).finally(() => busyEvidenceSlots.delete(slot));
-          return { kind: "evidence" as const, done, discover, run: claim.run };
+          return { kind: "evidence" as const, done, run: claim.run };
         } finally {
           if (slot !== undefined && !done) busyEvidenceSlots.delete(slot);
         }
@@ -3240,9 +3248,9 @@ export async function runAgentCommands(
       resumeHistory = next.run;
       continue;
     }
-    if (next.discover)
-      await chrome.storage.local.set({ [lastKey]: Date.now() });
-    discoveryDue = false;
+    // Prefer an already approved continuation. Once it finishes, keep a
+    // due sweep open for the next eligible parcel within this poll's budget.
+    pendingHistory = outcome.moreHistory;
   }
   return reported;
 }

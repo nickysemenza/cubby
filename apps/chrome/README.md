@@ -183,6 +183,13 @@ Shipment or financial records. Safari supports clipping and Run commands
 through the Cubby app's native bridge. These order and parcel checks
 require Chrome.
 
+When a scheduled check finds work, Capture checks the next eligible package
+or order after each verified result. It requests pending pages first when
+an order spans several pages. Each scheduled poll handles up to five commands.
+If it reaches that limit, the next scheduled poll can continue. The 15-minute
+discovery interval starts when Cubby reports no more eligible work and no
+other local check is running.
+
 **Check now** asks for eligible work. It can return **No new check started**
 when nothing is available. When a carrier pauses tracking, the Capture
 icon shows **!** unless the current page has its own badge. Open Capture

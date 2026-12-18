@@ -1401,6 +1401,29 @@ describe("browser evidence acquisition", () => {
       verifiedStatus: "in_transit",
     });
     expect(reviews).toBe(1);
+
+    // A verified claim cools down only that parcel. A pending-only poll
+    // cannot discover the next eligible one, even on the same carrier.
+    const nextNumber = "BB123456789US";
+    await parcelFixture(db, buy, carrier, "USPS")([nextNumber], false);
+    const poll = (pendingOnly: boolean) =>
+      handleBrowserEvidence(
+        db,
+        primary,
+        {
+          action: "claim",
+          version,
+          carriers: ["usps"],
+          ...(pendingOnly && { pendingOnly: true as const }),
+        },
+        now,
+        true,
+      );
+    expect(await poll(true)).toMatchObject({ claim: null });
+    expect(await poll(false)).toMatchObject({
+      claim: { target: { trackingNumber: nextNumber } },
+    });
+    expect(await poll(false)).toMatchObject({ claim: null });
   });
 
   it("retains matching carrier evidence without changing shipments or money", async () => {
