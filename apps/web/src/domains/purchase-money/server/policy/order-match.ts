@@ -21,6 +21,7 @@ import {
   opposesSettlementDirection,
   type SettlementDirection,
 } from "~/domains/financial-transaction/server/policy/settlement-direction";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import {
   checkPurchaseMergeSet,
   normalizeOrderKey,
@@ -48,6 +49,8 @@ export function arePurchasersCompatible(
 
 export type BankTxMatchInput = {
   provedPaymentId?: string | null;
+  /** Purchases whose payment evidence independently anchored this charge within `POSTING_WINDOW_DAYS` of a proved `chargedAt` or shipment invoice date. */
+  provedAnchorPurchaseIds?: ReadonlySet<string>;
   id: string;
   vendorId: string;
   kind: FinancialTransactionKind;
@@ -89,8 +92,12 @@ export function matchBankTransactionToPurchases(
     if (candidate.vendorId !== txInput.vendorId) return false;
     if (candidate.lifecycleDisposition === "cancelled") return false;
     if (!candidate.date) return false;
+    const withinOrderWindow =
+      Math.abs(plainDateDaysBetween(candidate.date, txInput.date)) <=
+      windowDays;
     if (
-      Math.abs(plainDateDaysBetween(candidate.date, txInput.date)) > windowDays
+      !withinOrderWindow &&
+      !txInput.provedAnchorPurchaseIds?.has(candidate.id)
     ) {
       return false;
     }
@@ -163,6 +170,8 @@ export type OrderMatchInput = {
   sourceCurrency?: string | null;
   /** Payment tenders on the order (used for split stored-value + card matching). */
   payments?: readonly { tender?: string | null; amount: number }[];
+  /** Independently proved `chargedAt` / shipment invoice dates (`YYYY-MM-DD`) for narrow-window matching of delayed charges. */
+  provedChargeDates?: readonly string[];
   purchaserId: string | null;
   linkedPurchaseId: string | null;
   distinctPurchaseIds: ReadonlySet<string>;
@@ -323,7 +332,17 @@ function candidateMatchesBankLump(
     }
   }
   if (!amountMatches) return false;
-  if (!withinDateWindow(orderInput.date, candidate.date, windowDays)) {
+  const inOrderWindow = withinDateWindow(
+    orderInput.date,
+    candidate.date,
+    windowDays,
+  );
+  const inProvedChargeWindow = Boolean(
+    orderInput.provedChargeDates?.some((anchor) =>
+      withinDateWindow(anchor, candidate.date, POSTING_WINDOW_DAYS),
+    ),
+  );
+  if (!inOrderWindow && !inProvedChargeWindow) {
     return false;
   }
   return arePurchasersCompatible(orderInput.purchaserId, candidate.purchaserId);
@@ -338,7 +357,17 @@ function candidateMatchesItemizedWithoutOrderId(
   if (orderInput.totalMinor === null) return false;
   const candidateTotal = candidate.itemizedTotalMinor ?? candidate.statedTotal;
   if (candidateTotal !== orderInput.totalMinor) return false;
-  if (!withinDateWindow(orderInput.date, candidate.date, windowDays)) {
+  const inOrderWindow = withinDateWindow(
+    orderInput.date,
+    candidate.date,
+    windowDays,
+  );
+  const inProvedChargeWindow = Boolean(
+    orderInput.provedChargeDates?.some((anchor) =>
+      withinDateWindow(anchor, candidate.date, POSTING_WINDOW_DAYS),
+    ),
+  );
+  if (!inOrderWindow && !inProvedChargeWindow) {
     return false;
   }
   return arePurchasersCompatible(orderInput.purchaserId, candidate.purchaserId);

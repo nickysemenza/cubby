@@ -1173,4 +1173,108 @@ describe("stored_value + card-residual bank-lump matching", () => {
       reason: "lines_sum_differs_from_lump_expense",
     });
   });
+
+  it("preserves ±14 day window by default and allows Day 15 only with a proved charge-date anchor", () => {
+    const orderCandidate: BankPurchaseMatchCandidate = {
+      id: "pur-delayed-1",
+      shortcode: "PUR-DLY001",
+      vendorId: VENDOR_ID,
+      date: "2026-09-01",
+      statedTotal: 6_000n,
+      purchaserId: MEMBER_A,
+      lifecycleDisposition: "active",
+      direction: "buy",
+      capacity: {
+        lines: [
+          {
+            costMinor: 6_000n,
+            future: false,
+            economicRole: "vendor",
+            lineKind: "principal",
+            bookingTransactionCode: null,
+          },
+        ],
+        settlements: [],
+      },
+      previouslySettledSameDirectionMinor: 0n,
+    };
+    const baseTx = {
+      id: "tx-delayed",
+      vendorId: VENDOR_ID,
+      kind: "purchase" as const,
+      amountMinor: 6_000n,
+      purchaserId: MEMBER_A,
+      distinctPurchaseIds: new Set<string>(),
+    };
+
+    // Day 14 (2026-09-15) matches within ±14 days without proved anchor.
+    expect(
+      matchBankTransactionToPurchases({ ...baseTx, date: "2026-09-15" }, [
+        orderCandidate,
+      ]).kind,
+    ).toBe("unique");
+    // Day 15 (2026-09-16) is outside ±14 days without proved anchor.
+    expect(
+      matchBankTransactionToPurchases({ ...baseTx, date: "2026-09-16" }, [
+        orderCandidate,
+      ]).kind,
+    ).toBe("none");
+    // Day 15 matches when independently anchored via proved chargedAt / shipment invoice date.
+    expect(
+      matchBankTransactionToPurchases(
+        {
+          ...baseTx,
+          date: "2026-09-16",
+          provedAnchorPurchaseIds: new Set([orderCandidate.id]),
+        },
+        [orderCandidate],
+      ).kind,
+    ).toBe("unique");
+
+    // Order-side bank lump match: Day 15 lump requires provedChargeDates within ±3 days.
+    const day15Lump: OrderPurchaseMatchCandidate = {
+      id: "pur-lump-d15",
+      shortcode: "PUR-LD15",
+      vendorId: VENDOR_ID,
+      vendorAccountId: null,
+      orderId: null,
+      date: "2026-09-16",
+      statedTotal: 6_000n,
+      purchaserId: MEMBER_A,
+      hasItemizedLines: false,
+      isReplaceableLump: true,
+      lumpCostMinor: 6_000n,
+      itemizedTotalMinor: null,
+      settledMinor: 6_000n,
+      allocationTransactionIds: ["tx-d15"],
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor: 6_000n },
+      ],
+    };
+    const orderInput: OrderMatchInput = {
+      vendorId: VENDOR_ID,
+      canonicalOrderId: "SYN-DLY-15",
+      date: "2026-09-01",
+      totalMinor: 6_000n,
+      purchaserId: MEMBER_A,
+      linkedPurchaseId: null,
+      distinctPurchaseIds: new Set(),
+    };
+    expect(matchOrderToExistingPurchases(orderInput, [day15Lump]).kind).toBe(
+      "create_new",
+    );
+    expect(
+      matchOrderToExistingPurchases(
+        { ...orderInput, provedChargeDates: ["2026-09-13"] },
+        [day15Lump],
+      ).kind,
+    ).toBe("enrich_bank_purchase");
+    // Day 16 (+4d past Day 12 anchor) does not match.
+    expect(
+      matchOrderToExistingPurchases(
+        { ...orderInput, provedChargeDates: ["2026-09-13"] },
+        [{ ...day15Lump, date: "2026-09-17" }],
+      ).kind,
+    ).toBe("create_new");
+  });
 });

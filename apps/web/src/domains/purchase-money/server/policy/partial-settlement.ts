@@ -19,6 +19,72 @@ export function statementOrderReference(description: string | null) {
   return refs.size === 1 ? [...refs][0]! : null;
 }
 
+/**
+ * Proved shipment invoice date from non-estimate `vendor_shipped` observations
+ * when all stated ship days agree. Returns null when absent, estimated, or
+ * contradictory.
+ */
+export function shipmentInvoiceDate(
+  candidate: Pick<ExtractedOrderCandidate, "shipments">,
+): Date | null {
+  const shipments = candidate.shipments ?? [];
+  if (shipments.length === 0) return null;
+  const anchors: { day: string; instant: Date }[] = [];
+  for (const shipment of shipments) {
+    for (const obs of shipment.observations ?? []) {
+      if (obs.kind !== "vendor_shipped" || obs.timeBasis === "estimate")
+        continue;
+      if (obs.time.kind === "instant") {
+        const instant = new Date(obs.time.value);
+        if (!Number.isNaN(instant.getTime())) {
+          anchors.push({ day: obs.time.value.slice(0, 10), instant });
+        }
+      } else if (obs.time.kind === "date") {
+        const instant = new Date(`${obs.time.value}T12:00:00.000Z`);
+        if (!Number.isNaN(instant.getTime())) {
+          anchors.push({ day: obs.time.value, instant });
+        }
+      }
+    }
+  }
+  if (anchors.length === 0) return null;
+  const days = new Set(anchors.map((a) => a.day));
+  if (days.size !== 1) return null;
+  return anchors[0]!.instant;
+}
+
+/**
+ * Anchors the narrow payment-proof posting window (`POSTING_WINDOW_DAYS`) to
+ * an independently proved `chargedAt` or shipment invoice date when present,
+ * falling back to the order date otherwise.
+ */
+export function paymentProofAnchor(
+  payment: { chargedAt?: string | Date | null },
+  candidate: Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> | null,
+  fallbackOrderDate: string | null,
+): { date: Date; proved: boolean } | null {
+  if (payment.chargedAt != null) {
+    const instant =
+      payment.chargedAt instanceof Date
+        ? payment.chargedAt
+        : new Date(payment.chargedAt);
+    if (!Number.isNaN(instant.getTime())) {
+      return { date: instant, proved: true };
+    }
+  }
+  if (candidate) {
+    const shippedAt = shipmentInvoiceDate(candidate);
+    if (shippedAt) return { date: shippedAt, proved: true };
+  }
+  if (fallbackOrderDate) {
+    const fallback = new Date(`${fallbackOrderDate}T12:00:00.000Z`);
+    if (!Number.isNaN(fallback.getTime())) {
+      return { date: fallback, proved: false };
+    }
+  }
+  return null;
+}
+
 /** A single priced shipment invoice with its own printed card payment. */
 export function shipmentCharge(candidate: ExtractedOrderCandidate) {
   if (
@@ -36,12 +102,16 @@ export function shipmentCharge(candidate: ExtractedOrderCandidate) {
   const totalRead = settledMoney.safeParse(candidate.printedGrandTotal);
   if (!totalRead.success) return null;
   const amountMinor = moneyToMinor(totalRead.data);
+  const chargedAt = payment.chargedAt
+    ? new Date(payment.chargedAt)
+    : shipmentInvoiceDate(candidate);
   if (
     shipment.purpose !== "incoming" ||
     !tracking ||
     payment.tender !== "card" ||
     !payment.cardLastFour ||
-    !payment.chargedAt ||
+    !chargedAt ||
+    Number.isNaN(chargedAt.getTime()) ||
     amountMinor <= 0n ||
     !settledMoney.safeParse(payment.amount).success ||
     moneyToMinor(payment.amount) !== amountMinor ||
@@ -64,7 +134,7 @@ export function shipmentCharge(candidate: ExtractedOrderCandidate) {
     orderRef: normalizeOrderKey(candidate.orderId),
     payment: {
       amountMinor,
-      chargedAt: new Date(payment.chargedAt),
+      chargedAt,
       cardLastFour: payment.cardLastFour,
       tender: payment.tender,
     },

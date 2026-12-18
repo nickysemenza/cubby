@@ -17,10 +17,17 @@ describe("relatedObservationsWhere", () => {
     // Bound to a Purchase this transaction funds…
     expect(where).toContain('FROM "FinancialTransactionAllocation" allocation');
     expect(where).toContain('allocation."transactionId" = $1');
-    // …or ordered within ±14 days for exactly the charged amount.
+    // …or ordered within ±14 days for exactly the charged amount…
     expect(where).toContain("BETWEEN $2::date - 14 AND $3::date + 14");
     expect(where).toContain("printedGrandTotal");
     expect(where).toContain("= $4::numeric");
+    // …or matching an individual payment leg (anchored to chargedAt / shipment date ±3 days or orderedAt ±14 days).
+    expect(where).toContain("jsonb_array_elements");
+    expect(where).toContain("'payments'");
+    expect(where).toContain("chargedAt");
+    expect(where).toContain("- 3 AND");
+    expect(where).toContain("'shipments'");
+    expect(where).toContain("'observations'");
   });
 
   it("matches only funded Purchases when the charge has no date", () => {
@@ -29,5 +36,6 @@ describe("relatedObservationsWhere", () => {
     );
     expect(where).toContain('FROM "FinancialTransactionAllocation" allocation');
     expect(where).not.toContain("orderedAt");
+    expect(where).not.toContain("'payments'");
   });
 });
