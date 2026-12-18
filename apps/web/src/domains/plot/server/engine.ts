@@ -11,7 +11,7 @@ import {
 } from "@cubby/schemas/plot";
 
 import { archiveMember } from "~/domains/health/server/repo/archive";
-import { AppError } from "~/server/errors/app-error";
+import { AppError, constraintViolation } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { runAiPlotSource } from "./sources/ai";
@@ -196,6 +196,22 @@ export async function executePlotQuery(
         }
       : null;
 
+  // Count plotted values across both windows before any source loads. Grouped
+  // charts reserve space for the rollup, unknown and remaining groups.
+  const windowSize = spine.buckets.length + (compareSpine?.buckets.length ?? 0);
+  const seriesBudget = input.series.reduce((total, request) => {
+    if (request.metric === "health.sleep_stages") return total + 5;
+    return (
+      total +
+      (request.groupBy || request.dimensions ? (request.topN ?? 7) + 3 : 1)
+    );
+  }, 0);
+  if (seriesBudget * windowSize > 100_000) {
+    constraintViolation(
+      "This chart could exceed 100,000 values. Choose a shorter period, fewer groups or a coarser interval.",
+    );
+  }
+
   const warnings: string[] = [];
   const queryCache = new Map<string, Promise<unknown>>();
   const sources: Record<PlotSourceId, PlotSourceRunner> = {
@@ -339,12 +355,8 @@ export async function executePlotQuery(
         trimmedCount: 0,
       };
 
-  // Report truncation unless leading empty trimming proved all data starts
-  // strictly after the truncation boundary.
-  if (
-    spine.truncated &&
-    !(input.trimLeadingEmpty && trimmed.trimmedCount > 0)
-  ) {
+  // Trimming empty buckets cannot establish coverage before the query boundary.
+  if (spine.truncated) {
     const hint =
       input.granularity === "day"
         ? " Switch to Week or Month for earlier history."

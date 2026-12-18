@@ -538,3 +538,28 @@ it("preserves observed zero and reports missing summaries and undefined deltas",
   });
   expect(summarizeSparkline([0, 4]).priorPeriodDeltaPct).toBeNull();
 });
+
+it("budgets grouped values across both periods before loading a source", async () => {
+  const context = {
+    actorContext: { channel: "web" },
+  } as AuthenticatedOperationContext;
+  const loadCoachingOverview = vi.fn();
+  await expect(
+    executePlotQuery(
+      context,
+      {
+        dateFrom: "2021-01-01",
+        dateTo: "2025-12-31",
+        granularity: "day",
+        compare: "previous_period",
+        series: [
+          { metric: "coaching.scale_weight" },
+          { metric: "shipment.count", groupBy: "carrier", topN: 20 },
+          { metric: "expense.spending_net", groupBy: "vendor", topN: 20 },
+        ],
+      },
+      { loadCoachingOverview },
+    ),
+  ).rejects.toThrow("fewer groups");
+  expect(loadCoachingOverview).not.toHaveBeenCalled();
+});
