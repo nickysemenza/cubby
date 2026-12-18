@@ -15,6 +15,7 @@ import {
   hasKnownEstimate,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
+import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
 import { TRADE_LABELS, type Trade } from "@cubby/schemas/project";
 import {
   PROJECT_STATUS_LABELS,
@@ -420,6 +421,16 @@ const calendarKindRegistry = {
       };
     },
   },
+  outing: {
+    card: (item) => ({
+      mark: KIND_ICONS.outing,
+      image: false,
+      money: null,
+      context: join([OUTING_KIND_LABELS[item.outingKind], item.placeName]),
+      detail: item.setCount > 0 ? countLabel(item.setCount, "set") : null,
+      gap: null,
+    }),
+  },
 } satisfies {
   [K in EntityCalendarItemKind]: CalendarKindSpec<K>;
 };
@@ -490,6 +501,12 @@ function calendarItemPresentation(item: EntityCalendarItem, today = "") {
       return calendarItemPresentationFor(
         item,
         calendarKindRegistry.shipment,
+        today,
+      );
+    case "outing":
+      return calendarItemPresentationFor(
+        item,
+        calendarKindRegistry.outing,
         today,
       );
   }

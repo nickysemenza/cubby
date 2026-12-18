@@ -74,7 +74,7 @@ export function MovementPill({ movement }: { movement: number | null }) {
   if (movement === 0)
     return (
       <span className="text-2xs text-muted-foreground" aria-label="No change">
-        0
+        —
       </span>
     );
   const up = movement > 0;

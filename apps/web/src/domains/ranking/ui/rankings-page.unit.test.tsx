@@ -66,6 +66,7 @@ function showTarget(id: string, label: string): RankingTargetSummaryOut {
     date: "2026-05-01",
     entityRef: outingA,
     entityKind: "outing",
+    entityName: "Synthetic Fest",
     setType: null,
     seedRating: null,
   };
@@ -125,9 +126,9 @@ function leaderboard(
         losses: 2,
         draws: 0,
         comparisons: 5,
-        stars: shows ? 3 : null,
-        displayStars: shows ? 3 : null,
-        movement: -1,
+        stars: shows ? 10.7 : null,
+        displayStars: shows ? 10.9 : null,
+        movement: 0,
       },
       {
         rank: 3,
@@ -354,9 +355,10 @@ describe("Rankings page", () => {
       screen.queryByRole("toolbar", { name: "Judge this matchup" }),
     ).toBeNull();
     expect(within(table).getByLabelText("Up 2")).toHaveTextContent("+2");
-    expect(within(table).getByLabelText("Down 1")).toHaveTextContent("−1");
+    expect(within(table).getByLabelText("No change")).toHaveTextContent("—");
     expect(within(table).getByLabelText("No earlier session")).toBeVisible();
     expect(within(table).getByText("4.2★")).toBeVisible();
+    expect(within(table).getByText("10.0★")).toBeVisible();
     expect(within(table).getByText("raw 4.4")).toBeVisible();
     expect(within(table).getByText("+1.25 ± 0.40")).toBeVisible();
     expect(within(table).getByText("3–0–1")).toBeVisible();

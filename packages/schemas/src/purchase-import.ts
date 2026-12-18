@@ -42,6 +42,7 @@ import { expenseLineKindSchema } from "./expense-line-kind";
 import {
   imageShortcode,
   expenseShortcode,
+  outingShortcode,
   productShortcode,
   projectShortcode,
   runEntityId,
@@ -979,6 +980,7 @@ export const importWriterInput = z.object({
   targetPurchaseId: entityIdSchema("purchase").nullable().optional(),
   defaultTrade: tradeSchema.optional(),
   defaultProjectId: entityIdSchema("project").optional(),
+  defaultOutingId: entityIdSchema("outing").optional(),
   runId: entityIdSchema("run"),
   ledgerPartyId: entityIdSchema("ledgerParty"),
   vendorId: entityIdSchema("vendor"),
@@ -1238,6 +1240,7 @@ export const commitPurchaseImportInput = z.object({
   prepareOperationId: importOperationId,
   defaultTrade: tradeSchema.optional(),
   defaultProjectId: projectShortcode.optional(),
+  defaultOutingId: outingShortcode.optional(),
   resolutions: z
     .array(
       z.object({

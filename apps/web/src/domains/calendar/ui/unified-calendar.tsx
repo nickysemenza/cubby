@@ -184,7 +184,9 @@ function defaultCreateKind(source?: CalendarSourceKind): CalendarCreatableKind {
       : source === undefined || source === "event"
         ? "meal"
         : source;
-  return entity === "planting" || entity === "shipment" ? "task" : entity;
+  return entity === "planting" || entity === "shipment" || entity === "outing"
+    ? "task"
+    : entity;
 }
 const NO_EVENTS: CalendarEvent<CalendarGridDatum>[] = [];
 const NO_KEYS: ReadonlySet<string> = new Set();

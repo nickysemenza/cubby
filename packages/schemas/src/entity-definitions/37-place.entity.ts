@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { placeShortcode } from "../identifier-fields.js";
-import {
-  PLACE_KIND_LABELS,
-  placeKindSchema,
-  placeKindValues,
-} from "../outing-fields.js";
+import { PLACE_KIND_LABELS, placeKindSchema } from "../outing-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { fkEdge } from "./edges";
 import {
@@ -243,16 +239,32 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         control: {
           kind: "select",
-          options: placeKindValues.map((value) => ({
-            value,
-            label: PLACE_KIND_LABELS[value],
-          })),
+          options: [
+            {
+              value: "venue",
+              label: PLACE_KIND_LABELS.venue,
+              glyph: "building",
+              color: "category-3",
+            },
+            {
+              value: "restaurant",
+              label: PLACE_KIND_LABELS.restaurant,
+              glyph: "food",
+              color: "category-2",
+            },
+            {
+              value: "other",
+              label: PLACE_KIND_LABELS.other,
+              glyph: "other",
+              color: "category-8",
+            },
+          ],
         },
         display: {
           columnGroup: "Identity",
           optionRole: "category",
-          optionColor: "domain-plan",
-          optionGlyph: "place",
+          optionColor: "category-3",
+          optionGlyph: "building",
           width: "sm",
           mobile: { slot: "meta", priority: 10 },
         },

@@ -6478,6 +6478,7 @@ type OrderScopeDecisions = {
   headerVendorAccountId: EntityId<"vendorAccount"> | null;
   headerDefaultTrade: (typeof purchase.$inferSelect)["defaultTrade"];
   headerDefaultProjectId: EntityId<"project"> | null;
+  headerDefaultOutingId: EntityId<"outing"> | null;
   headerPurchaserId: LedgerPartyId | null;
   headerSpendingCategoryId: EntityId<"spendingCategory"> | null;
   lineChoices: Map<string, OrderLineDecisionChoice>;
@@ -6850,6 +6851,10 @@ async function loadOrderScopeDecisions(
   const headerDefaultProjectId = rawProject
     ? parseEntityId("project", rawProject)
     : null;
+  const rawOuting = stringField("defaultOutingId");
+  const headerDefaultOutingId = rawOuting
+    ? parseEntityId("outing", rawOuting)
+    : null;
   const rawPurchaser = stringField("purchaserId");
   const headerPurchaserId = rawPurchaser
     ? parseEntityId("ledgerParty", rawPurchaser)
@@ -6912,6 +6917,7 @@ async function loadOrderScopeDecisions(
     headerVendorAccountId,
     headerDefaultTrade,
     headerDefaultProjectId,
+    headerDefaultOutingId,
     headerPurchaserId,
     headerSpendingCategoryId,
     lineChoices,
@@ -15580,6 +15586,7 @@ async function createNewPurchaseFromOrder(
       fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
       defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
       defaultProjectId: scopeDecisions.headerDefaultProjectId,
+      defaultOutingId: scopeDecisions.headerDefaultOutingId,
       spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
       notes,
       runId: observation.runId ?? null,

@@ -203,6 +203,7 @@ const carryChargeMetadata = async (
     accountPartyId: vendorAccount.ledgerPartyId,
     purchaserOverrideId: purchase.purchaserOverrideId,
     defaultProjectId: purchase.defaultProjectId,
+    defaultOutingId: purchase.defaultOutingId,
     defaultTrade: purchase.defaultTrade,
     spendingCategoryId: purchase.spendingCategoryId,
     spendingCategoryOrigin: purchase.spendingCategoryOrigin,
@@ -341,6 +342,10 @@ const carryChargeMetadata = async (
     defaultProjectId: carryMissing(
       survivor.defaultProjectId,
       options.carriedDefaults?.defaultProjectId ?? null,
+    ),
+    defaultOutingId: carryMissing(
+      survivor.defaultOutingId,
+      options.carriedDefaults?.defaultOutingId ?? null,
     ),
     defaultTrade: carryMissing(
       survivor.defaultTrade,

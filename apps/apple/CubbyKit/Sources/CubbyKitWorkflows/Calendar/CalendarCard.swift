@@ -180,6 +180,16 @@ extension CalendarCard {
             card.detail = isETA ? shipment.etaWindow : nil
             card.people = people(purchaser: shipment.purchaser, context: nil)
 
+        case .outing(let outing):
+            card.context = join([
+                optionLabel(.outing, "kind", .string(outing.outingKind.rawValue)),
+                outing.placeName,
+            ])
+            if outing.setCount > 0 {
+                let unit = outing.setCount == 1 ? "set" : "sets"
+                card.detail = "\(outing.setCount) \(unit)"
+            }
+
         case .event(let event):
             return Self.event(
                 allDay: event.allDay, recurring: event.recurring, startAt: event.startAt, endAt: event.endAt,

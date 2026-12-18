@@ -736,6 +736,27 @@ Rules:
           listHidden: true,
           width: "md",
         },
+        resolution: {
+          reset: { outingId: null },
+          resetSource: "expenseInheritance",
+          redundancy: "eligible",
+          chain: {
+            rungs: [
+              {
+                key: "override",
+                reads: "self",
+                field: "outingId",
+                label: "expense override",
+              },
+              {
+                key: "purchase",
+                reads: "purchase",
+                field: "defaultOutingId",
+                label: "purchase default",
+              },
+            ],
+          },
+        },
         validation: defaultVal(outingShortcode.nullable(), null),
       },
       {
@@ -1040,6 +1061,7 @@ Rules:
             match: { id: "purchaseId" },
             columns: [
               "defaultProjectId",
+              "defaultOutingId",
               "defaultTrade",
               "vendorId",
               "spendingCategoryId",
@@ -1421,6 +1443,14 @@ Rules:
         match: { id: "id" },
         path: [
           { table: "Purchase", from: "defaultProjectId", to: "id" },
+          { table: "Expense", from: "purchaseId", to: "id" },
+        ],
+      },
+      {
+        table: "Outing",
+        match: { id: "id" },
+        path: [
+          { table: "Purchase", from: "defaultOutingId", to: "id" },
           { table: "Expense", from: "purchaseId", to: "id" },
         ],
       },

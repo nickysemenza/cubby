@@ -124,6 +124,13 @@ function documents() {
       revision: 1,
       itemCount: 0,
     },
+    outings: {
+      body: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+      etag: '"outings"',
+      generatedAt,
+      revision: 1,
+      itemCount: 0,
+    },
   } as const;
 }
 

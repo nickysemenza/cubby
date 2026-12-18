@@ -159,7 +159,6 @@ export const outingAttendance = pgTable(
     rating: numeric("rating", { precision: 3, scale: 1 }),
     review: text("review"),
     publishToSite: boolean("publishToSite").notNull().default(false),
-    historicalTicketPriceCents: integer("historicalTicketPriceCents"),
     ...baseTimestamps(),
     ...softDeletedAt(),
   },
@@ -195,10 +194,6 @@ export const outingAttendance = pgTable(
     check(
       "OutingAttendance_rating_check",
       sql`${table.rating} IS NULL OR (${table.rating} >= 1.0 AND ${table.rating} <= 10.0)`,
-    ),
-    check(
-      "OutingAttendance_historicalTicketPriceCents_check",
-      sql`${table.historicalTicketPriceCents} IS NULL OR ${table.historicalTicketPriceCents} >= 0`,
     ),
   ],
 );

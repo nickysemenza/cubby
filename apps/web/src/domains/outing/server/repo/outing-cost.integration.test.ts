@@ -138,29 +138,17 @@ describe("loadOutingTicketCosts", () => {
         weight: 1,
       },
     ]);
-    const costs = await loadOutingTicketCosts(
-      ctx.db,
-      [outingOne, outingTwo],
-      new Map(),
-    );
+    const costs = await loadOutingTicketCosts(ctx.db, [outingOne, outingTwo]);
     // Outing One: 3000 + (300 fee - 150 discount) + 200 direct fee = 3350 (no double count).
     expect(costs.get(`${outingOne}:${partyA.id}`)).toEqual({
-      confirmedTicketPriceCents: 3350,
-      strictPublicConfirmedTicketPriceCents: 3350,
       effectiveTicketPriceCents: 3350,
       publicEffectiveTicketPriceCents: 3350,
-      ticketPriceSource: "expense",
-      hasDualTicketPrice: false,
       hasLinkedExpenses: true,
     });
     // Outing Two: 1000 + (100 fee - 50 discount) = 1050 (merch share +100/-50 stays out).
     expect(costs.get(`${outingTwo}:${partyA.id}`)).toEqual({
-      confirmedTicketPriceCents: 1050,
-      strictPublicConfirmedTicketPriceCents: 1050,
       effectiveTicketPriceCents: 1050,
       publicEffectiveTicketPriceCents: 1050,
-      ticketPriceSource: "expense",
-      hasDualTicketPrice: false,
       hasLinkedExpenses: true,
     });
   });
@@ -263,29 +251,16 @@ describe("loadOutingTicketCosts", () => {
     // Deliberately leave `futureExpense` without explicit beneficiaries to confirm
     // excluded future lines do not trip the strict public beneficiary guard.
     expect(futureExpense.id).toBeTruthy();
-    const costs = await loadOutingTicketCosts(
-      ctx.db,
-      [activeOuting, futureOnlyOuting],
-      new Map([[`${futureOnlyOuting}:${partyA.id}`, 4200]]),
-    );
+    const costs = await loadOutingTicketCosts(ctx.db, [
+      activeOuting,
+      futureOnlyOuting,
+    ]);
     expect(costs.get(`${activeOuting}:${partyA.id}`)).toEqual({
-      confirmedTicketPriceCents: 8600,
-      strictPublicConfirmedTicketPriceCents: 8600,
       effectiveTicketPriceCents: 8600,
       publicEffectiveTicketPriceCents: 8600,
-      ticketPriceSource: "expense",
-      hasDualTicketPrice: false,
       hasLinkedExpenses: true,
     });
-    expect(costs.get(`${futureOnlyOuting}:${partyA.id}`)).toEqual({
-      confirmedTicketPriceCents: null,
-      strictPublicConfirmedTicketPriceCents: null,
-      effectiveTicketPriceCents: 4200,
-      publicEffectiveTicketPriceCents: 4200,
-      ticketPriceSource: "historical",
-      hasDualTicketPrice: false,
-      hasLinkedExpenses: false,
-    });
+    expect(costs.get(`${futureOnlyOuting}:${partyA.id}`)).toBeUndefined();
   });
 
   it("allocates refund-only purchase adjustments canonically and preserves negative tie parity", async () => {
@@ -384,11 +359,11 @@ describe("loadOutingTicketCosts", () => {
         weight: 1,
       },
     ]);
-    const costs = await loadOutingTicketCosts(
-      ctx.db,
-      [tieOuting, refundOutingOne, refundOutingTwo],
-      new Map(),
-    );
+    const costs = await loadOutingTicketCosts(ctx.db, [
+      tieOuting,
+      refundOutingOne,
+      refundOutingTwo,
+    ]);
     expect(
       costs.get(`${tieOuting}:${firstParty.id}`)?.effectiveTicketPriceCents,
     ).toBe(-34);
@@ -446,20 +421,123 @@ describe("loadOutingTicketCosts", () => {
         weight: 1n,
         amountCents: 9000n,
       });
-      const costs = await loadOutingTicketCosts(
-        ctx.db,
-        [outingId],
-        new Map([[`${outingId}:${partyA.id}`, 7500]]),
-      );
+      const costs = await loadOutingTicketCosts(ctx.db, [outingId]);
       expect(costs.get(`${outingId}:${partyA.id}`)).toEqual({
-        confirmedTicketPriceCents: 9000,
-        strictPublicConfirmedTicketPriceCents: null,
         effectiveTicketPriceCents: 9000,
-        publicEffectiveTicketPriceCents: 7500,
-        ticketPriceSource: "expense",
-        hasDualTicketPrice: true,
+        publicEffectiveTicketPriceCents: null,
         hasLinkedExpenses: true,
       });
     },
   );
+
+  it("inherits Purchase.defaultOutingId on principals while allocating unattributed fees without double-counting", async () => {
+    const [partyA, vendor, outingId] = await Promise.all([
+      insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic Member E",
+        kind: "member",
+      }),
+      insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Default Outing Vendor",
+      }),
+      insertOuting(ctx.db, "Synthetic Inherited Outing"),
+    ]);
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-10-10",
+      defaultOutingId: outingId,
+    });
+    const [ticket] = await Promise.all([
+      expense({
+        name: "Inherited principal ticket",
+        cost: 5000n,
+        purchaseId: purchase.id,
+        outingId: null,
+      }),
+      expense({
+        name: "Unattributed service fee",
+        cost: 800n,
+        lineKind: "fee",
+        trade: null,
+        purchaseId: purchase.id,
+        outingId: null,
+      }),
+    ]);
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: ticket.id,
+        role: "beneficiary",
+        ledgerPartyId: partyA.id,
+        weight: 1,
+      },
+    ]);
+    const costs = await loadOutingTicketCosts(ctx.db, [outingId]);
+    // Principal (5000) inherits defaultOutingId; fee (800) allocates once -> 5800, not 6600.
+    expect(costs.get(`${outingId}:${partyA.id}`)).toEqual({
+      effectiveTicketPriceCents: 5800,
+      publicEffectiveTicketPriceCents: 5800,
+      hasLinkedExpenses: true,
+    });
+  });
+
+  it("nets outing-linked guest reimbursements against multi-ticket vendor purchases", async () => {
+    const [partyA, vendor, outingId] = await Promise.all([
+      insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic Member F",
+        kind: "member",
+      }),
+      insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Group Ticket Seller",
+      }),
+      insertOuting(ctx.db, "Synthetic Group Festival"),
+    ]);
+    const purchase = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-18",
+      defaultOutingId: outingId,
+    });
+    const [passes, reimbursement] = await Promise.all([
+      expense({
+        name: "Group passes (2x)",
+        cost: 20000n,
+        date: "2026-09-18",
+        purchaseId: purchase.id,
+      }),
+      expense({
+        name: "Guest ticket repayment",
+        cost: -10500n,
+        date: "2026-09-20",
+        economicRole: "reimbursement",
+        purchaseId: purchase.id,
+      }),
+      expense({
+        name: "Order service fee",
+        cost: 1000n,
+        date: "2026-09-18",
+        lineKind: "fee",
+        trade: null,
+        purchaseId: purchase.id,
+      }),
+    ]);
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: passes.id,
+        role: "beneficiary",
+        ledgerPartyId: partyA.id,
+        weight: 1,
+      },
+      {
+        expenseId: reimbursement.id,
+        role: "beneficiary",
+        ledgerPartyId: partyA.id,
+        weight: 1,
+      },
+    ]);
+    const costs = await loadOutingTicketCosts(ctx.db, [outingId]);
+    // 20000 passes + 1000 fee - 10500 guest reimbursement = 10500 net share.
+    expect(costs.get(`${outingId}:${partyA.id}`)).toEqual({
+      effectiveTicketPriceCents: 10500,
+      publicEffectiveTicketPriceCents: 10500,
+      hasLinkedExpenses: true,
+    });
+  });
 });

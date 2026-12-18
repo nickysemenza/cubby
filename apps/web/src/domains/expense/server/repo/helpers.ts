@@ -118,6 +118,11 @@ type ExpenseRow = {
   effectiveProjectId?: ProjectId | null;
   effectiveProjectShortcode?: string | null;
   effectiveProjectName?: string | null;
+  effectiveOutingId?: OutingId | null;
+  effectiveOutingShortcode?: string | null;
+  effectiveOutingName?: string | null;
+  fallbackOutingShortcode?: string | null;
+  outingResolutionSource?: string;
   effectiveTrade?: RawExpenseOut["trade"];
   fallbackProjectShortcode?: string | null;
   fallbackTrade?: RawExpenseOut["trade"];
@@ -386,6 +391,49 @@ const expenseProjectFieldResolution = (
   };
 };
 
+const expenseOutingFieldResolution = (
+  row: ExpenseComputationRow,
+  purchaseRow: ExpenseRow["purchase"],
+  storedOutingShortcode: string | null,
+  effectiveOutingShortcode: string | null,
+): NonNullable<RawExpenseOut["fieldResolutions"]>[string] => {
+  const mode: "explicit" | "inherit" | "none" = storedOutingShortcode
+    ? "explicit"
+    : effectiveOutingShortcode
+      ? "inherit"
+      : "none";
+  const source =
+    row.outingResolutionSource ??
+    (storedOutingShortcode
+      ? "expense override"
+      : effectiveOutingShortcode
+        ? "purchase default"
+        : "none");
+  let sourceEntity: NonNullable<
+    RawExpenseOut["fieldResolutions"]
+  >[string]["sourceEntity"] = effectiveOutingShortcode
+    ? {
+        entityKind: "outing" as const,
+        entityId: effectiveOutingShortcode,
+        name: row.effectiveOutingName ?? resolveLiveJoinName(row.outing),
+      }
+    : null;
+  if (source === "purchase default" && purchaseRow) {
+    sourceEntity = purchaseSourceEntity(purchaseRow);
+  }
+  return {
+    mode,
+    storedValue: storedOutingShortcode,
+    value: effectiveOutingShortcode,
+    fallbackValue: row.fallbackOutingShortcode ?? null,
+    source,
+    sourceEntity,
+    matchesFallback:
+      effectiveOutingShortcode === (row.fallbackOutingShortcode ?? null),
+    canReset: storedOutingShortcode !== null,
+  };
+};
+
 /**
  * An adjustment without its own trade follows its principals' shares, like
  * spending category: one shared value reads as that value, several as none.
@@ -541,6 +589,11 @@ export const expenseRelationFields = (row: ExpenseRow) => {
       ? resolveLiveJoinShortcode(row.project)
       : row.effectiveProjectShortcode;
 
+  const effectiveOutingShortcode =
+    row.effectiveOutingShortcode === undefined
+      ? resolveLiveJoinShortcode(row.outing)
+      : row.effectiveOutingShortcode;
+
   return {
     spendingCategoryId: evidence.spendingCategoryId,
     spendingCategoryName: evidence.spendingCategoryName,
@@ -551,11 +604,11 @@ export const expenseRelationFields = (row: ExpenseRow) => {
       resolveLiveJoinShortcode(row.product),
     ),
     productName: resolveLiveJoinName(row.product),
-    outingId: brandJoinShortcode(
-      "outing",
-      resolveLiveJoinShortcode(row.outing),
-    ),
-    outingName: resolveLiveJoinName(row.outing),
+    outingId: brandJoinShortcode("outing", effectiveOutingShortcode),
+    outingName:
+      row.effectiveOutingName === undefined
+        ? resolveLiveJoinName(row.outing)
+        : row.effectiveOutingName,
     purchaseId: purchaseRow
       ? parseShortcodeFor("purchase", purchaseRow.shortcode)
       : null,
@@ -612,6 +665,11 @@ export const expenseResolutionFields = (row: ExpenseComputationRow) => {
   const effectiveTrade =
     row.effectiveTrade === undefined ? row.trade : row.effectiveTrade;
   const storedProjectShortcode = resolveLiveJoinShortcode(row.project);
+  const storedOutingShortcode = resolveLiveJoinShortcode(row.outing);
+  const effectiveOutingShortcode =
+    row.effectiveOutingShortcode === undefined
+      ? storedOutingShortcode
+      : row.effectiveOutingShortcode;
 
   return {
     fieldResolutions:
@@ -627,6 +685,12 @@ export const expenseResolutionFields = (row: ExpenseComputationRow) => {
               purchaseRow,
               storedProjectShortcode,
               effectiveProjectShortcode,
+            ),
+            outingId: expenseOutingFieldResolution(
+              row,
+              purchaseRow,
+              storedOutingShortcode,
+              effectiveOutingShortcode,
             ),
             trade: expenseTradeFieldResolution(
               row,

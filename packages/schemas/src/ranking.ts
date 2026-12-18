@@ -93,6 +93,7 @@ const rankingTargetSummaryOut = z.object({
   date: plainDate.nullable(),
   entityRef: z.union([outingShortcode, recipeShortcode]).nullable(),
   entityKind: z.enum(["outing", "recipe"]),
+  entityName: z.string().nullable().optional(),
   setType: outingSetTypeSchema.nullable(),
   seedRating: z.number().nullable(),
 });

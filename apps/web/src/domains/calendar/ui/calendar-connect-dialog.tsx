@@ -27,6 +27,7 @@ const FEEDS = [
   { file: "all.ics", label: "Everything" },
   { file: "meals.ics", label: "Meals" },
   { file: "tasks.ics", label: "Tasks" },
+  { file: "outings.ics", label: "Outings" },
 ] as const;
 
 const caldavUrl = (origin: string) => `${origin}/api/caldav/`;

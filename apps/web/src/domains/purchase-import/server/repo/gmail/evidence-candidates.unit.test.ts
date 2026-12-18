@@ -173,4 +173,58 @@ describe("evidence-bound closed-set Email orders", () => {
       ),
     ).rejects.toThrow("source changed");
   });
+
+  it("extracts schema.org EventReservation ticket confirmations as ready order candidates", async () => {
+    const reservation = {
+      "@context": "https://schema.org",
+      "@type": "EventReservation",
+      reservationNumber: "SYN-TIX-42",
+      bookingTime: "2026-09-10T18:00:00Z",
+      provider: { name: "Synthetic Tickets" },
+      priceCurrency: "USD",
+      totalPrice: "150.00",
+      reservationFor: {
+        "@type": "MusicEvent",
+        name: "Synthetic Headliner Tour",
+        startDate: "2026-11-05T20:00:00Z",
+        location: { name: "Synthetic Hall" },
+      },
+      reservedTicket: [
+        { "@type": "Ticket", name: "GA Floor", totalPrice: "75.00" },
+        { "@type": "Ticket", name: "GA Floor", totalPrice: "75.00" },
+      ],
+    };
+    const input = {
+      sourceKey: "gmail:synthetic-mailbox:synthetic-ticket",
+      checksum: "b".repeat(64),
+      content: `<script type="application/ld+json">${JSON.stringify(reservation)}</script>`,
+    };
+    const prepared = await prepareEmailEvidenceCandidates(input);
+    expect(prepared.candidates).toHaveLength(1);
+    expect(prepared.candidates[0]?.extraction).toMatchObject({
+      status: "ready",
+      candidate: {
+        orderId: "SYN-TIX-42",
+        merchant: "Synthetic Tickets",
+        currency: "USD",
+        printedGrandTotal: 150,
+        lines: [
+          {
+            title:
+              "Synthetic Headliner Tour — Synthetic Hall — 2026-11-05 (GA Floor)",
+            quantity: 1,
+            amount: 75,
+            lineKind: "principal",
+          },
+          {
+            title:
+              "Synthetic Headliner Tour — Synthetic Hall — 2026-11-05 (GA Floor)",
+            quantity: 1,
+            amount: 75,
+            lineKind: "principal",
+          },
+        ],
+      },
+    });
+  });
 });

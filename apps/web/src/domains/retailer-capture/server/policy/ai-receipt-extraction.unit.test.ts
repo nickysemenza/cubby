@@ -13,6 +13,7 @@ import {
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
   orderFromJsonLd,
+  outingFromJsonLd,
   previewOnlyReasons,
   tenderClean,
 } from "./ai-receipt-extraction";
@@ -324,5 +325,73 @@ describe("counted line amount normalization", () => {
       null,
       null,
     ]);
+  });
+});
+
+describe("JSON-LD outing extraction", () => {
+  it("extracts schema.org Festival and MusicEvent metadata with deduplicated lineup", () => {
+    const festival = {
+      "@context": "https://schema.org",
+      "@type": "Festival",
+      name: "Synthetic Sound Festival",
+      startDate: "2026-08-14T15:00:00Z",
+      endDate: "2026-08-16T23:00:00Z",
+      location: {
+        "@type": "Place",
+        name: "Synthetic Fairgrounds",
+        address: {
+          "@type": "PostalAddress",
+          addressLocality: "Portland",
+          addressRegion: "OR",
+          addressCountry: "US",
+        },
+      },
+      performer: [{ "@type": "MusicGroup", name: "Synthetic Opener" }],
+      subEvent: [
+        {
+          "@type": "MusicEvent",
+          performer: [
+            { "@type": "MusicGroup", name: "Synthetic Headliner" },
+            { "@type": "MusicGroup", name: "Synthetic Opener" },
+          ],
+        },
+      ],
+    };
+    expect(outingFromJsonLd([festival])).toEqual({
+      name: "Synthetic Sound Festival",
+      kind: "festival",
+      startDate: "2026-08-14",
+      endDate: "2026-08-16",
+      placeName: "Synthetic Fairgrounds",
+      city: "Portland",
+      region: "OR",
+      country: "US",
+      performers: ["Synthetic Opener", "Synthetic Headliner"],
+    });
+  });
+
+  it("ignores non-event JSON-LD and omits single-day endDate", () => {
+    expect(outingFromJsonLd([order("Visa")])).toBeNull();
+    expect(
+      outingFromJsonLd([
+        {
+          "@type": "ComedyEvent",
+          name: "Synthetic Comedy Night",
+          startDate: "2026-09-20",
+          endDate: "2026-09-20",
+          location: "Synthetic Club",
+        },
+      ]),
+    ).toEqual({
+      name: "Synthetic Comedy Night",
+      kind: "comedy",
+      startDate: "2026-09-20",
+      endDate: null,
+      placeName: "Synthetic Club",
+      city: null,
+      region: null,
+      country: null,
+      performers: [],
+    });
   });
 });

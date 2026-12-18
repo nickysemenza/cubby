@@ -20,5 +20,6 @@ export const KIND_ICONS = {
   project: ENTITY_ICONS.project,
   planting: ENTITY_ICONS.planting,
   shipment: ENTITY_ICONS.shipment,
+  outing: ENTITY_ICONS.outing,
   event: CalendarIcon,
 } satisfies Record<CalendarItemKind, Icon>;

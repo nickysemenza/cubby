@@ -511,14 +511,18 @@ const expenseUpdateInheritance = (
 ) => {
   const lineKind = update.lineKind ?? previous.lineKind;
   // Preserve effective attribution on detachment unless explicitly replaced.
-  if (
-    previous.purchaseId &&
-    resultingPurchaseId === null &&
-    lineKind === "principal"
-  ) {
-    if (update.projectId === undefined)
-      update.projectId = previous.effectiveProjectId;
-    if (update.trade === undefined) update.trade = previous.effectiveTrade;
+  if (previous.purchaseId && resultingPurchaseId === null) {
+    if (lineKind === "principal") {
+      if (update.projectId === undefined)
+        update.projectId = previous.effectiveProjectId;
+      if (update.trade === undefined) update.trade = previous.effectiveTrade;
+    }
+    if (
+      (lineKind === "principal" || lineKind === "unclassified") &&
+      update.outingId === undefined
+    ) {
+      update.outingId = previous.effectiveOutingId;
+    }
   }
   return {
     lineKind,

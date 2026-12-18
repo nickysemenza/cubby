@@ -20,7 +20,7 @@ const PARTY_B = "00000000-0000-4000-8000-000000000402" as LedgerPartyId;
 const PARTY_C = "00000000-0000-4000-8000-000000000403" as LedgerPartyId;
 
 describe("computeOutingTicketCosts", () => {
-  it("prefers confirmed explicit-beneficiary expenses over historical price and flags dual pricing", () => {
+  it("splits principal plus allocated adjustments across explicit beneficiaries", () => {
     const map = computeOutingTicketCosts({
       outingExpenses: [
         {
@@ -39,23 +39,18 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_1, ledgerPartyId: PARTY_B, weight: 1 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 5500]]),
     });
 
     const a = map.get(`${OUT_1}:${PARTY_A}`);
     const b = map.get(`${OUT_1}:${PARTY_B}`);
     // 12000 + 1500 = 13500 split 50/50 -> 6750 each
     expect(a).toEqual({
-      confirmedTicketPriceCents: 6750,
-      strictPublicConfirmedTicketPriceCents: 6750,
       effectiveTicketPriceCents: 6750,
       publicEffectiveTicketPriceCents: 6750,
-      ticketPriceSource: "expense",
-      hasDualTicketPrice: true,
       hasLinkedExpenses: true,
     });
     expect(b?.effectiveTicketPriceCents).toBe(6750);
-    expect(b?.hasDualTicketPrice).toBe(false);
+    expect(b?.publicEffectiveTicketPriceCents).toBe(6750);
   });
 
   it("accumulates allocated adjustments on principals without double-counting directly-linked adjustments", () => {
@@ -97,7 +92,6 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map(),
     });
 
     // OUT_1: (3000 + 300 - 150) + direct fee 200 = 3350
@@ -134,7 +128,6 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_REFUND, ledgerPartyId: PARTY_A, weight: 1 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map(),
     });
 
     expect(map.get(`${OUT_1}:${PARTY_A}`)?.effectiveTicketPriceCents).toBe(
@@ -163,7 +156,6 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_REFUND, ledgerPartyId: PARTY_B, weight: 1 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map(),
     });
 
     expect(
@@ -204,7 +196,6 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_REFUND, ledgerPartyId: PARTY_B, weight: 1 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map(),
     });
 
     expect(
@@ -234,10 +225,9 @@ describe("computeOutingTicketCosts", () => {
         { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 0 },
       ],
       contributions: [],
-      historicalByOutingParty: new Map(),
     });
     expect(
-      zeroWeight.get(`${OUT_1}:${PARTY_A}`)?.confirmedTicketPriceCents,
+      zeroWeight.get(`${OUT_1}:${PARTY_A}`)?.effectiveTicketPriceCents,
     ).toBe(0);
 
     // $0 principal with an allocated shared fee splits via contribution weight.
@@ -267,21 +257,16 @@ describe("computeOutingTicketCosts", () => {
           weight: 1n,
         },
       ],
-      historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 1200]]),
     });
 
     expect(
-      compWithFee.get(`${OUT_1}:${PARTY_A}`)?.confirmedTicketPriceCents,
+      compWithFee.get(`${OUT_1}:${PARTY_A}`)?.effectiveTicketPriceCents,
     ).toBe(250);
     expect(
-      compWithFee.get(`${OUT_1}:${PARTY_A}`)
-        ?.strictPublicConfirmedTicketPriceCents,
+      compWithFee.get(`${OUT_1}:${PARTY_A}`)?.publicEffectiveTicketPriceCents,
     ).toBeNull();
     expect(
-      compWithFee.get(`${OUT_1}:${PARTY_A}`)?.publicEffectiveTicketPriceCents,
-    ).toBe(1200);
-    expect(
-      compWithFee.get(`${OUT_1}:${PARTY_B}`)?.confirmedTicketPriceCents,
+      compWithFee.get(`${OUT_1}:${PARTY_B}`)?.effectiveTicketPriceCents,
     ).toBe(250);
   });
 
@@ -315,36 +300,13 @@ describe("computeOutingTicketCosts", () => {
         contributions: [
           { expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1n },
         ],
-        historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 7500]]),
       });
 
       const a = map.get(`${OUT_1}:${PARTY_A}`);
       // Internal UI includes materialized contribution fallback,
-      // while strict public export falls back to historical because EXP_2 lacks explicit beneficiaries.
-      expect(a?.confirmedTicketPriceCents).toBe(internal);
-      expect(a?.strictPublicConfirmedTicketPriceCents).toBeNull();
+      // while strict public export stays null because EXP_2 lacks explicit beneficiaries.
       expect(a?.effectiveTicketPriceCents).toBe(internal);
-      expect(a?.publicEffectiveTicketPriceCents).toBe(7500);
+      expect(a?.publicEffectiveTicketPriceCents).toBeNull();
     },
   );
-
-  it("uses historicalTicketPriceCents when no expenses are linked", () => {
-    const map = computeOutingTicketCosts({
-      outingExpenses: [],
-      allocatedAdjustments: [],
-      explicitBeneficiaries: [],
-      contributions: [],
-      historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 4250]]),
-    });
-
-    expect(map.get(`${OUT_1}:${PARTY_A}`)).toEqual({
-      confirmedTicketPriceCents: null,
-      strictPublicConfirmedTicketPriceCents: null,
-      effectiveTicketPriceCents: 4250,
-      publicEffectiveTicketPriceCents: 4250,
-      ticketPriceSource: "historical",
-      hasDualTicketPrice: false,
-      hasLinkedExpenses: false,
-    });
-  });
 });

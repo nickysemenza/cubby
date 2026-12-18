@@ -5,7 +5,7 @@ import {
   type RankingScope,
   rankingScopeValues,
 } from "@cubby/schemas/ranking";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useId, useState } from "react";
 
@@ -92,6 +92,7 @@ export function RankingsView({
   const myPartyId = useQuery({
     ...ranking.leaderboard.queryOptions(leaderboardInput),
     select: (data) => data.ledgerPartyId,
+    placeholderData: keepPreviousData,
   }).data;
   const members = useMemberParties().filter(
     (member) => member.id !== myPartyId,

@@ -205,6 +205,7 @@ type PreparedCaptureOrder = {
   vendorAccountId: VendorAccountId | null;
   targetPurchaseId: PurchaseId | null;
   defaultProjectId: EntityId<"project"> | undefined;
+  defaultOutingId: EntityId<"outing"> | undefined;
   primaryDocumentImageId: EntityId<"image"> | null;
   screenshotImageId: EntityId<"image"> | null;
   productResolutions:
@@ -263,6 +264,11 @@ export async function ingestRetailerCapture(
       order.defaultProjectId ? [order.defaultProjectId] : [],
     ),
   );
+  const defaultOutingCodes = uniq(
+    input.orders.flatMap((order) =>
+      order.defaultOutingId ? [order.defaultOutingId] : [],
+    ),
+  );
   const imageCodes = uniq(
     input.orders.flatMap((order) => [
       ...(order.primaryDocumentImageId ? [order.primaryDocumentImageId] : []),
@@ -283,6 +289,7 @@ export async function ingestRetailerCapture(
     vendorAccountsByCode,
     purchaseIds,
     projectIds,
+    outingIds,
     imageIds,
     productIds,
   ] = await Promise.all([
@@ -291,6 +298,7 @@ export async function ingestRetailerCapture(
     resolveRowsOrThrow(db, "vendorAccount", vendorAccountCodes),
     resolveAllOrThrow(db, "purchase", targetPurchaseCodes),
     resolveAllOrThrow(db, "project", defaultProjectCodes),
+    resolveAllOrThrow(db, "outing", defaultOutingCodes),
     resolveAllOrThrow(db, "image", imageCodes),
     resolveAllOrThrow(db, "product", productCodes),
   ]);
@@ -304,6 +312,9 @@ export async function ingestRetailerCapture(
   );
   const projectsByCode = new Map(
     defaultProjectCodes.map((code, index) => [code, projectIds[index]!]),
+  );
+  const outingsByCode = new Map(
+    defaultOutingCodes.map((code, index) => [code, outingIds[index]!]),
   );
   const imagesByCode = new Map(
     imageCodes.map((code, index) => [code, imageIds[index]!]),
@@ -363,6 +374,9 @@ export async function ingestRetailerCapture(
     const defaultProjectId = order.defaultProjectId
       ? projectsByCode.get(order.defaultProjectId)!
       : undefined;
+    const defaultOutingId = order.defaultOutingId
+      ? outingsByCode.get(order.defaultOutingId)!
+      : undefined;
     const primaryDocumentImageId = order.primaryDocumentImageId
       ? imagesByCode.get(order.primaryDocumentImageId)!
       : null;
@@ -420,6 +434,7 @@ export async function ingestRetailerCapture(
       vendorAccountId: resolvedAccountId,
       targetPurchaseId,
       defaultProjectId,
+      defaultOutingId,
       primaryDocumentImageId,
       screenshotImageId,
       productResolutions,
@@ -463,6 +478,7 @@ export async function ingestRetailerCapture(
           targetPurchaseId: item.targetPurchaseId,
           defaultTrade: item.raw.defaultTrade,
           defaultProjectId: item.defaultProjectId,
+          defaultOutingId: item.defaultOutingId,
           runId,
           ledgerPartyId: memberPartyId,
           vendorId: item.vendorId,
@@ -614,6 +630,7 @@ export async function ingestRetailerCapture(
         vendorAccountId: item.vendorAccountId ?? undefined,
         defaultTrade: item.raw.defaultTrade,
         defaultProjectId: item.defaultProjectId,
+        defaultOutingId: item.defaultOutingId,
       })) {
         if (value !== undefined) {
           maybeAssign(subject, scopeCheckSubjects, field, value);

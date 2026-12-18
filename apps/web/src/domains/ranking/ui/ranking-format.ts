@@ -3,6 +3,7 @@ import type {
   RankingLeaderboardEntryOut,
 } from "@cubby/schemas/ranking";
 
+import { roundStars } from "~/domains/ranking/lib/scale";
 import { formatCount } from "~/lib/number-format";
 
 /** Strength on the fitted logit scale, with its standard error. */
@@ -19,7 +20,7 @@ export function formatRecord(entry: {
 }
 
 export function formatStars(stars: number): string {
-  return stars.toFixed(1);
+  return roundStars(stars).toFixed(1);
 }
 
 /** Recency moves a show's displayed stars only when it shifts the tenth. */

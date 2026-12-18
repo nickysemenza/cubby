@@ -11,6 +11,7 @@ import type {
   FieldResolutions,
 } from "@cubby/schemas/field-resolution";
 import type {
+  OutingId,
   ProductId,
   ProjectId,
   PurchaseId,
@@ -94,6 +95,45 @@ export const effectiveExpenseProjectSql = (
       },
       householdFood: {
         value: householdFoodProjectSql(productId, householdTarget),
+      },
+    })}
+  END`;
+};
+
+/**
+ * The outing an Expense belongs to after applying Purchase inheritance.
+ * Principal and unclassified lines inherit live `Purchase.defaultOutingId` when
+ * no explicit `Expense.outingId` override is recorded. Non-principal purchase
+ * adjustments keep only an explicit override so unattributed fees/shipping/tax
+ * continue allocating proportionally across the purchase's principal lines.
+ */
+export const effectiveExpenseOutingSql = (
+  alias = '"Expense"',
+): SQL<OutingId | null> => {
+  const lineKind = column(alias, "lineKind");
+  const storedOutingId = column(alias, "outingId");
+  const purchaseId = column(alias, "purchaseId");
+  const unclassifiedLine = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.unclassified,
+  );
+  const liveExplicit = sql`CASE WHEN ${storedOutingId} IS NOT NULL THEN (
+    SELECT ${storedOutingId}
+    WHERE ${storedOutingId} IN (SELECT id FROM "Outing" WHERE ${notDeleted("Outing")})
+  ) END`;
+
+  return sql<OutingId | null>`CASE
+    WHEN ${lineKind} NOT IN (${principalLine}, ${unclassifiedLine}) THEN ${liveExplicit}
+    ELSE ${chainValueSql("expense", "outingId", {
+      override: { value: liveExplicit },
+      purchase: {
+        value: sql`(SELECT CASE WHEN inherited_purchase."defaultOutingId" IS NOT NULL THEN (
+          SELECT inherited_purchase."defaultOutingId"
+          WHERE inherited_purchase."defaultOutingId" IN (SELECT id FROM "Outing" WHERE ${notDeleted("Outing")})
+        ) END
+        FROM "Purchase" inherited_purchase
+        WHERE inherited_purchase."id" = ${purchaseId}
+          AND ${notDeleted("inherited_purchase")})`,
       },
     })}
   END`;
@@ -190,9 +230,30 @@ const expenseInheritanceReadProjection = (alias: string) => {
   const spendingCategoryId = effectiveExpenseSpendingCategorySql(alias);
   const fallbackSpendingCategoryId = fallbackExpenseSpendingCategorySql(alias);
   const projectId = effectiveExpenseProjectSql(alias);
+  const outingId = effectiveExpenseOutingSql(alias);
   const lineKind = column(alias, "lineKind");
   const purchaseId = column(alias, "purchaseId");
   const productId = column(alias, "productId");
+  const unclassifiedLine = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.unclassified,
+  );
+  const purchaseOutingId = sql<OutingId | null>`(SELECT purchase_outing."id" FROM "Purchase" inherited_purchase
+       JOIN "Outing" purchase_outing
+         ON purchase_outing."id" = inherited_purchase."defaultOutingId"
+        AND ${notDeleted("purchase_outing")}
+       WHERE inherited_purchase."id" = ${purchaseId}
+         AND ${notDeleted("inherited_purchase")})`;
+  const fallbackOutingId = sql<OutingId | null>`CASE
+    WHEN ${lineKind} NOT IN (${principalLine}, ${unclassifiedLine}) THEN NULL
+    ELSE ${purchaseOutingId}
+  END`;
+  const outingSource = sql<string>`CASE
+    WHEN ${column(alias, "outingId")} IS NOT NULL THEN ${chainRung("expense", "outingId", "override").label}
+    WHEN ${lineKind} NOT IN (${principalLine}, ${unclassifiedLine}) THEN ${noSource}
+    WHEN ${purchaseOutingId} IS NOT NULL THEN ${chainRung("expense", "outingId", "purchase").label}
+    ELSE ${noSource}
+  END`;
   const purchaseProjectId = sql`(SELECT purchase_project."id" FROM "Purchase" inherited_purchase
        JOIN "Project" purchase_project
          ON purchase_project."id" = inherited_purchase."defaultProjectId"
@@ -282,6 +343,23 @@ const expenseInheritanceReadProjection = (alias: string) => {
     >`(SELECT p."name" FROM "Project" p WHERE p."id" = ${projectId} AND ${notDeleted("p")})`.as(
       "effectiveProjectName",
     ),
+    effectiveOutingId: outingId.as("effectiveOutingId"),
+    effectiveOutingShortcode: sql<
+      string | null
+    >`(SELECT o."shortcode" FROM "Outing" o WHERE o."id" = ${outingId} AND ${notDeleted("o")})`.as(
+      "effectiveOutingShortcode",
+    ),
+    effectiveOutingName: sql<
+      string | null
+    >`(SELECT o."name" FROM "Outing" o WHERE o."id" = ${outingId} AND ${notDeleted("o")})`.as(
+      "effectiveOutingName",
+    ),
+    fallbackOutingShortcode: sql<
+      string | null
+    >`(SELECT o."shortcode" FROM "Outing" o WHERE o."id" = ${fallbackOutingId} AND ${notDeleted("o")})`.as(
+      "fallbackOutingShortcode",
+    ),
+    outingResolutionSource: outingSource.as("outingResolutionSource"),
     effectiveTrade: effectiveExpenseTradeSql(alias).as("effectiveTrade"),
     fallbackProjectShortcode: sql<
       string | null
@@ -317,6 +395,19 @@ export const expenseInheritanceReadExtras = () => ({
       .effectiveProjectShortcode,
   effectiveProjectName: (table: PgTable) =>
     expenseInheritanceReadProjection(getTableName(table)).effectiveProjectName,
+  effectiveOutingId: (table: PgTable) =>
+    expenseInheritanceReadProjection(getTableName(table)).effectiveOutingId,
+  effectiveOutingShortcode: (table: PgTable) =>
+    expenseInheritanceReadProjection(getTableName(table))
+      .effectiveOutingShortcode,
+  effectiveOutingName: (table: PgTable) =>
+    expenseInheritanceReadProjection(getTableName(table)).effectiveOutingName,
+  fallbackOutingShortcode: (table: PgTable) =>
+    expenseInheritanceReadProjection(getTableName(table))
+      .fallbackOutingShortcode,
+  outingResolutionSource: (table: PgTable) =>
+    expenseInheritanceReadProjection(getTableName(table))
+      .outingResolutionSource,
   effectiveTrade: (table: PgTable) =>
     expenseInheritanceReadProjection(getTableName(table)).effectiveTrade,
   fallbackProjectShortcode: (table: PgTable) =>
@@ -348,6 +439,7 @@ export type ExpenseFieldDraft = {
   name?: string | null;
   lineKind?: ExpenseLineKind | "auto";
   projectId?: string | null;
+  outingId?: string | null;
   productId?: string | null;
   purchaseId?: string | null;
   trade?: Trade | null;
@@ -357,11 +449,15 @@ export type ExpenseFieldDraft = {
 type DraftResolutionRow = {
   effectiveProjectShortcode: string | null;
   effectiveProjectName: string | null;
+  effectiveOutingShortcode: string | null;
+  effectiveOutingName: string | null;
+  fallbackOutingShortcode: string | null;
   purchaseName: string | null;
   fallbackProjectShortcode: string | null;
   effectiveTrade: Trade | null;
   fallbackTrade: Trade | null;
   purchaseDefaultProjectShortcode: string | null;
+  purchaseDefaultOutingShortcode: string | null;
   purchaseDefaultTrade: Trade | null;
   foodDefaulted: boolean;
 };
@@ -500,6 +596,9 @@ export async function resolveDraftExpenseFields(
   const projectId = draft.projectId
     ? await resolveLiveShortcode(db, draft.projectId, "project")
     : null;
+  const outingId = draft.outingId
+    ? await resolveLiveShortcode(db, draft.outingId, "outing")
+    : null;
   const productId = draft.productId
     ? await resolveLiveShortcode(db, draft.productId, "product")
     : null;
@@ -510,16 +609,25 @@ export async function resolveDraftExpenseFields(
   const trade = draft.trade ?? null;
 
   let row: DraftResolutionRow | undefined;
-  if (!draft.projectId && !draft.productId && !draft.purchaseId) {
+  if (
+    !draft.projectId &&
+    !draft.outingId &&
+    !draft.productId &&
+    !draft.purchaseId
+  ) {
     // No ancestry can supply a fallback or the food classification default.
     row = {
       effectiveProjectShortcode: null,
       effectiveProjectName: null,
+      effectiveOutingShortcode: null,
+      effectiveOutingName: null,
+      fallbackOutingShortcode: null,
       purchaseName: null,
       fallbackProjectShortcode: null,
       effectiveTrade: lineKind === "unclassified" ? null : trade,
       fallbackTrade: null,
       purchaseDefaultProjectShortcode: null,
+      purchaseDefaultOutingShortcode: null,
       purchaseDefaultTrade: null,
       foodDefaulted: false,
     };
@@ -527,21 +635,24 @@ export async function resolveDraftExpenseFields(
     const result = await unwrapDb(db).execute<DraftResolutionRow>(sql`
     WITH candidate AS (
       SELECT ${lineKind}::text AS "lineKind", ${projectId}::uuid AS "projectId",
+        ${outingId}::uuid AS "outingId",
         ${productId}::uuid AS "productId", ${purchaseId}::uuid AS "purchaseId",
         ${trade}::text AS "trade"
     ), project_fallback_candidate AS (
-      SELECT "lineKind", NULL::uuid AS "projectId", "productId", "purchaseId",
-        NULL::text AS "trade"
+      SELECT "lineKind", NULL::uuid AS "projectId", NULL::uuid AS "outingId",
+        "productId", "purchaseId", NULL::text AS "trade"
       FROM candidate
     ), trade_fallback_candidate AS (
-      SELECT "lineKind", "projectId", "productId", "purchaseId",
+      SELECT "lineKind", "projectId", "outingId", "productId", "purchaseId",
         NULL::text AS "trade"
       FROM candidate
     ), resolved AS (
       SELECT
         ${effectiveExpenseProjectSql("candidate")} AS effective_project_id,
+        ${effectiveExpenseOutingSql("candidate")} AS effective_outing_id,
         ${effectiveExpenseTradeSql("candidate")} AS effective_trade,
         ${effectiveExpenseProjectSql("project_fallback_candidate")} AS fallback_project_id,
+        ${effectiveExpenseOutingSql("project_fallback_candidate")} AS fallback_outing_id,
         ${effectiveExpenseTradeSql("trade_fallback_candidate")} AS fallback_trade
       FROM candidate
       CROSS JOIN project_fallback_candidate
@@ -550,11 +661,15 @@ export async function resolveDraftExpenseFields(
     SELECT
       effective_project."shortcode" AS "effectiveProjectShortcode",
       effective_project."name" AS "effectiveProjectName",
+      effective_outing."shortcode" AS "effectiveOutingShortcode",
+      effective_outing."name" AS "effectiveOutingName",
+      fallback_outing."shortcode" AS "fallbackOutingShortcode",
       coalesce(live_purchase."displayLabel", live_purchase."orderId") AS "purchaseName",
       fallback_project."shortcode" AS "fallbackProjectShortcode",
       resolved.effective_trade AS "effectiveTrade",
       resolved.fallback_trade AS "fallbackTrade",
       purchase_project."shortcode" AS "purchaseDefaultProjectShortcode",
+      purchase_outing."shortcode" AS "purchaseDefaultOutingShortcode",
       live_purchase."defaultTrade" AS "purchaseDefaultTrade",
       coalesce(${categoryFeatureSql(column("live_product", "categoryId"), "food")}
         AND purchase_project."id" IS NULL, false) AS "foodDefaulted"
@@ -565,12 +680,21 @@ export async function resolveDraftExpenseFields(
     LEFT JOIN "Project" fallback_project
       ON fallback_project."id" = resolved.fallback_project_id
      AND ${notDeleted("fallback_project")}
+    LEFT JOIN "Outing" effective_outing
+      ON effective_outing."id" = resolved.effective_outing_id
+     AND ${notDeleted("effective_outing")}
+    LEFT JOIN "Outing" fallback_outing
+      ON fallback_outing."id" = resolved.fallback_outing_id
+     AND ${notDeleted("fallback_outing")}
     LEFT JOIN "Purchase" live_purchase
       ON live_purchase."id" = ${purchaseId}::uuid
      AND ${notDeleted("live_purchase")}
     LEFT JOIN "Project" purchase_project
       ON purchase_project."id" = live_purchase."defaultProjectId"
      AND ${notDeleted("purchase_project")}
+    LEFT JOIN "Outing" purchase_outing
+      ON purchase_outing."id" = live_purchase."defaultOutingId"
+     AND ${notDeleted("purchase_outing")}
     LEFT JOIN "Product" live_product
       ON live_product."id" = ${productId}::uuid
      AND ${notDeleted("live_product")}
@@ -579,6 +703,7 @@ export async function resolveDraftExpenseFields(
   }
   if (!row) return {};
   const projectExplicit = lineKind === "principal" && projectId !== null;
+  const outingExplicit = outingId !== null;
 
   const projectResolution = draftProjectResolution(
     draft,
@@ -586,15 +711,51 @@ export async function resolveDraftExpenseFields(
     lineKind,
     projectExplicit,
   );
+  const purchaseDefaultOuting = chainRung("expense", "outingId", "purchase");
+  const outingSource = outingExplicit
+    ? chainRung("expense", "outingId", "override").label
+    : row.purchaseDefaultOutingShortcode && row.effectiveOutingShortcode
+      ? purchaseDefaultOuting.label
+      : "none";
+  const outingResolution: FieldResolution = {
+    mode: outingExplicit
+      ? "explicit"
+      : row.effectiveOutingShortcode
+        ? "inherit"
+        : "none",
+    storedValue: draft.outingId ?? null,
+    value: row.effectiveOutingShortcode,
+    fallbackValue: row.fallbackOutingShortcode,
+    source: outingSource,
+    sourceEntity:
+      outingSource === purchaseDefaultOuting.label && draft.purchaseId
+        ? {
+            entityKind: "purchase",
+            entityId: draft.purchaseId,
+            name: row.purchaseName,
+          }
+        : row.effectiveOutingShortcode
+          ? {
+              entityKind: "outing",
+              entityId: row.effectiveOutingShortcode,
+              name: row.effectiveOutingName,
+            }
+          : null,
+    matchesFallback:
+      row.effectiveOutingShortcode === row.fallbackOutingShortcode,
+    canReset: outingExplicit,
+  };
   if (isPurchaseAdjustmentExpense({ lineKind }) && trade === null) {
     return {
       projectId: projectResolution,
+      outingId: outingResolution,
       trade: draftAllocatedShare(null),
       costType: draftAllocatedShare(draft.costType ?? null),
     };
   }
   return {
     projectId: projectResolution,
+    outingId: outingResolution,
     trade: draftTradeResolution(draft, row, trade, lineKind),
   };
 }

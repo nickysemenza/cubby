@@ -9,6 +9,8 @@ import {
   MEAL_TYPE_START_MINUTES,
 } from "@cubby/schemas/meal-classification";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
+import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import ICAL from "ical.js";
 
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
@@ -53,10 +55,11 @@ const FEED_KINDS = {
   meals: ["meal"],
   tasks: ["task"],
   all: ["meal", "task"],
-  // A separate feed, not folded into `all`: `all` is the long-subscribed
+  // Separate feeds, not folded into `all`: `all` is the long-subscribed
   // meals+tasks feed and stays exactly what it always published — adding a
   // kind to it would silently change what every existing subscriber sees.
   garden: ["planting"],
+  outings: ["outing"],
 } as const satisfies Record<IcsFeed, FeedKinds>;
 
 type PublishableKind = (typeof FEED_KINDS)[IcsFeed][number];
@@ -70,6 +73,7 @@ const FEED_NAMES = {
   tasks: "Cubby Tasks",
   all: "Cubby",
   garden: "Cubby Garden",
+  outings: "Cubby Outings",
 } satisfies Record<IcsFeed, string>;
 
 /** Which calendar kinds a given feed publishes. */
@@ -246,6 +250,18 @@ const KIND_SPECS = {
       return parts.length > 0 ? parts.join("\n") : null;
     },
   },
+  outing: {
+    detailBase: generatedBrowserRoutes.outing.routes.list,
+    includes: (_item: ItemOfKind<"outing">) => true,
+    summary: (item) =>
+      item.placeName ? `${item.title} — ${item.placeName}` : item.title,
+    description: (item) => {
+      const parts: string[] = [OUTING_KIND_LABELS[item.outingKind]];
+      if (item.placeName) parts.push(`Place: ${item.placeName}`);
+      if (item.setCount > 0) parts.push(countLabel(item.setCount, "set"));
+      return parts.join("\n");
+    },
+  },
 } satisfies {
   [K in PublishableKind]: CalendarKindSpec<K>;
 };
@@ -260,6 +276,7 @@ function isPublishable(
   if (item.kind === "meal") return KIND_SPECS.meal.includes(item);
   if (item.kind === "task") return KIND_SPECS.task.includes(item);
   if (item.kind === "planting") return KIND_SPECS.planting.includes(item);
+  if (item.kind === "outing") return KIND_SPECS.outing.includes(item);
   return false;
 }
 
@@ -327,7 +344,9 @@ function toEvent(
 ): ICAL.Component {
   if (item.kind === "meal") return toEventFor(item, KIND_SPECS.meal, opts);
   if (item.kind === "task") return toEventFor(item, KIND_SPECS.task, opts);
-  return toEventFor(item, KIND_SPECS.planting, opts);
+  if (item.kind === "planting")
+    return toEventFor(item, KIND_SPECS.planting, opts);
+  return toEventFor(item, KIND_SPECS.outing, opts);
 }
 
 /**

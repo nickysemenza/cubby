@@ -64,6 +64,7 @@ const CALENDAR_FEED_FILENAMES = {
   "tasks.ics": "tasks",
   "all.ics": "all",
   "garden.ics": "garden",
+  "outings.ics": "outings",
 } as const satisfies Record<string, IcsFeed>;
 
 const CALENDAR_FEED_PATH = /^\/api\/calendar\/([^/]+)\/([^/]+)\/?$/;
