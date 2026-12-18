@@ -736,7 +736,6 @@ describe("capture browser evidence protocol", () => {
       expect.objectContaining({ grantId: GRANT_ID, member }),
       { action: "claim", version: 1 },
       undefined,
-      undefined,
     );
 
     expect(
@@ -779,7 +778,6 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.anything(),
       retry,
-      undefined,
       true,
     );
     const orderClaim = {
@@ -805,7 +803,6 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
       { action: "claim", version: 1 },
-      true,
       undefined,
     );
     await call(
@@ -815,7 +812,6 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
       { action: "claim", version: 1 },
-      undefined,
       true,
     );
     expect(order.body).toMatchObject({
@@ -856,7 +852,6 @@ describe("capture browser evidence protocol", () => {
       expect.anything(),
       selected,
       undefined,
-      undefined,
     );
     browserEvidence.mockResolvedValueOnce({
       ...orderClaim,
@@ -875,7 +870,6 @@ describe("capture browser evidence protocol", () => {
     expect(browserEvidence).toHaveBeenLastCalledWith(
       expect.objectContaining({ grantId: GRANT_ID }),
       { ...pending, pendingOnly: true, histories, parcelLinks: true },
-      undefined,
       undefined,
     );
     expect(next.body).toMatchObject({

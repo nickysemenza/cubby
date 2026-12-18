@@ -170,6 +170,8 @@ require Chrome.
 when nothing is available. Follow the verification prompt if a site requires
 sign-in or a challenge, then resume the affected account or carrier in
 **Capture settings**. Restore Chrome site access if permission was removed.
+Choose **Retry parcel** in **Recent activity** to retry just the failed
+parcel, even during quiet hours. The carrier must still be enabled.
 Automatic checks respect quiet hours.
 
 An account mismatch pauses automatic order checks for that profile. Open

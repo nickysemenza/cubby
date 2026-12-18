@@ -1700,13 +1700,12 @@ export function captureDepsForDatabase(
         entityUrl: `/${mealShortcode}`,
       };
     },
-    browserEvidence: (grant, request, canonicalTracking, parcelReview) =>
+    browserEvidence: (grant, request, parcelReview) =>
       handleBrowserEvidence(
         db,
         grant,
         request,
         undefined,
-        canonicalTracking,
         parcelReview,
         async (id, number, excerpt) =>
           runStructuredFeature(

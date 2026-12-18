@@ -2278,7 +2278,7 @@ async function executeEvidenceClaim(
   claim: BrowserEvidenceClaim,
   capabilities: AgentCommandClaimResponse,
   slot: EvidenceSlot,
-  selectedHistory: boolean,
+  selectedEvidence: boolean,
 ) {
   const allowReceipt = capabilities.receiptPreview === true;
   const allowReceiptCharges = capabilities.receiptCharges === true;
@@ -2367,7 +2367,7 @@ async function executeEvidenceClaim(
           (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       (!claim.automatic ||
-        selectedHistory ||
+        selectedEvidence ||
         !isQuietHoursNow(state.config?.config.quietHours)) &&
       resolveActiveAgentGrantId(connection, state) === grantId
     );
@@ -2965,7 +2965,7 @@ function dispatchEvidence(
   grantId: string,
   claim: BrowserEvidenceClaim,
   capabilities: AgentCommandClaimResponse,
-  selectedHistory: boolean,
+  selectedEvidence: boolean,
 ) {
   const origin = browserEvidenceDestination(claim.target)?.origin;
   if (!origin) return Promise.resolve(undefined);
@@ -2986,7 +2986,7 @@ function dispatchEvidence(
         claim,
         capabilities,
         slot,
-        selectedHistory,
+        selectedEvidence,
       ),
     )
     .catch((error: unknown) => {
@@ -2997,6 +2997,25 @@ function dispatchEvidence(
 }
 
 type EvidenceScope = Awaited<ReturnType<typeof evidenceScope>>;
+
+function matchesRequestedEvidence(
+  claim: BrowserEvidenceClaim,
+  history: EvidenceScope["histories"][number] | undefined,
+  resumeHistory: BrowserEvidenceClaim["run"] | undefined,
+  resumeParcel: string | undefined,
+) {
+  if (resumeParcel) return claim.target.kind === "carrier_tracking";
+  if (!history) return true;
+  return (
+    claim.automatic === true &&
+    (!resumeHistory || resumeHistory === claim.run) &&
+    claim.target.kind === "missing_order" &&
+    claim.target.vendorAccount === history.vendorAccount &&
+    claim.target.accountIdentityDigest === history.accountIdentityDigest &&
+    claim.target.history?.key === history.history.key &&
+    claim.target.history.origin === history.history.origin
+  );
+}
 
 function evidencePoll(
   scope: EvidenceScope | undefined,
@@ -3032,7 +3051,6 @@ function evidencePoll(
   return {
     discover,
     body: {
-      canonicalTracking: true,
       parcelLinks: true,
       parcelReview: true,
       receiptCharges: true,
@@ -3063,6 +3081,7 @@ export async function runAgentCommands(
 ): Promise<number> {
   const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
   if (history && resumeParcel) return 0;
+  const selectedEvidence = Boolean(history || resumeParcel);
   await recoverEvidenceTabs();
   const limit =
     BROWSER_TARGET === "safari"
@@ -3086,7 +3105,9 @@ export async function runAgentCommands(
   for (let i = 0; i < limit; i += 1) {
     const next = await navigator.locks.request(
       RUNNER_LOCK,
-      history ? { signal: AbortSignal.timeout(5000) } : { ifAvailable: true },
+      selectedEvidence
+        ? { signal: AbortSignal.timeout(5000) }
+        : { ifAvailable: true },
       async (lock) => {
         if (!lock) return;
         const current = await readState();
@@ -3109,7 +3130,8 @@ export async function runAgentCommands(
             : undefined;
         const scope =
           slot !== undefined &&
-          (history || !isQuietHoursNow(current.config?.config.quietHours))
+          (selectedEvidence ||
+            !isQuietHoursNow(current.config?.config.quietHours))
             ? await evidenceScope(grantId, current, history)
             : undefined;
         if (resumeParcel && !scope?.carriers.length) return;
@@ -3140,7 +3162,7 @@ export async function runAgentCommands(
             return;
           }
           if (res.body.command) {
-            if (checkHistory) return;
+            if (selectedEvidence) return;
             const acknowledged = await executeClaimedAgentCommand(
               connection,
               res.body.command,
@@ -3164,15 +3186,12 @@ export async function runAgentCommands(
             return { kind: "no_continuation" as const };
           if (!claim) return;
           if (
-            checkHistory &&
-            (!claim.automatic ||
-              (resumeHistory && resumeHistory !== claim.run) ||
-              claim.target.kind !== "missing_order" ||
-              claim.target.vendorAccount !== checkHistory.vendorAccount ||
-              claim.target.accountIdentityDigest !==
-                checkHistory.accountIdentityDigest ||
-              claim.target.history?.key !== checkHistory.history.key ||
-              claim.target.history.origin !== checkHistory.history.origin)
+            !matchesRequestedEvidence(
+              claim,
+              checkHistory,
+              resumeHistory,
+              resumeParcel,
+            )
           )
             return;
           // Carry the reservation through observation and tab cleanup after
@@ -3183,7 +3202,7 @@ export async function runAgentCommands(
             grantId,
             claim,
             res.body,
-            Boolean(checkHistory),
+            selectedEvidence,
           ).finally(() => busyEvidenceSlots.delete(slot));
           return { kind: "evidence" as const, done, discover, run: claim.run };
         } finally {

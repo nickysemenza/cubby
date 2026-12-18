@@ -193,7 +193,6 @@ export type CaptureEndpointDeps = {
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
-    canonicalTracking?: boolean,
     parcelReview?: boolean,
   ): Promise<BrowserEvidenceResponse>;
   reportAgentCommand?(
@@ -815,7 +814,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           .optional(),
         receiptCharges: z.literal(true).optional(),
         profilePause: z.literal(true).optional(),
-        canonicalTracking: z.literal(true).optional(),
         parcelReview: z.literal(true).optional(),
       })
       .optional(),
@@ -862,7 +860,6 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           ...(input?.histories && { histories: input.histories }),
           ...(input?.parcelLinks && { parcelLinks: true as const }),
         },
-        input?.canonicalTracking,
         input?.parcelReview,
       );
       return {

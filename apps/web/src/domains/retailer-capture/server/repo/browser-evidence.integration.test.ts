@@ -1148,10 +1148,11 @@ describe("browser evidence acquisition", () => {
   it.each(["unavailable", "redirect"] as const)(
     "checks saved links on the owned Shop order and retries %s on the canonical route",
     async (reason) => {
-      const { db, vendor, account, send, party, now } = await setup();
+      const { db, vendor, account, send, party, now, primary } = await setup();
       const buy = await insert(db, "purchase", {
         displayLabel: "Fixture order",
-        date: householdLocalDate(),
+        // A current carrier scan still qualifies an older order.
+        date: shiftPlainDate(householdLocalDate(), -120),
         vendorId: vendor.id,
         vendorAccountId: account.id,
       });
@@ -1264,6 +1265,78 @@ describe("browser evidence acquisition", () => {
       expect(
         await send({ ...check, lease: retry.claim.lease }, later),
       ).toMatchObject({ accepted: true });
+      expect(
+        await send(
+          {
+            ...check,
+            action: "report",
+            lease: retry.claim.lease,
+            result: { kind: "refused", reason: "challenge" },
+          },
+          later,
+        ),
+      ).toMatchObject({ accepted: true });
+      const overnight = at("2026-12-16T07:00:00Z");
+      const resume = (time: Date) =>
+        handleBrowserEvidence(
+          db,
+          primary,
+          {
+            action: "claim",
+            version,
+            carriers: ["ups"],
+            parcelLinks: true,
+            resumeParcel: check.run,
+          },
+          time,
+          true,
+        );
+      // A sibling visit just before quiet hours must not consume
+      // the member's retry before Chrome can actually claim it.
+      await recordParcels(["1Z4444444444444444"], false);
+      const sibling = await send(
+        { action: "claim", version, carriers: ["ups"] },
+        new Date(overnight.getTime() - 30_000),
+      );
+      if (sibling.action !== "claim" || !sibling.claim)
+        throw new Error("Expected sibling lease");
+      expect(sibling.claim.target).toMatchObject({
+        trackingNumber: "1Z4444444444444444",
+      });
+      expect(
+        await resume(new Date(overnight.getTime() - 15_000)),
+      ).toMatchObject({ claim: null });
+      expect(
+        await send(
+          {
+            action: "report",
+            version,
+            run: sibling.claim.run,
+            lease: sibling.claim.lease,
+            result: { kind: "refused", reason: "redirect" },
+          },
+          new Date(overnight.getTime() - 1_000),
+        ),
+      ).toMatchObject({ accepted: true });
+      const selected = await resume(overnight);
+      if (selected.action !== "claim" || !selected.claim)
+        throw new Error("Expected explicit parcel lease");
+      expect(selected.claim.target).toMatchObject({ sourceUrl: url });
+      const selectedCheck = {
+        ...check,
+        run: selected.claim.run,
+        lease: selected.claim.lease,
+      };
+      expect(await send(selectedCheck, overnight)).toMatchObject({
+        accepted: true,
+      });
+      await repositoryQueries(db)
+        .update(shopOrder)
+        .set({ rawPayload: payload(url + "&token=hidden") })
+        .where(eq(shopOrder.id, source.id));
+      expect(await send(selectedCheck, overnight)).toMatchObject({
+        accepted: false,
+      });
     },
   );
   it("retains matching carrier evidence without changing shipments or money", async () => {
@@ -1403,65 +1476,6 @@ describe("browser evidence acquisition", () => {
       coordinatorModel: null,
       agentModelMs: 2800,
     });
-    // A client able to verify canonical redirects can recover a failed
-    // automatic attempt once, only for the same authorized browser.
-    const retryNumber = "1Z8888888888888888";
-    await recordParcels([retryNumber], false);
-    const poll: BrowserEvidenceRequest = {
-      action: "claim",
-      version,
-      carriers: ["ups"],
-    };
-    const first = await send(poll);
-    if (first.action !== "claim" || !first.claim)
-      throw new Error("Expected first attempt");
-    const redirect = (claim: { run: typeof runCode; lease: string }) =>
-      send({
-        action: "report",
-        version,
-        run: claim.run,
-        lease: claim.lease,
-        result: { kind: "refused", reason: "redirect" },
-      });
-    expect(await redirect(first.claim)).toMatchObject({ accepted: true });
-    expect(await send(poll)).toMatchObject({ claim: null });
-    expect(
-      await handleBrowserEvidence(db, secondary, poll, now, true),
-    ).toMatchObject({ claim: null });
-    const retry = await handleBrowserEvidence(db, primary, poll, now, true);
-    if (retry.action !== "claim" || !retry.claim)
-      throw new Error("Expected redirect recovery");
-    expect(retry.claim.run).not.toBe(first.claim.run);
-    expect(retry.claim.target).toMatchObject({ trackingNumber: retryNumber });
-    const restart = new Date(now.getTime() + BROWSER_EVIDENCE_LEASE_MS);
-    expect(await send(poll, restart)).toMatchObject({ claim: null });
-    const resumed = await handleBrowserEvidence(
-      db,
-      primary,
-      poll,
-      restart,
-      true,
-    );
-    if (resumed.action !== "claim" || !resumed.claim)
-      throw new Error("Expected recovery lease");
-    expect(resumed.claim.run).toBe(retry.claim.run);
-    expect(resumed.claim.lease).not.toBe(retry.claim.lease);
-    expect(
-      await send(
-        {
-          action: "report",
-          version,
-          run: resumed.claim.run,
-          lease: resumed.claim.lease,
-          result: { kind: "refused", reason: "redirect" },
-        },
-        restart,
-      ),
-    ).toMatchObject({ accepted: true });
-    expect(
-      await handleBrowserEvidence(db, primary, poll, restart, true),
-    ).toMatchObject({ claim: null });
-
     // A package reclassified after claim must no longer be read automatically.
     const other = await recordParcels(["1Z9999999999999999"], false);
     const next = await send({ action: "claim", version, carriers: ["ups"] });
@@ -1487,13 +1501,54 @@ describe("browser evidence acquisition", () => {
         carriers ? poll : { action: "claim", version },
         time,
         true,
-        true,
       );
-    // The legacy client exhausted its redirect recovery. The new reader can verify it.
+    // Only a parcel review can recover an old redirect refusal.
+    const retryNumber = "1Z8888888888888888";
+    await recordParcels([retryNumber], false);
+    const poll: BrowserEvidenceRequest = {
+      action: "claim",
+      version,
+      carriers: ["ups"],
+    };
+    const earlier = new Date(now.getTime() - BROWSER_EVIDENCE_LEASE_MS);
+    const first = await send(poll, earlier);
+    if (first.action !== "claim" || !first.claim)
+      throw new Error("Expected first attempt");
+    const redirect = (claim: { run: typeof runCode; lease: string }) =>
+      send(
+        {
+          action: "report",
+          version,
+          run: claim.run,
+          lease: claim.lease,
+          result: { kind: "refused", reason: "redirect" },
+        },
+        earlier,
+      );
+    expect(await redirect(first.claim)).toMatchObject({ accepted: true });
+    expect(await send(poll, earlier)).toMatchObject({ claim: null });
+    expect(
+      await handleBrowserEvidence(db, secondary, poll, earlier, true),
+    ).toMatchObject({ claim: null });
+    const retry = await handleBrowserEvidence(db, primary, poll, earlier, true);
+    if (retry.action !== "claim" || !retry.claim)
+      throw new Error("Expected redirect recovery");
+    expect(retry.claim.run).not.toBe(first.claim.run);
+    expect(retry.claim.target).toMatchObject({ trackingNumber: retryNumber });
+    const restart = now;
+    expect(await send(poll, restart)).toMatchObject({ claim: null });
+    const resumed = await handleBrowserEvidence(
+      db,
+      primary,
+      poll,
+      restart,
+      true,
+    );
+    if (resumed.action !== "claim" || !resumed.claim)
+      throw new Error("Expected recovery lease");
+    expect(resumed.claim.run).toBe(retry.claim.run);
+    expect(resumed.claim.lease).not.toBe(retry.claim.lease);
     const reviewNumber = retryNumber;
-    const initial = await review(now);
-    if (initial.action !== "claim" || !initial.claim)
-      throw new Error("Expected initial parcel lease");
     const parcelPage = (
       claim: { run: typeof runCode; lease: string },
       time: Date,
@@ -1518,15 +1573,14 @@ describe("browser evidence acquisition", () => {
         },
         time,
         true,
-        true,
         async () => ({ numberQuote: trackingNumber, statusQuote, status }),
       );
     expect(
       await send({
         action: "report",
         version,
-        run: initial.claim.run,
-        lease: initial.claim.lease,
+        run: resumed.claim.run,
+        lease: resumed.claim.lease,
         result: {
           ...result,
           trackingNumber: reviewNumber,
@@ -1535,10 +1589,10 @@ describe("browser evidence acquisition", () => {
       }),
     ).toMatchObject({ accepted: false });
     expect(
-      await parcelPage(initial.claim, now, "in_transit", "in_transit", number),
+      await parcelPage(resumed.claim, now, "in_transit", "in_transit", number),
     ).toMatchObject({ accepted: false });
     expect(
-      await parcelPage(initial.claim, now, "in_transit", "in_transit"),
+      await parcelPage(resumed.claim, now, "in_transit", "in_transit"),
     ).toMatchObject({ accepted: true, verifiedStatus: "in_transit" });
 
     expect(await review(at("2026-12-15T21:59:00Z"))).toMatchObject({
@@ -1548,13 +1602,11 @@ describe("browser evidence acquisition", () => {
     const due = await review(dueAt);
     if (due.action !== "claim" || !due.claim)
       throw new Error("Expected parcel review after transit cooldown");
-    expect(due.claim.run).not.toBe(initial.claim.run);
+    expect(due.claim.run).not.toBe(resumed.claim.run);
     expect(due.claim.target).toMatchObject({ trackingNumber: reviewNumber });
 
     const resumedAt = new Date(dueAt.getTime() + BROWSER_EVIDENCE_LEASE_MS);
-    expect(
-      await handleBrowserEvidence(db, primary, poll, resumedAt, true),
-    ).toMatchObject({ claim: null });
+    expect(await send(poll, resumedAt)).toMatchObject({ claim: null });
     const resumedReview = await review(resumedAt);
     if (resumedReview.action !== "claim" || !resumedReview.claim)
       throw new Error("Expected renewed parcel review lease");
@@ -1605,7 +1657,9 @@ describe("browser evidence acquisition", () => {
     expect(await review(at("2026-12-16T23:00:00Z"))).toMatchObject({
       claim: null,
     });
-    const reenabledAt = at("2026-12-16T23:01:00Z");
+    // A retry from Recent activity can run overnight without waking discovery.
+    const reenabledAt = at("2026-12-17T08:01:00Z");
+    expect(await review(reenabledAt)).toMatchObject({ claim: null });
     const resume = (
       carriers: ("ups" | "usps")[],
       resumeParcel: typeof runCode,
@@ -1616,7 +1670,6 @@ describe("browser evidence acquisition", () => {
         grant,
         { action: "claim", version, carriers, resumeParcel },
         reenabledAt,
-        true,
         true,
       );
     expect(await resume(["ups"], nextRetry.claim.run, secondary)).toMatchObject(
@@ -1636,11 +1689,11 @@ describe("browser evidence acquisition", () => {
     if (fresh.action !== "claim" || !fresh.claim)
       throw new Error("Expected parcel review after carrier re-enable");
     expect(fresh.claim.target).toMatchObject({ trackingNumber: reviewNumber });
-    expect(await refuse(fresh.claim, reenabledAt, "unavailable")).toMatchObject(
-      {
-        accepted: true,
-      },
-    );
+    expect(
+      await parcelPage(fresh.claim, reenabledAt, "delivered", "No quote"),
+    ).toMatchObject({
+      accepted: true,
+    });
     expect(await review(reenabledAt)).toMatchObject({ claim: null });
     const manual = await resume(["ups"], fresh.claim.run);
     if (manual.action !== "claim" || !manual.claim)
