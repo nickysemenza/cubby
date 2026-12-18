@@ -394,6 +394,8 @@ export const browserClipInput = z
     wishlistPartyId: ledgerPartyShortcode.optional(),
     /** Optional wishlist note recorded alongside `wishlistPartyId`. */
     wishlistNote: z.string().trim().max(500).optional(),
+    /** Optional wishlist tags recorded alongside `wishlistPartyId`. */
+    wishlistTags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
     /**
      * Explicit create-only intent (e.g. clicking "Save as new" on a fuzzy popup
      * match): skips existing-record matching so a rejected match is never

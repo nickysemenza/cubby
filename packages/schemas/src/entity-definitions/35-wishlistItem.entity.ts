@@ -56,6 +56,12 @@ const { definition, readSchemas } = defineEntityModel({
         },
         {
           kind: "fields",
+          id: "tags",
+          title: "Tags",
+          fields: ["tags"],
+        },
+        {
+          kind: "fields",
           id: "note",
           title: "Note",
           fields: ["note"],
@@ -72,7 +78,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "fields",
           id: "overview",
           title: "Record",
-          fields: ["productId", "ledgerPartyId", "note", "boughtAt"],
+          fields: ["productId", "ledgerPartyId", "tags", "note", "boughtAt"],
         },
         {
           kind: "fields",
@@ -106,6 +112,14 @@ const { definition, readSchemas } = defineEntityModel({
           filters: [{ id: "ledgerPartyId", value: ["@me"] }],
           view: "shelf",
         },
+        {
+          id: "by-tag",
+          label: "By tag",
+          description: "Open items grouped by tag",
+          filters: [{ id: "boughtAt", value: "none" }],
+          groupBy: [{ key: "tags" }],
+          view: "shelf",
+        },
       ],
     },
   },
@@ -136,6 +150,25 @@ const { definition, readSchemas } = defineEntityModel({
           labelPath: "ledgerPartyName",
         },
         validation: requiredVal(ledgerPartyShortcode),
+      },
+      {
+        key: "tags",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
+        kind: "text-array",
+        collection: { key: "value" },
+        control: { kind: "specialized", renderer: "tag-list" },
+        display: {
+          mobile: { slot: "meta", priority: 25 },
+          columnGroup: "Wishlist",
+        },
+        validation: {
+          read: z.array(z.string()).default([]),
+          create: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+          update: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+        },
       },
       {
         key: "note",
@@ -278,13 +311,14 @@ const { definition, readSchemas } = defineEntityModel({
       borrowedImagesField([{ entity: "product", relation: "product" }]),
       ...recordBaseFields(wishlistItemShortcode),
     ],
+    grouping: ["tags", "ledgerPartyId"],
     sort: {
       fields: ["createdAt", "updatedAt", "boughtAt"],
     },
     intents: {
       fields: {
-        capture: ["productId", "ledgerPartyId", "note"],
-        full: ["productId", "ledgerPartyId", "note", "boughtAt"],
+        capture: ["productId", "ledgerPartyId", "tags", "note"],
+        full: ["productId", "ledgerPartyId", "tags", "note", "boughtAt"],
         identity: ["productId", "ledgerPartyId"],
       },
       create: ["capture", "full"],
@@ -317,6 +351,16 @@ const { definition, readSchemas } = defineEntityModel({
         placeholder: "Filter by product...",
         brandRef: { entity: "product" },
         deriveSchema: true,
+      },
+      {
+        columnId: "tags",
+        field: "tagFilters",
+        kind: "multiselect",
+        optionsKey: "tags",
+        deriveSchema: true,
+        stored: { array: true },
+        placeholder: "Filter by tag...",
+        schemaDescription: "Match wishlist items carrying any of these tags",
       },
       {
         columnId: "boughtAt",
