@@ -24,6 +24,7 @@ import {
 import { projectConversation } from "~/domains/purchase-agent/server/service/conversation";
 import { readPiModelUsage } from "~/domains/purchase-agent/server/service/model-usage";
 import { assertReadablePiSqliteSchema } from "~/domains/purchase-agent/server/service/pi-sqlite-read";
+import { readRunTracing } from "~/domains/purchase-agent/server/service/run-tracing";
 
 // The installed Agents adapter prefixes pi's portable SQLite tables with pi_.
 // Keep this read adapter version-fenced; never open/migrate storage or construct
@@ -186,6 +187,7 @@ export function readStoredAgentConversation(sql: SqlStorage) {
   const browserState = projectBrowserLiveState(browserDoc);
   return agentConversationSchema.parse({
     ...projectConversation({ entries, running, settlements, contextCalls }),
+    tracing: readRunTracing(sql),
     modelUsage: readPiModelUsage(sql),
     ...(browserState ? { browserState } : {}),
   });

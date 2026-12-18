@@ -94,6 +94,9 @@ describe("purchase agent host observation", () => {
         const sql = state.storage.sql;
         sql.exec("CREATE TABLE cubby_state (key TEXT PRIMARY KEY, value TEXT)");
         sql.exec(
+          "INSERT INTO cubby_state VALUES ('worker_trace:33333333333333333333333333333333','sampled:coordinator')",
+        );
+        sql.exec(
           "INSERT INTO cubby_state VALUES ('identity', ?)",
           JSON.stringify({ runId, purpose: "agent_work" }),
         );
@@ -130,6 +133,13 @@ describe("purchase agent host observation", () => {
             : "synthetic.retained",
           version >= 2 ? "sleeping" : "pending",
           JSON.stringify({
+            trace: {
+              traceparent:
+                "00-11111111111111111111111111111111-2222222222222222-01",
+              "agents.tracing.start": "123",
+              "agents.tracing.pi-conversation": "1",
+              "agents.tracing.conversation": runId,
+            },
             checkpoint: "synthetic-checkpoint",
             arguments: { preserved: true },
           }),
@@ -154,6 +164,23 @@ describe("purchase agent host observation", () => {
       );
 
       const conversation = agentConversationSchema.parse(await response.json());
+      expect(conversation.tracing).toEqual({
+        agents: [
+          {
+            traceId: "11111111111111111111111111111111",
+            spanId: "2222222222222222",
+            conversationId: runId,
+            piConversationId: "1",
+          },
+        ],
+        workers: [
+          {
+            traceId: "33333333333333333333333333333333",
+            stage: "coordinator",
+            sampled: true,
+          },
+        ],
+      });
       expect(conversation).toMatchObject({
         status: "running",
         messages: [
@@ -195,6 +222,13 @@ describe("purchase agent host observation", () => {
           {
             status: version >= 2 ? "sleeping" : "pending",
             record: JSON.stringify({
+              trace: {
+                traceparent:
+                  "00-11111111111111111111111111111111-2222222222222222-01",
+                "agents.tracing.start": "123",
+                "agents.tracing.pi-conversation": "1",
+                "agents.tracing.conversation": runId,
+              },
               checkpoint: "synthetic-checkpoint",
               arguments: { preserved: true },
             }),

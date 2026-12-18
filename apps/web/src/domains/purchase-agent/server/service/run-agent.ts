@@ -119,6 +119,7 @@ import {
 import { readPiModelUsage } from "./model-usage";
 import { readCodeExtension } from "./read-code";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
+import { readRunTracing, recordWorkerTrace } from "./run-tracing";
 import { renderSignal } from "./signals";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
 import {
@@ -637,7 +638,14 @@ export class PurchaseImportRunAgent
     // A memory reset can skip every finally block.
     // Sample only the newest transcript row, without copying its body into JS.
     const startedAt = Date.now();
+    let previousWorkerTrace: string | undefined;
     const checkpoint = (stage: string, counts: Record<string, number> = {}) => {
+      previousWorkerTrace = recordWorkerTrace(
+        this.ctx.storage.sql,
+        "coordinator",
+        this.agentEnv.activeWorkerTrace,
+        previousWorkerTrace,
+      );
       const emit = this.agentEnv.memoryCheckpoint;
       if (!emit) return;
       let sample: Record<string, number>;
@@ -1788,6 +1796,7 @@ export class PurchaseImportRunAgent
         contextCalls,
         partial,
       }),
+      tracing: readRunTracing(this.ctx.storage.sql),
       modelUsage: readPiModelUsage(this.ctx.storage.sql),
       ...(browserState ? { browserState } : {}),
     };

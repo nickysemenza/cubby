@@ -317,7 +317,7 @@ export const runContract = defineContract(
         cursor: z.number().int().nonnegative().default(0),
         limit: z.number().int().min(1).max(20).default(5),
       }),
-      output: agentConversationSchema.extend({
+      output: agentConversationSchema.omit({ tracing: true }).extend({
         nextCursor: z.number().int().nonnegative().nullable(),
       }),
     }),

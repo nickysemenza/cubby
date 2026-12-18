@@ -22,6 +22,7 @@ import type {
   PurchaseCoordinatorClaim,
   PurchaseImportRunAgentRpc,
 } from "~/domains/purchase-agent/server/service/environment";
+import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
 import { quietHoursEnd } from "~/lib/household-date";
 import { aiGatewayId } from "~/server/ai/gateway-metadata";
 import { SqlDurableObject } from "~/server/durable-sql-object";
@@ -39,6 +40,7 @@ import {
   withWorkerInvocation,
 } from "~/server/observability/isolate-activity";
 import { createLogger } from "~/server/observability/log";
+import { activeWorkerTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 
@@ -253,6 +255,7 @@ function purchaseAgentEnvironment(
       }),
     unreportedReason,
     settlementPollMs: testDurationOverrideMs(env.CUBBY_TEST_SETTLEMENT_POLL_MS),
+    activeWorkerTrace,
     memoryCheckpoint,
     ...(env.OTLP && { otlpExporter: env.OTLP }),
   };
@@ -831,6 +834,11 @@ class PurchaseImportRunAgentHost
           this.turns.resume();
           const agent = await this.loaded();
           await agent.__unsafe_ensureInitialized();
+          recordWorkerTrace(
+            this.ctx.storage.sql,
+            "coordinator",
+            activeWorkerTrace,
+          );
           if (await this.ctx.storage.get(ABORT_PENDING)) {
             await agent.fetch(
               new Request("https://cubby.internal/abort", { method: "POST" }),
@@ -1012,6 +1020,11 @@ class PurchaseImportRunAgentHost
             memoryCheckpoint("agent.dispatch.start");
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
+            recordWorkerTrace(
+              this.ctx.storage.sql,
+              "dispatch",
+              activeWorkerTrace,
+            );
             memoryCheckpoint("agent.dispatch.initialized");
             const result = await agent.dispatch(input);
             memoryCheckpoint("agent.dispatch.submitted");

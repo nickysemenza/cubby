@@ -1265,6 +1265,7 @@ function RunTelemetryDeckBody({
 
             {centerMode === "trace" ? (
               <AgentTranscript
+                tracing={conversation?.tracing}
                 runId={run.publicId}
                 messages={messages}
                 settlements={settlements}

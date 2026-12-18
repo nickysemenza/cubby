@@ -53,6 +53,13 @@ const cfRuntimeModuleSchema = z.object({
 // indirected + `@vite-ignore`d so `vite dev` (Node, which can't resolve
 // `cloudflare:workers`) never tries to — the IS_CF branch is dead there anyway.
 let cfTracing: CfTracing | undefined;
+/** Read only inside a Worker invocation. Never cache span identity across awaits. */
+export function activeWorkerTrace() {
+  const span = cfTracing?.getActiveSpan?.();
+  const traceId = span?.spanContext?.().traceId;
+  return span && traceId ? { traceId, sampled: span.isTraced } : undefined;
+}
+
 const getCfTracing = async (): Promise<CfTracing> => {
   if (!cfTracing) {
     const specifier = "cloudflare:workers";

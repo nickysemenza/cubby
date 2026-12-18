@@ -1,3 +1,5 @@
+import { CF_ACCOUNT_ID } from "~/lib/cloudflare-account";
+export { CF_ACCOUNT_ID };
 import { z } from "zod";
 
 /** Production egress is admitted by the shared gateway Durable Object. */
@@ -5,9 +7,6 @@ export const CUBBY_AI_GATEWAY_ID = "cubby";
 /** One gateway for every environment; metadata retains attribution. */
 export const aiGatewayId = (_environment: AiGatewayEnvironment): string =>
   CUBBY_AI_GATEWAY_ID;
-
-/** Cubby's Cloudflare account, which owns that gateway and Workers AI. */
-export const CF_ACCOUNT_ID = "9f10f078d35d86c78dedece2300a6b88";
 
 const aiGatewayEnvironmentSchema = z.enum(["production", "ci", "development"]);
 export type AiGatewayEnvironment = z.infer<typeof aiGatewayEnvironmentSchema>;
