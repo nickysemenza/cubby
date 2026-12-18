@@ -1,0 +1,1766 @@
+import {
+  PLOT_FORMULA_MAX_FORMULAS,
+  PLOT_FORMULA_STARTER_BY_ID,
+  PLOT_FORMULA_URL_MAX_LENGTH,
+  PLOT_PRESETS,
+  decodeStarterUrlState,
+  encodeStarterUrlState,
+  plotCompareModeSchema,
+  plotFormulaRequestSchema,
+  plotGranularitySchema,
+  plotLayoutModeSchema,
+  plotSeriesRequestSchema,
+  type PlotCompareMode,
+  type PlotFormulaRequest,
+  type PlotFormulaStarter,
+  type PlotGranularity,
+  type PlotGroupBy,
+  type PlotLayoutMode,
+  type PlotMetricDescriptor,
+  type PlotMetricId,
+  type PlotPreset,
+  type PlotSeriesRequest,
+  type PlotStarterSeriesSpec,
+} from "@cubby/schemas/plot";
+import { z } from "zod";
+
+import {
+  EXPLORE_URL_VERSION,
+  exploreSearchSchema,
+  plotRelationshipStateSchema,
+  type ExploreDeskLayout,
+  type ExploreInspectorView,
+  type ExploreSearch,
+} from "./explore-search";
+import { ALL_TIME_SEARCH_VALUE } from "./plot-format";
+import type { PlotRelationshipState } from "./plot-relationship";
+import {
+  plotReportStateSchema,
+  type PlotReportState,
+} from "./plot-report-state";
+import {
+  plotGapModeSchema,
+  plotScaleModeSchema,
+  type PlotGapMode,
+  type PlotScaleMode,
+} from "./plot-scale";
+import {
+  plotTrendlineModeSchema,
+  type PlotTrendlineMode,
+} from "./plot-trendline";
+
+export const MAX_SERIES = 6;
+export const MAX_DIMENSIONS = 3;
+export const EXPLORE_LINK_RECOMMENDED_MAX_LENGTH = PLOT_FORMULA_URL_MAX_LENGTH;
+
+export type ExploreFilterKey = PlotMetricDescriptor["supportedFilters"][number];
+
+export const EXPLORE_GRANULARITY_LABELS: Record<PlotGranularity, string> = {
+  day: "Day",
+  week: "Week",
+  month: "Month",
+};
+
+export type ExploreDateBasis =
+  | "expense"
+  | "shipment_activity"
+  | "shipment_delivery"
+  | "health_day"
+  | "coaching_day"
+  | "ai_usage"
+  | "entity_record";
+
+export interface ExplorePanelState {
+  id: string;
+  title?: string;
+  presetId?: string;
+  starterId?: string;
+  series: PlotSeriesRequest[];
+  formulas?: PlotFormulaRequest[];
+  /** Optional per-panel interval override; inherits desk granularity when omitted. */
+  granularity?: PlotGranularity;
+  /** Optional per-panel comparison override; inherits desk compare when omitted. */
+  compare?: PlotCompareMode;
+  layout: PlotLayoutMode;
+  trendline: PlotTrendlineMode;
+  scaleMode?: PlotScaleMode;
+  gapMode?: PlotGapMode;
+  relationship?: PlotRelationshipState;
+}
+
+export interface ExploreDateSpanFilter {
+  from: string;
+  to: string;
+  basis: ExploreDateBasis;
+  label: string;
+}
+
+export interface ExploreReportFilter {
+  id: string;
+  /** Value filter key (omitted for pure date-span filters). */
+  filterKey?: ExploreFilterKey;
+  /** Filter value (shortcode or enum token). */
+  value?: string;
+  /** Human-readable display label for filter chips. */
+  label: string;
+  /** Optional date-span filter scoped to an explicit date basis. */
+  dateSpan?: ExploreDateSpanFilter;
+}
+
+export interface ExploreRepairNotice {
+  code: string;
+  message: string;
+}
+
+export interface ExploreDeskState {
+  version: number;
+  deskLayout: ExploreDeskLayout;
+  panels: ExplorePanelState[];
+  activePanelId: string;
+  from?: string;
+  to?: string;
+  granularity: PlotGranularity;
+  compare: PlotCompareMode;
+  filters: ExploreReportFilter[];
+  view: ExploreInspectorView;
+  overlays: string[];
+  report?: PlotReportState;
+  repairs: ExploreRepairNotice[];
+}
+
+export interface ParseExploreSearchOptions {
+  /** Starter recipe catalog for resolving `?starter=` and `panel.starterId`. */
+  starters?: ReadonlyMap<string, PlotFormulaStarter>;
+  /**
+   * When `false`, health/coaching starters and metrics are treated as
+   * unauthorized and skipped with an actionable repair notice.
+   */
+  healthAuthorized?: boolean;
+  /** Optional allow-list of authorized overlay source keys. */
+  allowedOverlays?: ReadonlySet<string>;
+  /** Optional schema override for `search.report`; defaults to `plotReportStateSchema`. */
+  reportSchema?: z.ZodType<PlotReportState>;
+}
+
+export interface SerializeExploreStateOptions {
+  /** Starter recipe catalog for omitting starter defaults on serialization. */
+  starters?: ReadonlyMap<string, PlotFormulaStarter>;
+}
+
+export interface BuiltExploreLink {
+  search: ExploreSearch;
+  queryString: string;
+  length: number;
+  exceedsRecommendedLength: boolean;
+}
+
+const DEFAULT_SERIES: PlotSeriesRequest[] = [
+  { metric: "expense.spending_net", groupBy: "spendingCategory", topN: 7 },
+];
+
+const PANEL_IDS = ["p1", "p2", "p3"] as const;
+const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Default trendline for a given panel layout (`lanes` defaults to `rolling`, others `none`). */
+export function defaultTrendlineForLayout(
+  layout: PlotLayoutMode,
+): PlotTrendlineMode {
+  return layout === "lanes" ? "rolling" : "none";
+}
+
+/** Return the ordered unique breakdown dimensions (0..3) for a series request. */
+export function getSeriesDimensions(request: PlotSeriesRequest): PlotGroupBy[] {
+  if (request.dimensions && request.dimensions.length > 0) {
+    return [...new Set(request.dimensions)].slice(0, MAX_DIMENSIONS);
+  }
+  if (request.groupBy) return [request.groupBy];
+  return [];
+}
+
+/**
+ * Update a series request with 0..3 ordered unique dimensions while honoring
+ * `plotSeriesRequestSchema` (`dimensions` is exclusive with `groupBy`).
+ */
+export function withSeriesDimensions(
+  request: PlotSeriesRequest,
+  nextDimensions: readonly PlotGroupBy[],
+): PlotSeriesRequest {
+  const unique = [...new Set(nextDimensions)].slice(0, MAX_DIMENSIONS);
+  if (unique.length === 0) {
+    return {
+      ...request,
+      groupBy: undefined,
+      dimensions: undefined,
+      topN: undefined,
+    };
+  }
+  if (unique.length === 1) {
+    return {
+      ...request,
+      groupBy: unique[0],
+      dimensions: undefined,
+      topN: request.topN ?? 7,
+    };
+  }
+  return {
+    ...request,
+    groupBy: undefined,
+    dimensions: unique,
+    topN: request.topN ?? 7,
+  };
+}
+
+/** Compute compatible granularities and human-readable disabled reasons for a panel. */
+export function compatibleGranularities(
+  series: readonly PlotSeriesRequest[],
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+): {
+  allowed: PlotGranularity[];
+  disabledReasons: Partial<Record<PlotGranularity, string>>;
+} {
+  const all: PlotGranularity[] = ["day", "week", "month"];
+  const disabledReasons: Partial<Record<PlotGranularity, string>> = {};
+  const allowed: PlotGranularity[] = [];
+
+  for (const g of all) {
+    const blocking: string[] = [];
+    for (const s of series) {
+      const desc = metricById.get(s.metric);
+      if (desc && !desc.supportedGranularities.includes(g)) {
+        blocking.push(desc.shortLabel);
+      }
+    }
+    if (blocking.length === 0) {
+      allowed.push(g);
+    } else {
+      const uniqueBlocking = [...new Set(blocking)];
+      const label =
+        uniqueBlocking.length === 1
+          ? uniqueBlocking[0]!
+          : uniqueBlocking.slice(0, 2).join(" & ");
+      const fallbackDesc = series
+        .map((s) => metricById.get(s.metric))
+        .find((d) => d && !d.supportedGranularities.includes(g));
+      const supportedList = (
+        fallbackDesc?.supportedGranularities ?? ["week", "month"]
+      )
+        .map((x) => EXPLORE_GRANULARITY_LABELS[x])
+        .join(" or ");
+      disabledReasons[g] = `${label} requires ${supportedList}`;
+    }
+  }
+
+  return {
+    allowed: allowed.length > 0 ? allowed : ["month"],
+    disabledReasons,
+  };
+}
+
+/** Nearest compatible granularity when repairing or switching intervals. */
+export function nearestCompatibleGranularity(
+  requested: PlotGranularity,
+  allowed: readonly PlotGranularity[],
+): PlotGranularity {
+  if (allowed.includes(requested)) return requested;
+  const order: PlotGranularity[] =
+    requested === "day"
+      ? ["week", "month", "day"]
+      : requested === "week"
+        ? ["month", "day", "week"]
+        : ["week", "day", "month"];
+  return order.find((g) => allowed.includes(g)) ?? allowed[0] ?? "month";
+}
+
+/** Pick complementary default presets when expanding from Focus to Pair / Main+2. */
+function complementaryPreset(
+  existingPresets: readonly (string | undefined)[],
+  presets: readonly PlotPreset[],
+): PlotPreset | undefined {
+  const used = new Set(existingPresets.filter(Boolean));
+  const preferredOrder = [
+    "finance-top-vendors",
+    "shipments-order-to-delivery",
+    "shipments-carrier-volume",
+    "finance-spending-by-category",
+    "system-ai-cost",
+  ];
+  for (const id of preferredOrder) {
+    if (used.has(id)) continue;
+    const found = presets.find((p) => p.id === id);
+    if (found) return found;
+  }
+  return presets.find((p) => !used.has(p.id)) ?? presets[0];
+}
+
+export function panelFromPreset(
+  id: string,
+  preset: PlotPreset,
+): ExplorePanelState {
+  return {
+    id,
+    presetId: preset.id,
+    series: preset.series.map((s) => ({ ...s })),
+    layout: preset.layout,
+    trendline: defaultTrendlineForLayout(preset.layout),
+  };
+}
+
+export function expectedPanelCount(deskLayout: ExploreDeskLayout): number {
+  if (deskLayout === "pair") return 2;
+  if (deskLayout === "main-2") return 3;
+  return 1;
+}
+
+/** Resize panels to match `focus` (1), `pair` (2), or `main-2` (3). */
+export function resizeDeskPanels(
+  panels: readonly ExplorePanelState[],
+  nextLayout: ExploreDeskLayout,
+  presets: readonly PlotPreset[],
+): ExplorePanelState[] {
+  const targetCount = expectedPanelCount(nextLayout);
+  if (panels.length === targetCount) return [...panels];
+  if (panels.length > targetCount) {
+    return panels.slice(0, targetCount);
+  }
+  const next = [...panels];
+  while (next.length < targetCount) {
+    const usedIds = new Set(next.map((p) => p.id));
+    const nextId =
+      PANEL_IDS.find((id) => !usedIds.has(id)) ?? `p${next.length + 1}`;
+    const preset = complementaryPreset(
+      next.map((p) => p.presetId),
+      presets,
+    );
+    if (preset) {
+      next.push(panelFromPreset(nextId, preset));
+    } else {
+      next.push({
+        id: nextId,
+        series: DEFAULT_SERIES.map((s) => ({ ...s })),
+        layout: "auto",
+        trendline: "none",
+      });
+    }
+  }
+  return next;
+}
+
+function isValidPlainDate(value: string): boolean {
+  if (!PLAIN_DATE_RE.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function isHealthRestrictedMetric(metric: string): boolean {
+  return metric.startsWith("health.") || metric.startsWith("coaching.");
+}
+
+function cloneSeriesRequest(s: PlotSeriesRequest): PlotSeriesRequest {
+  return {
+    ...(s.seriesKey !== undefined ? { seriesKey: s.seriesKey } : {}),
+    metric: s.metric,
+    ...(s.groupBy !== undefined && s.groupBy !== null
+      ? { groupBy: s.groupBy }
+      : {}),
+    ...(s.dimensions !== undefined ? { dimensions: [...s.dimensions] } : {}),
+    ...(s.topN !== undefined ? { topN: s.topN } : {}),
+    ...(s.filters && Object.keys(s.filters).length > 0
+      ? { filters: { ...s.filters } }
+      : {}),
+  };
+}
+
+function cloneFormulaRequest(f: PlotFormulaRequest): PlotFormulaRequest {
+  return {
+    ...f,
+    expression: {
+      nodes: f.expression.nodes.map((node) =>
+        node.op === "ref" && node.groupPath
+          ? { ...node, groupPath: node.groupPath.map((g) => ({ ...g })) }
+          : { ...node },
+      ),
+      ...(f.expression.root !== undefined ? { root: f.expression.root } : {}),
+    },
+  };
+}
+
+function starterSeriesToRequests(
+  specs: readonly PlotStarterSeriesSpec[],
+): PlotSeriesRequest[] {
+  return specs.map((s) => ({
+    ...(s.seriesKey ? { seriesKey: s.seriesKey } : {}),
+    metric: s.metric as PlotMetricId,
+    ...(s.groupBy ? { groupBy: s.groupBy } : {}),
+    ...(s.topN !== undefined ? { topN: s.topN } : {}),
+  }));
+}
+
+/** Build an `ExplorePanelState` from a typed starter recipe definition. */
+export function panelFromStarter(
+  id: string,
+  starter: PlotFormulaStarter,
+): ExplorePanelState {
+  return {
+    id,
+    starterId: starter.id,
+    series: starterSeriesToRequests(starter.series),
+    ...(starter.formulas.length > 0
+      ? { formulas: starter.formulas.map(cloneFormulaRequest) }
+      : {}),
+    layout: starter.layout,
+    trendline: defaultTrendlineForLayout(starter.layout),
+  };
+}
+
+function canonicalSeriesForCompare(
+  series: readonly PlotSeriesRequest[],
+): Array<Record<string, unknown>> {
+  return series.map((s) => {
+    const out: Record<string, unknown> = { metric: s.metric };
+    if (s.seriesKey) out.seriesKey = s.seriesKey;
+    if (s.groupBy) out.groupBy = s.groupBy;
+    if (s.dimensions && s.dimensions.length > 0) out.dimensions = s.dimensions;
+    if (s.topN !== undefined) out.topN = s.topN;
+    if (s.filters && Object.keys(s.filters).length > 0) {
+      const sortedFilters: Record<string, unknown> = {};
+      for (const k of Object.keys(s.filters).sort()) {
+        const val = (s.filters as Record<string, unknown>)[k];
+        if (val !== undefined) sortedFilters[k] = val;
+      }
+      if (Object.keys(sortedFilters).length > 0) {
+        out.filters = sortedFilters;
+      }
+    }
+    return out;
+  });
+}
+
+function seriesListsEqual(
+  a: readonly PlotSeriesRequest[],
+  b: readonly PlotSeriesRequest[],
+): boolean {
+  return (
+    JSON.stringify(canonicalSeriesForCompare(a)) ===
+    JSON.stringify(canonicalSeriesForCompare(b))
+  );
+}
+
+/** True when a panel's series match a starter's default series (including keys, dimensions, and absence of extra filters). */
+export function isStarterSeriesMatch(
+  series: readonly PlotSeriesRequest[],
+  starter: PlotFormulaStarter,
+): boolean {
+  return seriesListsEqual(series, starterSeriesToRequests(starter.series));
+}
+
+/** True when a panel's formulas match a starter's default formulas. */
+export function isStarterFormulasMatch(
+  formulas: readonly PlotFormulaRequest[] | undefined,
+  starter: PlotFormulaStarter,
+): boolean {
+  return JSON.stringify(formulas ?? []) === JSON.stringify(starter.formulas);
+}
+
+/** Normalize relationship state, stripping undefined/default-only keys and returning undefined if empty. */
+export function normalizeRelationshipState(
+  rel: PlotRelationshipState | undefined,
+): PlotRelationshipState | undefined {
+  if (!rel) return undefined;
+  const out: PlotRelationshipState = {};
+  if (rel.xSeriesId) out.xSeriesId = rel.xSeriesId;
+  if (rel.ySeriesId) out.ySeriesId = rel.ySeriesId;
+  if (rel.lag !== undefined && rel.lag !== 0) out.lag = rel.lag;
+  if (rel.transform !== undefined && rel.transform !== "levels") {
+    out.transform = rel.transform;
+  }
+  if (rel.showFit !== undefined) out.showFit = rel.showFit;
+  if (rel.excludePartial !== undefined) out.excludePartial = rel.excludePartial;
+  if (rel.view !== undefined && rel.view !== "scatter") out.view = rel.view;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeScaleMode(
+  mode: PlotScaleMode | undefined,
+): PlotScaleMode | undefined {
+  return mode && mode !== "auto" ? mode : undefined;
+}
+
+function normalizeGapMode(
+  mode: PlotGapMode | undefined,
+): PlotGapMode | undefined {
+  return mode && mode !== "open" ? mode : undefined;
+}
+
+/** Compact JSON schema for serialized panel entries in `?panels=`. */
+const serializedPanelSchema = z.object({
+  id: z.string().min(1).max(16).optional(),
+  title: z.string().max(120).optional(),
+  presetId: z.string().max(80).optional(),
+  starterId: z.string().max(64).optional(),
+  series: z.array(z.unknown()).min(1).max(MAX_SERIES).optional(),
+  formulas: z.array(z.unknown()).max(PLOT_FORMULA_MAX_FORMULAS).optional(),
+  granularity: plotGranularitySchema.optional(),
+  compare: plotCompareModeSchema.optional(),
+  layout: plotLayoutModeSchema.optional(),
+  trendline: plotTrendlineModeSchema.optional(),
+  scaleMode: plotScaleModeSchema.optional(),
+  gapMode: plotGapModeSchema.optional(),
+  relationship: z.unknown().optional(),
+});
+
+/** Compact JSON schema for serialized report filters in `?filters=`. */
+const serializedFilterSchema = z.object({
+  id: z.string().min(1).max(120),
+  k: z.string().min(1).max(64).optional(),
+  v: z.string().min(1).max(120).optional(),
+  l: z.string().min(1).max(120),
+  d: z
+    .object({
+      from: z.string(),
+      to: z.string(),
+      basis: z.enum([
+        "expense",
+        "shipment_activity",
+        "shipment_delivery",
+        "health_day",
+        "coaching_day",
+        "ai_usage",
+        "entity_record",
+      ]),
+      label: z.string().min(1).max(80),
+    })
+    .optional(),
+});
+
+interface RepairSeriesResult {
+  series: PlotSeriesRequest[];
+  droppedRequestIds: Set<string>;
+  unauthorizedRequestIds: Set<string>;
+}
+
+/** Repair a raw series array against the live metric catalog and access scope, preserving `seriesKey` and `filters`. */
+function repairSeriesList(
+  rawList: readonly unknown[],
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  repairs: ExploreRepairNotice[],
+  options?: Pick<ParseExploreSearchOptions, "healthAuthorized">,
+): RepairSeriesResult {
+  const repaired: PlotSeriesRequest[] = [];
+  const droppedRequestIds = new Set<string>();
+  const unauthorizedRequestIds = new Set<string>();
+
+  const slice = rawList.slice(0, MAX_SERIES);
+  for (let idx = 0; idx < slice.length; idx++) {
+    const item = slice[idx];
+    const rawKey =
+      item &&
+      typeof item === "object" &&
+      "seriesKey" in item &&
+      typeof (item as Record<string, unknown>).seriesKey === "string"
+        ? ((item as Record<string, unknown>).seriesKey as string)
+        : `s${idx}`;
+
+    const parsed = plotSeriesRequestSchema.safeParse(item);
+    if (!parsed.success) {
+      if (
+        item &&
+        typeof item === "object" &&
+        "metric" in item &&
+        typeof (item as Record<string, unknown>).metric === "string"
+      ) {
+        const rawObj = item as Record<string, unknown>;
+        const candidateMetric = rawObj.metric as PlotMetricId;
+        if (
+          options?.healthAuthorized === false &&
+          isHealthRestrictedMetric(candidateMetric)
+        ) {
+          unauthorizedRequestIds.add(rawKey);
+          droppedRequestIds.add(rawKey);
+          repairs.push({
+            code: "unauthorized_metric",
+            message: `Skipped "${candidateMetric}" because health data access is not enabled.`,
+          });
+          continue;
+        }
+        const desc = metricById.get(candidateMetric);
+        if (desc) {
+          const rawDims = Array.isArray(rawObj.dimensions)
+            ? rawObj.dimensions.filter((d): d is PlotGroupBy =>
+                desc.supportedGroupBys.includes(d as PlotGroupBy),
+              )
+            : typeof rawObj.groupBy === "string" &&
+                desc.supportedGroupBys.includes(rawObj.groupBy as PlotGroupBy)
+              ? [rawObj.groupBy as PlotGroupBy]
+              : [];
+          const baseReq: PlotSeriesRequest = {
+            metric: candidateMetric,
+            ...(typeof rawObj.seriesKey === "string" &&
+            rawObj.seriesKey.length > 0 &&
+            rawObj.seriesKey.length <= 64
+              ? { seriesKey: rawObj.seriesKey }
+              : {}),
+            ...(typeof rawObj.topN === "number" &&
+            Number.isInteger(rawObj.topN) &&
+            rawObj.topN >= 1 &&
+            rawObj.topN <= 20
+              ? { topN: rawObj.topN }
+              : {}),
+          };
+          if (rawObj.filters && typeof rawObj.filters === "object") {
+            const filterCheck = plotSeriesRequestSchema.safeParse({
+              metric: candidateMetric,
+              filters: rawObj.filters,
+            });
+            if (filterCheck.success && filterCheck.data.filters) {
+              baseReq.filters = filterCheck.data.filters;
+            }
+          }
+          repaired.push(withSeriesDimensions(baseReq, rawDims));
+          repairs.push({
+            code: "repaired_series_dimensions",
+            message: `Repaired breakdown dimensions for ${desc.shortLabel}.`,
+          });
+          continue;
+        }
+      }
+      droppedRequestIds.add(rawKey);
+      repairs.push({
+        code: "dropped_invalid_series",
+        message: "Removed an unrecognized or invalid measure from the link.",
+      });
+      continue;
+    }
+
+    const req = parsed.data;
+    const reqKey = req.seriesKey ?? `s${idx}`;
+
+    if (
+      options?.healthAuthorized === false &&
+      isHealthRestrictedMetric(req.metric)
+    ) {
+      unauthorizedRequestIds.add(reqKey);
+      droppedRequestIds.add(reqKey);
+      repairs.push({
+        code: "unauthorized_metric",
+        message: `Skipped "${req.metric}" because health data access is not enabled.`,
+      });
+      continue;
+    }
+
+    const desc = metricById.get(req.metric);
+    if (metricById.size > 0 && !desc) {
+      droppedRequestIds.add(reqKey);
+      repairs.push({
+        code: "dropped_unavailable_metric",
+        message: `Skipped unavailable measure "${req.metric}".`,
+      });
+      continue;
+    }
+
+    if (desc) {
+      const hadConflict =
+        Boolean(req.groupBy && req.dimensions && req.dimensions.length > 0) ||
+        Boolean(
+          req.dimensions &&
+          new Set(req.dimensions).size !== req.dimensions.length,
+        );
+      if (hadConflict) {
+        repairs.push({
+          code: "repaired_series_dimensions",
+          message: `Repaired breakdown dimensions for ${desc.shortLabel}.`,
+        });
+      }
+      const rawDims = getSeriesDimensions(req);
+      const validDims = rawDims.filter((d) =>
+        desc.supportedGroupBys.includes(d),
+      );
+      if (validDims.length !== rawDims.length) {
+        repairs.push({
+          code: "repaired_unsupported_dimension",
+          message: `Removed an unsupported breakdown dimension on ${desc.shortLabel}.`,
+        });
+      }
+      if (hadConflict || validDims.length !== rawDims.length) {
+        repaired.push(cloneSeriesRequest(withSeriesDimensions(req, validDims)));
+      } else {
+        repaired.push(cloneSeriesRequest(req));
+      }
+    } else {
+      repaired.push(cloneSeriesRequest(req));
+    }
+  }
+
+  return { series: repaired, droppedRequestIds, unauthorizedRequestIds };
+}
+
+/** Validate and filter formulas against schema and the panel's resolved series keys. */
+function repairFormulasList(
+  rawFormulas: readonly unknown[] | undefined,
+  series: readonly PlotSeriesRequest[],
+  droppedRequestIds: ReadonlySet<string>,
+  unauthorizedRequestIds: ReadonlySet<string>,
+  repairs: ExploreRepairNotice[],
+): PlotFormulaRequest[] | undefined {
+  if (!rawFormulas || rawFormulas.length === 0) return undefined;
+
+  const validRequestIds = new Set<string>();
+  for (let i = 0; i < series.length; i++) {
+    const s = series[i]!;
+    if (s.seriesKey) {
+      validRequestIds.add(s.seriesKey);
+    } else {
+      validRequestIds.add(`s${i}`);
+    }
+  }
+
+  const valid: PlotFormulaRequest[] = [];
+  for (const item of rawFormulas.slice(0, PLOT_FORMULA_MAX_FORMULAS)) {
+    const parsed = plotFormulaRequestSchema.safeParse(item);
+    if (!parsed.success) {
+      repairs.push({
+        code: "dropped_invalid_formula",
+        message: "Removed an invalid formula from the link.",
+      });
+      continue;
+    }
+
+    const formula = parsed.data;
+    const missingRefs: string[] = [];
+    const unauthorizedRefs: string[] = [];
+    for (const node of formula.expression.nodes) {
+      if (node.op !== "ref") continue;
+      if (unauthorizedRequestIds.has(node.requestId)) {
+        unauthorizedRefs.push(node.requestId);
+      } else if (!validRequestIds.has(node.requestId)) {
+        missingRefs.push(node.requestId);
+      }
+    }
+
+    if (unauthorizedRefs.length > 0) {
+      repairs.push({
+        code: "dropped_unauthorized_formula",
+        message: `Skipped formula "${formula.label}" because it depends on restricted data (${unauthorizedRefs.join(", ")}).`,
+      });
+      continue;
+    }
+
+    if (missingRefs.length > 0) {
+      const wasDropped = missingRefs.some((r) => droppedRequestIds.has(r));
+      repairs.push({
+        code: "dropped_stale_formula_ref",
+        message: wasDropped
+          ? `Skipped formula "${formula.label}" because a referenced measure (${missingRefs.join(", ")}) is unavailable.`
+          : `Skipped formula "${formula.label}" because it references unknown series (${missingRefs.join(", ")}).`,
+      });
+      continue;
+    }
+
+    valid.push(cloneFormulaRequest(formula));
+  }
+
+  return valid.length > 0 ? valid : undefined;
+}
+
+function parseRelationshipValue(
+  raw: unknown,
+  repairs: ExploreRepairNotice[],
+): PlotRelationshipState | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const parsed = plotRelationshipStateSchema.safeParse(raw);
+  if (!parsed.success) {
+    repairs.push({
+      code: "invalid_relationship_state",
+      message: "Ignored invalid relationship settings in link.",
+    });
+    return undefined;
+  }
+  const rel = parsed.data;
+  if (rel.xSeriesId && rel.ySeriesId && rel.xSeriesId === rel.ySeriesId) {
+    repairs.push({
+      code: "invalid_relationship_state",
+      message:
+        "Reset relationship axes because X and Y referenced the same series.",
+    });
+    return normalizeRelationshipState({
+      ...rel,
+      xSeriesId: undefined,
+      ySeriesId: undefined,
+    });
+  }
+  return normalizeRelationshipState(rel);
+}
+
+function parseRelationshipParam(
+  rawRel: string | undefined,
+  repairs: ExploreRepairNotice[],
+): PlotRelationshipState | undefined {
+  if (!rawRel) return undefined;
+  try {
+    const json: unknown = JSON.parse(rawRel);
+    return parseRelationshipValue(json, repairs);
+  } catch {
+    // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
+    repairs.push({
+      code: "malformed_relationship_json",
+      message: "Ignored malformed relationship parameter in link.",
+    });
+    return undefined;
+  }
+}
+
+function parseReportParam(
+  rawReport: string | undefined,
+  repairs: ExploreRepairNotice[],
+  reportSchema: z.ZodType<PlotReportState> = plotReportStateSchema,
+): ExploreDeskState["report"] {
+  if (!rawReport) return undefined;
+  try {
+    const json: unknown = JSON.parse(rawReport);
+    const parsed = reportSchema.safeParse(json);
+    if (!parsed.success) {
+      repairs.push({
+        code: "invalid_report_state",
+        message: "Ignored invalid report settings in link.",
+      });
+      return undefined;
+    }
+    return parsed.data;
+  } catch {
+    // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
+    repairs.push({
+      code: "malformed_report_json",
+      message: "Ignored malformed report parameter in link.",
+    });
+    return undefined;
+  }
+}
+
+function parseDateRangeParams(
+  rawFrom: string | undefined,
+  rawTo: string | undefined,
+  repairs: ExploreRepairNotice[],
+): { from?: string; to?: string } {
+  let from = rawFrom;
+  let to = rawTo;
+  if (from && from !== ALL_TIME_SEARCH_VALUE && !isValidPlainDate(from)) {
+    repairs.push({
+      code: "invalid_from_date",
+      message: `Ignored invalid start date "${from}".`,
+    });
+    from = undefined;
+  }
+  if (to && !isValidPlainDate(to)) {
+    repairs.push({
+      code: "invalid_to_date",
+      message: `Ignored invalid end date "${to}".`,
+    });
+    to = undefined;
+  }
+  if (from && from !== ALL_TIME_SEARCH_VALUE && to && from > to) {
+    repairs.push({
+      code: "swapped_date_range",
+      message: "Swapped start and end dates so the range is chronological.",
+    });
+    return { from: to, to: from };
+  }
+  return { from, to };
+}
+
+function resolveAuthorizedStarter(
+  starterId: string | undefined,
+  starters: ReadonlyMap<string, PlotFormulaStarter>,
+  healthAuthorized: boolean | undefined,
+  repairs: ExploreRepairNotice[],
+): PlotFormulaStarter | undefined {
+  if (!starterId) return undefined;
+  const starter = starters.get(starterId);
+  if (!starter) {
+    repairs.push({
+      code: "unknown_starter",
+      message: `Starter "${starterId}" was not found; showing default starter.`,
+    });
+    return undefined;
+  }
+  if (starter.availability !== "available") {
+    repairs.push({
+      code: "unavailable_starter",
+      message: `Starter "${starter.title}" is unavailable (${starter.unavailableReason ?? starter.availability}).`,
+    });
+    return undefined;
+  }
+  if (healthAuthorized === false && starter.requiresHealthAccess) {
+    repairs.push({
+      code: "unauthorized_starter",
+      message: `Skipped starter "${starter.title}" because health data access is not enabled.`,
+    });
+    return undefined;
+  }
+  return starter;
+}
+
+function parsePanelsParam(
+  rawPanels: string | undefined,
+  presets: readonly PlotPreset[],
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  starters: ReadonlyMap<string, PlotFormulaStarter>,
+  options: ParseExploreSearchOptions | undefined,
+  repairs: ExploreRepairNotice[],
+): ExplorePanelState[] {
+  if (!rawPanels) return [];
+  try {
+    const rawJson: unknown = JSON.parse(rawPanels);
+    const arr = z.array(serializedPanelSchema).min(1).max(3).safeParse(rawJson);
+    if (!arr.success) {
+      repairs.push({
+        code: "invalid_panels_param",
+        message:
+          "Could not read saved panel layout from link; restored default panel.",
+      });
+      return [];
+    }
+
+    const usedIds = new Set<string>();
+    return arr.data.map((rawPanel, idx) => {
+      const matchedStarter = resolveAuthorizedStarter(
+        rawPanel.starterId,
+        starters,
+        options?.healthAuthorized,
+        repairs,
+      );
+      const matchedPreset =
+        !matchedStarter && rawPanel.presetId
+          ? presets.find((p) => p.id === rawPanel.presetId)
+          : undefined;
+      if (!matchedStarter && rawPanel.presetId && !matchedPreset) {
+        repairs.push({
+          code: "unknown_preset",
+          message: `Starter "${rawPanel.presetId}" was not found; restored default measures.`,
+        });
+      }
+
+      const rawSeriesInput: readonly unknown[] = rawPanel.series
+        ? rawPanel.series
+        : matchedStarter
+          ? starterSeriesToRequests(matchedStarter.series)
+          : matchedPreset
+            ? matchedPreset.series
+            : [];
+
+      const {
+        series: repairedSeries,
+        droppedRequestIds,
+        unauthorizedRequestIds,
+      } = repairSeriesList(rawSeriesInput, metricById, repairs, options);
+
+      const fallbackPreset = matchedPreset ?? presets[0];
+      const series =
+        repairedSeries.length > 0
+          ? repairedSeries
+          : (fallbackPreset?.series.map(cloneSeriesRequest) ??
+            DEFAULT_SERIES.map(cloneSeriesRequest));
+
+      const rawFormulasInput =
+        rawPanel.formulas !== undefined
+          ? rawPanel.formulas
+          : matchedStarter && matchedStarter.formulas.length > 0
+            ? matchedStarter.formulas
+            : undefined;
+      const formulas = repairFormulasList(
+        rawFormulasInput,
+        series,
+        droppedRequestIds,
+        unauthorizedRequestIds,
+        repairs,
+      );
+
+      const layout =
+        rawPanel.layout ??
+        matchedStarter?.layout ??
+        matchedPreset?.layout ??
+        "auto";
+      const trendline = rawPanel.trendline ?? defaultTrendlineForLayout(layout);
+      const scaleMode = normalizeScaleMode(rawPanel.scaleMode);
+      const gapMode = normalizeGapMode(rawPanel.gapMode);
+      const relationship = parseRelationshipValue(
+        rawPanel.relationship,
+        repairs,
+      );
+
+      let panelId = rawPanel.id ?? PANEL_IDS[idx] ?? `p${idx + 1}`;
+      if (usedIds.has(panelId)) {
+        const freshId =
+          PANEL_IDS.find((id) => !usedIds.has(id)) ?? `p${usedIds.size + 1}`;
+        repairs.push({
+          code: "repaired_duplicate_panel_id",
+          message: `Assigned unique ID "${freshId}" to duplicate panel "${panelId}".`,
+        });
+        panelId = freshId;
+      }
+      usedIds.add(panelId);
+
+      return {
+        id: panelId,
+        ...(rawPanel.title ? { title: rawPanel.title } : {}),
+        ...(matchedPreset ? { presetId: matchedPreset.id } : {}),
+        ...(matchedStarter ? { starterId: matchedStarter.id } : {}),
+        series,
+        ...(formulas ? { formulas } : {}),
+        ...(rawPanel.granularity ? { granularity: rawPanel.granularity } : {}),
+        ...(rawPanel.compare ? { compare: rawPanel.compare } : {}),
+        layout,
+        trendline,
+        ...(scaleMode ? { scaleMode } : {}),
+        ...(gapMode ? { gapMode } : {}),
+        ...(relationship ? { relationship } : {}),
+      };
+    });
+  } catch {
+    // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
+    repairs.push({
+      code: "malformed_panels_json",
+      message: "Ignored malformed panel parameter in link.",
+    });
+    return [];
+  }
+}
+
+function parseLegacySeriesParam(
+  rawSeriesParam: string | undefined,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  options: ParseExploreSearchOptions | undefined,
+  repairs: ExploreRepairNotice[],
+): RepairSeriesResult {
+  if (!rawSeriesParam) {
+    return {
+      series: [],
+      droppedRequestIds: new Set(),
+      unauthorizedRequestIds: new Set(),
+    };
+  }
+  try {
+    const rawSeries: unknown = JSON.parse(rawSeriesParam);
+    if (Array.isArray(rawSeries)) {
+      return repairSeriesList(rawSeries, metricById, repairs, options);
+    }
+    repairs.push({
+      code: "invalid_series_param",
+      message: "Ignored invalid series parameter in link.",
+    });
+    return {
+      series: [],
+      droppedRequestIds: new Set(),
+      unauthorizedRequestIds: new Set(),
+    };
+  } catch {
+    // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
+    repairs.push({
+      code: "malformed_series_json",
+      message: "Ignored malformed series parameter in link.",
+    });
+    return {
+      series: [],
+      droppedRequestIds: new Set(),
+      unauthorizedRequestIds: new Set(),
+    };
+  }
+}
+
+function parseFiltersParam(
+  rawFilters: string | undefined,
+  repairs: ExploreRepairNotice[],
+): ExploreReportFilter[] {
+  if (!rawFilters) return [];
+  try {
+    const rawJson: unknown = JSON.parse(rawFilters);
+    const parsed = z.array(serializedFilterSchema).max(12).safeParse(rawJson);
+    if (!parsed.success) {
+      repairs.push({
+        code: "invalid_filters_param",
+        message: "Ignored unrecognized report filters in link.",
+      });
+      return [];
+    }
+    const filters: ExploreReportFilter[] = [];
+    for (const item of parsed.data) {
+      if (
+        item.d &&
+        (!isValidPlainDate(item.d.from) || !isValidPlainDate(item.d.to))
+      ) {
+        repairs.push({
+          code: "invalid_filter_date",
+          message: "Removed a report date filter with an invalid date.",
+        });
+        continue;
+      }
+      if (!item.k && !item.d) continue;
+      filters.push({
+        id: item.id,
+        filterKey: item.k as ExploreFilterKey | undefined,
+        value: item.v,
+        label: item.l,
+        dateSpan: item.d,
+      });
+    }
+    return filters;
+  } catch {
+    // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
+    repairs.push({
+      code: "malformed_filters_json",
+      message: "Ignored malformed report filters in link.",
+    });
+    return [];
+  }
+}
+
+function parseOverlaysParam(
+  rawOverlays: string | undefined,
+  allowedOverlays: ReadonlySet<string> | undefined,
+  repairs: ExploreRepairNotice[],
+): string[] {
+  if (!rawOverlays) return [];
+  const parsed = [
+    ...new Set(
+      rawOverlays
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!allowedOverlays) return parsed;
+  const kept: string[] = [];
+  for (const source of parsed) {
+    if (allowedOverlays.has(source)) {
+      kept.push(source);
+    } else {
+      repairs.push({
+        code: "unauthorized_overlay",
+        message: `Skipped unavailable or unauthorized overlay "${source}".`,
+      });
+    }
+  }
+  return kept;
+}
+
+function decodeSinglePanelStarterContext(
+  search: ExploreSearch,
+  from: string | undefined,
+  to: string | undefined,
+  starters: ReadonlyMap<string, PlotFormulaStarter>,
+  options: ParseExploreSearchOptions | undefined,
+  repairs: ExploreRepairNotice[],
+): {
+  matchedStarter?: PlotFormulaStarter;
+  decodedFormulas?: readonly PlotFormulaRequest[];
+} {
+  if (search.panels || (!search.starter && !search.formula && !search.fv)) {
+    return {};
+  }
+
+  const decoded = decodeStarterUrlState(
+    {
+      starter: search.starter,
+      preset: search.preset,
+      from,
+      to,
+      granularity: search.granularity,
+      compare: search.compare,
+      layout: search.layout,
+      formula: search.formula,
+      fv: search.fv,
+    },
+    starters,
+  );
+
+  const matchedStarter = search.starter
+    ? resolveAuthorizedStarter(
+        search.starter.trim(),
+        starters,
+        options?.healthAuthorized,
+        repairs,
+      )
+    : undefined;
+
+  for (const warning of decoded.warnings) {
+    if (warning.startsWith("Unknown starter ")) continue;
+    repairs.push({
+      code: search.formula ? "invalid_formula_param" : "repaired_starter_param",
+      message: decoded.repairHint
+        ? `${warning} ${decoded.repairHint}`
+        : warning,
+    });
+  }
+
+  const decodedFormulas = search.formula
+    ? decoded.state.formulas
+    : matchedStarter && matchedStarter.formulas.length > 0
+      ? matchedStarter.formulas
+      : undefined;
+
+  return { matchedStarter, decodedFormulas };
+}
+
+function resolveSinglePanelPreset(
+  search: ExploreSearch,
+  matchedStarter: PlotFormulaStarter | undefined,
+  presets: readonly PlotPreset[],
+  repairs: ExploreRepairNotice[],
+): PlotPreset | undefined {
+  if (matchedStarter) return undefined;
+  if (search.preset) {
+    const found = presets.find((p) => p.id === search.preset);
+    if (!found) {
+      repairs.push({
+        code: "unknown_preset",
+        message: `Starter "${search.preset}" was not found; showing default starter.`,
+      });
+      return presets[0];
+    }
+    return found;
+  }
+  return !search.series && !search.panels ? presets[0] : undefined;
+}
+
+function buildSinglePanelFromSearch(params: {
+  search: ExploreSearch;
+  matchedStarter?: PlotFormulaStarter;
+  matchedPreset?: PlotPreset;
+  decodedFormulas?: readonly PlotFormulaRequest[];
+  baseLayout: PlotLayoutMode;
+  baseTrendline: PlotTrendlineMode;
+  presets: readonly PlotPreset[];
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  options?: ParseExploreSearchOptions;
+  repairs: ExploreRepairNotice[];
+}): ExplorePanelState {
+  const {
+    search,
+    matchedStarter,
+    matchedPreset,
+    decodedFormulas,
+    baseLayout,
+    baseTrendline,
+    presets,
+    metricById,
+    options,
+    repairs,
+  } = params;
+
+  const parsedSeriesRes = parseLegacySeriesParam(
+    search.series,
+    metricById,
+    options,
+    repairs,
+  );
+  let primarySeries: PlotSeriesRequest[];
+  let droppedRequestIds = parsedSeriesRes.droppedRequestIds;
+  let unauthorizedRequestIds = parsedSeriesRes.unauthorizedRequestIds;
+
+  if (parsedSeriesRes.series.length > 0) {
+    primarySeries = parsedSeriesRes.series;
+  } else if (matchedStarter) {
+    const starterSeriesRes = repairSeriesList(
+      starterSeriesToRequests(matchedStarter.series),
+      metricById,
+      repairs,
+      options,
+    );
+    droppedRequestIds = new Set([
+      ...droppedRequestIds,
+      ...starterSeriesRes.droppedRequestIds,
+    ]);
+    unauthorizedRequestIds = new Set([
+      ...unauthorizedRequestIds,
+      ...starterSeriesRes.unauthorizedRequestIds,
+    ]);
+    primarySeries =
+      starterSeriesRes.series.length > 0
+        ? starterSeriesRes.series
+        : (presets[0]?.series.map(cloneSeriesRequest) ??
+          DEFAULT_SERIES.map(cloneSeriesRequest));
+  } else if (matchedPreset) {
+    const presetSeriesRes = repairSeriesList(
+      matchedPreset.series,
+      metricById,
+      repairs,
+      options,
+    );
+    primarySeries =
+      presetSeriesRes.series.length > 0
+        ? presetSeriesRes.series
+        : DEFAULT_SERIES.map(cloneSeriesRequest);
+  } else {
+    primarySeries = DEFAULT_SERIES.map(cloneSeriesRequest);
+  }
+
+  const formulas = repairFormulasList(
+    decodedFormulas,
+    primarySeries,
+    droppedRequestIds,
+    unauthorizedRequestIds,
+    repairs,
+  );
+  const scaleMode = normalizeScaleMode(search.scale);
+  const gapMode = normalizeGapMode(search.gap);
+  const relationship = parseRelationshipParam(search.rel, repairs);
+
+  return {
+    id: PANEL_IDS[0],
+    ...(matchedStarter
+      ? { starterId: matchedStarter.id }
+      : !search.series && matchedPreset
+        ? { presetId: matchedPreset.id }
+        : {}),
+    series: primarySeries,
+    ...(formulas ? { formulas } : {}),
+    layout: baseLayout,
+    trendline: baseTrendline,
+    ...(scaleMode ? { scaleMode } : {}),
+    ...(gapMode ? { gapMode } : {}),
+    ...(relationship ? { relationship } : {}),
+  };
+}
+
+function repairPanelGranularities(
+  panels: readonly ExplorePanelState[],
+  baseGranularity: PlotGranularity,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  repairs: ExploreRepairNotice[],
+): ExplorePanelState[] {
+  if (metricById.size === 0) return [...panels];
+  return panels.map((panel) => {
+    const effectiveG = panel.granularity ?? baseGranularity;
+    const { allowed } = compatibleGranularities(panel.series, metricById);
+    if (!allowed.includes(effectiveG)) {
+      const repairedG = nearestCompatibleGranularity(effectiveG, allowed);
+      repairs.push({
+        code: "repaired_granularity",
+        message: `Switched interval from ${EXPLORE_GRANULARITY_LABELS[effectiveG]} to ${EXPLORE_GRANULARITY_LABELS[repairedG]} to match selected measures.`,
+      });
+      return { ...panel, granularity: repairedG };
+    }
+    return panel;
+  });
+}
+
+function resolveActivePanelId(
+  requestedActive: string | undefined,
+  panels: readonly ExplorePanelState[],
+  repairs: ExploreRepairNotice[],
+): string {
+  if (!requestedActive) return panels[0]!.id;
+  if (panels.some((p) => p.id === requestedActive)) return requestedActive;
+  repairs.push({
+    code: "unknown_active_panel",
+    message: `Panel "${requestedActive}" was not found in this layout; selected the first panel.`,
+  });
+  return panels[0]!.id;
+}
+
+/**
+ * Parse v1, starter/formula, or v2 `ExploreSearch` into typed `ExploreDeskState`,
+ * repairing stale presets/starters, unauthorized or unknown metrics/formulas,
+ * incompatible intervals, stale active panels, or malformed params.
+ */
+export function parseExploreSearch(
+  search: ExploreSearch,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  metrics: readonly PlotMetricDescriptor[] = [],
+  options?: ParseExploreSearchOptions,
+): ExploreDeskState {
+  const repairs: ExploreRepairNotice[] = [];
+  const metricById = new Map<PlotMetricId, PlotMetricDescriptor>(
+    metrics.map((m) => [m.id, m]),
+  );
+  const starters = options?.starters ?? PLOT_FORMULA_STARTER_BY_ID;
+
+  if (search.v !== undefined && search.v > EXPLORE_URL_VERSION) {
+    repairs.push({
+      code: "future_url_version",
+      message: `Link was created with a newer Explore version (v${search.v}); loaded supported settings.`,
+    });
+  }
+
+  const { from, to } = parseDateRangeParams(search.from, search.to, repairs);
+  const { matchedStarter, decodedFormulas } = decodeSinglePanelStarterContext(
+    search,
+    from,
+    to,
+    starters,
+    options,
+    repairs,
+  );
+  const matchedPreset = resolveSinglePanelPreset(
+    search,
+    matchedStarter,
+    presets,
+    repairs,
+  );
+
+  const deskLayout: ExploreDeskLayout = search.desk ?? "focus";
+  const baseGranularity: PlotGranularity =
+    search.granularity ??
+    matchedStarter?.granularity ??
+    matchedPreset?.granularity ??
+    "month";
+  const baseCompare: PlotCompareMode =
+    from === ALL_TIME_SEARCH_VALUE
+      ? "none"
+      : (search.compare ??
+        matchedStarter?.compare ??
+        matchedPreset?.compare ??
+        "none");
+  const baseLayout: PlotLayoutMode =
+    search.layout ?? matchedStarter?.layout ?? matchedPreset?.layout ?? "auto";
+  const baseTrendline: PlotTrendlineMode =
+    search.trendline ?? defaultTrendlineForLayout(baseLayout);
+
+  let panels = parsePanelsParam(
+    search.panels,
+    presets,
+    metricById,
+    starters,
+    options,
+    repairs,
+  );
+  if (panels.length === 0) {
+    panels = [
+      buildSinglePanelFromSearch({
+        search,
+        matchedStarter,
+        matchedPreset,
+        decodedFormulas,
+        baseLayout,
+        baseTrendline,
+        presets,
+        metricById,
+        options,
+        repairs,
+      }),
+    ];
+  }
+
+  panels = repairPanelGranularities(
+    resizeDeskPanels(panels, deskLayout, presets),
+    baseGranularity,
+    metricById,
+    repairs,
+  );
+
+  const activePanelId = resolveActivePanelId(search.active, panels, repairs);
+  const filters = parseFiltersParam(search.filters, repairs);
+  const overlays = parseOverlaysParam(
+    search.overlays,
+    options?.allowedOverlays,
+    repairs,
+  );
+  const report = parseReportParam(
+    search.report,
+    repairs,
+    options?.reportSchema,
+  );
+
+  return {
+    version: EXPLORE_URL_VERSION,
+    deskLayout,
+    panels,
+    activePanelId,
+    from,
+    to,
+    granularity:
+      panels.length === 1 && panels[0]!.granularity
+        ? panels[0]!.granularity
+        : baseGranularity,
+    compare: baseCompare,
+    filters,
+    view: search.view ?? "chart",
+    overlays,
+    ...(report !== undefined ? { report } : {}),
+    repairs,
+  };
+}
+
+/**
+ * Serialize `ExploreDeskState` back to compact URL search parameters.
+ *
+ * - Keeps simple single-panel focus links clean and v1-compatible (`preset` / `series`).
+ * - Uses `encodeStarterUrlState` for single-panel starter/formula links and omits
+ *   starter defaults while preserving custom formulas, stable `seriesKey`,
+ *   multi-dimensions, and per-series grouped `filters`.
+ * - Preserves explicit `trendline: "none"` on `"lanes"` layouts.
+ * - Keeps per-panel `granularity`/`compare` overrides scoped to their panel in
+ *   multi-panel layouts without leaking into desk-level params.
+ * - Preserves `activePanelId`, swappable panel IDs, `scaleMode`, `gapMode`,
+ *   `relationship`, and `report`.
+ * - NEVER writes transient highlights, tooltips, or private event payloads.
+ */
+export function serializeExploreState(
+  state: ExploreDeskState,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  options?: SerializeExploreStateOptions,
+): ExploreSearch {
+  const starters = options?.starters ?? PLOT_FORMULA_STARTER_BY_ID;
+  const isMultiPanel = state.deskLayout !== "focus" || state.panels.length > 1;
+  const primary = state.panels[0]!;
+
+  const hasFilters = state.filters.length > 0;
+  const hasOverlays = state.overlays.length > 0;
+  const hasCustomView = state.view !== "chart";
+  const hasReport = state.report !== undefined;
+
+  const serializedFilters = hasFilters
+    ? JSON.stringify(
+        state.filters.map((f) => ({
+          id: f.id,
+          ...(f.filterKey ? { k: f.filterKey } : {}),
+          ...(f.value !== undefined ? { v: f.value } : {}),
+          l: f.label,
+          ...(f.dateSpan ? { d: f.dateSpan } : {}),
+        })),
+      )
+    : undefined;
+
+  const serializedReport = hasReport ? JSON.stringify(state.report) : undefined;
+
+  if (isMultiPanel) {
+    const deskCompare =
+      state.from === ALL_TIME_SEARCH_VALUE ? "none" : state.compare;
+    const validActivePanel =
+      state.activePanelId &&
+      state.panels.some((p) => p.id === state.activePanelId) &&
+      state.activePanelId !== state.panels[0]?.id
+        ? state.activePanelId
+        : undefined;
+
+    const serializedPanels = JSON.stringify(
+      state.panels.map((p) => {
+        const panelStarter = p.starterId
+          ? starters.get(p.starterId)
+          : undefined;
+        const panelPreset =
+          !panelStarter && p.presetId
+            ? presets.find((pr) => pr.id === p.presetId)
+            : undefined;
+
+        const matchesStarterSeries =
+          Boolean(panelStarter) &&
+          isStarterSeriesMatch(p.series, panelStarter!);
+        const matchesPresetSeries =
+          Boolean(panelPreset) &&
+          seriesListsEqual(p.series, panelPreset!.series);
+        const matchesStarterFormulas =
+          Boolean(panelStarter) &&
+          isStarterFormulasMatch(p.formulas, panelStarter!);
+
+        const defaultLayout =
+          panelStarter?.layout ?? panelPreset?.layout ?? "auto";
+        const scaleMode = normalizeScaleMode(p.scaleMode);
+        const gapMode = normalizeGapMode(p.gapMode);
+        const relationship = normalizeRelationshipState(p.relationship);
+
+        return {
+          id: p.id,
+          ...(p.title ? { title: p.title } : {}),
+          ...(panelStarter ? { starterId: panelStarter.id } : {}),
+          ...(panelPreset ? { presetId: panelPreset.id } : {}),
+          ...(!matchesStarterSeries && !matchesPresetSeries
+            ? { series: p.series.map(cloneSeriesRequest) }
+            : {}),
+          ...(!matchesStarterFormulas &&
+          ((p.formulas && p.formulas.length > 0) ||
+            (panelStarter && panelStarter.formulas.length > 0))
+            ? { formulas: (p.formulas ?? []).map(cloneFormulaRequest) }
+            : {}),
+          ...(p.granularity ? { granularity: p.granularity } : {}),
+          ...(p.compare ? { compare: p.compare } : {}),
+          ...(p.layout !== defaultLayout ? { layout: p.layout } : {}),
+          ...(p.trendline !== defaultTrendlineForLayout(p.layout)
+            ? { trendline: p.trendline }
+            : {}),
+          ...(scaleMode ? { scaleMode } : {}),
+          ...(gapMode ? { gapMode } : {}),
+          ...(relationship ? { relationship } : {}),
+        };
+      }),
+    );
+
+    return {
+      v: EXPLORE_URL_VERSION,
+      from: state.from,
+      to: state.to,
+      granularity: state.granularity,
+      compare: deskCompare !== "none" ? deskCompare : undefined,
+      desk: state.deskLayout !== "focus" ? state.deskLayout : undefined,
+      active: validActivePanel,
+      panels: serializedPanels,
+      filters: serializedFilters,
+      view: hasCustomView ? state.view : undefined,
+      overlays: hasOverlays ? state.overlays.join(",") : undefined,
+      report: serializedReport,
+    };
+  }
+
+  // Single-panel focus mode.
+  const primaryGranularity = primary.granularity ?? state.granularity;
+  const primaryCompare =
+    state.from === ALL_TIME_SEARCH_VALUE
+      ? "none"
+      : (primary.compare ?? state.compare);
+  const scaleMode = normalizeScaleMode(primary.scaleMode);
+  const gapMode = normalizeGapMode(primary.gapMode);
+  const relationship = normalizeRelationshipState(primary.relationship);
+  const serializedRel = relationship ? JSON.stringify(relationship) : undefined;
+  const explicitTrendline =
+    primary.trendline !== defaultTrendlineForLayout(primary.layout)
+      ? primary.trendline
+      : undefined;
+
+  const hasPanelExtras = Boolean(scaleMode || gapMode || serializedRel);
+  const needsV2 =
+    hasFilters || hasOverlays || hasCustomView || hasReport || hasPanelExtras;
+
+  const matchedStarter = primary.starterId
+    ? starters.get(primary.starterId)
+    : undefined;
+  const hasCustomFormulas = Boolean(
+    primary.formulas && primary.formulas.length > 0,
+  );
+
+  // Starter or formula-backed single-panel link via shared starter URL codec.
+  if (matchedStarter || hasCustomFormulas) {
+    const encoded = encodeStarterUrlState(
+      {
+        starterId: matchedStarter?.id,
+        from: state.from,
+        to: state.to,
+        granularity: primaryGranularity,
+        compare: primaryCompare,
+        layout: primary.layout,
+        series: primary.series.map((s) => ({
+          ...(s.seriesKey ? { seriesKey: s.seriesKey } : {}),
+          metric: s.metric,
+          ...(s.groupBy ? { groupBy: s.groupBy } : {}),
+          ...(s.topN !== undefined ? { topN: s.topN } : {}),
+        })),
+        formulas: primary.formulas,
+      },
+      starters,
+    );
+
+    const seriesMatchesStarter =
+      Boolean(matchedStarter) &&
+      isStarterSeriesMatch(primary.series, matchedStarter!);
+
+    // Preserve full PlotSeriesRequest (including `dimensions`, `filters`, `seriesKey`)
+    // whenever the panel's series differ from the starter's defaults.
+    const serializedSeries = !seriesMatchesStarter
+      ? JSON.stringify(primary.series.map(cloneSeriesRequest))
+      : undefined;
+
+    return {
+      v: needsV2 ? EXPLORE_URL_VERSION : undefined,
+      starter: encoded.params.starter,
+      from: encoded.params.from,
+      to: encoded.params.to,
+      granularity: encoded.params.granularity,
+      compare: encoded.params.compare,
+      layout: encoded.params.layout,
+      trendline: explicitTrendline,
+      scale: scaleMode,
+      gap: gapMode,
+      rel: serializedRel,
+      series: serializedSeries,
+      formula: encoded.params.formula,
+      fv: encoded.params.fv,
+      filters: serializedFilters,
+      view: hasCustomView ? state.view : undefined,
+      overlays: hasOverlays ? state.overlays.join(",") : undefined,
+      report: serializedReport,
+    };
+  }
+
+  // Legacy v1 preset / custom series single-panel link.
+  const matchedPreset = primary.presetId
+    ? presets.find((p) => p.id === primary.presetId)
+    : undefined;
+  const seriesMatchesPreset =
+    Boolean(matchedPreset) &&
+    seriesListsEqual(primary.series, matchedPreset!.series);
+
+  return {
+    v: needsV2 ? EXPLORE_URL_VERSION : undefined,
+    preset: seriesMatchesPreset ? primary.presetId : undefined,
+    from: state.from,
+    to: state.to,
+    granularity: primaryGranularity,
+    compare: primaryCompare !== "none" ? primaryCompare : undefined,
+    layout: primary.layout !== "auto" ? primary.layout : undefined,
+    trendline: explicitTrendline,
+    scale: scaleMode,
+    gap: gapMode,
+    rel: serializedRel,
+    series: !seriesMatchesPreset
+      ? JSON.stringify(primary.series.map(cloneSeriesRequest))
+      : undefined,
+    filters: serializedFilters,
+    view: hasCustomView ? state.view : undefined,
+    overlays: hasOverlays ? state.overlays.join(",") : undefined,
+    report: serializedReport,
+  };
+}
+
+/** Measure the encoded query string length of an `ExploreSearch` object. */
+export function measureExploreSearchLength(search: ExploreSearch): number {
+  let total = 0;
+  for (const [key, value] of Object.entries(search)) {
+    if (value === undefined) continue;
+    total += key.length + encodeURIComponent(String(value)).length + 2;
+  }
+  return total;
+}
+
+/** Serialize an `ExploreDeskState` into search params + query string with length diagnostics. */
+export function buildExploreLink(
+  state: ExploreDeskState,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  options?: SerializeExploreStateOptions,
+): BuiltExploreLink {
+  const search = serializeExploreState(state, presets, options);
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search)) {
+    if (value === undefined) continue;
+    params.set(key, String(value));
+  }
+  const queryString = params.toString();
+  const length = queryString.length;
+  return {
+    search,
+    queryString,
+    length,
+    exceedsRecommendedLength: length > EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
+  };
+}
+
+/** Parse a raw URL query string (`?starter=...` or `v=2&desk=...`) into a typed `ExploreDeskState`. */
+export function parseExploreQueryString(
+  queryString: string,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  metrics: readonly PlotMetricDescriptor[] = [],
+  options?: ParseExploreSearchOptions,
+): ExploreDeskState {
+  const normalized = queryString.startsWith("?")
+    ? queryString.slice(1)
+    : queryString;
+  const params = new URLSearchParams(normalized);
+  const raw: Record<string, string> = {};
+  for (const [key, value] of params.entries()) {
+    raw[key] = value;
+  }
+  const validated = exploreSearchSchema.parse(raw);
+  return parseExploreSearch(validated, presets, metrics, options);
+}

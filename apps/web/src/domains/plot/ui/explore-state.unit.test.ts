@@ -1,13 +1,29 @@
 import {
+  PLOT_FORMULA_STARTERS,
   PLOT_METRICS,
   PLOT_PRESETS,
+  SHIPPED_PLOT_STARTERS,
   plotSeriesRequestSchema,
+  type PlotFormulaRequest,
   type PlotMetricDescriptor,
   type PlotMetricId,
   type PlotSeriesOut,
 } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
+const syntheticReportSchema = z.object({
+  kind: z.enum(["shipping", "spending", "outings", "rankings"]),
+  tab: z.string().min(1).max(64).optional(),
+  selectedId: z.string().min(1).max(64).optional(),
+});
+
+import {
+  EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
+  buildExploreLink,
+  panelFromStarter,
+  parseExploreQueryString,
+} from "./explore-link";
 import { exploreSearchSchema } from "./explore-search";
 import {
   buildHighlightFromTarget,
@@ -22,6 +38,7 @@ import {
   serializeExploreState,
   swapDeskPanels,
   withSeriesDimensions,
+  type ExploreDeskState,
   type ExplorePanelState,
   type ExploreReportFilter,
 } from "./explore-state";
@@ -377,5 +394,693 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(repaired.from).toBe("2026-01-01");
     expect(repaired.to).toBe("2026-06-30");
     expect(repaired.granularity).toBe("week");
+  });
+
+  it("round-trips every shipped starter while omitting starter defaults", () => {
+    expect(SHIPPED_PLOT_STARTERS.length).toBeGreaterThan(0);
+
+    for (const starter of SHIPPED_PLOT_STARTERS) {
+      const panel = panelFromStarter("p1", starter);
+      const state: ExploreDeskState = {
+        version: 2,
+        deskLayout: "focus",
+        panels: [panel],
+        activePanelId: "p1",
+        granularity: starter.granularity,
+        compare: starter.compare,
+        filters: [],
+        view: "chart",
+        overlays: [],
+        repairs: [],
+      };
+
+      const built = buildExploreLink(state, PLOT_PRESETS);
+      expect(built.search.starter).toBe(starter.id);
+      expect(built.search.v).toBeUndefined();
+      expect(built.search.preset).toBeUndefined();
+      expect(built.search.granularity).toBeUndefined();
+      expect(built.search.compare).toBeUndefined();
+      expect(built.search.layout).toBeUndefined();
+      expect(built.search.trendline).toBeUndefined();
+      expect(built.search.series).toBeUndefined();
+      expect(built.search.formula).toBeUndefined();
+      expect(built.search.fv).toBeUndefined();
+      expect(built.exceedsRecommendedLength).toBe(false);
+
+      const reparsed = parseExploreQueryString(
+        built.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(reparsed.repairs).toEqual([]);
+      expect(reparsed.deskLayout).toBe("focus");
+      expect(reparsed.granularity).toBe(starter.granularity);
+      expect(reparsed.compare).toBe(starter.compare);
+      expect(reparsed.panels).toHaveLength(1);
+      expect(reparsed.panels[0]!.starterId).toBe(starter.id);
+      expect(reparsed.panels[0]!.layout).toBe(starter.layout);
+      expect(reparsed.panels[0]!.series).toEqual(panel.series);
+      expect(reparsed.panels[0]!.formulas).toEqual(panel.formulas);
+    }
+  });
+
+  it("preserves custom formulas with stable seriesKey and grouped filters in single and multi-panel links", () => {
+    const customFormula: PlotFormulaRequest = {
+      id: "net-vs-gross-share",
+      label: "Refund share of gross",
+      shortLabel: "Refund %",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "credits", label: "Credits" },
+          { op: "abs", input: 0 },
+          { op: "ref", requestId: "gross", label: "Gross" },
+          {
+            op: "ratio",
+            numerator: 1,
+            denominator: 2,
+            mode: "ratio_of_sums",
+            scale: "percent",
+          },
+        ],
+        root: 3,
+      },
+    };
+
+    const customSeries = [
+      withSeriesDimensions(
+        {
+          seriesKey: "credits",
+          metric: "expense.spending_credits",
+          filters: { spendingCategory: "SPC-2345", vendor: "VEN-2345" },
+        },
+        ["spendingCategory", "vendor"],
+      ),
+      {
+        seriesKey: "gross",
+        metric: "expense.spending_gross" as const,
+        filters: { spendingCategory: "SPC-2345" },
+      },
+    ];
+
+    // Single-panel custom formula work
+    const singleState: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [
+        {
+          id: "p1",
+          series: customSeries,
+          formulas: [customFormula],
+          layout: "overlay",
+          trendline: "none",
+          scaleMode: "linear",
+          gapMode: "bridge_single",
+        },
+      ],
+      activePanelId: "p1",
+      from: "2026-01-01",
+      to: "2026-06-30",
+      granularity: "month",
+      compare: "none",
+      filters: [],
+      view: "chart",
+      overlays: [],
+      repairs: [],
+    };
+
+    const singleBuilt = buildExploreLink(singleState, PLOT_PRESETS);
+    expect(singleBuilt.search.starter).toBeUndefined();
+    expect(singleBuilt.search.formula).toBeDefined();
+    expect(singleBuilt.search.fv).toBe("1");
+    expect(singleBuilt.search.scale).toBe("linear");
+    expect(singleBuilt.search.gap).toBe("bridge_single");
+
+    const singleReparsed = parseExploreQueryString(
+      singleBuilt.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(singleReparsed.repairs).toEqual([]);
+    expect(singleReparsed.panels[0]!.series).toEqual(customSeries);
+    expect(singleReparsed.panels[0]!.formulas).toEqual([customFormula]);
+    expect(singleReparsed.panels[0]!.scaleMode).toBe("linear");
+    expect(singleReparsed.panels[0]!.gapMode).toBe("bridge_single");
+
+    // Multi-panel with starter panel + custom formula panel
+    const shippingStarter = SHIPPED_PLOT_STARTERS.find(
+      (s) => s.id === "shipping-transit-spread",
+    )!;
+    const multiState: ExploreDeskState = {
+      ...singleState,
+      deskLayout: "pair",
+      panels: [
+        panelFromStarter("p1", shippingStarter),
+        {
+          id: "p2",
+          series: customSeries,
+          formulas: [customFormula],
+          layout: "overlay",
+          trendline: "none",
+        },
+      ],
+      activePanelId: "p2",
+    };
+
+    const multiBuilt = buildExploreLink(multiState, PLOT_PRESETS);
+    const multiReparsed = parseExploreQueryString(
+      multiBuilt.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(multiReparsed.repairs).toEqual([]);
+    expect(multiReparsed.activePanelId).toBe("p2");
+    expect(multiReparsed.panels[0]!.starterId).toBe(shippingStarter.id);
+    expect(multiReparsed.panels[0]!.formulas).toEqual(shippingStarter.formulas);
+    expect(multiReparsed.panels[1]!.series).toEqual(customSeries);
+    expect(multiReparsed.panels[1]!.formulas).toEqual([customFormula]);
+  });
+
+  it("does not leak multi-panel granularity/compare overrides into desk state and preserves active panel + swappable IDs", () => {
+    const base = parseExploreSearch({}, PLOT_PRESETS, PLOT_METRICS);
+    const panels = resizeDeskPanels(base.panels, "main-2", PLOT_PRESETS);
+    panels[0] = {
+      ...panels[0]!,
+      granularity: "week",
+      compare: "previous_period",
+      layout: "lanes",
+      trendline: "none", // explicit trend off on lanes!
+    };
+    panels[1] = {
+      ...panels[1]!,
+      granularity: undefined,
+      compare: undefined,
+    };
+
+    const swapped = swapDeskPanels(panels, 0, 1);
+    const state: ExploreDeskState = {
+      ...base,
+      deskLayout: "main-2",
+      panels: swapped,
+      activePanelId: "p1", // now at index 1 after swap
+      from: "2026-01-01",
+      to: "2026-06-30",
+      granularity: "month",
+      compare: "none",
+    };
+
+    const serialized = serializeExploreState(state, PLOT_PRESETS);
+    // Desk-level granularity & compare remain "month" / omitted (not leaked from p1)
+    expect(serialized.granularity).toBe("month");
+    expect(serialized.compare).toBeUndefined();
+    expect(serialized.active).toBe("p1");
+
+    const reparsed = parseExploreSearch(
+      exploreSearchSchema.parse(serialized),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.granularity).toBe("month");
+    expect(reparsed.compare).toBe("none");
+    expect(reparsed.activePanelId).toBe("p1");
+    expect(reparsed.panels.map((p) => p.id)).toEqual(["p2", "p1", "p3"]);
+    expect(reparsed.panels[0]!.granularity).toBeUndefined();
+    expect(reparsed.panels[0]!.compare).toBeUndefined();
+    expect(reparsed.panels[1]!.granularity).toBe("week");
+    expect(reparsed.panels[1]!.compare).toBe("previous_period");
+    expect(reparsed.panels[1]!.layout).toBe("lanes");
+    expect(reparsed.panels[1]!.trendline).toBe("none");
+  });
+
+  it("preserves explicit trendline off on single-panel lanes layout", () => {
+    const state: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [
+        {
+          id: "p1",
+          presetId: "health-steps-active-energy",
+          series: [
+            { metric: "health.steps" },
+            { metric: "health.active_energy" },
+          ],
+          layout: "lanes",
+          trendline: "none",
+        },
+      ],
+      activePanelId: "p1",
+      granularity: "day",
+      compare: "none",
+      filters: [],
+      view: "chart",
+      overlays: [],
+      repairs: [],
+    };
+
+    const serialized = serializeExploreState(state, PLOT_PRESETS);
+    expect(serialized.trendline).toBe("none");
+
+    const reparsed = parseExploreSearch(
+      exploreSearchSchema.parse(serialized),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.panels[0]!.layout).toBe("lanes");
+    expect(reparsed.panels[0]!.trendline).toBe("none");
+  });
+
+  it("round-trips relationship state and desk report state via plotReportStateSchema", () => {
+    const state: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [
+        {
+          id: "p1",
+          series: [
+            { metric: "health.sleep_duration" },
+            { metric: "coaching.scale_weight" },
+          ],
+          layout: "scatter",
+          trendline: "none",
+          scaleMode: "focus",
+          gapMode: "bridge_single",
+          relationship: {
+            xSeriesId: "health.sleep_duration:total",
+            ySeriesId: "coaching.scale_weight:total",
+            lag: 1,
+            transform: "change",
+            showFit: true,
+            excludePartial: false,
+            view: "paired_lanes",
+          },
+        },
+      ],
+      activePanelId: "p1",
+      from: "2026-01-01",
+      to: "2026-03-31",
+      granularity: "day",
+      compare: "none",
+      filters: [],
+      view: "chart",
+      overlays: [],
+      report: {
+        kind: "shipping",
+        tab: "timing",
+        selectedId: "VEN-2345",
+      } as ExploreDeskState["report"],
+      repairs: [],
+    };
+
+    const built = buildExploreLink(state, PLOT_PRESETS);
+    expect(built.search.v).toBe(2);
+    expect(built.search.rel).toBeDefined();
+    expect(built.search.report).toBeDefined();
+
+    const reparsed = parseExploreQueryString(
+      built.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { reportSchema: syntheticReportSchema as never },
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.panels[0]!.scaleMode).toBe("focus");
+    expect(reparsed.panels[0]!.gapMode).toBe("bridge_single");
+    expect(reparsed.panels[0]!.relationship).toEqual(
+      state.panels[0]!.relationship,
+    );
+    expect(reparsed.report).toEqual(state.report);
+
+    // Malformed & schema-invalid report params produce repair notices
+    const malformedReport = parseExploreSearch(
+      exploreSearchSchema.parse({ report: "{bad-json" }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { reportSchema: syntheticReportSchema as never },
+    );
+    expect(malformedReport.report).toBeUndefined();
+    expect(malformedReport.repairs.map((r) => r.code)).toContain(
+      "malformed_report_json",
+    );
+
+    const invalidReport = parseExploreSearch(
+      exploreSearchSchema.parse({
+        report: JSON.stringify({ kind: "unknown" }),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { reportSchema: syntheticReportSchema as never },
+    );
+    expect(invalidReport.report).toBeUndefined();
+    expect(invalidReport.repairs.map((r) => r.code)).toContain(
+      "invalid_report_state",
+    );
+  });
+
+  it("skips unauthorized or stale starters, metrics, formulas, overlays, and active panels with repair notices", () => {
+    const healthStarter = SHIPPED_PLOT_STARTERS.find(
+      (s) => s.requiresHealthAccess,
+    )!;
+    const unauthorizedStarterState = parseExploreSearch(
+      exploreSearchSchema.parse({ starter: healthStarter.id }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { healthAuthorized: false },
+    );
+    expect(unauthorizedStarterState.repairs.map((r) => r.code)).toContain(
+      "unauthorized_starter",
+    );
+    expect(unauthorizedStarterState.panels[0]!.starterId).toBeUndefined();
+    expect(
+      unauthorizedStarterState.panels[0]!.series.every(
+        (s) =>
+          !s.metric.startsWith("health.") && !s.metric.startsWith("coaching."),
+      ),
+    ).toBe(true);
+
+    // Unauthorized metric referenced by a custom formula rejects both with clear repair notices
+    const formulaDependingOnHealth = {
+      v: 1,
+      formulas: [
+        {
+          id: "w-change",
+          label: "Weight change",
+          expression: {
+            nodes: [
+              { op: "ref", requestId: "wt" },
+              { op: "change", input: 0, offset: 7, mode: "absolute" },
+            ],
+            root: 1,
+          },
+        },
+      ],
+    };
+    const unauthorizedFormulaState = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          { seriesKey: "wt", metric: "coaching.scale_weight" },
+          { seriesKey: "spend", metric: "expense.spending_net" },
+        ]),
+        formula: JSON.stringify(formulaDependingOnHealth),
+        fv: "1",
+        overlays: "calendar,private-health",
+        active: "p99",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      {
+        healthAuthorized: false,
+        allowedOverlays: new Set(["calendar"]),
+      },
+    );
+    const codes = unauthorizedFormulaState.repairs.map((r) => r.code);
+    expect(codes).toContain("unauthorized_metric");
+    expect(codes).toContain("dropped_unauthorized_formula");
+    expect(codes).toContain("unauthorized_overlay");
+    expect(codes).toContain("unknown_active_panel");
+    expect(unauthorizedFormulaState.panels[0]!.formulas).toBeUndefined();
+    expect(unauthorizedFormulaState.panels[0]!.series).toEqual([
+      { seriesKey: "spend", metric: "expense.spending_net" },
+    ]);
+    expect(unauthorizedFormulaState.overlays).toEqual(["calendar"]);
+    expect(unauthorizedFormulaState.activePanelId).toBe("p1");
+
+    // Unavailable starter emits unavailable_starter notice
+    const unavailableStarter = PLOT_FORMULA_STARTERS.find(
+      (s) => s.availability !== "available",
+    );
+    expect(unavailableStarter).toBeDefined();
+    const unavail = parseExploreSearch(
+      exploreSearchSchema.parse({ starter: unavailableStarter!.id }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(unavail.repairs.map((r) => r.code)).toContain("unavailable_starter");
+
+    // Stale formula ref to non-existent seriesKey
+    const staleFormula = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          { seriesKey: "a", metric: "expense.spending_net" },
+        ]),
+        formula: JSON.stringify({
+          v: 1,
+          formulas: [
+            {
+              id: "stale",
+              label: "Stale ratio",
+              expression: {
+                nodes: [
+                  { op: "ref", requestId: "a" },
+                  { op: "ref", requestId: "missing_key" },
+                  { op: "sub", left: 0, right: 1 },
+                ],
+                root: 2,
+              },
+            },
+          ],
+        }),
+        fv: "1",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(staleFormula.repairs.map((r) => r.code)).toContain(
+      "dropped_stale_formula_ref",
+    );
+    expect(staleFormula.panels[0]!.formulas).toBeUndefined();
+  });
+
+  it("handles long multi-panel links and safely repairs truncated long links", () => {
+    const complexFormula: PlotFormulaRequest = {
+      id: "rolling-spread",
+      label: "Long custom formula with rolling average and spread",
+      shortLabel: "Spread",
+      description:
+        "Synthetic multi-step formula to exercise long link encoding.",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "gross", label: "Gross spend" },
+          { op: "ref", requestId: "credits", label: "Refund credits" },
+          { op: "abs", input: 1 },
+          { op: "sub", left: 0, right: 2 },
+          {
+            op: "rolling_mean",
+            input: 3,
+            window: 7,
+            requireCurrent: true,
+            minCoverage: 0.5,
+          },
+        ],
+        root: 4,
+      },
+    };
+
+    const longFilters: ExploreReportFilter[] = Array.from(
+      { length: 8 },
+      (_, idx) => ({
+        id: `vendor:VEN-${1000 + idx}`,
+        filterKey: "vendor" as const,
+        value: `VEN-${1000 + idx}`,
+        label: `Vendor Synthetic Merchant Number ${idx + 1}`,
+      }),
+    );
+
+    const longState: ExploreDeskState = {
+      version: 2,
+      deskLayout: "main-2",
+      panels: [
+        {
+          id: "p1",
+          title: "Primary spending breakdown and formula analysis",
+          series: [
+            withSeriesDimensions(
+              {
+                seriesKey: "gross",
+                metric: "expense.spending_gross",
+                filters: { spendingCategory: "SPC-2345", vendor: "VEN-2345" },
+              },
+              ["spendingCategory", "vendor", "project"],
+            ),
+            {
+              seriesKey: "credits",
+              metric: "expense.spending_credits",
+              filters: { spendingCategory: "SPC-2345" },
+            },
+          ],
+          formulas: [complexFormula],
+          layout: "overlay",
+          trendline: "rolling",
+          scaleMode: "linear",
+          gapMode: "bridge_single",
+        },
+        {
+          id: "p2",
+          title: "Carrier timing panel with custom overrides",
+          series: [
+            {
+              seriesKey: "p50",
+              metric: "shipment.order_to_delivery_p50_days",
+              groupBy: "carrier",
+              topN: 8,
+              filters: { carrier: "VEN-2345" },
+            },
+            {
+              seriesKey: "p90",
+              metric: "shipment.order_to_delivery_p90_days",
+              groupBy: "carrier",
+              topN: 8,
+            },
+          ],
+          granularity: "week",
+          compare: "previous_period",
+          layout: "lanes",
+          trendline: "none",
+        },
+        {
+          id: "p3",
+          title: "Relationship scatter panel",
+          series: [
+            { metric: "health.sleep_duration" },
+            { metric: "coaching.scale_weight" },
+          ],
+          granularity: "day",
+          layout: "scatter",
+          trendline: "none",
+          relationship: {
+            xSeriesId: "health.sleep_duration:total",
+            ySeriesId: "coaching.scale_weight:total",
+            lag: 1,
+            transform: "change",
+            showFit: true,
+            view: "paired_lanes",
+          },
+        },
+      ],
+      activePanelId: "p3",
+      from: "2026-01-01",
+      to: "2026-06-30",
+      granularity: "month",
+      compare: "prior_year",
+      filters: longFilters,
+      view: "pivot",
+      overlays: ["calendar", "trips", "outings"],
+      report: {
+        kind: "spending",
+        tab: "drivers",
+        selectedId: "SPC-2345",
+      } as ExploreDeskState["report"],
+      repairs: [],
+    };
+
+    const built = buildExploreLink(longState, PLOT_PRESETS);
+    expect(built.length).toBeGreaterThan(EXPLORE_LINK_RECOMMENDED_MAX_LENGTH);
+    expect(built.exceedsRecommendedLength).toBe(true);
+
+    const reparsed = parseExploreQueryString(
+      built.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { reportSchema: syntheticReportSchema as never },
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.deskLayout).toBe("main-2");
+    expect(reparsed.activePanelId).toBe("p3");
+    expect(reparsed.panels).toHaveLength(3);
+    expect(reparsed.panels[0]!.formulas).toEqual([complexFormula]);
+    expect(reparsed.panels[1]!.trendline).toBe("none");
+    expect(reparsed.panels[2]!.relationship).toEqual(
+      longState.panels[2]!.relationship,
+    );
+    expect(reparsed.filters).toEqual(longFilters);
+    expect(reparsed.report).toEqual(longState.report);
+
+    // Truncated link never throws and reports repair notices
+    const truncated = parseExploreQueryString(
+      built.queryString.slice(0, 420),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(truncated.panels.length).toBeGreaterThan(0);
+    expect(truncated.repairs.length).toBeGreaterThan(0);
+  });
+
+  it("encodes only starter overrides, preserves grouped filters on starter copies, and repairs duplicate panel IDs & bad relationship axes", () => {
+    const shippingStarter = SHIPPED_PLOT_STARTERS.find(
+      (s) => s.id === "shipping-carrier-volume",
+    )!;
+    const panel = panelFromStarter("p1", shippingStarter);
+    // Override granularity + add a grouped carrier filter on the starter's series
+    const overridden: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [
+        {
+          ...panel,
+          series: [
+            {
+              ...panel.series[0]!,
+              filters: { carrier: "VEN-2345" },
+            },
+          ],
+        },
+      ],
+      activePanelId: "p1",
+      granularity: "week",
+      compare: shippingStarter.compare,
+      filters: [],
+      view: "chart",
+      overlays: [],
+      repairs: [],
+    };
+
+    const built = buildExploreLink(overridden, PLOT_PRESETS);
+    expect(built.search.starter).toBe(shippingStarter.id);
+    expect(built.search.granularity).toBe("week");
+    expect(built.search.compare).toBeUndefined();
+    expect(built.search.layout).toBeUndefined();
+    expect(built.search.series).toBeDefined();
+
+    const reparsed = parseExploreQueryString(
+      built.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.granularity).toBe("week");
+    expect(reparsed.panels[0]!.starterId).toBe(shippingStarter.id);
+    expect(reparsed.panels[0]!.series[0]!.filters).toEqual({
+      carrier: "VEN-2345",
+    });
+
+    // Duplicate panel IDs and self-referential relationship axes are repaired cleanly
+    const repaired = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        desk: "pair",
+        panels: JSON.stringify([
+          {
+            id: "p1",
+            series: [{ metric: "expense.spending_net" }],
+            relationship: {
+              xSeriesId: "same:id",
+              ySeriesId: "same:id",
+              lag: 2,
+            },
+          },
+          {
+            id: "p1",
+            series: [{ metric: "shipment.count" }],
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    const codes = repaired.repairs.map((r) => r.code);
+    expect(codes).toContain("repaired_duplicate_panel_id");
+    expect(codes).toContain("invalid_relationship_state");
+    expect(new Set(repaired.panels.map((p) => p.id)).size).toBe(2);
+    expect(repaired.panels[0]!.relationship).toEqual({ lag: 2 });
   });
 });

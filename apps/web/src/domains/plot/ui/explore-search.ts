@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/plot";
 import { z } from "zod";
 
+import { plotGapModeSchema, plotScaleModeSchema } from "./plot-scale";
 import { plotTrendlineModeSchema } from "./plot-trendline";
 
 export const EXPLORE_URL_VERSION = 2;
@@ -15,29 +16,59 @@ export type ExploreDeskLayout = z.infer<typeof exploreDeskLayoutSchema>;
 export const exploreInspectorViewSchema = z.enum(["chart", "rows", "pivot"]);
 export type ExploreInspectorView = z.infer<typeof exploreInspectorViewSchema>;
 
+export const plotRelationshipTransformSchema = z.enum(["levels", "change"]);
+export const plotRelationshipViewModeSchema = z.enum([
+  "scatter",
+  "paired_lanes",
+]);
+
+/**
+ * Strict URL schema matching `PlotRelationshipState` from `plot-relationship.tsx`.
+ * Lag is bounded to ±7 buckets (`MAX_LAG` in `plot-relationship.tsx`).
+ */
+export const plotRelationshipStateSchema = z.object({
+  xSeriesId: z.string().min(1).max(128).optional(),
+  ySeriesId: z.string().min(1).max(128).optional(),
+  lag: z.number().int().min(-7).max(7).optional(),
+  transform: plotRelationshipTransformSchema.optional(),
+  showFit: z.boolean().optional(),
+  excludePartial: z.boolean().optional(),
+  view: plotRelationshipViewModeSchema.optional(),
+});
+
 /**
  * Versioned URL search schema for `/explore`.
  *
  * Preserves all v1 preset & series query parameters (`preset`, `from`, `to`,
- * `granularity`, `compare`, `layout`, `trendline`, `series`) and layers v2
- * multi-panel Market desk state (`v`, `desk`, `panels`, `filters`, `view`,
- * `overlays`). Malformed enum values fall back safely instead of throwing on
- * route entry so `parseExploreSearch` can repair the URL cleanly.
+ * `granularity`, `compare`, `layout`, `trendline`, `series`), starter/formula
+ * parameters (`starter`, `formula`, `fv`), panel display options (`scale`,
+ * `gap`, `rel`), and v2 multi-panel Market desk state (`v`, `desk`, `active`,
+ * `panels`, `filters`, `view`, `overlays`, `report`). Malformed enum values
+ * fall back safely instead of throwing on route entry so `parseExploreSearch`
+ * can repair the URL cleanly.
  */
 export const exploreSearchSchema = z.object({
   v: z.coerce.number().int().positive().optional().catch(undefined),
   preset: z.string().optional().catch(undefined),
+  starter: z.string().optional().catch(undefined),
   from: z.string().optional().catch(undefined),
   to: z.string().optional().catch(undefined),
   granularity: plotGranularitySchema.optional().catch(undefined),
   compare: plotCompareModeSchema.optional().catch(undefined),
   layout: plotLayoutModeSchema.optional().catch(undefined),
   trendline: plotTrendlineModeSchema.optional().catch(undefined),
+  scale: plotScaleModeSchema.optional().catch(undefined),
+  gap: plotGapModeSchema.optional().catch(undefined),
+  rel: z.string().optional().catch(undefined),
   series: z.string().optional().catch(undefined),
+  formula: z.string().optional().catch(undefined),
+  fv: z.string().optional().catch(undefined),
   desk: exploreDeskLayoutSchema.optional().catch(undefined),
+  active: z.string().optional().catch(undefined),
   panels: z.string().optional().catch(undefined),
   filters: z.string().optional().catch(undefined),
   view: exploreInspectorViewSchema.optional().catch(undefined),
   overlays: z.string().optional().catch(undefined),
+  report: z.string().optional().catch(undefined),
 });
 export type ExploreSearch = z.infer<typeof exploreSearchSchema>;
