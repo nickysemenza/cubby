@@ -744,3 +744,28 @@ receipt (11.5 and 11.7 seconds). With three receipts it chose Code Mode
 task took 22.6 and 20.7 seconds and five turns. All six answers passed.
 These are submission-to-answer times with a local model adapter. The fixture
 does not measure production latency, charges or a live member approval.
+
+A follow-up with frozen replies tested whether Pi needed to search for the
+two read tools. Exposing them at the start saved one model turn for both
+tasks. The single receipt went from 12.2 to 8.6 seconds and the three from
+14.6 to 11.4 seconds. Each condition ran once.
+
+With the tools available at the start, the PostgreSQL fixture took 7.8 seconds
+for one receipt and 11.0 seconds for three. Disabling Code Mode raised the
+three-receipt time to 16.7 seconds. All three trials passed without a browser
+visit. Check the initial tool names and repeat the scan after a SQLite restart
+to catch regressions in tool availability.
+
+### Mail links on a claimed original
+
+Check `known.linkablePurchaseIds` before proposing a link. An empty list
+means the claim offers no target, even if a sibling names a Purchase.
+At execution, recompute eligible targets from live associations and the
+claimed evidence. In the MCP catalog integration test, a stale list names
+a thread-only candidate and the writer must refuse it.
+
+The local scripted replay passed all seven cases. With the Astra subscription,
+the three-message parcel case settled in 26.5 seconds and the hosted receipt
+in 6.8 seconds. Both matched the expected outcomes. Only the hosted receipt's
+reason text differed. Compare unsupported link attempts, elapsed time and
+valid links on fresh Runs before attributing any speedup to these hints.

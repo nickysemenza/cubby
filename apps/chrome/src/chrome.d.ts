@@ -196,7 +196,7 @@ declare namespace chrome {
 
   namespace action {
     function setBadgeText(details: {
-      text: string;
+      text: string | null;
       tabId?: number;
     }): Promise<void>;
     function setBadgeBackgroundColor(details: {

@@ -57,6 +57,7 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 
 import {
   completeSettledMailRun,
@@ -119,7 +120,9 @@ async function reconcileSettledRunOnce(
     fundingUnavailable?: boolean;
   },
 ) {
+  const started = Date.now();
   const scope = await loadRunScope(db, input.runId);
+  const loaded = Date.now();
   const stamp = input.receivedEventIds
     ? runProgressStamp.parse({
         generation: input.generation,
@@ -332,6 +335,10 @@ async function reconcileSettledRunOnce(
   // an outcome stop it for review; researching Emails mean the coordinator
   // ended early.
   if (scope.public.purpose === "mail_import") {
+    const requested = Date.now();
+    let lockedAt = requested;
+    let readAt = requested;
+    let completedAt = requested;
     const settled = await withTransaction(db, async (tx) => {
       const [locked] = await tx
         .select({
@@ -352,7 +359,9 @@ async function reconcileSettledRunOnce(
         ))
       )
         return false;
+      lockedAt = Date.now();
       const settlement = await readMailRunSettlement(tx, scope.public.runId);
+      readAt = Date.now();
       if (!settlement) return null;
       if (settlement.unresolved.length || settlement.findings.length)
         return {
@@ -360,10 +369,26 @@ async function reconcileSettledRunOnce(
           findings: settlement.findings,
         };
       await completeSettledMailRun(tx, scope.public.runId);
+      completedAt = Date.now();
       return { unresolved: [], findings: [] };
     });
-    if (settled && !settled.unresolved.length && !settled.findings.length)
+    if (settled && !settled.unresolved.length && !settled.findings.length) {
+      const finished = Date.now();
+      memoryCheckpoint(
+        "mail.settle",
+        {
+          scopeMs: loaded - started,
+          preflightMs: requested - loaded,
+          lockAndEligibilityMs: lockedAt - requested,
+          outcomesMs: readAt - lockedAt,
+          completeMs: completedAt - readAt,
+          releaseMs: finished - completedAt,
+          elapsedMs: finished - started,
+        },
+        input.runId,
+      );
       return { reconciled: true as const, status: "completed" as const };
+    }
     if (settled) {
       await stopRunForReview(db, {
         runId: input.runId,

@@ -3175,8 +3175,8 @@ describe("non-agent host service authority", () => {
     };
   }
 
-  // Match purchase_repair discovery in run-agent, including the empty initial
-  // MCP tool list. Only the read sandbox differs in the direct-call control.
+  // Match the private repair catalog in run-agent. Only the read sandbox
+  // differs in the direct-call control.
   function installRepairReads(
     registry: ReturnType<typeof createRegistry>,
     runId: string,
@@ -3191,7 +3191,6 @@ describe("non-agent host service authority", () => {
         async () => generation,
         runId,
         codeMode,
-        [],
       ),
     );
     registry.install(createToolSearchExtension());
@@ -3288,13 +3287,11 @@ describe("non-agent host service authority", () => {
           },
           context,
         );
+        expect(
+          (await root.agent(context)).tools.map((tool) => tool.name),
+        ).toEqual(expect.arrayContaining(["codemode", "mcp__cubby__run_read"]));
         let last = "";
         faux.setResponses([
-          () =>
-            fauxAssistantMessage(
-              fauxToolCall("tool_search", { query: "codemode" }),
-              { stopReason: "toolUse" },
-            ),
           () =>
             fauxAssistantMessage(
               fauxToolCall("codemode", {

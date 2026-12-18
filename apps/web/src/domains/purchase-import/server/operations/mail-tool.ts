@@ -151,6 +151,7 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
@@ -2023,6 +2024,7 @@ export async function resolveMail(
     link?: Awaited<ReturnType<typeof prepareMailLink>>;
   },
 ) {
+  const started = Date.now();
   const input = mailResolveInput.parse(rawInput);
   const { disposition, dryRun, expected } = input;
   const automaticFinancial =
@@ -2530,47 +2532,65 @@ export async function resolveMail(
     return { mail, purchaseIds: [], status: "completed" as const };
   };
   // An operation id's receipt commits with the disposition it records.
-  const settled = await withMoneyLock(db, async (tdb) => {
-    await checkPiWriteScope(tdb);
-    const receipt = execution
-      ? await resolveReceiptRun(tdb, actor, execution, true)
-      : null;
-    if (receipt && execution && fingerprint) {
-      const recorded = await replayedResolve(
-        tdb,
-        receipt,
-        execution.operationId,
-        fingerprint,
-        true,
-      );
-      if (recorded) return { recorded, replayed: true as const };
-    }
-    const written = await writeResolution(tdb, receipt);
-    const recorded =
-      receipt && execution && fingerprint
-        ? recordedResolve.parse({
-            ledgerPartyId: written.mail.ledgerPartyId,
-            mailboxId: written.mail.mailboxId,
-            messageId: written.mail.messageId,
-            status: written.status,
-            disposition: disposition.kind,
-            shipmentId,
-            purchaseIds: written.purchaseIds,
-            runId: receipt.shortcode,
-          })
+  const prepared = Date.now();
+  const times = { lockWaitMs: 0, lockHoldMs: 0, joined: 0 };
+  let writeMs = 0;
+  let callbackEnd = 0;
+  const settled = await withMoneyLock(
+    db,
+    async (tdb) => {
+      await checkPiWriteScope(tdb);
+      const receipt = execution
+        ? await resolveReceiptRun(tdb, actor, execution, true)
         : null;
-    if (recorded && receipt && execution && fingerprint)
-      await insertOperation(getDb(tdb), {
-        runId: receipt.id,
-        operationId: execution.operationId,
-        kind: MAIL_RESOLVE_OPERATION,
-        inputFingerprint: fingerprint,
-        state: "completed",
-        result: recorded,
-      });
-    return { written, recorded, replayed: false as const };
-  });
+      if (receipt && execution && fingerprint) {
+        const recorded = await replayedResolve(
+          tdb,
+          receipt,
+          execution.operationId,
+          fingerprint,
+          true,
+        );
+        if (recorded) return { recorded, replayed: true as const };
+      }
+      const writeStart = Date.now();
+      const written = await writeResolution(tdb, receipt);
+      writeMs = Date.now() - writeStart;
+      const recorded =
+        receipt && execution && fingerprint
+          ? recordedResolve.parse({
+              ledgerPartyId: written.mail.ledgerPartyId,
+              mailboxId: written.mail.mailboxId,
+              messageId: written.mail.messageId,
+              status: written.status,
+              disposition: disposition.kind,
+              shipmentId,
+              purchaseIds: written.purchaseIds,
+              runId: receipt.shortcode,
+            })
+          : null;
+      if (recorded && receipt && execution && fingerprint)
+        await insertOperation(getDb(tdb), {
+          runId: receipt.id,
+          operationId: execution.operationId,
+          kind: MAIL_RESOLVE_OPERATION,
+          inputFingerprint: fingerprint,
+          state: "completed",
+          result: recorded,
+        });
+      callbackEnd = Date.now();
+      return { written, recorded, replayed: false as const };
+    },
+    {
+      onMetrics: ({ waitMs, holdMs, joined }) => {
+        times.lockWaitMs = waitMs;
+        times.lockHoldMs = holdMs;
+        times.joined = Number(joined);
+      },
+    },
+  );
   if (settled.replayed) return replayOutput(settled.recorded);
+  const released = Date.now();
   const { written } = settled;
   // Disposal runs after the disposition commits; a protected original (one a
   // reviewed decision or import already uses) is kept. A disposal lost here
@@ -2585,6 +2605,28 @@ export async function resolveMail(
       },
       storage,
     );
+  const associationsStart = Date.now();
+  const financialAssociations = await financialAssociationsForMail(
+    db,
+    written.mail,
+  );
+  const finished = Date.now();
+  if (actor.runId)
+    memoryCheckpoint(
+      "mail.resolve",
+      {
+        prepareMs: prepared - started,
+        ...times,
+        writeMs,
+        // Both write and commit are included in lockHoldMs. A joined lock
+        // belongs to the outer transaction, whose commit is still pending.
+        ...(times.joined ? {} : { commitMs: released - callbackEnd }),
+        disposalMs: associationsStart - released,
+        associationsMs: finished - associationsStart,
+        elapsedMs: finished - started,
+      },
+      actor.runId,
+    );
   return mailResolveOut.parse({
     mailboxId: written.mail.mailboxId,
     messageId: written.mail.messageId,
@@ -2594,7 +2636,7 @@ export async function resolveMail(
     shipmentId,
     purchaseIds: written.purchaseIds,
     preview: "preview" in written ? written.preview : undefined,
-    financialAssociations: await financialAssociationsForMail(db, written.mail),
+    financialAssociations,
   });
 }
 

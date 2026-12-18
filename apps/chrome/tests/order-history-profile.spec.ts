@@ -72,6 +72,11 @@ test("generic order history requires the original store account to resume", asyn
         },
       ]);
     await expect(enable).toHaveCount(0);
+    await expect(
+      section.getByRole("link", {
+        name: shopAccount.vendorName + " order history",
+      }),
+    ).toHaveAttribute("href", LIST_URL);
     expect(harness.mock.callsTo("context").at(-1)?.body).toMatchObject({
       url: ACCOUNT + "/",
     });
@@ -427,6 +432,8 @@ for (const [site, route, menu, path, id] of [
       const verify = section.getByRole("button", {
         name: "Verify this account",
       });
+      await expect(section).toContainText("Saved sign-in");
+      await expect(section).toContainText("Order checks paused");
       await expect(verify).toBeVisible();
       // Refresh the enrollment list while its old controls are still painted.
       // Once a listener is detached its button must stop accepting clicks.

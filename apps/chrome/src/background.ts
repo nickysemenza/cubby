@@ -12,6 +12,7 @@
  * Nothing here keeps the worker alive on purpose; every feature resumes from
  * storage on the next event.
  */
+import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -84,6 +85,8 @@ import {
 } from "./statement-extract.ts";
 import {
   dismissActiveRun,
+  evidencePaused,
+  effectiveCarriers,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -235,6 +238,49 @@ chrome.runtime.onStartup.addListener(() => {
 });
 // Every worker start, not only install and browser start.
 const runnerReady = prepareStorage().then(recoverInterruptedWork);
+
+// The default toolbar badge survives closing Capture. A tab's own saved or
+// suggested item takes priority until the tab clears its badge.
+let badgeRevision = 0;
+async function refreshCarrierBadge() {
+  const revision = ++badgeRevision;
+  await runnerReady;
+  const { connection, config } = await readState();
+  const grantId =
+    connection &&
+    !connection.refusedAt &&
+    !connection.signedOut &&
+    config?.config.grant.id;
+  const paused =
+    grantId &&
+    (
+      await Promise.all(
+        (await effectiveCarriers(grantId)).map((site) =>
+          evidencePaused(grantId, browserCarrierOrigins[site]),
+        ),
+      )
+    ).some(Boolean);
+  if (revision !== badgeRevision) return;
+  await chrome.action.setBadgeText({ text: paused ? "!" : "" });
+}
+if (BROWSER_TARGET === "chrome") {
+  void refreshCarrierBadge().catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (
+      area === "local" &&
+      Object.keys(changes).some(
+        (key) =>
+          key === "connection" ||
+          key === "config" ||
+          key.startsWith("parcelReview:") ||
+          key.startsWith("parcelChecksPaused:") ||
+          key.startsWith("evidencePause:"),
+      )
+    )
+      void refreshCarrierBadge().catch(() => {});
+  });
+}
+
 void runnerReady
   .then(() => {
     connectNativeHost();
@@ -339,7 +385,9 @@ async function applyTabBadge(
   title?: string,
 ) {
   if (badge === "clear") {
-    await chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    await chrome.action
+      .setBadgeText({ tabId, text: BROWSER_TARGET === "chrome" ? null : "" })
+      .catch(() => {});
     await chrome.action
       .setTitle({ tabId, title: title ?? "Cubby Capture" })
       .catch(() => {});

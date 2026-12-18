@@ -1616,6 +1616,23 @@ details[open] > summary::before {
   gap: 8px;
 }
 
+#verification:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+#verification {
+  background: var(--brand-warning-surface);
+  color: var(--brand-warning-ink);
+}
+
+#tracking-pauses:not([hidden]),
+#tracking-pauses > div,
+#access-handoff:not([hidden]) {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
 .update-banner {
   display: flex;
   flex-direction: column;

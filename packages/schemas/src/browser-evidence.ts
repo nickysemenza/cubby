@@ -425,6 +425,9 @@ export const browserEvidenceRunInput = z.strictObject({
 });
 export type BrowserEvidenceRunInput = z.infer<typeof browserEvidenceRunInput>;
 
+// These grant keys use the existing Parcel carrier codes for display.
+export { parcelCarrierName } from "./parcel";
+
 export const browserCarrierOrigins = {
   ups: "https://www.ups.com",
   usps: "https://tools.usps.com",

@@ -294,6 +294,7 @@ async function checkMailScope(
     readEmailPurchaseAssociations,
     resolveOrderShipmentTargets,
     corroboratesOrderId,
+    mailLinkTargets,
   } = await loadPiWriteScopeMailHooks();
   const [source] = await q
     .select({
@@ -368,32 +369,8 @@ async function checkMailScope(
   const candidateProducts = new Set(
     known?.products?.candidates.map((row) => row.productId),
   );
-  const normalizedKnownOrderIds = new Set(
-    (known?.orderIds ?? []).map(normalizeOrderKey).filter(Boolean),
-  );
-  const permittedOrderTarget = (code: string): boolean => {
-    if (purchaseCodes.has(code)) return true;
-    const matches = known?.purchases?.filter(
-      (p) =>
-        (p.basis === undefined || p.basis === "order_id") &&
-        !!p.vendorId &&
-        p.vendorId === known.senderVendor?.id &&
-        typeof p.orderId === "string" &&
-        normalizedKnownOrderIds.has(normalizeOrderKey(p.orderId)),
-    );
-    if (matches?.length === 1 && matches[0]?.id === code) return true;
-    // Exact tracking-number match on a known Shipment uniquely naming one Purchase.
-    const trackedPurchases = [
-      ...new Set(
-        (known?.shipments ?? [])
-          .map((shipment) => shipment.purchaseId)
-          .filter(
-            (id): id is string => typeof id === "string" && id.length > 0,
-          ),
-      ),
-    ];
-    return trackedPurchases.length === 1 && trackedPurchases[0] === code;
-  };
+  const targets = mailLinkTargets(purchaseCodes, known);
+  const permittedOrderTarget = (code: string) => targets.has(code);
   const printed =
     claim?.read?.checksum === claimed.checksum ? claim.read.content : null;
   const verifyLine = (line: ExtractedPurchaseLine) => {
@@ -1245,7 +1222,7 @@ async function checkMailDisposition(
     );
     requireProof(
       unproved.length === 0,
-      `${unproved.join(", ")} is neither linked to the claimed Email nor the one known.purchases entry matching its printed order id and sender Vendor. When its Purchase cannot be proved, resolve the Email unresolved naming that gap.`,
+      `${unproved.join(", ")} is not an eligible Purchase for this Email. A sibling alone cannot prove a link. If no target can be proved, resolve as unresolved and name the gap.`,
     );
     requireProof(
       !disposition.settlement && !disposition.via && !disposition.purchaser,

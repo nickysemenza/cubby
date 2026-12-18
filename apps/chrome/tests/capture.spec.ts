@@ -304,7 +304,7 @@ test("denying a store, the local pause, or disconnecting stops collection", asyn
     // Un-pausing reads the order page already open.
     await expect.poll(() => passiveClips(harness).length).toBe(1);
 
-    await options.locator("#settings summary").click();
+    await options.locator("#settings > summary").click();
     await options.getByRole("button", { name: "Disable this browser" }).click();
     await expect(options.locator("#connection-status")).toHaveText(
       /Disabled:/u,

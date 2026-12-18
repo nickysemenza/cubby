@@ -1290,9 +1290,7 @@ export class PurchaseImportRunAgent
         // Run and playbook action on the first model request.
         purpose === "mail_import"
           ? ["purchase_import", "purchase_import_read", "shipments"]
-          : purpose === "purchase_repair"
-            ? []
-            : undefined,
+          : undefined,
         this.attachmentImages,
         attempts?.source,
       ),

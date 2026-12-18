@@ -1,4 +1,5 @@
 import {
+  browserCarrierOrigins,
   browserHistoryProfile,
   previousProfileSites,
   BROWSER_EVIDENCE_APPROVAL_MS,
@@ -708,13 +709,36 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
   }
 }
 
-export const carrierSites = ["ups", "usps", "fedex"] as const;
+export const carrierSites = Object.keys(
+  browserCarrierOrigins,
+) as readonly (keyof typeof browserCarrierOrigins)[];
 export async function enabledCarriers(grantId: string) {
   const key = "parcelReview:" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return carrierSites.filter(
     (site) => Array.isArray(value) && value.includes(site),
   );
+}
+const parcelChecksPausedKey = (grantId: string) =>
+  "parcelChecksPaused:" + grantId;
+export async function parcelChecksPaused(grantId: string): Promise<boolean> {
+  const key = parcelChecksPausedKey(grantId);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+export function setParcelChecksPaused(grantId: string, paused: boolean) {
+  const key = parcelChecksPausedKey(grantId);
+  // Submit the stop immediately, even if the popup closes on the next tick.
+  // Resuming requires the same grant to still be active.
+  if (paused) return chrome.storage.local.set({ [key]: true });
+  return writeInOrder(async () => {
+    if (isActiveGrant(await readState(), null, grantId))
+      await chrome.storage.local.remove(key);
+  });
+}
+export async function effectiveCarriers(
+  grantId: string,
+): Promise<(typeof carrierSites)[number][]> {
+  return (await parcelChecksPaused(grantId)) ? [] : enabledCarriers(grantId);
 }
 
 export async function orderProfile(
@@ -868,6 +892,7 @@ export function updateOrderHistoryProfile(
       (state.paused || !validate || !(await validate(state)))
     )
       return "changed";
+    if (action !== "pause") await clearVerificationScope(grantId, digest);
     const key = orderHistoryKey(grantId);
     if (action === "enroll") {
       await chrome.storage.local.set({
@@ -890,7 +915,12 @@ export function updateOrderHistoryProfile(
   });
 }
 
+const ORDER_VERIFICATION_TTL_MS = 30 * 60_000;
+const CARRIER_VERIFICATION_TTL_MS = 24 * 60 * 60_000;
+type VerificationTabKind = "order" | "carrier";
 type VerificationTab = {
+  /** Original pause, even when the login page uses a sibling host. */
+  scope?: string;
   origin: string;
   tabId: number;
   grantId: string;
@@ -898,18 +928,29 @@ type VerificationTab = {
   expires: number;
 };
 export async function verificationTabs(grantId: string) {
+  if (!isActiveGrant(await readState(), null, grantId)) return [];
   const { evidenceHandoff } =
     await chrome.storage.session.get("evidenceHandoff");
   const entries: VerificationTab[] = Array.isArray(evidenceHandoff)
     ? evidenceHandoff
     : [];
+  const now = Date.now();
   const live = [];
   for (const entry of entries) {
-    if (entry.grantId !== grantId || entry.expires <= Date.now()) continue;
+    if (
+      entry.grantId !== grantId ||
+      (entry.scope && !(await evidencePaused(grantId, entry.scope))) ||
+      typeof entry.expires !== "number" ||
+      !Number.isFinite(entry.expires) ||
+      entry.expires <= now ||
+      entry.expires > now + CARRIER_VERIFICATION_TTL_MS
+    )
+      continue;
     const tab = await chrome.tabs.get(entry.tabId).catch(() => null);
     if (
       tab?.url &&
       !tab.pendingUrl &&
+      !tab.incognito &&
       URL.parse(tab.url)?.origin === entry.origin &&
       (await sha256Hex(tab.url)) === entry.page
     )
@@ -921,20 +962,30 @@ export function rememberVerificationTab(
   grantId: string,
   tabId: number,
   url: string,
+  kind: VerificationTabKind,
+  scope?: string,
 ) {
   return writeInOrder(async () => {
     if (!isActiveGrant(await readState(), null, grantId)) return;
     const origin = new URL(url).origin;
+    if (scope && !(await evidencePaused(grantId, scope))) return;
     const entries = await verificationTabs(grantId);
+    const ttl =
+      kind === "carrier"
+        ? CARRIER_VERIFICATION_TTL_MS
+        : ORDER_VERIFICATION_TTL_MS;
     await chrome.storage.session.set({
       evidenceHandoff: [
-        ...entries.filter((t) => t.origin !== origin),
+        ...entries.filter((t) =>
+          scope ? t.scope !== scope : t.scope || t.origin !== origin,
+        ),
         {
           origin,
           grantId,
           tabId,
+          scope,
           page: await sha256Hex(url),
-          expires: Date.now() + 30 * 60_000,
+          expires: Date.now() + ttl,
         },
       ],
     });
@@ -950,13 +1001,37 @@ export async function evidencePaused(grantId: string, scope: string) {
   return (await chrome.storage.local.get(key))[key] === true;
 }
 
+// Called under the same lock as handoff creation. Never close a handed-off tab.
+async function clearVerificationScope(grantId: string, scope: string) {
+  const { evidenceHandoff } =
+    await chrome.storage.session.get("evidenceHandoff");
+  if (!Array.isArray(evidenceHandoff)) return;
+  const remaining = evidenceHandoff.filter(
+    (entry: VerificationTab) =>
+      entry.grantId !== grantId || entry.scope !== scope,
+  );
+  if (remaining.length !== evidenceHandoff.length)
+    await chrome.storage.session.set({ evidenceHandoff: remaining });
+}
+
+export function resumeCarrierChecks(grantId: string, origin: string) {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, grantId)) return;
+    await clearVerificationScope(grantId, origin);
+    await chrome.storage.local.remove(evidencePauseKey(grantId, origin));
+  });
+}
+
 export function consumeVerificationTab(target: VerificationTab) {
   return writeInOrder(async () => {
     if (!isActiveGrant(await readState(), null, target.grantId)) return;
     const live = await verificationTabs(target.grantId);
     await chrome.storage.session.set({
       evidenceHandoff: live.filter(
-        (t) => t.tabId !== target.tabId || t.page !== target.page,
+        (t) =>
+          t.tabId !== target.tabId ||
+          t.page !== target.page ||
+          t.expires !== target.expires,
       ),
     });
   });

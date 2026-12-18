@@ -683,15 +683,24 @@ async function prepareCause(
  */
 function workRelation(
   candidates: { withCtes: SQL; union: SQL },
-  where: { source?: string; filters?: SQL; matchingReasons?: SQL },
+  where: { source?: WorkSource; filters?: SQL; matchingReasons?: SQL },
 ) {
   const admitted =
     and(
-      where.source === undefined ? undefined : sql`source = ${where.source}`,
+      where.source === undefined ? undefined : sql`source = ${where.source.id}`,
       where.filters,
     ) ?? sql`true`;
+  // A dynamic quality source computes both the executor and owner roster.
+  // Inlining repeats those correlated reads for each routing predicate,
+  // even before gap admission. Compute them once per admitted candidate.
+  const materialization =
+    where.source?.setBased &&
+    where.source.carriesGaps &&
+    where.source.executor === "dynamic"
+      ? sql`MATERIALIZED`
+      : sql`NOT MATERIALIZED`;
   return sql`WITH ${candidates.withCtes}
-    work AS NOT MATERIALIZED (${candidates.union}),
+    work AS ${materialization} (${candidates.union}),
     routed AS NOT MATERIALIZED (
       SELECT work.*, ${causeKey} AS cause_key, ${causeWorkClass} AS work_class
       FROM (${routedWork}) work
@@ -702,7 +711,7 @@ function workRelation(
 
 const causeRelation = (prepared: PreparedCause, filters: CauseFilters) =>
   workRelation(prepared, {
-    source: prepared.source.id,
+    source: prepared.source,
     filters: filters.filters,
     matchingReasons: filters.matchingReasons,
   });

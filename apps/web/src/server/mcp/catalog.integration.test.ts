@@ -471,6 +471,8 @@ describe("MCP catalog", () => {
         kind: "email",
         email: source,
         known: {
+          // A stale claim hint must never authorize a thread-only target.
+          linkablePurchaseIds: ["PUR-ABCD"],
           senderVendor: { id: "VEN-ABCD", name: "Synthetic shop" },
           orderIds: ["ORDER-1"],
           purchases: [

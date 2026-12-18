@@ -685,7 +685,7 @@ export async function loadPiWriteScopeMailHooks() {
     { RETAINED_MAIL_PROVIDERS },
     { normalizeOrderKey },
     { resolveOrderShipmentTargets },
-    { corroboratesOrderId },
+    { corroboratesOrderId, mailLinkTargets },
   ] = await Promise.all([
     import("~/domains/email/server/repo/email-purchase-associations"),
     import("~/domains/mail/server/repo/retained-mail"),
@@ -699,6 +699,7 @@ export async function loadPiWriteScopeMailHooks() {
     normalizeOrderKey,
     resolveOrderShipmentTargets,
     corroboratesOrderId,
+    mailLinkTargets,
   };
 }
 

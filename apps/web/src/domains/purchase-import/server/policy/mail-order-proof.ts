@@ -2,6 +2,7 @@ import type { EmailTrackingKeys } from "@cubby/schemas/email-fields";
 import type { MailReadContent } from "@cubby/schemas/mailbox-research";
 import { escapeRegExp } from "es-toolkit";
 
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import {
   carrierFromNumber,
   trackingIdentityNumber,
@@ -55,4 +56,43 @@ export function corroboratesOrderId(
       return true;
   }
   return false;
+}
+
+/** Match only this original's evidence. The claim is a hint to Pi. The
+ * writer recomputes the same set with live links, ignoring any offered list. */
+export function mailLinkTargets(
+  linked: Iterable<string>,
+  known?: {
+    senderVendor?: { id: string } | null;
+    orderIds?: string[];
+    purchases?: {
+      id: string;
+      basis?: string;
+      vendorId?: string;
+      orderId?: string | null;
+    }[];
+    shipments?: { purchaseId?: string | null }[];
+  } | null,
+) {
+  const allowed = new Set(linked);
+  const orders = new Set(
+    (known?.orderIds ?? []).map(normalizeOrderKey).filter(Boolean),
+  );
+  const matches = known?.purchases?.filter(
+    (p) =>
+      (p.basis === undefined || p.basis === "order_id") &&
+      !!p.vendorId &&
+      p.vendorId === known.senderVendor?.id &&
+      typeof p.orderId === "string" &&
+      orders.has(normalizeOrderKey(p.orderId)),
+  );
+  if (matches?.length === 1) allowed.add(matches[0]!.id);
+  const shipmentTargets = new Set(
+    (known?.shipments ?? []).flatMap((row) =>
+      row.purchaseId ? [row.purchaseId] : [],
+    ),
+  );
+  if (shipmentTargets.size === 1)
+    for (const code of shipmentTargets) allowed.add(code);
+  return allowed;
 }

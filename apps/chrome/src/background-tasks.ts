@@ -80,7 +80,7 @@ import {
   rememberHistoryPage,
   evidencePauseKey,
   evidencePaused,
-  enabledCarriers,
+  effectiveCarriers,
   appendActivity,
   readSession,
   readState,
@@ -2365,7 +2365,7 @@ async function executeEvidenceClaim(
       ((!claim.automatic && !order?.history) ||
         (order && (await enrolled())) ||
         (claim.target.kind === "carrier_tracking" &&
-          (await enabledCarriers(grantId)).includes(claim.target.carrier))) &&
+          (await effectiveCarriers(grantId)).includes(claim.target.carrier))) &&
       Date.parse(claim.expiresAt) > Date.now() &&
       (!claim.automatic ||
         selectedEvidence ||
@@ -2475,8 +2475,8 @@ async function executeEvidenceClaim(
               "Couldn’t verify the current parcel status")
             : paused
               ? "Tracking paused. " +
-                (explanation ?? "Check site access") +
-                ". Resume after verification."
+                (explanation ? explanation.replace(/\.+$/u, "") + ". " : "") +
+                "Check the carrier’s tracking page in Chrome, then resume tracking in Capture."
               : result.kind === "refused"
                 ? "Check stopped: " + (explanation ?? result.reason)
                 : result.orderFound
@@ -2576,7 +2576,13 @@ async function executeEvidenceClaim(
         await chrome.storage.session.remove(evidenceTabKey(slot));
         handedOff = true;
         await chrome.tabs.ungroup?.(ownedTab).catch(() => {});
-        await rememberVerificationTab(grantId, ownedTab, tab.url);
+        await rememberVerificationTab(
+          grantId,
+          ownedTab,
+          tab.url,
+          claim.target.kind === "carrier_tracking" ? "carrier" : "order",
+          paused ? scope : undefined,
+        );
       }
     }
     await report({ kind: "refused", reason }, explanation);
@@ -2947,7 +2953,7 @@ async function evidenceScope(
       history: { origin: new URL(url).origin, key: await sha256Hex(url) },
     });
   }
-  const enabled = selected ? [] : await enabledCarriers(grantId);
+  const enabled = selected ? [] : await effectiveCarriers(grantId);
   const carriers = [];
   for (const site of enabled) {
     const origin = browserCarrierOrigins[site];

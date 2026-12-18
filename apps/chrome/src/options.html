@@ -28,7 +28,7 @@
               role="switch"
               aria-label="Pause this browser"
             />
-            <span>Pause</span>
+            <span>Pause browser</span>
           </label>
           <a id="manage" target="_blank" rel="noreferrer" hidden>Settings ↗</a>
         </div>
@@ -64,6 +64,18 @@
         <p id="update-banner-msg" class="muted" role="status" hidden></p>
       </div>
 
+      <aside
+        id="verification"
+        class="card"
+        aria-label="Site verification"
+        aria-live="polite"
+      >
+        <div id="access-handoff" hidden>
+          <strong>Finish verification in Chrome</strong>
+          <span id="open-handoff" class="actions"></span>
+        </div>
+        <div id="tracking-pauses" hidden></div>
+      </aside>
       <nav id="panel-nav" class="panel-nav" aria-label="Cubby companion" hidden>
         <a id="panel-page-link" href="#current">This page</a>
         <a href="#history">Recent activity</a>
@@ -301,16 +313,11 @@
               and parcel details using your subscription. Sign-in or a challenge
               pauses that carrier.
             </p>
-            <label><input type="checkbox" value="ups" /> UPS</label>
-            <label><input type="checkbox" value="usps" /> USPS</label>
-            <label><input type="checkbox" value="fedex" /> FedEx</label>
-          </li>
-          <li id="access-handoff" hidden>
-            <span id="open-handoff"></span>
-            <span class="muted"
-              >Finish verification there, then resume checks for this
-              site.</span
-            >
+            <div id="tracking-controls" class="actions" hidden></div>
+            <details>
+              <summary>Manage sites</summary>
+              <div id="tracking-site-list" class="actions"></div>
+            </details>
           </li>
           <li id="check-now-row" hidden>
             <button id="check-now" class="secondary" type="button">
