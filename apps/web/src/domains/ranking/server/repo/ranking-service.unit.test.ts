@@ -29,7 +29,6 @@ import {
   starsFromTheta,
 } from "~/domains/ranking/lib/scale";
 import { createIntakeClock } from "~/lib/meal-intake";
-import { mockWhereDatabase } from "~/server/testing/mock-db";
 
 import { createRankingFitCache, rankingRevision } from "./ranking";
 import {
@@ -38,11 +37,7 @@ import {
   selectTriedRecipes,
   type RecipePortionRow,
 } from "./recipe-targets";
-import {
-  SHOW_PRIOR_ALPHA,
-  buildShowTargetSetsQuery,
-  buildShowTargets,
-} from "./show-targets";
+import { SHOW_PRIOR_ALPHA, buildShowTargets } from "./show-targets";
 
 const MEMBER = "00000000-0000-4000-8000-0000000000a1" as LedgerPartyId;
 
@@ -169,37 +164,6 @@ describe("show targets", () => {
       new Map([[uuid(1), 8]]),
     );
     expect(reversed).toEqual(showTargets());
-  });
-
-  it("requires live member set attendance without inheriting sets from parent festival attendance", () => {
-    const query = buildShowTargetSetsQuery(mockWhereDatabase(), MEMBER).toSQL();
-    expect(query.sql).toContain('from "OutingSetAttendance"');
-    expect(query.sql).toContain('inner join "OutingSet"');
-    expect(query.sql).toContain('"OutingSet"."deletedAt" is null');
-    expect(query.sql).toContain('"OutingSet"."placeholderLabel" is null');
-    expect(query.sql).toContain('inner join "Outing"');
-    expect(query.sql).toContain('"Outing"."deletedAt" is null');
-    expect(query.sql).toContain('"OutingSetAttendance"."ledgerPartyId" = $1');
-    expect(query.sql).toContain('"OutingSetAttendance"."deletedAt" is null');
-    expect(query.sql).not.toContain('"OutingAttendance"');
-    expect(query.params).toEqual([MEMBER]);
-  });
-
-  it("requires both live member set attendance and same-member published outing when publishedOnly is set", () => {
-    const query = buildShowTargetSetsQuery(mockWhereDatabase(), MEMBER, {
-      publishedOnly: true,
-    }).toSQL();
-    expect(query.sql).toContain('from "OutingSetAttendance"');
-    expect(query.sql).toContain('inner join "OutingAttendance"');
-    expect(query.sql).toContain(
-      '"OutingAttendance"."outingId" = "Outing"."id"',
-    );
-    expect(query.sql).toContain('"OutingAttendance"."ledgerPartyId" =');
-    expect(query.sql).toContain('"OutingAttendance"."publishToSite" =');
-    expect(query.sql).toContain('"OutingAttendance"."deletedAt" is null');
-    expect(query.sql).toContain('"OutingSetAttendance"."ledgerPartyId" =');
-    expect(query.sql).toContain('"OutingSetAttendance"."deletedAt" is null');
-    expect(query.params).toEqual([MEMBER, true, MEMBER]);
   });
 });
 

@@ -68,18 +68,12 @@ export function buildShowTargets(
     .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-/**
- * Query a member's eligible show sets: live non-placeholder sets on live Outings
- * where the member has a live `OutingSetAttendance` row (even if they attended
- * a parent festival, unattended sets stay out). When `publishedOnly` is true,
- * the same member must also have a live published `OutingAttendance` on that
- * set's Outing.
- */
-export function buildShowTargetSetsQuery(
+/** Seeing a set is independent of attending its parent festival. Publication requires both. */
+export async function loadShowTargets(
   db: Db,
   memberId: LedgerPartyId,
   options: { publishedOnly?: boolean } = {},
-) {
+): Promise<RankingTarget[]> {
   const selectFields = {
     setId: outingSet.id,
     date: outingSet.date,
@@ -102,13 +96,14 @@ export function buildShowTargetSetsQuery(
     notDeleted(outingSetAttendance),
   );
 
-  if (options.publishedOnly === true) {
-    return repositoryQueries(db)
-      .select(selectFields)
-      .from(outingSetAttendance)
-      .innerJoin(outingSet, setJoin)
-      .innerJoin(outing, outingJoin)
-      .innerJoin(
+  const query = repositoryQueries(db)
+    .select(selectFields)
+    .from(outingSetAttendance)
+    .innerJoin(outingSet, setJoin)
+    .innerJoin(outing, outingJoin)
+    .where(setAttendanceWhere);
+  const sets = await (options.publishedOnly
+    ? query.innerJoin(
         outingAttendance,
         and(
           eq(outingAttendance.outingId, outing.id),
@@ -117,31 +112,7 @@ export function buildShowTargetSetsQuery(
           notDeleted(outingAttendance),
         ),
       )
-      .where(setAttendanceWhere)
-      .orderBy(asc(outingSet.id));
-  }
-
-  return repositoryQueries(db)
-    .select(selectFields)
-    .from(outingSetAttendance)
-    .innerJoin(outingSet, setJoin)
-    .innerJoin(outing, outingJoin)
-    .where(setAttendanceWhere)
-    .orderBy(asc(outingSet.id));
-}
-
-/**
- * A member's eligible shows: live non-placeholder sets on live Outings with a
- * live member `OutingSetAttendance` (plus a live published `OutingAttendance`
- * for the same member when `publishedOnly` is set), seeded from the member's
- * own set rating.
- */
-export async function loadShowTargets(
-  db: Db,
-  memberId: LedgerPartyId,
-  options: { publishedOnly?: boolean } = {},
-): Promise<RankingTarget[]> {
-  const sets = await buildShowTargetSetsQuery(db, memberId, options);
+    : query);
   if (sets.length === 0) return [];
 
   const setIds = sets.map((set) => set.setId);

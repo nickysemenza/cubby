@@ -8,6 +8,7 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { allocateProportionalMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -64,8 +65,7 @@ type ExplicitBeneficiaryRow = {
 type ContributionRow = {
   expenseId: ExpenseId;
   ledgerPartyId: LedgerPartyId | null;
-  amountCents: bigint;
-  weight?: bigint;
+  weight: bigint;
 };
 
 function compareOptionalId(a: string | null, b: string | null): number {
@@ -92,8 +92,8 @@ function splitSignedMinor(
     return weights.map(() => 0n);
   }
   if (totalMinor < 0n) {
-    return allocateProportionalMinor(-totalMinor, weights).map((share) =>
-      share === 0n ? 0n : -share,
+    return allocateProportionalMinor(-totalMinor, weights).map(
+      (share) => -share,
     );
   }
   return allocateProportionalMinor(totalMinor, weights);
@@ -104,18 +104,15 @@ function splitSignedMinor(
  * ledger rows, canonical purchase-adjustment shares, and historical fallbacks.
  */
 export function computeOutingTicketCosts(input: {
-  outingIds: readonly OutingId[];
   outingExpenses: readonly ExpenseRow[];
   allocatedAdjustments: readonly AllocatedAdjustmentRow[];
   explicitBeneficiaries: readonly ExplicitBeneficiaryRow[];
   contributions: readonly ContributionRow[];
   historicalByOutingParty: ReadonlyMap<string, number | null>;
 }): Map<string, OutingMemberTicketCost> {
-  const outingIdsWithExpenses = new Set<OutingId>();
   const expensesByOuting = new Map<OutingId, ExpenseRow[]>();
   for (const row of input.outingExpenses) {
     if (!row.outingId) continue;
-    outingIdsWithExpenses.add(row.outingId);
     const list = expensesByOuting.get(row.outingId) ?? [];
     list.push(row);
     expensesByOuting.set(row.outingId, list);
@@ -130,35 +127,28 @@ export function computeOutingTicketCosts(input: {
     );
   }
 
-  // Group explicit beneficiary attributions and materialized contributions by expenseId.
-  const explicitByExpense = new Map<ExpenseId, ExplicitBeneficiaryRow[]>();
-  for (const row of input.explicitBeneficiaries) {
-    const list = explicitByExpense.get(row.expenseId) ?? [];
-    list.push(row);
-    explicitByExpense.set(row.expenseId, list);
-  }
-
-  const contributionsByExpense = new Map<ExpenseId, ContributionRow[]>();
-  for (const row of input.contributions) {
-    const list = contributionsByExpense.get(row.expenseId) ?? [];
-    list.push(row);
-    contributionsByExpense.set(row.expenseId, list);
-  }
-
-  // Accumulate per-(outingId, ledgerPartyId) totals.
+  const explicitByExpense = groupBy(
+    input.explicitBeneficiaries,
+    (row) => row.expenseId,
+  );
+  const contributionsByExpense = groupBy(
+    input.contributions,
+    (row) => row.expenseId,
+  );
   const confirmedByKey = new Map<string, bigint>();
-  const strictConfirmedByKey = new Map<string, bigint>();
   const outingAllExplicit = new Map<OutingId, boolean>();
 
   for (const [outingId, rows] of expensesByOuting) {
     const pricedRows = rows.filter((r) => r.costMinor !== null);
-    const allHaveExplicitBeneficiaries =
-      pricedRows.length > 0 &&
-      pricedRows.every((r) => {
-        const exp = explicitByExpense.get(r.id);
-        return exp !== undefined && exp.length > 0;
-      });
-    outingAllExplicit.set(outingId, allHaveExplicitBeneficiaries);
+    // One incomplete line keeps the entire outing on the public historical fallback.
+    outingAllExplicit.set(
+      outingId,
+      rows.every(
+        (row) =>
+          row.costMinor !== null &&
+          explicitByExpense[row.id]?.some((entry) => entry.weight > 0),
+      ),
+    );
 
     for (const row of pricedRows) {
       const baseCents = row.costMinor ?? 0n;
@@ -168,72 +158,45 @@ export function computeOutingTicketCosts(input: {
           : 0n;
       const lineTotalCents = baseCents + adjustmentCents;
 
-      const explicit = explicitByExpense.get(row.id);
-      if (explicit && explicit.length > 0) {
-        const ordered = [...explicit].sort((a, b) =>
-          compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
+      const beneficiaries =
+        explicitByExpense[row.id] ?? contributionsByExpense[row.id];
+      if (!beneficiaries) continue;
+      const ordered = beneficiaries.toSorted((a, b) =>
+        compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
+      );
+      const splits = splitSignedMinor(
+        lineTotalCents,
+        ordered.map((entry) => BigInt(entry.weight)),
+      );
+      ordered.forEach((entry, index) => {
+        if (!entry.ledgerPartyId) return;
+        const key = `${outingId}:${entry.ledgerPartyId}`;
+        confirmedByKey.set(
+          key,
+          (confirmedByKey.get(key) ?? 0n) + splits[index]!,
         );
-        const splits = splitSignedMinor(
-          lineTotalCents,
-          ordered.map((e) => BigInt(Math.max(0, e.weight))),
-        );
-        ordered.forEach((entry, idx) => {
-          if (!entry.ledgerPartyId) return;
-          const key = `${outingId}:${entry.ledgerPartyId}`;
-          const share = splits[idx] ?? 0n;
-          confirmedByKey.set(key, (confirmedByKey.get(key) ?? 0n) + share);
-          if (allHaveExplicitBeneficiaries) {
-            strictConfirmedByKey.set(
-              key,
-              (strictConfirmedByKey.get(key) ?? 0n) + share,
-            );
-          }
-        });
-      } else {
-        // Fallback for internal UI only: materialized ExpenseContribution rows.
-        const contribs = contributionsByExpense.get(row.id) ?? [];
-        if (contribs.length > 0) {
-          const ordered = [...contribs].sort((a, b) =>
-            compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
-          );
-          const weights = ordered.map((c) => {
-            if (c.weight !== undefined && c.weight > 0n) return c.weight;
-            return c.amountCents < 0n ? -c.amountCents : c.amountCents;
-          });
-          const totalWeight = weights.reduce((acc, w) => acc + w, 0n);
-          if (totalWeight > 0n) {
-            const splits = splitSignedMinor(lineTotalCents, weights);
-            ordered.forEach((entry, idx) => {
-              if (!entry.ledgerPartyId) return;
-              const key = `${outingId}:${entry.ledgerPartyId}`;
-              const share = splits[idx] ?? 0n;
-              confirmedByKey.set(key, (confirmedByKey.get(key) ?? 0n) + share);
-            });
-          }
-        }
-      }
+      });
     }
   }
 
   // Collect every (outingId, ledgerPartyId) key that has either confirmed or historical data.
   const allKeys = new Set<string>([
     ...confirmedByKey.keys(),
-    ...strictConfirmedByKey.keys(),
     ...input.historicalByOutingParty.keys(),
   ]);
 
   const result = new Map<string, OutingMemberTicketCost>();
   for (const key of allKeys) {
     const [outingId] = key.split(":") as [OutingId, LedgerPartyId];
-    const hasLinkedExpenses = outingIdsWithExpenses.has(outingId);
+    const hasLinkedExpenses = expensesByOuting.has(outingId);
     const confirmedRaw = confirmedByKey.get(key);
     const confirmedTicketPriceCents =
       confirmedRaw !== undefined ? Number(confirmedRaw) : null;
-    const strictRaw = strictConfirmedByKey.get(key);
-    const strictPublicConfirmedTicketPriceCents =
-      outingAllExplicit.get(outingId) && strictRaw !== undefined
-        ? Number(strictRaw)
-        : null;
+    const strictPublicConfirmedTicketPriceCents = outingAllExplicit.get(
+      outingId,
+    )
+      ? confirmedTicketPriceCents
+      : null;
     const historical = input.historicalByOutingParty.get(key) ?? null;
 
     const effectiveTicketPriceCents =
@@ -353,7 +316,7 @@ export async function loadOutingTicketCosts(
                   productCategories: false,
                   trades: false,
                   projects: false,
-                  principals: true,
+                  actualVendorPrincipalsOnly: true,
                 },
               )}) alloc
               WHERE alloc."principalExpenseId" = ANY(${uuidArrayParam(outingPrincipalIds)})
@@ -389,7 +352,6 @@ export async function loadOutingTicketCosts(
               expenseId: expenseContribution.expenseId,
               ledgerPartyId: expenseContribution.ledgerPartyId,
               weight: expenseContribution.weight,
-              amountCents: expenseContribution.amountCents,
             })
             .from(expenseContribution)
             .where(
@@ -403,7 +365,6 @@ export async function loadOutingTicketCosts(
     ]);
 
   return computeOutingTicketCosts({
-    outingIds,
     outingExpenses,
     allocatedAdjustments,
     explicitBeneficiaries,

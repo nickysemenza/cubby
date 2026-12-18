@@ -22,7 +22,6 @@ const PARTY_C = "00000000-0000-4000-8000-000000000403" as LedgerPartyId;
 describe("computeOutingTicketCosts", () => {
   it("prefers confirmed explicit-beneficiary expenses over historical price and flags dual pricing", () => {
     const map = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -61,7 +60,6 @@ describe("computeOutingTicketCosts", () => {
 
   it("accumulates allocated adjustments on principals without double-counting directly-linked adjustments", () => {
     const map = computeOutingTicketCosts({
-      outingIds: [OUT_1, OUT_2],
       outingExpenses: [
         {
           id: EXP_1,
@@ -114,7 +112,6 @@ describe("computeOutingTicketCosts", () => {
 
   it("nets vendor refunds against ticket cost", () => {
     const map = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -150,7 +147,6 @@ describe("computeOutingTicketCosts", () => {
     // (PARTY_A < PARTY_B < PARTY_C) and breaks negative ties symmetrically so
     // -100 splits [-34, -33, -33] (matching ExpenseContribution / expenseJointAllocationSql).
     const refundOnly = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_REFUND,
@@ -182,7 +178,6 @@ describe("computeOutingTicketCosts", () => {
 
     // Full refund of a +100 charge cancels to 0 for every member.
     const cancelled = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -225,7 +220,6 @@ describe("computeOutingTicketCosts", () => {
 
   it("handles zero-weight explicit beneficiaries and contribution weights safely", () => {
     const zeroWeight = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -248,7 +242,6 @@ describe("computeOutingTicketCosts", () => {
 
     // $0 principal with an allocated shared fee splits via contribution weight.
     const compWithFee = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -266,13 +259,11 @@ describe("computeOutingTicketCosts", () => {
         {
           expenseId: EXP_1,
           ledgerPartyId: PARTY_B,
-          amountCents: 0n,
           weight: 1n,
         },
         {
           expenseId: EXP_1,
           ledgerPartyId: PARTY_A,
-          amountCents: 0n,
           weight: 1n,
         },
       ],
@@ -296,7 +287,6 @@ describe("computeOutingTicketCosts", () => {
 
   it("blocks public export of ledger-derived price when explicit beneficiaries are missing on any priced line", () => {
     const map = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [
         {
           id: EXP_1,
@@ -317,9 +307,7 @@ describe("computeOutingTicketCosts", () => {
       explicitBeneficiaries: [
         { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
       ],
-      contributions: [
-        { expenseId: EXP_2, ledgerPartyId: PARTY_A, amountCents: 4000n },
-      ],
+      contributions: [{ expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1n }],
       historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 7500]]),
     });
 
@@ -334,7 +322,6 @@ describe("computeOutingTicketCosts", () => {
 
   it("uses historicalTicketPriceCents when no expenses are linked", () => {
     const map = computeOutingTicketCosts({
-      outingIds: [OUT_1],
       outingExpenses: [],
       allocatedAdjustments: [],
       explicitBeneficiaries: [],

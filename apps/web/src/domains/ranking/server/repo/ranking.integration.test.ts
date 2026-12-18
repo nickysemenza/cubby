@@ -1,3 +1,4 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -222,72 +223,71 @@ describe("ranking show attendance and fixed clock parity", () => {
       [festSetA.id, publicSoloSet.id].toSorted(),
     );
 
-    const actorA = { actorLedgerPartyShortcode: memberA.shortcode };
+    const ledgerPartyId = parseShortcodeFor("ledgerParty", memberA.shortcode);
+    const actorA = { actorLedgerPartyShortcode: ledgerPartyId };
     const t1 = new Date("2024-07-01T10:00:00Z");
     const t2 = new Date(t1.getTime() + SESSION_GAP_MS + 60_000);
     const fixedClock = new Date("2024-08-01T12:00:00Z");
 
-    await recordRankingComparison(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        targetAId: festSetA.id,
-        targetBId: publicSoloSet.id,
-        outcome: "a",
-        isRecheck: false,
-        idempotencyKey: "synthetic-pub-1",
-        createdAt: t1,
-      },
-      actorA,
-      fixedClock,
-    );
-    await recordRankingComparison(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        targetAId: festSetA.id,
-        targetBId: privateSet.id,
-        outcome: "b",
-        isRecheck: false,
-        idempotencyKey: "synthetic-priv-1",
-        createdAt: t1,
-      },
-      actorA,
-      fixedClock,
-    );
-    await recordRankingComparison(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        targetAId: festSetA.id,
-        targetBId: festSetBOnly.id,
-        outcome: "b",
-        isRecheck: false,
-        idempotencyKey: "synthetic-unattended-1",
-        createdAt: t1,
-      },
-      actorA,
-      fixedClock,
-    );
+    const vote = (
+      input: Pick<
+        Parameters<typeof recordRankingComparison>[1],
+        | "targetAId"
+        | "targetBId"
+        | "outcome"
+        | "isRecheck"
+        | "idempotencyKey"
+        | "createdAt"
+      >,
+    ) =>
+      recordRankingComparison(
+        ctx.db,
+        { scope: "outing_sets:shows", ledgerPartyId, ...input },
+        actorA,
+        fixedClock,
+      );
+    await vote({
+      targetAId: festSetA.id,
+      targetBId: publicSoloSet.id,
+      outcome: "a",
+      isRecheck: false,
+      idempotencyKey: "synthetic-pub-1",
+      createdAt: t1,
+    });
+    await vote({
+      targetAId: festSetA.id,
+      targetBId: privateSet.id,
+      outcome: "b",
+      isRecheck: false,
+      idempotencyKey: "synthetic-priv-1",
+      createdAt: t1,
+    });
+    await vote({
+      targetAId: festSetA.id,
+      targetBId: festSetBOnly.id,
+      outcome: "b",
+      isRecheck: false,
+      idempotencyKey: "synthetic-unattended-1",
+      createdAt: t1,
+    });
 
     const cache = createRankingFitCache(8);
-    const pubBeforePrivateVote = await rankingLeaderboard(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        recipePool: "tried",
-        includeComedy: false,
-        includeRecency: true,
-        publishedOnly: true,
-        asOf: fixedClock,
-      },
-      actorA,
-      { cache },
-    );
+    const leaderboard = (publishedOnly: boolean) =>
+      rankingLeaderboard(
+        ctx.db,
+        {
+          scope: "outing_sets:shows",
+          ledgerPartyId,
+          recipePool: "tried",
+          includeComedy: false,
+          includeRecency: true,
+          publishedOnly,
+          asOf: fixedClock,
+        },
+        actorA,
+        { cache },
+      );
+    const pubBeforePrivateVote = await leaderboard(true);
 
     expect(
       pubBeforePrivateVote.entries.map((entry) => entry.target.id).toSorted(),
@@ -296,53 +296,20 @@ describe("ranking show attendance and fixed clock parity", () => {
     expect(pubBeforePrivateVote.recentComparisons).toHaveLength(1);
 
     // A new private comparison must not alter the publishedOnly leaderboard or revision.
-    await recordRankingComparison(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        targetAId: privateSet.id,
-        targetBId: deletedPubSet.id,
-        outcome: "a",
-        isRecheck: false,
-        idempotencyKey: "synthetic-priv-2",
-        createdAt: t2,
-      },
-      actorA,
-      fixedClock,
-    );
+    await vote({
+      targetAId: privateSet.id,
+      targetBId: deletedPubSet.id,
+      outcome: "a",
+      isRecheck: false,
+      idempotencyKey: "synthetic-priv-2",
+      createdAt: t2,
+    });
 
-    const pubAfterPrivateVote = await rankingLeaderboard(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        recipePool: "tried",
-        includeComedy: false,
-        includeRecency: true,
-        publishedOnly: true,
-        asOf: fixedClock,
-      },
-      actorA,
-      { cache },
-    );
+    const pubAfterPrivateVote = await leaderboard(true);
     expect(pubAfterPrivateVote).toEqual(pubBeforePrivateVote);
 
     // Fixed clock parity: full leaderboard matches pure computeRanking at the same asOf.
-    const fullLeaderboard = await rankingLeaderboard(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        recipePool: "tried",
-        includeComedy: false,
-        includeRecency: true,
-        publishedOnly: false,
-        asOf: fixedClock,
-      },
-      actorA,
-      { cache },
-    );
+    const fullLeaderboard = await leaderboard(false);
     const storedRows = await loadComparisonRows(
       ctx.db,
       [memberA.id],
@@ -374,35 +341,15 @@ describe("ranking show attendance and fixed clock parity", () => {
     }
 
     // Recording then undoing a published comparison invalidates and changes revision.
-    const pubVote = await recordRankingComparison(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        targetAId: publicSoloSet.id,
-        targetBId: festSetA.id,
-        outcome: "a",
-        isRecheck: true,
-        idempotencyKey: "synthetic-pub-2",
-        createdAt: t2,
-      },
-      actorA,
-      fixedClock,
-    );
-    const pubAfterSecondVote = await rankingLeaderboard(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        recipePool: "tried",
-        includeComedy: false,
-        includeRecency: true,
-        publishedOnly: true,
-        asOf: fixedClock,
-      },
-      actorA,
-      { cache },
-    );
+    const pubVote = await vote({
+      targetAId: publicSoloSet.id,
+      targetBId: festSetA.id,
+      outcome: "a",
+      isRecheck: true,
+      idempotencyKey: "synthetic-pub-2",
+      createdAt: t2,
+    });
+    const pubAfterSecondVote = await leaderboard(true);
     expect(pubAfterSecondVote.revision).not.toBe(pubBeforePrivateVote.revision);
     expect(pubAfterSecondVote.stats.activeComparisons).toBe(2);
 
@@ -410,26 +357,13 @@ describe("ranking show attendance and fixed clock parity", () => {
       ctx.db,
       {
         scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
+        ledgerPartyId,
         comparisonId: pubVote.id,
       },
       actorA,
       fixedClock,
     );
-    const pubAfterUndo = await rankingLeaderboard(
-      ctx.db,
-      {
-        scope: "outing_sets:shows",
-        ledgerPartyId: memberA.shortcode,
-        recipePool: "tried",
-        includeComedy: false,
-        includeRecency: true,
-        publishedOnly: true,
-        asOf: fixedClock,
-      },
-      actorA,
-      { cache },
-    );
+    const pubAfterUndo = await leaderboard(true);
     expect(pubAfterUndo.stats.activeComparisons).toBe(1);
     expect(pubAfterUndo.revision).not.toBe(pubAfterSecondVote.revision);
   });

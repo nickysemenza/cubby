@@ -155,21 +155,12 @@ export function rankingRevisionMaterial(input: RankingRevisionInput): string {
         `${row.id}:${row.aId}:${row.bId}:${row.outcome}:${row.isRecheck ? 1 : 0}:${timeOf(row.createdAt)}:${timeOf(row.updatedAt)}:${timeOf(row.voidedAt)}`,
     )
     .toSorted();
-  let maxChange = 0;
-  let active = 0;
-  for (const row of input.comparisons) {
-    if (row.voidedAt === null) active++;
-    for (const instant of [row.createdAt, row.updatedAt, row.voidedAt]) {
-      if (instant && instant.getTime() > maxChange)
-        maxChange = instant.getTime();
-    }
-  }
   return [
     `scope=${input.scope}`,
     `party=${input.ledgerPartyId}`,
     `targets=${targets.length}`,
     ...targets,
-    `comparisons=${comparisons.length}:active=${active}:max=${maxChange}`,
+    `comparisons=${comparisons.length}`,
     ...comparisons,
     `recency=${input.recencyDay ?? "-"}`,
     `view=${input.view ?? "-"}`,
