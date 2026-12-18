@@ -15,6 +15,8 @@ import { StuckWork } from "~/domains/system/ui/stuck-work";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityLabel } from "~/entity/entity-identity";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
+import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
+import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
 import {
   AiSuggestionNote,
   bandUrgency,
@@ -757,6 +759,7 @@ function DecisionSheet({
   const pending = decision.pendingKey === item.id;
   const others = item.clusterCount - 1;
   const many = item.clusterCount > 1;
+  const canCompareTable = sameCompareEntity(item) !== null;
   return (
     <Panel
       tone="default"
@@ -781,41 +784,53 @@ function DecisionSheet({
       >
         {item.prompt}
       </h3>
-      <div className="grid min-w-0 gap-2 text-sm text-muted-foreground sm:grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]">
-        <div data-work-record className="grid min-w-0 content-start gap-1">
-          {comparisons.length > 0 && (
-            <span className="text-xs">Record to review</span>
-          )}
-          <EntityRefLink
-            entity={item.primaryRef.entity}
-            id={item.primaryRef.id}
-            name={item.primaryRef.label ?? undefined}
-          />
-          {item.primaryRef.qualifier && (
-            <span>{item.primaryRef.qualifier}</span>
-          )}
-          {item.primaryRef.fact && (
-            <span className="text-foreground">{item.primaryRef.fact}</span>
-          )}
-        </div>
-        {comparisons.map((ref) => (
-          <div key={ref.id} className="grid min-w-0 content-start gap-1">
-            <span className="text-xs">Compare with</span>
+      {canCompareTable ? (
+        <DuplicateCompareTable
+          item={item}
+          autoLoadLinked
+          trailingNote={
+            others > 0
+              ? `and ${countLabel(others, "similar record", { formatted: true })}`
+              : null
+          }
+        />
+      ) : (
+        <div className="grid min-w-0 gap-2 text-sm text-muted-foreground sm:grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]">
+          <div data-work-record className="grid min-w-0 content-start gap-1">
+            {comparisons.length > 0 && (
+              <span className="text-xs">Record to review</span>
+            )}
             <EntityRefLink
-              entity={ref.entity}
-              id={ref.id}
-              name={ref.label ?? undefined}
+              entity={item.primaryRef.entity}
+              id={item.primaryRef.id}
+              name={item.primaryRef.label ?? undefined}
             />
-            {ref.qualifier && <span>{ref.qualifier}</span>}
-            {ref.fact && <span className="text-foreground">{ref.fact}</span>}
+            {item.primaryRef.qualifier && (
+              <span>{item.primaryRef.qualifier}</span>
+            )}
+            {item.primaryRef.fact && (
+              <span className="text-foreground">{item.primaryRef.fact}</span>
+            )}
           </div>
-        ))}
-        {others > 0 ? (
-          <span>
-            and {countLabel(others, "similar record", { formatted: true })}
-          </span>
-        ) : null}
-      </div>
+          {comparisons.map((ref) => (
+            <div key={ref.id} className="grid min-w-0 content-start gap-1">
+              <span className="text-xs">Compare with</span>
+              <EntityRefLink
+                entity={ref.entity}
+                id={ref.id}
+                name={ref.label ?? undefined}
+              />
+              {ref.qualifier && <span>{ref.qualifier}</span>}
+              {ref.fact && <span className="text-foreground">{ref.fact}</span>}
+            </div>
+          ))}
+          {others > 0 ? (
+            <span>
+              and {countLabel(others, "similar record", { formatted: true })}
+            </span>
+          ) : null}
+        </div>
+      )}
       <NeedsYouDetail item={item} className="text-sm" />
       {repair ? (
         <NutritionRepair

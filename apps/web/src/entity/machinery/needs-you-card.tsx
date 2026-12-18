@@ -10,6 +10,8 @@ import {
   entityIdentity,
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
+import { sameCompareEntity } from "~/entity/machinery/duplicate-compare-rows";
+import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
@@ -68,87 +70,95 @@ export function NeedsYouCard({
     ? entityIdentity[item.primaryRef.entity]
     : null;
 
+  const showInlineCompare =
+    !showClusterReview && sameCompareEntity(item) !== null;
+
   return (
     <Panel
       tone="default"
       flush
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
+      className="flex flex-col gap-2.5 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
     >
-      <div className="flex min-w-0 flex-1 basis-64 items-start gap-2.5">
-        {domain && primaryDef ? (
-          <IconTile
-            size="sm"
-            domain={domain}
-            variant="solid"
-            aria-hidden="true"
-            className="mt-0.5"
-          >
-            <primaryDef.icon weight="bold" aria-hidden="true" />
-          </IconTile>
-        ) : null}
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
-            <UrgencyBadge item={item} />
-            <strong className="min-w-0 font-semibold text-foreground-strong">
-              {item.prompt}
-            </strong>
-          </div>
-          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <EntityRefLink
-              entity={item.primaryRef.entity}
-              id={item.primaryRef.id}
-              name={item.primaryRef.label ?? undefined}
-            />
-            <ComparedRefs refs={comparedRefs(item)} />
-            {item.clusterCount > 1 && showClusterReview ? (
-              <span>
-                and{" "}
-                {countLabel(item.clusterCount - 1, "similar record", {
-                  formatted: true,
-                })}
-              </span>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-1 basis-64 items-start gap-2.5">
+          {domain && primaryDef ? (
+            <IconTile
+              size="sm"
+              domain={domain}
+              variant="solid"
+              aria-hidden="true"
+              className="mt-0.5"
+            >
+              <primaryDef.icon weight="bold" aria-hidden="true" />
+            </IconTile>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
+              <UrgencyBadge item={item} />
+              <strong className="min-w-0 font-semibold text-foreground-strong">
+                {item.prompt}
+              </strong>
+            </div>
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <EntityRefLink
+                entity={item.primaryRef.entity}
+                id={item.primaryRef.id}
+                name={item.primaryRef.label ?? undefined}
+              />
+              <ComparedRefs refs={comparedRefs(item)} />
+              {item.clusterCount > 1 && showClusterReview ? (
+                <span>
+                  and{" "}
+                  {countLabel(item.clusterCount - 1, "similar record", {
+                    formatted: true,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <NeedsYouDetail item={item} className="mt-1.5" />
+            {item.aiSuggestion ? (
+              <AiSuggestionNote
+                className="mt-1.5"
+                suggestion={item.aiSuggestion}
+                actions={item.actions}
+                labelFor={labelFor}
+              />
             ) : null}
           </div>
-          <NeedsYouDetail item={item} className="mt-1.5" />
-          {item.aiSuggestion ? (
-            <AiSuggestionNote
-              className="mt-1.5"
-              suggestion={item.aiSuggestion}
-              actions={item.actions}
-              labelFor={labelFor}
-            />
+        </div>
+
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
+          {shown.map((action, index) => (
+            <Button
+              key={action.id}
+              size="sm"
+              variant={emphasized(action, index) ? "default" : "outline"}
+              disabled={pending}
+              data-suggested={action.id === suggestedId ? "true" : undefined}
+              className="rounded-full px-3"
+              onClick={() => onAnswer(action)}
+            >
+              {labelFor(action)}
+            </Button>
+          ))}
+          {showClusterReview ? (
+            <Button
+              size="sm"
+              variant={shown.length ? "ghost" : "outline"}
+              className="rounded-full px-3"
+              nativeButton={false}
+              render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
+            >
+              {item.clusterCount > 1
+                ? `Review ${formatCount(item.clusterCount)}`
+                : "Review"}
+            </Button>
           ) : null}
         </div>
       </div>
-
-      <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
-        {shown.map((action, index) => (
-          <Button
-            key={action.id}
-            size="sm"
-            variant={emphasized(action, index) ? "default" : "outline"}
-            disabled={pending}
-            data-suggested={action.id === suggestedId ? "true" : undefined}
-            className="rounded-full px-3"
-            onClick={() => onAnswer(action)}
-          >
-            {labelFor(action)}
-          </Button>
-        ))}
-        {showClusterReview ? (
-          <Button
-            size="sm"
-            variant={shown.length ? "ghost" : "outline"}
-            className="rounded-full px-3"
-            nativeButton={false}
-            render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
-          >
-            {item.clusterCount > 1
-              ? `Review ${formatCount(item.clusterCount)}`
-              : "Review"}
-          </Button>
-        ) : null}
-      </div>
+      {showInlineCompare ? (
+        <DuplicateCompareTable item={item} showHeaders={false} />
+      ) : null}
     </Panel>
   );
 }
