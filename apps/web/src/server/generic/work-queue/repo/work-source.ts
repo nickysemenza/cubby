@@ -95,6 +95,11 @@ export interface WorkSource {
   readonly preserveReason?: boolean;
   /** Checks with the same record authority as this source, including resolved ones. */
   readonly assessmentChecks?: readonly DataCheck[];
+  /** Live holds pause open checks without changing the underlying quality score. */
+  readonly assessmentHolds?: (
+    db: Database,
+    ids: readonly string[],
+  ) => Promise<(code: string, check: DataCheck) => boolean>;
   /** Candidate preparation only builds SQL and may share a summary round trip. */
   readonly setBased?: true;
   readonly family: WorkFamily;

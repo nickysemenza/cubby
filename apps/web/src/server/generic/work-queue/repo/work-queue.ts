@@ -1248,18 +1248,22 @@ async function attachAssessments(
     ),
     entity,
   );
-  const rows = await evaluateLiveQuality(db, storedEntryFor(entity), [
-    ...ids.values(),
-  ]);
+  const recordIds = [...ids.values()];
+  const rows = await evaluateLiveQuality(db, storedEntryFor(entity), recordIds);
+  const held = await source.assessmentHolds?.(db, recordIds);
   const byCode = new Map(rows.map((row) => [row.shortcode, row]));
   for (const item of items) {
     if (item.entity !== entity || !item.id) continue;
     const row = byCode.get(item.id);
     const visible = new Set(checks);
     for (const gap of item.gaps) visible.add(gap.check);
-    item.assessments = [...visible].map((check) =>
-      explainAssessment(row, check),
-    );
+    const code = item.id;
+    item.assessments = [...visible].map((check) => {
+      const assessment = explainAssessment(row, check);
+      return assessment.state === "unresolved" && held?.(code, check)
+        ? { check, state: "waiting" as const }
+        : assessment;
+    });
   }
 }
 
