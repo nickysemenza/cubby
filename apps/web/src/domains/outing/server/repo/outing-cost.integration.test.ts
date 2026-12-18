@@ -411,44 +411,55 @@ describe("loadOutingTicketCosts", () => {
     ).toBe(-1050);
   });
 
-  it("enforces the strict public beneficiary guard while supporting materialized contribution fallback", async () => {
-    const [partyA, outingId] = await Promise.all([
-      insertWithShortcode(ctx.db, "ledgerParty", {
-        name: "Synthetic Member D",
-        kind: "member",
-      }),
-      insertOuting(ctx.db, "Synthetic Guard Outing"),
-    ]);
-    const ticket = await expense({
-      name: "Unattributed ticket with contribution fallback",
-      cost: 9000n,
-      outingId,
-    });
-    await unwrapDb(ctx.db).insert(expenseContribution).values({
-      expenseId: ticket.id,
-      role: "beneficiary",
-      allocationKey: partyA.shortcode,
-      purchaseId: null,
-      projectId: null,
-      ledgerPartyId: partyA.id,
-      partyDeleted: false,
-      basis: "derived_from_payment",
-      weight: 1n,
-      amountCents: 9000n,
-    });
-    const costs = await loadOutingTicketCosts(
-      ctx.db,
-      [outingId],
-      new Map([[`${outingId}:${partyA.id}`, 7500]]),
-    );
-    expect(costs.get(`${outingId}:${partyA.id}`)).toEqual({
-      confirmedTicketPriceCents: 9000,
-      strictPublicConfirmedTicketPriceCents: null,
-      effectiveTicketPriceCents: 9000,
-      publicEffectiveTicketPriceCents: 7500,
-      ticketPriceSource: "expense",
-      hasDualTicketPrice: true,
-      hasLinkedExpenses: true,
-    });
-  });
+  it.each([false, true])(
+    "keeps contribution fallback internal with a project link of %s",
+    async (linked) => {
+      const [partyA, outingId] = await Promise.all([
+        insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Synthetic Member D",
+          kind: "member",
+        }),
+        insertOuting(ctx.db, "Synthetic Guard Outing"),
+      ]);
+      const projectId = linked
+        ? (
+            await insertWithShortcode(ctx.db, "project", {
+              name: "Synthetic trip",
+            })
+          ).id
+        : null;
+      const ticket = await expense({
+        projectId,
+        name: "Unattributed ticket with contribution fallback",
+        cost: 9000n,
+        outingId,
+      });
+      await unwrapDb(ctx.db).insert(expenseContribution).values({
+        expenseId: ticket.id,
+        role: "beneficiary",
+        allocationKey: partyA.shortcode,
+        purchaseId: null,
+        projectId,
+        ledgerPartyId: partyA.id,
+        partyDeleted: false,
+        basis: "derived_from_payment",
+        weight: 1n,
+        amountCents: 9000n,
+      });
+      const costs = await loadOutingTicketCosts(
+        ctx.db,
+        [outingId],
+        new Map([[`${outingId}:${partyA.id}`, 7500]]),
+      );
+      expect(costs.get(`${outingId}:${partyA.id}`)).toEqual({
+        confirmedTicketPriceCents: 9000,
+        strictPublicConfirmedTicketPriceCents: null,
+        effectiveTicketPriceCents: 9000,
+        publicEffectiveTicketPriceCents: 7500,
+        ticketPriceSource: "expense",
+        hasDualTicketPrice: true,
+        hasLinkedExpenses: true,
+      });
+    },
+  );
 });

@@ -7,7 +7,7 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { allocateProportionalMinor } from "@cubby/schemas/values/money";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
@@ -358,7 +358,6 @@ export async function loadOutingTicketCosts(
               and(
                 inArray(expenseContribution.expenseId, expenseIds),
                 eq(expenseContribution.role, "beneficiary"),
-                isNull(expenseContribution.projectId),
               ),
             )
         : Promise.resolve([]),

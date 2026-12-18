@@ -285,40 +285,48 @@ describe("computeOutingTicketCosts", () => {
     ).toBe(250);
   });
 
-  it("blocks public export of ledger-derived price when explicit beneficiaries are missing on any priced line", () => {
-    const map = computeOutingTicketCosts({
-      outingExpenses: [
-        {
-          id: EXP_1,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 5000n,
-        },
-        {
-          id: EXP_2,
-          outingId: OUT_1,
-          purchaseId: PUR_1,
-          lineKind: "principal",
-          costMinor: 4000n,
-        },
-      ],
-      allocatedAdjustments: [],
-      explicitBeneficiaries: [
-        { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
-      ],
-      contributions: [{ expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1n }],
-      historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 7500]]),
-    });
+  it.each([
+    { costMinor: 4000n, internal: 9000 },
+    { costMinor: null, internal: 5000 },
+  ])(
+    "keeps the ledger share private when a line lacks beneficiaries (cost $costMinor)",
+    ({ costMinor, internal }) => {
+      const map = computeOutingTicketCosts({
+        outingExpenses: [
+          {
+            id: EXP_1,
+            outingId: OUT_1,
+            purchaseId: PUR_1,
+            lineKind: "principal",
+            costMinor: 5000n,
+          },
+          {
+            id: EXP_2,
+            outingId: OUT_1,
+            purchaseId: PUR_1,
+            lineKind: "principal",
+            costMinor,
+          },
+        ],
+        allocatedAdjustments: [],
+        explicitBeneficiaries: [
+          { expenseId: EXP_1, ledgerPartyId: PARTY_A, weight: 1 },
+        ],
+        contributions: [
+          { expenseId: EXP_2, ledgerPartyId: PARTY_A, weight: 1n },
+        ],
+        historicalByOutingParty: new Map([[`${OUT_1}:${PARTY_A}`, 7500]]),
+      });
 
-    const a = map.get(`${OUT_1}:${PARTY_A}`);
-    // Internal UI includes materialized contribution fallback,
-    // while strict public export falls back to historical because EXP_2 lacks explicit beneficiaries.
-    expect(a?.confirmedTicketPriceCents).toBe(9000);
-    expect(a?.strictPublicConfirmedTicketPriceCents).toBeNull();
-    expect(a?.effectiveTicketPriceCents).toBe(9000);
-    expect(a?.publicEffectiveTicketPriceCents).toBe(7500);
-  });
+      const a = map.get(`${OUT_1}:${PARTY_A}`);
+      // Internal UI includes materialized contribution fallback,
+      // while strict public export falls back to historical because EXP_2 lacks explicit beneficiaries.
+      expect(a?.confirmedTicketPriceCents).toBe(internal);
+      expect(a?.strictPublicConfirmedTicketPriceCents).toBeNull();
+      expect(a?.effectiveTicketPriceCents).toBe(internal);
+      expect(a?.publicEffectiveTicketPriceCents).toBe(7500);
+    },
+  );
 
   it("uses historicalTicketPriceCents when no expenses are linked", () => {
     const map = computeOutingTicketCosts({
