@@ -50,7 +50,10 @@ export async function runWithTestServices(
   process.on("SIGTERM", onTerm);
   let status = 1;
   try {
-    const postgres = await startPostgres(join(directory, "postgres"));
+    const postgres = await startPostgres(
+      join(directory, "postgres"),
+      "temporary",
+    );
     stop = postgres.stop;
     if (!interrupted) {
       status = await spawnToExit(executable, args, {

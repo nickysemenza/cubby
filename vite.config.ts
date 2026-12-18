@@ -300,8 +300,8 @@ const worker = [
 ];
 const web = ["contracts", "modules"];
 // Under file tracing, Postgres and Playwright shards read only Worker sources
-// and root configs (PostCSS probes the root). Workflows provision their Node,
-// Chromium and Postgres, and crates build their WASM.
+// and root configs (PostCSS probes the root). Workflows provision Node and
+// Chromium, the lockfile pins Postgres, and crates build their WASM.
 const testSource = [
   "*.{ts,json,jsonc,yaml,toml}",
   ".github/**",

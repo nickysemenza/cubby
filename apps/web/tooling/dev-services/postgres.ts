@@ -23,11 +23,19 @@ async function ephemeralPort() {
 
 // The IPC channel closes even if the supervisor is killed. Keep the owner
 // separate from Vite so a hot reload cannot restart the database.
-export async function startPostgres(directory: string, port = 0) {
-  port ||= await ephemeralPort();
+export async function startPostgres(
+  directory: string,
+  requested: number | "temporary" = 0,
+) {
+  const port =
+    requested === "temporary" || !requested ? await ephemeralPort() : requested;
   const child = fork(
     fileURLToPath(import.meta.url),
-    [directory, String(port)],
+    [
+      directory,
+      String(port),
+      requested === "temporary" ? "temporary" : "persistent",
+    ],
     {
       execArgv: [],
       detached: true,
@@ -54,6 +62,11 @@ if (import.meta.main && process.send) {
   const { initdb, pg_ctl } = await import(
     `@embedded-postgres/${process.platform}-${process.arch}`
   );
+  // Only test clusters deleted on exit can skip durable writes.
+  const settings =
+    process.argv[4] === "temporary"
+      ? " -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+      : "";
   const data = path.join(directory, "data");
   const log = path.join(directory, "postgres.log");
   const env = { ...process.env, LC_ALL: "C" };
@@ -88,7 +101,7 @@ if (import.meta.main && process.send) {
       "-l",
       log,
       "-o",
-      `-h 127.0.0.1 -p ${port} -c unix_socket_directories= -c timezone=UTC -c jit=off -c max_connections=300 -c shared_preload_libraries=pg_stat_statements`,
+      `-h 127.0.0.1 -p ${port} -c unix_socket_directories= -c timezone=UTC -c jit=off -c max_connections=300 -c shared_preload_libraries=pg_stat_statements${settings}`,
     );
   } catch (error) {
     if (existsSync(log)) console.error(readFileSync(log, "utf8").slice(-1000));
