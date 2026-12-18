@@ -959,7 +959,11 @@ export async function startPurchaseRepairRun(
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
 function computePurchaseGaps(snapshot: {
-  shipments: Array<{ purpose: ShipmentPurpose; items: readonly unknown[] }>;
+  shipments: Array<{
+    purpose: ShipmentPurpose;
+    items: readonly unknown[];
+    itemConflict?: boolean;
+  }>;
   orderId: string | null;
   orderUrl: string | null;
   expenses: Array<{
@@ -978,6 +982,8 @@ function computePurchaseGaps(snapshot: {
     )
   )
     gaps.push("shipment_contents");
+  if (snapshot.shipments.some((s) => s.itemConflict))
+    gaps.push("shipment_item_integrity");
   if (snapshot.shipments.some((s) => s.purpose === "unknown"))
     gaps.push("shipment_purpose");
   if (!snapshot.orderId) gaps.push("missing_order_id");

@@ -160,7 +160,11 @@ J1, J2 and G3–G4 · Local subscription harness based on `32ca32b1b5`, with rea
 
 The revised cases provide a real choice of evidence. Pi must check five listings and an order page once each. Each case passed with one context read, two browser tool selections and three model turns. The forward and reversed orders took 13.15 and 13.56 seconds. Both left the undocumented parcel unknown. With a packing slip, Pi identified the item in 14.36 seconds. All three excluded the pending refund, distinguished an estimate from delivery and withheld the wrong variant's weight while preserving its recorded parcel membership.
 
-Reproduce with `pnpm --dir apps/web run test:pi-browser:subscription -t 'keeps split parcel'`. These cases score read-only answers. Persisted outcomes, unchanged replay, installed latency, costs and matched alternatives remain open.
+A matched local run on `760fc4b157` gave Pi and Codex CLI 0.178.0 the same three fictional orders, pages and prompt using GPT-6.3 Astra at low effort. Both returned three correct answers. Pi took 10.22, 12.44 and 11.22 seconds, respectively. Codex took 21.02, 19.11 and 21.75 seconds and repeated the saved context read on the first case. The median paired ratio was 1.74× on the two cases with exact read counts. Pi timing starts at submission, Codex timing includes CLI startup, and backend caches were uncontrolled. This small sample cannot establish end-to-end speed.
+
+The fourth case gives one parcel two units against a one-unit expense. Pi left its contents unknown and identified the other parcel correctly. All four passed in 10.46–11.36 seconds each with one context read, one batch of six pages and two model turns. A separate PostgreSQL test checks that correcting the quantity clears the warning.
+
+Reproduce with `pnpm --dir apps/web run test:pi-browser:subscription -t 'keeps split parcel'`. These cases score read-only answers. Installed latency, billing and matched durable outcomes remain open.
 
 J2 · In a separate PostgreSQL regression, Shop restored two removed items after a shipment merge. With the fix, replay adds zero. The member MCP test in `agent-services.integration.test.ts` reads the receipt, rejects a different parcel and changed quantities, reverses the batch twice with one effect and checks the sibling parcel and reopened gap. This verifies the writer and correction path independently of model selection. The combined model-to-write journey and live comparison remain open.
 

@@ -116,9 +116,16 @@ account can appear in Work while the evidence still leaves two accounts possible
 
 An incoming parcel linked to a live purchase needs its own item evidence.
 Work flags a parcel with no recorded items even when a sibling parcel has them.
-An item link establishes that item's presence. It cannot prove the whole box
-is accounted for. Check quantity conflicts separately. Unknown direction
-requires classification before applying the incoming parcel check.
+A valid item link establishes that item's presence. It cannot prove the whole
+box is accounted for. When a line points to the wrong product or purchase,
+or parcel quantities exceed the line, Work flags the conflict. The repair
+context marks the affected parcels with `itemConflict` and leaves their
+contents unresolved. Other parcels can still supply evidence. Unknown
+direction requires classification before applying the incoming parcel check.
+
+Before offering a whole line for review, Cubby checks whether another parcel
+already claims the line or lists the product without a line on this purchase.
+It repeats this check under the money lock when the member approves.
 
 When a search cannot establish a fact, the gap stays visible under Waiting.
 The list and record both exclude that check from repeat research until new

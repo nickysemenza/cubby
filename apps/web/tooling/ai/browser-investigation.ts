@@ -39,7 +39,7 @@ export async function runInvestigation(
     refund: "posted" | "pending";
     status: "posted" | "pending";
     basis: "estimate" | "stated_event";
-    split?: "forward" | "reversed" | "manifest";
+    split?: "forward" | "reversed" | "manifest" | "conflict";
   },
 ) {
   const transaction = {
@@ -68,7 +68,21 @@ export async function runInvestigation(
       currency: "USD",
       notes: null,
       locatorDetailUrl: null,
-      expenses: [],
+      expenses:
+        order?.split === "conflict"
+          ? [
+              {
+                shortcode: "EXP-TEST3",
+                title: "Pine cup",
+                amount: 6,
+                quantity: 1,
+                kind: "principal",
+                productShortcode: "PRD-TEST3",
+                productName: "Pine cup",
+                productHasImage: true,
+              },
+            ]
+          : [],
       catalogCandidates: [],
       linkedTransactions: order
         ? [
@@ -96,7 +110,12 @@ export async function runInvestigation(
       shopOrders: order
         ? [{ shortcode: "SHP-TEST1", source: "shop", name: "TEST-495" }]
         : [],
-      gaps: order ? ["shipment_contents"] : [],
+      gaps:
+        order?.split === "conflict"
+          ? ["shipment_item_integrity"]
+          : order
+            ? ["shipment_contents"]
+            : [],
       shipments: order
         ? (order.split
             ? order.split === "forward"
@@ -109,9 +128,19 @@ export async function runInvestigation(
             carrier: null,
             trackingNumber: "TESTTRACK" + key,
             otherTrackingNumbers: [],
+            ...(key === "A" &&
+              order.split === "conflict" && { itemConflict: true }),
             items:
               key === "A"
-                ? []
+                ? order.split === "conflict"
+                  ? [
+                      {
+                        productShortcode: "PRD-TEST3",
+                        expenseShortcode: "EXP-TEST3",
+                        quantity: 2,
+                      },
+                    ]
+                  : []
                 : [
                     {
                       productShortcode: "PRD-TEST2",
