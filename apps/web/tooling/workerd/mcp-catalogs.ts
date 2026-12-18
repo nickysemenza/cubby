@@ -1,6 +1,5 @@
 import { gzipSync } from "node:zlib";
 import { createServer, type Plugin } from "vite-plus";
-import wasm from "vite-plugin-wasm";
 
 /**
  * Evaluate the real catalogs once in an isolated Vite module graph. MCP
@@ -12,8 +11,7 @@ async function catalogs() {
     configFile: false,
     envDir: false,
     resolve: { tsconfigPaths: true },
-    plugins: [wasm()],
-    server: { middlewareMode: true, hmr: false, watch: null },
+    server: { middlewareMode: true, ws: false, watch: null },
     optimizeDeps: { noDiscovery: true },
     define: {
       __CF_WORKERS__: "true",
@@ -42,8 +40,8 @@ export function precomputeMcpCatalogs(): Plugin {
     name: "cubby-mcp-catalogs",
     apply: "build",
     enforce: "pre",
+    applyToEnvironment: (environment) => environment.name === "ssr",
     async load(id) {
-      if (this.environment.name !== "ssr") return;
       if (id.endsWith("/src/server/mcp/agent-tool-catalog.compile.ts")) {
         const { agent } = await (data ??= catalogs());
         return `export function compileAgentToolCatalog(){return JSON.parse(${JSON.stringify(agent)})}`;

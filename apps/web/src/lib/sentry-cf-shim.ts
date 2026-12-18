@@ -1,9 +1,8 @@
 /**
  * SSR-only stand-in for `@sentry/tanstackstart-react` on Cloudflare Workers.
  *
- * `vite.config.ts`'s `cfSentryShim()` resolves every SSR import of
- * `@sentry/tanstackstart-react` here when `DEPLOY_TARGET=cloudflare`. It is
- * never used by the client build, and never in dev.
+ * `cfWorkerStubs` redirects the SSR environment here in development and
+ * production. The browser still loads the original package.
  *
  * Why: that package's server half re-exports `@sentry/node`, which drags
  * `@sentry/node-core`, `@sentry/opentelemetry`, `@sentry/server-utils`, seven

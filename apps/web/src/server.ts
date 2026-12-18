@@ -8,8 +8,8 @@ import { withErrorReporting } from "~/server/errors/report-error";
 // assumes Node OpenTelemetry and must stay outside the Worker graph.
 //
 // Two independent guards, and both matter. At RUNTIME `isCfBuild` is true in
-// prod, so wrapFetchWithSentry is never *called*. At BUILD time `cfSentryShim`
-// (vite.config.ts) resolves this import to src/lib/sentry-cf-shim.ts for the
+// prod, so wrapFetchWithSentry is never *called*. At BUILD time `cfWorkerStubs`
+// (tooling/vite/stubs.ts) resolves this import to src/lib/sentry-cf-shim.ts for the
 // SSR environment, where wrapFetchWithSentry is the identity function — so
 // @sentry/node never enters the worker bundle at all. That second guard is
 // what keeps ~600 KiB of Node-only OpenTelemetry code out of the eager chunk;

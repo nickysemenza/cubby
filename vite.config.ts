@@ -248,16 +248,6 @@ export default defineConfig({
   },
   fmt: {
     printWidth: 80,
-    tabWidth: 2,
-    useTabs: false,
-    endOfLine: "lf",
-    singleQuote: false,
-    jsxSingleQuote: false,
-    semi: true,
-    trailingComma: "all",
-    proseWrap: "preserve",
-    sortImports: false,
-    sortTailwindcss: false,
     sortPackageJson: {
       sortScripts: false,
     },
