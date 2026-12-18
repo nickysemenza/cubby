@@ -157,7 +157,16 @@ const SPECIMEN_SPECS = {
     ["progress-meter", undefined, { compact: true }],
     "empty-state",
     ["error-display", "ErrorDisplay and failure notices"],
-    "error-details",
+    [
+      "error-details",
+      undefined,
+      {
+        files: [
+          "ui/primitives/error-details.tsx",
+          "ui/primitives/error-toast.tsx",
+        ],
+      },
+    ],
     ["route-error", "RouteErrorComponent"],
     ["route-not-found", undefined, { compact: true }],
     [

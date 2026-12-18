@@ -97,3 +97,13 @@ export type ComboboxItem<TId extends string = string> = {
 /** Every entity with a list (candidates) and a detail read (a stored code's
  * record) can be picked. */
 export type PickerEntity = Extract<DetailEntity, ListEntity>;
+
+export interface PickerRecordSource {
+  noun: string;
+  codeType: string;
+  codePrefix: string;
+  useSelectedItems(
+    ids: readonly string[],
+    known: readonly ComboboxItem[],
+  ): ComboboxItem[];
+}

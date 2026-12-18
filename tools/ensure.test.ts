@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -9,6 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, vi } from "vite-plus/test";
+import {
+  type ArtifactStampSpec,
+  verifyArtifactStamp,
+  writeArtifactStamp,
+} from "./lib/artifact-stamp.ts";
+import { buildPrepareWebStampSpec, normalizeEnsureEnv } from "./ensure.ts";
 import {
   ROOT,
   cargoMetadata,
@@ -208,4 +215,183 @@ test("wasmFingerprints matches standalone Cargo resolution for both artifacts", 
   assert.equal(keys["capture-web"], standaloneCaptureWeb);
   assert.equal(keys.wasm, standaloneWasm);
   assert.notEqual(keys["capture-web"], keys.wasm);
+});
+
+test("artifact stamp invalidates on missing, edited, backdated, extra, env, toolchain, or CUBBY_FRESH changes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-stamp-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const srcDir = join(root, "src");
+  const outDir = join(root, "out");
+  const binDir = join(root, "bin");
+  const extraBinDir = join(root, "extra-bin");
+  const stampPath = join(root, ".cubby-tasks/ready.json");
+  mkdirSync(srcDir, { recursive: true });
+  mkdirSync(outDir, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(extraBinDir, { recursive: true });
+
+  const inputFile = join(srcDir, "schema.ts");
+  const outputFile = join(outDir, "generated.gen.ts");
+  const optionalConfig = join(root, ".cargo/config.toml");
+  const toolPath = join(binDir, "fake-rustc");
+  writeFileSync(inputFile, "export const v = 1;\n");
+  writeFileSync(outputFile, "// generated\nexport const v = 1;\n");
+  writeFileSync(toolPath, "#!/bin/sh\necho 1.0.0\n");
+  chmodSync(toolPath, 0o755);
+
+  const baseEnv: NodeJS.ProcessEnv = {
+    PATH: binDir,
+    NODE_OPTIONS: "--max-old-space-size=4096",
+  };
+  const spec: ArtifactStampSpec = {
+    scope: "test-web",
+    repoRoot: root,
+    meta: { profile: "default", preview: true },
+    envNames: ["NODE_OPTIONS"],
+    envPatterns: [/^(?:CARGO_|RUST)/u],
+    envExclude: new Set(["RUST_LOG", "CARGO_TARGET_DIR"]),
+    executables: ["fake-rustc"],
+    optionalFiles: [optionalConfig],
+    requiredFiles: [outputFile],
+    trees: [{ root: srcDir }, { root: outDir }],
+  };
+
+  // Missing stamp fails closed.
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+  assert.equal(writeArtifactStamp(stampPath, spec, baseEnv), true);
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), true);
+
+  // Ignored env vars and unrelated PATH prefixes resolving the same binary stay valid.
+  assert.equal(
+    verifyArtifactStamp(stampPath, spec, {
+      ...baseEnv,
+      PATH: `${extraBinDir}:${binDir}`,
+      RUST_LOG: "debug",
+      CARGO_TARGET_DIR: "/tmp/other-target",
+    }),
+    true,
+  );
+
+  // CUBBY_FRESH always forces a miss.
+  assert.equal(
+    verifyArtifactStamp(stampPath, spec, { ...baseEnv, CUBBY_FRESH: "1" }),
+    false,
+  );
+
+  // Tracked env changes invalidate.
+  assert.equal(
+    verifyArtifactStamp(stampPath, spec, {
+      ...baseEnv,
+      RUSTFLAGS: "-C debuginfo=1",
+    }),
+    false,
+  );
+  assert.equal(
+    verifyArtifactStamp(stampPath, spec, {
+      ...baseEnv,
+      NODE_OPTIONS: "--max-old-space-size=2048",
+    }),
+    false,
+  );
+
+  // Different checkout root or isolation metadata invalidates.
+  assert.equal(
+    verifyArtifactStamp(
+      stampPath,
+      { ...spec, repoRoot: `${root}-other` },
+      baseEnv,
+    ),
+    false,
+  );
+  assert.equal(
+    verifyArtifactStamp(
+      stampPath,
+      { ...spec, meta: { profile: "default", preview: false } },
+      baseEnv,
+    ),
+    false,
+  );
+
+  // In-place output edit even with identical size and backdated mtime invalidates (via ctime).
+  utimesSync(outputFile, 1_700_000_000, 1_700_000_000);
+  assert.equal(writeArtifactStamp(stampPath, spec, baseEnv), true);
+  writeFileSync(outputFile, "// generated\nexport const v = 2;\n");
+  utimesSync(outputFile, 1_700_000_000, 1_700_000_000);
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+
+  // Refresh stamp, then test stale extraneous file in output dir.
+  assert.equal(writeArtifactStamp(stampPath, spec, baseEnv), true);
+  const staleFile = join(outDir, "stale.gen.ts");
+  writeFileSync(staleFile, "// stale\n");
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+  rmSync(staleFile);
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), true);
+
+  // Adding optional cargo config invalidates.
+  mkdirSync(join(root, ".cargo"), { recursive: true });
+  writeFileSync(optionalConfig, "[patch.crates-io]\n");
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+  rmSync(optionalConfig);
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), true);
+
+  // Replacing toolchain executable on PATH invalidates.
+  const shadowingTool = join(extraBinDir, "fake-rustc");
+  writeFileSync(shadowingTool, "#!/bin/sh\necho 2.0.0\n");
+  chmodSync(shadowingTool, 0o755);
+  assert.equal(
+    verifyArtifactStamp(stampPath, spec, {
+      ...baseEnv,
+      PATH: `${extraBinDir}:${binDir}`,
+    }),
+    false,
+  );
+
+  // Deleting required output invalidates and writeArtifactStamp refuses to write.
+  rmSync(outputFile);
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+  assert.equal(writeArtifactStamp(stampPath, spec, baseEnv), false);
+
+  // Corrupt stamp JSON fails closed.
+  writeFileSync(outputFile, "// restored\n");
+  writeFileSync(stampPath, "{corrupt");
+  assert.equal(verifyArtifactStamp(stampPath, spec, baseEnv), false);
+});
+
+test("buildPrepareWebStampSpec fails closed when wasm-roots.json is absent or invalid", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cubby-prepare-spec-"));
+  t.onTestFinished(() =>
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  assert.equal(buildPrepareWebStampSpec(root), null);
+  mkdirSync(join(root, ".cubby-tasks"), { recursive: true });
+  writeFileSync(join(root, ".cubby-tasks/wasm-roots.json"), "{bad");
+  assert.equal(buildPrepareWebStampSpec(root), null);
+  writeFileSync(
+    join(root, ".cubby-tasks/wasm-roots.json"),
+    JSON.stringify([join(root, "crates/cubby-capture"), "/tmp/external-crate"]),
+  );
+  const spec = buildPrepareWebStampSpec(root);
+  assert.ok(spec);
+  assert.ok(spec.trees.some((tree) => tree.root === "/tmp/external-crate"));
+});
+
+test("normalizeEnsureEnv strips only pnpm's injected NODE_PATH ESM hook from NODE_OPTIONS", () => {
+  const pnpmHook =
+    "--import=data:text/javascript,const%20isEntryPointUnknownToEsm%20%3D%201";
+  assert.equal(
+    normalizeEnsureEnv({ NODE_OPTIONS: pnpmHook }).NODE_OPTIONS,
+    undefined,
+  );
+  assert.equal(
+    normalizeEnsureEnv({
+      NODE_OPTIONS: `--max-old-space-size=4096 ${pnpmHook}`,
+    }).NODE_OPTIONS,
+    "--max-old-space-size=4096",
+  );
+  assert.equal(
+    normalizeEnsureEnv({ NODE_OPTIONS: "--conditions=custom" }).NODE_OPTIONS,
+    "--conditions=custom",
+  );
 });

@@ -17,37 +17,70 @@ type ServerRouteEntry = {
 // checks below import both types, so edits cannot flow back into the router.
 function collectRoutePageImports(
   file: string,
-  pages: Map<string, Set<string>>,
+  domainPages: Map<string, Set<string>>,
+  generatedPages: Map<string, Set<string>>,
 ) {
-  const prefix = "#web/route-page/";
+  const domainPrefix = "#web/route-page/";
+  const generatedPrefix = "#web/generated-route-page/";
   const source = readFileSync(file, "utf8");
-  if (!source.includes(prefix)) return;
+  if (!source.includes(domainPrefix) && !source.includes(generatedPrefix))
+    return;
   for (const { moduleRequest, entries } of parseSync(file, source).module
     .staticImports) {
-    if (!moduleRequest.value.startsWith(prefix)) continue;
-    const target = moduleRequest.value.slice(prefix.length);
-    if (!/^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u.test(target) || !entries.length)
-      throw new Error(
-        `Expected a named page import from a domain UI module in ${file}`,
-      );
-    const names = pages.get(target) ?? new Set<string>();
-    for (const { importName, isType } of entries) {
-      if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
-        throw new Error(`Expected a named page component in ${file}`);
-      names.add(importName.name);
+    if (moduleRequest.value.startsWith(domainPrefix)) {
+      const target = moduleRequest.value.slice(domainPrefix.length);
+      if (!/^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u.test(target) || !entries.length)
+        throw new Error(
+          `Expected a named page import from a domain UI module in ${file}`,
+        );
+      const names = domainPages.get(target) ?? new Set<string>();
+      for (const { importName, isType } of entries) {
+        if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
+          throw new Error(`Expected a named page component in ${file}`);
+        names.add(importName.name);
+      }
+      domainPages.set(target, names);
+    } else if (moduleRequest.value.startsWith(generatedPrefix)) {
+      const target = moduleRequest.value.slice(generatedPrefix.length);
+      if (!/^[\w.-]+$/u.test(target) || !entries.length)
+        throw new Error(
+          `Expected a named page import from a generated route page in ${file}`,
+        );
+      const names = generatedPages.get(target) ?? new Set<string>();
+      for (const { importName, isType } of entries) {
+        if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
+          throw new Error(`Expected a named page component in ${file}`);
+        names.add(importName.name);
+      }
+      generatedPages.set(target, names);
     }
-    pages.set(target, names);
   }
 }
 
-function routePageArtifacts(pages: Map<string, Set<string>>) {
-  const targets = [...pages.keys()].sort();
+function routePageArtifacts(
+  domainPages: Map<string, Set<string>>,
+  generatedPages: Map<string, Set<string>>,
+) {
+  const domainTargets = [...domainPages.keys()].sort();
+  const generatedTargets = [...generatedPages.keys()].sort();
   return [
-    ...targets.map((target) => ({
+    ...domainTargets.map((target) => ({
       relativePath: `apps/web/src/lib/generated/route-pages/${target}.gen.ts`,
       source:
         generatedHeader +
-        [...pages.get(target)!]
+        [...domainPages.get(target)!]
+          .sort()
+          .map(
+            (name) =>
+              `export declare const ${name}: () => import("react").ReactNode;\n`,
+          )
+          .join(""),
+    })),
+    ...generatedTargets.map((target) => ({
+      relativePath: `apps/web/src/lib/generated/route-pages/generated/${target}.gen.ts`,
+      source:
+        generatedHeader +
+        [...generatedPages.get(target)!]
           .sort()
           .map(
             (name) =>
@@ -62,12 +95,22 @@ function routePageArtifacts(pages: Map<string, Set<string>>) {
         [
           "type Check<Page, Implementation extends Page> = Implementation;",
           "export type VerifiedRoutePageModules = {",
-          ...targets.flatMap((target) =>
-            [...pages.get(target)!]
+          '  "#web/route-chrome": Check<typeof import("#web/route-chrome"), typeof import("~/entity/routing/route-chrome")>;',
+          '  "#web/route-registry": Check<typeof import("#web/route-registry"), typeof import("~/domains/registry")>;',
+          ...domainTargets.flatMap((target) =>
+            [...domainPages.get(target)!]
               .sort()
               .map(
                 (name) =>
                   `  "${target}.${name}": Check<typeof import("#web/route-page/${target}").${name}, typeof import("~/domains/${target}.tsx").${name}>;`,
+              ),
+          ),
+          ...generatedTargets.flatMap((target) =>
+            [...generatedPages.get(target)!]
+              .sort()
+              .map(
+                (name) =>
+                  `  "generated/${target}.${name}": Check<typeof import("#web/generated-route-page/${target}").${name}, typeof import("~/lib/generated/route-page-impls/${target}.gen.tsx").${name}>;`,
               ),
           ),
           "};",
@@ -174,12 +217,21 @@ declare module '@tanstack/react-start' {
   if (!crawling) throw new Error("Missing TanStack route discovery result");
   const serverRoutesById = new Map<string, ServerRouteEntry>();
   const routePageExportsByTarget = new Map<string, Set<string>>();
+  const generatedPageExportsByTarget = new Map<string, Set<string>>();
+  // Also scan __root.tsx (TanStack's routeNodes excludes the root route).
+  collectRoutePageImports(
+    resolve(webRoot, "src/routes/__root.tsx"),
+    routePageExportsByTarget,
+    generatedPageExportsByTarget,
+  );
   for (const node of crawling.acc.routeNodes) {
     const normalizedFile = node.filePath.replace(/^\.?\//u, "");
-    if (!normalizedFile.includes("(generated)/")) {
-      const absoluteFile = resolve(webRoot, "src/routes", normalizedFile);
-      collectRoutePageImports(absoluteFile, routePageExportsByTarget);
-    }
+    const absoluteFile = resolve(webRoot, "src/routes", normalizedFile);
+    collectRoutePageImports(
+      absoluteFile,
+      routePageExportsByTarget,
+      generatedPageExportsByTarget,
+    );
     if (
       !node.createFileRouteProps?.has("server") ||
       typeof node.routePath !== "string"
@@ -198,7 +250,10 @@ declare module '@tanstack/react-start' {
   return [
     { relativePath: "apps/web/src/routeTree.gen.ts", source: tree },
     { relativePath: "apps/web/src/lib/generated/router-paths.gen.ts", source },
-    ...routePageArtifacts(routePageExportsByTarget),
+    ...routePageArtifacts(
+      routePageExportsByTarget,
+      generatedPageExportsByTarget,
+    ),
     {
       relativePath: "apps/web/src/server/http/routes/route-stubs.gen.ts",
       source: renderServerRouteStubs(serverRoutes),

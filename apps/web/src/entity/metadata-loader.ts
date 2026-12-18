@@ -10,7 +10,7 @@ import type {
   EntityMetadataBundle,
   EntityMetadataSlice,
 } from "~/entity/model/metadata-types";
-import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
+import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import type { Icon } from "~/ui/icon";
 
@@ -101,7 +101,7 @@ export async function loadBrowserEntityMetadata(
         publicEntityDependencyMetadataLoaders[dependency](),
       ),
     ),
-    ensureEntityWebPlugin(entity),
+    preloadEntityWebPlugin(entity),
   ]);
   return { primary, dependencies };
 }

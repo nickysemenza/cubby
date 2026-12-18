@@ -6,6 +6,11 @@ import {
   devSessionSchema as sessionSchema,
   type DevSession as Session,
 } from "./state";
+import {
+  acquirePreviewBuildLock,
+  isPreviewBuildCurrent,
+  recordPreviewBuildStamp,
+} from "./preview-build-stamp.ts";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
@@ -485,13 +490,30 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     // included.
     const { R2_PUBLIC_URL: _runtimeOrigin, ...buildEnvironment } =
       devProcessEnvironment(profile);
+    const previewBuildEnvironment = {
+      ...buildEnvironment,
+      CUBBY_DEV_PREVIEW_BUILD: "true",
+    };
     const prepare = preview
       ? phase(
           "build",
-          step("vp", ["run", "--remote-cache", "off", "build-cf"], {
-            ...buildEnvironment,
-            CUBBY_DEV_PREVIEW_BUILD: "true",
-          }),
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* Effect.acquireRelease(
+                Effect.promise(() => acquirePreviewBuildLock(profile.repoRoot)),
+                (release) => Effect.promise(() => release()),
+              );
+              if (isPreviewBuildCurrent(profile, previewBuildEnvironment)) {
+                return;
+              }
+              yield* step(
+                "vp",
+                ["run", "--remote-cache", "off", "build-cf"],
+                previewBuildEnvironment,
+              );
+              recordPreviewBuildStamp(profile, previewBuildEnvironment);
+            }),
+          ),
         )
       : phase("prepare", step(process.execPath, ["tools/ensure.ts", "web"]));
     yield* Effect.all([phase("database", database), prepare], {

@@ -14,8 +14,9 @@ import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
-export const ingredientNetworkRead =
-  recipe.getIngredientCooccurrence.queryOptions({ minEdgeWeight: 2 });
+const ingredientNetworkRead = recipe.getIngredientCooccurrence.queryOptions({
+  minEdgeWeight: 2,
+});
 
 export default function IngredientNetwork() {
   return (

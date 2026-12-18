@@ -1,16 +1,14 @@
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import {
-  prefetchWorkPage,
-  WorkPage,
-  WorkQuestion,
-} from "~/domains/activity/ui/work-page";
-import { ClusterRecords } from "~/entity/machinery/needs-you";
-import { Page } from "~/entity/page/page";
+import { WorkRoutePage } from "#web/route-page/activity/ui/pages/work-route-pages";
+import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
+import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
+
+const GROUPS_PER_PAGE = 50;
 
 export const Route = createFileRoute("/_authenticated/work/")({
   validateSearch: z.object({
@@ -41,53 +39,28 @@ export const Route = createFileRoute("/_authenticated/work/")({
   }),
   loader: ({ context, deps }) => {
     if (!deps.cluster && !deps.question)
-      void prefetchWorkPage(context.queryClient, deps.decide);
+      void Promise.allSettled([
+        context.queryClient.prefetchQuery(workQueue.status.queryOptions({})),
+        ...(deps.decide
+          ? [
+              context.queryClient.prefetchInfiniteQuery(
+                machinery.needsYou.infiniteQueryOptions(
+                  { limit: GROUPS_PER_PAGE },
+                  {
+                    pageParamSchema: z.number().int().nonnegative(),
+                    initialPageParam: 0,
+                    page: (input, offset) => ({ ...input, offset }),
+                    getNextPageParam: (last, _pages, offset) =>
+                      offset + GROUPS_PER_PAGE < last.clusterCount
+                        ? offset + GROUPS_PER_PAGE
+                        : undefined,
+                  },
+                ),
+              ),
+            ]
+          : []),
+      ]);
   },
   head: () => ({ meta: [{ title: pageTitle("Work") }] }),
-  component: WorkRoute,
+  component: WorkRoutePage,
 });
-
-function WorkRoute() {
-  const { from, cluster, question, tab, piRecord, piRun } = Route.useSearch();
-  const navigate = Route.useNavigate();
-  return (
-    <Page
-      variant="list"
-      title={question ? "Review question" : cluster ? "Review group" : "Work"}
-      layout="full"
-      bodyGutter="standard"
-    >
-      {question || cluster ? (
-        <>
-          <Link to="/work" search={{}} className="text-link hover:underline">
-            Back to Needs you
-          </Link>
-          {question ? (
-            <WorkQuestion
-              key={question}
-              question={question}
-              cluster={cluster}
-            />
-          ) : (
-            cluster && <ClusterRecords key={cluster} cluster={cluster} />
-          )}
-        </>
-      ) : (
-        <WorkPage
-          piRecord={piRecord}
-          piRun={piRun}
-          onStarted={(run) =>
-            void navigate({ search: { piRun: runShortcode.parse(run) } })
-          }
-          fromRetiredJobs={from === "jobs"}
-          tab={tab ?? "decide"}
-          setTab={(next) =>
-            void navigate({
-              search: { tab: next === "decide" ? undefined : next },
-            })
-          }
-        />
-      )}
-    </Page>
-  );
-}

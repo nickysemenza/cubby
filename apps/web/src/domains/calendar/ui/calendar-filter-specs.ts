@@ -14,7 +14,7 @@ import {
   getEntityFilters,
   filterSpecLabel,
   type FilterSpec,
-} from "~/entity/filter-manifest";
+} from "~/entity/filter-specs";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
 import {

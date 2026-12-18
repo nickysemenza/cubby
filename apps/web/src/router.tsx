@@ -2,8 +2,12 @@ import * as Sentry from "@sentry/tanstackstart-react";
 import { createRouter } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 
+import {
+  RouteErrorComponent,
+  RouteNotFound,
+  RoutePending,
+} from "#web/route-chrome";
 import { installEntityMetadataTransport } from "~/entity/metadata-transport";
-import { RoutePending } from "~/entity/navigation/route-pending";
 import { installSsrQueryDeduplication } from "~/integrations/tanstack-query/ssr-dehydrate-intern";
 import { SENTRY_RELEASE_META } from "~/lib/build-metadata";
 import {
@@ -19,10 +23,8 @@ import { CUBBY_SENTRY_DSN } from "~/lib/sentry-dsn";
 import { sentryEnvironment } from "~/lib/sentry-environment";
 import { normalizeSentryFrames } from "~/lib/sentry-frames";
 import { SENTRY_IGNORED_ERRORS } from "~/lib/sentry-noise";
-import { RouteErrorComponent } from "~/ui/primitives/route-error";
-import { RouteNotFound } from "~/ui/primitives/route-not-found";
 
-import * as TanstackQuery from "./integrations/tanstack-query/root-provider";
+import * as TanstackQuery from "./integrations/tanstack-query/query-context";
 import { routeTree } from "./routeTree.gen";
 
 export const getRouter = () => {

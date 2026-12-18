@@ -356,6 +356,10 @@ type DiscriminableZodSchema<Output, Input> = z.ZodType<Output, Input> & {
   };
 };
 
+const runtimeEnvelopeSchemas: Readonly<
+  Record<EnvelopeEntity, Readonly<Record<string, z.ZodObject>>>
+> = entityFieldEnvelopeSchemas;
+
 export function buildMutationResultSchema<
   const Spec extends Readonly<{
     action: "create" | "update";
@@ -371,7 +375,7 @@ export function buildMutationResultSchema<
     z.object({
       action: z.literal(spec.action),
       entity: z.literal(entity),
-      item: entityMutationItemFor(entity),
+      item: entityMutationItemFor(entity) as z.ZodType,
       appliedFields: entityMutationAppliedFields,
       sideEffects: mutationSideEffectsSchema,
     }),
@@ -398,7 +402,7 @@ export function buildGetResultSchema<
     z.object({
       action: z.literal("get"),
       entity: z.literal(entity),
-      item: entityFieldEnvelopeSchemas[entity][spec.projection].nullable(),
+      item: runtimeEnvelopeSchemas[entity][spec.projection]!.nullable(),
     }),
   );
   // SAFETY: every variant correlates `entity` with its envelope projection.
@@ -422,7 +426,7 @@ export function buildListResultSchema<
 > {
   const trees = new Set(spec.treeEntities);
   const variants = spec.entities.map((entity) => {
-    const base = entityFieldEnvelopeSchemas[entity][spec.projection];
+    const base = runtimeEnvelopeSchemas[entity][spec.projection]!;
     const row = trees.has(entity)
       ? base.extend({ childCount: listChildCountSchema })
       : base;
@@ -459,7 +463,7 @@ export function buildMergeResultSchema<
     z.object({
       action: z.literal("merge"),
       entity: z.literal(entity),
-      item: entityFieldEnvelopeSchemas[entity][spec.projection],
+      item: runtimeEnvelopeSchemas[entity][spec.projection]!,
       mergeSummary: z.json(),
       sideEffects: mutationSideEffectsSchema,
     }),

@@ -11,7 +11,7 @@ import type { ColumnFiltersState } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 
 import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
-import type { PickerRecordSource } from "~/ui/forms/picker";
+import type { PickerRecordSource } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 type FilterOption = PickerOption;

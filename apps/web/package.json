@@ -7,6 +7,18 @@
       "types": "./src/integrations/tanstack-query/browser-operation-dispatch.d.ts",
       "default": "./src/server/operation-runtime/browser-operation-dispatch.ts"
     },
+    "#web/route-chrome": {
+      "types": "./src/lib/route-chrome.d.ts",
+      "default": "./src/entity/routing/route-chrome.ts"
+    },
+    "#web/route-registry": {
+      "types": "./src/lib/route-registry.d.ts",
+      "default": "./src/domains/registry.tsx"
+    },
+    "#web/generated-route-page/*": {
+      "types": "./src/lib/generated/route-pages/generated/*.gen.ts",
+      "default": "./src/lib/generated/route-page-impls/*.gen.tsx"
+    },
     "#web/route-page/*": {
       "types": "./src/lib/generated/route-pages/*.gen.ts",
       "default": "./src/domains/*.tsx"

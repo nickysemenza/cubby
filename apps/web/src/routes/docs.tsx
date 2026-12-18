@@ -1,16 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { DocsLayout } from "#web/route-page/docs/ui/docs-layout";
-import { Page } from "~/entity/page/page";
+import { DocsLayoutPage } from "#web/route-page/docs/ui/docs-layout";
 
 export const Route = createFileRoute("/docs")({
-  component: DocsLayoutRoute,
+  component: DocsLayoutPage,
 });
-
-function DocsLayoutRoute() {
-  return (
-    <Page variant="list" title="Documentation">
-      <DocsLayout />
-    </Page>
-  );
-}

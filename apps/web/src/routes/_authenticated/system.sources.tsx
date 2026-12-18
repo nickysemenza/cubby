@@ -1,12 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { SourcesPage } from "#web/route-page/system/ui/pages/sources-page";
-import { sourcesOverviewQueryOptions } from "~/domains/system/ui/sources/sources-observability";
 import {
   resolveSourcesView,
   sourcesSearchSchema,
 } from "~/domains/system/ui/sources/sources-search";
 import { ensureEntityMetadata } from "~/entity/metadata";
+import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { pageTitle } from "~/lib/page-title";
 
@@ -32,7 +32,7 @@ export const Route = createFileRoute("/_authenticated/system/sources")({
   loaderDeps: ({ search }) => ({ view: resolveSourcesView(search) }),
   loader: ({ context, deps }) => {
     const overview = context.queryClient.prefetchQuery(
-      sourcesOverviewQueryOptions(),
+      observability.sourcesOverview.queryOptions({}),
     );
     if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(

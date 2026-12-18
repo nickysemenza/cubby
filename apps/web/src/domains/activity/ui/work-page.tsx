@@ -3,11 +3,7 @@ import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { capitalize, sentenceCase } from "@cubby/schemas/values/text-case";
 import type { WorkStatus } from "@cubby/schemas/work-status";
-import {
-  useInfiniteQuery,
-  useQuery,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Fragment, useRef, useState } from "react";
@@ -89,14 +85,6 @@ function inboxOptions(band: NeedsYouBand) {
 const RUNNING_REFRESH_MS = 15_000;
 /** Below `lg` the panes stack, so choosing a row scrolls its sheet into view. */
 const STACKED_QUERY = "(max-width: 1023px)";
-
-/** The page's first-screen reads, started by the route loader. */
-export function prefetchWorkPage(queryClient: QueryClient, decide: boolean) {
-  return Promise.allSettled([
-    queryClient.prefetchQuery(statusQueryOptions()),
-    ...(decide ? [queryClient.prefetchInfiniteQuery(inboxOptions("all"))] : []),
-  ]);
-}
 
 type WorkGroup = BackgroundWork["groups"][number];
 type StuckGroup = WorkStatus["stuckGroups"][number];

@@ -6,7 +6,7 @@ import { defaultPagination } from "~/ui/data-ink/table/table-utils";
 import { entityListFor, type EntityListParams } from "./entity-list-query";
 import { listGroupBy } from "./entity-list/list-grouping";
 import type { ListSearch } from "./entity-list/list-slot-types";
-import { getEntityFilters } from "./filter-manifest";
+import { getEntityFilters } from "./filter-specs";
 import {
   buildFiltersFromManifest,
   filterGetterFromSearch,

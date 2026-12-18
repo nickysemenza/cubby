@@ -1,5 +1,5 @@
 import type { WorkStatus } from "@cubby/schemas/work-status";
-import { type QueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatInstant, formatRelative } from "~/lib/date-format";
@@ -19,14 +19,6 @@ const statusQueryOptions = () => ({
   refetchInterval: false as const,
 });
 const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
-
-/** The pulse and stuck-work reads, started by the Pipelines loader. */
-export function prefetchStuckWork(queryClient: QueryClient) {
-  return Promise.allSettled([
-    queryClient.prefetchQuery(statusQueryOptions()),
-    queryClient.prefetchQuery(diagnosticsQueryOptions()),
-  ]);
-}
 
 const useDiagnostics = () => useSuspenseQuery(diagnosticsQueryOptions());
 

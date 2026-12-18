@@ -46,7 +46,7 @@ import type { SourcesView } from "./sources-search";
 type Meta = SourcesOverview["meta"];
 type Data = NonNullable<SourcesOverview["data"]>;
 
-export const sourcesOverviewQueryOptions = () =>
+const sourcesOverviewQueryOptions = () =>
   observability.sourcesOverview.queryOptions({});
 
 type SourceRowId =

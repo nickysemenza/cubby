@@ -12,14 +12,6 @@ import { browserRoutes } from "./routes.ts";
 const importLine = (ref: SourceRef) =>
   `import { ${ref.export} } from ${JSON.stringify(ref.module)};`;
 
-// The router plugin's splitter re-parses an inlined call expression with a
-// JSX-less babel config, so page bodies are bound to consts and only the
-// identifier reaches the literal options object (see `list-page.tsx`).
-const splitterNote =
-  "// Bound to a const, not inlined into the options object: the router plugin's\n" +
-  "// splitter re-parses an inlined call expression with a JSX-less babel config,\n" +
-  "// so only the identifier path survives a page body that renders JSX.\n";
-
 type RoutedEntity = CompiledEntity & {
   route: NonNullable<CompiledEntity["route"]>;
 };
@@ -29,10 +21,8 @@ const GENERIC_DETAIL = {
   export: "GenericEntityDetail",
 } as const satisfies SourceRef;
 
-const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
+const renderIndexPageImpl = (entity: RoutedEntity): string => {
   const { basePath } = browserRoutes(entity);
-  const page = `${pascalCase(basePath)}Page`;
-  const plural = entity.inspector.plural ?? entity.inspector.singular;
   // `create: "dialog"` renders the capture trigger (it is also what makes
   // `?create=true` addressable); `create: "page"` links the hand-written
   // `/new` route. Every other header affordance comes from the manifest's
@@ -46,29 +36,50 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
   const imports = [
     ...(entity.route.create === "page"
       ? [
-          'import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";',
+          'import { Link } from "@tanstack/react-router";',
           'import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";',
+          'import { Button } from "~/ui/primitives/button";',
         ]
-      : [
-          'import { createFileRoute, stripSearchParams } from "@tanstack/react-router";',
-        ]),
-    "",
+      : []),
     ...(entity.route.create === "dialog"
       ? [
           'import { CreateDialogAction } from "~/entity/editing/create-dialog-action";',
+          'import { captureRequest } from "~/entity/editing/editor-requests";',
         ]
       : []),
     'import { listPage } from "~/entity/routing/list-page";',
-    'import { ensureEntityMetadata } from "~/entity/metadata";',
     ...(entity.route.listColumns ? [importLine(entity.route.listColumns)] : []),
     ...(entity.route.listReadProjection
       ? [importLine(entity.route.listReadProjection)]
       : []),
-    ...(entity.route.create === "page"
-      ? ['import { Button } from "~/ui/primitives/button";']
-      : []),
-    ...(entity.route.create === "dialog"
-      ? ['import { captureRequest } from "~/entity/editing/editor-requests";']
+  ];
+  return (
+    generatedHeader +
+    `${imports.join("\n")}\n\n` +
+    `export const Page = listPage({\n` +
+    `  entity: ${JSON.stringify(entity.key)},\n` +
+    (entity.route.listColumns
+      ? `  override: ${entity.route.listColumns.export},\n`
+      : "") +
+    (entity.route.listReadProjection
+      ? `  readProjection: ${entity.route.listReadProjection.export},\n`
+      : "") +
+    (createAction === null ? "" : `  actions: () => ${createAction},\n`) +
+    "});\n"
+  );
+};
+
+const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
+  const { stem, basePath } = browserRoutes(entity);
+  const page = `${pascalCase(basePath)}Page`;
+  const plural = entity.inspector.plural ?? entity.inspector.singular;
+  const imports = [
+    'import { createFileRoute, stripSearchParams } from "@tanstack/react-router";',
+    "",
+    `import { Page as ${page} } from "#web/generated-route-page/${stem}.index";`,
+    'import { ensureEntityMetadata } from "~/entity/metadata";',
+    ...(listed && entity.route.listReadProjection
+      ? [importLine(entity.route.listReadProjection)]
       : []),
     ...(listed
       ? [
@@ -82,21 +93,9 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
   return (
     generatedHeader +
     `${imports.join("\n")}\n\n` +
-    splitterNote +
-    `const ${page} = listPage({\n` +
-    `  entity: ${JSON.stringify(entity.key)},\n` +
-    (entity.route.listColumns
-      ? `  override: ${entity.route.listColumns.export},\n`
-      : "") +
-    (entity.route.listReadProjection
-      ? `  readProjection: ${entity.route.listReadProjection.export},\n`
-      : "") +
-    (createAction === null ? "" : `  actions: () => ${createAction},\n`) +
-    "});\n" +
     (listed
-      ? `const ${page}Loader = entityListLoader(${JSON.stringify(entity.key)}${entity.route.listReadProjection ? `, ${entity.route.listReadProjection.export}` : ""});\n`
+      ? `const ${page}Loader = entityListLoader(${JSON.stringify(entity.key)}${entity.route.listReadProjection ? `, ${entity.route.listReadProjection.export}` : ""});\n\n`
       : "") +
-    "\n" +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/`)})({\n` +
     `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
     `  validateSearch: entitySearch.validate,\n` +
@@ -131,33 +130,45 @@ const renderNewRoute = (entity: RoutedEntity): string => {
   );
 };
 
+const renderDetailPageImpl = (entity: RoutedEntity): string => {
+  const { detailParam } = browserRoutes(entity);
+  const query = (shortcode: string) =>
+    `entityDetailFor(${JSON.stringify(entity.key)}).queryOptions(${shortcode})`;
+  const imports = [
+    importLine(GENERIC_DETAIL),
+    'import { detailPage, notFoundPage } from "~/entity/routing/detail-page";',
+    'import { entityDetailFor } from "~/entity/entity-detail";',
+  ];
+  return (
+    generatedHeader +
+    `${imports.join("\n")}\n\n` +
+    `export const Page = detailPage({\n` +
+    `  entity: ${JSON.stringify(entity.key)},\n` +
+    `  query: (${detailParam}) => ${query(detailParam)},\n` +
+    `  render: (record, ${detailParam}) => <${GENERIC_DETAIL.export} key={${detailParam}} entity=${JSON.stringify(entity.key)} record={record} />,\n` +
+    "});\n\n" +
+    `export const NotFound = notFoundPage(${JSON.stringify(entity.key)});\n`
+  );
+};
+
 const renderDetailRoute = (entity: RoutedEntity): string => {
-  const { basePath, detailParam } = browserRoutes(entity);
+  const { stem, basePath, detailParam } = browserRoutes(entity);
   const name = pascalCase(basePath);
   const query = (shortcode: string) =>
     `entityDetailFor(${JSON.stringify(entity.key)}).queryOptions(${shortcode})`;
   const imports = [
     'import { createFileRoute } from "@tanstack/react-router";',
     "",
-    importLine(GENERIC_DETAIL),
+    `import { NotFound as ${name}NotFound, Page as ${name}DetailPage } from "#web/generated-route-page/${stem}.detail";`,
+    'import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";',
     'import { ensureEntityMetadata } from "~/entity/metadata";',
     'import { ensureDetailRecord } from "~/entity/routing/detail-loader";',
-    'import { detailPage, notFoundPage } from "~/entity/routing/detail-page";',
-    'import { RouteErrorComponent } from "~/ui/primitives/route-error";',
-    'import { DetailPagePending } from "~/entity/navigation/route-pending";',
     'import { entityDetailFor } from "~/entity/entity-detail";',
     'import { shortcodeHead } from "~/lib/page-title";',
   ];
   return (
     generatedHeader +
     `${imports.join("\n")}\n\n` +
-    splitterNote +
-    `const ${name}DetailPage = detailPage({\n` +
-    `  entity: ${JSON.stringify(entity.key)},\n` +
-    `  query: (${detailParam}) => ${query(detailParam)},\n` +
-    `  render: (record, ${detailParam}) => <${GENERIC_DETAIL.export} key={${detailParam}} entity=${JSON.stringify(entity.key)} record={record} />,\n` +
-    "});\n\n" +
-    `const ${name}NotFound = notFoundPage(${JSON.stringify(entity.key)});\n\n` +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/$${detailParam}`)})({\n` +
     "  loader: async ({ params, context, location }) => {\n" +
     "    await Promise.all([\n" +
@@ -193,6 +204,7 @@ export const renderBrowserRouteArtifacts = (
     entityProjectionMaps(entities).list.map((entity) => entity.key),
   );
   const directory = "apps/web/src/routes/_authenticated/(generated)";
+  const implDirectory = "apps/web/src/lib/generated/route-page-impls";
   return entities
     .filter(
       (entity): entity is RoutedEntity =>
@@ -205,6 +217,10 @@ export const renderBrowserRouteArtifacts = (
           ? []
           : [
               {
+                relativePath: `${implDirectory}/${stem}.index.gen.tsx`,
+                source: rawSource(renderIndexPageImpl(entity)),
+              },
+              {
                 relativePath: `${directory}/${stem}.index.tsx`,
                 source: rawSource(
                   renderIndexRoute(entity, listed.has(entity.key)),
@@ -214,6 +230,10 @@ export const renderBrowserRouteArtifacts = (
         ...(entity.route.detail === null
           ? []
           : [
+              {
+                relativePath: `${implDirectory}/${stem}.detail.gen.tsx`,
+                source: rawSource(renderDetailPageImpl(entity)),
+              },
               {
                 relativePath: `${directory}/${stem}.$${detailParam}.tsx`,
                 source: rawSource(renderDetailRoute(entity)),

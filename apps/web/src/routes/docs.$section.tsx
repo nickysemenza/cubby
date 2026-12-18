@@ -4,7 +4,7 @@ import {
   DocsSectionNotFound,
   DocsSectionPage,
 } from "#web/route-page/docs/ui/pages/docs-section-page";
-import { getDocSection } from "~/domains/docs/ui/docs-registry";
+import { getDocSectionMeta } from "~/domains/docs/ui/docs-meta";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/docs/$section")({
@@ -23,7 +23,7 @@ interface DocsSectionLoaderArgs {
 }
 
 function loadDocsSection({ params }: DocsSectionLoaderArgs): { title: string } {
-  const section = getDocSection(params.section);
+  const section = getDocSectionMeta(params.section);
   // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
   if (!section) throw notFound();
   return { title: section.title };

@@ -5,6 +5,7 @@ import {
   useQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
+import { getRouteApi } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -64,7 +65,7 @@ const sectionTitles: Record<SettingsSection, string> = {
   maintenance: "Maintenance",
 };
 
-export function SettingsPage({
+function SettingsPage({
   section,
   purchaseAgent,
 }: {
@@ -394,4 +395,32 @@ function GmailAccessSettings() {
       </Row>
     </div>
   );
+}
+
+export function SettingsAccessPage() {
+  return <SettingsPage section="access" />;
+}
+export function SettingsAccountPage() {
+  return <SettingsPage section="account" />;
+}
+export function SettingsAppearancePage() {
+  return <SettingsPage section="appearance" />;
+}
+export function SettingsConnectionsPage() {
+  return <SettingsPage section="connections" />;
+}
+export function SettingsHouseholdPage() {
+  return <SettingsPage section="household" />;
+}
+export function SettingsMaintenancePage() {
+  return <SettingsPage section="maintenance" />;
+}
+
+const purchasesSettingsRoute = getRouteApi(
+  "/_authenticated/settings_/purchases",
+);
+
+export function SettingsPurchasesPage() {
+  const { purchaseAgent } = purchasesSettingsRoute.useSearch();
+  return <SettingsPage section="purchases" purchaseAgent={purchaseAgent} />;
 }

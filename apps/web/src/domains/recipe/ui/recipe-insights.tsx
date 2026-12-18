@@ -4,6 +4,7 @@ import { useState } from "react";
 import { IngredientUsagePanel } from "~/domains/ingredient/ui/ingredient-usage-panel";
 import { CookbookSelect } from "~/domains/recipe/ui/cookbook-select";
 import IngredientNetwork from "~/domains/recipe/ui/ingredient-network";
+import { Page } from "~/entity/page/page";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Grid } from "~/ui/surfaces/grid";
@@ -15,7 +16,7 @@ import { RecipeCoverage } from "./recipe-coverage";
 
 /** How complete the household's recipes are and how they use their
  * ingredients. */
-export function RecipeInsights() {
+function RecipeInsights() {
   return (
     <Stack gap="md">
       <RecipeCoverage />
@@ -57,5 +58,13 @@ function IngredientUsageSection() {
       </QuerySection>
       <IngredientUsagePanel cookbookId={cookbookId} limit={12} />
     </Stack>
+  );
+}
+
+export function RecipeInsightsPage() {
+  return (
+    <Page variant="list" title="Recipe insights" layout="full">
+      <RecipeInsights />
+    </Page>
   );
 }

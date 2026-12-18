@@ -333,6 +333,7 @@ export const removeExtraArtifacts = (
 ) =>
   removeExtraArtifactsInScope(root, artifacts, [
     "apps/web/src/**/*.gen.ts",
+    "apps/web/src/lib/generated/route-page-impls/*.gen.tsx",
     generatedRoutes,
     "packages/schemas/src/**/*.gen.ts",
     "apps/apple/CubbyKit/Sources/**/*.gen.swift",

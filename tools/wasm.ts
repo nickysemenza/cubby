@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   ROOT,
@@ -58,10 +58,14 @@ function applyBuildSettings() {
   });
 }
 
+export interface WasmArtifactKeys {
+  readonly keys: Record<WasmArtifact, string>;
+  /** Sorted directories of all local Cargo packages (including external `[patch]` checkouts). */
+  readonly localRoots: readonly string[];
+}
+
 /** Everything the WASM builds read outside the checkout; tools/ensure.ts keys each cached build with it. */
-export async function wasmFingerprints(): Promise<
-  Record<WasmArtifact, string>
-> {
+export async function wasmArtifactKeys(): Promise<WasmArtifactKeys> {
   applyBuildSettings();
   // Cargo unifies shared dependency features. The standalone key parity test
   // flags when capture-web needs its own metadata resolution again.
@@ -94,14 +98,36 @@ export async function wasmFingerprints(): Promise<
       ["CARGO_TARGET_DIR"],
       rustc.stdout,
     );
+  const localRoots = [
+    ...new Set(
+      graph.packages
+        .filter((pkg) => pkg.source === null)
+        .map((pkg) => dirname(pkg.manifest_path)),
+    ),
+  ].sort();
   return {
-    "capture-web": fingerprint("capture-web"),
-    wasm: fingerprint("wasm"),
+    keys: {
+      "capture-web": fingerprint("capture-web"),
+      wasm: fingerprint("wasm"),
+    },
+    localRoots,
   };
+}
+
+/** Everything the WASM builds read outside the checkout; tools/ensure.ts keys each cached build with it. */
+export async function wasmFingerprints(): Promise<
+  Record<WasmArtifact, string>
+> {
+  return (await wasmArtifactKeys()).keys;
 }
 
 const moduleFile = ({ crate, output }: (typeof WASM_BUILDS)[number]) =>
   join(ROOT, "packages/wasm", output, `${crate.replaceAll("-", "_")}_bg.wasm`);
+
+export const WASM_MODULE_FILES: readonly string[] = WASM_BUILDS.map(moduleFile);
+export const CAPTURE_WEB_MODULE_FILE = moduleFile(
+  selectBuilds("capture-web")[0]!,
+);
 
 const isValidModule = (path: string) => {
   try {

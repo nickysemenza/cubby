@@ -1,16 +1,19 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { use } from "react";
 
+import {
+  ensureRawEntityWebPlugin,
+  getRawEntityWebPlugin,
+  hasRawEntityPluginLoader,
+  loadedRawEntityWebPlugins,
+  preloadAllEntityWebPlugins,
+  setRawEntityPluginLoader,
+} from "./plugin-loader-core";
 import type { AnyEntityWebPlugin } from "./plugin-types";
 
 export type EntityWebPluginLoader = (
   entity: Entity,
 ) => Promise<AnyEntityWebPlugin | null>;
-
-let pluginLoader: EntityWebPluginLoader | undefined;
-const loadedPlugins = new Map<Entity, AnyEntityWebPlugin>();
-const inFlightPlugins = new Map<Entity, Promise<AnyEntityWebPlugin>>();
 
 /**
  * Registers the feature-side dynamic plugin loader without `entity/` importing
@@ -20,14 +23,14 @@ const inFlightPlugins = new Map<Entity, Promise<AnyEntityWebPlugin>>();
 export function registerEntityPluginLoader(
   loader: EntityWebPluginLoader,
 ): void {
-  pluginLoader = loader;
+  setRawEntityPluginLoader(loader);
 }
 
 /** Synchronous read of a loaded entity web plugin (undefined if not yet loaded). */
 export function getEntityWebPlugin(
   entity: Entity,
 ): AnyEntityWebPlugin | undefined {
-  return loadedPlugins.get(entity);
+  return getRawEntityWebPlugin(entity);
 }
 
 /** Snapshot of all currently loaded plugins (for manifest exhaustiveness tests and lookups). */
@@ -35,7 +38,7 @@ export function loadedEntityWebPlugins(): ReadonlyMap<
   Entity,
   AnyEntityWebPlugin
 > {
-  return loadedPlugins;
+  return loadedRawEntityWebPlugins();
 }
 
 /**
@@ -46,32 +49,12 @@ export function loadedEntityWebPlugins(): ReadonlyMap<
 export function ensureEntityWebPlugin(
   entity: Entity,
 ): Promise<AnyEntityWebPlugin> {
-  const existing = loadedPlugins.get(entity);
-  if (existing !== undefined) return Promise.resolve(existing);
-  const loader = pluginLoader;
-  if (loader === undefined) {
-    return Promise.resolve({ entity });
-  }
-  const inFlight = inFlightPlugins.get(entity);
-  if (inFlight !== undefined) return inFlight;
-  const promise = loader(entity)
-    .then((plugin) => {
-      const resolved: AnyEntityWebPlugin = plugin ?? { entity };
-      loadedPlugins.set(entity, resolved);
-      inFlightPlugins.delete(entity);
-      return resolved;
-    })
-    .catch((error: unknown) => {
-      inFlightPlugins.delete(entity);
-      throw error;
-    });
-  inFlightPlugins.set(entity, promise);
-  return promise;
+  return ensureRawEntityWebPlugin(entity);
 }
 
 /** Loads every entity's web plugin in parallel (used by manifest coverage tests). */
 export async function ensureAllEntityWebPlugins(): Promise<void> {
-  await Promise.all(ENTITY_KEYS.map((entity) => ensureEntityWebPlugin(entity)));
+  await preloadAllEntityWebPlugins();
 }
 
 /**
@@ -86,8 +69,8 @@ export function useEntityWebPlugin(
   enabled = true,
 ): AnyEntityWebPlugin | undefined {
   if (!enabled) return undefined;
-  const loaded = loadedPlugins.get(entity);
+  const loaded = getEntityWebPlugin(entity);
   if (loaded !== undefined) return loaded;
-  if (pluginLoader === undefined) return undefined;
+  if (!hasRawEntityPluginLoader()) return undefined;
   return use(ensureEntityWebPlugin(entity));
 }

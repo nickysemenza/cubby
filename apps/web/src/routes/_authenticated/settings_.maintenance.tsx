@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { SettingsPage } from "~/domains/account/ui/settings-page";
+import { SettingsMaintenancePage } from "#web/route-page/account/ui/settings-page";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/settings_/maintenance")({
-  component: () => <SettingsPage section="maintenance" />,
+  component: SettingsMaintenancePage,
   head: () => ({ meta: [{ title: pageTitle("Maintenance") }] }),
 });

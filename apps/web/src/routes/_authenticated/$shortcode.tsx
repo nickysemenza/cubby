@@ -13,6 +13,7 @@
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 
+import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";
 import { ShortcodeNotFoundPage } from "#web/route-page/shell/ui/pages/shortcode-not-found-page";
 import { looksLikeShortcode } from "~/domains/shell/ui/pages/looks-like-shortcode";
 import {
@@ -20,9 +21,7 @@ import {
   entityIdentity,
   isBrowserRoutedEntity,
 } from "~/entity/entity-identity";
-import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { pageTitle, shortcodeHead } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/$shortcode")({
   loader: ({ params, location }) => {

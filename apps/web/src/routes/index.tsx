@@ -1,9 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
+import { HomeRoutePage } from "#web/route-page/home/ui/today-page";
 import { getHomeAsOfWindow } from "~/domains/home/ui/home-as-of-window";
 import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
-import { TodayPage } from "~/domains/home/ui/today-page";
-import { installFeatures } from "~/domains/registry";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
@@ -52,13 +51,5 @@ export const Route = createFileRoute("/")({
     if (import.meta.env.SSR) return dashboard.then(() => ({ asOf }));
     return { asOf };
   },
-  component: Home,
+  component: HomeRoutePage,
 });
-
-function Home() {
-  // Home sits outside `_authenticated`, which otherwise installs the feature
-  // registry its pickers read; idempotent.
-  installFeatures();
-  const { asOf } = Route.useLoaderData();
-  return <TodayPage asOf={asOf} />;
-}

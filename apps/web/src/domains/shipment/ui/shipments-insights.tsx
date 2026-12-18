@@ -29,6 +29,7 @@ import {
   splitRollupSeries,
 } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
+import { Page } from "~/entity/page/page";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { formatPercent } from "~/lib/number-format";
@@ -125,7 +126,7 @@ function shipmentGranularity(spanDays: number): PlotGranularity {
   return spanDays <= 120 ? "week" : "month";
 }
 
-export function ShipmentsInsights() {
+function ShipmentsInsights() {
   const tokens = useChartTokens();
   const analyticsWindow = useAnalyticsWindow({
     defaultRange: "1y",
@@ -531,5 +532,15 @@ export function ShipmentsInsights() {
         </Stack>
       </SeriesCursorProvider>
     </PlotEvidenceInspector>
+  );
+}
+
+export function ShipmentsInsightsPage() {
+  return (
+    <Page variant="list" title="Shipment insights" layout="full">
+      <div className="mx-auto w-full max-w-6xl px-4 py-4 md:px-6">
+        <ShipmentsInsights />
+      </div>
+    </Page>
   );
 }

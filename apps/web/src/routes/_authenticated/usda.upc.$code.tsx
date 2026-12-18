@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { UsdaAlternateIdRedirect } from "~/domains/usda-food/ui/usda-alternate-id-redirect";
+import { USDAUPCLookupPage } from "#web/route-page/usda-food/ui/pages/usda-list-pages";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/usda/upc/$code")({
@@ -9,14 +9,3 @@ export const Route = createFileRoute("/_authenticated/usda/upc/$code")({
   }),
   component: USDAUPCLookupPage,
 });
-
-function USDAUPCLookupPage() {
-  const { code } = Route.useParams();
-  return (
-    <UsdaAlternateIdRedirect
-      alternateId={{ kind: "upc", gtin_upc: code }}
-      label={`UPC ${code}`}
-      notFoundDescription="No USDA food is linked to that barcode yet."
-    />
-  );
-}

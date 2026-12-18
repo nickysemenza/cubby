@@ -6,7 +6,7 @@ import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useEffect } from "react";
 
-import type { PickerRecordSource } from "~/ui/forms/picker";
+import type { PickerRecordSource } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 import type { ColumnKind } from "./column-kind-widths";

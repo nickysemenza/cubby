@@ -2,16 +2,15 @@ import { nutritionBasis as nutritionBasisSchema } from "@cubby/schemas/nutrition
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";
 import {
   RecipeDetailPage,
   RecipeNotFoundPage,
 } from "#web/route-page/recipe/ui/pages/recipe-detail-page";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
-import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { ensureDetailRecord } from "~/entity/routing/detail-loader";
 import { shortcodeHead } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 /**
  * Hand-written because the workflow slot's state (`view`, `scale`,

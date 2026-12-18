@@ -1,13 +1,12 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 
+import { DetailPagePending, RouteErrorComponent } from "#web/route-chrome";
 import {
   USDAFoodDetailPage,
   USDAFoodNotFoundPage,
 } from "#web/route-page/usda-food/ui/pages/usda-food-detail-page";
-import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { usdaFood } from "~/integrations/tanstack-query/generated/domains/usdaFood.gen";
 import { pageTitle } from "~/lib/page-title";
-import { RouteErrorComponent } from "~/ui/primitives/route-error";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
   loader: async ({ params, context }) => {
