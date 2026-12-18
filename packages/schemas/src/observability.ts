@@ -248,6 +248,8 @@ export const qualityComparison = z.object({
       shortcode: z.string(),
       computedAt: z.iso.datetime().nullable(),
       checks: z.record(z.string(), entityQualityCheckState),
+      notApplicable: count,
+      unassessed: count,
       ...qualityCounts,
     }),
   ),

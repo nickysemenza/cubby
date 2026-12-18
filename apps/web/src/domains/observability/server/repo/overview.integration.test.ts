@@ -111,7 +111,21 @@ describe("observability overview", () => {
     });
     expect(
       page.rows.find((row) => row.shortcode === obsolete.shortcode),
-    ).toMatchObject({ computedAt: null, score: null });
+    ).toMatchObject({
+      computedAt: null,
+      score: null,
+      notApplicable: 0,
+      unassessed: dataChecksByEntity.product.options.filter(
+        (key) => dataCheckAssessed[key],
+      ).length,
+    });
+    const productSummary = overview.entityScorecard.find(
+      (row) => row.entityType === "product",
+    )!;
+    for (const key of ["notApplicable", "unassessed"] as const)
+      expect(page.rows.reduce((n, row) => n + row[key], 0)).toBe(
+        productSummary[key],
+      );
     const [stored] = await loadPublishedQuality(ctx.db, "product", [
       obsolete.id,
     ]);

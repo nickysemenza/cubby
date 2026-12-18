@@ -1,4 +1,7 @@
-import type { QualityOverview } from "@cubby/schemas/observability";
+import type {
+  qualityComparison,
+  QualityOverview,
+} from "@cubby/schemas/observability";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   afterEach,
@@ -8,6 +11,7 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import type { z } from "zod";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -152,8 +156,10 @@ const DATA: NonNullable<QualityOverview["data"]> = {
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 let answer: QualityOverview;
+let comparisonRows: z.infer<typeof qualityComparison>["rows"];
 
 beforeEach(() => {
+  comparisonRows = [];
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-04T18:00:00.000Z"));
   harness = createBrowserTestHarness();
@@ -179,7 +185,7 @@ beforeEach(() => {
       : operation === "observability.qualityOverview"
         ? { ok: true, data: answer }
         : operation === "observability.qualityComparison"
-          ? { ok: true, data: { rows: [], hasMore: false } }
+          ? { ok: true, data: { rows: comparisonRows, hasMore: false } }
           : operation === "observability.projectionFreshness"
             ? {
                 ok: true,
@@ -275,6 +281,39 @@ describe("/system/quality console", () => {
       .closest("tr") as HTMLElement;
     expect(within(row).getByText("100%")).toBeVisible();
     expect(within(row).getByText("3")).toBeVisible();
+  });
+
+  it("distinguishes partial scores, excluded records and missing publications", async () => {
+    const row = {
+      computedAt: META.computedAt,
+      checks: {},
+      passed: 0,
+      missing: 0,
+      exempt: 0,
+      score: null,
+      unassessed: 0,
+      notApplicable: 0,
+    };
+    comparisonRows = [
+      { ...row, shortcode: "PROD-AAAA", computedAt: null, unassessed: 11 },
+      { ...row, shortcode: "PROD-BBBB", notApplicable: 11 },
+      {
+        ...row,
+        shortcode: "PROD-CCCC",
+        checks: { product_name: "pass" },
+        passed: 1,
+        score: 100,
+        unassessed: 10,
+      },
+      { ...row, shortcode: "PROD-DDDD", exempt: 1, unassessed: 10 },
+    ];
+    answer = { meta: META, data: DATA };
+    renderView("scorecard");
+    fireEvent.click(await screen.findByRole("button", { name: "Product" }));
+    expect(await screen.findByText("Partial · 100/100 · 1 of 1")).toBeVisible();
+    expect(screen.getByText("No applicable checks")).toBeVisible();
+    expect(screen.getByText("Incomplete assessment")).toBeVisible();
+    expect(screen.queryByText("All exempt")).toBeNull();
   });
 
   it("keeps the open-only filter across comparison and return", async () => {

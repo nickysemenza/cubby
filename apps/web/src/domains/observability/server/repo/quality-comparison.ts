@@ -1,5 +1,6 @@
 import {
   dataChecksByEntity,
+  dataCheckAssessed,
   qualityCompleteness,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
@@ -29,6 +30,7 @@ export async function readQualityComparison(
   const { entity, openOnly, offset } = input;
   const { table, rulesVersion } = storedEntryFor(entity);
   const keys = dataChecksByEntity[entity].options;
+  const scored = keys.filter((key) => dataCheckAssessed[key]);
   const checks = checklistStatesSql(entity, table);
   const rows = await reportRows(
     db,
@@ -56,7 +58,14 @@ export async function readQualityComparison(
         expected.filter((key) => row.checks[key] === "gap"),
         expected.filter((key) => row.checks[key] === "waived"),
       );
-      return { ...row, ...qualityCompleteness(terms) };
+      return {
+        ...row,
+        ...qualityCompleteness(terms),
+        notApplicable: scored.filter(
+          (key) => row.checks[key] === "not_applicable",
+        ).length,
+        unassessed: scored.filter((key) => !row.checks[key]).length,
+      };
     }),
   };
 }
