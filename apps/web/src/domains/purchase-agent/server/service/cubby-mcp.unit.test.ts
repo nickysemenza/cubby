@@ -642,6 +642,9 @@ it("keeps the current Run and generation when inspecting the next evidence page"
   await expect(
     tool.execute({ ...selection, runId: "foreign" }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow(/runId/);
+  await expect(
+    tool.execute({ includeInitialPage: true }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow(/includeInitialPage/);
   await tool.execute(selection, api, BACKGROUND_CONTEXT);
   expect(calls).toMatchObject([
     {
@@ -722,6 +725,7 @@ it("parks on the shared browser command and its original deadline", async () => 
   if (!tool) throw Error("Missing browser tool");
   const api = fromPartial<ToolExecutionApi>({
     taskId: "joined-read",
+    snapshot: vi.fn(async () => undefined),
     memo: vi.fn(async (name: string) =>
       name === "browser-command-id"
         ? { commandId: crypto.randomUUID() }
@@ -848,6 +852,7 @@ it("replays a cached browser read from its authorized receipt without a second v
       write({ doc: async () => doc }),
     ),
     taskId: "read-lamp",
+    snapshot: vi.fn(async () => doc),
   });
   const execute = () =>
     tool.execute({ url, reason: "Inspect lamp" }, api, BACKGROUND_CONTEXT);

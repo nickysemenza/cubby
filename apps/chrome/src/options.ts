@@ -2571,6 +2571,11 @@ function renderDebugBody() {
   const dedupedImages = dedupeDebugImages(snap.images);
   const rows: [string, string][] = [
     ["Kind", snap.kind],
+    ["Pi review", snap.reviewKind],
+    [
+      "Navigation",
+      `${snap.navigationLinkCount} links · ${snap.anchoredLinkCount} located in text`,
+    ],
     ...(snap.evidenceAccess
       ? [["Evidence access", snap.evidenceAccess] as [string, string]]
       : []),
@@ -2605,7 +2610,7 @@ function renderDebugBody() {
     ],
     [
       "Payload",
-      `${snap.compactTextChars.toLocaleString()} chars · ${snap.evidenceBlockCount} blocks · ${snap.evidenceLinkCount} links · ${snap.evidenceImageCount} line imgs · ${dedupedImages.length} hero`,
+      `${snap.compactTextChars.toLocaleString()} chars · ${snap.evidenceBlockCount} blocks · ${snap.evidenceLinkCount} citations · ${snap.evidenceImageCount} line imgs · ${dedupedImages.length} hero`,
     ],
   ];
   const ctx = page?.context;

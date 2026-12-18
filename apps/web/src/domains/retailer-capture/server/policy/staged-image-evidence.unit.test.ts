@@ -1,9 +1,7 @@
+import { browserEvidenceRef } from "@cubby/schemas/browser-repair";
 import { expect, it } from "vite-plus/test";
 
-import {
-  browserEvidenceRef,
-  stagedImageEvidence,
-} from "./staged-image-evidence";
+import { stagedImageEvidence } from "./staged-image-evidence";
 
 it("attributes staged keys to the observed command and refuses competing sources in either order", async () => {
   const page = (id: string, ...keys: string[]) => ({

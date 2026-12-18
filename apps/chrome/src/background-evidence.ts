@@ -152,6 +152,78 @@ export async function readEvidenceDocument(
         return;
       return label.innerText.trim();
     };
+    // A same-origin account URL without credentials, query or fragment.
+    const accountPath = (href: string) => {
+      const url = URL.parse(href, document.baseURI);
+      const path = url?.pathname.replace(/\/$/u, "");
+      if (
+        !url ||
+        url.origin !== expected.origin ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        !path ||
+        path.length > 201 ||
+        !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+$/u.test(path) ||
+        path === actual.pathname.replace(/\/$/u, "")
+      )
+        return;
+      return path;
+    };
+    // A session-relative URL can identify different people. Require a separate
+    // account identifier on the same Person or its navigation and bind both
+    // to the printed self link. Undefined means no claim, null means conflict.
+    const personPath = (link: HTMLAnchorElement, nav: Element) => {
+      const item = link.closest("[itemscope]");
+      const types = item?.getAttribute("itemtype")?.trim().split(/\s+/u);
+      if (
+        !item ||
+        !types?.some((type) => /^https?:\/\/schema\.org\/Person$/u.test(type))
+      )
+        return;
+      const id = item.getAttribute("itemid")?.trim();
+      const path = accountPath(link.href);
+      if (
+        types.length !== 1 ||
+        !nav.contains(item) ||
+        item.hasAttribute("itemprop") ||
+        item.parentElement?.closest("[itemscope]") ||
+        (link !== item &&
+          !/^(?:url)?$/u.test(link.getAttribute("itemprop")?.trim() ?? "")) ||
+        !id ||
+        !path ||
+        accountPath(id) !== path ||
+        item.hasAttribute("itemref")
+      )
+        return null;
+      const identifiers = item.querySelectorAll('[itemprop~="identifier"]');
+      const marker = identifiers[0];
+      const declared = nav.getAttribute("data-account-id");
+      if (
+        identifiers.length > 1 ||
+        (marker &&
+          (!(marker instanceof HTMLElement) ||
+            marker.closest("[itemscope]") !== item ||
+            link.contains(marker) ||
+            marker.closest("a[href]") ||
+            marker.querySelector("a[href]") ||
+            marker.closest(hidden) ||
+            !show(marker) ||
+            !printedTextVisible(marker)))
+      )
+        return null;
+      const accountId =
+        marker instanceof HTMLElement ? marker.innerText.trim() : declared;
+      if (
+        !accountId ||
+        !/^[a-zA-Z0-9_-]{4,100}$/u.test(accountId) ||
+        (declared !== null && declared !== accountId) ||
+        !path.endsWith("/" + accountId)
+      )
+        return null;
+      return path;
+    };
     const accountMarkers = () => {
       const paths = new Set<string>();
       if (
@@ -160,6 +232,10 @@ export async function readEvidenceDocument(
         expected.password
       )
         return;
+      // Visible same-origin self links that make no account claim. They
+      // compete with a microdata claim, which has no label to rule them out.
+      const unclaimed = new Set<string>();
+      let declared = false;
       for (const link of document.querySelectorAll<HTMLAnchorElement>(
         'nav a[rel~="me"][href],[role=navigation] a[rel~="me"][href]',
       )) {
@@ -174,31 +250,38 @@ export async function readEvidenceDocument(
           link.closest("[hidden],[inert],[aria-hidden=true]")
         )
           continue;
+        const person = personPath(link, nav);
+        if (person === null) return;
         const accountLabel = /^(?:my|your) account$/iu;
-        if (!accountLabel.test(accountMenu(nav) ?? "")) {
-          if (accountLabel.test(nav.getAttribute("aria-label")?.trim() ?? ""))
-            return;
+        const labelled = accountLabel.test(accountMenu(nav) ?? "");
+        if (
+          !labelled &&
+          accountLabel.test(nav.getAttribute("aria-label")?.trim() ?? "")
+        )
+          return;
+        if (person) {
+          declared = true;
+          paths.add(person);
           continue;
         }
-        const url = URL.parse(link.href);
+        if (!labelled) {
+          const url = URL.parse(link.href);
+          if (url?.origin === expected.origin)
+            unclaimed.add(accountPath(link.href) ?? "");
+          continue;
+        }
+        const path = accountPath(link.href);
         const id = nav.getAttribute("data-account-id");
-        const path = url?.pathname.replace(/\/$/u, "");
         if (
-          !url ||
           !path ||
-          url.origin !== expected.origin ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
           !id ||
           !/^[a-zA-Z0-9_-]{4,100}$/u.test(id) ||
-          !/^\/[a-zA-Z0-9_/-]+$/u.test(path) ||
-          path.split("/").at(-1) !== id
+          !path.endsWith("/" + id)
         )
           return;
         paths.add(path);
       }
+      if (declared && [...unclaimed].some((path) => !paths.has(path))) return;
       return paths;
     };
     // The signed-in account menu owns the stable profile link. Names and

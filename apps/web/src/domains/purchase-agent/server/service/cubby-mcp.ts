@@ -11,7 +11,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import {
   purchaseRepairContextMcpResult,
-  repairContextSelection,
+  repairContextRequest,
 } from "@cubby/schemas/purchase-agent-services";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
@@ -171,14 +171,14 @@ export async function loadPurchaseRepairMcpContext(
   runId: string,
   generation: () => Promise<string | undefined>,
   signal?: AbortSignal,
-  selection: z.input<typeof repairContextSelection> = {},
+  selection: z.input<typeof repairContextRequest> = {},
 ) {
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
     await stampGeneration(
       {
         action: PURCHASE_REPAIR_CONTEXT_ACTION,
-        input: repairContextSelection.parse(selection),
+        input: repairContextRequest.parse(selection),
       },
       generation,
       runId,
@@ -497,6 +497,17 @@ export function cubbyMcpExtension(
           // pi validated `raw` against the object schema above.
           if (!isJsonObject(raw))
             throw new Error(`${tool.name} arguments must be an object`);
+          // Only the initial inspection hook consumes the command receipt.
+          // Scripts and model calls get saved facts without the host preload.
+          if (
+            tool.name === PURCHASE_REPAIR_READ_TOOL &&
+            raw.action === PURCHASE_REPAIR_CONTEXT_ACTION &&
+            isJsonObject(raw.input) &&
+            raw.input.includeInitialPage === true
+          )
+            throw new Error(
+              "Initial tab preload is reserved for the Run host.",
+            );
           let args = raw;
           const task = await api.getTask(api.taskId, context);
           const script = task?.owner

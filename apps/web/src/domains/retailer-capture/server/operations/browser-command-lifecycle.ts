@@ -1,10 +1,12 @@
 import {
+  browserEvidenceRef,
   BROWSER_COMMAND_LEASE_MS,
   BROWSER_COMMAND_MAX_OBSERVATIONS,
   BROWSER_COMMAND_TTL_MS,
   browserAgentCommandResultInput,
   purchaseRepairRunInput,
   type BrowserAgentCommandClaimOut,
+  type BrowserCommandObservation,
   type BrowserAgentCommandResultInput,
   type BrowserAgentCommandResultOut,
 } from "@cubby/schemas/browser-repair";
@@ -128,6 +130,34 @@ export function isOriginAllowedForRun(
   return allowedOrigins.some(
     (domain) => domain !== "*" && browserHostMatchesDomain(normalized, domain),
   );
+}
+
+export function scopeObservationLinks(
+  observation: BrowserCommandObservation,
+  allowedOrigins: readonly string[],
+  settings: Awaited<ReturnType<typeof readMemberSettings>>,
+): BrowserCommandObservation {
+  const sanitizedLinks = observation.links.flatMap((link) => {
+    const parsedLink = parseVerifiedBrowserUrl(link.href);
+    if (
+      !parsedLink ||
+      !isOriginAllowedForRun(parsedLink.hostname, allowedOrigins, settings)
+    ) {
+      return [];
+    }
+    return [{ ...link, href: parsedLink.toString() }];
+  });
+  const validLinkRefs = new Set(sanitizedLinks.map((link) => link.ref));
+  const sanitizedVisibleOrders = observation.visibleOrders?.filter((entry) =>
+    validLinkRefs.has(entry.linkRef),
+  );
+  return {
+    ...observation,
+    links: sanitizedLinks,
+    ...(sanitizedVisibleOrders
+      ? { visibleOrders: sanitizedVisibleOrders }
+      : {}),
+  };
 }
 
 type BrowserTarget = {
@@ -594,14 +624,18 @@ export async function enqueueBrowserCommand(
       reason: `Host ${parsedUrl.hostname} is outside this Purchase's approved origins or is denied.`,
     };
   }
-  if (
-    !(await commandStillAllowed(db, loaded, {
+  // A copied href can also be a standalone start. Keep that authority
+  // and join a pending read when possible. Explicit follows still need a parent.
+  const allowed = (kind: typeof input.kind) =>
+    commandStillAllowed(db, loaded, {
       runId,
       generation: input.generation,
-      kind: input.kind,
+      kind,
       url: parsedUrl.href,
-    }))
-  ) {
+    });
+  if (input.preferStart && input.kind === "follow" && (await allowed("read"))) {
+    input.kind = "read";
+  } else if (!(await allowed(input.kind))) {
     const reasons = {
       read: "browser_read requires an authorized starting URL in the current selection. Use browser_follow for observed links.",
       follow:
@@ -708,7 +742,11 @@ export async function enqueueBrowserCommand(
         return {
           status: "already_completed" as const,
           commandId: existing.id,
-          observation: existing.observation,
+          observation: scopeObservationLinks(
+            existing.observation,
+            loaded.input.allowedOrigins,
+            settings,
+          ),
         };
       }
       if (
@@ -798,9 +836,16 @@ export async function enqueueBrowserCommand(
         hit &&
         latest &&
         (latest.url === parsedUrl.href ||
-          (await canDeliverObservation(databaseForTransaction(tx), latest)))
+          (await deliverableObservation(databaseForTransaction(tx), latest)))
       )
-        return hit;
+        return {
+          ...hit,
+          observation: scopeObservationLinks(
+            hit.observation,
+            loaded.input.allowedOrigins,
+            settings,
+          ),
+        };
     }
 
     const [countRow] = await tx
@@ -849,7 +894,7 @@ export async function enqueueBrowserCommand(
 
 // A parked command can wake after its account, generation or permissions
 // changed. Apply the same checks to a durable replay and a fresh delivery.
-async function canDeliverObservation(
+async function deliverableObservation(
   db: Database,
   row: typeof browserAgentCommand.$inferSelect,
 ) {
@@ -861,7 +906,7 @@ async function canDeliverObservation(
     loaded.member.userId !== row.userId ||
     loaded.member.ledgerPartyId !== row.ledgerPartyId
   )
-    return false;
+    return null;
   const grantId = loaded.input.targetGrantId ?? row.targetGrantId;
   if (
     grantId &&
@@ -869,7 +914,7 @@ async function canDeliverObservation(
       lockLiveGrant(databaseForTransaction(tx), loaded.member, grantId),
     ))
   )
-    return false;
+    return null;
   const settings = await readMemberSettings(db, loaded.member);
   for (const raw of new Set([row.url, row.observation?.finalUrl])) {
     const parsed = parseVerifiedBrowserUrl(raw);
@@ -881,14 +926,50 @@ async function canDeliverObservation(
         settings,
       )
     )
-      return false;
+      return null;
     if (
       raw !== row.url &&
       (await orderBinding(db, loaded, parsed.href)) === false
     )
-      return false;
+      return null;
   }
-  return commandStillAllowed(db, loaded, row);
+  if (!row.observation || !(await commandStillAllowed(db, loaded, row)))
+    return null;
+  return scopeObservationLinks(
+    row.observation,
+    loaded.input.allowedOrigins,
+    settings,
+  );
+}
+
+// Never initiate navigation here. A newer command, even a failed reread,
+// makes the original tab an unsafe starting point for a fresh investigation.
+export async function readInitialBrowserPage(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  url: string,
+) {
+  const [latest] = await repositoryQueries(db)
+    .select()
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+      ),
+    )
+    .orderBy(desc(browserAgentCommand.createdAt), desc(browserAgentCommand.id))
+    .limit(1);
+  if (latest?.piTaskId !== "seed" || latest.url !== url) return;
+  const cached = reusableObservation(latest, url);
+  if (!cached) return;
+  const observation = await deliverableObservation(db, latest);
+  if (!observation) return;
+  return {
+    evidenceRef: await browserEvidenceRef(cached.commandId),
+    observation,
+  };
 }
 
 export async function readBrowserCommand(
@@ -966,7 +1047,9 @@ export async function readBrowserCommand(
       .limit(1);
     if (latest) row = latest;
   }
-  if (row.status === "completed" && !(await canDeliverObservation(db, row))) {
+  const observation =
+    row.status === "completed" ? await deliverableObservation(db, row) : null;
+  if (row.status === "completed" && !observation) {
     return {
       commandId: row.id,
       status: "cancelled" as const,
@@ -980,7 +1063,7 @@ export async function readBrowserCommand(
     commandId: row.id,
     status: row.status,
     url: row.url,
-    observation: row.observation ?? null,
+    observation,
     errorCode: row.errorCode ?? null,
     errorMessage: row.errorMessage ?? null,
   };
@@ -1292,26 +1375,12 @@ export async function reportBrowserCommandResult(
         };
       }
 
-      const sanitizedLinks = input.observation.links.flatMap((link) => {
-        const parsedLink = parseVerifiedBrowserUrl(link.href);
-        if (
-          !parsedLink ||
-          !isOriginAllowedForRun(
-            parsedLink.hostname,
-            loaded.input.allowedOrigins,
-            settings,
-          )
-        ) {
-          return [];
-        }
-        return [{ ...link, href: parsedLink.toString() }];
-      });
-      const validLinkRefs = new Set(sanitizedLinks.map((link) => link.ref));
-      const sanitizedVisibleOrders = input.observation.visibleOrders?.filter(
-        (entry) => validLinkRefs.has(entry.linkRef),
-      );
       const sanitizedObservation = {
-        ...input.observation,
+        ...scopeObservationLinks(
+          input.observation,
+          loaded.input.allowedOrigins,
+          settings,
+        ),
         // The last claim stamps updatedAt. Use server clocks so a device
         // clock offset cannot shift time between pickup and execution.
         pickupMs:
@@ -1320,10 +1389,6 @@ export async function reportBrowserCommandResult(
             : undefined,
         finalUrl: finalParsed.toString(),
         origin: finalParsed.origin,
-        links: sanitizedLinks,
-        ...(sanitizedVisibleOrders
-          ? { visibleOrders: sanitizedVisibleOrders }
-          : {}),
       };
 
       const updated = await q

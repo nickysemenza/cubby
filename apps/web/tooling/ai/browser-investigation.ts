@@ -171,7 +171,7 @@ export async function investigateFixture(
   listings: Listings,
   prompt: string,
   load: () => Promise<typeof purchaseRepairContextMcpResult._output>,
-  orderText?: string,
+  orderPage?: string | { url: string; text: string },
   repair?: Pick<
     RunServices,
     "saveBrowserRepairProposal" | "applyBrowserRepairProposal"
@@ -179,6 +179,10 @@ export async function investigateFixture(
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
     throw new Error("Local synthetic subscription only");
+  const detail =
+    typeof orderPage === "string"
+      ? { url: orderUrl, text: orderPage }
+      : orderPage;
   const replay = await startSubscriptionReplay({
     synthetic: true,
     maxTurns: 9,
@@ -186,6 +190,7 @@ export async function investigateFixture(
   try {
     const models = createModels();
     const requests: string[] = [];
+    const commands: string[] = [];
     for (const provider of cubbyAgentProviders({
       fixedModel: "openai-responses",
       fundingFallback: false,
@@ -231,12 +236,15 @@ export async function investigateFixture(
           enqueueBrowserCommand: async ({
             url,
             commandId,
+            kind,
           }: {
             url: string;
+            kind: string;
             commandId: string;
           }) => {
             requests.push(url);
-            if (orderText && url === orderUrl) {
+            commands.push(kind);
+            if (detail && url === detail.url) {
               return {
                 status: "already_completed",
                 commandId,
@@ -244,7 +252,10 @@ export async function investigateFixture(
                   url,
                   finalUrl: url,
                   origin: new URL(url).origin,
-                  title: "Order TEST-495",
+                  title:
+                    typeof orderPage === "string"
+                      ? "Order TEST-495"
+                      : "Order details",
                   kind: "order",
                   headings: [],
                   links: [],
@@ -253,7 +264,7 @@ export async function investigateFixture(
                   identifiers: {},
                   challenge: { detected: false },
                   truncated: false,
-                  text: orderText,
+                  text: detail.text,
                 }),
               };
             }
@@ -331,6 +342,7 @@ export async function investigateFixture(
           completed: replay.completed(),
           selections: replay.selections(),
           requestedPages: requests.length,
+          commands,
           uniquePages: new Set(requests).size,
           ms: Date.now() - start,
           status: settled.status,
@@ -340,7 +352,12 @@ export async function investigateFixture(
         throw new Error("Investigation did not finish");
       if (reads !== 1) throw new Error("Expected exactly one context read");
       if (repair)
-        return { body: "", requests, selections: replay.selections().flat() };
+        return {
+          body: "",
+          requests,
+          commands,
+          selections: replay.selections().flat(),
+        };
       const answer = await root.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer),
         context,
@@ -351,7 +368,12 @@ export async function investigateFixture(
       const body = message.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("");
-      return { body, requests, selections: replay.selections().flat() };
+      return {
+        body,
+        requests,
+        commands,
+        selections: replay.selections().flat(),
+      };
     } finally {
       await pi.close(context);
     }

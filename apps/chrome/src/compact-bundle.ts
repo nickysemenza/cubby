@@ -33,7 +33,12 @@ type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 /** One visible table, as `browserClipInput.tables` takes it. */
 type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
-type BundleLink = { href: string; text?: string; product?: true };
+type BundleLink = {
+  href: string;
+  text?: string;
+  product?: true;
+  textOffset?: number;
+};
 
 /** One order row the page printed, with the link and picture it carries. */
 type BundleLine = {
@@ -583,6 +588,17 @@ export function compactPageBundle(limits: {
    * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
    * separating distinct block/cell/link boundaries with a space.
    */
+  const isSeparatedContainer = (el: Element | null): boolean => {
+    if (!el || typeof getComputedStyle !== "function") return false;
+    const display = getComputedStyle(el).display;
+    return (
+      display === "flex" ||
+      display === "inline-flex" ||
+      display === "grid" ||
+      display === "inline-grid" ||
+      display === "table-row"
+    );
+  };
   const walkText = (
     root: Element,
     allowCollapsed = false,
@@ -590,6 +606,7 @@ export function compactPageBundle(limits: {
   ) => {
     let text = "";
     let lastBlock: Element | null = null;
+    let previous: Element | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -597,7 +614,16 @@ export function compactPageBundle(limits: {
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(BLOCK_SEPARATOR);
-      if (text && block !== lastBlock) text += " ";
+      if (
+        text &&
+        (block !== lastBlock ||
+          (root.matches("a") &&
+            previous !== parent &&
+            (isSeparatedContainer(block) ||
+              isSeparatedContainer(parent.parentElement))))
+      )
+        text += " ";
+      previous = parent;
       text += chunk;
       lastBlock = block;
     }
@@ -630,6 +656,9 @@ export function compactPageBundle(limits: {
     }
     return undefined;
   };
+  // Join by DOM node. Link rank differs from text order, and identical labels
+  // can occur on controls that were excluded from navigation entirely.
+  const selectedAnchors = new Map<Element, BundleLink>();
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -646,17 +675,6 @@ export function compactPageBundle(limits: {
     let lastAnchor: Element | null = null;
     let lastSection: Element | null | undefined = undefined;
     let current = "";
-    const isSeparatedContainer = (el: Element | null): boolean => {
-      if (!el || typeof getComputedStyle !== "function") return false;
-      const display = getComputedStyle(el).display;
-      return (
-        display === "flex" ||
-        display === "inline-flex" ||
-        display === "grid" ||
-        display === "inline-grid" ||
-        display === "table-row"
-      );
-    };
     const flush = () => {
       const line = clean(current);
       if (line && length < limits.text) {
@@ -687,6 +705,7 @@ export function compactPageBundle(limits: {
       );
       const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
+      if (anchor && mode === "evidence" && !navigationVisible(parent)) continue;
       if (block !== lastParent || section !== lastSection) {
         flush();
         if (
@@ -715,6 +734,17 @@ export function compactPageBundle(limits: {
         lastElement = parent;
       } else {
         lastElement = parent;
+      }
+      if (anchor && selectedAnchors.size && chunk.trim()) {
+        const selected = selectedAnchors.get(anchor);
+        if (selected) {
+          selectedAnchors.delete(anchor);
+          const prefix = clean(current);
+          selected.textOffset =
+            length +
+            prefix.length +
+            (prefix && (/\s$/u.test(current) || /^\s/u.test(chunk)) ? 1 : 0);
+        }
       }
       current += chunk;
     }
@@ -833,6 +863,7 @@ export function compactPageBundle(limits: {
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
+    const sources = new WeakMap<BundleLink, Element>();
     const menus = new Map<Element, BundleLink[]>();
     const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
@@ -892,17 +923,20 @@ export function compactPageBundle(limits: {
         printed && /\p{L}/u.test(printed) ? printed : label || printed,
         300,
       );
+      const link: BundleLink = { href, text };
+      sources.set(link, anchor);
+
       if (
         text &&
         (next || parsed.searchParams.has("page")) &&
         pages.size < 10
       ) {
-        pages.set(href, { href, text });
+        pages.set(href, link);
         navigation.add(href);
         links.delete(href);
       } else if (menu && room && text && !product && path === "index") {
         const entries = group ?? [];
-        entries.push({ href, text });
+        entries.push(link);
         menus.set(menu, entries);
         navigation.add(href);
         links.delete(href);
@@ -913,7 +947,8 @@ export function compactPageBundle(limits: {
         text &&
         !anchor.closest(SITE_CHROME)
       ) {
-        links.set(href, { href, text, ...(product ? { product: true } : {}) });
+        if (product) link.product = true;
+        links.set(href, link);
       }
     }
     const menuLinks: BundleLink[] = [];
@@ -924,7 +959,12 @@ export function compactPageBundle(limits: {
         if (menuLinks.length === 10) break;
       }
     }
-    return [...menuLinks, ...pages.values(), ...links.values()].slice(0, 50);
+    const ranked = [...menuLinks, ...pages.values(), ...links.values()].slice(
+      0,
+      50,
+    );
+    for (const link of ranked) selectedAnchors.set(sources.get(link)!, link);
+    return ranked;
   };
 
   const SVG_IMAGE_PATH = /\.svg$/iu;
@@ -3244,19 +3284,28 @@ export function compactPageBundle(limits: {
     (mode === "context" &&
       (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
 
+  const links = mode === "evidence" ? readLinks() : [];
+  const compactText = wantText ? readText() : "";
+  for (const link of links) {
+    if (
+      link.textOffset !== undefined &&
+      (!link.text || !compactText.startsWith(link.text, link.textOffset))
+    )
+      delete link.textOffset;
+  }
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title,
     kind: pageKind,
-    compactText: wantText ? readText() : "",
+    compactText,
     tables: mode === "evidence" ? readTables() : [],
     jsonLd,
     labelEvidenceComplete,
     openGraph,
     ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
     headings,
-    links: mode === "evidence" ? readLinks() : [],
+    links,
     candidateImageUrls: imageResult.urls,
     candidateImageDebug: imageResult.debug,
     identifiers,

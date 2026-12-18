@@ -292,3 +292,43 @@ passed the order and two-invoice controls.
 Each batch used one real GPT-6 Luna request with the links produced by
 Chromium. This measures link choice only. One batch per version leaves
 latency, full Pi navigation and live account proof open.
+
+### Starting from the captured tab · J3
+
+Pi and Codex CLI 0.178.0 each returned the exact invoice amount or abstained
+on all three synthetic cases. Both followed the expected read sequence.
+When Pi received the captured page with its first context read, it skipped
+three tool calls and finished in five model turns instead of eight.
+
+| Case               | Codex CLI | Pi with separate page read | Pi with captured page |
+| ------------------ | --------: | -------------------------: | --------------------: |
+| Bilingual invoice  |   17.85 s |                    12.52 s |                9.92 s |
+| Competing invoices |   43.75 s |                    12.70 s |                8.54 s |
+| Inert link         |   23.23 s |                     9.29 s |                4.58 s |
+
+A second run with the final evidence reference also passed all three cases
+in five turns. It took 13.00 s, 11.76 s and 3.99 s respectively. The
+bilingual case was slower than the separate read despite saving a turn.
+
+Each attempt used GPT-6.3 Astra at low reasoning
+through the existing subscription. The original pair used identical saved
+facts and static pages. The last column gave Pi the first page up front.
+Pi timing starts at submission and Codex timing includes process startup.
+The replay checks tool choices and answers with simulated browser responses.
+Live pickup time, tail latency, production model performance and the 10×
+target remain open.
+
+### Repeated links on a captured page
+
+The synthetic invoice list has two “View details” links with opaque URLs.
+Capture records where each label appears in the page text. Pi sees the
+preceding text when labels repeat. The test reverses the link ranking and
+also removes both positions to check that Pi can abstain.
+
+In the first run only the abstention passed. Pi copied the right URL in
+both other cases, but used a start-page read. Cubby now routes exact copies
+of observed links from the current dispatch through the existing follow
+checks. The rerun passed all three cases with GPT-6.3 Astra at low effort.
+Pi requested only the target invoice in document order (10.33 s) and
+reverse order (9.17 s). It made no request without positions (4.84 s).
+These are single local runs with simulated browser responses.

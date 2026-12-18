@@ -282,6 +282,7 @@ export const enqueueBrowserCommandInput = z.object({
   generation: z.string().min(1),
   piTaskId: z.string().min(1).max(256),
   kind: browserCommandKind,
+  preferStart: z.literal(true).optional(),
   url: z.string().url().max(2_048),
   sectionHint: z.string().max(200).optional(),
 });
@@ -524,8 +525,17 @@ export const repairContextSelection = z.strictObject({
   afterPurchase: purchaseShortcode.optional(),
   evidenceCursor: repairEvidenceCursor.optional(),
 });
+export const repairContextRequest = repairContextSelection.extend({
+  includeInitialPage: z.literal(true).optional(),
+});
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({
+    initialPage: z
+      .object({
+        evidenceRef: z.hash("sha256"),
+        observation: browserCommandObservation,
+      })
+      .optional(),
     nextEvidence: repairEvidenceCursor.optional(),
     purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
     vendorAccount: repairVendorAccount

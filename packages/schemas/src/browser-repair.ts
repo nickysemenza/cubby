@@ -1,3 +1,4 @@
+import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
 import {
@@ -15,6 +16,10 @@ import {
  * Bounded, typed contracts for the Pi-durable Browser Companion loop and
  * member-approved `purchase_repair` Runs.
  */
+
+// Match the existing canonical JSON digest of the two-string tuple.
+export const browserEvidenceRef = (commandId: string) =>
+  sha256Hex(JSON.stringify(["browserAgentCommand", commandId]));
 
 export const BROWSER_COMMAND_MAX_OBSERVATIONS = 8;
 const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
@@ -54,6 +59,13 @@ const browserCommandLinkKind = z.enum(["receipt", "order", "product", "other"]);
 const browserCommandLink = z.object({
   ref: z.string().min(1).max(32),
   label: z.string().max(240),
+  /** UTF-16 position of the printed label in observation.text. Presentation only. */
+  textOffset: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(BROWSER_COMMAND_MAX_TEXT_CHARS)
+    .optional(),
   href: z.string().url().max(2_048),
   kind: browserCommandLinkKind,
 });

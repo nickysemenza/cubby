@@ -12,6 +12,7 @@ import type {
   BrowserRunUndoOut,
 } from "@cubby/schemas/browser-companion";
 import {
+  browserEvidenceRef,
   BROWSER_COMMAND_TTL_MS,
   browserApprovalDecisionInput,
   browserInterventionDecisionInput,
@@ -182,10 +183,7 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
-import {
-  stagedImageEvidence,
-  browserEvidenceRef,
-} from "../policy/staged-image-evidence";
+import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
@@ -203,6 +201,7 @@ import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
+  scopeObservationLinks,
   accountHistoryPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
@@ -219,6 +218,7 @@ import { findProductMatch } from "./context-lookup";
 export {
   enqueueBrowserCommand,
   readBrowserCommand,
+  readInitialBrowserPage,
   claimNextBrowserCommand,
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
@@ -460,7 +460,7 @@ async function maybeInsertSeedObservationInTx(args: {
     targetGrantId: args.targetGrantId ?? null,
     claimedByGrantId: args.targetGrantId ?? null,
     observation: {
-      ...seeded,
+      ...scopeObservationLinks(seeded, args.allowedOrigins, args.settings),
       url: seedUrl.toString(),
       finalUrl: seedUrl.toString(),
       origin: seedUrl.origin,

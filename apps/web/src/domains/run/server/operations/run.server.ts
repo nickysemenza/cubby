@@ -1,4 +1,5 @@
 import { runShortcode, type RunId } from "@cubby/schemas/identifiers";
+import { REPAIR_CONTEXT_MAX_BYTES } from "@cubby/schemas/purchase-agent-services";
 import {
   runPurpose,
   runStatus,
@@ -16,6 +17,7 @@ import {
 } from "~/domains/purchase-import/server/repo/undo-import";
 import {
   loadPurchaseRepairContext,
+  readInitialBrowserPage,
   searchRepairProductCandidates,
   loadSavedOrderContext,
   startPurchaseRepairRun,
@@ -358,10 +360,40 @@ export const runHandlers = implementOperationDomain(runContract, {
       );
       return repairContextPage(result, input.evidenceCursor);
     }
-    const result = await withPrivateRepair(context, input.runId, (tx, id) =>
-      loadPurchaseRepairContext(tx, id, input.afterPurchase),
+    return withPrivateRepair(
+      context,
+      input.runId,
+      async (tx, id, generation) => {
+        const result = await loadPurchaseRepairContext(
+          tx,
+          id,
+          input.afterPurchase,
+        );
+        const page = await repairContextPage(result, input.evidenceCursor);
+        if (
+          !input.includeInitialPage ||
+          !actor.agentId?.startsWith("pi:") ||
+          !generation ||
+          input.afterPurchase ||
+          input.evidenceCursor ||
+          !result.initialUrl
+        )
+          return page;
+        const initialPage = await readInitialBrowserPage(
+          tx,
+          id,
+          generation,
+          result.initialUrl,
+        );
+        if (!initialPage) return page;
+        // The optional seed must never displace the saved evidence or change its cursor.
+        const combined = { ...page, initialPage };
+        return new TextEncoder().encode(JSON.stringify(combined)).byteLength <=
+          REPAIR_CONTEXT_MAX_BYTES
+          ? combined
+          : page;
+      },
     );
-    return repairContextPage(result, input.evidenceCursor);
   },
   workSnapshot: async (context, input) => {
     const party = await context.currentParty();

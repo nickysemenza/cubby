@@ -72,7 +72,8 @@ const purchaseRepairSources = {
     actionNames: repairReadSource.actionNames.filter((name) =>
       PURCHASE_REPAIR_READ_ACTIONS.has(name),
     ),
-    load: async () => purchaseRepairReadBinding(await repairReadSource.load()),
+    load: async () =>
+      purchaseRepairReadBinding(await repairReadSource.load(), "transport"),
   },
 };
 

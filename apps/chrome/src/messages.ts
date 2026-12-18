@@ -73,6 +73,9 @@ export type DebugSnapshot = {
   compactTextChars: number;
   evidenceBlockCount: number;
   evidenceLinkCount: number;
+  reviewKind: PageKind;
+  navigationLinkCount: number;
+  anchoredLinkCount: number;
   evidenceImageCount: number;
   images: { url: string; width: number; height: number; source: string }[];
   evidencePreview: string;

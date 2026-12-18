@@ -166,95 +166,167 @@ it.each(["challenge", "refusal", "complete", "full"])(
   },
 );
 
-it("uses one scoped initial read across model turns and drops it on the next dispatch", async () => {
-  const faux = fauxProvider();
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const registry = createRegistry();
-  let generation = "first";
-  const reads: string[] = [];
-  registry.install(
-    browserRepairExtension({
-      services: () =>
-        fromPartial({
-          enqueueBrowserCommand: async () => ({
-            status: "refused",
-            reason: "Unavailable",
+it.each(["browser_follow", "browser_read"])(
+  "uses the scoped initial page via %s and drops it on the next dispatch",
+  async (tool) => {
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    let generation = "first";
+    const reads: string[] = [];
+    const enqueue = vi.fn(async (_command: { preferStart?: true }) => ({
+      status: "refused",
+      reason: "Unavailable",
+    }));
+    registry.install(
+      browserRepairExtension({
+        services: () =>
+          fromPartial({
+            enqueueBrowserCommand: enqueue,
           }),
+        generationFor: async () => generation,
+        loadContext: vi.fn(),
+        initialInspection: initialInspectionHook({
+          root: (ctx) => pi.root(ctx),
+          generation: () => generation,
+          read: async (stamp) => {
+            reads.push(stamp);
+            return fromPartial({
+              targetKind: "purchase",
+              mode: "investigate",
+              initialPage: {
+                evidenceRef: "internal-seed-id",
+                observation: fromPartial({
+                  url: first,
+                  finalUrl: first,
+                  origin: new URL(first).origin,
+                  kind: "product",
+                  title: "Tab marker",
+                  links: [
+                    {
+                      href: second,
+                      ref: "details",
+                      label: "Details",
+                      textOffset: "Alpha ".length,
+                      kind: "other",
+                    },
+                    {
+                      href: third,
+                      ref: "more",
+                      label: "Details",
+                      textOffset: "Alpha Details\n---\nBeta ".length,
+                      kind: "other",
+                    },
+                    {
+                      href: third + "/missing",
+                      ref: "absent",
+                      label: "Details",
+                      textOffset: 1,
+                      kind: "other",
+                    },
+                  ],
+                  images: [],
+                  text: "Alpha Details\n---\nBeta Details",
+                  identifiers: {},
+                  challenge: { detected: false },
+                }),
+              },
+              purchase: fromPartial({
+                shortcode: "PUR-TEST1",
+                vendorName: "Fictional",
+                notes: "private fixture marker",
+                products: [],
+              }),
+            });
+          },
         }),
-      generationFor: async () => generation,
-      loadContext: vi.fn(),
-      initialInspection: initialInspectionHook({
-        root: (ctx) => pi.root(ctx),
-        generation: () => generation,
-        read: async (stamp) => {
-          reads.push(stamp);
-          return fromPartial({
-            targetKind: "purchase",
-            mode: "investigate",
-            purchase: fromPartial({
-              shortcode: "PUR-TEST1",
-              vendorName: "Fictional",
-              notes: "private fixture marker",
-              products: [],
-            }),
-          });
-        },
       }),
-    }),
-  );
-  const seen: string[] = [];
-  faux.setResponses([
-    (req) => {
-      seen.push(JSON.stringify(req.messages));
-      return fauxAssistantMessage(
-        fauxToolCall("browser_read", { url: first, reason: "Check listing" }),
-        { stopReason: "toolUse" },
-      );
-    },
-    (req) => {
-      seen.push(JSON.stringify(req.messages));
-      return fauxAssistantMessage("Done");
-    },
-    (req) => {
-      seen.push(JSON.stringify(req.messages));
-      return fauxAssistantMessage("Done");
-    },
-  ]);
-  const pi = await Harness.open(
-    new MemoryStorage(),
-    { models, registry },
-    context,
-  );
-  try {
-    const root = await pi.root(context);
-    await root.configure(
-      { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
+    );
+    const seen: string[] = [];
+    faux.setResponses([
+      (req) => {
+        seen.push(JSON.stringify(req.messages));
+        return fauxAssistantMessage(
+          fauxToolCall(
+            tool,
+            tool === "browser_read"
+              ? { url: second, reason: "Check listing" }
+              : {
+                  pageRef: "p1",
+                  linkRef: "details",
+                  reason: "Check listing",
+                },
+          ),
+          { stopReason: "toolUse" },
+        );
+      },
+      (req) => {
+        seen.push(JSON.stringify(req.messages));
+        return fauxAssistantMessage("Done");
+      },
+      (req) => {
+        seen.push(JSON.stringify(req.messages));
+        return fauxAssistantMessage(
+          fauxToolCall("browser_read", {
+            url: second,
+            reason: "Check after resume",
+          }),
+          { stopReason: "toolUse" },
+        );
+      },
+      () => fauxAssistantMessage("Done"),
+    ]);
+    const pi = await Harness.open(
+      new MemoryStorage(),
+      { models, registry },
       context,
     );
-    const run = async (content: string) =>
-      (
-        await (
-          await root.submit({ type: "input", content }, context)
-        ).wait(context)
-      ).status;
-    expect(await run("Inspect listings")).toBe("done");
-    expect(reads).toEqual(["first"]);
-    expect(seen[0]).toContain("private fixture marker");
-    expect(seen[1]).toContain("private fixture marker");
-    const state = projectBrowserLiveState(
-      await pi.snapshot(BrowserInvestigationDoc, root.id, context),
-    );
-    expect(state?.purchaseShortcode).toEqual("PUR-TEST1");
-    expect(JSON.stringify(state)).not.toContain("private fixture marker");
-    generation = "second";
-    expect(await run("Resume")).toBe("done");
-    expect(seen[2]).not.toContain("private fixture marker");
-    expect(reads).toEqual(["first"]);
-  } finally {
-    await pi.close(context);
-  }
-});
+    try {
+      const root = await pi.root(context);
+      await root.configure(
+        { model: { provider: faux.provider.id, modelId: faux.getModel().id } },
+        context,
+      );
+      const run = async (content: string) =>
+        (
+          await (
+            await root.submit({ type: "input", content }, context)
+          ).wait(context)
+        ).status;
+      expect(await run("Inspect listings")).toBe("done");
+      expect(reads).toEqual(["first"]);
+      expect(seen[0]).toContain("Tab marker");
+      const presentation = seen[0]!.replaceAll("\\", "");
+      expect(presentation).toContain('"precedingText":"Alpha"');
+      expect(presentation).toContain('"precedingText":"Beta"');
+      expect(presentation.match(/precedingText/g)).toHaveLength(2);
+      expect(seen[0]).not.toContain("internal-seed-id");
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ url: second, kind: "follow" }),
+      );
+      expect(seen[0]).toContain("private fixture marker");
+      expect(seen[1]).toContain("private fixture marker");
+      expect(enqueue.mock.calls[0]?.[0].preferStart).toBe(
+        tool === "browser_read" ? true : undefined,
+      );
+      const state = projectBrowserLiveState(
+        await pi.snapshot(BrowserInvestigationDoc, root.id, context),
+      );
+      expect(state?.purchaseShortcode).toEqual("PUR-TEST1");
+      expect(JSON.stringify(state)).not.toContain("private fixture marker");
+      generation = "second";
+      expect(await run("Resume")).toBe("done");
+      expect(seen[2]).not.toContain("private fixture marker");
+      expect(enqueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({ url: second, kind: "read" }),
+      );
+      expect(reads).toEqual(["first"]);
+    } finally {
+      await pi.close(context);
+    }
+  },
+);
 
 it.each(["approved", "rejected", "expired"] as const)(
   "resumes a parked repair from the saved %s decision without asking the model again",

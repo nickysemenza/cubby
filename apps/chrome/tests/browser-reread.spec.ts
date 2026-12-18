@@ -390,6 +390,9 @@ test("a printed order cannot restore a scripted link after navigation checks", a
     expect(result.observation.links.map((link) => link.href)).toEqual([
       url + "/SYN-1001",
     ]);
+    expect(result.observation.links[0]?.textOffset).toBe(
+      result.observation.text.indexOf("View order details"),
+    );
     expect(result.observation.visibleOrders).toEqual([
       { orderId: "SYN-1001", linkRef: "l1" },
     ]);
@@ -531,4 +534,43 @@ test("Pi picks up sequential listing reads promptly after each report", async ()
   } finally {
     await harness.cleanup();
   }
+});
+
+test("identical visible links keep the correct position after navigation reorders landmarks", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <article><h2>Record Alpha</h2><span data-private>private</span> Paid   🟦 <a href="/docs/81"><span style="opacity:0">Hidden</span><span>View</span> details</a></article>
+    <article><h2>Record Beta</h2><a onclick="return false" href="/invalid">View details</a> <a href="/docs/92" style="display:inline-flex"><span>View</span><span>details</span></a></article>
+    <nav><a href="/index">Index</a></nav></main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/library");
+  const read = (text: number) =>
+    page.evaluate(compactPageBundle, {
+      text,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+  const full = await read(500);
+  expect(full.compactText).not.toContain("private");
+  const offsets = (bundle: typeof full) =>
+    bundle.links
+      ?.filter((link) => link.text === "View details")
+      .map((link) => [new URL(link.href).pathname, link.textOffset]);
+  const first = full.compactText.indexOf("View details");
+  const last = full.compactText.lastIndexOf("View details");
+  expect(last).toBeGreaterThan(first);
+  expect(offsets(full)).toEqual([
+    ["/docs/81", first],
+    ["/docs/92", last],
+  ]);
+  expect(offsets(await read(last + 2))).toEqual([
+    ["/docs/81", first],
+    ["/docs/92", undefined],
+  ]);
 });

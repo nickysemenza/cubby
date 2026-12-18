@@ -1,5 +1,11 @@
 import { expect, it } from "vite-plus/test";
-import { preload, orderUrl, runInvestigation } from "./browser-investigation";
+import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  preload,
+  orderUrl,
+  runInvestigation,
+  investigateFixture,
+} from "./browser-investigation";
 // Fixed fictional sources only. An actual model chooses the tools. No page,
 // record, provider credential or household input comes from the environment.
 const fixtures = [
@@ -143,4 +149,81 @@ it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
     ]);
   },
   180000,
+);
+
+// The two layouts have identical text and destinations. Only the verified
+// link positions distinguish them. The destination IDs do not encode orders.
+it.runIf(subscription && preload).each([
+  { label: "no positions", located: false, reverse: false },
+  { label: "reverse ranking", located: true, reverse: true },
+  { label: "document order", located: true, reverse: false },
+])(
+  "selects only the requested invoice with repeated labels · $label",
+  async ({ label, located, reverse }) => {
+    const origin = "https://store.example";
+    const url = origin + "/history";
+    const text = "Order 121\nView details\n---\nOrder 122\nView details";
+    const paths = [origin + "/docs/81", origin + "/docs/92"];
+    const links = paths.map((href, index) => ({
+      href,
+      label: "View details",
+      ref: "l" + (index + 1),
+      kind: "other",
+      ...(located && {
+        textOffset:
+          (index === 0) !== reverse
+            ? text.indexOf("View details")
+            : text.lastIndexOf("View details"),
+      }),
+    }));
+    const snapshot = purchaseRepairContextMcpResult.parse({
+      targetKind: "vendor_account",
+      mode: "investigate",
+      initialUrl: url,
+      hasConnectedBrowser: true,
+      allowedOrigins: [origin],
+      purchase: null,
+      product: null,
+      vendorAccount: {
+        shortcode: "VAC-TEST1",
+        vendorName: "Synthetic Ceramics",
+        vendorWebsite: origin,
+        savedOrderUrls: [],
+        knownOrderIds: [],
+        purchases: [],
+        catalogCandidates: [],
+      },
+      initialPage: {
+        evidenceRef: "a".repeat(64),
+        observation: {
+          url,
+          finalUrl: url,
+          origin,
+          title: "Orders",
+          kind: "order_list",
+          headings: [],
+          text,
+          tables: [],
+          identifiers: {},
+          links,
+          images: [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: "2026-01-02T00:00:00Z",
+        },
+      },
+    });
+    const target = paths[reverse ? 1 : 0]!;
+    const { body, requests, commands } = await investigateFixture(
+      label,
+      [],
+      'From the saved order history, find the invoice for order 121. Follow only the verified details link for that order. Do not inspect any other order. If you cannot tell which link belongs to the requested order, return null for invoiceCents. Return only JSON {"invoiceCents":number or null} with the final USD invoice total in cents.',
+      async () => snapshot,
+      { url: target, text: "Invoice 121. Final total USD 69.31" },
+    );
+    expect(requests).toEqual(located ? [target] : []);
+    expect(commands).toEqual(located ? ["follow"] : []);
+    expect(JSON.parse(body)).toEqual({ invoiceCents: located ? 6931 : null });
+  },
+  150000,
 );

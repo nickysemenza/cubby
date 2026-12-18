@@ -544,3 +544,315 @@ test("reads an order path only with an independently printed matching number", a
       reason: "unavailable",
     });
 });
+
+// Synthetic navigation exposes a separate account identifier without an English label.
+const person = (
+  id = "customer-42",
+  {
+    item = "",
+    link = "",
+    type = "https://schema.org/Person",
+    itemid = "",
+  } = {},
+) =>
+  `<nav aria-label="Compte"><div itemscope itemtype="${type}" itemid="${itemid || "/members/" + id}"${item}><span itemprop="identifier">${id}</span><a rel="me"${link} href="/members/${id}">Profil</a></div></nav>`;
+const labelled = (id = "customer-42", attrs = "") =>
+  `<nav aria-label="My account" data-account-id="${id}"${attrs}><a rel="me" href="/members/${id}">Profile</a></nav>`;
+const orders =
+  '<main><h1>Orders</h1><a href="/orders/SO-4567">Order #SO-4567</a></main>';
+const accountDigest = (origin: string, id = "customer-42") =>
+  sha256Hex(JSON.stringify([origin, "/members/" + id]));
+
+async function accountPage(page: Page, origin: string, markup: string) {
+  const url = origin + "/orders";
+  await page.route("**/*", (route) =>
+    route.request().url() === url
+      ? route.fulfill({ contentType: "text/html", body: markup + orders })
+      : route.abort(),
+  );
+  await page.goto(url);
+  const target = {
+    kind: "missing_order",
+    orderNumber: "SO-4567",
+    page: 1,
+    history: { origin, key: await sha256Hex(url) },
+    vendorAccount: "VACCT-2ABC",
+  };
+  return {
+    target,
+    show: (html: string) => page.setContent(html + orders),
+    read: (value: object) =>
+      page.evaluate(
+        `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(value)})`,
+      ),
+  };
+}
+
+for (const [scenario, markup] of [
+  ["non-English menu", person()],
+  [
+    "unnamed navigation item",
+    '<nav itemscope itemtype="https://schema.org/Person" itemid="/members/customer-42"><span itemprop="identifier">customer-42</span><a rel="me" href="/members/customer-42">プロフィール</a></nav>',
+  ],
+  [
+    "self link as the item",
+    '<div role="navigation" data-account-id="customer-42"><a rel="me" itemscope itemtype="http://schema.org/Person" itemid="/members/customer-42" href="/members/customer-42/">Perfil</a></div>',
+  ],
+  [
+    "absolute identifier with trailing slash",
+    person(undefined, {
+      itemid: "https://atelier.example/members/customer-42/",
+      link: ' itemprop="url"',
+    }),
+  ],
+  ["agreeing labelled menu", labelled() + person()],
+  [
+    "agreeing repeated ID",
+    person().replace("<nav ", '<nav data-account-id="customer-42" '),
+  ],
+  [
+    "labelled menu without repeated ID",
+    person().replace('aria-label="Compte"', 'aria-label="My account"'),
+  ],
+  [
+    "cross-origin social link",
+    person() +
+      '<nav><a rel="me" href="https://social.example/@atelier">@</a></nav>',
+  ],
+  [
+    "hidden competing item",
+    person() + person("customer-99").replace("<nav ", "<nav hidden "),
+  ],
+  [
+    "competitor inside order content",
+    person() + "<article>" + person("customer-99") + "</article>",
+  ],
+] as const) {
+  test(
+    "microdata account proof enrolls an unseen store · " + scenario,
+    async ({ page }) => {
+      const origin = "https://atelier.example";
+      const { read, target } = await accountPage(page, origin, markup);
+      const identity = await accountDigest(origin);
+      expect(await read({ kind: "enroll_order" })).toEqual({
+        kind: "profile",
+        identity,
+      });
+      expect(
+        await read({ ...target, accountIdentityDigest: identity }),
+      ).toMatchObject({ kind: "order", identity, orderFound: true });
+      for (const other of [
+        await accountDigest("https://other.example"),
+        await accountDigest(origin, "customer-99"),
+      ])
+        expect(await read({ ...target, accountIdentityDigest: other })).toEqual(
+          { kind: "refused", reason: "identity" },
+        );
+    },
+  );
+}
+
+for (const [scenario, markup] of [
+  [
+    "shared session path",
+    '<nav><div itemscope itemtype="https://schema.org/Person" itemid="/account"><a rel="me" href="/account">Profil</a></div></nav>',
+  ],
+  ["single-segment self link", person("account").replaceAll("/members/", "/")],
+  [
+    "single-segment labelled menu",
+    labelled("account").replaceAll("/members/", "/"),
+  ],
+  [
+    "identifier borrowed from link",
+    person()
+      .replace("customer-42</span><a", "<a")
+      .replace("Profil</a>", "customer-42</a></span>"),
+  ],
+  [
+    "identifier inside link",
+    person()
+      .replace(/<span.*?<\/span>/u, "")
+      .replace("Profil", '<span itemprop="identifier">customer-42</span>'),
+  ],
+  ["missing separate account ID", person().replace(/<span.*?<\/span>/u, "")],
+  [
+    "conflicting account ID",
+    person().replace(">customer-42<", ">customer-99<"),
+  ],
+  ["hidden account ID", person().replace("<span ", "<span hidden ")],
+  [
+    "duplicate account IDs",
+    person().replace(
+      "<span ",
+      '<span itemprop="identifier">customer-99</span><span ',
+    ),
+  ],
+  ["no rel=me", person().replace(' rel="me"', "")],
+  ["no identifier", person().replace(/ itemid="[^"]*"/u, "")],
+  ["empty identifier", person(undefined, { itemid: " " })],
+  [
+    "identifier names another account",
+    person(undefined, { itemid: "/members/customer-99" }),
+  ],
+  [
+    "cross-origin identifier",
+    person(undefined, {
+      itemid: "https://other.example/members/customer-42",
+    }),
+  ],
+  [
+    "cross-origin self link",
+    person().replace('href="/members/', 'href="https://other.example/members/'),
+  ],
+  [
+    "identifier with query",
+    person(undefined, { itemid: "/members/customer-42?session=1" }),
+  ],
+  [
+    "self link with fragment",
+    person().replace('customer-42">Profil', 'customer-42#me">Profil'),
+  ],
+  [
+    "self link is the history page",
+    person("orders").replaceAll("/members/orders", "/orders"),
+  ],
+  [
+    "organization",
+    person(undefined, { type: "https://schema.org/Organization" }),
+  ],
+  [
+    "two item types",
+    person(undefined, {
+      type: "https://schema.org/Person https://schema.org/Organization",
+    }),
+  ],
+  [
+    "foreign vocabulary",
+    person(undefined, { type: "https://example.test/Person" }),
+  ],
+  ["forged seller property", person(undefined, { item: ' itemprop="seller"' })],
+  [
+    "person nested in an order",
+    person()
+      .replace(
+        "<div ",
+        '<div itemscope itemtype="https://schema.org/Order"><div ',
+      )
+      .replace("</div>", "</div></div>"),
+  ],
+  [
+    "item outside the navigation",
+    '<div itemscope itemtype="https://schema.org/Person" itemid="/members/customer-42"><nav><a rel="me" href="/members/customer-42">Profil</a></nav></div>',
+  ],
+  [
+    "self link belongs to a nested item",
+    person()
+      .replace(
+        "<a ",
+        '<span itemprop="worksFor" itemscope itemtype="https://schema.org/Person" itemid="/members/customer-42"><a ',
+      )
+      .replace("</a>", "</a></span>"),
+  ],
+  [
+    "self link declares another property",
+    person(undefined, { link: ' itemprop="knows"' }),
+  ],
+  ["hidden self link", person(undefined, { link: " hidden" })],
+  ["transparent self link", person(undefined, { link: ' style="opacity:0"' })],
+  ["item in order content", "<article>" + person() + "</article>"],
+  ["competing item", person() + person("customer-99")],
+  ["competing labelled menu", person() + labelled("customer-99")],
+  [
+    "disagreeing repeated ID",
+    person().replace("<nav ", '<nav data-account-id="customer-99" '),
+  ],
+  [
+    "competing unlabelled self link",
+    person() + '<nav><a rel="me" href="/members/customer-99">Profil</a></nav>',
+  ],
+  [
+    "competing self link with query",
+    person() +
+      '<nav><a rel="me" href="/members/customer-42?as=customer-99">Profil</a></nav>',
+  ],
+  [
+    "unresolved English label",
+    person().replace(
+      'aria-label="Compte"',
+      'aria-label="My account" aria-labelledby="missing"',
+    ),
+  ],
+] as const) {
+  test("microdata account proof refuses · " + scenario, async ({ page }) => {
+    const origin = "https://atelier.example";
+    const { read, target } = await accountPage(page, origin, markup);
+    const identity = await accountDigest(origin);
+    expect(await read({ kind: "enroll_order" })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+    expect(await read({ ...target, accountIdentityDigest: identity })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+  });
+}
+
+test("an enrolled labelled-menu digest survives a move to microdata", async ({
+  page,
+}) => {
+  const origin = "https://atelier.example";
+  const { read, show, target } = await accountPage(page, origin, labelled());
+  const enrolled = await read({ kind: "enroll_order" });
+  const identity = await accountDigest(origin);
+  expect(enrolled).toEqual({ kind: "profile", identity });
+  await show(person());
+  const saved = { ...target, accountIdentityDigest: identity };
+  expect(await read(saved)).toMatchObject({
+    kind: "order",
+    identity,
+    orderFound: true,
+  });
+  expect(
+    await read({ kind: "enroll_order", accountIdentityDigest: identity }),
+  ).toEqual({ kind: "profile", identity });
+  await show(person("customer-99"));
+  expect(await read(saved)).toEqual({ kind: "refused", reason: "identity" });
+});
+
+test("microdata keeps the previous store namespace digest", async ({
+  page,
+}) => {
+  const origin = "https://www.ebay.com";
+  const previous =
+    '<nav id="gh-ug"><a href="/usr/customer-42">Profile</a></nav>';
+  const { read, show, target } = await accountPage(
+    page,
+    origin,
+    previous + person(),
+  );
+  const legacy = await sha256Hex("ebay:customer-42");
+  const identity = await accountDigest(origin);
+  expect(await read({ kind: "enroll_order" })).toEqual({
+    kind: "profile",
+    identity,
+    previousIdentity: legacy,
+  });
+  expect(
+    await read({ ...target, accountIdentityDigest: legacy }),
+  ).toMatchObject({ kind: "order", identity: legacy, orderFound: true });
+  for (const markup of [
+    previous + person("customer-99"),
+    previous.replace("customer-42", "customer-99") + person(),
+  ]) {
+    await show(markup);
+    expect(await read({ kind: "enroll_order" })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+    expect(await read({ ...target, accountIdentityDigest: legacy })).toEqual({
+      kind: "refused",
+      reason: "identity",
+    });
+  }
+});
