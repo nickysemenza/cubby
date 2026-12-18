@@ -1,5 +1,4 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { refreshShipmentActivity } from "./db-migrate";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
@@ -19,14 +18,16 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
   await db.execute(
     sql`insert into "ShipmentReadSnapshot" ("entityId","eventSummary") values (${parcel.id},'{"eventCount":0}') on conflict ("entityId") do update set "eventSummary"=excluded."eventSummary"`,
   );
-  const migration = readFileSync(
-    join(
-      import.meta.dirname,
-      "../../drizzle/20261218003720_shipment_activity_refresh/migration.sql",
-    ),
-    "utf8",
-  );
-  await db.execute(sql.raw(migration));
+  await refreshShipmentActivity(db);
+  const version = async () =>
+    (
+      await db.execute<{ version: string }>(
+        sql`select version from "DerivedDirtyTarget" where compute='sweep:shipment.eventSummary'`,
+      )
+    ).rows[0]?.version;
+  const before = await version();
+  await refreshShipmentActivity(db);
+  expect(await version()).not.toEqual(before);
   const queued = await db.execute<{ compute: string; op: string }>(
     sql`select compute,op from "DerivedDirtyTarget" where compute='sweep:shipment.eventSummary'`,
   );
@@ -42,6 +43,9 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
   const { rows } = await db.execute<{ eventSummary: unknown }>(
     sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${parcel.id}`,
   );
+  const refreshed = await version();
+  await refreshShipmentActivity(db);
+  expect(await version()).toEqual(refreshed);
   expect(rows[0]?.eventSummary).toMatchObject({
     eventCount: 0,
     shipmentStatus: "created",
