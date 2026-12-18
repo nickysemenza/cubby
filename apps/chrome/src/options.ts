@@ -2569,6 +2569,22 @@ function renderDebugBody() {
   }
   copyBtn.disabled = false;
   const dedupedImages = dedupeDebugImages(snap.images);
+  const counts = snap.navigationDiagnostics;
+  const excluded: [number, string][] = counts
+    ? [
+        [counts.hidden, "hidden or private"],
+        [counts.action, "inactive or action"],
+        [counts.otherOrigin, "other origin"],
+        [counts.unsafeUrl, "unsupported URL"],
+        [counts.changedQuery, "query would change"],
+        [counts.currentPage, "current page"],
+        [counts.unranked, "duplicate, unlabeled or outside selection"],
+        [
+          counts.selected - snap.navigationLinkCount,
+          "filtered after selection",
+        ],
+      ]
+    : [];
   const rows: [string, string][] = [
     ["Kind", snap.kind],
     ["Pi review", snap.reviewKind],
@@ -2576,8 +2592,36 @@ function renderDebugBody() {
       "Navigation",
       `${snap.navigationLinkCount} links · ${snap.anchoredLinkCount} located in text`,
     ],
+    ...(counts
+      ? [
+          [
+            "Links scanned",
+            [
+              String(counts.anchors),
+              ...excluded
+                .filter(([count]) => count > 0)
+                .map(([count, label]) => `${count} ${label}`),
+            ].join(" · "),
+          ] as [string, string],
+        ]
+      : []),
     ...(snap.evidenceAccess
       ? [["Evidence access", snap.evidenceAccess] as [string, string]]
+      : []),
+    ...(snap.accountProof
+      ? [
+          [
+            "Account proof",
+            {
+              missing: "No account marker",
+              invalid_or_conflicting: "Invalid or conflicting markers",
+              changed: "Account changed during read",
+              origin: "Origin-bound profile",
+              legacy: "Legacy profile only",
+              both: "Origin-bound and legacy profiles",
+            }[snap.accountProof],
+          ] as [string, string],
+        ]
       : []),
     ...(snap.orderAccount
       ? [["Account marker", snap.orderAccount] as [string, string]]

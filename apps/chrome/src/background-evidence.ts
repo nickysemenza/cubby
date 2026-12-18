@@ -3,6 +3,7 @@ import type {
   BrowserReceiptPreview as Receipt,
   BrowserEvidenceTarget,
 } from "@cubby/schemas/browser-repair";
+import type { DebugSnapshot } from "./messages.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 
 // Claims and reports require a Chrome extension Origin. Safari's native
@@ -10,7 +11,11 @@ import { BROWSER_TARGET } from "./capture-origins.ts";
 export const supportsBrowserEvidence = BROWSER_TARGET === "chrome";
 
 type DomRead =
-  | { kind: "access"; badge: boolean }
+  | {
+      kind: "access";
+      badge: boolean;
+      accountProof?: DebugSnapshot["accountProof"];
+    }
   | { kind: "profile"; identity: string; previousIdentity?: string }
   | {
       kind: "order";
@@ -34,7 +39,8 @@ export async function readEvidenceDocument(
   target:
     | BrowserEvidenceTarget
     | { kind: "enroll_order"; accountIdentityDigest?: string }
-    | { kind: "inspect_access" },
+    | { kind: "inspect_access" }
+    | { kind: "inspect_order" },
   allowReceipt = false,
   allowDisclosure = false,
 ): Promise<DomRead> {
@@ -102,7 +108,11 @@ export async function readEvidenceDocument(
     return { kind: "refused", reason: "challenge", accessIssue: issue };
 
   if (target.kind === "inspect_access") return { kind: "access", badge };
-  if (target.kind === "missing_order" || target.kind === "enroll_order") {
+  if (
+    target.kind === "missing_order" ||
+    target.kind === "enroll_order" ||
+    target.kind === "inspect_order"
+  ) {
     const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
     const printedTextVisible = (node: HTMLElement) => {
       const visible = (el: Element) =>
@@ -342,10 +352,19 @@ export async function readEvidenceDocument(
         }
       }
       if (path) proofs.push(JSON.stringify([expected.origin, path]));
-      return proofs;
+      return { proofs, originBound: !!path };
     };
-    const proofs = accountProofs();
-    if (!proofs?.length) return { kind: "refused", reason: "identity" };
+    const markers = accountProofs();
+    if (!markers?.proofs.length) {
+      if (target.kind === "inspect_order")
+        return {
+          kind: "access",
+          badge,
+          accountProof: markers ? "missing" : "invalid_or_conflicting",
+        };
+      return { kind: "refused", reason: "identity" };
+    }
+    const { proofs } = markers;
     const digests = await Promise.all(
       proofs.map(async (proof) => {
         const digest = await crypto.subtle.digest(
@@ -360,6 +379,21 @@ export async function readEvidenceDocument(
     if (location.href !== documentUrl)
       return { kind: "refused", reason: "redirect" };
     if (accessIssue()) return { kind: "refused", reason: "challenge" };
+    const stable = JSON.stringify(accountProofs()) === JSON.stringify(markers);
+    // Local inspection returns only the proof source, never a digest or path.
+    if (target.kind === "inspect_order") {
+      return {
+        kind: "access",
+        badge,
+        accountProof: !stable
+          ? "changed"
+          : proofs.length === 2
+            ? "both"
+            : markers.originBound
+              ? "origin"
+              : "legacy",
+      };
+    }
     // Prefer the origin-bound proof for new enrollments. The old digest
     // is only for checking duplicates locally, never for a second grant.
     const identity =
@@ -367,11 +401,7 @@ export async function readEvidenceDocument(
       target.accountIdentityDigest === undefined
         ? digests.at(-1)
         : target.accountIdentityDigest;
-    if (
-      !identity ||
-      !digests.includes(identity) ||
-      JSON.stringify(accountProofs()) !== JSON.stringify(proofs)
-    )
+    if (!identity || !digests.includes(identity) || !stable)
       return { kind: "refused", reason: "identity" };
 
     if (target.kind === "enroll_order")
@@ -1420,11 +1450,22 @@ export async function inspectEvidenceAccess(
       func: readEvidenceDocument,
       args: [
         url,
-        store ? { kind: "enroll_order" } : { kind: "inspect_access" },
+        store ? { kind: "inspect_order" } : { kind: "inspect_access" },
       ],
     })
     .catch(() => []);
   const result = read?.result;
+  if (result?.kind === "access" && result.accountProof) {
+    const proof = result.accountProof;
+    const recognized =
+      proof === "origin" || proof === "both" || proof === "legacy";
+    return {
+      orderAccount: recognized
+        ? ("recognized" as const)
+        : ("identity" as const),
+      accountProof: proof,
+    };
+  }
   if (result?.kind === "access")
     return {
       evidenceAccess: result.badge
@@ -1433,11 +1474,7 @@ export async function inspectEvidenceAccess(
     };
   const issue = result?.kind === "refused" ? result.accessIssue : undefined;
   const orderAccount =
-    result?.kind === "profile"
-      ? ("recognized" as const)
-      : result?.kind === "refused"
-        ? result.reason
-        : ("unavailable" as const);
+    result?.kind === "refused" ? result.reason : ("unavailable" as const);
   return {
     ...(store ? { orderAccount } : {}),
     ...(issue ? { evidenceAccess: issue } : {}),

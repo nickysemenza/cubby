@@ -1,3 +1,4 @@
+import type { NavigationDiagnostics } from "./compact-bundle";
 import type {
   AccountReconciliationRequest,
   BrowserHistoryProfile,
@@ -47,7 +48,15 @@ export type Detected = {
 
 /** Debug payload returned for the popup's collapsed "Inspect page" drawer. */
 export type DebugSnapshot = {
+  navigationDiagnostics?: NavigationDiagnostics;
   evidenceAccess?: string;
+  accountProof?:
+    | "missing"
+    | "invalid_or_conflicting"
+    | "changed"
+    | "origin"
+    | "legacy"
+    | "both";
   orderAccount?:
     | "recognized"
     | "challenge"

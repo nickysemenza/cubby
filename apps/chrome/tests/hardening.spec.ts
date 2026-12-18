@@ -761,6 +761,7 @@ test("listing URLs without structured metadata detect as products cleanly and kn
     await expect(options.locator("#debug-meta")).toContainText(
       "located in text",
     );
+    await expect(options.locator("#debug-meta")).toContainText("Links scanned");
     await expect(options.locator("#debug-meta")).toContainText("RCP-SYN42");
     await expect(options.locator("#debug-evidence")).toContainText(
       "Synthetic Cookies",
