@@ -1,5 +1,6 @@
 import {
   OUTING_REPORT_IDS,
+  type CollectionOverlapStatus,
   type OutingReportId,
   type PlotOutingsOutput,
 } from "@cubby/schemas/plot";
@@ -91,6 +92,11 @@ export interface OutingReportProps {
   data: PlotOutingsOutput;
   report: string;
   onChangeReport: (id: string) => void;
+  tasteScoreMode?: "direct" | "fitted";
+  tasteSort?: "gap" | "agreement" | "consensus";
+  collectionStatus?: "all" | CollectionOverlapStatus;
+  onChangeCollectionStatus?: (next: "all" | CollectionOverlapStatus) => void;
+  highlightedRowKeys?: ReadonlySet<string>;
 }
 
 function isOutingReportId(value: string): value is OutingReportId {
@@ -105,6 +111,11 @@ export function OutingReport({
   data,
   report,
   onChangeReport,
+  tasteScoreMode,
+  tasteSort,
+  collectionStatus,
+  onChangeCollectionStatus,
+  highlightedRowKeys,
 }: OutingReportProps) {
   const activeId: OutingReportId = isOutingReportId(report)
     ? report
@@ -172,37 +183,59 @@ export function OutingReport({
 
       {activeId === "year_in_music" ? (
         data.yearInMusic ? (
-          <YearInMusicView report={data.yearInMusic} />
+          <YearInMusicView
+            report={data.yearInMusic}
+            dateFrom={data.dateFrom}
+            dateTo={data.dateTo}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : activeId === "festival_recap" ? (
         data.festivalRecap ? (
-          <FestivalRecapView report={data.festivalRecap} />
+          <FestivalRecapView
+            report={data.festivalRecap}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : activeId === "artist_history" ? (
         data.artistHistory ? (
-          <ArtistHistoryView report={data.artistHistory} />
+          <ArtistHistoryView
+            report={data.artistHistory}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : activeId === "our_taste" ? (
         data.ourTaste ? (
-          <OurTasteView report={data.ourTaste} />
+          <OurTasteView
+            report={data.ourTaste}
+            scoreMode={tasteScoreMode}
+            sortMode={tasteSort}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : activeId === "worth_it" ? (
         data.worthIt ? (
-          <WorthItView report={data.worthIt} />
+          <WorthItView
+            report={data.worthIt}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : activeId === "places" ? (
         data.places ? (
-          <PlacesView report={data.places} />
+          <PlacesView
+            report={data.places}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
@@ -214,12 +247,20 @@ export function OutingReport({
         )
       ) : activeId === "entertainment_spending" ? (
         data.entertainmentSpending ? (
-          <EntertainmentSpendingView report={data.entertainmentSpending} />
+          <EntertainmentSpendingView
+            report={data.entertainmentSpending}
+            highlightedRowKeys={highlightedRowKeys}
+          />
         ) : (
           <ReportPendingPanel title={activeDescriptor.title} />
         )
       ) : data.collectionOverlap ? (
-        <CollectionOverlapView report={data.collectionOverlap} />
+        <CollectionOverlapView
+          report={data.collectionOverlap}
+          statusFilter={collectionStatus}
+          onChangeStatusFilter={onChangeCollectionStatus}
+          highlightedRowKeys={highlightedRowKeys}
+        />
       ) : (
         <ReportPendingPanel title={activeDescriptor.title} />
       )}

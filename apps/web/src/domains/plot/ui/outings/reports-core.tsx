@@ -14,13 +14,16 @@ import { useChartTokens } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import {
+  ActivityCalendarCard,
+  type ActivityDay,
+} from "~/ui/data-ink/activity-calendar-card";
+import {
   ChartCard,
   ChartInlineLegend,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { EChart } from "~/ui/data-ink/echarts";
-import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Panel } from "~/ui/surfaces/panel";
 
@@ -34,7 +37,17 @@ import { VenueMapChart } from "./venue-map-chart";
 
 // ─── 1. My year in music ────────────────────────────────────────────────────
 
-export function YearInMusicView({ report }: { report: YearInMusicReport }) {
+export function YearInMusicView({
+  report,
+  dateFrom,
+  dateTo,
+  highlightedRowKeys,
+}: {
+  report: YearInMusicReport;
+  dateFrom?: string;
+  dateTo?: string;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const tokens = useChartTokens();
   const { summary, monthly, artists, outings } = report;
 
@@ -114,6 +127,21 @@ export function YearInMusicView({ report }: { report: YearInMusicReport }) {
     [monthly, tokens.palette],
   );
 
+  const calendarDays: ActivityDay[] = useMemo(() => {
+    const byDate = new Map<string, Set<string>>();
+    for (const outing of outings) {
+      const seen = byDate.get(outing.startDate) ?? new Set<string>();
+      seen.add(outing.id);
+      byDate.set(outing.startDate, seen);
+    }
+    return [...byDate.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, ids]) => ({
+        date,
+        count: ids.size,
+      }));
+  }, [outings]);
+
   return (
     <div className="space-y-4">
       <OutingStatStrip
@@ -188,6 +216,18 @@ export function YearInMusicView({ report }: { report: YearInMusicReport }) {
         )}
       </ChartCard>
 
+      <ActivityCalendarCard
+        title="Attendance calendar"
+        meta={`${formatCount(calendarDays.length)} distinct attended outing start ${calendarDays.length === 1 ? "date" : "dates"}`}
+        rowsLabel="Attended outing start dates"
+        days={calendarDays}
+        from={dateFrom}
+        to={dateTo}
+        formatCount={(count) =>
+          `${formatCount(count)} ${count === 1 ? "outing" : "outings"}`
+        }
+      />
+
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel tone="default" flush className="p-3.5">
           <h3 className="text-sm font-semibold text-foreground-strong">
@@ -246,32 +286,45 @@ export function YearInMusicView({ report }: { report: YearInMusicReport }) {
             </p>
           ) : (
             <ul className="mt-2.5 divide-y divide-border">
-              {outings.map((o) => (
-                <li
-                  key={o.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-                >
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <EntityRefLink entity="outing" id={o.id} name={o.name} />
-                    {o.kind === "festival" ? (
-                      <Badge variant="plum" size="xs">
-                        Festival
-                      </Badge>
-                    ) : null}
-                    {o.place ? (
-                      <EntityRefLink
-                        entity="place"
-                        id={o.place.id}
-                        name={o.place.name}
-                      />
-                    ) : null}
-                  </div>
-                  <span className="font-mono text-muted-foreground tabular-nums">
-                    {formatCalendarDay(o.startDate, "dateShort")} ·{" "}
-                    {formatCount(o.setCount)} sets
-                  </span>
-                </li>
-              ))}
+              {outings.map((o) => {
+                const highlighted = highlightedRowKeys?.has(o.id) ?? false;
+                return (
+                  <li
+                    key={o.id}
+                    data-highlighted={highlighted ? "true" : undefined}
+                    className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                      highlighted
+                        ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                        : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <EntityRefLink entity="outing" id={o.id} name={o.name} />
+                      {highlighted ? (
+                        <Badge variant="info" size="xs">
+                          Highlighted
+                        </Badge>
+                      ) : null}
+                      {o.kind === "festival" ? (
+                        <Badge variant="plum" size="xs">
+                          Festival
+                        </Badge>
+                      ) : null}
+                      {o.place ? (
+                        <EntityRefLink
+                          entity="place"
+                          id={o.place.id}
+                          name={o.place.name}
+                        />
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-muted-foreground tabular-nums">
+                      {formatCalendarDay(o.startDate, "dateShort")} ·{" "}
+                      {formatCount(o.setCount)} sets
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Panel>
@@ -282,7 +335,13 @@ export function YearInMusicView({ report }: { report: YearInMusicReport }) {
 
 // ─── 2. Festival recap ──────────────────────────────────────────────────────
 
-export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
+export function FestivalRecapView({
+  report,
+  highlightedRowKeys,
+}: {
+  report: FestivalRecapReport;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const [selectedCell, setSelectedCell] = useState<{
     day: string;
     stage: string;
@@ -406,76 +465,90 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
             ) : null}
           </div>
           <ul className="mt-2.5 divide-y divide-border">
-            {visibleSets.map((setRow) => (
-              <li
-                key={setRow.setKey}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {formatCalendarDay(setRow.date, "monthDay")}
-                    </span>
-                    <Badge variant="secondary" size="xs">
-                      {setRow.stageLabel}
-                    </Badge>
-                    {setRow.artists.length > 0 ? (
-                      setRow.artists.map((a) => (
-                        <EntityRefLink
-                          key={a.id}
-                          entity="artist"
-                          id={a.id}
-                          name={a.name}
-                        />
-                      ))
-                    ) : (
-                      <span className="font-medium text-foreground">
-                        {setRow.label}
-                      </span>
-                    )}
-                    {setRow.isDiscovery ? (
-                      <Badge variant="positive" size="xs">
-                        Discovery
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {setRow.attendees.map((att) => (
-                      <Badge
-                        key={att.member.id}
-                        variant={
-                          att.status === "recorded" ? "outline" : "secondary"
-                        }
-                        size="xs"
-                      >
-                        {att.member.name}:{" "}
-                        {att.status === "recorded"
-                          ? att.rating !== null
-                            ? `${att.rating.toFixed(1)}/10`
-                            : "seen"
-                          : "unknown"}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-                <Badge
-                  variant={
-                    setRow.attendanceScope === "shared"
-                      ? "info"
-                      : setRow.attendanceScope === "individual"
-                        ? "outline"
-                        : "secondary"
-                  }
-                  size="xs"
+            {visibleSets.map((setRow) => {
+              const highlighted =
+                highlightedRowKeys?.has(setRow.setKey) ?? false;
+              return (
+                <li
+                  key={setRow.setKey}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                    highlighted
+                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                      : ""
+                  }`}
                 >
-                  {setRow.attendanceScope === "shared"
-                    ? "Shared"
-                    : setRow.attendanceScope === "individual"
-                      ? "Individual"
-                      : "Unrecorded"}
-                </Badge>
-              </li>
-            ))}
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        {formatCalendarDay(setRow.date, "monthDay")}
+                      </span>
+                      <Badge variant="secondary" size="xs">
+                        {setRow.stageLabel}
+                      </Badge>
+                      {highlighted ? (
+                        <Badge variant="info" size="xs">
+                          Highlighted
+                        </Badge>
+                      ) : null}
+                      {setRow.artists.length > 0 ? (
+                        setRow.artists.map((a) => (
+                          <EntityRefLink
+                            key={a.id}
+                            entity="artist"
+                            id={a.id}
+                            name={a.name}
+                          />
+                        ))
+                      ) : (
+                        <span className="font-medium text-foreground">
+                          {setRow.label}
+                        </span>
+                      )}
+                      {setRow.isDiscovery ? (
+                        <Badge variant="positive" size="xs">
+                          Discovery
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {setRow.attendees.map((att) => (
+                        <Badge
+                          key={att.member.id}
+                          variant={
+                            att.status === "recorded" ? "outline" : "secondary"
+                          }
+                          size="xs"
+                        >
+                          {att.member.name}:{" "}
+                          {att.status === "recorded"
+                            ? att.rating !== null
+                              ? `${att.rating.toFixed(1)}/10`
+                              : "seen"
+                            : "unknown"}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <Badge
+                    variant={
+                      setRow.attendanceScope === "shared"
+                        ? "info"
+                        : setRow.attendanceScope === "individual"
+                          ? "outline"
+                          : "secondary"
+                    }
+                    size="xs"
+                  >
+                    {setRow.attendanceScope === "shared"
+                      ? "Shared"
+                      : setRow.attendanceScope === "individual"
+                        ? "Individual"
+                        : "Unrecorded"}
+                  </Badge>
+                </li>
+              );
+            })}
           </ul>
         </Panel>
 
@@ -543,7 +616,13 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
 
 // ─── 3. Artist history ──────────────────────────────────────────────────────
 
-export function ArtistHistoryView({ report }: { report: ArtistHistoryReport }) {
+export function ArtistHistoryView({
+  report,
+  highlightedRowKeys,
+}: {
+  report: ArtistHistoryReport;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const tokens = useChartTokens();
   const { selectedArtist, summary, appearances } = report;
 
@@ -706,52 +785,67 @@ export function ArtistHistoryView({ report }: { report: ArtistHistoryReport }) {
           Recorded sets ({formatCount(appearances.length)})
         </h3>
         <ul className="mt-2.5 divide-y divide-border">
-          {appearances.map((app) => (
-            <li
-              key={app.setKey}
-              className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {formatCalendarDay(app.date, "dateShort")}
-                </span>
-                <EntityRefLink
-                  entity="outing"
-                  id={app.outing.id}
-                  name={app.outing.name}
-                />
-                {app.effectivePlace ? (
-                  <EntityRefLink
-                    entity="place"
-                    id={app.effectivePlace.id}
-                    name={app.effectivePlace.name}
-                  />
-                ) : null}
-                <Badge variant="secondary" size="xs">
-                  {app.setType}
-                </Badge>
-                <Badge variant="outline" size="xs">
-                  {app.isJointBill ? "Joint bill" : "Solo"}
-                </Badge>
-                {app.creditType === "group_member" ? (
-                  <Badge variant="plum" size="xs">
-                    Group credit
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
-                {app.ratings.map((r) => (
-                  <span key={r.member.id}>
-                    {r.member.name}:{" "}
-                    {r.directRating !== null ? r.directRating.toFixed(1) : "—"}
-                    {r.fittedStars !== null
-                      ? ` (fit ${r.fittedStars.toFixed(1)})`
-                      : ""}
+          {appearances.map((app) => {
+            const highlighted = highlightedRowKeys?.has(app.setKey) ?? false;
+            return (
+              <li
+                key={app.setKey}
+                data-highlighted={highlighted ? "true" : undefined}
+                className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                  highlighted
+                    ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                    : ""
+                }`}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {formatCalendarDay(app.date, "dateShort")}
                   </span>
-                ))}
-              </div>
-            </li>
-          ))}
+                  <EntityRefLink
+                    entity="outing"
+                    id={app.outing.id}
+                    name={app.outing.name}
+                  />
+                  {highlighted ? (
+                    <Badge variant="info" size="xs">
+                      Highlighted
+                    </Badge>
+                  ) : null}
+                  {app.effectivePlace ? (
+                    <EntityRefLink
+                      entity="place"
+                      id={app.effectivePlace.id}
+                      name={app.effectivePlace.name}
+                    />
+                  ) : null}
+                  <Badge variant="secondary" size="xs">
+                    {app.setType}
+                  </Badge>
+                  <Badge variant="outline" size="xs">
+                    {app.isJointBill ? "Joint bill" : "Solo"}
+                  </Badge>
+                  {app.creditType === "group_member" ? (
+                    <Badge variant="plum" size="xs">
+                      Group credit
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                  {app.ratings.map((r) => (
+                    <span key={r.member.id}>
+                      {r.member.name}:{" "}
+                      {r.directRating !== null
+                        ? r.directRating.toFixed(1)
+                        : "—"}
+                      {r.fittedStars !== null
+                        ? ` (fit ${r.fittedStars.toFixed(1)})`
+                        : ""}
+                    </span>
+                  ))}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </Panel>
     </div>
@@ -760,12 +854,17 @@ export function ArtistHistoryView({ report }: { report: ArtistHistoryReport }) {
 
 // ─── 4. Our taste (paired set ratings) ──────────────────────────────────────
 
-export function OurTasteView({ report }: { report: OurTasteReport }) {
-  const [scoreMode, setScoreMode] = useState<"direct" | "fitted">("direct");
-  const [sortMode, setSortMode] = useState<"gap" | "agreement" | "consensus">(
-    report.sort,
-  );
-
+export function OurTasteView({
+  report,
+  scoreMode = "direct",
+  sortMode = report.sort,
+  highlightedRowKeys,
+}: {
+  report: OurTasteReport;
+  scoreMode?: "direct" | "fitted";
+  sortMode?: "gap" | "agreement" | "consensus";
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const labelA = report.memberA?.name ?? "Member A";
   const labelB = report.memberB?.name ?? "Member B";
 
@@ -862,39 +961,6 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
             : `Fitted preference stars · ${labelA} vs ${labelB}`
         }
         meta="Direct ratings, Bradley-Terry fitted preferences, and household consensus are kept separate."
-        controls={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Picker
-              mode="segmented"
-              compact
-              label="Rating basis"
-              value={scoreMode}
-              onValueChange={(v) => {
-                if (v === "direct" || v === "fitted") setScoreMode(v);
-              }}
-              options={[
-                { value: "direct", label: "Direct" },
-                { value: "fitted", label: "Fitted" },
-              ]}
-            />
-            <Picker
-              mode="segmented"
-              compact
-              label="Sort paired sets"
-              value={sortMode}
-              onValueChange={(v) => {
-                if (v === "gap" || v === "agreement" || v === "consensus") {
-                  setSortMode(v);
-                }
-              }}
-              options={[
-                { value: "gap", label: "Largest gap" },
-                { value: "agreement", label: "Agreement" },
-                { value: "consensus", label: "Consensus" },
-              ]}
-            />
-          </div>
-        }
         labelA={labelA}
         labelB={labelB}
         items={dumbbellItems}
@@ -911,68 +977,83 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
           </p>
         ) : (
           <ul className="mt-2.5 divide-y divide-border">
-            {sortedRows.map((row) => (
-              <li
-                key={row.setKey}
-                className="grid gap-2 py-2 text-xs sm:grid-cols-[minmax(0,1.5fr)_auto_auto_auto]"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium text-foreground-strong">
-                      {row.label}
-                    </span>
-                    <EntityRefLink
-                      entity="outing"
-                      id={row.outing.id}
-                      name={row.outing.name}
-                    />
+            {sortedRows.map((row) => {
+              const highlighted = highlightedRowKeys?.has(row.setKey) ?? false;
+              return (
+                <li
+                  key={row.setKey}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  className={`grid gap-2 py-2 text-xs sm:grid-cols-[minmax(0,1.5fr)_auto_auto_auto] ${
+                    highlighted
+                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                      : ""
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground-strong">
+                        {row.label}
+                      </span>
+                      {highlighted ? (
+                        <Badge variant="info" size="xs">
+                          Highlighted
+                        </Badge>
+                      ) : null}
+                      <EntityRefLink
+                        entity="outing"
+                        id={row.outing.id}
+                        name={row.outing.name}
+                      />
+                    </div>
+                    <p className="font-mono text-2xs text-muted-foreground tabular-nums">
+                      {formatCalendarDay(row.date, "dateShort")} · {row.setType}
+                    </p>
                   </div>
-                  <p className="font-mono text-2xs text-muted-foreground tabular-nums">
-                    {formatCalendarDay(row.date, "dateShort")} · {row.setType}
-                  </p>
-                </div>
-                <div className="font-mono text-2xs text-foreground tabular-nums">
-                  <span className="text-muted-foreground">Direct: </span>
-                  {row.directRatingA !== null
-                    ? row.directRatingA.toFixed(1)
-                    : "—"}{" "}
-                  /{" "}
-                  {row.directRatingB !== null
-                    ? row.directRatingB.toFixed(1)
-                    : "—"}
-                  {row.directGap !== null
-                    ? ` (Δ ${row.directGap.toFixed(1)})`
-                    : ""}
-                </div>
-                <div className="font-mono text-2xs text-foreground tabular-nums">
-                  <span className="text-muted-foreground">Fitted: </span>
-                  {row.fittedStarsA !== null
-                    ? row.fittedStarsA.toFixed(1)
-                    : "—"}{" "}
-                  /{" "}
-                  {row.fittedStarsB !== null
-                    ? row.fittedStarsB.toFixed(1)
-                    : "—"}
-                </div>
-                <div className="flex items-center justify-end gap-1.5 font-mono text-2xs tabular-nums">
-                  {row.consensusRank !== null ? (
-                    <Badge
-                      variant={
-                        row.consensusSufficient ? "positive" : "secondary"
-                      }
-                      size="xs"
-                    >
-                      #{row.consensusRank}
-                      {row.consensusStars !== null
-                        ? ` · ${row.consensusStars.toFixed(1)}`
-                        : ""}
-                    </Badge>
-                  ) : (
-                    <span className="text-muted-foreground">No consensus</span>
-                  )}
-                </div>
-              </li>
-            ))}
+                  <div className="font-mono text-2xs text-foreground tabular-nums">
+                    <span className="text-muted-foreground">Direct: </span>
+                    {row.directRatingA !== null
+                      ? row.directRatingA.toFixed(1)
+                      : "—"}{" "}
+                    /{" "}
+                    {row.directRatingB !== null
+                      ? row.directRatingB.toFixed(1)
+                      : "—"}
+                    {row.directGap !== null
+                      ? ` (Δ ${row.directGap.toFixed(1)})`
+                      : ""}
+                  </div>
+                  <div className="font-mono text-2xs text-foreground tabular-nums">
+                    <span className="text-muted-foreground">Fitted: </span>
+                    {row.fittedStarsA !== null
+                      ? row.fittedStarsA.toFixed(1)
+                      : "—"}{" "}
+                    /{" "}
+                    {row.fittedStarsB !== null
+                      ? row.fittedStarsB.toFixed(1)
+                      : "—"}
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5 font-mono text-2xs tabular-nums">
+                    {row.consensusRank !== null ? (
+                      <Badge
+                        variant={
+                          row.consensusSufficient ? "positive" : "secondary"
+                        }
+                        size="xs"
+                      >
+                        #{row.consensusRank}
+                        {row.consensusStars !== null
+                          ? ` · ${row.consensusStars.toFixed(1)}`
+                          : ""}
+                      </Badge>
+                    ) : (
+                      <span className="text-muted-foreground">
+                        No consensus
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>
@@ -982,32 +1063,20 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
 
 // ─── 5. Was it worth it? ────────────────────────────────────────────────────
 
-export function WorthItView({ report }: { report: WorthItReport }) {
+export function WorthItView({
+  report,
+  highlightedRowKeys,
+}: {
+  report: WorthItReport;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const tokens = useChartTokens();
-  const [tierFilter, setTierFilter] = useState<"all" | "ga" | "vip">(
-    report.filters.tier ?? "all",
-  );
-  const [kindFilter, setKindFilter] = useState<"all" | "festival">(
-    report.filters.festivalsOnly ? "festival" : "all",
-  );
-
-  const filteredRows = useMemo(
-    () =>
-      report.rows.filter((r) => {
-        if (tierFilter !== "all" && r.tier !== tierFilter) return false;
-        if (kindFilter === "festival" && r.outing.kind !== "festival")
-          return false;
-        return true;
-      }),
-    [report.rows, tierFilter, kindFilter],
-  );
+  const reportRows = report.rows;
 
   const plotted = useMemo(
     () =>
-      filteredRows.filter(
-        (r) => r.ticketCostCents !== null && r.rating !== null,
-      ),
-    [filteredRows],
+      reportRows.filter((r) => r.ticketCostCents !== null && r.rating !== null),
+    [reportRows],
   );
 
   const option = useMemo<EChartsCoreOption>(() => {
@@ -1091,57 +1160,17 @@ export function WorthItView({ report }: { report: WorthItReport }) {
 
   const rows: ChartRowsDatum[] = useMemo(
     () =>
-      filteredRows.map((r, idx) => ({
+      reportRows.map((r, idx) => ({
         key: `${r.outing.id}:${r.member?.id ?? idx}`,
         label: r.outing.name,
         value: r.ticketCostCents !== null ? r.ticketCostCents / 100 : null,
         detail: `${r.rating !== null ? `Rating ${r.rating.toFixed(1)}/10` : "Unrated"} · ${r.costPerAttendedSetCents !== null ? `${formatCurrency(r.costPerAttendedSetCents / 100)}/set` : "Incomplete attendance"}`,
         color: r.tier === "vip" ? tokens.palette[1] : tokens.palette[0],
       })),
-    [filteredRows, tokens.palette],
+    [reportRows, tokens.palette],
   );
 
-  const filteredSummary = useMemo(() => {
-    const pricedAndRated = filteredRows.filter(
-      (r) => r.ticketCostCents !== null && r.rating !== null,
-    );
-    const ticketCosts = filteredRows
-      .map((r) => r.ticketCostCents)
-      .filter((c): c is number => c !== null)
-      .sort((a, b) => a - b);
-    const perSetCosts = filteredRows
-      .map((r) => r.costPerAttendedSetCents)
-      .filter((c): c is number => c !== null)
-      .sort((a, b) => a - b);
-    const ratings = filteredRows
-      .map((r) => r.rating)
-      .filter((r): r is number => r !== null);
-    const medianOf = (sorted: number[]) => {
-      if (sorted.length === 0) return null;
-      const mid = Math.floor(sorted.length / 2);
-      return sorted.length % 2 === 1
-        ? sorted[mid]!
-        : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
-    };
-    return {
-      outingsCount: filteredRows.length,
-      pricedAndRatedCount: pricedAndRated.length,
-      missingPriceCount: filteredRows.filter((r) => r.ticketCostCents === null)
-        .length,
-      historicalFallbackCount: filteredRows.filter(
-        (r) => r.ticketPriceSource === "historical",
-      ).length,
-      incompleteAttendanceCount: filteredRows.filter(
-        (r) => r.attendanceIncomplete,
-      ).length,
-      medianTicketCostCents: medianOf(ticketCosts),
-      medianCostPerSetCents: medianOf(perSetCosts),
-      averageRating:
-        ratings.length > 0
-          ? ratings.reduce((sum, v) => sum + v, 0) / ratings.length
-          : null,
-    };
-  }, [filteredRows]);
+  const { summary } = report;
 
   return (
     <div className="space-y-4">
@@ -1149,38 +1178,38 @@ export function WorthItView({ report }: { report: WorthItReport }) {
         items={[
           {
             label: "Priced & rated",
-            value: formatCount(filteredSummary.pricedAndRatedCount),
-            detail: `of ${formatCount(filteredSummary.outingsCount)} attendances`,
+            value: formatCount(summary.pricedAndRatedCount),
+            detail: `of ${formatCount(summary.outingsCount)} attendances`,
           },
           {
             label: "Median ticket",
             value:
-              filteredSummary.medianTicketCostCents !== null
-                ? formatCurrency(filteredSummary.medianTicketCostCents / 100)
+              summary.medianTicketCostCents !== null
+                ? formatCurrency(summary.medianTicketCostCents / 100)
                 : "—",
           },
           {
             label: "Median / set",
             value:
-              filteredSummary.medianCostPerSetCents !== null
-                ? formatCurrency(filteredSummary.medianCostPerSetCents / 100)
+              summary.medianCostPerSetCents !== null
+                ? formatCurrency(summary.medianCostPerSetCents / 100)
                 : "—",
           },
           {
             label: "Avg rating",
             value:
-              filteredSummary.averageRating !== null
-                ? filteredSummary.averageRating.toFixed(1)
+              summary.averageRating !== null
+                ? summary.averageRating.toFixed(1)
                 : "—",
           },
           {
             label: "Missing price",
-            value: formatCount(filteredSummary.missingPriceCount),
-            detail: `${formatCount(filteredSummary.historicalFallbackCount)} historical fallback`,
+            value: formatCount(summary.missingPriceCount),
+            detail: `${formatCount(summary.historicalFallbackCount)} historical fallback`,
           },
           {
             label: "Incomplete sets",
-            value: formatCount(filteredSummary.incompleteAttendanceCount),
+            value: formatCount(summary.incompleteAttendanceCount),
           },
         ]}
       />
@@ -1188,37 +1217,6 @@ export function WorthItView({ report }: { report: WorthItReport }) {
       <ChartCard
         title="Ticket cost vs outing rating"
         meta="Uses member-attributed net ticket shares; never multiplies cost by artist credits."
-        controls={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Picker
-              mode="segmented"
-              compact
-              label="Ticket tier"
-              value={tierFilter}
-              onValueChange={(v) => {
-                if (v === "all" || v === "ga" || v === "vip") setTierFilter(v);
-              }}
-              options={[
-                { value: "all", label: "All tiers" },
-                { value: "ga", label: "GA" },
-                { value: "vip", label: "VIP" },
-              ]}
-            />
-            <Picker
-              mode="segmented"
-              compact
-              label="Outing type"
-              value={kindFilter}
-              onValueChange={(v) => {
-                if (v === "all" || v === "festival") setKindFilter(v);
-              }}
-              options={[
-                { value: "all", label: "All" },
-                { value: "festival", label: "Festivals" },
-              ]}
-            />
-          </div>
-        }
         rows={rows}
         rowsLabel="Outing ticket cost and rating"
         total={null}
@@ -1256,67 +1254,81 @@ export function WorthItView({ report }: { report: WorthItReport }) {
 
       <Panel tone="default" flush className="p-3.5">
         <h3 className="text-sm font-semibold text-foreground-strong">
-          Outing value breakdown ({formatCount(filteredRows.length)})
+          Outing value breakdown ({formatCount(reportRows.length)})
         </h3>
         <ul className="mt-2.5 divide-y divide-border">
-          {filteredRows.map((row, idx) => (
-            <li
-              key={`${row.outing.id}:${row.member?.id ?? idx}`}
-              className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <EntityRefLink
-                  entity="outing"
-                  id={row.outing.id}
-                  name={row.outing.name}
-                />
-                {row.member ? (
+          {reportRows.map((row, idx) => {
+            const rowKey = `${row.outing.id}:${row.member?.id ?? idx}`;
+            const highlighted = highlightedRowKeys?.has(rowKey) ?? false;
+            return (
+              <li
+                key={rowKey}
+                data-highlighted={highlighted ? "true" : undefined}
+                className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                  highlighted
+                    ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                    : ""
+                }`}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <EntityRefLink
-                    entity="ledgerParty"
-                    id={row.member.id}
-                    name={row.member.name}
+                    entity="outing"
+                    id={row.outing.id}
+                    name={row.outing.name}
                   />
-                ) : null}
-                {row.tier ? (
-                  <Badge variant="outline" size="xs">
-                    {row.tier.toUpperCase()}
-                  </Badge>
-                ) : null}
-                {row.ticketPriceSource === "historical" ? (
-                  <Badge variant="warning" size="xs">
-                    Historical fallback
-                  </Badge>
-                ) : null}
-                {row.ticketCostCents === null ? (
-                  <Badge variant="secondary" size="xs">
-                    Missing price
-                  </Badge>
-                ) : null}
-                {row.attendanceIncomplete ? (
-                  <Badge variant="warning" size="xs">
-                    Incomplete set attendance
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-3 font-mono tabular-nums">
-                <span>
-                  {row.ticketCostCents !== null ? (
-                    <CurrencyValue value={row.ticketCostCents / 100} />
-                  ) : (
-                    "—"
-                  )}
-                </span>
-                <span className="text-muted-foreground">
-                  {row.costPerAttendedSetCents !== null
-                    ? `${formatCurrency(row.costPerAttendedSetCents / 100)}/set`
-                    : `${formatCount(row.attendedSetCount)}/${formatCount(row.totalOutingSetCount)} sets`}
-                </span>
-                <span className="font-semibold text-foreground-strong">
-                  {row.rating !== null ? `${row.rating.toFixed(1)}/10` : "—"}
-                </span>
-              </div>
-            </li>
-          ))}
+                  {highlighted ? (
+                    <Badge variant="info" size="xs">
+                      Highlighted
+                    </Badge>
+                  ) : null}
+                  {row.member ? (
+                    <EntityRefLink
+                      entity="ledgerParty"
+                      id={row.member.id}
+                      name={row.member.name}
+                    />
+                  ) : null}
+                  {row.tier ? (
+                    <Badge variant="outline" size="xs">
+                      {row.tier.toUpperCase()}
+                    </Badge>
+                  ) : null}
+                  {row.ticketPriceSource === "historical" ? (
+                    <Badge variant="warning" size="xs">
+                      Historical fallback
+                    </Badge>
+                  ) : null}
+                  {row.ticketCostCents === null ? (
+                    <Badge variant="secondary" size="xs">
+                      Missing price
+                    </Badge>
+                  ) : null}
+                  {row.attendanceIncomplete ? (
+                    <Badge variant="warning" size="xs">
+                      Incomplete set attendance
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-3 font-mono tabular-nums">
+                  <span>
+                    {row.ticketCostCents !== null ? (
+                      <CurrencyValue value={row.ticketCostCents / 100} />
+                    ) : (
+                      "—"
+                    )}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {row.costPerAttendedSetCents !== null
+                      ? `${formatCurrency(row.costPerAttendedSetCents / 100)}/set`
+                      : `${formatCount(row.attendedSetCount)}/${formatCount(row.totalOutingSetCount)} sets`}
+                  </span>
+                  <span className="font-semibold text-foreground-strong">
+                    {row.rating !== null ? `${row.rating.toFixed(1)}/10` : "—"}
+                  </span>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </Panel>
     </div>
@@ -1325,7 +1337,13 @@ export function WorthItView({ report }: { report: WorthItReport }) {
 
 // ─── 6. Places we've been ───────────────────────────────────────────────────
 
-export function PlacesView({ report }: { report: PlacesReport }) {
+export function PlacesView({
+  report,
+  highlightedRowKeys,
+}: {
+  report: PlacesReport;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   return (
     <div className="space-y-4">
       <OutingStatStrip
@@ -1363,47 +1381,60 @@ export function PlacesView({ report }: { report: PlacesReport }) {
             Venue rankings ({formatCount(report.venues.length)})
           </h3>
           <ul className="mt-2.5 divide-y divide-border">
-            {report.venues.map((v) => (
-              <li
-                key={v.place.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <EntityRefLink
-                    entity="place"
-                    id={v.place.id}
-                    name={v.place.name}
-                  />
-                  {v.parentPlace ? (
-                    <span className="text-2xs text-muted-foreground">
-                      in{" "}
-                      <EntityRefLink
-                        entity="place"
-                        id={v.parentPlace.id}
-                        name={v.parentPlace.name}
-                      />
-                    </span>
-                  ) : null}
-                  {v.childVenueCount > 0 ? (
-                    <Badge variant="secondary" size="xs">
-                      Rolls up {formatCount(v.childVenueCount)} sub-venues
-                    </Badge>
-                  ) : null}
-                  {v.stageOverrideSetCount > 0 ? (
-                    <Badge variant="outline" size="xs">
-                      {formatCount(v.stageOverrideSetCount)} stage overrides
-                    </Badge>
-                  ) : null}
-                </div>
-                <span className="font-mono text-muted-foreground tabular-nums">
-                  {formatCount(v.visitCount)} visits
-                  {v.repeatVisitCount > 0
-                    ? ` (${formatCount(v.repeatVisitCount)} repeat)`
-                    : ""}{" "}
-                  · {formatCount(v.setCount)} sets
-                </span>
-              </li>
-            ))}
+            {report.venues.map((v) => {
+              const highlighted = highlightedRowKeys?.has(v.place.id) ?? false;
+              return (
+                <li
+                  key={v.place.id}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                    highlighted
+                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                      : ""
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <EntityRefLink
+                      entity="place"
+                      id={v.place.id}
+                      name={v.place.name}
+                    />
+                    {highlighted ? (
+                      <Badge variant="info" size="xs">
+                        Highlighted
+                      </Badge>
+                    ) : null}
+                    {v.parentPlace ? (
+                      <span className="text-2xs text-muted-foreground">
+                        in{" "}
+                        <EntityRefLink
+                          entity="place"
+                          id={v.parentPlace.id}
+                          name={v.parentPlace.name}
+                        />
+                      </span>
+                    ) : null}
+                    {v.childVenueCount > 0 ? (
+                      <Badge variant="secondary" size="xs">
+                        Rolls up {formatCount(v.childVenueCount)} sub-venues
+                      </Badge>
+                    ) : null}
+                    {v.stageOverrideSetCount > 0 ? (
+                      <Badge variant="outline" size="xs">
+                        {formatCount(v.stageOverrideSetCount)} stage overrides
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <span className="font-mono text-muted-foreground tabular-nums">
+                    {formatCount(v.visitCount)} visits
+                    {v.repeatVisitCount > 0
+                      ? ` (${formatCount(v.repeatVisitCount)} repeat)`
+                      : ""}{" "}
+                    · {formatCount(v.setCount)} sets
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </Panel>
 

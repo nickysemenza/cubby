@@ -1027,14 +1027,14 @@ export function ExploreWorkbench({
             Remove report
           </Button>
         )}
-        {deskState.report && deskState.filters.length > 0 && (
-          <Badge variant="outline">Unfiltered · shared dates only</Badge>
-        )}
       </Row>
       <Suspense fallback={<Skeleton className="h-16" />}>
         {deskState.report && (
           <PlotReport
             state={deskState.report}
+            filters={deskState.filters}
+            highlight={highlight}
+            onClearHighlight={() => setHighlight(null)}
             dateFrom={dateFrom}
             dateTo={dateTo}
             onChange={(report) => commitState({ ...deskState, report })}

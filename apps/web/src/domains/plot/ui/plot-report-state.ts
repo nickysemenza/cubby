@@ -52,6 +52,10 @@ export const plotReportStateSchema = z.object({
   festivalsOnly: z.boolean().optional(),
   includeHistoricalTicketFallback: z.boolean().optional(),
   tasteSort: plotOutingsInputSchema.shape.tasteSort.unwrap().optional(),
+  tasteScoreMode: z.enum(["direct", "fitted"]).optional(),
+  collectionStatus: z
+    .enum(["all", "both", "seen_only", "owned_only"])
+    .optional(),
   scope: rankingScopeSchema.optional(),
   recipePool: z.enum(["all", "tried"]).optional(),
   minComparisons: z.number().int().min(0).max(50).optional(),

@@ -5,7 +5,7 @@ import type {
   TasteOverTimeReport,
 } from "@cubby/schemas/plot";
 import type { EChartsCoreOption } from "echarts/core";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useChartTokens } from "~/lib/chart-theme";
@@ -283,8 +283,10 @@ const BUCKET_LABELS = {
 
 export function EntertainmentSpendingView({
   report,
+  highlightedRowKeys,
 }: {
   report: EntertainmentSpendingReport;
+  highlightedRowKeys?: ReadonlySet<string>;
 }) {
   const tokens = useChartTokens();
   const { summary, monthly, rows } = report;
@@ -476,57 +478,71 @@ export function EntertainmentSpendingView({
           </p>
         ) : (
           <ul className="mt-2.5 divide-y divide-border">
-            {rows.map((row) => (
-              <li
-                key={row.expenseId}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <EntityRefLink
-                    entity="expense"
-                    id={row.expenseId}
-                    name={row.name}
-                  />
-                  <Badge variant="secondary" size="xs">
-                    {BUCKET_LABELS[row.bucket]}
-                  </Badge>
-                  {row.linkSource === "both_outing_and_project" ? (
-                    <Badge variant="outline" size="xs">
-                      Outing + Project (deduped)
+            {rows.map((row) => {
+              const highlighted =
+                highlightedRowKeys?.has(row.expenseId) ?? false;
+              return (
+                <li
+                  key={row.expenseId}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  className={`flex flex-wrap items-center justify-between gap-2 py-2 text-xs ${
+                    highlighted
+                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                      : ""
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <EntityRefLink
+                      entity="expense"
+                      id={row.expenseId}
+                      name={row.name}
+                    />
+                    {highlighted ? (
+                      <Badge variant="info" size="xs">
+                        Highlighted
+                      </Badge>
+                    ) : null}
+                    <Badge variant="secondary" size="xs">
+                      {BUCKET_LABELS[row.bucket]}
                     </Badge>
-                  ) : null}
-                  {row.outing ? (
-                    <EntityRefLink
-                      entity="outing"
-                      id={row.outing.id}
-                      name={row.outing.name}
-                    />
-                  ) : null}
-                  {row.project ? (
-                    <EntityRefLink
-                      entity="project"
-                      id={row.project.id}
-                      name={row.project.name}
-                    />
-                  ) : null}
-                  {row.spendingCategory ? (
-                    <EntityRefLink
-                      entity="spendingCategory"
-                      id={row.spendingCategory.id}
-                      name={row.spendingCategory.name}
-                    />
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-3 font-mono tabular-nums">
-                  <span className="text-2xs text-muted-foreground">
-                    {row.effectiveDate
-                      ? formatCalendarDay(row.effectiveDate, "dateShort")
-                      : "Undated"}
-                  </span>
-                  <CurrencyValue value={row.costCents / 100} />
-                </div>
-              </li>
-            ))}
+                    {row.linkSource === "both_outing_and_project" ? (
+                      <Badge variant="outline" size="xs">
+                        Outing + Project (deduped)
+                      </Badge>
+                    ) : null}
+                    {row.outing ? (
+                      <EntityRefLink
+                        entity="outing"
+                        id={row.outing.id}
+                        name={row.outing.name}
+                      />
+                    ) : null}
+                    {row.project ? (
+                      <EntityRefLink
+                        entity="project"
+                        id={row.project.id}
+                        name={row.project.name}
+                      />
+                    ) : null}
+                    {row.spendingCategory ? (
+                      <EntityRefLink
+                        entity="spendingCategory"
+                        id={row.spendingCategory.id}
+                        name={row.spendingCategory.name}
+                      />
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-3 font-mono tabular-nums">
+                    <span className="text-2xs text-muted-foreground">
+                      {row.effectiveDate
+                        ? formatCalendarDay(row.effectiveDate, "dateShort")
+                        : "Undated"}
+                    </span>
+                    <CurrencyValue value={row.costCents / 100} />
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>
@@ -538,13 +554,30 @@ export function EntertainmentSpendingView({
 
 export function CollectionOverlapView({
   report,
+  statusFilter,
+  onChangeStatusFilter,
+  highlightedRowKeys,
 }: {
   report: CollectionOverlapReport;
+  statusFilter?: "all" | CollectionOverlapStatus;
+  onChangeStatusFilter?: (next: "all" | CollectionOverlapStatus) => void;
+  highlightedRowKeys?: ReadonlySet<string>;
 }) {
   const tokens = useChartTokens();
-  const [bucketFilter, setBucketFilter] = useState<
+  const [localBucketFilter, setLocalBucketFilter] = useState<
     "all" | CollectionOverlapStatus
   >("all");
+  const bucketFilter = statusFilter ?? localBucketFilter;
+  const setBucketFilter = useCallback(
+    (next: "all" | CollectionOverlapStatus) => {
+      if (onChangeStatusFilter) {
+        onChangeStatusFilter(next);
+      } else {
+        setLocalBucketFilter(next);
+      }
+    },
+    [onChangeStatusFilter],
+  );
 
   const filteredRows = useMemo(
     () =>
@@ -578,7 +611,7 @@ export function CollectionOverlapView({
         onSelect: () => setBucketFilter("owned_only"),
       },
     ],
-    [report.summary, tokens.palette],
+    [report.summary, setBucketFilter, tokens.palette],
   );
 
   const option = useMemo<EChartsCoreOption>(
@@ -742,65 +775,84 @@ export function CollectionOverlapView({
           </p>
         ) : (
           <ul className="mt-2.5 divide-y divide-border">
-            {filteredRows.map((row) => (
-              <li key={row.artist.id} className="space-y-1.5 py-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <EntityRefLink
-                      entity="artist"
-                      id={row.artist.id}
-                      name={row.artist.name}
-                    />
-                    <Badge
-                      variant={
-                        row.status === "both"
-                          ? "positive"
-                          : row.status === "seen_only"
-                            ? "info"
-                            : "secondary"
-                      }
-                      size="xs"
-                    >
-                      {row.status === "both"
-                        ? "Both"
-                        : row.status === "seen_only"
-                          ? "Seen only"
-                          : "Owned only"}
-                    </Badge>
-                    {row.groupCreditSeenSetCount > 0 ? (
-                      <Badge variant="outline" size="xs">
-                        +{formatCount(row.groupCreditSeenSetCount)} group credit
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <span className="font-mono text-muted-foreground tabular-nums">
-                    {formatCount(row.seenSetCount)} sets ·{" "}
-                    {formatCount(row.ownedProductCount)} owned items
-                  </span>
-                </div>
-                {row.products.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pl-2">
-                    {row.products.map((prod) => (
-                      <span
-                        key={prod.id}
-                        className="inline-flex items-center gap-1"
+            {filteredRows.map((row) => {
+              const highlighted =
+                highlightedRowKeys?.has(row.artist.id) ?? false;
+              return (
+                <li
+                  key={row.artist.id}
+                  data-highlighted={highlighted ? "true" : undefined}
+                  className={`space-y-1.5 py-2 text-xs ${
+                    highlighted
+                      ? "-mx-2 rounded-md bg-accent/40 px-2 ring-1 ring-accent ring-inset"
+                      : ""
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <EntityRefLink
+                        entity="artist"
+                        id={row.artist.id}
+                        name={row.artist.name}
+                      />
+                      {highlighted ? (
+                        <Badge variant="info" size="xs">
+                          Highlighted
+                        </Badge>
+                      ) : null}
+                      <Badge
+                        variant={
+                          row.status === "both"
+                            ? "positive"
+                            : row.status === "seen_only"
+                              ? "info"
+                              : "secondary"
+                        }
+                        size="xs"
                       >
-                        <EntityRefLink
-                          entity="product"
-                          id={prod.id}
-                          name={prod.name}
-                        />
-                        {prod.isCompilation ? (
-                          <Badge variant="plum" size="xs">
-                            Compilation ({formatCount(prod.linkedArtistCount)})
-                          </Badge>
-                        ) : null}
-                      </span>
-                    ))}
+                        {row.status === "both"
+                          ? "Both"
+                          : row.status === "seen_only"
+                            ? "Seen only"
+                            : "Owned only"}
+                      </Badge>
+                      {row.groupCreditSeenSetCount > 0 ? (
+                        <Badge variant="outline" size="xs">
+                          +{formatCount(row.groupCreditSeenSetCount)} group
+                          credit
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-muted-foreground tabular-nums">
+                      {formatCount(row.seenSetCount)} sets ·{" "}
+                      {formatCount(row.ownedProductCount)} owned items
+                    </span>
                   </div>
-                ) : null}
-              </li>
-            ))}
+                  {row.products.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 pl-2">
+                      {row.products.map((prod) => (
+                        <span
+                          key={prod.id}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <EntityRefLink
+                            entity="product"
+                            id={prod.id}
+                            name={prod.name}
+                          />
+                          {prod.isCompilation ? (
+                            <Badge variant="plum" size="xs">
+                              Compilation ({formatCount(prod.linkedArtistCount)}
+                              )
+                            </Badge>
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>

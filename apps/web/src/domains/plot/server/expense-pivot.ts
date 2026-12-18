@@ -1045,17 +1045,13 @@ export function resolveDrillFiltersForCategoryScope(
       return {
         ...filters,
         spendingCategoryParent: undefined,
-        spendingCategory: resolvedCategoryScope.shortcode as NonNullable<
-          PlotSourceContext["request"]["filters"]
-        >["spendingCategory"],
+        spendingCategory: resolvedCategoryScope.shortcode,
       };
     }
     if (filters?.spendingCategoryParent) {
       return {
         ...filters,
-        spendingCategoryParent: resolvedCategoryScope.shortcode as NonNullable<
-          PlotSourceContext["request"]["filters"]
-        >["spendingCategoryParent"],
+        spendingCategoryParent: resolvedCategoryScope.shortcode,
         spendingCategory: undefined,
       };
     }
