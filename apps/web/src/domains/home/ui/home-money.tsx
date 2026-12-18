@@ -3,7 +3,6 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { getDaysInMonth, parseISO } from "date-fns";
 import { useMemo } from "react";
 
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
@@ -16,6 +15,7 @@ import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeRowsLoading, TodaySection } from "./home-list";
+import { spendPace } from "./spend-pace";
 
 function fillRecordedSpendMonths(
   monthly: ExpenseMonthlyAggregate[],
@@ -35,11 +35,6 @@ function fillRecordedSpendMonths(
   );
 }
 
-/**
- * Six complete/current calendar months of recorded household spend. This is a
- * focused home read over the ledger's existing SQL aggregate, never a second
- * client-side total and never Purchase.statedTotal.
- */
 function useRecordedSpend(asOf: HomeAsOfWindow) {
   const query = useSuspenseQuery(
     expense.monthlySummary.queryOptions(asOf.spend.filters),
@@ -49,29 +44,6 @@ function useRecordedSpend(asOf: HomeAsOfWindow) {
     [asOf.spend.months, query.data],
   );
   return { query, monthly };
-}
-
-/**
- * The month's pace against the household's own recent months: the average net
- * of the prior months that recorded any spend, prorated to today's day of the
- * month. No budget is invented; with no prior month there is no pace.
- */
-function spendPace(monthly: ExpenseMonthlyAggregate[], today: string) {
-  const current = monthly.at(-1);
-  const prior = monthly.slice(0, -1).filter((row) => row.count > 0);
-  if (!current || prior.length === 0) return null;
-  const average = prior.reduce((sum, row) => sum + row.net, 0) / prior.length;
-  if (average <= 0) return null;
-  const date = parseISO(today);
-  const elapsed = date.getDate() / getDaysInMonth(date);
-  const expected = average * elapsed;
-  return {
-    average,
-    priorMonths: prior.length,
-    elapsed,
-    expected,
-    delta: expected > 0 ? (current.net - expected) / expected : 0,
-  };
 }
 
 /** Today's Monthly spend: this month's net, its pace, and recent months. */
@@ -100,14 +72,14 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
   if (query.data.length === 0 || !current)
     return (
       <EmptyState size="inline">
-        No recorded expenses in the last six months.
+        No recorded expenses in this window.
       </EmptyState>
     );
-  const pace = spendPace(monthly, asOf.meals.from);
-  const scale = pace ? Math.max(pace.average, current.net, 1) : 1;
+  const pace = spendPace(query.data, asOf.spend);
+  const scale = Math.max(pace.expected ?? 0, current.net, 1);
   const settled = Math.max(0, current.net - current.committed);
   const committed = Math.max(0, current.committed);
-  const ahead = pace !== null && pace.delta > 0;
+  const ahead = pace.delta !== null && pace.delta > 0;
   // Prior months oldest first, so the bars read left to right like a chart.
   const priorMonths = monthly.slice(0, -1);
   const busiest = Math.max(1, ...priorMonths.map((row) => row.net));
@@ -123,7 +95,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
             {countLabel(current.count, "expense", { formatted: true })}
           </div>
         </div>
-        {pace ? (
+        {pace.delta !== null ? (
           <Badge
             variant={ahead ? "urgency" : "positive"}
             className="mt-0.5 shrink-0 font-mono tabular-nums"
@@ -133,7 +105,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
           </Badge>
         ) : null}
       </div>
-      {pace ? (
+      {pace.expected !== null ? (
         <>
           <div
             aria-hidden="true"
@@ -165,8 +137,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
           </div>
           <p className="flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground">
             <span>
-              Pace {formatCurrency(pace.expected)} by today · average{" "}
-              {formatCurrency(pace.average)} over{" "}
+              Pace {formatCurrency(pace.expected)} by today · average over{" "}
               {countLabel(pace.priorMonths, "month")}
             </span>
             {committed > 0 ? (
@@ -179,7 +150,7 @@ function RecordedSpend({ asOf }: { asOf: HomeAsOfWindow }) {
       ) : null}
       <ul
         aria-label="Recorded spend by month"
-        className="grid grid-cols-5 gap-1.5 border-t border-hairline-soft pt-2"
+        className="grid grid-cols-6 gap-1.5 border-t border-hairline-soft pt-2"
       >
         {priorMonths.map((row) => (
           <li
