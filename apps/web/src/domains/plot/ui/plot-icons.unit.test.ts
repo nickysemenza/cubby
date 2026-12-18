@@ -28,6 +28,7 @@ describe("plot icon & unit presentation", () => {
       usd: "$",
       count: "count",
       hours: "h",
+      days: "days",
       minutes: "min",
       kcal: "kcal",
       pounds: "lb",

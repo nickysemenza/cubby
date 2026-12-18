@@ -51,6 +51,8 @@ export function plotUnitLabel(unit: PlotUnit): string {
       return "$";
     case "count":
       return "count";
+    case "days":
+      return "days";
     case "hours":
       return "h";
     case "minutes":
@@ -100,6 +102,8 @@ export function formatPlotValue(
       return compact
         ? `${fmtNum(value, 0)} steps`
         : `${formatCount(Math.round(value))} steps`;
+    case "days":
+      return `${fmtNum(value, 1)} ${value === 1 ? "day" : "days"}`;
     case "hours":
       return formatHoursMinutes(value);
     case "minutes":
@@ -131,6 +135,8 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
       return formatCompactCurrency(value / 100);
     case "usd":
       return formatCompactCurrency(value);
+    case "days":
+      return `${fmtNum(value, 1)}d`;
     case "hours":
       return Number.isInteger(value)
         ? `${fmtNum(value, 0)}h`

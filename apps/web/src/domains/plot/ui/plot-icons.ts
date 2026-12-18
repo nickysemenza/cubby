@@ -78,6 +78,10 @@ export const PLOT_METRIC_ICONS: Record<PlotMetricId, Icon> = {
   "health.body_fat": BodyCompositionIcon,
   // Shipments & purchases
   "shipment.count": ShipmentIcon,
+  "shipment.order_to_delivery_p50_days": TransitTimeIcon,
+  "shipment.order_to_delivery_p90_days": TransitTimeIcon,
+  "shipment.notice_to_delivery_p50_days": TransitTimeIcon,
+  "shipment.notice_to_delivery_p90_days": TransitTimeIcon,
   "shipment.transit_p50_hours": TransitTimeIcon,
   "shipment.transit_p90_hours": TransitTimeIcon,
   "purchase.count": PurchaseIcon,

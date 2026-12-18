@@ -19,6 +19,7 @@ export const plotUnitSchema = z.enum([
   "currency_cents",
   "count",
   "hours",
+  "days",
   "minutes",
   "kcal",
   "kilograms",

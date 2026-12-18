@@ -53,6 +53,30 @@ function makeSeries(
 }
 
 describe("trimLeadingEmptyBuckets", () => {
+  it("keeps coverage, quality and comparison data on the same dates", () => {
+    const result = trimLeadingEmptyBuckets({
+      buckets: [makeBucket("2026-01"), makeBucket("2026-02")],
+      dateFrom: "2026-01-01",
+      series: [
+        makeSeries({
+          values: [null, 0],
+          compareValues: [2, 1],
+          missingPolicy: "gap",
+          meta: {
+            sampleCounts: [0, 3],
+            eligibleCounts: [0, 4],
+            quality: ["missing", "partial"],
+          },
+        }),
+      ],
+    });
+    expect(result.series[0]).toMatchObject({
+      values: [0],
+      compareValues: [1],
+      meta: { sampleCounts: [3], eligibleCounts: [4], quality: ["partial"] },
+    });
+  });
+
   it("trims leading zero buckets for zero-filled metrics and advances dateFrom", () => {
     const buckets = [
       makeBucket("2020-01"),

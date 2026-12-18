@@ -144,6 +144,12 @@ export function trimLeadingEmptyBuckets(input: {
   const series = input.series.map((s) => ({
     ...s,
     values: s.values.slice(firstIdx),
+    meta: s.meta && {
+      ...s.meta,
+      sampleCounts: s.meta.sampleCounts?.slice(firstIdx),
+      eligibleCounts: s.meta.eligibleCounts?.slice(firstIdx),
+      quality: s.meta.quality?.slice(firstIdx),
+    },
     compareValues: s.compareValues ? s.compareValues.slice(firstIdx) : null,
   }));
   return {
@@ -226,11 +232,15 @@ export async function executePlotQuery(
         };
       }
 
-      if (req.groupBy && !descriptor.supportedGroupBys.includes(req.groupBy)) {
+      const groups = req.dimensions ?? (req.groupBy ? [req.groupBy] : []);
+      const unsupportedGroup = groups.find(
+        (group) => !descriptor.supportedGroupBys.includes(group),
+      );
+      if (unsupportedGroup) {
         return {
           series: [],
           warnings: [
-            `Metric ${req.metric} does not support groupBy=${req.groupBy}.`,
+            `Metric ${req.metric} does not support groupBy=${unsupportedGroup}.`,
           ],
         };
       }
@@ -264,7 +274,10 @@ export async function executePlotQuery(
         compareRange: compareUnsupported ? null : compareRange,
         spine,
         compareSpine: compareUnsupported ? null : compareSpine,
-        request: req,
+        request:
+          groups.length === 1
+            ? { ...req, groupBy: groups[0], dimensions: undefined }
+            : req,
         requestId: req.seriesKey ?? `s${idx}`,
         descriptor,
         seriesIndex: idx,
