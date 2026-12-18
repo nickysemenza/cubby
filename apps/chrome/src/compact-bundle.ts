@@ -3655,7 +3655,19 @@ export function waitForStableDom(options: {
 
     const initialSig = currentSignature();
     const observer = new MutationObserver((records) => {
-      if (records.length === 0) return;
+      // Some pages keep writing the current class or style. An identical
+      // write neither hydrates the page nor restarts its quiet period.
+      if (
+        records.every(
+          (record) =>
+            record.type === "attributes" &&
+            record.target instanceof Element &&
+            record.attributeName !== null &&
+            record.target.getAttribute(record.attributeName) ===
+              record.oldValue,
+        )
+      )
+        return;
       const nowSig = currentSignature();
       if (nowSig !== initialSig) mutated = true;
       if (primaryStats().ready) {
@@ -3673,6 +3685,7 @@ export function waitForStableDom(options: {
         subtree: true,
         characterData: true,
         attributes: true,
+        attributeOldValue: true,
         attributeFilter: [
           "hidden",
           "style",

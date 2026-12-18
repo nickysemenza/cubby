@@ -1,7 +1,7 @@
 import { connect, fireAlarm, launch } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
-import { compactPageBundle } from "../src/compact-bundle.ts";
+import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 
 test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
   page,
@@ -783,4 +783,32 @@ test("a commanded read pairs sibling order details while refusing untrusted and 
   } finally {
     await harness.cleanup();
   }
+});
+
+test("repeated identical attributes do not delay a ready page or fake hydration", async ({
+  page,
+}) => {
+  await page.setContent(
+    '<main class="ready">' + "Synthetic details ".repeat(10) + "</main>",
+  );
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    setInterval(() => main.setAttribute("class", "ready"), 20);
+  });
+  const options = { quietMs: 120, maxWaitMs: 900 };
+  expect(await page.evaluate(waitForStableDom, options)).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: false,
+  });
+  expect(
+    await page.evaluate(waitForStableDom, {
+      ...options,
+      waitForMutation: true,
+    }),
+  ).toMatchObject({
+    settled: false,
+    ready: true,
+    mutated: false,
+  });
 });
