@@ -153,7 +153,7 @@ struct PlotAdapterTests {
         #expect(awake.plotted(0.5) == -0.5)
         #expect(frame.lanes[0].plotted(1) == 1)
         #expect(awake.points.map(\.valueText) == ["30m", "15m"])
-        #expect(awake.figureText == "45m")
+        #expect(awake.figureText == "23m")
         // Stage hours per night are averaged: no cross-lane total, in the header or at rest.
         #expect(!frame.sumsParts)
         #expect(frame.partsTotal(at: "2026-12-16") == nil)

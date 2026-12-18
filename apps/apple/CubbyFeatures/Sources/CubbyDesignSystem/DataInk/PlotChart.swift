@@ -82,6 +82,7 @@ package struct PlotChart<Accessory: View>: View {
 
     private var timeChart: some View {
         let keys = frame.bucketIDs
+        let labels = Set(PlotAxis.labelKeys(keys, count: dynamicTypeSize.isAccessibilitySize ? 3 : 5))
         let crossesZero = frame.lanes.contains { lane in
             lane.points.contains { lane.plotted($0.value ?? 0) < 0 }
         }
@@ -110,9 +111,9 @@ package struct PlotChart<Accessory: View>: View {
         .chartForegroundStyleScale(domain: frame.lanes.map(\.id), range: frame.lanes.map(\.style.color))
         .chartLegend(.hidden)
         .chartXAxis {
-            AxisMarks(values: PlotAxis.labelKeys(keys, count: dynamicTypeSize.isAccessibilitySize ? 3 : 5)) {
-                value in
-                if let key = value.as(String.self), let bucket = frame.bucket(key) {
+            // Swift Charts may enumerate every category even with explicit mark values.
+            AxisMarks(values: keys) { value in
+                if let key = value.as(String.self), labels.contains(key), let bucket = frame.bucket(key) {
                     AxisValueLabel {
                         Text(bucket.label)
                             .font(.caption2.monospacedDigit())

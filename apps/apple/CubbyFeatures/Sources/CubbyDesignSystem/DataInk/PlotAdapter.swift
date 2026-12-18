@@ -68,15 +68,14 @@ nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
 
     /// The window's figure: the total of an additive series, else the mean of observed buckets.
     package nonisolated var figure: Double? {
-        additive ? total ?? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points)
+        total ?? (sums ? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points))
     }
 
     /// The comparison period's figure on the same rule, when there is one.
     package nonisolated var compareFigure: Double? {
         guard let comparePoints else { return nil }
-        return additive
-            ? compareTotal ?? comparePoints.compactMap(\.value).reduce(0, +)
-            : PeriodSeries.mean(comparePoints)
+        return compareTotal
+            ?? (sums ? comparePoints.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(comparePoints))
     }
 
     package nonisolated var figureText: String { PlotAdapter.format(figure, unit: unit) }
