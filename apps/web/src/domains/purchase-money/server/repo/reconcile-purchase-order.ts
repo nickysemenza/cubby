@@ -3048,7 +3048,7 @@ async function findBlockingCancelledRestorationObservation(
       receivedAt: null,
     }).totalMinor;
     if (candidate.payments.length >= 2) {
-      if (paymentSum > 0n && paymentSum !== ft.amount) {
+      if (paymentSum !== ft.amount) {
         return {
           kind: "conservation_mismatch",
           reason: "cancelled_order_reinstatement_mismatch",
@@ -3062,7 +3062,7 @@ async function findBlockingCancelledRestorationObservation(
       return { kind: "noop", reason: "awaiting_restoration_proof" };
     }
     const conflictingMinor =
-      paymentSum > 0n && paymentSum !== ft.amount
+      candidate.payments.length > 0 && paymentSum !== ft.amount
         ? paymentSum
         : obsTotalMinor !== null && obsTotalMinor !== ft.amount
           ? obsTotalMinor
@@ -11028,11 +11028,7 @@ async function handleCancelledExistingOrderPurchase(
     const paymentSum = sumMinor(
       candidate.payments.map((payment) => moneyToMinor(payment.amount)),
     );
-    if (
-      paymentSum > 0n &&
-      booking.totalMinor !== null &&
-      paymentSum !== booking.totalMinor
-    ) {
+    if (booking.totalMinor !== null && paymentSum !== booking.totalMinor) {
       return {
         kind: "conservation_mismatch",
         reason: "cancelled_order_reinstatement_mismatch",

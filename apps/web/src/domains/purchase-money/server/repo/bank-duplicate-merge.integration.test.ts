@@ -6895,6 +6895,38 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(conflictingAllocsAfter).toHaveLength(0);
+
+    // Case (d): A $60 revision carrying an explicit zero payment must also fail
+    // conservation before linking and block bank-triggered restoration.
+    const zeroPayObs = await h.insertOrderObs(orderIdConflictingSingle, {
+      orderId: orderIdConflictingSingle,
+      merchant,
+      orderedAt: conflictingDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [
+        {
+          amount: 0,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: "2026-06-26T12:00:00.000Z",
+          description: "Zero payment",
+        },
+      ],
+    });
+    const zeroPayResult = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: zeroPayObs.id },
+      { actor: ctx.actor },
+    );
+    expect(zeroPayResult.kind).toBe("conservation_mismatch");
+    const [zeroPayObsRow] = await h.db
+      .select({ purchaseId: sourceOrderObservation.purchaseId })
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, zeroPayObs.id));
+    expect(zeroPayObsRow?.purchaseId).toBeNull();
   });
 
   it("rolls back sibling vendor, account, and purchaser ownership changes when cancelled-order reinstatement refuses with conservation_mismatch", async () => {

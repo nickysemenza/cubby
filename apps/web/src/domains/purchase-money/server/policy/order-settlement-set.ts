@@ -207,14 +207,16 @@ const GENERIC_CODE_PREFIX_RE =
   /^(?:visa|mastercard|mc|amex|discover|card|credit|debit|payment|pay|charge|chg|fee|autopay|auto|recurring|split|installment|inst|ending|last|acct|account|apple|google|paypal|venmo|zelle|ach|wire|check|cash|gift)$/iu;
 const PAYMENT_QUALIFIER_RE =
   /(?<![a-z0-9])(?:(?:(?:american[\s-]+express|credit[\s-]+card|debit[\s-]+card|gift[\s-]+card|stored[\s-]+value|card[\s-]+on[\s-]+file|apple[\s-]+pay|google[\s-]+pay|visa|mastercard|mc|amex|discover|card|acct|account|payment|pay|charge|chg|autopay|auto[\s-]?pay|recurring|paypal|venmo|zelle|ach|wire|check|cash)[\s\-–—_#:•·*/.()[\]]*)+(?:(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?|no\.?|num(?:ber)?|id)[\s\-–—_#:•·*/.()[\]]*)?(?:(?:x{2,}|[*•·]+)[\s\-–—_#:•·*/.()[\]]*)?\d+[)\]]*|(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?)[\s\-–—_#:•·*/.()[\]]*(?:(?:x{2,}|[*•·]+)[\s\-–—_#:•·*/.()[\]]*)?\d+[)\]]*|(?:x{2,}|[*•·]{2,}|[*•·])[\s\-–—_#:•·*/.()[\]]*\d{3,4}[)\]]*)(?![a-z0-9])/giu;
+const DATE_TIME_QUALIFIER_RE =
+  /(?<![a-z0-9])(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|utc|gmt|pt|pst|pdt|et|est|edt|ct|cst|cdt|mt|mst|mdt))?)(?![a-z0-9])/giu;
 const UNIT_KEYWORD_ID_RE =
-  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_–—-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.–—-]+))|[\s:#_–—-]+)((?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*(?:[\s–—-]+\d+)*)\b/giu;
+  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_–—-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.–—-]+))|[\s:#_–—-]+)(\d{3}[\s–—-]+\d{7,}|\d{3,4}(?:[\s–—-]+\d{3,7}){2,}|(?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*)\b/giu;
 const PREFIXED_UNIT_CODE_RE =
   /(?<![a-z0-9_-])([a-z]{2,}(?:[-_][a-z0-9]+)*[-_][a-z0-9]*\d[a-z0-9]*|[a-z]{2,}\d{3,}[a-z0-9]*)(?![a-z0-9_-])/giu;
 const HASH_UNIT_ID_RE =
-  /(?:([a-z]+)[\s:_–—-]*)?#((?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,}(?:[\s–—-]+\d+)*)(?![a-z0-9_-])/giu;
+  /(?:([a-z]+)[\s:_–—-]*)?#(\d{3}[\s–—-]+\d{7,}|\d{3,4}(?:[\s–—-]+\d{3,7}){2,}|(?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,})(?![a-z0-9_-])/giu;
 const LONG_NUMERIC_ID_RE =
-  /(?<![a-z0-9_#-])(\d+(?:[\s–—-]+\d+)*)(?![a-z0-9_#-])/gu;
+  /(?<![a-z0-9_#-])(\d{3}[\s–—-]+\d{7,}|\d{3,4}(?:[\s–—-]+\d{3,7}){2,}|\d{6,})(?![a-z0-9_#-])/gu;
 const LEADING_UNIT_PREFIX_RE =
   /^(?:e-?ticket|ticket|tkt|invoice|inv|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt|number|num|no|id)(?:[\s\-–—_#:.]+|(?=\d))/iu;
 
@@ -243,7 +245,10 @@ export function extractNormalizedUnitIdentifiers(
   if (!trimmed) return [];
   if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return [];
 
-  const sanitized = trimmed.replace(PAYMENT_QUALIFIER_RE, " ").trim();
+  const sanitized = trimmed
+    .replace(PAYMENT_QUALIFIER_RE, " ")
+    .replace(DATE_TIME_QUALIFIER_RE, " ")
+    .trim();
   if (!sanitized || GENERIC_PAYMENT_LABEL_RE.test(sanitized)) return [];
 
   const identifiers = new Set<string>();
