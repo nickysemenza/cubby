@@ -31,7 +31,7 @@ interface Cohort {
   lastUnit: number;
 }
 
-export function stockTotals(rows: readonly Cohort[]) {
+function stockTotals(rows: readonly Cohort[]) {
   let entries = 0;
   let valuation = 0;
   let unvalued = 0;

@@ -34,7 +34,7 @@ export interface LoggingCoverage {
 
 /** Twelve weeks of intake logging ending at `asOfDate`. A day counts as
  * logged when the coaching replay holds an intake total (or a fasting day). */
-export function loggingCoverage(
+function loggingCoverage(
   series: readonly CoachingDailyStateOut[],
   asOfDate: string,
 ): LoggingCoverage {

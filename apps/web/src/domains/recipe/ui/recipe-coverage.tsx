@@ -31,7 +31,7 @@ interface RecipeMonth {
   medianServingCost: number | null;
 }
 
-export function recipeTotals(months: readonly RecipeMonth[]) {
+function recipeTotals(months: readonly RecipeMonth[]) {
   let recipes = 0;
   let withCalories = 0;
   let withServingCost = 0;

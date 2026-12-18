@@ -74,7 +74,7 @@ function pricePoints(
 
 /** Min, median and max of the per-day paid prices. Needs three receipt
  * days so the median is not just one of the ends. */
-export function paidPriceRange(prices: readonly number[]) {
+function paidPriceRange(prices: readonly number[]) {
   if (prices.length < 3) return null;
   const sorted = [...prices].sort((a, b) => a - b);
   const mid = sorted.length >> 1;

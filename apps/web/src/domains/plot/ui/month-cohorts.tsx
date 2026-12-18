@@ -33,7 +33,7 @@ export function fillMonths<Row extends { month: string }>(
   return { months, rows: months.map((month) => byMonth.get(month) ?? null) };
 }
 
-export function monthLabel(month: string): string {
+function monthLabel(month: string): string {
   return formatCalendarDay(`${month}-01`, "monthYear");
 }
 

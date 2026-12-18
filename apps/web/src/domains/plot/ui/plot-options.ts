@@ -98,7 +98,7 @@ function compareSuffix(data: PlotQueryOutput): string {
 }
 
 /** Index of the first in-progress bucket, or null when every bucket is settled. */
-export function partialBucketIndex(data: PlotQueryOutput): number | null {
+function partialBucketIndex(data: PlotQueryOutput): number | null {
   const index = data.buckets.findIndex((b) => b.isPartial);
   return index < 0 ? null : index;
 }

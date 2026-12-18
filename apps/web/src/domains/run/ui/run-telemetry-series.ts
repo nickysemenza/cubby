@@ -46,7 +46,7 @@ export function clockTimeAt(clock: RunClock, index: number) {
 
 type Increment = NonNullable<AiRunUsage["timeline"]>[number];
 
-export function tokenTotals(increment: Increment) {
+function tokenTotals(increment: Increment) {
   const { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens } =
     increment;
   const context =

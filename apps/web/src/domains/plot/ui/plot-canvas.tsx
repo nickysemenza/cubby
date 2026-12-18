@@ -85,7 +85,7 @@ import {
   type PlotTrendlineMode,
 } from "./plot-trendline";
 
-export type { BreakdownDisplayMode, PlotBandPair } from "./plot-options";
+export type { BreakdownDisplayMode } from "./plot-options";
 
 /** What a click on a bar, slice, point, lane, or legend row selects. */
 export interface PlotInspectTarget {
@@ -100,7 +100,7 @@ export interface PlotInspectTarget {
 }
 
 /** Which direction of change the readout colours as good news. */
-export type PlotDeltaPolarity = "up-good" | "up-bad";
+type PlotDeltaPolarity = "up-good" | "up-bad";
 
 export interface PlotCanvasProps {
   data: PlotQueryOutput;
