@@ -209,6 +209,14 @@ const unsupported = {
       },
     ],
   },
+  "conflicting order inside an item list": [
+    order,
+    { itemListElement: [{ item: { ...order, price: "30.00" } }] },
+  ],
+  "conflicting order below five levels": [
+    order,
+    [[[[[{ ...order, price: "30.00" }]]]]],
+  ],
   "duplicate records": [order, order],
   "redefined schema context": {
     ...order,

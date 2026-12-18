@@ -334,27 +334,43 @@ export async function readEvidenceDocument(
 
       const orders: Record<string, unknown>[] = [];
       let budget = 100_000;
-      const collect = (node: unknown, context: boolean, depth: number) => {
-        if (depth > 5) return;
-        if (Array.isArray(node)) {
-          for (const item of node) collect(item, context, depth + 1);
-          return;
+      // A competing Order anywhere in the bounded document vetoes a
+      // receipt. Only the original document, graph and main entity can
+      // supply one. Walk iteratively so depth never hides a conflict.
+      const collect = (root: unknown) => {
+        const pending = [{ node: root, context: false, eligible: true }];
+        while (pending.length) {
+          const { node, context, eligible } = pending.pop()!;
+          if (Array.isArray(node)) {
+            for (const item of node)
+              pending.push({ node: item, context, eligible });
+            continue;
+          }
+          const value = record(node);
+          if (!value) continue;
+          const trustedContext = Object.hasOwn(value, "@context")
+            ? schemaContext(value["@context"])
+            : context;
+          const types: unknown[] = Array.isArray(value["@type"])
+            ? value["@type"]
+            : [value["@type"]];
+          if (
+            types.some((type) => isType(type, "Order")) &&
+            value.orderNumber === orderNumber
+          )
+            orders.push(
+              eligible && trustedContext && types.length === 1 ? value : {},
+            );
+          for (const [key, child] of Object.entries(value)) {
+            if (child && typeof child === "object")
+              pending.push({
+                node: child,
+                context: trustedContext,
+                eligible:
+                  eligible && (key === "@graph" || key === "mainEntity"),
+              });
+          }
         }
-        const value = record(node);
-        if (!value) return;
-        const trustedContext = Object.hasOwn(value, "@context")
-          ? schemaContext(value["@context"])
-          : context;
-        const types: unknown[] = Array.isArray(value["@type"])
-          ? value["@type"]
-          : [value["@type"]];
-        if (
-          types.some((type) => isType(type, "Order")) &&
-          value.orderNumber === orderNumber
-        )
-          orders.push(trustedContext && types.length === 1 ? value : {});
-        collect(value["@graph"], trustedContext, depth + 1);
-        collect(value.mainEntity, trustedContext, depth + 1);
       };
       for (const script of document.querySelectorAll(
         'script[type="application/ld+json"]',
@@ -365,7 +381,7 @@ export async function readEvidenceDocument(
         budget -= source.length;
         if (budget < 0) return;
         try {
-          collect(JSON.parse(source), false, 0);
+          collect(JSON.parse(source));
         } catch {
           return;
         }
@@ -514,33 +530,48 @@ export async function readEvidenceDocument(
     const printedNumber =
       /^(order|purchase)\s+(?:(?:number|id)\s*:?\s+)?#?([a-z0-9][a-z0-9_.-]{0,63})$/iu;
     const cardSelector =
-      'article,li,tr,[role="row"],[role="article"],[role="listitem"]';
+      '[itemscope][itemtype="https://schema.org/Order"],article,li,tr,[role="row"],[role="article"],[role="listitem"]';
     const mentionsTarget = (value: string) =>
       value.split(/[^a-z0-9_.-]+/iu).includes(orderNumber);
     // Scope the read to one visible history landmark. A matching link
     // elsewhere on the account page cannot corroborate this history.
-    const regions = new Set<Element>();
-    for (const heading of document.querySelectorAll(
-      'h1,h2,h3,[role="heading"]',
-    )) {
-      if (
-        !(heading instanceof HTMLElement) ||
-        !show(heading) ||
-        heading.closest(hidden) ||
-        heading.closest(
-          'aside,footer,nav,form,dialog,[role="dialog"],[role="navigation"],[role="complementary"]',
-        ) ||
-        !/^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
-          heading.innerText.trim(),
-        ) ||
-        !printedTextVisible(heading)
-      )
-        continue;
-      const region =
-        heading.closest('main,[role="main"],section,[role="region"]') ??
-        heading.closest("div");
-      if (region) regions.add(region);
-    }
+    const historyRegion = () => {
+      const regions = new Set<Element>();
+      for (const heading of document.querySelectorAll(
+        'h1,h2,h3,[role="heading"]',
+      )) {
+        if (
+          !(heading instanceof HTMLElement) ||
+          !show(heading) ||
+          heading.closest(hidden) ||
+          heading.closest(
+            'aside,footer,nav,form,dialog,[role="dialog"],[role="navigation"],[role="complementary"]',
+          ) ||
+          !/^(?:(?:my|your) )?(?:purchase history|order history|orders|purchases)$/iu.test(
+            heading.innerText.trim(),
+          ) ||
+          !printedTextVisible(heading)
+        )
+          continue;
+        const region =
+          heading.closest('main,[role="main"],section,[role="region"]') ??
+          heading.closest("div");
+        if (region) regions.add(region);
+      }
+      // A member-enrolled index can also identify itself structurally.
+      // Never infer a miss or a next page from an unlabelled list.
+      const structuredOnly = regions.size === 0;
+      const listSelector =
+        '[itemscope][itemtype="https://schema.org/ItemList"]';
+      if (structuredOnly && target.history) {
+        for (const list of document.querySelectorAll("main,[role=main]")) {
+          if (list.matches(listSelector) && show(list) && !list.closest(hidden))
+            regions.add(list);
+        }
+      }
+      return { regions, structuredOnly, listSelector };
+    };
+    const { regions, structuredOnly, listSelector } = historyRegion();
     const [main] = regions;
     if (!main || regions.size !== 1)
       return { kind: "refused", reason: "unavailable" };
@@ -658,6 +689,10 @@ export async function readEvidenceDocument(
     // Local proof only. Never visit a link or transmit its parameters.
     // Match a single explicit order key. An action, duplicate alias or
     // redirect parameter cannot establish the order even on a known route.
+    const detailDestination = (url: URL) =>
+      !/(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
+        url.pathname,
+      );
     const detailReference = (link: HTMLAnchorElement) => {
       const url = URL.parse(link.href);
       if (!url || url.username || url.password || url.hash || url.port) return;
@@ -670,12 +705,7 @@ export async function readEvidenceDocument(
       if (!legacyReference && url.origin !== expected.origin) return;
       const visible = link.innerText.trim();
       const label = (link.getAttribute("aria-label") || visible).trim();
-      if (
-        /(?:return|reorder|cancel|delete|refund|remove|checkout|redirect|paynow|buy|cart|login|signout)/iu.test(
-          url.pathname,
-        )
-      )
-        return;
+      if (!detailDestination(url)) return;
       const card = link.closest(cardSelector);
       const heading = card ? headings.get(card) : undefined;
       if (heading === null) return;
@@ -720,6 +750,57 @@ export async function readEvidenceDocument(
       }
       return heading && heading[2] !== reference ? undefined : reference;
     };
+    // Require two independent representations in the same Order. The
+    // reference is never followed, uploaded or used to grant navigation.
+    const structuredOrder = (main: Element): DomRead | undefined => {
+      if (!main.matches(listSelector)) return;
+      const fields = [
+        ...main.querySelectorAll<HTMLElement>('[itemprop~="orderNumber"]'),
+      ].filter((field) => field.textContent?.trim() === orderNumber);
+      if (fields.length) {
+        const field = fields[0]!;
+        const row = field.closest("[itemscope]");
+        const link = field.closest("a");
+        const address = link && URL.parse(link.href);
+        const heading = row ? headings.get(row) : undefined;
+        if (
+          fields.length !== 1 ||
+          !(field instanceof HTMLElement) ||
+          !row?.matches(
+            '[itemprop~="itemListElement"][itemtype="https://schema.org/Order"]',
+          ) ||
+          row.parentElement?.closest("[itemscope]") !== main ||
+          heading === null ||
+          (heading && heading[2] !== orderNumber) ||
+          row.querySelectorAll("a[href]").length !== 1 ||
+          row.querySelectorAll('[itemprop~="orderNumber"]').length !== 1 ||
+          row.querySelectorAll('[itemprop~="url"]').length !== 1 ||
+          field.closest(
+            'aside,nav,footer,dialog,[role="dialog"],[role="complementary"],[itemref]',
+          ) ||
+          !activeMarker(field) ||
+          field.innerText.trim() !== orderNumber ||
+          !link ||
+          !links.includes(link) ||
+          !row.contains(link) ||
+          !link.matches('[itemprop~="url"]') ||
+          !address ||
+          address.origin !== expected.origin ||
+          address.username ||
+          address.password ||
+          address.hash ||
+          address.search ||
+          address.pathname.includes("%") ||
+          address.pathname.split("/").at(-1) !== orderNumber ||
+          !detailDestination(address)
+        )
+          return { kind: "refused", reason: "unavailable" };
+        return foundOrder(main, true);
+      }
+    };
+    const proof = target.history && structuredOrder(main);
+    if (proof) return proof;
+    if (structuredOnly) return { kind: "refused", reason: "unavailable" };
     const orderLinks = links.flatMap((link) => {
       const reference = detailReference(link);
       return reference ? [{ reference, href: link.href }] : [];

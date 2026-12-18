@@ -446,3 +446,72 @@ for (const origin of [
     },
   );
 }
+
+for (const host of ["www.amazon.com", "www.ebay.com", "atelier.example"]) {
+  test(
+    "structured order list verifies an exact printed identifier on " + host,
+    async ({ page }) => {
+      const origin = "https://" + host;
+      const url = origin + "/achats";
+      await page.route("**/*", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body:
+            nav +
+            '<main itemscope itemtype="https://schema.org/ItemList"><h1>Mes achats</h1></main>',
+        }),
+      );
+      await page.goto(url);
+      const identity = await digest(origin);
+      const target = {
+        kind: "missing_order",
+        orderNumber: "SO-4567",
+        accountIdentityDigest: identity,
+        page: 1,
+        history: { origin, key: await sha256Hex(url) },
+        vendorAccount: "VACCT-2ABC",
+      };
+      const row =
+        '<div itemprop="itemListElement" itemscope itemtype="https://schema.org/Order"><a itemprop="url" href="/achats/SO-4567"><span itemprop="orderNumber">SO-4567</span></a></div>';
+      const read = async (markup: string) => {
+        await page.locator("main").evaluate((node, value) => {
+          node.innerHTML = value;
+        }, markup);
+        return page.evaluate(
+          `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},${JSON.stringify(target)})`,
+        );
+      };
+      expect(await read(row)).toEqual({
+        kind: "order",
+        identity,
+        orderFound: true,
+        nextPageUrl: null,
+      });
+      for (const bad of [
+        row + row,
+        row.replace("<a ", "<h2>Order #SO-4568</h2><a "),
+        row.replace(
+          "</div>",
+          '<a href="/achats/SO-4568">View details</a></div>',
+        ),
+        row.replace("/achats/", "/%63ancel/"),
+        row.replace("SO-4567", "SO-45670"),
+        row.replace("/achats/", "https://other.example/"),
+        row.replace("<span", '<span style="opacity:0"'),
+        row.replace("orderNumber", "sku"),
+        row.replace("itemListElement", "seller"),
+        row.replace("<a ", '<a aria-disabled="true" '),
+        row.replace("/achats/", "/cancel/"),
+        row.replace("<span", "<span itemscope"),
+        row.replace(
+          "</div>",
+          '<span itemprop="orderNumber">SO-4568</span></div>',
+        ),
+        "<aside>" + row + "</aside>",
+        row + '<div aria-busy="true">...</div>',
+      ]) {
+        expect(await read(bad), bad).toMatchObject({ kind: "refused" });
+      }
+    },
+  );
+}

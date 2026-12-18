@@ -118,6 +118,12 @@ the number printed on the link or in a heading on the same card or table
 row. If the row gives conflicting numbers or competing detail links,
 Capture leaves that match unresolved. It does not open the detail link.
 
+On an enrolled page, a store can also identify its main list with Schema.org
+`ItemList` and `Order` markup. Capture can verify an order without an English
+list heading when its printed `orderNumber` appears inside the only link
+in that row and matches the last segment of the same-origin URL. Without
+a recognized heading, Capture leaves a missing match unresolved.
+
 **Pause checks** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
