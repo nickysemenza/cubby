@@ -7,13 +7,6 @@ const loadRuntime = await deferredImport(
   async () => (runtime ??= await import("./core-runtime")),
 );
 
-/** An async export that loads the runtime on its first call. */
-const deferred = <Name extends keyof typeof Runtime>(name: Name) =>
-  (async (...args: never[]) =>
-    ((await loadRuntime())[name] as (...args: never[]) => unknown)(
-      ...args,
-    )) as unknown as (typeof Runtime)[Name];
-
 /** Opens the fixture database that `getFixtureDb()` returns. */
 export const openFixtureDb = async () => (await loadRuntime()).getFixtureDb();
 
@@ -23,13 +16,25 @@ export function getFixtureDb(): ReturnType<typeof Runtime.getFixtureDb> {
 }
 
 export const closeFixtureDb = async () => runtime?.closeFixtureDb();
-export const fixtureUserId = deferred("fixtureUserId");
-export const createEvidenceHarnessContext = deferred(
-  "createEvidenceHarnessContext",
-);
-export const createFixture = deferred("createFixture");
-export const fixtureKernelContext = deferred("fixtureKernelContext");
-export const createEntityFixture = deferred("createEntityFixture");
-export const createEntityFixtures = deferred("createEntityFixtures");
-export const createFixtureGraph = deferred("createFixtureGraph");
-export const ensureMemberParty = deferred("ensureMemberParty");
+export const fixtureUserId: typeof Runtime.fixtureUserId = async (...args) =>
+  (await loadRuntime()).fixtureUserId(...args);
+export const createEvidenceHarnessContext: typeof Runtime.createEvidenceHarnessContext =
+  async (...args) =>
+    (await loadRuntime()).createEvidenceHarnessContext(...args);
+export const createFixture: typeof Runtime.createFixture = async (...args) =>
+  (await loadRuntime()).createFixture(...args);
+export const fixtureKernelContext: typeof Runtime.fixtureKernelContext = async (
+  ...args
+) => (await loadRuntime()).fixtureKernelContext(...args);
+export const createEntityFixture: typeof Runtime.createEntityFixture = async (
+  ...args
+) => (await loadRuntime()).createEntityFixture(...args);
+export const createEntityFixtures: typeof Runtime.createEntityFixtures = async (
+  ...args
+) => (await loadRuntime()).createEntityFixtures(...args);
+export const createFixtureGraph: typeof Runtime.createFixtureGraph = async (
+  ...args
+) => (await loadRuntime()).createFixtureGraph(...args);
+export const ensureMemberParty: typeof Runtime.ensureMemberParty = async (
+  ...args
+) => (await loadRuntime()).ensureMemberParty(...args);

@@ -22,6 +22,7 @@ import {
   NAVIGATION_PHASES_ANNOTATION,
 } from "./navigation-timing";
 import { dispatchesOperation, operationResult } from "./dispatch-wire";
+import { deferredImport } from "./deferred-import";
 
 /** A bulk verb: on the selection bar, or under its More menu past the first three. */
 export async function clickBulkAction(page: Page, name: string) {
@@ -77,14 +78,9 @@ export function uniqueName(testInfo: TestInfo, label: string): string {
   return `${label} ${token}`;
 }
 
-const loadFaker = () => import("#web/tooling/factories/faker.ts");
-const eagerFaker =
-  process.env.TEST_WORKER_INDEX !== undefined ||
-  process.argv.some(
-    (arg) => arg === "--only-changed" || arg.startsWith("--only-changed="),
-  )
-    ? await loadFaker()
-    : undefined;
+const fakerModule = await deferredImport(
+  () => import("#web/tooling/factories/faker.ts"),
+);
 
 const testFakers = new WeakMap<TestInfo, Promise<Faker>>();
 /**
@@ -93,26 +89,18 @@ const testFakers = new WeakMap<TestInfo, Promise<Faker>>();
  * successive draws differ. The seed is recorded as a `faker-seed` annotation,
  * which the HTML report shows beside a failure.
  */
-export async function e2eFaker(): Promise<Faker> {
+export function e2eFaker(): Promise<Faker> {
   const info = test.info();
-  let pending = testFakers.get(info);
-  if (!pending) {
-    pending = (eagerFaker ? Promise.resolve(eagerFaker) : loadFaker())
-      .then(({ fakerFromSeed }) => {
-        const seed = hashSeed(info.project.name, ...info.titlePath);
-        info.annotations.push({
-          type: FAKER_SEED_ANNOTATION,
-          description: String(seed),
-        });
-        return fakerFromSeed(seed);
-      })
-      .catch((error: unknown) => {
-        testFakers.delete(info);
-        throw error;
-      });
-    testFakers.set(info, pending);
-  }
-  return pending;
+  const existing = testFakers.get(info);
+  if (existing) return existing;
+  const seed = hashSeed(info.project.name, ...info.titlePath);
+  info.annotations.push({
+    type: FAKER_SEED_ANNOTATION,
+    description: String(seed),
+  });
+  const faker = fakerModule().then(({ fakerFromSeed }) => fakerFromSeed(seed));
+  testFakers.set(info, faker);
+  return faker;
 }
 
 /** Read an expense through the public API, for `expect.poll` after a UI write. */
