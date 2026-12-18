@@ -2,7 +2,7 @@
 // worker-environment.d.ts reaches this file through worker-bindings.ts, and
 // tsc re-checks the whole program after an edit to anything it reaches
 // (`git show 18f8bd430:docs/reports/local-check-performance.md`).
-import type { CalendarFeedInspection } from "@cubby/schemas/calendar";
+import type { CalendarFeedInspection } from "@cubby/schemas/calendar-feed-inspection";
 import type { UserId } from "@cubby/schemas/identifiers";
 
 export type IcsFeed = "meals" | "tasks" | "all" | "garden";

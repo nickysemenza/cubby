@@ -779,7 +779,15 @@ export const renderEntityMetadataArtifacts = (
       ],
     }),
     artifact("packages/schemas/src/generated/entity-roster.gen.ts", {
-      imports: [typeImport(["EntityRosterData"])],
+      // A leaf type: `identifiers.ts` reads this roster, and the full
+      // metadata types would pull the entity manifest into every importer.
+      imports: [
+        {
+          from: "../entity-roster-types",
+          names: ["EntityRosterData"],
+          typeOnly: true,
+        },
+      ],
       consts: [
         { name: "entityMetadataDependencies", value: metadataDependencies },
         {

@@ -1,7 +1,7 @@
 import { recordEmojiInput } from "@cubby/schemas/emoji";
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
-import type { EntityRosterData } from "@cubby/schemas/entity-metadata-types";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import type { EntityRosterData } from "@cubby/schemas/entity-roster-types";
 import { cn } from "cn";
 import { z } from "zod";
 

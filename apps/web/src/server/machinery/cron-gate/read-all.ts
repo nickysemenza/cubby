@@ -1,4 +1,4 @@
-import type { CalendarFeedInspection } from "@cubby/schemas/calendar";
+import type { CalendarFeedInspection } from "@cubby/schemas/calendar-feed-inspection";
 import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
