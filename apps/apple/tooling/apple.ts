@@ -1,9 +1,10 @@
 // `pnpm apple <command>` — one entry point for the three Apple products under
 // apps/apple: the `cubby` CLI harness (SwiftPM executable), the macOS app, and
 // the iOS app on a paired iPhone or a simulator. Each command runs the
-// prerequisite generators (the cubby-ffi xcframework is Nx-cached by Rust
-// content, so a fresh worktree restores it; xcodegen skips when its spec cache
-// matches) so a fresh clone works with a single command. Every step prints its
+// prerequisite generators (the cubby-ffi xcframework rebuilds only when its
+// Rust fingerprint changes, and every worktree shares one Cargo target
+// directory; xcodegen skips when its spec cache matches) so a fresh clone
+// works with a single command. Every step prints its
 // wall-clock time so a regression in one of them is visible.
 //
 //   pnpm apple cli <args…>   build the CLI incrementally and run it
@@ -153,10 +154,10 @@ const run = (
 const capture = (program: string, arguments_: readonly string[]): string =>
   captureSyncChecked(program, arguments_, ROOT);
 
-// Always the full three-slice xcframework: it is one Nx cache entry shared by
-// every command and every worktree, where a one-slice build would be a
-// separate entry that the next mac/sim/ios launch cannot reuse. Run
-// build-rust.sh directly for one-slice iteration.
+// Always the full three-slice xcframework: one fingerprint shared by every
+// command, where a one-slice build would change the marker and make the next
+// mac/sim/ios launch rebuild. Run build-rust.sh directly for one-slice
+// iteration.
 const ensureFfi = () =>
   run("node", [join(ROOT, "tools/ensure.ts"), "apple-ffi"]);
 

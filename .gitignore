@@ -53,7 +53,6 @@ tsconfig.vitest-temp.json
 node_modules/
 /test-results/
 /playwright-report/
-/blob-report/
 /playwright/.cache/
 /playwright/.auth/
 
@@ -81,7 +80,9 @@ lcov.info
 # Vitest browser-mode (`preview` project) failure screenshots/traces.
 .vitest/
 
-# Nx project graph and local task metadata
+# Vite Task input fingerprints and the private generation snapshot.
+/.cubby-tasks/
+# Ignore task metadata left by pre-cutover checkouts.
 .nx/
 
 # iOS/macOS native app (apps/apple/) build artifacts

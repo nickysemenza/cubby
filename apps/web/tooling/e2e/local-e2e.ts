@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 /**
  * Small native smoke by default; select affected domain lanes or --all for
  * extended acceptance. Lanes stay sequential. Each lane makes the built Worker
- * current through Nx, so the first builds and later lanes restore a cache hit.
+ * current through the task cache, so the first builds and later lanes hit it.
  */
 const webRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

@@ -1,28 +1,23 @@
 #!/usr/bin/env node
-// One artifact entrypoint; Nx owns cached generation/builds and restoration.
+// One artifact entrypoint for scripts and configs. The task graph
+// (tools/task-graph.ts) owns cached generation, builds and restoration; a
+// command running inside a task skips this, because the graph already ran the
+// task's prerequisites.
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts web | generate [--force] | wasm [--build|--fingerprint [artifact]] | capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
-function runNx(...args: string[]) {
-  // Enclosing Nx tasks declare their prerequisites; nested Nx is refused.
-  if (process.env.NX_TASK_TARGET_PROJECT !== undefined) return false;
-  let nx: string;
-  try {
-    nx = fileURLToPath(import.meta.resolve("nx/bin/nx.js"));
-  } catch {
-    throw new Error(
-      `cannot resolve nx; run \`pnpm install --frozen-lockfile\` before ${args.join(" ")}`,
-    );
-  }
-  execFileSync(process.execPath, [nx, ...args], {
-    cwd: ROOT,
-    stdio: "inherit",
-    env: { ...process.env, NX_DAEMON: "false" },
-  });
+  "Usage: ensure.ts web | generate [--force] | wasm [--build [artifact]|--fingerprint [artifact]|--validate] | capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
+
+function runTarget(name: string, force = false) {
+  if (process.env.CUBBY_TASK) return false;
+  execFileSync(
+    join(ROOT, "node_modules/.bin/vp"),
+    ["run", ...(force ? ["--no-cache"] : []), name],
+    { cwd: ROOT, stdio: "inherit" },
+  );
   return true;
 }
 
@@ -30,15 +25,22 @@ export function prepareWebArtifacts(
   marker?: "CUBBY_VITE_ENSURED" | "CUBBY_VITEST_ENSURED",
 ) {
   if (marker && process.env[marker] !== undefined) return;
-  if (
-    runNx("run-many", "--projects=cubby-checks", "--targets=wasm,generate") &&
-    marker
-  )
-    process.env[marker] = "1";
+  if (runTarget("prepare-web") && marker) process.env[marker] = "1";
 }
 
 if (import.meta.main) {
   const [target, mode, artifact, ...extra] = process.argv.slice(2);
+  if (target === "wasm" && mode === "--keys") {
+    const { wasmFingerprint } = await import("./wasm.ts");
+    mkdirSync(join(ROOT, ".cubby-tasks"), { recursive: true });
+    for (const artifact of ["capture-web", "wasm"]) {
+      const key = join(ROOT, ".cubby-tasks", artifact + ".key");
+      const temp = key + "." + process.pid;
+      writeFileSync(temp, wasmFingerprint(artifact));
+      renameSync(temp, key);
+    }
+    process.exit(0);
+  }
   const validMode =
     target === "generate"
       ? mode === undefined || mode === "--force"
@@ -48,32 +50,33 @@ if (import.meta.main) {
           target === "capture-web" ||
           target === "apple-ffi") &&
           [undefined, "--build", "--fingerprint"].includes(mode)) ||
+        (target === "wasm" && mode === "--validate") ||
         (target === "apple-ffi" && mode === "--bindgen-fingerprint");
   if (
     !validMode ||
     extra.length > 0 ||
-    (artifact !== undefined && (target !== "wasm" || mode === undefined))
+    (artifact !== undefined &&
+      (target !== "wasm" || mode === undefined || mode === "--validate"))
   )
     throw new Error(usage);
 
   if (target === "web") {
     prepareWebArtifacts();
   } else if (target === "generate") {
-    runNx(
-      "run",
-      "cubby-checks:generate",
-      ...(mode === "--force" ? ["--skip-nx-cache"] : []),
-    );
+    runTarget("contracts", mode === "--force");
   } else if (target === "wasm" || target === "capture-web") {
-    if (mode === undefined) runNx("run", `cubby-checks:${target}`);
+    if (mode === undefined) runTarget(target === "wasm" ? "modules" : target);
     else {
       const { prepareWasm } = await import("./wasm.ts");
       prepareWasm(mode, artifact ?? target);
     }
   } else if (target === "safari-extension") {
-    runNx("run", "cubby-checks:safari-extension");
+    execFileSync("pnpm", ["run", "safari-extension"], {
+      cwd: ROOT,
+      stdio: "inherit",
+    });
   } else {
     const { prepareAppleFfi } = await import("./apple-ffi.ts");
-    prepareAppleFfi(mode, () => runNx("run", "cubby-checks:apple-ffi"));
+    prepareAppleFfi(mode);
   }
 }

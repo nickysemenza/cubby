@@ -41,13 +41,12 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
      the `e2e-navigation-ms` annotation in the HTML report. */
   reportSlowTests: { max: 10, threshold: 60_000 },
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  /* The report job merges desktop blobs. Standalone runs need their own HTML. */
+  /* CI shards annotate failures and keep their traces in test-results;
+     unsharded CI runs (purchase import) keep an HTML report. */
   reporter: isCI
-    ? [
-        ["github"],
-        [process.env.CUBBY_E2E_SHARD ? "blob" : "html"],
-        ["./tests/e2e/support/e2e-harness-reporter.ts"],
-      ]
+    ? process.env.CUBBY_E2E_SHARD
+      ? [["github"], ["./tests/e2e/support/e2e-harness-reporter.ts"]]
+      : [["github"], ["html"], ["./tests/e2e/support/e2e-harness-reporter.ts"]]
     : // `line` so a failing pre-push or verify run says which test failed in the
       // terminal; the HTML report alone leaves the hook's output blank.
       [["line"], ["html"], ["./tests/e2e/support/e2e-harness-reporter.ts"]],

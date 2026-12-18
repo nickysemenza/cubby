@@ -345,7 +345,8 @@ export const removeExtraArtifacts = (
     "apps/apple/Generated/**/*.swift",
   ]);
 
-export const CONTRACT_SNAPSHOT = ".nx/cubby/contracts.json";
+/** gen-contracts' cached output, published by generate (tools/task-graph.ts). */
+export const CONTRACT_SNAPSHOT = ".cubby-tasks/contracts.json";
 
 export const writeArtifacts = async (
   root: string,

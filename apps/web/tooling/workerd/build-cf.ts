@@ -177,9 +177,10 @@ async function buildCloudflare() {
 }
 
 /**
- * Make the built Worker current. Nx owns staleness: its build-cf key is the
- * build's content inputs, so a current build is a cache hit (restored or left
- * in place) and any input change rebuilds the complete client/Worker pair.
+ * Make the built Worker current. The build-cf task owns staleness: its key is
+ * the build's content inputs, so a current build is a cache hit (restored
+ * into cleared outputs) and any input change rebuilds the complete
+ * client/Worker pair.
  */
 export const buildWebWorker = (signal?: AbortSignal) =>
   runOrThrow("pnpm", ["run", "build"], {

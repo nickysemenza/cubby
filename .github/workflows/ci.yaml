@@ -35,18 +35,12 @@ permissions:
   pull-requests: read
 
 env:
-  # Fresh diagnostics bypass only the remote cache. Each runner's initially
-  # empty local cache retains fresh prerequisites for subsequent Nx calls.
-  NX_SKIP_REMOTE_CACHE: ${{ inputs.fresh && 'true' || 'false' }}
-  # Read by setup-node-with-deps, which connects Nx to the shared remote cache
-  # only when the token is present (a fork PR receives none) and it responds.
-  # The origin is public, not a secret: Actions withholds step outputs that
-  # contain a secret, which would drop the hosted report links.
-  NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
-  NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
+  # Cache reads are public. Only this repository's main and PR jobs can publish.
+  VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
+  VP_REMOTE_CACHE: ${{ inputs.fresh && 'off' || 'read' }}
 
 # Linux validation and web shards run every time and replay unchanged tasks
-# from Nx. Apple PRs and manual runs also use one Mac.
+# from Vite Task. Apple PRs and manual runs also use one Mac.
 # `CI passed` is the one required check (docs/adr/0020-cache-routed-ci.md).
 jobs:
   plan:
@@ -72,7 +66,7 @@ jobs:
             apple:
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
-              - 'tools/{ensure,apple-ffi,rust-fingerprint}.ts'
+              - 'tools/{task-graph,ensure,apple-ffi,rust-fingerprint}.ts'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
             rust:
@@ -84,11 +78,10 @@ jobs:
               - '{.rustfmt,rustfmt,.clippy,clippy}.toml'
               - 'packages/schemas/golden-vectors/**'
               - '.github/workflows/ci.yaml'
-              # Nx configuration and ignore files change every task's key.
-              - '{nx.json,.gitignore,.nxignore}'
+              - '{vite.config.ts,.gitignore,tools/task-graph.ts}'
             chrome:
               - 'tools/{ensure,wasm,rust-fingerprint}.ts'
-              - 'project.json'
+              - '{vite.config.ts,tools/task-graph.ts}'
               - 'Cargo.{toml,lock}'
               - 'rust-toolchain.toml'
               - 'apps/chrome/**'
@@ -127,7 +120,7 @@ jobs:
         id: generated
         if: *run-apple
         run: |
-          pnpm exec nx run-many --projects=cubby-checks --targets=generate,safari-extension --outputStyle=stream
+          pnpm exec vp run contracts && pnpm run safari-extension
           node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Upload Apple generated inputs
         if: *run-apple
@@ -142,10 +135,14 @@ jobs:
             apps/apple/App/SafariExtension/dist
 
   validation:
+    permissions: &cache-writer
+      contents: read
+      id-token: write
     name: Validation and docs
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      VP_REMOTE_CACHE: &publish-cache ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'read-write' || inputs.fresh && 'off' || 'read' }}
       NODE_OPTIONS: "--max-old-space-size=4096"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -153,13 +150,8 @@ jobs:
         uses: ./.github/actions/setup-node-with-deps
         with:
           wasm: toolchain
-      # Nx runs independent checks after failures and shares prerequisites.
       - name: Validate workspace
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: >-
-          pnpm exec nx run-many --projects=cubby-checks,apple
-          --targets=generate,design-tokens,types,lint,knip,bindings,format
-          --parallel=2 --outputStyle=stream
+        run: pnpm check && pnpm --filter @cubby/web types:check && bash apps/apple/tooling/apple-check.sh lint
       - name: Check generated Apple directories
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: node apps/apple/tooling/apple-release.ts hash-generated
@@ -192,6 +184,7 @@ jobs:
 
   # Each GitHub test shard owns a fresh PostgreSQL service.
   lanes:
+    permissions: *cache-writer
     name: ${{ matrix.suite }} (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -217,7 +210,8 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 2s --health-timeout 5s
           --health-retries 10 --health-start-period 3s
-    env: &web-lane-env
+    env:
+      VP_REMOTE_CACHE: *publish-cache
       CUBBY_TEST_DATABASE_URL: postgresql://postgres:password@127.0.0.1:5432/postgres
       NODE_OPTIONS: "--max-old-space-size=4096"
       BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
@@ -231,49 +225,85 @@ jobs:
       - name: Setup Chromium
         if: matrix.suite == 'Playwright' || matrix.shard == 4
         uses: ./.github/actions/setup-playwright
-      # e2e already depends on build-cf. Only fresh-tests needs to restore
-      # the build before disabling remote cache for the test graph.
-      - name: Restore web build for fresh tests
-        if: ${{ matrix.suite == 'Playwright' && inputs.fresh-tests && !inputs.fresh }}
-        run: pnpm exec nx run @cubby/web:build-cf --outputStyle=stream
+      # Keep reusable prerequisites in the local cache before bypassing remote test results.
+      - name: Restore prerequisites for fresh tests
+        if: ${{ inputs.fresh-tests && !inputs.fresh }}
+        run: pnpm exec vp run ${{ matrix.suite == 'Playwright' && 'build-cf' || 'prepare-web' }}
       - name: Run Vitest shard
         if: ${{ matrix.suite == 'Vitest' }}
         env:
-          NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
+          VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
           CUBBY_VITEST_SHARD: ${{ matrix.shard != 4 && format('{0}/3', matrix.shard) || '' }}
-        run: pnpm exec nx run @cubby/web:vitest-ci:${{ matrix.shard == 4 && 'browser' || 'integration' }} --outputStyle=stream
-      - name: Upload Vitest blob and attachments
-        if: ${{ !cancelled() && matrix.suite == 'Vitest' }}
+        run: pnpm exec vp run vitest-${{ matrix.shard == 4 && 'browser' || 'integration' }}
+      - name: Upload Vitest failure diagnostics
+        if: failure() && matrix.suite == 'Vitest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vitest-blob-${{ github.sha }}-${{ matrix.shard }}
-          # One directory: a recursive glob over apps/web walks node_modules
-          # and held every shard's critical path for ~18s.
-          path: apps/web/.vitest/
+          name: vitest-failures-${{ matrix.shard }}
+          path: |
+            apps/web/.vitest-results.json
+            apps/web/.vitest/screenshots/
+            apps/web/.vitest/attachments/
           include-hidden-files: true
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 7
       - name: Run Playwright shard
         if: ${{ matrix.suite == 'Playwright' }}
         env:
-          NX_SKIP_REMOTE_CACHE: ${{ (inputs.fresh || inputs.fresh-tests) && 'true' || 'false' }}
+          VP_REMOTE_CACHE: ${{ inputs.fresh-tests && 'off' || env.VP_REMOTE_CACHE }}
           CUBBY_E2E_SHARD: ${{ matrix.shard }}/4
-        run: pnpm exec nx run @cubby/web:e2e --outputStyle=stream
-      # The blob carries traces; Test report merges every shard into one report.
-      - name: Upload Playwright blob
+        run: pnpm exec vp run e2e
+      # Temporary proof for the cutover PR. Compare all producers with a clean reader.
+      - name: Record build content
         if: ${{ !cancelled() && matrix.suite == 'Playwright' }}
+        run: |
+          find apps/web/.cloudflare/{output,sourcemaps} -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
+      - name: Upload Playwright failure traces
+        if: failure() && matrix.suite == 'Playwright'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-blob-${{ github.sha }}-desktop-${{ matrix.shard }}
-          path: apps/web/blob-report/
+          name: playwright-traces-${{ matrix.shard }}
+          path: apps/web/test-results/**/trace.zip
           if-no-files-found: ignore
           retention-days: 7
       # Keeps its own result even after the shard's tests fail.
       - name: Database schema check
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.suite == 'Vitest' && matrix.shard == 2 }}
-        run: pnpm exec nx run @cubby/web:db-check --outputStyle=stream
+        run: pnpm --dir apps/web db:check
+
+  cache-proof:
+    name: Restore Worker on a clean deployment runner
+    needs: lanes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      NODE_OPTIONS: "--max-old-space-size=4096"
+      VP_REMOTE_CACHE: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-node-with-deps
+        with:
+          wasm: toolchain
+          ignore-scripts: "true"
+          workspace-filter: "cubby @cubby/web..."
+      - name: Restore exactly what deploy consumes without any production credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e apps/web/.cloudflare/output
+          pnpm exec vp run build-cf |& tee "$RUNNER_TEMP/build.log"
+          test -s apps/web/.cloudflare/output/v1/config.json
+          find apps/web/.cloudflare/{output,sourcemaps} -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum
+          test -n "$(find apps/web/.cloudflare/sourcemaps -name '*.map' -print -quit)"
+          grep -Ei 'build(:cf|-cf).*remote cache hit' "$RUNNER_TEMP/build.log"
 
   chrome:
+    permissions: *cache-writer
+    env:
+      VP_REMOTE_CACHE: *publish-cache
     name: Chrome capture
     needs: plan
     if: needs.plan.outputs.chrome == 'true'
@@ -288,7 +318,7 @@ jobs:
       - run: pnpm --dir apps/chrome test:ci
       # Verify the Safari extension web bundle on Linux without waking a macOS runner.
       - name: Build Safari extension bundle
-        run: pnpm exec nx run cubby-checks:safari-extension --outputStyle=stream
+        run: pnpm run safari-extension
 
   rust:
     name: Rust
@@ -309,11 +339,10 @@ jobs:
         with:
           workspaces: ". -> target"
           # Root workspace profiles are not part of rust-cache's member manifest hash.
-          # Retire immutable empty entries saved when Nx replayed Rust checks.
           prefix-key: rust-gate-v3
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: false
-      - run: pnpm exec nx run cubby-rust:rust --outputStyle=stream
+      - run: sh crates/check.sh
 
   # PRs run package tests on macOS. Manual CI also compiles the iOS app,
   # extensions and test targets on the same runner.
@@ -332,7 +361,7 @@ jobs:
         with:
           name: apple-generated
           path: apps/apple
-      # The Apple check scripts use only Node builtins, so macOS skips pnpm install.
+      # Only a PR framework cache miss needs workspace dependencies.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -388,96 +417,6 @@ jobs:
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple,' || '' }}
 
-  # Informative: merges every Vitest and Playwright shard into one published
-  # report. Outside `CI passed`, so merging never delays or fails the gate.
-  report:
-    name: Test report
-    permissions:
-      contents: read
-      actions: read
-    needs: lanes
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Merging reads blobs and the Vitest config's project names only;
-      # generated contracts are never loaded.
-      - uses: ./.github/actions/setup-node-with-deps
-        with:
-          ignore-scripts: "true"
-          workspace-filter: "@cubby/web..."
-      - name: Download Vitest blobs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: vitest-blob-${{ github.sha }}-*
-          path: apps/web/.vitest
-          merge-multiple: true
-      - name: Download Playwright blobs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: playwright-blob-${{ github.sha }}-desktop-*
-          path: apps/web/all-blob-reports
-          merge-multiple: true
-      # Each merge exits nonzero when the merged results contain failures,
-      # after writing its report. The integration projects must be enabled
-      # for their blobs to resolve; the github-actions reporter writes the
-      # Vitest job summary.
-      - name: Merge Vitest reports
-        continue-on-error: true
-        working-directory: apps/web
-        env:
-          CUBBY_VITEST_ENSURED: "1"
-          CUBBY_TEST_INTEGRATION: "1"
-        run: pnpm exec vp test --merge-reports --reporter=html --reporter=github-actions
-      - name: Merge Playwright reports
-        continue-on-error: true
-        working-directory: apps/web
-        run: pnpm exec playwright merge-reports --reporter html ./all-blob-reports
-      # The Nx cache Worker serves the published report publicly
-      # (apps/nx-cache); the artifact is the fallback for fork PRs.
-      - name: Assemble report
-        working-directory: apps/web
-        run: |
-          mkdir -p test-report
-          [ ! -f .vitest/index.html ] || { rm -rf .vitest/blob; mv .vitest test-report/vitest; }
-          [ ! -f playwright-report/index.html ] || mv playwright-report test-report/playwright
-          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Cubby test report</title>' \
-            '<ul><li><a href="vitest/">Vitest</a></li><li><a href="playwright/">Playwright</a></li></ul>' \
-            > test-report/index.html
-      - name: Publish report
-        id: hosted
-        continue-on-error: true
-        working-directory: apps/web
-        run: node tooling/ci-report/publish.ts test-report
-      - name: Upload report
-        id: artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-report-${{ github.sha }}
-          path: apps/web/test-report/
-          include-hidden-files: true
-          retention-days: 14
-      - name: Link report
-        env:
-          URL: ${{ steps.hosted.outputs.url || steps.artifact.outputs.artifact-url }}
-        run: echo "**Test report:** $URL" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Summarize shard timings
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
-            jq -r '
-              def seconds: (.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601);
-              ["Shard", "Queue (s)", "Job (s)", "Test step incl. prerequisites (s)"],
-              ["---", "---:", "---:", "---:"],
-              (.jobs | sort_by(.name)[] | select(.name | test("^(Vitest|Playwright) ")) |
-                [.name, ((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)), seconds,
-                 (.steps[] | select(.name | test("^Run (Vitest|Playwright) shard$")) | select(.conclusion != "skipped") | seconds)])
-              | @tsv' | tr '\t' '|' >> "$GITHUB_STEP_SUMMARY"
-
   # Informative only, outside `CI passed` and allowed to fail: the purchase
   # agent driven through the browser against a scripted model and gateway,
   # and on dispatch the live Email decisions. Both wait for the gate.
@@ -493,7 +432,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services: *test-databases
-    env: *web-lane-env
+    env: &web-lane-env
+      CUBBY_TEST_DATABASE_URL: postgresql://postgres:password@127.0.0.1:5432/postgres
+      NODE_OPTIONS: "--max-old-space-size=4096"
+      BETTER_AUTH_SECRET: ci-secret-TbGFDRAbhlR8e3RaXsfHR9CQ7r4nIc9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/setup-node-with-deps
@@ -501,8 +443,7 @@ jobs:
           wasm: toolchain
       - uses: ./.github/actions/setup-playwright
       - name: Run Playwright purchase import tests
-        run: pnpm exec nx run @cubby/web:e2e-purchase-import --outputStyle=stream
-      # Outside Test report, so it keeps its own HTML report and traces.
+        run: pnpm exec vp run e2e-purchase-import
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

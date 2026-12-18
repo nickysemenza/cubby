@@ -159,26 +159,12 @@ runs:
         done
         if ((${#triples[@]})); then rustup target add "${triples[@]}"; fi
 
-    # A PR cannot see another PR's Actions cache. On a miss, let Nx reuse
-    # the same fingerprinted framework across branches. Archives stay isolated.
-    - name: Install Nx for PR framework reuse
-      if: steps.ffi-cache.outputs.cache-hit != 'true' && github.event_name == 'pull_request' && env.NX_CACHE_TOKEN != '' && env.NX_SELF_HOSTED_REMOTE_CACHE_SERVER == ''
-      uses: ./.github/actions/setup-node-with-deps
-      with:
-        workspace-filter: cubby
-        ignore-scripts: "true"
-
     - name: Build target-specific Apple FFI
       id: ffi-build
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        if [[ -x node_modules/.bin/nx ]]; then
-          node tools/ensure.ts apple-ffi
-        else
-          node tools/ensure.ts apple-ffi --build
-        fi
-        # An Nx cache replay never runs build-rust.sh, so no generator exists.
+        node tools/ensure.ts apple-ffi --build
         if [[ -x "$CUBBY_UNIFFI_BINDGEN" ]]; then
           echo "bindgen-ready=true" >> "$GITHUB_OUTPUT"
         fi

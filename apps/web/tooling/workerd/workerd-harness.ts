@@ -181,7 +181,7 @@ async function compiledWebWorkerConfig(
 ) {
   const compiled = await builtWorkerTestConfig(webRoot).catch((error) => {
     throw new Error(
-      "Build the web Cloudflare bundle before starting workerd (pnpm exec nx run @cubby/web:build-cf)",
+      "Build the web Cloudflare bundle before starting workerd (pnpm exec vp run build-cf)",
       { cause: error },
     );
   });

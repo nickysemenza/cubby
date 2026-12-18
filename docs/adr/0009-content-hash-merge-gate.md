@@ -6,6 +6,8 @@ Apple host tests and simulator builds execute with compiler/artifact caches.
 ADR 0020 also owns which lanes start. The remaining content-hash merge gate
 continues to apply to cacheable checks.
 
+[ADR 0037](0037-vite-task.md) replaces Nx and changes cache access.
+
 ## Context
 
 GitHub Actions had to pass on the exact final PR head before merge. A typical

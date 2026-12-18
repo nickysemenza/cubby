@@ -1,6 +1,8 @@
 import { defineConfig } from "vite-plus";
 import type { DummyRuleMap } from "vite-plus/lint";
 
+import { tasks } from "./tools/task-graph.ts";
+
 const WEB_SERVER_TS = [
   "apps/web/src/server/**/*.ts",
   "apps/web/src/domains/*/server/**/*.ts",
@@ -238,6 +240,12 @@ const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
   "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
 
 export default defineConfig({
+  // Workflows set VP_REMOTE_CACHE_URL and VP_REMOTE_CACHE; local runs stay
+  // offline.
+  run: {
+    tasks,
+    cache: process.env.CUBBY_FRESH ? false : undefined,
+  },
   staged: {
     "*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}":
       "vp lint --fix --threads=2 --no-error-on-unmatched-pattern",

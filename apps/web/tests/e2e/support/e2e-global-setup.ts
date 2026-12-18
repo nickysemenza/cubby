@@ -19,10 +19,10 @@ async function globalSetup(): Promise<void> {
 
 /**
  * `pnpm test:e2e` sets `CUBBY_E2E_BUILD=1`: the first worker of the run makes
- * the built Worker current through Nx, so a run that selects no tests builds
- * nothing. Later and restarted workers reuse its outcome, including a failure.
- * CI and Nx browser targets build through `dependsOn` build-cf, and standalone
- * `playwright test` serves the existing build.
+ * the built Worker current through the build-cf task, so a run that selects no
+ * tests builds nothing. Later and restarted workers reuse its outcome,
+ * including a failure. CI and the browser tasks build through `dependsOn`
+ * build-cf, and standalone `playwright test` serves the existing build.
  */
 export async function buildWorkerForRun(): Promise<void> {
   const directory = process.env.CUBBY_TEST_DIRECTORY;

@@ -1,7 +1,7 @@
 /**
  * The run's deterministic shuffle seed. Vitest orders files with it, and tests
  * that sample a large case space draw their sample from it, so one seed
- * reproduces both. `project.json` keys the Nx test cache on the variable.
+ * reproduces both. tools/task-graph.ts keys the test task cache on the variable.
  */
 export function testShuffleSeed(): number {
   const seed = Number.parseInt(

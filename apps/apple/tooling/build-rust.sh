@@ -5,13 +5,12 @@
 # `binaryTarget(path:)`) and the `cubby_ffi.swift` shim. Both are gitignored.
 #
 # This script is the builder only. `tools/ensure.ts apple-ffi` is the entry
-# point: it keys an Nx-cached target (project.json `apple-ffi`) on the Rust
-# content fingerprint, so an unchanged tree — including a fresh worktree —
-# restores the xcframework and shim instead of running this. There is
+# point: it compares the Rust content fingerprint with the framework's
+# `.fingerprint` marker and runs this only when they differ. There is
 # deliberately no stamp or early exit here: a "nothing changed" guess that
-# disagreed with the fingerprint would let Nx cache a stale artifact for every
-# checkout, and cargo's own fingerprints already make a direct rerun a no-op
-# at the compile step (bindgen + -create-xcframework cost seconds).
+# disagreed with the fingerprint would keep a stale artifact, and cargo's own
+# fingerprints already make a direct rerun a no-op at the compile step
+# (bindgen + -create-xcframework cost seconds).
 #
 # Flags:
 #   --profile ci|release|dist   Default `release` (plain, fast inner-loop build).

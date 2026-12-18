@@ -22,8 +22,8 @@ permissions:
   actions: read
 
 env:
-  NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
-  NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
+  VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
+  VP_REMOTE_CACHE: read
   REF: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -49,7 +49,7 @@ jobs:
           wasm: toolchain
           workspace-filter: "cubby @cubby/web... @cubby/chrome..."
       - name: Prepare Swift and Safari inputs before the Apple cache lookup
-        run: pnpm exec nx run-many --projects=cubby-checks --targets=generate,safari-extension --outputStyle=stream
+        run: pnpm exec vp run contracts && pnpm run safari-extension
       - uses: ./.github/actions/setup-apple
         id: apple
         with:

@@ -95,10 +95,11 @@ for (const origin of captureOrigins)
   else if (new URL(origin).protocol !== "https:")
     throw new Error(`CUBBY_CAPTURE_ORIGINS: ${origin} is not https`);
 
-// Nx and release jobs prepare capture before bundling. Direct builds also
-// need to pick up local Rust edits, even when a previous binary exists.
+// Tasks (CUBBY_TASK, tools/task-graph.ts) and release jobs prepare capture
+// before bundling. Direct builds also need to pick up local Rust edits, even
+// when a previous binary exists.
 if (
-  !process.env.NX_TASK_TARGET_PROJECT &&
+  process.env.CUBBY_TASK === undefined &&
   (!process.env.CI ||
     CAPTURE_FILES.some((file) => !existsSync(join(captureWeb, file))))
 ) {

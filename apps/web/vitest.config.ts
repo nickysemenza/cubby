@@ -13,7 +13,7 @@ import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts"
 
 // Direct Vitest runs (including editor tests) and Knip load this config
 // independently. Prepare generated files and the @cubby/recipebridge WASM
-// before any test imports. Nx tasks declare these inputs
+// before any test imports. Tasks (tools/task-graph.ts) declare these inputs
 // as prerequisites. Vitest can evaluate this file more than once per run.
 try {
   prepareWebArtifacts("CUBBY_VITEST_ENSURED");
@@ -205,16 +205,14 @@ export default defineConfig({
     // enabling it. WASM initialization is not the material cost.
 
     // The default reporter covers terminal output; JSON preserves failed
-    // tests when output is truncated. CI also emits GitHub annotations and a
-    // blob per shard; the CI report job merges the blobs into one HTML report
-    // and writes the Vitest job summary.
+    // tests when output is truncated. CI also emits GitHub annotations; a
+    // failed shard uploads the JSON, screenshots and attachments.
     reporters:
       process.env.GITHUB_ACTIONS === "true"
         ? [
             "default",
             ["github-actions", { jobSummary: { enabled: false } }],
             ["json", { outputFile: ".vitest-results.json" }],
-            "blob",
           ]
         : ["default", ["json", { outputFile: ".vitest-results.json" }]],
     // Passing fixtures intentionally exercise error logging and transport
@@ -377,7 +375,7 @@ export default defineConfig({
                   headless: true,
                   provider: playwright(),
                   instances: [{ browser: "chromium" }],
-                  // Beside the blob, so CI uploads one directory per shard.
+                  // Beside the attachments a failed CI shard uploads.
                   screenshotDirectory: ".vitest/screenshots",
                 },
                 // Chromium launch + page navigation per file is slower than a
@@ -420,7 +418,6 @@ export default defineConfig({
               "apps/web/generator/**/*.test.ts",
               "apps/web/tooling/**/*.test.ts",
               "apps/apple/tooling/**/*.test.ts",
-              "apps/nx-cache/tests/*.test.mjs",
             ],
             exclude: [
               "**/node_modules/**",

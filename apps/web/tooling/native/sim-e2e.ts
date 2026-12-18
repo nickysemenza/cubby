@@ -43,7 +43,7 @@ if (rawFlags.includes("--help") || rawFlags.includes("-h")) {
   console.log(`pnpm test:e2e:sim -- [mode] [modifiers]
 
 Each run creates a fresh cubby_sim_<hex> database on ${DEV_DB_ADDRESS}, builds
-the web Worker through Nx (a cache hit when current), and drops the database
+the web Worker through the task cache (a hit when current), and drops the database
 after.
 
 Modes (one per run; no mode = search/detail smoke in the iOS simulator):
@@ -662,7 +662,7 @@ function nativeBuildMetadata() {
   return {
     build: {
       fingerprint,
-      // The Worker is Nx-built from the recorded checkout.
+      // The Worker comes from the recorded checkout.
       sourceFresh: nativeFresh,
       matchesSource: nativeFresh,
     },
@@ -1246,7 +1246,10 @@ async function main(): Promise<void> {
         nativeBuildSourceVersion = nativeSourceFingerprint({
           includeApp: true,
         });
-        await run("pnpm", ["exec", "nx", "run", "apple:simulator-build"]);
+        await run("bash", [
+          path.join(repoRoot, "apps/apple/tooling/apple-check.sh"),
+          "app",
+        ]);
         nativeBuildBinary = path.join(appPath, "Cubby");
         phases.push({
           name: "native-build",
