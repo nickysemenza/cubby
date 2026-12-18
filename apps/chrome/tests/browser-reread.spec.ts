@@ -708,6 +708,7 @@ test("local diagnostics count exact printed order references without restoring r
   });
   expect(debug.links).toEqual(ordinary.links);
   expect(ordinary).not.toHaveProperty("navigationDiagnostics");
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({ scope: 1 });
   expect(debug.navigationDiagnostics?.orderReferences).toEqual({
     printed: 2,
     selected: 1,
@@ -840,4 +841,139 @@ test("a labelled overlay pairs the order link with visible text only", async ({
   });
   expect(bundle.links.map((link) => link.text)).toEqual(["Synthetic kettle"]);
   expect(bundle.navigationDiagnostics?.orderReferences?.selected).toBe(1);
+});
+
+test("a crowded authorized history keeps all 25 paired sibling details alongside menu and pagination", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "www.store.example";
+  const url = `https://${host}/history`;
+  const menuHrefs = Array.from(
+    "abcdefghij",
+    (key) => `https://${host}/department/${key}`,
+  );
+  const pageHrefs = Array.from(
+    { length: 10 },
+    (_, i) => `https://${host}/history?page=${i + 2}`,
+  );
+  const orders = Array.from({ length: 25 }, (_, i) => {
+    const orderId = `SYN-${1001 + i}`;
+    const purchaseOrderId = `${200 + i}-${500 + i}`;
+    return {
+      orderId,
+      href: `https://orders.store.example/ord/show?orderId=${orderId}&purchaseOrderId=${purchaseOrderId}`,
+    };
+  });
+  const unrelatedLinks = Array.from(
+    { length: 15 },
+    (_, i) => `<a href="/catalog/item-${i + 1}">Featured item ${i + 1}</a>`,
+  ).join("");
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title>
+      <nav aria-label="Departments">${menuHrefs
+        .map(
+          (href, i) =>
+            `<a href="${new URL(href).pathname}">Category ${i + 1}</a>`,
+        )
+        .join("")}</nav>
+      <main>
+        <h1>Order history</h1>
+        <p>Orders placed</p>
+        <section aria-label="Featured">${unrelatedLinks}</section>
+        ${orders
+          .map(
+            ({ orderId, href }) =>
+              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a></article>`,
+          )
+          .join("")}
+      </main>
+      <nav aria-label="Pages">${pageHrefs
+        .map(
+          (href, i) =>
+            `<a href="${new URL(href).pathname}${new URL(href).search}"${i === 0 ? ' rel="next"' : ""}>Page ${i + 2}</a>`,
+        )
+        .join("")}</nav>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const links = result.observation.links;
+    const hrefs = links.map((link) => link.href);
+    const refByHref = new Map(links.map((link) => [link.href, link.ref]));
+
+    expect(links.length).toBeLessThanOrEqual(40);
+    expect(hrefs).toEqual(
+      expect.arrayContaining(orders.map((order) => order.href)),
+    );
+    expect(result.observation.visibleOrders).toEqual(
+      orders.map(({ orderId, href }) => ({
+        orderId,
+        linkRef: refByHref.get(href),
+      })),
+    );
+    expect(
+      hrefs.filter((href) => menuHrefs.includes(href)).length,
+    ).toBeGreaterThan(0);
+    expect(hrefs).toContain(pageHrefs[0]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("diagnostics separate unmatched sibling links without disclosing order IDs", async ({
+  page,
+}) => {
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <article>Order #SYN-1001 <a href="https://order.store.example/show?id=SYN-1001">Details</a></article>
+    <article>Order #SYN-1002 <a href="https://order.store.example/show?orderId=SYN-1003">Details</a></article>
+    <article>Order #SYN-1003 <a href="https://order.store.example/show?orderId=SYN-1003">Track parcel</a></article>
+    <p>Order #SYN-1004</p><a href="https://order.store.example/show?orderId=SYN-1004">Details</a>
+    </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({
+    query: 1,
+    mismatch: 1,
+    action: 1,
+    noLabel: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
+    /SYN|store|show/u,
+  );
+  expect(debug.links).toEqual([]);
+  expect(ordinary.links).toEqual(debug.links);
+  expect(ordinary.orderRows).toEqual([]);
+  expect(ordinary.navigationDiagnostics).toBeUndefined();
 });
