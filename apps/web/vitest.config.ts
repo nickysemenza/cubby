@@ -145,9 +145,8 @@ export default defineConfig({
   },
   resolve: { tsconfigPaths: true },
   test: {
-    // Reuse source/config-keyed transforms across focused local runs; skip
-    // writing ~160 MB of transform cache files on ephemeral CI runners.
-    fsModuleCache: !process.env.CI,
+    // Reuse source/config-keyed transforms across projects and focused runs; assertions still execute.
+    fsModuleCache: true,
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
 
@@ -326,10 +325,10 @@ export default defineConfig({
                     testTimeout: 20_000,
                     retry: serviceRetry,
                     isolate: false,
-                    // Cap Chromium browser pages so preview/capability runs reuse
-                    // one headless browser without thrashing layout/compositing.
-                    maxWorkers:
-                      name === "capability" ? Math.min(nodeMaxWorkers, 2) : 1,
+                    // Cap both Chromium browser projects to one worker so preview
+                    // runs do not launch `availableParallelism() - 1` headless
+                    // browsers at once or oversubscribe 4-vCPU CI alongside workers.
+                    maxWorkers: 1,
                     sequence: { groupOrder: name === "capability" ? 4 : 6 },
                   },
                 }) satisfies TestProjectConfiguration,
@@ -405,9 +404,9 @@ export default defineConfig({
             ],
             testTimeout: 30_000,
             hookTimeout: 30_000,
-            maxWorkers: Math.min(nodeMaxWorkers, 2),
-            // Reused workerd runners avoid cold boot per file while running
-            // alongside capability Chromium pages in the same sequence group.
+            fileParallelism: false,
+            // One reused workerd runner measured 9s against 21s with a fresh
+            // runner per file and avoids oversubscribing 4-vCPU CI alongside capability.
             isolate: false,
             retry: serviceRetry,
             sequence: { groupOrder: 4 },
