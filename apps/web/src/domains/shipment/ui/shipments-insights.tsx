@@ -1,11 +1,8 @@
-import type {
-  PlotGranularity,
-  PlotQueryOutput,
-  PlotSeriesOut,
-} from "@cubby/schemas/plot";
+import type { PlotGranularity } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import type { PlotShipmentRowsOutput } from "~/domains/plot/server/shipment-rows";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
@@ -13,6 +10,7 @@ import {
 } from "~/domains/plot/ui/analytics-chrome";
 import {
   PlotCanvas,
+  type BreakdownDisplayMode,
   type PlotInspectTarget,
 } from "~/domains/plot/ui/plot-canvas";
 import {
@@ -22,111 +20,142 @@ import {
 import {
   buildExploreSearch,
   formatHumanDateRange,
-  formatPlotValue,
 } from "~/domains/plot/ui/plot-format";
-import {
-  formatSeriesSampleCount,
-  splitRollupSeries,
-} from "~/domains/plot/ui/plot-layout";
+import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
+import { entityListFor } from "~/entity/entity-list-query";
+import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
+import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { Page } from "~/entity/page/page";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
-import { formatPercent } from "~/lib/number-format";
-import {
-  ChartCard,
-  ChartSwatch,
-  type ChartRowsDatum,
-} from "~/ui/data-ink/chart-card";
+import { householdLocalDate } from "~/lib/household-date";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { EChartRangePill, EChartSparkBars } from "~/ui/data-ink/spark-echarts";
-import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
-import { ShipmentIcon } from "~/ui/icons/shipment.gen";
-import { TransitTimeIcon } from "~/ui/icons/transit-time.gen";
-import { UnknownIcon } from "~/ui/icons/unknown.gen";
-import { VendorIcon } from "~/ui/icons/vendor.gen";
+import { Picker } from "~/ui/forms/picker";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Panel } from "~/ui/surfaces/panel";
+import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-const P50 = "shipment.transit_p50_hours";
-const P90 = "shipment.transit_p90_hours";
-
-interface CarrierTransit {
-  key: string;
-  series: PlotSeriesOut;
-  p50: number | null;
-  p90: number | null;
-}
-
-/** Window p50 and p90 per carrier, matched by breakdown key, busiest first. */
-function carrierTransit(data: PlotQueryOutput | undefined): {
-  rows: CarrierTransit[];
-  overall: { p50: number | null; p90: number | null; count: number };
-} {
-  const { plotted, rollups } = splitRollupSeries(data?.series ?? []);
-  const p90ByKey = new Map(
-    plotted
-      .filter((s) => s.metric === P90)
-      .map((s) => [s.breakdownKey, s.total]),
-  );
-  const rows = plotted
-    .filter((s) => s.metric === P50 && s.breakdownKey !== null)
-    .map((s) => ({
-      key: s.breakdownKey!,
-      series: s,
-      p50: s.total,
-      p90: p90ByKey.get(s.breakdownKey) ?? null,
-    }))
-    .sort((a, b) => (b.series.count ?? 0) - (a.series.count ?? 0));
-  const rollup = (metric: string) => rollups.find((s) => s.metric === metric);
-  return {
-    rows,
-    overall: {
-      p50: rollup(P50)?.total ?? null,
-      p90: rollup(P90)?.total ?? null,
-      count: rollup(P50)?.count ?? 0,
-    },
-  };
-}
-
-/** p50–p90 on a scale shared by every row, so carriers compare at a glance. */
-function TransitPill({
-  p50,
-  p90,
-  scale,
-  label,
-  width = 120,
-  color,
-}: {
-  p50: number | null;
-  p90: number | null;
-  scale: number;
-  label: string;
-  width?: number;
-  color?: string;
-}) {
-  if (p50 == null || p90 == null || scale <= 0) return null;
-  return (
-    <EChartRangePill
-      min={0}
-      max={scale}
-      low={p50}
-      high={p90}
-      p50={p50}
-      width={width}
-      height={16}
-      color={color}
-      label={`${label}: median ${formatPlotValue(p50, "hours")}, 90th percentile ${formatPlotValue(p90, "hours")}`}
-    />
-  );
-}
+import {
+  buildRankedCarrierRows,
+  buildShippingTakeaway,
+  extractTimingSummary,
+  formatExclusionReason,
+  SHIPMENT_TIMING_VIEW_ORDER,
+  SHIPMENT_TIMING_VIEWS,
+  sliceTimingTrendQuery,
+  type RankedCarrierRow,
+  type ShipmentTimingViewId,
+} from "./shipment-timing-model";
+import {
+  CarrierBreakdownTable,
+  ShipmentContributingTable,
+  type FallbackShipmentRecord,
+} from "./shipment-timing-table";
 
 /** Shipments bucket by week at most: daily delivery counts are too sparse to read. */
 function shipmentGranularity(spanDays: number): PlotGranularity {
   return spanDays <= 120 ? "week" : "month";
 }
 
-function ShipmentsInsights() {
+function buildShipmentListUrl(opts: {
+  dateFrom: string;
+  dateTo: string;
+  carrierKey: string | null;
+  pivot?: boolean;
+}): string {
+  const params = new URLSearchParams();
+  params.set("activityDate", `${opts.dateFrom}..${opts.dateTo}`);
+  if (
+    opts.carrierKey &&
+    opts.carrierKey !== "__unknown_carrier__" &&
+    opts.carrierKey !== "__other__"
+  ) {
+    params.set("carrierId", opts.carrierKey);
+  }
+  if (opts.pivot) {
+    params.set("view", PIVOT_VIEW_ID);
+    params.set("groupBy", JSON.stringify([{ key: "carrierId" }]));
+  }
+  return `${generatedBrowserRoutes.shipment.routes.list}?${params.toString()}`;
+}
+
+interface RawShipmentListRecord {
+  id?: string;
+  shortcode?: string;
+  name?: string | null;
+  displayName?: string | null;
+  activityDate?: string | null;
+  shipmentStatus?: string | null;
+  createdAt?: string | null;
+  carrier?: {
+    id?: string;
+    name?: string | null;
+    displayImage?: { url?: string | null } | null;
+  } | null;
+  vendor?: {
+    id?: string;
+    name?: string | null;
+    displayImage?: { url?: string | null } | null;
+  } | null;
+  purchase?: {
+    id?: string;
+    date?: string | null;
+  } | null;
+  eventSummary?: {
+    firstEventDate?: string | null;
+    lastEventDate?: string | null;
+    activityDate?: string | null;
+    shipmentStatus?: string | null;
+  } | null;
+}
+
+function mapFallbackShipmentRecord(
+  item: RawShipmentListRecord,
+  fallbackDate: string,
+): FallbackShipmentRecord | null {
+  const id = item.id ?? item.shortcode;
+  if (!id) return null;
+  const date =
+    item.activityDate ??
+    item.eventSummary?.activityDate ??
+    item.eventSummary?.lastEventDate ??
+    (item.createdAt ? householdLocalDate(new Date(item.createdAt)) : null) ??
+    fallbackDate;
+  const status =
+    item.shipmentStatus ?? item.eventSummary?.shipmentStatus ?? "created";
+  return {
+    id,
+    name: item.displayName ?? item.name ?? "Package",
+    date,
+    status,
+    carrierId: item.carrier?.id ?? null,
+    carrierName: item.carrier?.name ?? "Unknown carrier",
+    carrierLogoUrl: item.carrier?.displayImage?.url ?? null,
+    merchantId: item.vendor?.id ?? null,
+    merchantName: item.vendor?.name ?? null,
+    merchantLogoUrl: item.vendor?.displayImage?.url ?? null,
+    merchantCount: item.vendor?.id ? 1 : 0,
+    purchaseId: item.purchase?.id ?? null,
+    scanDate: item.purchase?.date ?? item.eventSummary?.firstEventDate ?? null,
+    deliveryDate:
+      status === "delivered"
+        ? (item.eventSummary?.lastEventDate ?? date)
+        : null,
+  };
+}
+
+export interface ShipmentsInsightsProps {
+  /** Optional exact contributing rows output once `plot.shipmentRows` is registered. */
+  rowsData?: PlotShipmentRowsOutput | null;
+}
+
+export function ShipmentsInsights({ rowsData = null }: ShipmentsInsightsProps) {
   const tokens = useChartTokens();
   const analyticsWindow = useAnalyticsWindow({
     defaultRange: "1y",
@@ -135,34 +164,31 @@ function ShipmentsInsights() {
   const { dateFrom, dateTo, isAllTime, granularity } = analyticsWindow;
   const evidence = usePlotEvidence();
 
-  const volumeQuery = useQuery({
-    ...plot.query.queryOptions({
-      dateFrom,
-      dateTo,
-      granularity,
-      compare: "none",
-      trimLeadingEmpty: isAllTime || undefined,
-      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
-    }),
-    placeholderData: (prev) => prev,
-  });
+  const [timingView, setTimingView] = useState<ShipmentTimingViewId>("order");
+  const [breakdownMode, setBreakdownMode] =
+    useState<BreakdownDisplayMode>("amount");
+  const [highlightedCarrier, setHighlightedCarrier] = useState<string | null>(
+    null,
+  );
+  const [exclusionFilter, setExclusionFilter] = useState<string | null>(null);
+  const [showMethodology, setShowMethodology] = useState(false);
 
-  // Household p50 and p90 per bucket, drawn as one p50–p90 envelope.
-  const transitQuery = useQuery({
-    ...plot.query.queryOptions({
-      dateFrom,
-      dateTo,
-      granularity,
-      compare: "none",
-      trimLeadingEmpty: isAllTime || undefined,
-      series: [{ metric: P50 }, { metric: P90 }],
-    }),
-    placeholderData: (prev) => prev,
-  });
+  const timingSpec = SHIPMENT_TIMING_VIEWS[timingView];
 
-  // Per-carrier p50 and p90 over the window; the rollups carry the household
-  // figures and the verified-transit count.
-  const carrierTransitQuery = useQuery({
+  // Escape clears transient highlight without clearing applied filters.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && highlightedCarrier !== null) {
+        setHighlightedCarrier(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [highlightedCarrier]);
+
+  // One combined timing query per view: server memoizes the underlying
+  // delivery-cohort observations across ungrouped trend and per-carrier series.
+  const timingQuery = useQuery({
     ...plot.query.queryOptions({
       dateFrom,
       dateTo,
@@ -170,15 +196,40 @@ function ShipmentsInsights() {
       compare: "none",
       trimLeadingEmpty: isAllTime || undefined,
       series: [
-        { metric: P50, groupBy: "carrier", topN: 6 },
-        { metric: P90, groupBy: "carrier", topN: 6 },
+        { seriesKey: "trend-p50", metric: timingSpec.p50Metric },
+        { seriesKey: "trend-p90", metric: timingSpec.p90Metric },
+        {
+          seriesKey: "carrier-p50",
+          metric: timingSpec.p50Metric,
+          groupBy: "carrier",
+          topN: 6,
+        },
+        {
+          seriesKey: "carrier-p90",
+          metric: timingSpec.p90Metric,
+          groupBy: "carrier",
+          topN: 6,
+        },
       ],
     }),
     placeholderData: (prev) => prev,
   });
 
-  // Shipments by their latest status on the same activity-date axis the
-  // Shipment list filters by, so a drilled slice matches the list 1:1.
+  // Volume by carrier with prior-period comparison so Volume, Share, Trends,
+  // and Change all share one footprint and one ranked table.
+  const volumeQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom,
+      dateTo,
+      granularity,
+      compare: isAllTime ? "none" : "previous_period",
+      trimLeadingEmpty: isAllTime || undefined,
+      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
+    }),
+    placeholderData: (prev) => prev,
+  });
+
+  // Status mix on the Shipment list's activity-date axis.
   const statusQuery = useQuery({
     ...plot.query.queryOptions({
       dateFrom,
@@ -191,173 +242,110 @@ function ShipmentsInsights() {
     placeholderData: (prev) => prev,
   });
 
-  const { totalShipments, topNamedCarrier, unknownCarrier, unknownShare } =
-    useMemo(() => {
-      const { plotted, rollups } = splitRollupSeries(
-        volumeQuery.data?.series ?? [],
-      );
-      const total =
-        rollups[0]?.total ??
-        plotted.reduce((sum, s) => sum + (s.total ?? 0), 0);
-      const unknown = plotted.find((s) => s.role === "unresolved") ?? null;
-      return {
-        totalShipments: total,
-        topNamedCarrier: plotted.find((s) => s.role === "named") ?? null,
-        unknownCarrier: unknown,
-        unknownShare: total > 0 && unknown ? (unknown.total ?? 0) / total : 0,
-      };
-    }, [volumeQuery.data]);
+  const displayedDateFrom =
+    timingQuery.data?.dateFrom ?? volumeQuery.data?.dateFrom ?? dateFrom;
+  const displayedDateTo =
+    timingQuery.data?.dateTo ?? volumeQuery.data?.dateTo ?? dateTo;
 
-  const transit = useMemo(
-    () => carrierTransit(carrierTransitQuery.data),
-    [carrierTransitQuery.data],
-  );
-  const carrierColorByKey = useMemo(() => {
-    const map = new Map<string, string>();
-    const { plotted } = splitRollupSeries(volumeQuery.data?.series ?? []);
-    for (const s of plotted) {
-      if (s.breakdownKey !== null) {
-        map.set(s.breakdownKey, resolvePlotSeriesStyle(s, tokens).color);
+  // Live shipment list records for the contributing table when `plot.shipmentRows`
+  // is not supplied, and to hydrate mapped carrier logos in the ranked table.
+  const shipmentListQuery = useQuery({
+    ...entityListFor("shipment").queryOptions({
+      filters: {
+        activityDateFrom: displayedDateFrom,
+        activityDateTo: displayedDateTo,
+      },
+      pagination: { pageIndex: 0, pageSize: 100 },
+      sorts: [{ id: "activityDate", desc: true }],
+    }),
+    placeholderData: (prev) => prev,
+  });
+
+  const fallbackRecords = useMemo<FallbackShipmentRecord[]>(() => {
+    const items = (
+      shipmentListQuery.data as { items?: RawShipmentListRecord[] } | undefined
+    )?.items;
+    if (!Array.isArray(items)) return [];
+    const mapped: FallbackShipmentRecord[] = [];
+    for (const item of items) {
+      const record = mapFallbackShipmentRecord(item, displayedDateTo);
+      if (record) mapped.push(record);
+    }
+    return mapped;
+  }, [shipmentListQuery.data, displayedDateTo]);
+
+  const carrierLogosByKey = useMemo(() => {
+    const map = new Map<string, string | null>();
+    if (rowsData) {
+      for (const row of rowsData.rows) {
+        if (row.carrierId && row.carrierLogoUrl) {
+          map.set(row.carrierId, row.carrierLogoUrl);
+        }
+      }
+    }
+    for (const record of fallbackRecords) {
+      if (
+        record.carrierId &&
+        record.carrierLogoUrl &&
+        !map.has(record.carrierId)
+      ) {
+        map.set(record.carrierId, record.carrierLogoUrl);
       }
     }
     return map;
-  }, [volumeQuery.data, tokens]);
-  const transitRows = useMemo(
+  }, [rowsData, fallbackRecords]);
+
+  const timingSummary = useMemo(
+    () => extractTimingSummary(timingQuery.data, timingSpec),
+    [timingQuery.data, timingSpec],
+  );
+
+  const timingTrendData = useMemo(
+    () => sliceTimingTrendQuery(timingQuery.data, timingSpec),
+    [timingQuery.data, timingSpec],
+  );
+
+  const rankedCarriers = useMemo(
     () =>
-      transit.rows.map((row) => ({
-        ...row,
-        color:
-          carrierColorByKey.get(row.key) ??
-          resolvePlotSeriesStyle(row.series, tokens).color,
-      })),
-    [transit.rows, carrierColorByKey, tokens],
+      buildRankedCarrierRows({
+        volumeData: volumeQuery.data,
+        timingByCarrier: timingSummary.byCarrier,
+        resolveColor: (s) => resolvePlotSeriesStyle(s, tokens).color,
+        fallbackColor: tokens.accent,
+      }),
+    [volumeQuery.data, timingSummary.byCarrier, tokens],
   );
-  const transitChartRows = useMemo<ChartRowsDatum[]>(
+
+  const timingScale = useMemo(
     () =>
-      transitRows.map((row) => ({
-        key: row.key,
-        label: row.series.label,
-        value: row.p50,
-        color: row.color,
-        detail: [
-          row.p90 != null ? `p90 ${formatPlotValue(row.p90, "hours")}` : null,
-          formatSeriesSampleCount(row.series, row.series.count ?? 0),
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      })),
-    [transitRows],
+      Math.max(
+        0,
+        timingSummary.overall.p90 ?? 0,
+        ...rankedCarriers.rows.map((row) => row.p90 ?? 0),
+      ),
+    [timingSummary.overall.p90, rankedCarriers.rows],
   );
-  const transitScale = Math.max(
-    0,
-    transit.overall.p90 ?? 0,
-    ...transit.rows.map((row) => row.p90 ?? 0),
+
+  const takeaway = useMemo(
+    () => buildShippingTakeaway(timingSpec, timingSummary.overall),
+    [timingSpec, timingSummary.overall],
   );
-  const volume = useMemo(() => {
-    const data = volumeQuery.data;
-    if (!data) return null;
-    const { plotted, rollups } = splitRollupSeries(data.series);
-    const values =
-      rollups[0]?.values ??
-      data.buckets.map((_, i) =>
-        plotted.reduce((sum, s) => sum + (s.values[i] ?? 0), 0),
-      );
-    return { buckets: data.buckets, values };
-  }, [volumeQuery.data]);
+
   const periods = useMemo(
-    () => (volumeQuery.data?.buckets ?? []).map((b) => b.key),
-    [volumeQuery.data],
+    () =>
+      (timingTrendData?.buckets ?? volumeQuery.data?.buckets ?? []).map(
+        (b) => b.key,
+      ),
+    [timingTrendData, volumeQuery.data],
   );
 
-  const displayedDateFrom = volumeQuery.data?.dateFrom ?? dateFrom;
-  const displayedDateTo = volumeQuery.data?.dateTo ?? dateTo;
-
-  const kpiItems: KeyNumber[] = useMemo(
-    () => [
-      {
-        id: "total",
-        label: "Shipments",
-        icon: ShipmentIcon,
-        value: volumeQuery.data
-          ? formatPlotValue(totalShipments, "count")
-          : "—",
-        spark: volume ? (
-          <EChartSparkBars
-            values={volume.values}
-            periods={volume.buckets.map((b) => b.key)}
-            partialLast={volume.buckets.at(-1)?.isPartial}
-            width={64}
-            height={20}
-            label="Shipments by period"
-            describe={(i) =>
-              (volume.buckets[i]?.label ?? "") +
-              ", " +
-              formatPlotValue(volume.values[i], "count") +
-              (volume.buckets[i]?.isPartial ? " · partial" : "")
-            }
-            formatValue={(v) => formatPlotValue(v, "count")}
-          />
-        ) : undefined,
-        context: formatHumanDateRange(displayedDateFrom, displayedDateTo),
-      },
-      {
-        id: "top-carrier",
-        label: "Top carrier",
-        icon: VendorIcon,
-        value: topNamedCarrier?.label ?? "None named",
-        context: topNamedCarrier
-          ? formatSeriesSampleCount(topNamedCarrier, topNamedCarrier.total ?? 0)
-          : "No named carriers in window",
-      },
-      {
-        id: "unknown-carrier",
-        label: "Carrier unknown",
-        icon: UnknownIcon,
-        value: volumeQuery.data
-          ? formatPlotValue(unknownCarrier?.total ?? 0, "count")
-          : "—",
-        tone: unknownShare >= 0.25 ? "warning" : undefined,
-        context:
-          unknownCarrier && totalShipments > 0
-            ? `${formatPercent(unknownShare, { maximumFractionDigits: 0 })} of shipments`
-            : "All carriers identified",
-      },
-      {
-        id: "verified-transit",
-        label: "Transit p50",
-        icon: TransitTimeIcon,
-        value: carrierTransitQuery.data
-          ? formatPlotValue(transit.overall.p50, "hours")
-          : "—",
-        spark: (
-          <TransitPill
-            p50={transit.overall.p50}
-            p90={transit.overall.p90}
-            scale={transitScale}
-            label="All carriers"
-            width={64}
-          />
-        ),
-        context:
-          transit.overall.p90 != null
-            ? `p90 ${formatPlotValue(transit.overall.p90, "hours")} · ${formatPlotValue(transit.overall.count, "count")} verified`
-            : "Carrier scan → delivery",
-      },
-    ],
-    [
-      carrierTransitQuery.data,
-      displayedDateFrom,
-      displayedDateTo,
-      topNamedCarrier,
-      totalShipments,
-      transit,
-      transitScale,
-      unknownCarrier,
-      unknownShare,
-      volume,
-      volumeQuery.data,
-    ],
-  );
+  const highlightedCarrierLabel = useMemo(() => {
+    if (!highlightedCarrier) return null;
+    return (
+      rankedCarriers.rows.find((r) => r.key === highlightedCarrier)?.label ??
+      highlightedCarrier
+    );
+  }, [highlightedCarrier, rankedCarriers.rows]);
 
   const exploreSearch = useMemo(
     () =>
@@ -365,16 +353,61 @@ function ShipmentsInsights() {
         from: analyticsWindow.storedFrom,
         to: isAllTime ? undefined : dateTo,
         granularity,
-        layout: "breakdown",
-        series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
+        layout: "overlay",
+        series: [
+          { metric: timingSpec.p50Metric },
+          { metric: timingSpec.p90Metric },
+        ],
       }),
-    [analyticsWindow.storedFrom, dateTo, granularity, isAllTime],
+    [
+      analyticsWindow.storedFrom,
+      dateTo,
+      granularity,
+      isAllTime,
+      timingSpec.p50Metric,
+      timingSpec.p90Metric,
+    ],
   );
 
   const inspectVolume = (target: PlotInspectTarget) =>
     volumeQuery.data && evidence.inspect(target, volumeQuery.data);
   const inspectStatus = (target: PlotInspectTarget) =>
     statusQuery.data && evidence.inspect(target, statusQuery.data);
+
+  const handleSelectCarrier = (row: RankedCarrierRow) => {
+    setHighlightedCarrier((prev) => (prev === row.key ? null : row.key));
+  };
+
+  const handleInspectCarrier = (row: RankedCarrierRow) => {
+    if (!row.volumeSeries || !volumeQuery.data) return;
+    evidence.inspect(
+      {
+        series: row.volumeSeries,
+        bucketIndex: null,
+        bucket: null,
+        value: row.volumeCount,
+        buckets: volumeQuery.data.buckets,
+      },
+      volumeQuery.data,
+    );
+  };
+
+  const listHref = buildShipmentListUrl({
+    dateFrom: displayedDateFrom,
+    dateTo: displayedDateTo,
+    carrierKey: highlightedCarrier,
+  });
+  const pivotHref = buildShipmentListUrl({
+    dateFrom: displayedDateFrom,
+    dateTo: displayedDateTo,
+    carrierKey: highlightedCarrier,
+    pivot: true,
+  });
+
+  const { plotted: statusPlotted } = splitRollupSeries(
+    statusQuery.data?.series ?? [],
+  );
+
   return (
     <PlotEvidenceInspector
       selection={evidence.selection}
@@ -389,146 +422,276 @@ function ShipmentsInsights() {
             />
           </AnalyticsToolbar>
 
-          <KeyNumbers
-            layout="strip"
-            label="Shipments summary"
-            loadingCount={
-              volumeQuery.isLoading && !volumeQuery.data ? 4 : undefined
-            }
-            items={kpiItems}
+          {/* Orchard Report Header: lead with the question, one-line takeaway, coverage & timing view switcher */}
+          <Panel tone="default" flush className="p-4">
+            <Stack gap="sm">
+              <Row
+                align="start"
+                justify="between"
+                gap="sm"
+                className="flex-wrap"
+              >
+                <Stack gap="xs" className="min-w-0 flex-1">
+                  <h2 className="text-base font-semibold tracking-tight text-foreground-strong">
+                    How long did orders take to arrive?
+                  </h2>
+                  <p className="text-sm text-foreground">{takeaway}</p>
+                  <Row
+                    gap="sm"
+                    align="center"
+                    className="flex-wrap text-xs text-muted-foreground"
+                  >
+                    <span>
+                      {formatHumanDateRange(displayedDateFrom, displayedDateTo)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{timingSpec.dateBasisLabel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {formatCount(rankedCarriers.totalShipments)} total
+                      shipments in activity window
+                    </span>
+                  </Row>
+                </Stack>
+
+                <Row gap="xs" align="center" className="flex-wrap">
+                  <Picker
+                    mode="segmented"
+                    compact
+                    label="Timing measure"
+                    value={timingView}
+                    onValueChange={(value) => {
+                      setTimingView(value as ShipmentTimingViewId);
+                      setExclusionFilter(null);
+                    }}
+                    options={SHIPMENT_TIMING_VIEW_ORDER.map((id) => ({
+                      value: id,
+                      label: SHIPMENT_TIMING_VIEWS[id].shortLabel,
+                    }))}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={showMethodology}
+                    onClick={() => setShowMethodology((prev) => !prev)}
+                    className="gap-1.5 text-muted-foreground"
+                  >
+                    <InfoIcon aria-hidden="true" className="size-3.5" />
+                    How calculated
+                  </Button>
+                </Row>
+              </Row>
+
+              {showMethodology ? (
+                <div className="rounded-control border border-hairline-soft bg-fill-1/60 p-3 text-xs">
+                  <Stack gap="xs">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div>
+                        <div className="font-medium text-foreground-strong">
+                          Measure
+                        </div>
+                        <div className="text-muted-foreground">
+                          {timingSpec.label} ({timingSpec.unit})
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-medium text-foreground-strong">
+                          Endpoints
+                        </div>
+                        <div className="text-muted-foreground">
+                          {timingSpec.startLabel} → {timingSpec.endLabel}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-medium text-foreground-strong">
+                          Coverage
+                        </div>
+                        <div className="font-mono text-foreground-strong tabular-nums">
+                          {formatCount(timingSummary.overall.sampleCount)} /{" "}
+                          {formatCount(timingSummary.overall.cohortCount)}
+                          {timingSummary.overall.coverageShare !== null
+                            ? ` (${formatPercent(
+                                timingSummary.overall.coverageShare,
+                                { maximumFractionDigits: 1 },
+                              )})`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-muted-foreground">
+                      {timingSpec.formulaSummary} {timingSpec.caveat}
+                    </p>
+                    {timingSummary.overall.exclusions.length > 0 ? (
+                      <div className="pt-1">
+                        <div className="mb-1.5 font-medium text-foreground-strong">
+                          Exclusion funnel (
+                          {formatCount(
+                            timingSummary.overall.cohortCount -
+                              timingSummary.overall.sampleCount,
+                          )}{" "}
+                          excluded)
+                        </div>
+                        <Row gap="xs" className="flex-wrap">
+                          {timingSummary.overall.exclusions.map((item) => {
+                            const active = exclusionFilter === item.reason;
+                            return (
+                              <button
+                                key={item.reason}
+                                type="button"
+                                aria-label={`Filter by excluded: ${formatExclusionReason(item.reason)} (${formatCount(item.count)})`}
+                                onClick={() =>
+                                  setExclusionFilter((prev) =>
+                                    prev === item.reason ? null : item.reason,
+                                  )
+                                }
+                                className="focus-visible:outline-none"
+                              >
+                                <Badge
+                                  variant={active ? "warning" : "outline"}
+                                  size="sm"
+                                  className="cursor-pointer gap-1"
+                                >
+                                  <span>
+                                    {formatExclusionReason(item.reason)}
+                                  </span>
+                                  <span className="font-mono tabular-nums">
+                                    {formatCount(item.count)}
+                                  </span>
+                                </Badge>
+                              </button>
+                            );
+                          })}
+                        </Row>
+                      </div>
+                    ) : null}
+                  </Stack>
+                </div>
+              ) : null}
+            </Stack>
+          </Panel>
+
+          {/* Primary graphic: Delivery-month/week timing trend (p50–p90 envelope) */}
+          {timingQuery.error ? (
+            <QueryErrorSheet
+              label={timingSpec.label.toLowerCase()}
+              error={timingQuery.error}
+            />
+          ) : timingQuery.isLoading && !timingTrendData ? (
+            <Skeleton className="h-[300px] w-full rounded-sheet" />
+          ) : timingTrendData ? (
+            <Stack gap="xs">
+              <PlotCanvas
+                data={timingTrendData}
+                layout="overlay"
+                title={timingSpec.label}
+                subtitle={`Median (line) and 90th percentile (band edge) in ${timingSpec.unit} · ${timingSpec.dateBasisLabel} · ${formatCount(timingSummary.overall.sampleCount)} of ${formatCount(timingSummary.overall.cohortCount)} packages measured`}
+                emptyMessage={timingSpec.emptyMessage}
+                emptyDescription={timingSpec.emptyDescription}
+                height={300}
+                bandPairs={[
+                  {
+                    lowMetric: timingSpec.p50Metric,
+                    highMetric: timingSpec.p90Metric,
+                  },
+                ]}
+                deltaPolarity="up-bad"
+                csvFilename={`cubby-shipments-${timingSpec.id}-${dateFrom}-${dateTo}.csv`}
+              />
+              {timingTrendData.buckets.length > 0 &&
+              timingSummary.overall.perBucketSamples.length > 0 ? (
+                <div
+                  aria-label="Per-period sample coverage"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-muted-foreground"
+                >
+                  <span className="font-medium text-foreground-secondary">
+                    Samples per period:
+                  </span>
+                  {timingTrendData.buckets.map((bucket, idx) => {
+                    const n = timingSummary.overall.perBucketSamples[idx] ?? 0;
+                    const m = timingSummary.overall.perBucketCohort[idx] ?? 0;
+                    if (m === 0 && n === 0) return null;
+                    return (
+                      <span key={bucket.key} className="font-mono tabular-nums">
+                        {bucket.label}{" "}
+                        <span className="text-foreground-strong">
+                          {formatCount(n)}/{formatCount(m)}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </Stack>
+          ) : null}
+
+          {/* Ranked Carrier Breakdown Table: count, share, change, and sample-backed timing */}
+          <CarrierBreakdownTable
+            rows={rankedCarriers.rows}
+            timingSpec={timingSpec}
+            timingScale={timingScale}
+            highlightedCarrier={highlightedCarrier}
+            carrierLogosByKey={carrierLogosByKey}
+            onSelectCarrier={handleSelectCarrier}
+            onInspectCarrier={handleInspectCarrier}
           />
 
-          {/* Volume stacked by carrier */}
+          {/* Volume, Share, and Trends in one footprint (no duplicate donut) */}
           {volumeQuery.error ? (
             <QueryErrorSheet
               label="shipment volume"
               error={volumeQuery.error}
             />
           ) : volumeQuery.isLoading && !volumeQuery.data ? (
-            <Skeleton className="h-[340px] w-full rounded-sheet" />
+            <Skeleton className="h-[300px] w-full rounded-sheet" />
           ) : volumeQuery.data ? (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-              <div className="lg:col-span-2">
-                <PlotCanvas
-                  data={volumeQuery.data}
-                  layout="breakdown"
-                  title="Shipments over time by carrier"
-                  subtitle="Top 7 named carriers · unknown carriers shown separately · click a bar to inspect"
-                  height={320}
-                  onInspect={inspectVolume}
-                  csvFilename={`cubby-shipments-${dateFrom}-${dateTo}.csv`}
-                />
-              </div>
-              <div>
-                <PlotCanvas
-                  data={volumeQuery.data}
-                  layout="donut"
-                  title="Carrier share"
-                  subtitle="Share of shipments across the window"
-                  donutCenterLabel="Shipments"
-                  height={320}
-                  onInspect={inspectVolume}
-                  csvFilename={`cubby-shipments-share-${dateFrom}-${dateTo}.csv`}
-                />
-              </div>
-            </div>
+            <PlotCanvas
+              data={volumeQuery.data}
+              layout="breakdown"
+              breakdownMode={breakdownMode}
+              onBreakdownModeChange={setBreakdownMode}
+              title="Shipment volume, share, and trends by carrier"
+              subtitle="Activity date · top 7 named carriers · Other and Unknown carrier shown separately · click a bar to inspect"
+              height={300}
+              onInspect={inspectVolume}
+              csvFilename={`cubby-shipments-volume-${dateFrom}-${dateTo}.csv`}
+            />
           ) : null}
 
-          {/* Status mix on the Shipment list's own activity-date axis */}
+          {/* Status mix on the Shipment list's activity-date axis */}
           {statusQuery.error ? (
             <QueryErrorSheet
               label="shipment status"
               error={statusQuery.error}
             />
-          ) : statusQuery.data ? (
+          ) : statusQuery.data && statusPlotted.length > 0 ? (
             <PlotCanvas
               data={statusQuery.data}
               layout="breakdown"
               title="Shipments by status"
               subtitle="Latest status per shipment, by activity date · click a bar for the matching Shipment list"
-              height={260}
+              height={240}
               onInspect={inspectStatus}
               csvFilename={`cubby-shipments-status-${dateFrom}-${dateTo}.csv`}
             />
           ) : null}
 
-          {/* Evidence-backed transit times (p50–p90 envelope) */}
-          {transitQuery.error ? (
-            <QueryErrorSheet
-              label="carrier transit times"
-              error={transitQuery.error}
-            />
-          ) : transitQuery.isLoading && !transitQuery.data ? (
-            <Skeleton className="h-[280px] w-full rounded-sheet" />
-          ) : transitQuery.data ? (
-            <PlotCanvas
-              data={transitQuery.data}
-              layout="overlay"
-              title="Typical transit time"
-              subtitle="Median (line) and 90th percentile (band edge) hours from carrier acceptance scan to verified delivery · estimates excluded"
-              emptyMessage="No verified transit times in this window"
-              emptyDescription="Requires both a carrier acceptance scan and a verified delivery timestamp (estimated dates are excluded)."
-              height={280}
-              bandPairs={[{ lowMetric: P50, highMetric: P90 }]}
-              deltaPolarity="up-bad"
-              csvFilename={`cubby-shipments-transit-${dateFrom}-${dateTo}.csv`}
-            />
-          ) : null}
-
-          {transitRows.length > 0 ? (
-            <ChartCard
-              eyebrow="Transit by carrier · median to p90"
-              hero={
-                transit.overall.p50 != null
-                  ? formatPlotValue(transit.overall.p50, "hours")
-                  : undefined
-              }
-              meta={
-                transit.overall.p90 != null
-                  ? `p90 ${formatPlotValue(transit.overall.p90, "hours")} · ${formatPlotValue(transit.overall.count, "count")} verified across the window on one shared scale`
-                  : "Median to 90th percentile hours across the window, on one shared scale."
-              }
-              rows={transitChartRows}
-              rowsLabel="Median transit time by carrier"
-              formatValue={(value) => formatPlotValue(value, "hours")}
-              total={null}
-            >
-              <ul aria-label="Transit by carrier" className="flex flex-col">
-                {transitRows.map((row) => (
-                  <li
-                    key={row.key}
-                    className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-hairline-soft text-sm last:border-b-0"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ChartSwatch color={row.color} />
-                      <span className="min-w-0 truncate font-medium text-foreground-strong">
-                        {row.series.label}
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatSeriesSampleCount(
-                          row.series,
-                          row.series.count ?? 0,
-                        )}
-                      </span>
-                    </span>
-                    <TransitPill
-                      p50={row.p50}
-                      p90={row.p90}
-                      scale={transitScale}
-                      label={row.series.label}
-                      color={row.color}
-                    />
-                    <span className="w-36 text-right font-mono text-xs tabular-nums">
-                      {formatPlotValue(row.p50, "hours")} ·{" "}
-                      <span className="text-muted-foreground">
-                        p90 {formatPlotValue(row.p90, "hours")}
-                      </span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </ChartCard>
-          ) : null}
+          {/* Paginated, sortable contributing records table below the plots */}
+          <ShipmentContributingTable
+            timingSpec={timingSpec}
+            dateFrom={displayedDateFrom}
+            dateTo={displayedDateTo}
+            rowsData={rowsData}
+            fallbackRecords={fallbackRecords}
+            isLoading={shipmentListQuery.isLoading && !rowsData}
+            highlightedCarrier={highlightedCarrier}
+            highlightedCarrierLabel={highlightedCarrierLabel}
+            exclusionFilter={exclusionFilter}
+            onClearCarrier={() => setHighlightedCarrier(null)}
+            onClearExclusion={() => setExclusionFilter(null)}
+            listHref={listHref}
+            pivotHref={pivotHref}
+          />
         </Stack>
       </SeriesCursorProvider>
     </PlotEvidenceInspector>

@@ -1,57 +1,55 @@
 import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot";
-import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+  type ShipmentObservationInput,
+} from "@cubby/schemas/shipment-evidence";
+import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import {
-  classifyShipmentActivity,
-  reconcileShipmentTimeline,
-  shipmentMilestones,
-} from "~/domains/shipment/server/repo/timeline";
-import {
-  householdDateTime,
-  householdLocalDate,
-  shiftPlainDate,
-} from "~/lib/household-date";
+import { shipmentObservationDaySql } from "~/domains/shipment/server/repo/delivery-state";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { shipment, shipmentObservation, vendor } from "~/server/db/schema";
+import {
+  purchase,
+  shipment,
+  shipmentObservation,
+  vendor,
+} from "~/server/db/schema";
 
-import { ROLLUP_BUCKET } from "../fold";
-import { bucketKeyForDate, type TimeSpine } from "../spine";
+import type { TimeSpine } from "../spine";
 import {
   memoizePlotQuery,
-  plotSeries,
-  round2,
   type PlotSourceContext,
   type PlotSourceResult,
 } from "../types";
 import { runEntityPlotSource } from "./entity-measures";
+import {
+  buildShipmentTimingSeries,
+  evaluateShipmentTiming,
+  parseTimingMetric,
+  UNKNOWN_CARRIER_KEY,
+  UNKNOWN_CARRIER_LABEL,
+  type EvaluatedShipmentTiming,
+} from "./shipment-timing";
 
-function percentile(values: readonly number[], p: number): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length === 1) return round2(sorted[0]!);
-  const pos = (sorted.length - 1) * p;
-  const low = Math.floor(pos);
-  const high = Math.ceil(pos);
-  const weight = pos - low;
-  const interp = sorted[low]! * (1 - weight) + sorted[high]! * weight;
-  return round2(interp);
-}
-
-async function queryShipmentFacts(
+/**
+ * Load incoming shipments whose actual non-estimate delivery event day falls
+ * inside `[dateFrom, dateTo]` in the household timezone, together with their
+ * live (non-superseded) observations and linked purchase dates.
+ *
+ * Uses event dates rather than `createdAt` / `firstSeenAt` so late-imported
+ * historical shipments remain in their delivery-date cohort.
+ */
+export async function queryShipmentTimingFacts(
   db: Database,
   dateFrom: string,
   dateTo: string,
   carrierFilter?: string,
-) {
+): Promise<EvaluatedShipmentTiming[]> {
   const carrierVendor = alias(vendor, "carrier");
-  // Bound candidate shipments in SQL to the requested window padded by a
-  // generous 60-day transit buffer so queries never scan full shipment history.
-  const paddedStart = householdDateTime(shiftPlainDate(dateFrom, -60));
-  const paddedEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
   const rows = await getDb(db)
     .select({
@@ -59,27 +57,43 @@ async function queryShipmentFacts(
       createdAt: shipment.createdAt,
       carrierCode: carrierVendor.shortcode,
       carrierName: carrierVendor.name,
+      purchaseDate: purchase.date,
+      purpose: shipment.purpose,
+      shortcode: shipment.shortcode,
+      name: shipment.name,
+      trackingNumber: shipment.trackingNumber,
+      purchaseShortcode: purchase.shortcode,
+      extraOrderDates: sql<string[] | null>`(
+        SELECT array_agg(DISTINCT p2.date)
+        FROM "ShipmentItem" si
+        JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
+        JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
+        WHERE si."shipmentId" = ${shipment.id}
+          AND p2.date IS NOT NULL
+      )`,
     })
     .from(shipment)
     .leftJoin(
       carrierVendor,
       and(eq(shipment.carrierId, carrierVendor.id), notDeleted(carrierVendor)),
     )
+    .leftJoin(
+      purchase,
+      and(eq(shipment.purchaseId, purchase.id), notDeleted(purchase)),
+    )
     .where(
       and(
         notDeleted(shipment),
+        eq(shipment.purpose, shipmentPurpose.enum.incoming),
         carrierFilter ? eq(carrierVendor.shortcode, carrierFilter) : undefined,
-        sql`(
-          (${shipment.createdAt} >= ${paddedStart} AND ${shipment.createdAt} < ${paddedEnd})
-          OR EXISTS (
-            SELECT 1 FROM "ShipmentObservation" so
-            WHERE so."shipmentId" = ${shipment.id}
-              AND so."supersededById" IS NULL
-              AND (
-                (so."firstSeenAt" >= ${paddedStart} AND so."firstSeenAt" < ${paddedEnd})
-                OR (so."lastSeenAt" >= ${paddedStart} AND so."lastSeenAt" < ${paddedEnd})
-              )
-          )
+        sql`EXISTS (
+          SELECT 1 FROM "ShipmentObservation" o
+          WHERE o."shipmentId" = ${shipment.id}
+            AND o."supersededById" IS NULL
+            AND o.event->>'kind' = ${shipmentEventKind.enum.delivered}
+            AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+            AND (${shipmentObservationDaySql}) >= ${dateFrom}::date
+            AND (${shipmentObservationDaySql}) <= ${dateTo}::date
         )`,
       ),
     );
@@ -106,50 +120,43 @@ async function queryShipmentFacts(
     Array<{ id: string; event: ShipmentObservationInput; superseded: boolean }>
   >();
   for (const obs of obsRows) {
-    const id = obs.shipmentId;
-    let list = obsByShipment.get(id);
+    let list = obsByShipment.get(obs.shipmentId);
     if (!list) {
       list = [];
-      obsByShipment.set(id, list);
+      obsByShipment.set(obs.shipmentId, list);
     }
     list.push({ id: obs.id, event: obs.event, superseded: false });
   }
 
-  const facts: Array<{
-    deliveredDay: string | null;
-    carrierKey: string;
-    carrierLabel: string;
-    transitHours: number | null;
-  }> = [];
-
-  for (const r of rows) {
-    const obsList = obsByShipment.get(r.id) ?? [];
-    const events = obsList.map((o) => o.event);
-    const timeline = reconcileShipmentTimeline(obsList);
-    const milestones = shipmentMilestones(events, null);
-    const deliveredDay = milestones.deliveredAt
-      ? householdLocalDate(new Date(milestones.deliveredAt))
-      : null;
-
-    const { activityDate } = classifyShipmentActivity(
-      timeline,
-      r.createdAt,
-      milestones.deliveredAt,
-    );
-    if (activityDate < dateFrom || activityDate > dateTo) continue;
-
-    facts.push({
-      deliveredDay,
-      carrierKey: r.carrierCode ?? "__unknown_carrier__",
-      carrierLabel: r.carrierName ?? "Unknown carrier",
-      transitHours: milestones.transitHours,
-    });
-  }
-
-  return facts;
+  return rows.map((r) =>
+    evaluateShipmentTiming(
+      {
+        id: r.id,
+        shortcode: r.shortcode ?? r.id,
+        name: r.name ?? null,
+        trackingNumber: r.trackingNumber ?? null,
+        purpose: r.purpose ?? shipmentPurpose.enum.incoming,
+        createdAt:
+          r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt),
+        carrierKey: r.carrierCode ?? UNKNOWN_CARRIER_KEY,
+        carrierLabel: r.carrierName ?? UNKNOWN_CARRIER_LABEL,
+        carrierShortcode: r.carrierCode ?? null,
+        carrierLogoUrl: null,
+        merchantShortcode: null,
+        merchantName: null,
+        merchantLogoUrl: null,
+        merchantCount: 0,
+        purchaseShortcode: r.purchaseShortcode ?? null,
+        purchaseDate: r.purchaseDate ?? null,
+        distinctOrderDates: Array.isArray(r.extraOrderDates)
+          ? r.extraOrderDates
+          : undefined,
+        observations: obsByShipment.get(r.id) ?? [],
+      },
+      { dateFrom, dateTo },
+    ),
+  );
 }
-
-type ShipmentFact = Awaited<ReturnType<typeof queryShipmentFacts>>[number];
 
 const shipmentCount: CompiledEntityAnalyticsMeasure = {
   id: "shipment.count",
@@ -178,107 +185,45 @@ const shipmentCount: CompiledEntityAnalyticsMeasure = {
   supportsCompare: true,
 };
 
-function shipmentTransit(
-  ctx: PlotSourceContext,
-  facts: readonly ShipmentFact[],
-) {
-  const quantile =
-    ctx.request.metric === "shipment.transit_p50_hours" ? 0.5 : 0.9;
-  const sampleSet = () => ({
-    all: [] as number[],
-    buckets: Array.from(
-      { length: ctx.spine.buckets.length },
-      (): number[] => [],
-    ),
-  });
-  const overall = sampleSet();
-  const byCarrier = new Map<
-    string,
-    { label: string } & ReturnType<typeof sampleSet>
-  >();
-  const grouped = ctx.request.groupBy === "carrier";
-
-  for (const fact of facts) {
-    if (fact.deliveredDay === null || fact.transitHours === null) continue;
-    const index = ctx.spine.indexByKey.get(
-      bucketKeyForDate(fact.deliveredDay, ctx.granularity),
-    );
-    if (index === undefined) continue;
-    overall.all.push(fact.transitHours);
-    overall.buckets[index]!.push(fact.transitHours);
-    if (!grouped) continue;
-
-    let carrier = byCarrier.get(fact.carrierKey);
-    if (!carrier) {
-      carrier = { label: fact.carrierLabel, ...sampleSet() };
-      byCarrier.set(fact.carrierKey, carrier);
-    }
-    carrier.all.push(fact.transitHours);
-    carrier.buckets[index]!.push(fact.transitHours);
-  }
-
-  const summarize = (samples: ReturnType<typeof sampleSet>) => ({
-    values: samples.buckets.map((bucket) => percentile(bucket, quantile)),
-    total: percentile(samples.all, quantile),
-    count: samples.all.length,
-    meta: { sampleCount: samples.all.length },
-  });
-  const summary = plotSeries(ctx, {
-    ...summarize(overall),
-    // No list predicate represents the verified acceptance-to-delivery sample.
-  });
-  if (!grouped) return [summary];
-
-  const unknownKey = "__unknown_carrier__";
-  const unresolved = byCarrier.get(unknownKey);
-  byCarrier.delete(unknownKey);
-  const ranked = [...byCarrier.entries()]
-    .sort(
-      ([aKey, a], [bKey, b]) =>
-        b.all.length - a.all.length || aKey.localeCompare(bKey),
-    )
-    .slice(0, ctx.request.topN ?? 6);
-
-  const series = [
-    ...ranked,
-    ...(unresolved ? [[unknownKey, unresolved] as const] : []),
-  ].map(([key, carrier], rank) =>
-    plotSeries(ctx, {
-      ...summarize(carrier),
-      id: `${ctx.requestId}:${key}`,
-      label: carrier.label,
-      breakdownKey: key,
-      breakdownLabel: carrier.label,
-      rank: key === unknownKey ? 0 : rank,
-      role: key === unknownKey ? "unresolved" : "named",
-    }),
-  );
-  series.push({
-    ...summary,
-    id: `${ctx.requestId}:${ROLLUP_BUCKET}`,
-    role: "rollup",
-    rank: 0,
-    breakdownKey: ROLLUP_BUCKET,
-    breakdownLabel: "Total",
-  });
-  return series;
-}
-
 export async function runShipmentPlotSource(
   ctx: PlotSourceContext,
 ): Promise<PlotSourceResult> {
-  if (ctx.request.metric === "shipment.count")
+  if (ctx.request.metric === "shipment.count") {
     return runEntityPlotSource(ctx, shipmentCount);
+  }
+
+  const timing = parseTimingMetric(ctx.request.metric);
+  if (!timing) {
+    return {
+      series: [],
+      warnings: [`Unsupported shipment metric: ${ctx.request.metric}.`],
+    };
+  }
 
   const load = (spine: TimeSpine) => {
-    const carrier = ctx.request.filters?.carrier;
+    const carrier = ctx.request.filters?.carrier ?? null;
     const { effectiveDateFrom: from, effectiveDateTo: to } = spine;
     return memoizePlotQuery(
       ctx,
-      JSON.stringify(["shipment", from, to, carrier]),
-      () => queryShipmentFacts(ctx.operationContext.db, from, to, carrier),
+      JSON.stringify(["shipment.timing", from, to, carrier]),
+      () =>
+        queryShipmentTimingFacts(
+          ctx.operationContext.db,
+          from,
+          to,
+          carrier ?? undefined,
+        ),
     );
   };
+
   const facts = await load(ctx.spine);
-  return { series: shipmentTransit(ctx, facts), warnings: [] };
+  return {
+    series: buildShipmentTimingSeries(
+      ctx,
+      facts,
+      timing.basis,
+      timing.quantile,
+    ),
+    warnings: [],
+  };
 }
