@@ -3367,6 +3367,7 @@ describe("multi-charge settlement set convergence", () => {
       providerId: string | null;
       date?: string;
       status?: "posted" | "pending";
+      kind?: "purchase" | "fee";
       accountId?: typeof card.id;
       merchantText?: string;
       rawDescription?: string;
@@ -3385,7 +3386,7 @@ describe("multi-charge settlement set convergence", () => {
         accountId,
         merchant: txMerchant,
         rawDescription: opts.rawDescription ?? txMerchant,
-        kind: "purchase",
+        kind: opts.kind ?? "purchase",
         status,
         transactionDate: txDay,
         postedDate: status === "posted" ? txDay : null,
@@ -6011,5 +6012,525 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(newAllocs).toHaveLength(0);
+  });
+
+  it("enforces complete-proof conservation when reinstating a cancelled order with multi-leg charges", async () => {
+    const h = await setupMultiChargeHarness();
+
+    // Case (a): Valid 60 + 40 split restores a cancelled $100 order cleanly with both allocations.
+    const validOrderId = "SYN-CANCEL-SPLIT-OK-1";
+    const initialObs = await h.insertOrderObs(validOrderId, {
+      orderId: validOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Segment A", amount: 60, lineKind: "principal" },
+        { title: "Segment B", amount: 40, lineKind: "principal" },
+      ],
+      payments: [],
+    });
+    const booked = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: initialObs.id },
+      { actor: ctx.actor },
+    );
+    expect(booked.kind).toBe("created_from_order");
+    if (booked.kind !== "created_from_order") {
+      throw new Error("Expected created_from_order");
+    }
+    const validPurchaseId = parseEntityId("purchase", booked.purchaseId);
+
+    const cancelObs = await h.insertOrderObs(validOrderId, {
+      orderId: validOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "cancelled",
+      lines: [
+        { title: "Segment A", amount: 60, lineKind: "principal" },
+        { title: "Segment B", amount: 40, lineKind: "principal" },
+      ],
+      payments: [],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: cancelObs.id },
+      { actor: ctx.actor },
+    );
+    const [cancelledRow] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, validPurchaseId));
+    expect(cancelledRow?.lifecycleDisposition).toBe("cancelled");
+
+    const tx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-cancel-ok-60",
+    });
+    const tx40 = await h.seedVerifiedCharge({
+      amountMinor: 4_000n,
+      providerId: "prov-cancel-ok-40",
+    });
+
+    const reinstateObs = await h.insertOrderObs(validOrderId, {
+      orderId: validOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Segment A", amount: 60, lineKind: "principal" },
+        { title: "Segment B", amount: 40, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Segment A",
+        },
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Segment B",
+        },
+      ],
+    });
+    const reinstated = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: reinstateObs.id },
+      { actor: ctx.actor },
+    );
+    expect(reinstated).toMatchObject({
+      kind: "noop",
+      reason: "cancelled_order_reinstated_by_bank",
+      purchaseId: validPurchaseId,
+    });
+
+    const [restoredPurchase] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, validPurchaseId));
+    expect(restoredPurchase?.lifecycleDisposition).toBe("active");
+    expect(restoredPurchase?.statedTotal).toBe(10_000n);
+
+    const restoredExpenses = await h.db
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, validPurchaseId), notDeleted(expense)));
+    expect(
+      restoredExpenses.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(10_000n);
+    expect(restoredExpenses.every((row) => row.offsetsExpenseId === null)).toBe(
+      true,
+    );
+
+    const restoredAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, validPurchaseId),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(restoredAllocs).toHaveLength(2);
+    expect(restoredAllocs.reduce((sum, row) => sum + row.amountMinor, 0n)).toBe(
+      10_000n,
+    );
+    expect(new Set(restoredAllocs.map((row) => row.transactionId))).toEqual(
+      new Set([tx60.id, tx40.id]),
+    );
+
+    // Case (b): Original $60 cancelled order with a revised 60 + 40 payment set MUST be
+    // refused with zero mutations (stays cancelled, offsets intact, 0 allocations, obs unlinked).
+    const mismatchOrderId = "SYN-CANCEL-SPLIT-MISMATCH-1";
+    const smallObs = await h.insertOrderObs(mismatchOrderId, {
+      orderId: mismatchOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    const bookedSmall = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: smallObs.id },
+      { actor: ctx.actor },
+    );
+    expect(bookedSmall.kind).toBe("created_from_order");
+    if (bookedSmall.kind !== "created_from_order") {
+      throw new Error("Expected created_from_order for $60 order");
+    }
+    const smallPurchaseId = parseEntityId("purchase", bookedSmall.purchaseId);
+
+    const cancelSmallObs = await h.insertOrderObs(mismatchOrderId, {
+      orderId: mismatchOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "cancelled",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: cancelSmallObs.id },
+      { actor: ctx.actor },
+    );
+
+    const revTx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-cancel-bad-60",
+    });
+    const revTx40 = await h.seedVerifiedCharge({
+      amountMinor: 4_000n,
+      providerId: "prov-cancel-bad-40",
+    });
+
+    const revisedObs = await h.insertOrderObs(mismatchOrderId, {
+      orderId: mismatchOrderId,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Original $60 leg", amount: 60, lineKind: "principal" },
+        { title: "Added $40 leg", amount: 40, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Leg 1",
+        },
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Leg 2",
+        },
+      ],
+    });
+    const refused = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: revisedObs.id },
+      { actor: ctx.actor },
+    );
+    expect(refused).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "cancelled_order_reinstatement_mismatch",
+      purchaseId: smallPurchaseId,
+      expectedMinor: 6_000n,
+      actualMinor: 10_000n,
+    });
+
+    const [smallAfter] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, smallPurchaseId));
+    expect(smallAfter?.lifecycleDisposition).toBe("cancelled");
+    expect(smallAfter?.statedTotal).toBe(0n);
+
+    const smallExpensesAfter = await h.db
+      .select()
+      .from(expense)
+      .where(and(eq(expense.purchaseId, smallPurchaseId), notDeleted(expense)));
+    expect(smallExpensesAfter).toHaveLength(2);
+    expect(
+      smallExpensesAfter.reduce((sum, row) => sum + (row.cost ?? 0n), 0n),
+    ).toBe(0n);
+
+    const mismatchAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            revTx60.id,
+            revTx40.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(mismatchAllocs).toHaveLength(0);
+
+    const [revisedObsAfter] = await h.db
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, revisedObs.id));
+    expect(revisedObsAfter?.purchaseId).toBeNull();
+  });
+
+  it("refuses a positive fee transaction matching the remaining balance of a partially settled purchase", async () => {
+    const h = await setupMultiChargeHarness();
+
+    const [partialPurchase] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: h.vendor.id,
+          purchaserOverrideId: h.member.id,
+          orderId: "SYN-FEE-BYPASS-1",
+          date: orderDate,
+          statedTotal: 50_000n,
+        },
+      ],
+    );
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: partialPurchase!.id,
+        name: "First leg",
+        cost: 30_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: partialPurchase!.id,
+        name: "Second leg",
+        cost: 20_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+    ]);
+
+    const firstCharge = await h.seedVerifiedCharge({
+      amountMinor: 30_000n,
+      providerId: "prov-fee-bypass-1",
+    });
+    await h.db.insert(financialTransactionAllocation).values({
+      transactionId: firstCharge.id,
+      purchaseId: partialPurchase!.id,
+      amountMinor: 30_000n,
+      confirmsMerchant: true,
+    });
+
+    // Positive "fee" transaction matches the exact $200 remaining balance.
+    const feeTx = await h.seedVerifiedCharge({
+      amountMinor: 20_000n,
+      providerId: "prov-fee-bypass-2",
+      kind: "fee",
+    });
+
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: feeTx.id },
+      { actor: ctx.actor },
+    );
+    expect(outcome).toMatchObject({
+      kind: "noop",
+      reason: "unsupported_multi_leg_transaction_kind",
+    });
+
+    const feeAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, feeTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(feeAllocs).toHaveLength(0);
+
+    const purchaseAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, partialPurchase!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(purchaseAllocs).toHaveLength(1);
+    expect(purchaseAllocs[0]?.transactionId).toBe(firstCharge.id);
+  });
+
+  it("blocks settlement fold undo when sourceCurrency or sourceStatedTotalMinor drifts post-fold", async () => {
+    const h = await setupMultiChargeHarness();
+    const orderId = "SYN-UNDO-CURRENCY-DRIFT-1";
+
+    // Seed an existing survivor Purchase with source currency metadata so the fold
+    // updates this existing survivor (`createdNewSurvivor === false` and
+    // `receipt.survivorBefore` populated) and both fields can drift independently
+    // while satisfying `Purchase_sourceStatedTotalMinor_check`.
+    const [existingSurvivor] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: h.vendor.id,
+          purchaserOverrideId: h.member.id,
+          orderId,
+          date: orderDate,
+          statedTotal: 53_500n,
+          sourceCurrency: "EUR",
+          sourceStatedTotalMinor: 49_000,
+        },
+      ],
+    );
+    const survivorId = existingSurvivor!.id;
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: survivorId,
+        name: "Passenger ticket A",
+        cost: 25_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: survivorId,
+        name: "Passenger ticket B",
+        cost: 25_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: survivorId,
+        name: "Priority seat add-on",
+        cost: 3_500n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+    ]);
+
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-undo-cur-1",
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-undo-cur-2",
+    });
+
+    const lump1Res = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx1.id },
+      { actor: ctx.actor },
+    );
+    const lump2Res = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx2.id },
+      { actor: ctx.actor },
+    );
+    expect(lump1Res.kind).toBe("created_from_transaction");
+    expect(lump2Res.kind).toBe("created_from_transaction");
+
+    await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-undo-cur-3",
+    });
+
+    const obs = await h.insertOrderObs(orderId, h.ticketCandidate(orderId));
+    const folded = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(folded.kind).toBe("merged_duplicate");
+    if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
+      throw new Error("Expected merged_duplicate with settlementFoldId");
+    }
+    expect(folded.purchaseId).toBe(survivorId);
+    const foldId = folded.settlementFoldId;
+
+    const [postFoldRow] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, survivorId));
+    const origSourceCurrency = postFoldRow?.sourceCurrency ?? null;
+    const origSourceStatedTotalMinor =
+      postFoldRow?.sourceStatedTotalMinor ?? null;
+
+    // 1. Post-fold drift in sourceCurrency MUST block undo and preserve the correction.
+    await h.db
+      .update(purchase)
+      .set({ sourceCurrency: "CAD" })
+      .where(eq(purchase.id, survivorId));
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: survivorId, foldId },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/changed after the fold/i);
+    const [afterCurrencyRefusal] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, survivorId));
+    expect(afterCurrencyRefusal?.sourceCurrency).toBe("CAD");
+
+    // Restore sourceCurrency, then test independent drift in sourceStatedTotalMinor.
+    await h.db
+      .update(purchase)
+      .set({ sourceCurrency: origSourceCurrency })
+      .where(eq(purchase.id, survivorId));
+
+    // 2. Post-fold drift in sourceStatedTotalMinor MUST block undo and preserve the correction.
+    await h.db
+      .update(purchase)
+      .set({ sourceStatedTotalMinor: 72_500 })
+      .where(eq(purchase.id, survivorId));
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: survivorId, foldId },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/changed after the fold/i);
+    const [afterTotalRefusal] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, survivorId));
+    expect(afterTotalRefusal?.sourceStatedTotalMinor).toBe(72_500);
+
+    // Restore sourceStatedTotalMinor -> undo now succeeds cleanly!
+    await h.db
+      .update(purchase)
+      .set({ sourceStatedTotalMinor: origSourceStatedTotalMinor })
+      .where(eq(purchase.id, survivorId));
+    const undone = await undoOrderSettlementSetFold(
+      ctx.db,
+      { purchaseId: survivorId, foldId },
+      ctx.actor,
+    );
+    expect(undone.replayed).toBe(false);
+    expect(undone.restoredLumpPurchaseIds).toHaveLength(2);
   });
 });

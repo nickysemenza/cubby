@@ -203,18 +203,63 @@ function currentOccurrencesForCharge(charge: {
 
 const GENERIC_PAYMENT_LABEL_RE =
   /^(?:visa|mastercard|amex|american[\s-]+express|discover|card|credit[\s-]+card|debit[\s-]+card|card[\s-]+on[\s-]+file|one[\s-]+time(?:\s+payment)?|auto[\s-]?pay|recurring(?:\s+payment)?|payment|charge|card[\s-]+payment|card[\s-]+charge|apple[\s-]+pay|google[\s-]+pay|paypal|gift[\s-]+card|stored[\s-]+value)(?:[\s:#/-]*(?:ending(?:\s+in)?\s*)?\d{1,4})?(?:[\s:#/-]*\d+)?$/iu;
-const STRUCTURED_UNIT_KEYWORD_QUALIFIED_RE =
-  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b(?:[\s:#/-]+[a-z0-9]+)/iu;
-const STRUCTURED_UNIT_CODE_RE =
-  /(?:\b[a-z]{2,}(?:[-/#_][a-z0-9]+)*[-/#_][a-z0-9]*\d[a-z0-9]*\b|\b\d{6,}\b|\b[a-z]{2,}\d{3,}\b)/iu;
+const GENERIC_CODE_PREFIX_RE =
+  /^(?:visa|mastercard|mc|amex|discover|card|credit|debit|payment|pay|charge|chg|fee|autopay|auto|recurring|split|installment|inst|ending|last|acct|account|apple|google|paypal|venmo|zelle|ach|wire|check|cash|gift)$/iu;
+const UNIT_KEYWORD_ID_RE =
+  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b(?:\s*(?:(?:#[\s:]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#]+))|[\s:#]+)((?=[a-z0-9-]*\d)[a-z0-9]+(?:-[a-z0-9]+)*)\b/giu;
+const PREFIXED_UNIT_CODE_RE =
+  /(?<![a-z0-9_-])([a-z]{2,}(?:[-_][a-z0-9]+)*[-_][a-z0-9]*\d[a-z0-9]*|[a-z]{2,}\d{3,}[a-z0-9]*)(?![a-z0-9_-])/giu;
+const HASH_UNIT_ID_RE =
+  /(?:([a-z]+)[\s:]+)?#((?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{2,})(?![a-z0-9-])/giu;
+const LONG_NUMERIC_ID_RE = /(?<![a-z0-9_#-])(\d{6,})(?![a-z0-9_#-])/gu;
 
-function isStructuredUnitReference(value: string | null | undefined): boolean {
+export function extractNormalizedUnitIdentifiers(
+  value: string | null | undefined,
+): string[] {
   const trimmed = value?.trim();
-  if (!trimmed || trimmed.length < 5) return false;
-  if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return false;
-  if (STRUCTURED_UNIT_KEYWORD_QUALIFIED_RE.test(trimmed)) return true;
-  const codeMatch = STRUCTURED_UNIT_CODE_RE.exec(trimmed);
-  return codeMatch !== null && codeMatch[0].length >= 5;
+  if (!trimmed) return [];
+  if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return [];
+
+  const identifiers = new Set<string>();
+  const addNormalized = (raw: string) => {
+    const normalized = raw
+      .trim()
+      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/giu, "")
+      .toLowerCase();
+    if (!normalized || !/\d/u.test(normalized)) return;
+    identifiers.add(normalized);
+  };
+
+  for (const match of trimmed.matchAll(UNIT_KEYWORD_ID_RE)) {
+    const token = match[1];
+    if (!token) continue;
+    const prefix = token.split(/[-_]/u)[0] ?? "";
+    if (GENERIC_CODE_PREFIX_RE.test(prefix)) continue;
+    addNormalized(token);
+  }
+
+  for (const match of trimmed.matchAll(PREFIXED_UNIT_CODE_RE)) {
+    const token = match[1];
+    if (!token) continue;
+    const prefix = /^([a-z]+)/iu.exec(token)?.[1] ?? "";
+    if (GENERIC_CODE_PREFIX_RE.test(prefix)) continue;
+    addNormalized(token);
+  }
+
+  for (const match of trimmed.matchAll(HASH_UNIT_ID_RE)) {
+    const precedingWord = match[1] ?? "";
+    const token = match[2];
+    if (!token) continue;
+    if (precedingWord && GENERIC_CODE_PREFIX_RE.test(precedingWord)) continue;
+    addNormalized(token);
+  }
+
+  for (const match of trimmed.matchAll(LONG_NUMERIC_ID_RE)) {
+    const token = match[1];
+    if (token) addNormalized(token);
+  }
+
+  return [...identifiers].sort();
 }
 
 export type SettlementPaymentLeg = PaymentMatchRead & {
@@ -413,14 +458,14 @@ function hasDistinctUnitEvidence(
 ): boolean {
   if (legs.length < 2) return true;
   // Distinct structured ticket/passenger/shipment identifiers on every leg prove distinct units.
-  const refs = legs
-    .map((leg) =>
-      isStructuredUnitReference(leg.reference)
-        ? leg.reference!.trim().toLowerCase()
-        : "",
-    )
-    .filter((value) => value.length > 0);
-  if (refs.length === legs.length && new Set(refs).size === legs.length) {
+  const identifierKeys = legs
+    .map((leg) => extractNormalizedUnitIdentifiers(leg.reference))
+    .filter((ids) => ids.length > 0)
+    .map((ids) => ids.join(KEY_SEP));
+  if (
+    identifierKeys.length === legs.length &&
+    new Set(identifierKeys).size === legs.length
+  ) {
     return true;
   }
   // Distinct card digits or distinct charge dates prove distinct billing events.

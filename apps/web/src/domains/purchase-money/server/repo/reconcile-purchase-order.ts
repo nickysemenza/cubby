@@ -1284,15 +1284,43 @@ async function findPaymentEvidenceMatches(
   };
 }
 
+type CancelledPurchaseBankProofLeg = {
+  tx: typeof financialTransaction.$inferSelect;
+  amountMinor: bigint;
+};
+
+type CancelledPurchaseRestoreResult =
+  | { restored: true; restoredTotalMinor: bigint; proofTotalMinor: bigint }
+  | {
+      restored: false;
+      restoredTotalMinor: bigint | null;
+      proofTotalMinor: bigint;
+    };
+
 async function restoreCancelledPurchaseIfBankProven(
   tx: Database,
   purchaseRow: typeof purchase.$inferSelect,
-  ft: typeof financialTransaction.$inferSelect,
+  proof: readonly CancelledPurchaseBankProofLeg[],
   actor: ActorContext,
-): Promise<boolean> {
-  if (purchaseRow.lifecycleDisposition !== "cancelled") return false;
+): Promise<CancelledPurchaseRestoreResult> {
+  const proofTotal = sumMinor(proof.map((leg) => leg.amountMinor));
+  if (purchaseRow.lifecycleDisposition !== "cancelled" || proof.length === 0) {
+    return {
+      restored: false,
+      restoredTotalMinor: null,
+      proofTotalMinor: proofTotal,
+    };
+  }
+  const proofTxIds = new Set(proof.map((leg) => leg.tx.id));
+  if (proofTxIds.size !== proof.length) {
+    return {
+      restored: false,
+      restoredTotalMinor: null,
+      proofTotalMinor: proofTotal,
+    };
+  }
   const q = repositoryQueries(tx);
-  const [vendorRow, obsRows, liveExpenses] = await Promise.all([
+  const [vendorRow, obsRows, liveExpenses, liveAllocs] = await Promise.all([
     q
       .select()
       .from(vendor)
@@ -1307,17 +1335,49 @@ async function restoreCancelledPurchaseIfBankProven(
       .select()
       .from(expense)
       .where(and(eq(expense.purchaseId, purchaseRow.id), notDeleted(expense))),
+    q
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, purchaseRow.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      ),
   ]);
   const merchantNames = [
     vendorRow?.name,
     ...(vendorRow?.aliases ?? []),
     ...obsRows.map((o) => o.extraction.candidate?.merchant),
   ];
-  if (!merchantMatchesNames(ft.merchant, ft.rawDescription, merchantNames)) {
-    return false;
+  for (const leg of proof) {
+    if (
+      leg.tx.status !== "posted" ||
+      leg.amountMinor <= 0n ||
+      leg.amountMinor !== leg.tx.amount ||
+      !merchantMatchesNames(
+        leg.tx.merchant,
+        leg.tx.rawDescription,
+        merchantNames,
+      )
+    ) {
+      return {
+        restored: false,
+        restoredTotalMinor: null,
+        proofTotalMinor: proofTotal,
+      };
+    }
   }
-  if (ft.status !== "posted" || !hasCompleteCancellationOffsets(liveExpenses))
-    return false;
+  if (!hasCompleteCancellationOffsets(liveExpenses)) {
+    return {
+      restored: false,
+      restoredTotalMinor: null,
+      proofTotalMinor: proofTotal,
+    };
+  }
   const offsetExpenses = liveExpenses.filter(
     (e) => e.offsetsExpenseId !== null,
   );
@@ -1329,7 +1389,25 @@ async function restoreCancelledPurchaseIfBankProven(
       )
       .map((e) => e.cost!),
   );
-  if (restoredTotal !== ft.amount) return false;
+  const existingAllocatedTotal = sumMinor(
+    liveAllocs.map((alloc) => alloc.amountMinor),
+  );
+  const overlapsExistingAlloc = liveAllocs.some((alloc) =>
+    proofTxIds.has(alloc.transactionId),
+  );
+  if (
+    restoredTotal <= 0n ||
+    proofTotal <= 0n ||
+    overlapsExistingAlloc ||
+    existingAllocatedTotal !== 0n ||
+    restoredTotal !== proofTotal
+  ) {
+    return {
+      restored: false,
+      restoredTotalMinor: restoredTotal,
+      proofTotalMinor: proofTotal,
+    };
+  }
 
   const now = new Date();
   if (offsetExpenses.length > 0) {
@@ -1368,7 +1446,11 @@ async function restoreCancelledPurchaseIfBankProven(
       },
     },
   });
-  return true;
+  return {
+    restored: true,
+    restoredTotalMinor: restoredTotal,
+    proofTotalMinor: proofTotal,
+  };
 }
 
 /** Automated proof tiers an order-backed allocation firms up to `proven`. */
@@ -2914,7 +2996,7 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
     actor,
     windowDays,
   } = input;
-  if (ft.kind !== "purchase" || ft.amount <= 0n) return null;
+  if (ft.amount <= 0n) return null;
   const targetId = parseEntityId("purchase", target.id);
   const hasExistingSameDirectionAlloc =
     target.previouslySettledSameDirectionMinor > 0n;
@@ -2932,6 +3014,12 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
       obs.extraction.candidate.sourceEvent !== "refunded",
   );
   if (!hasMultiLegObs && !hasExistingSameDirectionAlloc) return null;
+  if (ft.kind !== "purchase") {
+    return {
+      kind: "noop",
+      reason: "unsupported_multi_leg_transaction_kind",
+    };
+  }
   const multiLegOutcome = await tryConvergeUnallocatedBankTxForMultiLegOrder(
     tx,
     {
@@ -3190,7 +3278,13 @@ async function reconcileBankTransactionTarget(
         ft.status !== "posted"
       )
         return { kind: "noop", reason: "awaiting_restoration_proof" };
-      if (!(await restoreCancelledPurchaseIfBankProven(tx, row, ft, actor))) {
+      const restoreResult = await restoreCancelledPurchaseIfBankProven(
+        tx,
+        row,
+        [{ tx: ft, amountMinor: ft.amount }],
+        actor,
+      );
+      if (!restoreResult.restored) {
         if (!resolvedVendor || samePurchaseIds.size)
           return { kind: "noop", reason: "awaiting_restoration_proof" };
         return createPurchaseFromBankTransaction(tx, {
@@ -8584,6 +8678,9 @@ async function computeSettlementFoldDependencyDigest(
           statedTotal: surv.statedTotal?.toString() ?? null,
           vendorAccountId: surv.vendorAccountId,
           purchaserOverrideId: surv.purchaserOverrideId,
+          sourceCurrency: surv.sourceCurrency,
+          sourceStatedTotalMinor:
+            surv.sourceStatedTotalMinor?.toString() ?? null,
           notes: surv.notes,
           defaultTrade: surv.defaultTrade,
           defaultProjectId: surv.defaultProjectId,
@@ -10760,13 +10857,13 @@ async function handleCancelledExistingOrderPurchase(
       eventKey: input.eventKey,
     });
     if (proof && proof.length > 0) {
-      const restored = await restoreCancelledPurchaseIfBankProven(
+      const restoreResult = await restoreCancelledPurchaseIfBankProven(
         tx,
         existingRow,
-        proof[0]!.tx,
+        proof,
         actor,
       );
-      if (restored) {
+      if (restoreResult.restored) {
         for (const leg of proof) {
           await q.insert(financialTransactionAllocation).values({
             transactionId: leg.tx.id,
@@ -10793,6 +10890,14 @@ async function handleCancelledExistingOrderPurchase(
           purchaseShortcode: existingRow.shortcode,
         };
       }
+      return {
+        kind: "conservation_mismatch",
+        reason: "cancelled_order_reinstatement_mismatch",
+        purchaseId: existingRow.id,
+        observationId: observation.id,
+        expectedMinor: restoreResult.restoredTotalMinor,
+        actualMinor: restoreResult.proofTotalMinor,
+      };
     }
   }
   await linkObservationToPurchase(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  extractNormalizedUnitIdentifiers,
   extractVerifiedProviderIdentityKeys,
   planOrderSettlementSet,
   type OrderSettlementSetInput,
@@ -1020,5 +1021,67 @@ describe("planOrderSettlementSet", () => {
       candidates: [charge("tx-h5", 25_000n), charge("tx-h6", 25_000n)],
     });
     expect(digitCodes.kind).toBe("proved");
+  });
+
+  it("extracts normalized structured unit identifiers and rejects generic qualifiers or shared codes with different card words", () => {
+    expect(extractNormalizedUnitIdentifiers("Ticket payment")).toEqual([]);
+    expect(extractNormalizedUnitIdentifiers("Ticket charge")).toEqual([]);
+    expect(extractNormalizedUnitIdentifiers("Booking fee")).toEqual([]);
+    expect(extractNormalizedUnitIdentifiers("Booking payment")).toEqual([]);
+    expect(extractNormalizedUnitIdentifiers("INV-1042 Visa")).toEqual([
+      "inv-1042",
+    ]);
+    expect(extractNormalizedUnitIdentifiers("INV-1042 Mastercard")).toEqual([
+      "inv-1042",
+    ]);
+    expect(extractNormalizedUnitIdentifiers("eTicket 0162484941940")).toEqual([
+      "0162484941940",
+    ]);
+    expect(extractNormalizedUnitIdentifiers("Seat 12A / TKT-101")).toEqual([
+      "12a",
+      "tkt-101",
+    ]);
+
+    const runPair = (refA: string, refB: string) =>
+      planOrderSettlementSet({
+        order: {
+          accepted: true,
+          vendorId: VENDOR_ID,
+          purchaserId: PARTY_A,
+          orderTotalMinor: 50_000n,
+          remainingCapacityMinor: 50_000n,
+          payments: [
+            leg(0, 25_000n, { reference: refA }),
+            leg(1, 25_000n, { reference: refB }),
+          ],
+          billedUnitsByAmountMinor: new Map([[50_000n, 1]]),
+          existingAllocations: [],
+        },
+        candidates: [charge("tx-id-1", 25_000n), charge("tx-id-2", 25_000n)],
+      });
+
+    // Non-distinct / generic descriptions MUST NOT prove distinct billed units.
+    for (const [refA, refB] of [
+      ["Ticket payment", "Ticket charge"],
+      ["Booking fee", "Booking payment"],
+      ["INV-1042 Visa", "INV-1042 Mastercard"],
+      ["INV-1042 Card-4242", "INV-1042 Card-5678"],
+    ] as const) {
+      expect(runPair(refA, refB)).toMatchObject({
+        kind: "incomplete",
+        reason: "missing_distinct_unit_evidence",
+      });
+    }
+
+    // Genuine distinct structured unit identifiers remain proved.
+    for (const [refA, refB] of [
+      ["eTicket 0162484941940", "eTicket 0162484941941"],
+      ["Seat 12A / TKT-101", "Seat 12B / TKT-102"],
+      ["INV-1042", "INV-1043"],
+      ["PASS-12", "PASS-13"],
+      ["#48291", "#48292"],
+    ] as const) {
+      expect(runPair(refA, refB).kind).toBe("proved");
+    }
   });
 });
