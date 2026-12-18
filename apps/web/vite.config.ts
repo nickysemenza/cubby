@@ -58,7 +58,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
 
   const serverPort = Number(process.env.PORT) || 3000;
   // Local `pnpm dev preview` builds are never uploaded to Cloudflare or Sentry;
-  // skip production-only sourcemaps, SSR minification, and Sentry tree-shaking.
+  // skip production-only sourcemaps, SSR minification, MCP catalog
+  // precomputation (runtime compiles live like dev), and Sentry tree-shaking.
   const previewBuild =
     command === "build" && process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
 
@@ -168,7 +169,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           prepareWebArtifacts("CUBBY_VITE_ENSURED");
         },
       } satisfies Plugin,
-      precomputeMcpCatalogs(),
+      ...(previewBuild ? [] : [precomputeMcpCatalogs()]),
       entryClosureGuard(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
       // lib/perf/js-self-profile.ts). The header must be on the SSR document, and
