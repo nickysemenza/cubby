@@ -448,8 +448,22 @@ parent task after the nested claim used to refuse the original receipt
 and leave the second Email at its attempt limit. With the confirmed
 receipt saved on the task, redelivery returned the same handoff. The
 database contained one commit, one Purchase and two new Products, and
-both Emails retained their expected outcomes. This exercised same-task
-redelivery in one process. Eviction across that boundary remains untested.
+both Emails retained their expected outcomes.
+
+Two local fault injections in a disposable Worker build forced a Durable
+Object restart. One interrupted the task after the database commit but
+before it saved the receipt. The other interrupted it after the nested
+claim. Both restarted in a second instance and preserved the same counts
+and dispositions. These were one-off scripted experiments. Production
+recovery still needs independent verification.
+
+J12 · Scripted cases 2, 5, 6 and 7 saved the correct quantities but omitted
+them from Expense creation history. Compare each stored line with its
+creation entry, including Product, quantity and cost. Require one Purchase
+creation with the printed total, one completed preparation and one
+completed commit. The scripts request two new Products. Subscription
+case 6 must reuse two existing Products. Run these checks against the
+disposable database independently of the model's report.
 
 A compact commit that echoes its preparation ID must use the
 same key as an omitted ID. Preserve a distinct commit ID on retry.
@@ -466,6 +480,12 @@ Luna echoed the preparation ID and omitted both order IDs. The host
 bound the receipt, reused both Products and created none. Settlement
 took 18.58 s in two model turns. This single synthetic success does
 not establish reliability or a production latency improvement.
+
+A subsequent Luna run with the creation-history checks settled in
+23.62 s across three turns. The first commit call returned an error with
+no usable detail. The next succeeded. Independent reads found one
+completed commit, both original Products and no new Products. Keep the
+failed call in the timing and retry count.
 
 With Code Mode available, one subscription-backed Luna replay of case 2
 settled in 11.05 s using one extraction call. The earlier sample took

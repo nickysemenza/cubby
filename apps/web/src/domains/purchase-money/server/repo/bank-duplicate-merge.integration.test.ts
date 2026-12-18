@@ -537,6 +537,27 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     );
     expect(beforeReport.figure).toBe("Funder missing");
 
+    const vendorAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      ledgerPartyId: member.id,
+      vendorId: vendor.id,
+    });
+    const run = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: member.id,
+      vendorAccountId: vendorAccount.id,
+    });
+    const [claim] = await db
+      .insert(importSourceClaim)
+      .values({
+        ledgerPartyId: member.id,
+        vendorAccountId: vendorAccount.id,
+        kind: "mail_message",
+        externalKey: "gmail:synthetic:final-receipt-msg",
+        checksum: "b".repeat(64),
+        firstRunId: run.id,
+        lastRunId: run.id,
+      })
+      .returning();
+    if (!claim) throw new Error("Missing synthetic receipt claim");
     const finalObsId = randomUUID();
     const finalObs = {
       id: finalObsId,
@@ -544,7 +565,7 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       orderKey: orderNumber,
       sourceKind: "mail_message",
       sourceExternalKey: "gmail:synthetic:final-receipt-msg",
-      sourceClaimId: null,
+      sourceClaimId: claim.id,
       ledgerPartyId: member.id,
       extraction: {
         status: "ready" as const,
@@ -609,6 +630,25 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     expect(
       livePurchases.find((p) => p.id === orderPurchase.id)?.statedTotal,
     ).toBe(2240n);
+    const revised = livePurchases.find((p) => p.id === orderPurchase.id);
+    expect(revised?.vendorAccountId).toBe(vendorAccount.id);
+    const receipts = await db
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, orderPurchase.id),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(receipts.filter((row) => row.changes?.statedTotal)).toMatchObject([
+      {
+        changes: {
+          vendorAccountId: { from: null, to: vendorAccount.id },
+          statedTotal: { from: "2150", to: "2240" },
+        },
+      },
+    ]);
     expect(
       livePurchases.find((p) => p.id === bankLumpPurchase.id)?.deletedAt,
     ).toBeInstanceOf(Date);
@@ -1872,6 +1912,25 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
     expect(enrichedPur?.sourceCurrency).toBe("EUR");
     expect(enrichedPur?.statedTotal).toBe(2_015n);
     expect(enrichedPur?.fxStatus).toBe("settled");
+    const enrichReceipts = await db
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, bankFirstLump!.id),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(
+      enrichReceipts.filter((row) => row.changes?.sourceCurrency),
+    ).toMatchObject([
+      {
+        changes: {
+          sourceCurrency: { from: null, to: "EUR" },
+          fxStatus: { from: null, to: "estimated" },
+        },
+      },
+    ]);
     const enrichedExpenses = await db
       .select()
       .from(expense)

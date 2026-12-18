@@ -2,6 +2,7 @@ import { GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -24,6 +25,7 @@ import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  auditLog,
   entityAttachment,
   entityExternalId,
   inventoryEntry,
@@ -84,6 +86,36 @@ describe("mergeProducts", () => {
       id: parseEntityId("product", await resolveId(created.id, "product")),
     };
   };
+
+  it("attributes a moved Expense once to its actual prior Product", async () => {
+    const from = await seedProduct("Synthetic older model");
+    const to = await seedProduct("Synthetic current model");
+    const line = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic item",
+      date: "2026-01-10",
+      trade: "other",
+      cost: 5,
+      productId: from.shortcode,
+      productQuantity: 1,
+    });
+    await mergeProducts(
+      ctx.db,
+      { keepId: to.shortcode, mergeIds: [from.shortcode] },
+      ctx.actor,
+    );
+    const changes = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, line.entityId),
+          eq(auditLog.action, "update"),
+        ),
+      );
+    expect(changes.map((row) => row.changes?.productId)).toEqual([
+      { from: from.id, to: to.id },
+    ]);
+  });
 
   const seedLocation = async (name: string) => {
     const created = await createLocation(

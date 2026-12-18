@@ -26,6 +26,48 @@ import {
 describe("getAuditLog — channel + time window", () => {
   const ctx = withTestDb();
 
+  it("shows stored USD cents as dollars and preserves legacy dollar numbers and explicit minor fields", async () => {
+    const { logAuditEntries } = await import("./audit-log");
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic supplies",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-15",
+    });
+    await logAuditEntries(ctx.db, ctx.actor, [
+      {
+        entityKind: "purchase",
+        entityId: purchase.id,
+        action: "update",
+        changes: {
+          statedTotal: { from: "-1203", to: "0" },
+          sourceStatedTotalMinor: { from: "-1400", to: "0" },
+        },
+      },
+      {
+        entityKind: "purchase",
+        entityId: purchase.id,
+        action: "update",
+        changes: { statedTotal: { from: null, to: 12.03 } },
+      },
+    ]);
+    const result = await listAuditLog(ctx.db, {
+      entityKind: "purchase",
+      entityId: purchase.shortcode,
+      limit: 10,
+    });
+    expect(result.entries.map((e) => e.changes)).toEqual(
+      expect.arrayContaining([
+        {
+          statedTotal: { from: -12.03, to: 0 },
+          sourceStatedTotalMinor: { from: "-1400", to: "0" },
+        },
+        { statedTotal: { from: null, to: 12.03 } },
+      ]),
+    );
+  });
+
   it("routes unknown and mismatched public audit subjects to an empty result", async () => {
     const record = await createProduct(
       ctx.db,

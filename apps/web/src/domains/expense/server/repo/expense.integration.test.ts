@@ -1655,19 +1655,25 @@ describe("expense repository — charge resolution on update", () => {
     orderId: string | null = null,
   ) => makeExpenseInput({ name, cost: 10, vendor, orderId });
 
-  // REGRESSION GUARD. This was a live bug: `resolveCharge` read only
-  // `data.vendor` and returned "no change" whenever it was omitted, ignoring
-  // `current.vendorName` sitting in the same argument — so an `{ orderId }`-only
-  // update was silently dropped.
-  //
-  // It is not a hypothetical input shape, it is the ONLY shape the UI sends: both
-  // Order # inline editors save `data: { orderId }` and nothing else
-  // (app/expenses/expenselist.tsx and domains/project/ui/shared.tsx), so typing an
-  // order number into the ledger's Order # cell did nothing on every
-  // vendor-bearing row — breaking the central purchase-import workflow.
-  //
-  // The test below this one pins the constraint the fix must not break: a
-  // genuinely vendorless row still drops the order id.
+  it("records an inline order number edit once on the existing Purchase", async () => {
+    const { output: item } = await createExpense(
+      ctx.db,
+      line("Synthetic line", "Synthetic shop", "SYN-1"),
+      ctx.actor,
+    );
+    const id = await purchaseUuid(ctx.db, purchaseIdOf(item));
+    await updateExpense(ctx.db, item.id, { orderId: "SYN-2" }, ctx.actor);
+    const audit = await getAuditLog(ctx.db, {
+      entityKind: "purchase",
+      entityId: id,
+      limit: 20,
+    });
+    expect(
+      audit.entries
+        .filter((entry) => entry.action === "update")
+        .map((entry) => entry.changes?.orderId),
+    ).toEqual([{ from: "SYN-1", to: "SYN-2" }]);
+  });
 
   /**
    * ATOMICITY GATE — fails on the pre-`withTransactionOn` code.

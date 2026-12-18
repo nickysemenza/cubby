@@ -11,6 +11,7 @@ import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  auditLog,
   expense as expenseTable,
   product as productTable,
   orderMailEvent,
@@ -492,6 +493,18 @@ describe("create_refund findings", () => {
       -1000, -1000, 2000, 3000,
     ]);
 
+    const refunds = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .innerJoin(expenseTable, eq(expenseTable.id, auditLog.entityId))
+      .where(
+        and(
+          eq(expenseTable.purchaseId, target.id),
+          eq(expenseTable.cost, -1000n),
+          eq(auditLog.action, "create"),
+        ),
+      );
+    expect(refunds.map((r) => r.changes?.cost?.to)).toEqual(["-1000", "-1000"]);
     // The order page now lists both refunds; its refresh must not book them again.
     await importOrderHistory(ctx.db, ctx.actor, {
       ...history,
@@ -660,6 +673,27 @@ describe("replace_aggregate_line findings", () => {
     expect(await liveExpenseCents(ctx.db, fixture.purchase.id)).toEqual([
       2000, 3000,
     ]);
+    const replacements = await getDb(ctx.db)
+      .select({
+        changes: auditLog.changes,
+        user: auditLog.userId,
+        id: expenseTable.id,
+      })
+      .from(auditLog)
+      .innerJoin(expenseTable, eq(expenseTable.id, auditLog.entityId))
+      .where(
+        and(
+          eq(expenseTable.purchaseId, fixture.purchase.id),
+          isNull(expenseTable.deletedAt),
+          eq(auditLog.action, "create"),
+        ),
+      );
+    expect(replacements).toHaveLength(2);
+    for (const row of replacements) {
+      expect(row.user).toBe(ctx.actor.userId);
+      expect(row.changes?.supersedesExpense?.to).toBe(row.id);
+      expect(row.changes?.cost?.to).toBeDefined();
+    }
     const lines = await getDb(ctx.db)
       .select({
         name: expenseTable.name,

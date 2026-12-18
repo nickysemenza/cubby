@@ -60,7 +60,10 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
-import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
+import {
+  type AuditEntryInput,
+  logAuditEntries,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 
 import {
@@ -285,14 +288,6 @@ async function applyFix(
     );
     if (!updated) throw new Error("The proposed Expense no longer exists.");
     await validateProductPolicy(tx, { expenseIds: [expenseId] });
-    await logAuditEntries(tx, actor, [
-      {
-        entityKind: "expense",
-        entityId: expenseId,
-        action: "update",
-        changes: { productId: { from: null, to: productId } },
-      },
-    ]);
     return;
   }
 
@@ -337,9 +332,6 @@ async function applyFix(
       { basis: "decision", supplemental: true },
     );
     await validateExpenseInheritance(tx, row);
-    await logAuditEntries(tx, actor, [
-      { entityKind: "expense", entityId: row.id, action: "create" },
-    ]);
     return;
   }
 
@@ -398,7 +390,7 @@ async function applyAggregateReplacement(
     expectedTotalCents,
   });
   const aggregate = preview.row;
-  const audit = [];
+  const audit: AuditEntryInput[] = [];
   if (
     fix.reviewedLineIdentities &&
     fix.reviewedLineIdentities.length !== fix.lines.length
@@ -439,13 +431,19 @@ async function applyAggregateReplacement(
       lineKind: identity.lineKind,
     });
     assertClassificationPolicies("expense", { ...fields, productId });
-    const row = await createPurchaseEventRecord(tx, "expense", {
-      ...fields,
-      cost: costMinor,
-      purchaseId,
-      productId,
-      productQuantity: quantity,
-    });
+    const row = await createPurchaseEventRecord(
+      tx,
+      "expense",
+      {
+        ...fields,
+        cost: costMinor,
+        purchaseId,
+        productId,
+        productQuantity: quantity,
+      },
+      actor,
+      { supersedesExpense: aggregate.id },
+    );
     const lineAllocations = allocations.filter(
       (allocation) => allocation.lineIndex === lineIndex,
     );
@@ -463,12 +461,6 @@ async function applyAggregateReplacement(
         })),
       );
     await validateExpenseInheritance(tx, row);
-    audit.push({
-      entityKind: "expense" as const,
-      entityId: row.id,
-      action: "create" as const,
-      changes: { supersedesExpense: { from: aggregate.id, to: row.id } },
-    });
   }
   await products.flush();
   await validateProductPolicy(tx, { purchaseId });

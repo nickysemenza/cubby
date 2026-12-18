@@ -2612,6 +2612,7 @@ describe("shared purchase-import prepare and commit", () => {
         entityKind: auditLog.entityKind,
         entityId: auditLog.entityId,
         action: auditLog.action,
+        changes: auditLog.changes,
         provenance: auditLog.provenance,
       })
       .from(auditLog)
@@ -2625,7 +2626,16 @@ describe("shared purchase-import prepare and commit", () => {
       moneyAudit.filter(
         (row) => row.entityKind === "purchase" && row.action === "create",
       ),
-    ).toHaveLength(1);
+    ).toMatchObject([
+      {
+        changes: {
+          statedTotal: { to: "1234" },
+          defaultTrade: { to: "other" },
+          runId: { to: run.id },
+        },
+        provenance: { scope: { kind: "purchaseEvent" } },
+      },
+    ]);
     const expenseAudit = moneyAudit.filter(
       (row) => row.entityKind === "expense" && row.action === "create",
     );

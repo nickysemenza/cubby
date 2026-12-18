@@ -96,6 +96,21 @@ describe("Purchase batch saves", () => {
     data,
   });
 
+  it("records one field-bearing creation for a Purchase", async () => {
+    const [row] = await purchases(1);
+    const entries = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityId, row!.entityId),
+          eq(auditLog.action, "create"),
+        ),
+      );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.changes?.date?.to).toBe("2026-04-01");
+  });
+
   it("matches single rows, Decisions, audit diffs and snapshots", async () => {
     const [single, batch, noOpSingle, noOpBatch] = await purchases(4);
     const { output: member } = await createRepoEntity(ctx, "ledgerParty", {
@@ -157,12 +172,9 @@ describe("Purchase batch saves", () => {
       fxStatus: "manual",
       statedTotal: 1453n,
     });
-    expect(updated.audits.map(({ changes }) => changes?.statedTotal)).toEqual(
-      expect.arrayContaining([
-        { from: null, to: "1453" },
-        { from: null, to: 14.53 },
-      ]),
-    );
+    expect(updated.audits.map(({ changes }) => changes?.statedTotal)).toEqual([
+      { from: null, to: "1453" },
+    ]);
     const equal = await state(noOpBatch!.entityId);
     expect(equal.row!.updatedAt).toEqual(before.row!.updatedAt);
     expect(equal.audits).toEqual([]);

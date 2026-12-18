@@ -149,6 +149,16 @@ describe("Expense batch saves", () => {
       cost: 10,
     });
 
+  it("records one field-bearing creation for an Expense", async () => {
+    const created = await line("Synthetic supplies");
+    const entries = await unwrapDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(inArray(auditLog.entityId, [created.entityId]));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.changes?.cost?.to).toBe("1000");
+  });
+
   it("keeps the same kernel statement count for 3 and 16 lines", async () => {
     const save = async (size: number) => {
       const rows = [];

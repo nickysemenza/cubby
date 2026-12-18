@@ -1512,15 +1512,6 @@ async function createExpenses(
       actor,
     );
     await writeNewExpenseLedgerRows(tx, inputs, created, actor);
-    await logAuditEntries(
-      tx,
-      actor,
-      created.map((row) => ({
-        entityKind: "expense" as const,
-        entityId: row.id,
-        action: "create" as const,
-      })),
-    );
     // The policy constrains Product-linked principal lines only.
     await validateProductPolicy(tx, {
       expenseIds: created.flatMap((row) => (row.productId ? [row.id] : [])),

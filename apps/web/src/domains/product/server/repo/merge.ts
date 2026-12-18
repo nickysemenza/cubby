@@ -2427,16 +2427,6 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         actor,
       );
       summary.expensesMoved = movedExpenses.length;
-      await logAuditEntries(
-        tx,
-        actor,
-        movedExpenses.map(({ id }) => ({
-          entityKind: "expense" as const,
-          entityId: id,
-          action: "update" as const,
-          changes: { productId: { from: null, to: keepId } },
-        })),
-      );
     },
     discardConversionCoverage: async () => {
       if (plan.conversionCoverage.length > 0) {

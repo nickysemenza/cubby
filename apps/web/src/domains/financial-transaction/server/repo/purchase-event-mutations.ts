@@ -1,5 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
 import {
   generateShortcode,
   parseShortcodeFor,
@@ -83,7 +83,7 @@ const serializeAuditValue = (value: unknown) =>
       ? value.toISOString()
       : value;
 
-function buildAuditDiff(
+export function purchaseEventAuditDiff(
   before: Record<string, unknown>,
   patchEntries: readonly (readonly [string, unknown])[],
 ) {
@@ -96,6 +96,24 @@ function buildAuditDiff(
     afterAudit[field] = serializeAuditValue(value);
   }
   return computeChanges(beforeAudit, afterAudit, fields);
+}
+
+// Reconciliation inserts directly so each line can cite its own source
+// decisions. Project the same business fields as the money writer, plus
+// immutable origin links that cannot be changed by an ordinary edit.
+export function createdMoneyChanges<K extends "purchase" | "expense">(
+  entity: K,
+  row: InferSelectModel<Table<K>>,
+) {
+  const { columns } = purchaseEventTablesImported[entity].target;
+  const origin = entity === "expense" ? "offsetsExpenseId" : "runId";
+  return purchaseEventAuditDiff(
+    {},
+    Object.entries(row).filter(
+      ([field, value]) =>
+        value != null && (field === origin || columns.includes(field)),
+    ),
+  );
 }
 
 /** Verifies `allocationSetViolation` for all affected transactions before mutating allocations. */
@@ -168,10 +186,13 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   options: {
     basis?: "manual" | "decision";
     supplemental?: boolean;
+    supersedesExpense?: ExpenseId;
     skipConservationCheck?: boolean;
   } = {},
 ): Promise<Saved<K>[]> {
   if (!inputs.length) return [];
+  if (options.supersedesExpense && entity !== "expense")
+    throw new Error("Only Expenses can replace an Expense");
   if (options.supplemental && entity !== "expense")
     throw new Error("Only Expenses can supplement source itemization");
 
@@ -198,7 +219,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           entityKind: "purchase",
           entityId: created.id,
           action: "create",
-          changes: buildAuditDiff({}, entries),
+          changes: purchaseEventAuditDiff({}, entries),
         });
         saved.push({
           ...created,
@@ -228,7 +249,17 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           entityKind: "expense",
           entityId: created.id,
           action: "create",
-          changes: buildAuditDiff({}, entries),
+          changes: {
+            ...purchaseEventAuditDiff({}, entries),
+            ...(options.supersedesExpense
+              ? {
+                  supersedesExpense: {
+                    from: options.supersedesExpense,
+                    to: created.id,
+                  },
+                }
+              : {}),
+          },
         });
         saved.push({
           ...created,
@@ -433,7 +464,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
           });
         }
 
-        const diff = buildAuditDiff(before, definedEntries);
+        const diff = purchaseEventAuditDiff(before, definedEntries);
         if (!diff) continue;
 
         const values = Object.fromEntries(definedEntries);
@@ -569,7 +600,11 @@ export async function createPurchaseEventRecord<K extends PurchaseEventTable>(
   entity: K,
   values: Omit<InferInsertModel<Table<K>>, "id" | "shortcode">,
   actor: ActorContext = systemActor(),
-  options: { basis?: "manual" | "decision"; supplemental?: boolean } = {},
+  options: {
+    basis?: "manual" | "decision";
+    supplemental?: boolean;
+    supersedesExpense?: ExpenseId;
+  } = {},
 ): Promise<Saved<K>> {
   const [row] = await createPurchaseEventRecords(
     db,
