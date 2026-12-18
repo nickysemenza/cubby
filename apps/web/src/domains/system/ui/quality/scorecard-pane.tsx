@@ -6,7 +6,6 @@ import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { PeriodBars } from "~/ui/data-ink/spark-bars";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -24,6 +23,7 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { CohortBurnDown } from "./cohort-burn-down";
 import { QualityComparison } from "./quality-comparison";
 import {
   CodeLink,
@@ -330,23 +330,6 @@ function BurnDownStrip({
           label: "Open checks",
           value: formatCount(last?.totalOpen ?? totals.open),
           tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
-          spark:
-            ordered.length > 2 ? (
-              <PeriodBars
-                label="Open checks under legacy rules"
-                points={ordered
-                  .slice(0, -1)
-                  .map(({ cohortDate, totalOpen }) => ({
-                    period: cohortDate,
-                    value: totalOpen,
-                    description:
-                      day(cohortDate) +
-                      " · " +
-                      formatCount(totalOpen) +
-                      " open",
-                  }))}
-              />
-            ) : undefined,
           context:
             first && previous && delta !== null ? (
               <span className={MONO}>
@@ -476,6 +459,7 @@ export function ScorecardPane({ data }: { data: QualityData }) {
         cohorts={data.cohortTrend}
         scorecard={data.entityScorecard}
       />
+      <CohortBurnDown cohorts={data.cohortTrend} />
       <Section
         headingAs="h2"
         title="Entity scorecard"

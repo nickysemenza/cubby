@@ -18,6 +18,7 @@ import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
+import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -51,6 +52,7 @@ const sum = (values: readonly number[]) =>
 /** Pass page timings, slowest p95 first. */
 function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
   const rows = passes.toSorted((a, b) => b.durationMsP95 - a.durationMsP95);
+  const max = Math.max(1, ...rows.map((row) => row.durationMsP95));
   return (
     <Section headingAs="h3" compact title="Pass pages" count={rows.length}>
       <StaticTable
@@ -85,6 +87,20 @@ function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
             headClassName: NUM_HEAD,
             cellClassName: NUM,
             cell: (row) => formatDuration(row.durationMsP95),
+          },
+          {
+            id: "spread",
+            header: "p50–p95 spread",
+            cell: (row) => (
+              <EChartRangePill
+                min={0}
+                max={max}
+                low={row.durationMsP50}
+                high={row.durationMsP95}
+                p50={row.durationMsP50}
+                label={`p50 ${formatDuration(row.durationMsP50)}, p95 ${formatDuration(row.durationMsP95)}`}
+              />
+            ),
           },
           {
             id: "errors",

@@ -6,6 +6,8 @@ import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnos
 import RTable from "~/entity/table/table";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCompactCurrency, formatCount } from "~/lib/number-format";
+import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
+import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -38,6 +40,7 @@ import { isBlockedGate } from "./provider-gate-model";
 import { ProviderGatesPanel } from "./provider-gates";
 import { OrderRecoveryInbox, PurchaseConvergence } from "./reconciliation";
 import { ShopSyncTimeline } from "./shop-sync";
+import { SourceTelemetry, sourceTelemetryPeriods } from "./source-telemetry";
 import type { SourcesView } from "./sources-search";
 
 type Meta = SourcesOverview["meta"];
@@ -63,6 +66,7 @@ type SourceSummaryRow = {
   tone: BadgeVariant;
   metric: string;
   detail: string;
+  trend?: { label: string; days: { day: string; value: number }[] };
 };
 
 const sourceHelper = createCubbyColumnHelper<SourceSummaryRow>();
@@ -104,6 +108,32 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
     }),
   );
   add(
+    sourceHelper.display({
+      id: "trend",
+      header: "Last 7 days UTC",
+      size: 155,
+      cell: ({ row }) => {
+        const trend = row.original.trend;
+        return trend?.days.length ? (
+          <div className="grid gap-0.5 py-0.5">
+            <span className="text-2xs text-muted-foreground">
+              {trend.label}
+            </span>
+            <EChartSparkBars
+              values={trend.days.map(({ value }) => value)}
+              periods={trend.days.map(({ day }) => day)}
+              partialLast
+              label={`${row.original.name} · ${trend.label}`}
+              formatValue={formatCount}
+            />
+          </div>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        );
+      },
+    }),
+  );
+  add(
     sourceHelper.accessor("detail", {
       id: "detail",
       header: "Notes",
@@ -135,7 +165,7 @@ function buildSourceRows(data: Data): SourceSummaryRow[] {
 
   const messages7d = data.messageIntakeTimeline.last7Days;
 
-  return [
+  const rows: SourceSummaryRow[] = [
     {
       id: "mail",
       name: "Mail",
@@ -252,6 +282,56 @@ function buildSourceRows(data: Data): SourceSummaryRow[] {
       detail: "Inspect feed token, cached ICS, and last refresh in side panel",
     },
   ];
+  const activity = data.activityHistory;
+  const trends = {
+    mail: activity?.map(({ day, emailsAdded }) => ({
+      day,
+      value: emailsAdded,
+    })),
+    bank: activity?.map(({ day, bankImports }) => ({
+      day,
+      value: bankImports,
+    })),
+    attachments: activity?.map(({ day, photosLastEmbedded }) => ({
+      day,
+      value: photosLastEmbedded,
+    })),
+    calendar: activity?.map(({ day, calDavWrites }) => ({
+      day,
+      value: calDavWrites,
+    })),
+  };
+  const labels = {
+    mail: "Emails added",
+    bank: "Bank imports",
+    attachments: "Photos last embedded",
+    calendar: "CalDAV writes",
+  };
+  return rows.map((row) => {
+    const { id } = row;
+    if (
+      id === "mail" ||
+      id === "bank" ||
+      id === "attachments" ||
+      id === "calendar"
+    ) {
+      const days = trends[id];
+      return days ? { ...row, trend: { label: labels[id], days } } : row;
+    }
+    const receipts = data.receiptHistory?.[id];
+    return receipts
+      ? {
+          ...row,
+          trend: {
+            label: "Sync receipts",
+            days: receipts.map(({ day, receipts }) => ({
+              day,
+              value: receipts,
+            })),
+          },
+        }
+      : row;
+  });
 }
 
 function SourceInspector({
@@ -362,79 +442,90 @@ function SourcesOverviewTab({
   });
 
   return (
-    <Stack gap="lg">
-      <KeyNumbers
-        layout="strip"
-        label="Household sources summary"
-        items={[
-          {
-            id: "gates",
-            label: "Provider gates",
-            value:
-              blockedGates > 0
-                ? `${formatCount(blockedGates)} blocked`
-                : `${formatCount(data.providerGates.length)} open`,
-            tone: blockedGates > 0 ? "warning" : "positive",
-            context: `${formatCount(data.providerGates.length)} total gates`,
-          },
-          {
-            id: "email-linked",
-            label: "Emails linked",
-            value: `${formatCount(data.globalEmailFunnel.linked)} / ${formatCount(data.globalEmailFunnel.related)}`,
-            tone: data.globalEmailFunnel.failed > 0 ? "warning" : undefined,
-            context: `${formatCount(data.globalEmailFunnel.failed)} failed · ${formatCount(data.mailImportQueue.readyToImport)} ready`,
-          },
-          {
-            id: "convergence",
-            label: "3-way matched",
-            value: `${formatCount(data.purchaseConvergence.threeWayMatched)} / ${formatCount(data.purchaseConvergence.total)}`,
-            context: `${formatCount(data.purchaseConvergence.missingEvidence)} missing evidence`,
-          },
-          {
-            id: "recovery",
-            label: "Order recovery",
-            value: formatCount(data.orderRecoveryInbox.length),
-            tone: data.orderRecoveryInbox.length > 0 ? "warning" : "positive",
-            context:
-              recoveryCents > 0
-                ? `${formatCompactCurrency(recoveryCents / 100)} recoverable value`
-                : "All leads matched",
-          },
-        ]}
-      />
-      <Section
-        headingAs="h2"
-        title="Ingestion sources"
-        count={rows.length}
-        caption="Click any source to inspect its timeline, ledgers, or live probe in the side panel."
-      >
-        <RTable
-          table={table}
-          embedded
-          ariaLabel="Ingestion sources"
-          withoutImages="Rows summarize each household data source."
-          currentRowId={selected ?? undefined}
-          onRowClick={(row) =>
-            setSelected((prev) =>
-              prev === row.original.id ? null : row.original.id,
-            )
-          }
-          inspector={{
-            content: selected ? (
-              <SourceInspector
-                selected={selected}
-                data={data}
-                onClose={() => setSelected(null)}
-                onOpenView={onOpenView}
-              />
-            ) : null,
-            title: "Source detail",
-            onClose: () => setSelected(null),
-          }}
+    <SeriesCursorProvider
+      periods={
+        sourceTelemetryPeriods(data.receiptHistory).length
+          ? sourceTelemetryPeriods(data.receiptHistory)
+          : (data.activityHistory?.map(({ day }) => day) ?? [])
+      }
+    >
+      <Stack gap="lg">
+        <KeyNumbers
+          layout="strip"
+          label="Household sources summary"
+          items={[
+            {
+              id: "gates",
+              label: "Provider gates",
+              value:
+                blockedGates > 0
+                  ? `${formatCount(blockedGates)} blocked`
+                  : `${formatCount(data.providerGates.length)} open`,
+              tone: blockedGates > 0 ? "warning" : "positive",
+              context: `${formatCount(data.providerGates.length)} total gates`,
+            },
+            {
+              id: "email-linked",
+              label: "Emails linked",
+              value: `${formatCount(data.globalEmailFunnel.linked)} / ${formatCount(data.globalEmailFunnel.related)}`,
+              tone: data.globalEmailFunnel.failed > 0 ? "warning" : undefined,
+              context: `${formatCount(data.globalEmailFunnel.failed)} failed · ${formatCount(data.mailImportQueue.readyToImport)} ready`,
+            },
+            {
+              id: "convergence",
+              label: "3-way matched",
+              value: `${formatCount(data.purchaseConvergence.threeWayMatched)} / ${formatCount(data.purchaseConvergence.total)}`,
+              context: `${formatCount(data.purchaseConvergence.missingEvidence)} missing evidence`,
+            },
+            {
+              id: "recovery",
+              label: "Order recovery",
+              value: formatCount(data.orderRecoveryInbox.length),
+              tone: data.orderRecoveryInbox.length > 0 ? "warning" : "positive",
+              context:
+                recoveryCents > 0
+                  ? `${formatCompactCurrency(recoveryCents / 100)} recoverable value`
+                  : "All leads matched",
+            },
+          ]}
         />
-      </Section>
-      <ProviderGatesPanel gates={data.providerGates} />
-    </Stack>
+        {data.receiptHistory ? (
+          <SourceTelemetry history={data.receiptHistory} />
+        ) : null}
+        <Section
+          headingAs="h2"
+          title="Ingestion sources"
+          count={rows.length}
+          caption="Click any source to inspect its timeline, ledgers, or live probe in the side panel."
+        >
+          <RTable
+            table={table}
+            embedded
+            ariaLabel="Ingestion sources"
+            withoutImages="Rows summarize each household data source."
+            currentRowId={selected ?? undefined}
+            onRowClick={(row) =>
+              setSelected((prev) =>
+                prev === row.original.id ? null : row.original.id,
+              )
+            }
+            inspector={{
+              content: selected ? (
+                <SourceInspector
+                  selected={selected}
+                  data={data}
+                  onClose={() => setSelected(null)}
+                  onOpenView={onOpenView}
+                />
+              ) : null,
+              title: "Source detail",
+              onClose: () => setSelected(null),
+            }}
+          />
+        </Section>
+        <ProviderGatesPanel gates={data.providerGates} />
+      </Stack>
+    </SeriesCursorProvider>
   );
 }
 

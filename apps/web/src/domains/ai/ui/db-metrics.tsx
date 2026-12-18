@@ -1,4 +1,7 @@
-import type { dbMetricsRowSchema } from "@cubby/schemas/ai";
+import type {
+  dbMetricsBucketSchema,
+  dbMetricsRowSchema,
+} from "@cubby/schemas/ai";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import type { z } from "zod";
@@ -25,6 +28,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { DbLatencyChart } from "./db-latency-chart";
 
 type DbMetricRow = z.infer<typeof dbMetricsRowSchema>;
 
@@ -561,6 +566,7 @@ function DbMetricsTable({
 
 type LastGoodMetrics = {
   rows: readonly DbMetricRow[];
+  buckets?: readonly z.infer<typeof dbMetricsBucketSchema>[] | null;
   releasesAvailable: boolean;
   observedAt?: string;
   windowStart?: string;
@@ -581,6 +587,7 @@ export function DbMetrics({
     if (metrics.data?.rows) {
       setLastGood({
         rows: metrics.data.rows,
+        buckets: metrics.data.buckets,
         releasesAvailable: metrics.data.releasesAvailable ?? true,
         observedAt: metrics.data.observedAt,
         windowStart: metrics.data.windowStart,
@@ -592,6 +599,7 @@ export function DbMetrics({
   const currentSnapshot: LastGoodMetrics | null = metrics.data?.rows
     ? {
         rows: metrics.data.rows,
+        buckets: metrics.data.buckets,
         releasesAvailable: metrics.data.releasesAvailable ?? true,
         observedAt: metrics.data.observedAt,
         windowStart: metrics.data.windowStart,
@@ -667,6 +675,12 @@ export function DbMetrics({
                 Per-release breakdown unavailable for this window; aggregate
                 route metrics remain current.
               </p>
+            ) : null}
+            {currentSnapshot.buckets?.length ? (
+              <DbLatencyChart
+                buckets={currentSnapshot.buckets}
+                windowEnd={currentSnapshot.windowEnd}
+              />
             ) : null}
             <DbMetricsTable
               rows={currentSnapshot.rows}

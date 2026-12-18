@@ -16,8 +16,10 @@ import type { EntityRecordProps } from "~/entity/entity-detail/summary-contract"
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { ColorSchemeOverrideProvider } from "~/lib/hooks/use-appearance";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCompactCount, formatCount } from "~/lib/number-format";
+import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Picker } from "~/ui/forms/picker";
 import { CopyIcon } from "~/ui/icons/copy.gen";
@@ -74,6 +76,16 @@ import {
   waitCauseLabel,
 } from "./run-health-model";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
+import {
+  DeckTelemetryReadings,
+  RunModelBreakdown,
+  RunTelemetryCharts,
+} from "./run-telemetry-charts";
+import {
+  clockBucket,
+  operationSamples,
+  telemetrySamples,
+} from "./run-telemetry-series";
 
 type PassRow = RunHealth["debug"]["passes"][number];
 type DeckCenterMode = "table" | "trace";
@@ -233,31 +245,24 @@ function buildDenseRows(
   return rows;
 }
 
-function PassSparkline({
+function DurationSpark({
   durations,
+  p50,
+  label,
 }: {
   durations: readonly { at: string; ms: number }[];
+  p50?: number;
+  label: string;
 }) {
-  if (durations.length === 0) return null;
-  const recent = durations.slice(-8);
-  const maxMs = Math.max(1, ...recent.map((d) => d.ms));
+  if (!durations.length) return null;
   return (
-    <span
-      aria-label={`Last ${recent.length} durations`}
-      className="inline-flex h-3 items-end gap-0.5"
-    >
-      {recent.map((sample, idx) => (
-        <span
-          // oxlint-disable-next-line react/no-array-index-key
-          key={`${sample.at}:${idx}`}
-          title={formatDuration(sample.ms)}
-          className="w-1 rounded-t-[1px] bg-link/70"
-          style={{
-            height: `${Math.max(20, Math.round((sample.ms / maxMs) * 100))}%`,
-          }}
-        />
-      ))}
-    </span>
+    <EChartSparkBars
+      values={durations.map(({ ms }) => ms)}
+      width={66}
+      height={19}
+      p50={p50}
+      label={label}
+    />
   );
 }
 
@@ -398,6 +403,9 @@ function DeckInspector({
           </Stack>
         ) : tab === "context" ? (
           <Stack gap="sm">
+            {aiUsage.data?.tokensByModel.length ? (
+              <RunModelBreakdown rows={aiUsage.data.tokensByModel} />
+            ) : null}
             {messages.length > 0 ? (
               <>
                 <AgentContextPerCall messages={messages} />
@@ -594,7 +602,94 @@ function DeckInspector({
  * RecordDetailBody mounted below in a `keepMounted` disclosure so hash links
  * and E2E section helpers stay 100% functional.
  */
-export function RunTelemetryDeck({
+function useDeckTelemetry(
+  data: ReturnType<typeof useRunConsoleData>,
+  runStartMs: number,
+) {
+  const [historical, setHistorical] = useState(false);
+  const [clockCursor, setClockCursor] = useState<{
+    atMs: number;
+    locked: boolean;
+  } | null>(null);
+  const toggleClock = () => {
+    setHistorical((show) => !show);
+    setClockCursor(null);
+  };
+  const operations = useMemo(
+    () => operationSamples(data.run?.operations ?? []),
+    [data.run?.operations],
+  );
+  const usageTimeline = data.aiUsage.data?.timeline;
+  const clock = useMemo(() => {
+    const phases = data.run?.health.phases ?? [];
+    const start = Math.min(
+      runStartMs,
+      ...phases.map((phase) => Date.parse(phase.startedAt)),
+    );
+    const closed = data.run?.endedAt ? Date.parse(data.run.endedAt) : data.now;
+    const end = Math.max(
+      start + 1,
+      closed,
+      operations.at(-1)?.atMs ?? start,
+      usageTimeline?.at(-1)?.atMs ?? start,
+    );
+    return { start, end };
+  }, [
+    runStartMs,
+    data.run?.health.phases,
+    data.run?.endedAt,
+    data.now,
+    operations,
+    usageTimeline,
+  ]);
+  const samples = useMemo(
+    () =>
+      telemetrySamples(clock, usageTimeline, operations, data.waterfallMarkers),
+    [clock, usageTimeline, operations, data.waterfallMarkers],
+  );
+  const selectedBucket =
+    clockCursor === null ? null : clockBucket(clock, clockCursor.atMs);
+  const cursorMs =
+    selectedBucket === null ? null : (samples[selectedBucket]?.atMs ?? null);
+  const clockLocked = clockCursor?.locked ?? false;
+  const live = data.active && !historical;
+  const previewTime = (atMs: number | null) => {
+    const at =
+      atMs === null ? null : (samples[clockBucket(clock, atMs)]?.atMs ?? null);
+    setClockCursor((current) => {
+      if (current?.locked || current?.atMs === at) return current;
+      return at === null ? null : { atMs: at, locked: false };
+    });
+  };
+  const lockTime = (atMs: number) => {
+    setHistorical(true);
+    setClockCursor({ atMs, locked: true });
+  };
+
+  return {
+    live,
+    selectedBucket,
+    cursorMs,
+    clockLocked,
+    clock,
+    samples,
+    operations,
+    previewTime,
+    lockTime,
+    clearClock: () => setClockCursor(null),
+    toggleClock,
+  };
+}
+
+export function RunTelemetryDeck(props: EntityRecordProps<"run">) {
+  return (
+    <ColorSchemeOverrideProvider value="dark">
+      <RunTelemetryDeckBody {...props} />
+    </ColorSchemeOverrideProvider>
+  );
+}
+
+function RunTelemetryDeckBody({
   record,
   onOpenSummary,
   fallbackRecordBody,
@@ -604,9 +699,8 @@ export function RunTelemetryDeck({
     select: (location) => location.hash.replace(/^#/u, ""),
   });
 
-  const [clockLocked, setClockLocked] = useState(true);
-  const [mountedAt] = useState(Date.now);
-  const [cursorMs, setCursorMs] = useState<number | null>(null);
+  const runStartMs = data.run ? Date.parse(data.run.startedAt) : data.now;
+  const telemetry = useDeckTelemetry(data, runStartMs);
   const [centerMode, setCenterMode] = useState<DeckCenterMode>("table");
   const [filter, setFilter] = useState<TraceFilter>("all");
   const [selection, setSelection] = useState<DeckSelection>(null);
@@ -636,18 +730,30 @@ export function RunTelemetryDeck({
   }, [hash, rawOpen, data.runQuery.isPending]);
 
   useScopedHotkeys((event) => {
-    if (event.key !== "l" && event.key !== "L") return false;
+    if (!data.active || (event.key !== "l" && event.key !== "L")) return false;
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat)
       return false;
-    setClockLocked((locked) => !locked);
+    telemetry.toggleClock();
     return true;
   });
 
-  const runStartMs = data.run ? Date.parse(data.run.startedAt) : mountedAt;
   const denseRows = useMemo(
     () => buildDenseRows(data.messages, runStartMs, filter),
     [data.messages, runStartMs, filter],
   );
+  const {
+    live,
+    selectedBucket,
+    cursorMs,
+    clockLocked,
+    clock,
+    samples,
+    operations,
+    previewTime,
+    lockTime,
+    clearClock,
+    toggleClock,
+  } = telemetry;
 
   const handleSelectTile = (tileId: AnnunciatorTileId) => {
     if (tileId === "context" || tileId === "cost") {
@@ -706,7 +812,7 @@ export function RunTelemetryDeck({
 
   // Highlight the row nearest the locked clock cursor when Clock Lock is active.
   const clockMatchedRowId =
-    clockLocked && cursorMs !== null && denseRows.length > 0
+    cursorMs !== null && denseRows.length > 0
       ? denseRows.reduce((best, row) =>
           Math.abs(row.atMs - cursorMs) < Math.abs(best.atMs - cursorMs)
             ? row
@@ -717,7 +823,8 @@ export function RunTelemetryDeck({
   return (
     <div
       data-testid="run-telemetry-deck"
-      className="mx-auto flex w-full max-w-[1680px] min-w-0 flex-col gap-3 px-3 py-3 sm:px-4"
+      data-theme="dark"
+      className="mx-auto flex w-full max-w-[1680px] min-w-0 flex-col gap-3 bg-background px-3 py-3 text-foreground sm:px-4"
     >
       {/* Top Control Bar + 8-Tile First-Out Annunciator Band */}
       <div className="grid gap-2.5 rounded-sheet border border-border bg-card p-3">
@@ -729,17 +836,21 @@ export function RunTelemetryDeck({
             <Button
               type="button"
               size="sm"
-              variant={clockLocked ? "secondary" : "outline"}
-              aria-pressed={clockLocked}
-              title="Toggle Clock Lock synchronization across timeline and trace (L)"
-              onClick={() => setClockLocked((locked) => !locked)}
+              variant={!live ? "secondary" : "outline"}
+              aria-pressed={!live}
+              title="Switch between live and historical telemetry (L)"
+              onClick={toggleClock}
+              disabled={!data.active}
             >
-              {clockLocked ? (
+              {!live ? (
                 <LockIcon className="size-3.5" aria-hidden="true" />
               ) : (
                 <UnlockIcon className="size-3.5" aria-hidden="true" />
               )}
               Clock Lock
+              {live ? (
+                <span className="text-muted-foreground">· Live</span>
+              ) : null}
               <Kbd className="ml-0.5 hidden sm:inline-flex">L</Kbd>
             </Button>
             {cursorMs !== null ? (
@@ -747,7 +858,8 @@ export function RunTelemetryDeck({
                 T+{formatDuration(Math.max(0, cursorMs - runStartMs))}
                 <button
                   type="button"
-                  onClick={() => setCursorMs(null)}
+                  aria-label="Clear clock position"
+                  onClick={clearClock}
                   className="text-muted-foreground hover:text-foreground"
                 >
                   ×
@@ -836,6 +948,13 @@ export function RunTelemetryDeck({
           />
         ) : null}
 
+        <DeckTelemetryReadings
+          reading={samples[selectedBucket ?? samples.length - 1]}
+          atWindowEnd={
+            selectedBucket === null || selectedBucket === samples.length - 1
+          }
+          recorded={data.aiUsage.data}
+        />
         <AnnunciatorStrip
           tiles={annunciator.tiles}
           mode="full"
@@ -921,18 +1040,51 @@ export function RunTelemetryDeck({
             </div>
           ) : null}
 
-          <div className="grid gap-1.5 border-t border-border pt-2.5">
-            <div className="flex items-center justify-between gap-1">
-              <h3 className="font-semibold text-foreground-strong">Passes</h3>
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {formatCount(health.debug.passes.length)}
-              </span>
-            </div>
-            {health.debug.passes.length === 0 ? (
+          {health.debug.stepDurations?.length ? (
+            <section className="grid gap-1.5 border-t border-border pt-2.5">
+              <h3 className="font-semibold text-foreground-strong">
+                Step timings
+              </h3>
               <p className="text-2xs text-muted-foreground">
-                No pass rows recorded.
+                Elapsed wall time, including pauses
               </p>
-            ) : (
+              <ul className="grid gap-1">
+                {health.debug.stepDurations.map((step) => (
+                  <li
+                    key={step.key}
+                    className="flex min-w-0 items-center justify-between gap-1 border-b border-border py-1"
+                  >
+                    <div className="min-w-0">
+                      <p
+                        className="truncate text-xs font-medium"
+                        title={step.label}
+                      >
+                        {step.label}
+                      </p>
+                      <p className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        {formatDuration(step.lastDurationMs)} last ·{" "}
+                        {formatDuration(step.p50DurationMs)} p50 ·{" "}
+                        {formatCount(step.sampleCount)} samples
+                      </p>
+                    </div>
+                    <DurationSpark
+                      durations={step.durationHistory}
+                      p50={step.p50DurationMs}
+                      label={`${step.label} recent elapsed durations`}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {health.debug.passes.length ? (
+            <div className="grid gap-1.5 border-t border-border pt-2.5">
+              <div className="flex items-center justify-between gap-1">
+                <h3 className="font-semibold text-foreground-strong">Passes</h3>
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {formatCount(health.debug.passes.length)}
+                </span>
+              </div>
               <ul className="grid gap-1">
                 {health.debug.passes.map((pass) => {
                   if ("source" in pass)
@@ -986,14 +1138,17 @@ export function RunTelemetryDeck({
                             {kernelStageLabel(pass.stage)}
                           </div>
                         </div>
-                        <PassSparkline durations={pass.durationHistory} />
+                        <DurationSpark
+                          durations={pass.durationHistory}
+                          label={`${pass.name} recent elapsed durations`}
+                        />
                       </button>
                     </li>
                   );
                 })}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
 
           <div className="grid gap-1.5 border-t border-border pt-2.5">
             <h3 className="font-semibold text-foreground-strong">
@@ -1028,16 +1183,19 @@ export function RunTelemetryDeck({
             <RunPhaseWaterfall
               health={health}
               overview={data.stepOverview}
+              operations={run.operations}
+              clock={clock}
               waitUntil={health.waitingOn?.until ?? null}
               now={data.now}
               markers={data.waterfallMarkers}
               cursorMs={cursorMs}
-              onSelectTime={setCursorMs}
+              onSelectTime={previewTime}
+              onLockTime={lockTime}
               onSelectMarker={(markerId) => {
                 const msg = messages.find((m) => m.id === markerId);
                 if (msg) {
                   const ts = Date.parse(msg.createdAt);
-                  if (Number.isFinite(ts)) setCursorMs(ts);
+                  if (Number.isFinite(ts)) lockTime(ts);
                   const firstTool = msg.parts.find(
                     (p): p is ToolPart => p.type === "tool",
                   );
@@ -1057,6 +1215,27 @@ export function RunTelemetryDeck({
               }}
               compact
             />
+            <div className="mt-2">
+              <RunTelemetryCharts
+                live={live}
+                active={data.active}
+                clock={clock}
+                samples={samples}
+                operations={operations}
+                selected={selectedBucket}
+                locked={clockLocked}
+                onPreview={(index) =>
+                  previewTime(
+                    index === null ? null : (samples[index]?.atMs ?? null),
+                  )
+                }
+                onLock={(index) => {
+                  const sample = samples[index];
+                  if (sample) lockTime(sample.atMs);
+                }}
+                onClear={clearClock}
+              />
+            </div>
           </div>
 
           <section
@@ -1137,11 +1316,10 @@ export function RunTelemetryDeck({
                       <li key={row.id}>
                         <button
                           type="button"
-                          onMouseEnter={() => {
-                            if (clockLocked) setCursorMs(row.atMs);
-                          }}
+                          onMouseEnter={() => previewTime(row.atMs)}
+                          onMouseLeave={() => previewTime(null)}
                           onClick={() => {
-                            setCursorMs(row.atMs);
+                            lockTime(row.atMs);
                             if (row.inspection) {
                               setSelection(row.inspection);
                               setInspectorTab("details");
