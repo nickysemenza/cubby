@@ -30,6 +30,7 @@ type PurchaseHeader = Pick<
   | "spendingCategoryId"
   | "purchaserOverrideId"
   | "defaultProjectId"
+  | "defaultOutingId"
   | "defaultTrade"
   | "date"
   | "sourceCurrency"
@@ -63,6 +64,7 @@ export async function readPurchaseBookings(
       spendingCategoryId: purchase.spendingCategoryId,
       purchaserOverrideId: purchase.purchaserOverrideId,
       defaultProjectId: purchase.defaultProjectId,
+      defaultOutingId: purchase.defaultOutingId,
       defaultTrade: purchase.defaultTrade,
       date: purchase.date,
       sourceCurrency: purchase.sourceCurrency,
@@ -335,6 +337,7 @@ function bookingsEquivalent(
 
 export type BookingFoldCarriedDefaults = {
   defaultProjectId?: PurchaseHeader["defaultProjectId"];
+  defaultOutingId?: PurchaseHeader["defaultOutingId"];
   defaultTrade?: PurchaseHeader["defaultTrade"];
 };
 
@@ -517,6 +520,9 @@ export function planFold(
     canCarryDefault("projectId", absorbed.defaultProjectId)
       ? { defaultProjectId: absorbed.defaultProjectId }
       : {}),
+    ...(survivor.defaultOutingId === null && absorbed.defaultOutingId !== null
+      ? { defaultOutingId: absorbed.defaultOutingId }
+      : {}),
     ...(survivor.defaultTrade === null &&
     canCarryDefault("trade", absorbed.defaultTrade)
       ? { defaultTrade: absorbed.defaultTrade }
@@ -524,6 +530,8 @@ export function planFold(
   };
   const nextDefaultProjectId =
     carriedDefaults.defaultProjectId ?? survivor.defaultProjectId;
+  const nextDefaultOutingId =
+    carriedDefaults.defaultOutingId ?? survivor.defaultOutingId;
   const nextDefaultTrade =
     carriedDefaults.defaultTrade ?? survivor.defaultTrade;
 
@@ -567,6 +575,7 @@ export function planFold(
       statedTotal,
       ...fx.after,
       defaultProjectId: nextDefaultProjectId,
+      defaultOutingId: nextDefaultOutingId,
       defaultTrade: nextDefaultTrade,
       itemizationExpectation:
         survivor.itemizationExpectation ?? absorbed.itemizationExpectation,

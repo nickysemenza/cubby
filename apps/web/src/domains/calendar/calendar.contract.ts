@@ -31,7 +31,7 @@ export const calendarContract = defineContract(
       native: true,
       exposure: "capability",
       description:
-        "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, shipment deliveries/ETAs, and read-only Google Calendar events) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared'). Google Calendar events (kind 'event') also take calendars/calendarsExclude (GoogleCalendarSource ids), includeTimed and includeRecurring (both default true).",
+        "Read the unified household calendar window (meals, tasks, spending, projects, garden plantings, shipment deliveries/ETAs, outings, and read-only Google Calendar events) with per-day summaries. Supports optional kinds/kindsExclude and members/membersExclude (household member LPY- shortcodes plus 'shared'). Google Calendar events (kind 'event') also take calendars/calendarsExclude (GoogleCalendarSource ids), includeTimed and includeRecurring (both default true).",
       // Clients use entity.list for per-source filters; the public/MCP wire
       // carries the bounded calendar window, kinds, and member filters.
       operationWire: { input: calendarWindowInput, output: calendarRangeOut },

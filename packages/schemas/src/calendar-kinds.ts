@@ -8,6 +8,7 @@ export const entityCalendarSourceKind = z.enum([
   "project",
   "planting",
   "shipment",
+  "outing",
 ]);
 export type EntityCalendarSourceKind = z.infer<typeof entityCalendarSourceKind>;
 
@@ -33,6 +34,7 @@ export const entityCalendarItemKind = z.enum([
   "project",
   "planting",
   "shipment",
+  "outing",
 ]);
 export type EntityCalendarItemKind = z.infer<typeof entityCalendarItemKind>;
 

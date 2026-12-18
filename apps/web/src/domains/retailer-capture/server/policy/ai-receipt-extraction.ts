@@ -2,6 +2,7 @@ import type {
   VendorAccountShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import type { OutingKind } from "@cubby/schemas/outing-fields";
 import {
   ingestRetailerCaptureInput,
   type IngestRetailerCaptureInput,
@@ -514,6 +515,89 @@ export function productFromJsonLd(
     currency: offer ? text(offer.priceCurrency) : null,
     identifiers,
     confidence: text(node.name) ? "high" : "low",
+  };
+}
+
+export type BrowserExtractedOuting = {
+  name: string;
+  kind: OutingKind;
+  startDate: string;
+  endDate: string | null;
+  placeName: string | null;
+  city: string | null;
+  region: string | null;
+  country: string | null;
+  performers: string[];
+};
+
+const EVENT_TYPE_TO_OUTING_KIND: Record<string, OutingKind> = {
+  MusicEvent: "concert",
+  Festival: "festival",
+  ComedyEvent: "comedy",
+  TheaterEvent: "theater",
+  SportsEvent: "sports",
+  DanceEvent: "concert",
+  SocialEvent: "other",
+  Event: "other",
+};
+
+/** Tier 1: a schema.org `Event` / `MusicEvent` / `Festival` the page publishes. */
+export function outingFromJsonLd(
+  documents: readonly unknown[],
+): BrowserExtractedOuting | null {
+  const nodes = jsonLdNodes(documents);
+  const eventNode =
+    nodes.find((node) =>
+      asArray(node["@type"]).some(
+        (value) =>
+          typeof value === "string" &&
+          Object.hasOwn(
+            EVENT_TYPE_TO_OUTING_KIND,
+            value.replace(/^.*[/:]/u, ""),
+          ),
+      ),
+    ) ?? null;
+  if (!eventNode) return null;
+  const name = text(eventNode.name);
+  const startDate = isoDay(eventNode.startDate);
+  if (!name || !startDate) return null;
+  const rawEnd = isoDay(eventNode.endDate);
+  const endDate =
+    rawEnd && rawEnd >= startDate && rawEnd !== startDate ? rawEnd : null;
+  const matchedType = asArray(eventNode["@type"])
+    .map((value) =>
+      typeof value === "string" ? value.replace(/^.*[/:]/u, "") : "",
+    )
+    .find((t) => Object.hasOwn(EVENT_TYPE_TO_OUTING_KIND, t));
+  const kind: OutingKind =
+    (matchedType ? EVENT_TYPE_TO_OUTING_KIND[matchedType] : undefined) ??
+    "other";
+  const location = isObject(eventNode.location) ? eventNode.location : null;
+  const placeName = location ? text(location.name) : text(eventNode.location);
+  const address =
+    location && isObject(location.address) ? location.address : null;
+  const performers = [
+    ...new Set(
+      [
+        ...asArray(eventNode.performer),
+        ...asArray(eventNode.subEvent).flatMap((sub) =>
+          isObject(sub) ? asArray(sub.performer) : [],
+        ),
+      ]
+        .map((entry) => text(entry))
+        .filter((entry): entry is string => Boolean(entry)),
+    ),
+  ].slice(0, 40);
+  return {
+    name,
+    kind,
+    startDate,
+    endDate,
+    placeName,
+    city: address ? text(address.addressLocality) : null,
+    region: address ? text(address.addressRegion) : null,
+    country: address ? text(address.addressCountry) : null,
+    performers,
   };
 }
 

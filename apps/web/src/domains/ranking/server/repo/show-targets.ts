@@ -59,6 +59,7 @@ export function buildShowTargets(
         date: set.date,
         entityRef: parseShortcodeFor("outing", set.outingShortcode),
         entityKind: "outing",
+        entityName: set.outingName,
         setType: set.setType,
         seedRating,
         seedTheta: seedThetaFromRating(seedRating ?? undefined),

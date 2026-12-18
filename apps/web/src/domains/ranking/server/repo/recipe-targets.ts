@@ -95,6 +95,7 @@ export function buildRecipeTargets(
         date: entry.lastEatenDate,
         entityRef: shortcode,
         entityKind: "recipe",
+        entityName: entry.name,
         setType: null,
         seedRating: null,
         seedTheta: 0,

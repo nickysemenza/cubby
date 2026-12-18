@@ -55,7 +55,7 @@ describe("resolvePlaceInheritanceFromGraph", () => {
           id: PLC_COMPLEX,
           shortcode: "PLC-AAA2",
           name: "Harbor Arts Campus",
-          kind: "festival_grounds" as const,
+          kind: "venue" as const,
           parentPlaceId: null,
           city: "Seattle",
           region: "WA",

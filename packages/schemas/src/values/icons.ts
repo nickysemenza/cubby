@@ -733,6 +733,17 @@ export const ICONS = {
   auto: { phosphor: "Car", sfSymbol: "car" },
   travel: { phosphor: "AirplaneTilt", sfSymbol: "airplane" },
 
+  // ── Outing kinds ───────────────────────────────────────────────────────
+  concert: { phosphor: "MusicNotes", sfSymbol: "music.note.list" },
+  festival: { phosphor: "Tent", sfSymbol: "tent" },
+  comedy: {
+    phosphor: "Smiley",
+    sfSymbol: "face.smiling",
+    sameGlyphAs: "emoji",
+  },
+  theater: { phosphor: "MaskHappy", sfSymbol: "theatermasks" },
+  sports: { phosphor: "Basketball", sfSymbol: "sportscourt" },
+
   // ── Shared attribute concepts (after entries they alias) ───────────────
   kind: {
     phosphor: "Shapes",

@@ -33,10 +33,12 @@ import {
   normalizeCountedLineAmounts,
   normalizeExtractedDate,
   orderFromJsonLd,
+  outingFromJsonLd,
   pageConflictCues,
   previewOnlyReasons,
   productFromJsonLd,
   tenderClean,
+  type BrowserExtractedOuting,
   type LineLinks,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
@@ -259,6 +261,16 @@ export type ClipPorts = {
     url: string;
     hasStagedImages?: boolean;
   }): Promise<{ shortcode: string; title: string }>;
+  saveOuting?(input: {
+    targetOutingId?: string;
+    extracted: BrowserExtractedOuting;
+    sourceUrl: string;
+  }): Promise<{
+    stage: "created" | "updated";
+    shortcode: string;
+    title: string;
+    deduped?: boolean;
+  }>;
   attachStaged(input: {
     entityKind: "product" | "purchase" | "project" | "recipe";
     entityId: string;
@@ -357,6 +369,7 @@ function resolveDestination(
   if (input.destination !== "auto") return input.destination;
   if (input.intent === "enrich" || input.intent === "itemize") return "order";
   if (input.jsonLd?.length && orderFromJsonLd(input.jsonLd)) return "order";
+  if (input.jsonLd?.length && outingFromJsonLd(input.jsonLd)) return "outing";
   if (input.recipeHtml) return "recipe";
   return "product";
 }
@@ -397,7 +410,8 @@ export async function handleClip(
     input.targetProductId ||
     input.targetProjectId ||
     input.targetPurchaseId ||
-    input.targetRecipeId,
+    input.targetRecipeId ||
+    input.targetOutingId,
   );
   const pageClass =
     !hasExplicitTarget && context.ports.classifyPage
@@ -431,6 +445,7 @@ export async function handleClip(
   ) {
     if (pageClass.pageKind === "order_receipt") destination = "order";
     else if (pageClass.pageKind === "recipe") destination = "recipe";
+    else if (pageClass.pageKind === "outing") destination = "outing";
     else if (pageClass.pageKind === "product") destination = "product";
   }
   if (trigger === "passive" && destination !== "order") {
@@ -454,6 +469,8 @@ export async function handleClip(
       return { ...base, ...(await clipProduct(context, input, host)) };
     case "recipe":
       return { ...base, ...(await clipRecipe(context, input)) };
+    case "outing":
+      return { ...base, ...(await clipOuting(context, input)) };
   }
 }
 
@@ -1920,5 +1937,48 @@ async function clipRecipe(
     preview: { summary: recipe.title },
     attachedMedia,
     reviewReasons: [],
+  };
+}
+
+async function clipOuting(
+  context: ClipContext,
+  input: BrowserClipInput,
+): Promise<ClipBody> {
+  const { ports } = context;
+  if (!ports.saveOuting) {
+    throw new ClipRefusal(
+      "invalid_payload",
+      "Outing clipping is not enabled on this server.",
+    );
+  }
+  const extracted = input.jsonLd?.length
+    ? outingFromJsonLd(input.jsonLd)
+    : null;
+  if (!extracted) {
+    throw new ClipRefusal(
+      "invalid_payload",
+      "No structured event date or lineup could be read from this page.",
+    );
+  }
+  const saved = await ports.saveOuting({
+    targetOutingId: input.targetOutingId,
+    extracted,
+    sourceUrl: input.canonicalUrl ?? input.pageUrl,
+  });
+  return {
+    stage: saved.stage,
+    entity: {
+      kind: "outing",
+      shortcode: saved.shortcode,
+      title: saved.title,
+    },
+    preview: {
+      summary: [saved.title, extracted.placeName, extracted.startDate]
+        .filter(Boolean)
+        .join(" · "),
+    },
+    attachedMedia: [],
+    reviewReasons: [],
+    deduped: saved.deduped ?? false,
   };
 }

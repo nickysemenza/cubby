@@ -5,9 +5,11 @@ import {
   type CalendarItem,
 } from "@cubby/schemas/calendar";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
 import { TRADE_LABELS } from "@cubby/schemas/project";
 import { PROJECT_STATUS_LABELS } from "@cubby/schemas/project-fields";
 import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import {
   type CSSProperties,
@@ -180,6 +182,16 @@ function entryFacts(item: EntityCalendarItem, today: string): EntryFact[] {
           value: CALENDAR_PLANTING_MILESTONE_LABELS[item.milestone],
         },
         { label: "Details", value: card.detail ?? card.context },
+        gap,
+      ].filter(present);
+    case "outing":
+      return [
+        { label: "Kind", value: OUTING_KIND_LABELS[item.outingKind] },
+        { label: "Place", value: item.placeName },
+        {
+          label: "Sets",
+          value: item.setCount > 0 ? countLabel(item.setCount, "set") : null,
+        },
         gap,
       ].filter(present);
   }

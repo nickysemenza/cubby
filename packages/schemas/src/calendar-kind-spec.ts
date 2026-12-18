@@ -54,6 +54,12 @@ export const CALENDAR_KIND_SPECS = {
     dashed: "never",
     priority: { rule: "fixed", value: 100 },
   },
+  outing: {
+    sectionOrder: 0,
+    colorToken: "domain-plan",
+    dashed: "never",
+    priority: { rule: "fixed", value: 70 },
+  },
   task: {
     sectionOrder: 1,
     colorToken: "domain-plan",

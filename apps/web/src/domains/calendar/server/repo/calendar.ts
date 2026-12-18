@@ -7,6 +7,7 @@ import {
   calendarPurchaseSource,
   calendarPlantingSource,
   calendarShipmentSource,
+  calendarOutingSource,
   rawCalendarMealSource,
   rawCalendarTaskSource,
   rawCalendarExpenseSource,
@@ -93,6 +94,7 @@ import {
   readPlantingsByIds,
 } from "~/domains/garden/server/repo/garden";
 import { mealScaffold } from "~/domains/meal/server/repo/crud";
+import { outingScaffold } from "~/domains/outing/server/repo/outing";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { loadProjectDateWindows } from "~/domains/project/server/repo/subtree";
 // The scaffold registers the read ports used by Purchase field reads.
@@ -118,6 +120,7 @@ import {
   meal,
   mealFoodEntry,
   mealRecipePortion,
+  outing,
   planting,
   product,
   productCategory,
@@ -132,6 +135,7 @@ import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-c
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
 
 import { loadCalendarEventItems } from "./calendar-events";
+import { loadCalendarOutingItems } from "./calendar-outings";
 import {
   loadCalendarPlantings,
   loadCalendarPlantingSeasons,
@@ -155,6 +159,7 @@ const sourceTables = {
   project,
   planting,
   shipment,
+  outing,
 };
 const sourceScaffolds = {
   meal: mealScaffold,
@@ -163,10 +168,11 @@ const sourceScaffolds = {
   project: projectScaffold,
   planting: plantingScaffold,
   shipment: shipmentScaffold,
+  outing: outingScaffold,
 } satisfies Record<
   EntityCalendarSourceKind,
   NestedListScaffold<
-    "meal" | "task" | "expense" | "project" | "planting" | "shipment"
+    "meal" | "task" | "expense" | "project" | "planting" | "shipment" | "outing"
   >
 >;
 
@@ -847,6 +853,7 @@ const calendarMemberIds = (
     }
     // Google events never come from the entity read (see
     // `loadCalendarEventItems`); the case keeps the switch exhaustive.
+    case "outing":
     case "event":
       return item.memberIds ?? [];
   }
@@ -1103,6 +1110,7 @@ async function loadCalendarSources<
     projectRows,
     plantingRows,
     shipmentItems,
+    outingPage,
     projectDates,
   ] = await Promise.all([
     loadCalendarMeals(db, input, endInclusive, reads.meal, page),
@@ -1123,6 +1131,11 @@ async function loadCalendarSources<
           loadCalendarShipmentItems(db, input, endInclusive, condition),
         )
       : Promise.resolve([]),
+    wants("outing")
+      ? calendarSourceWhere(db, input, "outing").then((condition) =>
+          loadCalendarOutingItems(db, input, endInclusive, condition, page),
+        )
+      : Promise.resolve({ items: [], hasMore: false }),
     // The date fold stays WHOLE-TREE on purpose. `aggregateSubtreeDates`
     // folds a parent's window up from its descendants, so scoping the fold to
     // the filtered set would make a filtered-in parent lose the window its
@@ -1141,9 +1154,11 @@ async function loadCalendarSources<
     projectItems: await mapProjectItems(projectRows, projectDates, input),
     plantingItems: mapPlantingItems(plantingRows, input),
     shipmentItems,
+    outingItems: outingPage.items,
     hasMore:
       mealPage.hasMore ||
       taskPage.hasMore ||
+      outingPage.hasMore ||
       (page !== undefined && plantingRows.length === page.limit),
   };
 }
@@ -1198,6 +1213,7 @@ async function getCalendarItems(
     projectItems,
     plantingItems,
     shipmentItems,
+    outingItems,
     hasMore,
   } = await loadCalendarSources(
     db,
@@ -1219,6 +1235,7 @@ async function getCalendarItems(
     ...projectItems,
     ...plantingItems,
     ...shipmentItems,
+    ...outingItems,
   ];
   const spendingLineCodes = [
     ...new Set(
@@ -1286,6 +1303,7 @@ async function getCalendarItems(
     project: calendarProjectSource,
     planting: calendarPlantingSource,
     shipment: calendarShipmentSource,
+    outing: calendarOutingSource,
   };
   const sources = await publicFieldEnvelopeBatch({
     db,
@@ -1422,6 +1440,7 @@ const richMemberFacts = (item: CalendarItem): CalendarMemberFacts => {
         id: item.id,
         purchaserId: item.purchaser?.id ?? null,
       };
+    case "outing":
     case "event":
       return { kind: item.kind, id: item.id, memberIds: item.memberIds };
     default:
@@ -1446,6 +1465,7 @@ type CompactMealItem = {
 type CompactCalendarItem = (CalendarOverviewItem | CompactMealItem) & {
   purchaserId?: string | null;
   lineIds?: readonly string[];
+  memberIds?: readonly string[];
 };
 
 const compactMealType = (item: CompactCalendarItem): MealType | null =>
@@ -1523,6 +1543,7 @@ async function getCompactCalendarItems(
       ...sources.projectItems,
       ...sources.plantingItems,
       ...sources.shipmentItems,
+      ...sources.outingItems,
     ].flatMap((item): CompactCalendarItem[] => {
       const base = {
         title: item.title,
@@ -1561,6 +1582,16 @@ async function getCompactCalendarItems(
               ...base,
               stage: item.stage,
               purchaserId: item.purchaser?.id ?? null,
+            },
+          ];
+        case "outing":
+          return [
+            {
+              kind: "outing",
+              id: item.id,
+              ...base,
+              outingKind: item.outingKind,
+              memberIds: item.memberIds,
             },
           ];
         default:
@@ -1604,7 +1635,9 @@ async function getCompactCalendarItems(
             partyIds: partyIdsOf(item.lineIds ?? []),
             purchaserId: item.purchaserId ?? null,
           }
-        : { kind: item.kind, id: item.id, purchaserId: item.purchaserId },
+        : item.kind === "outing"
+          ? { kind: item.kind, id: item.id, memberIds: item.memberIds }
+          : { kind: item.kind, id: item.id, purchaserId: item.purchaserId },
   );
   return { items: sortCalendarItems(filtered, compactMealType) };
 }
@@ -1651,11 +1684,15 @@ export async function visitCalendarFeedItems(
   if (
     !input.kinds ||
     input.kinds.some(
-      (kind) => kind !== "meal" && kind !== "task" && kind !== "planting",
+      (kind) =>
+        kind !== "meal" &&
+        kind !== "task" &&
+        kind !== "planting" &&
+        kind !== "outing",
     )
   )
     throw new Error(
-      "Calendar feed pages require meal, task, or planting kinds",
+      "Calendar feed pages require meal, task, planting, or outing kinds",
     );
   const limit = 100;
   await withTransactionDatabase(
@@ -2065,6 +2102,13 @@ const overviewItemOf = (
       };
     case "shipment":
       return { kind: item.kind, id: item.id, ...base, stage: item.stage };
+    case "outing":
+      return {
+        kind: item.kind,
+        id: item.id,
+        ...base,
+        outingKind: item.outingKind,
+      };
     case "event":
       return {
         kind: item.kind,

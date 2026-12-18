@@ -16,6 +16,8 @@ export const NON_MONEY_CANCELLATION_FIELDS: ReadonlySet<string> = new Set([
   "spendingCategoryId",
   "projectId",
   "defaultProjectId",
+  "outingId",
+  "defaultOutingId",
   "trade",
   "defaultTrade",
   "costType",

@@ -50,6 +50,7 @@ export async function buildCalendarSnapshot(
     tasks: createIcsDocument({ ...documentOptions, feed: "tasks" }),
     all: createIcsDocument({ ...documentOptions, feed: "all" }),
     garden: createIcsDocument({ ...documentOptions, feed: "garden" }),
+    outings: createIcsDocument({ ...documentOptions, feed: "outings" }),
   };
   // One read covers the union of kinds published by every feed.
   await visitItems(
@@ -57,7 +58,11 @@ export async function buildCalendarSnapshot(
     {
       startDate,
       endDateExclusive,
-      kinds: uniq([...kindsForFeed("all"), ...kindsForFeed("garden")]),
+      kinds: uniq([
+        ...kindsForFeed("all"),
+        ...kindsForFeed("garden"),
+        ...kindsForFeed("outings"),
+      ]),
     },
     async (items) => {
       // Feeds overlap (`all` repeats meals and tasks): serialize each event
@@ -93,12 +98,14 @@ export async function buildCalendarSnapshot(
   const tasks = await renderDocument("tasks");
   const all = await renderDocument("all");
   const garden = await renderDocument("garden");
-  const documents = { meals, tasks, all, garden };
+  const outings = await renderDocument("outings");
+  const documents = { meals, tasks, all, garden, outings };
   const counts = {
     meals: meals.itemCount,
     tasks: tasks.itemCount,
     all: all.itemCount,
     garden: garden.itemCount,
+    outings: outings.itemCount,
   };
 
   return {

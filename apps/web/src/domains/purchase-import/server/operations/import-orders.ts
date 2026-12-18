@@ -209,11 +209,13 @@ const operationArgs = (input: {
   prepareOperationId: string;
   defaultTrade?: CommitPurchaseImportInput["defaultTrade"];
   defaultProjectId?: CommitPurchaseImportInput["defaultProjectId"];
+  defaultOutingId?: CommitPurchaseImportInput["defaultOutingId"];
   resolutions: CommitPurchaseImportInput["resolutions"];
 }) => ({
   prepareOperationId: input.prepareOperationId,
   defaultTrade: input.defaultTrade,
   defaultProjectId: input.defaultProjectId,
+  defaultOutingId: input.defaultOutingId,
   resolutions: input.resolutions,
 });
 
@@ -2592,6 +2594,9 @@ async function commitInRun(
         const projectId = input.defaultProjectId
           ? await resolveOrThrow(database, "project", input.defaultProjectId)
           : undefined;
+        const outingId = input.defaultOutingId
+          ? await resolveOrThrow(database, "outing", input.defaultOutingId)
+          : undefined;
         async function retainPreparedDecisions() {
           for (const prepared of preparation.acceptedOrders) {
             const observation = observations.find(
@@ -2634,6 +2639,7 @@ async function commitInRun(
               vendorAccountId: prepared.vendorAccountId ?? undefined,
               defaultTrade: input.defaultTrade,
               defaultProjectId: projectId,
+              defaultOutingId: outingId,
             }))
               if (value !== undefined)
                 decisions.push({

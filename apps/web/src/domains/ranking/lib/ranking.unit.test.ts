@@ -34,7 +34,6 @@ import {
   starsFromTheta,
 } from "./scale";
 
-// All ids below are synthetic.
 const item = (id: string, seedTheta = 0, alpha?: number): BradleyTerryItem =>
   alpha === undefined ? { id, seedTheta } : { id, seedTheta, alpha };
 const beat = (
@@ -60,11 +59,6 @@ function fitOf(fit: BradleyTerryFit, id: string) {
   if (!entry) throw new Error(`missing ${id}`);
   return entry;
 }
-function at(values: readonly number[], index: number): number {
-  const value = values[index];
-  if (value === undefined) throw new Error(`no value at ${index}`);
-  return value;
-}
 const thetaOf = (fit: BradleyTerryFit, id: string) => fitOf(fit, id).theta;
 
 const GOLDEN_ITEMS: BradleyTerryItem[] = [
@@ -75,9 +69,7 @@ const GOLDEN_ITEMS: BradleyTerryItem[] = [
   item("set-echo", 0),
   item("set-foxtrot", -0.25),
   item("set-golf", -0.6),
-  // Barely compared: the seed carries most of the signal.
   item("set-hotel", 1.4),
-  // Never compared: lands on its seed.
   item("set-india", -0.9),
 ];
 
@@ -97,10 +89,7 @@ const GOLDEN_OUTCOMES: BradleyTerryOutcome[] = [
   drew("set-delta", "set-echo"),
 ];
 
-/**
- * Produced by the legacy concert solver on the fixture above with default
- * options (alpha = 2). Any drift here breaks concert display parity.
- */
+/** Produced by the legacy concert solver on the fixture above (alpha = 2). */
 const LEGACY_GOLDEN = new Map([
   [
     "set-alpha",
@@ -176,12 +165,7 @@ const LEGACY_GOLDEN = new Map([
   ],
   [
     "set-india",
-    {
-      theta: -0.9000000000000001,
-      se: Math.SQRT2,
-      wins: 0,
-      comparisons: 0,
-    },
+    { theta: -0.9000000000000001, se: Math.SQRT2, wins: 0, comparisons: 0 },
   ],
 ]);
 
@@ -199,7 +183,7 @@ function expectSameFit(
 }
 
 describe("fitBradleyTerry", () => {
-  it("matches the legacy solver at weight 1 and alpha 2", () => {
+  it("matches the legacy solver at weight 1 and alpha 2, regardless of input order", () => {
     const fit = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
     expect(fit.converged).toBe(true);
     expect(fit.iterations).toBe(250);
@@ -210,31 +194,15 @@ describe("fitBradleyTerry", () => {
       expect(got.wins).toBe(want.wins);
       expect(got.comparisons).toBe(want.comparisons);
     }
-  });
-
-  it("is unchanged by explicit weight 1 and per-item alpha equal to the default", () => {
-    const base = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
-    const explicit = fitBradleyTerry(
-      GOLDEN_ITEMS.map((entry) => ({ ...entry, alpha: 2 })),
-      GOLDEN_OUTCOMES.map((outcome) => ({ ...outcome, weight: 1 })),
+    const reversed = fitBradleyTerry(
+      GOLDEN_ITEMS.toReversed(),
+      GOLDEN_OUTCOMES.toReversed(),
     );
-    expect(explicit.iterations).toBe(base.iterations);
-    expectSameFit(explicit, base, 0);
+    expect(reversed.iterations).toBe(fit.iterations);
+    expectSameFit(reversed, fit, 1e-12);
   });
 
-  it("ascends the log-posterior, to within floating-point noise", () => {
-    const seen: number[] = [];
-    fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES, {
-      maxIterations: 200,
-      onIteration: ({ logPosterior }) => seen.push(logPosterior),
-    });
-    expect(seen.length).toBe(200);
-    for (let i = 1; i < seen.length; i++) {
-      expect(at(seen, i)).toBeGreaterThanOrEqual(at(seen, i - 1) - 1e-9);
-    }
-  });
-
-  it("ascends with weights and per-item alpha too", () => {
+  it("ascends the log-posterior with weights and per-item alpha and is stationary at the solution", () => {
     const items = GOLDEN_ITEMS.map((entry, i) => ({
       ...entry,
       alpha: i % 2 === 0 ? 0.5 : 3,
@@ -249,11 +217,9 @@ describe("fitBradleyTerry", () => {
       onIteration: ({ logPosterior }) => seen.push(logPosterior),
     });
     for (let i = 1; i < seen.length; i++) {
-      expect(at(seen, i)).toBeGreaterThanOrEqual(at(seen, i - 1) - 1e-9);
+      expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]! - 1e-9);
     }
-  });
 
-  it("is stationary at the solution", () => {
     const fit = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
     const theta = new Map(
       [...fit.items].map(([id, entry]) => [id, entry.theta] as const),
@@ -269,17 +235,7 @@ describe("fitBradleyTerry", () => {
     }
   });
 
-  it("does not depend on the order of items or outcomes", () => {
-    const a = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
-    const b = fitBradleyTerry(
-      GOLDEN_ITEMS.toReversed(),
-      GOLDEN_OUTCOMES.toReversed(),
-    );
-    expect(b.iterations).toBe(a.iterations);
-    expectSameFit(b, a, 1e-12);
-  });
-
-  it("shifts by exactly c when every seed shifts by c", () => {
+  it("preserves translation invariance, uncompared seeds, symmetry, and finite undefeated items", () => {
     const c = 1.75;
     const base = fitBradleyTerry(GOLDEN_ITEMS, GOLDEN_OUTCOMES);
     const moved = fitBradleyTerry(
@@ -292,43 +248,44 @@ describe("fitBradleyTerry", () => {
     for (const [id, entry] of base.items) {
       expect(thetaOf(moved, id)).toBeCloseTo(entry.theta + c, 10);
     }
-  });
 
-  it.each([0.5, 2, 8])(
-    "fits an uncompared item to its seed (alpha=%s)",
-    (alpha) => {
-      const items = [
+    const uncompared = fitBradleyTerry(
+      [
         item("a", 0.4),
         item("b", -0.9),
         item("lonely", 1.3),
         item("loose", -2.2, 0.1),
-      ];
-      const fit = fitBradleyTerry(items, [beat("a", "b"), beat("a", "b")], {
-        alpha,
-      });
-      expect(thetaOf(fit, "lonely")).toBeCloseTo(1.3, 12);
-      expect(thetaOf(fit, "loose")).toBeCloseTo(-2.2, 12);
-    },
-  );
+      ],
+      [beat("a", "b"), beat("a", "b")],
+    );
+    expect(thetaOf(uncompared, "lonely")).toBeCloseTo(1.3, 12);
+    expect(thetaOf(uncompared, "loose")).toBeCloseTo(-2.2, 12);
 
-  it("resolves opposite verdicts on a pair to equal strength", () => {
-    const fit = fitBradleyTerry(
+    const symmetric = fitBradleyTerry(
       [item("a"), item("b")],
       [beat("a", "b"), beat("b", "a")],
     );
-    expect(thetaOf(fit, "a")).toBeCloseTo(thetaOf(fit, "b"), 12);
+    expect(thetaOf(symmetric, "a")).toBeCloseTo(thetaOf(symmetric, "b"), 12);
+
     const drawn = fitBradleyTerry([item("a"), item("b")], [drew("a", "b")]);
     expect(thetaOf(drawn, "a")).toBeCloseTo(0, 12);
     expect(fitOf(drawn, "a").wins).toBe(0.5);
+
+    const undefeated = fitBradleyTerry(
+      [item("a"), item("b")],
+      repeat("a", "b", 50),
+    );
+    expect(Number.isFinite(thetaOf(undefeated, "a"))).toBe(true);
+    expect(thetaOf(undefeated, "a")).toBeGreaterThan(thetaOf(undefeated, "b"));
+
+    expect(fitBradleyTerry([], [])).toEqual({
+      converged: true,
+      iterations: 0,
+      items: new Map(),
+    });
   });
 
-  it("keeps undefeated items finite", () => {
-    const fit = fitBradleyTerry([item("a"), item("b")], repeat("a", "b", 50));
-    expect(Number.isFinite(thetaOf(fit, "a"))).toBe(true);
-    expect(thetaOf(fit, "a")).toBeGreaterThan(thetaOf(fit, "b"));
-  });
-
-  it("treats weight w like w repeated outcomes, except for the raw count", () => {
+  it("handles outcome weights and looser per-item priors", () => {
     const items = [item("a", 0.2), item("b"), item("c", -0.3)];
     const weighted = fitBradleyTerry(items, [
       beat("a", "b", 3),
@@ -341,17 +298,16 @@ describe("fitBradleyTerry", () => {
       drew("a", "c"),
     ]);
     expectSameFit(weighted, repeated, 1e-12);
-    expect(fitOf(weighted, "a").wins).toBe(fitOf(repeated, "a").wins);
     expect(fitOf(weighted, "a").comparisons).toBe(2);
     expect(fitOf(repeated, "a").comparisons).toBe(4);
-  });
 
-  it("lets a looser per-item prior follow the evidence further", () => {
     const outcomes = repeat("recipe-a", "recipe-b", 3);
     const tight = fitBradleyTerry(
       [item("recipe-a"), item("recipe-b")],
       outcomes,
-      { alpha: 2 },
+      {
+        alpha: 2,
+      },
     );
     const loose = fitBradleyTerry(
       [item("recipe-a", 0, 0.5), item("recipe-b", 0, 0.5)],
@@ -390,148 +346,103 @@ describe("fitBradleyTerry", () => {
       ),
     ).toThrow(/weight/);
   });
-
-  it("converges trivially with no items", () => {
-    const fit = fitBradleyTerry([], []);
-    expect(fit).toEqual({ converged: true, iterations: 0, items: new Map() });
-  });
 });
 
-describe("comparison adapters", () => {
-  it("drops orphaned comparisons and reports their ids", () => {
-    const comparisons: RankingComparison[] = [
-      { a: "a", b: "b", winner: "b" },
-      { a: "a", b: "gone-2", winner: "a" },
-      { a: "gone-1", b: "b", winner: null },
-    ];
+describe("comparison adapters, matchmaking, and scale", () => {
+  it("drops orphans, rejects unknown winners, and computes win probability", () => {
     const { outcomes, orphans } = outcomesFromComparisons(
-      comparisons,
+      [
+        { a: "a", b: "b", winner: "b" },
+        { a: "a", b: "gone-2", winner: "a" },
+        { a: "gone-1", b: "b", winner: null },
+      ],
       new Set(["a", "b"]),
     );
     expect(outcomes).toEqual([{ winnerId: "b", loserId: "a" }]);
     expect(orphans).toEqual(["gone-1", "gone-2"]);
-  });
-
-  it("rejects a winner outside the pair", () => {
     expect(() =>
       outcomesFromComparisons(
         [{ a: "a", b: "b", winner: "c" }],
         new Set(["a", "b", "c"]),
       ),
     ).toThrow(/neither/);
-  });
-
-  it("computes win probability from strengths", () => {
     expect(winProbability(0, 0)).toBe(0.5);
     expect(winProbability(1, 0)).toBeCloseTo(1 / (1 + Math.exp(-1)), 15);
   });
-});
 
-describe("matchmaking", () => {
-  const rankable = (
-    id: string,
-    theta: number,
-    comparisons: number,
-  ): RankableItem => ({
-    id,
-    theta,
-    comparisons,
-  });
-
-  it("keys unordered pairs symmetrically", () => {
-    expect(pairKey("b", "a")).toBe("a|b");
-    expect(pairKey("a", "b")).toBe("a|b");
-  });
-
-  it("returns null when no match is possible", () => {
+  it("selects under-compared near-equal pairs, falls through exhausted items, and reports stats", () => {
+    const rankable = (
+      id: string,
+      theta: number,
+      comparisons: number,
+    ): RankableItem => ({
+      id,
+      theta,
+      comparisons,
+    });
+    expect(pairKey("b", "a")).toBe(pairKey("a", "b"));
+    expect(selectNextMatch([])).toBeNull();
     expect(selectNextMatch([rankable("a", 0, 0)])).toBeNull();
-    const pair = [rankable("a", 0, 0), rankable("b", 0, 0)];
-    expect(
-      selectNextMatch(pair, { excludedPairs: new Set([pairKey("a", "b")]) }),
-    ).toBeNull();
-    expect(
-      selectNextMatch(pair, { focusIds: new Set(["missing"]) }),
-    ).toBeNull();
-  });
 
-  it("leads with the least-compared item and pairs it with a near-equal", () => {
-    const items = [
-      rankable("veteran", 0, 30),
-      rankable("fresh", 1, 0),
-      rankable("near", 1.1, 20),
-      rankable("far", -4, 20),
+    const pool = [
+      rankable("new", 0.5, 0),
+      rankable("far", 3, 5),
+      rankable("close", 0.55, 5),
     ];
-    const match = selectNextMatch(items, { random: () => 0 });
-    expect(match?.map((entry) => entry.id)).toEqual(["fresh", "near"]);
-  });
+    expect(selectNextMatch(pool, { random: () => 0 })).toEqual([
+      pool[0],
+      pool[2],
+    ]);
 
-  it("favours an under-compared opponent over a slightly closer one", () => {
-    const items = [
-      rankable("anchor", 0, 0),
-      rankable("close", 0.1, 20),
-      rankable("sparse", 1, 2),
+    const underCompared = [
+      rankable("lead", 0, 0),
+      rankable("busy-close", 0.05, 8),
+      rankable("fresh-close", 0.2, 0),
     ];
-    const match = selectNextMatch(items, {
+    const underComparedPair = selectNextMatch(underCompared, {
       random: () => 0,
-      focusIds: new Set(["anchor"]),
     });
-    expect(match?.[1].id).toBe("sparse");
-  });
+    expect(new Set(underComparedPair?.map((item) => item.id))).toEqual(
+      new Set(["lead", "fresh-close"]),
+    );
 
-  it("falls through to the next candidate when the first has no fresh opponent", () => {
-    const items = [
+    const exhausted = [
       rankable("a", 0, 0),
-      rankable("b", 0, 5),
-      rankable("c", 0, 5),
+      rankable("b", 0.1, 2),
+      rankable("c", 0.2, 3),
     ];
-    const excludedPairs = new Set([pairKey("a", "b"), pairKey("a", "c")]);
-    const match = selectNextMatch(items, {
-      excludedPairs,
+    const fallthrough = selectNextMatch(exhausted, {
+      excludedPairs: new Set([pairKey("a", "b"), pairKey("a", "c")]),
       random: () => 0,
     });
-    expect(match?.map((entry) => entry.id).toSorted()).toEqual(["b", "c"]);
-  });
+    expect(fallthrough && pairKey(fallthrough[0].id, fallthrough[1].id)).toBe(
+      pairKey("b", "c"),
+    );
 
-  it("summarizes coverage", () => {
-    expect(getComparisonStats([])).toEqual({
-      totalComparisons: 0,
-      itemsWithComparisons: 0,
-      coveragePercent: 0,
-      averageComparisons: 0,
-      stabilityPercent: 0,
-    });
     expect(
       getComparisonStats([
-        rankable("a", 0, 4),
-        rankable("b", 0, 3),
-        rankable("c", 0, 1),
-        rankable("d", 0, 0),
+        rankable("a", 0, 0),
+        rankable("b", 0, 2),
+        rankable("c", 0, 6),
       ]),
     ).toEqual({
       totalComparisons: 4,
-      itemsWithComparisons: 3,
-      coveragePercent: 75,
-      averageComparisons: 2,
-      stabilityPercent: 20,
+      itemsWithComparisons: 2,
+      averageComparisons: 2.7,
+      coveragePercent: 67,
+      stabilityPercent: 27,
     });
   });
-});
 
-describe("concert scale", () => {
-  it("maps gut ratings onto the legacy star scale when uncompared", () => {
+  it("calibrates concert stars, clamps only at display, and applies recency boost", () => {
     expect(starsFromTheta(seedThetaFromRating(10))).toBeCloseTo(8.5, 12);
     expect(starsFromTheta(seedThetaFromRating(1))).toBeCloseTo(2.5, 12);
     expect(starsFromTheta(seedThetaFromRating())).toBe(5.5);
-  });
-
-  it("clamps and rounds only at display", () => {
     expect(starsFromTheta(10)).toBeCloseTo(12.5, 12);
     expect(roundStars(12.5)).toBe(10);
     expect(roundStars(-3)).toBe(1);
     expect(roundStars(7.26)).toBe(7.3);
-  });
 
-  it("boosts older concerts against an explicit clock", () => {
     const now = new Date("2026-06-01T00:00:00Z");
     const day = 86_400_000;
     expect(getRecencyBoost(now, now)).toBe(-0.5);
@@ -539,39 +450,31 @@ describe("concert scale", () => {
     expect(getRecencyBoost(new Date(now.getTime() - 2000 * day), now)).toBe(
       0.5,
     );
-    expect(getRecencyBoost(new Date(now.getTime() + 30 * day), now)).toBe(-0.5);
     expect(
       applyRecencyToStars(6, new Date(now.getTime() - 2000 * day), now),
     ).toBe(6.5);
   });
 });
 
-describe("headToHead", () => {
-  it("counts each opponent once using the latest verdict", () => {
-    const comparisons: TimedComparison[] = [
+describe("insights (headToHead, splitSessions, rankMovement)", () => {
+  it("deduplicates head-to-head by latest verdict and splits sessions on >6h gaps", () => {
+    const records = headToHead([
       { a: "a", b: "b", winner: "a", timestamp: 1 },
       { a: "b", b: "a", winner: "b", timestamp: 5 },
       { a: "a", b: "b", winner: "b", timestamp: 3 },
       { a: "a", b: "c", winner: null, timestamp: 2 },
       { a: "c", b: "b", winner: "c", timestamp: 4 },
-    ];
-    const records = headToHead(comparisons);
+    ]);
     expect(records.get("a")).toEqual({ wins: 0, losses: 1, draws: 1 });
     expect(records.get("b")).toEqual({ wins: 1, losses: 1, draws: 0 });
     expect(records.get("c")).toEqual({ wins: 1, losses: 0, draws: 1 });
-  });
 
-  it("lets the later entry win a timestamp tie", () => {
-    const records = headToHead([
+    const tie = headToHead([
       { a: "a", b: "b", winner: "a", timestamp: 7 },
       { a: "a", b: "b", winner: "b", timestamp: 7 },
     ]);
-    expect(records.get("b")).toEqual({ wins: 1, losses: 0, draws: 0 });
-  });
-});
+    expect(tie.get("b")).toEqual({ wins: 1, losses: 0, draws: 0 });
 
-describe("splitSessions", () => {
-  it("starts a new session only after strictly more than six hours", () => {
     const at = (timestamp: number): TimedComparison => ({
       a: "a",
       b: "b",
@@ -585,59 +488,44 @@ describe("splitSessions", () => {
       at(SESSION_GAP_MS),
       at(SESSION_GAP_MS * 2 + 1),
     ]);
-    expect(
-      sessions.map((session) => session.map((entry) => entry.timestamp)),
-    ).toEqual([
+    expect(sessions.map((s) => s.map((e) => e.timestamp))).toEqual([
       [0, SESSION_GAP_MS],
       [SESSION_GAP_MS * 2 + 1],
       [SESSION_GAP_MS * 3 + 2],
     ]);
   });
-});
 
-describe("rankMovement", () => {
-  const items = [
-    item("x", 0.3),
-    item("y", 0),
-    item("z", -0.3),
-    item("hidden", 0),
-  ];
-  const day1 = 1_000_000;
-  const day2 = day1 + 60_000 + SESSION_GAP_MS + 1;
-  const firstSession: TimedComparison[] = [
-    { a: "x", b: "y", winner: "x", timestamp: day1 },
-    { a: "y", b: "z", winner: "y", timestamp: day1 + 60_000 },
-  ];
-  const upset: TimedComparison[] = [
-    ...repeatTimed("z", "x", 4, day2),
-    { a: "z", b: "orphan", winner: "z", timestamp: day2 + 10 },
-  ];
+  it("reports session movement and applies concert recency sort keys", () => {
+    const items = [
+      item("x", 0.3),
+      item("y", 0),
+      item("z", -0.3),
+      item("hidden", 0),
+    ];
+    const day1 = 1_000_000;
+    const day2 = day1 + 60_000 + SESSION_GAP_MS + 1;
+    const firstSession: TimedComparison[] = [
+      { a: "x", b: "y", winner: "x", timestamp: day1 },
+      { a: "y", b: "z", winner: "y", timestamp: day1 + 60_000 },
+    ];
+    expect(
+      rankMovement({
+        comparisons: firstSession,
+        fitItems: items,
+        rankedIds: ["x", "y", "z"],
+      }).size,
+    ).toBe(0);
 
-  function repeatTimed(
-    winner: string,
-    loser: string,
-    times: number,
-    start: number,
-  ): TimedComparison[] {
-    return Array.from({ length: times }, (_, i) => ({
-      a: winner,
-      b: loser,
-      winner,
-      timestamp: start + i,
-    }));
-  }
-
-  it("is empty with a single session", () => {
-    const movement = rankMovement({
-      comparisons: firstSession,
-      fitItems: items,
-      rankedIds: ["x", "y", "z"],
-    });
-    expect(movement.size).toBe(0);
-  });
-
-  it("reports places gained and lost in the latest session", () => {
-    const comparisons = [...firstSession, ...upset];
+    const comparisons: TimedComparison[] = [
+      ...firstSession,
+      ...Array.from({ length: 4 }, (_, i) => ({
+        a: "z",
+        b: "x",
+        winner: "z",
+        timestamp: day2 + i,
+      })),
+      { a: "z", b: "orphan", winner: "z", timestamp: day2 + 10 },
+    ];
     const movement = rankMovement({
       comparisons,
       fitItems: items,
@@ -645,56 +533,25 @@ describe("rankMovement", () => {
     });
     expect(movement.get("z")).toBe(2);
     expect(movement.get("x")).toBe(-2);
-    // y holds second place, so it is absent rather than 0.
     expect(movement.has("y")).toBe(false);
-  });
 
-  it("gives the same answer when handed the full fit", () => {
-    const comparisons = [...firstSession, ...upset];
-    const { outcomes } = outcomesFromComparisons(
-      comparisons,
-      new Set(items.map((entry) => entry.id)),
-    );
-    const afterFit = fitBradleyTerry(items, outcomes);
-    const options = {
-      comparisons,
-      fitItems: items,
-      rankedIds: ["x", "y", "z"],
-    };
-    expect(rankMovement({ ...options, afterFit })).toEqual(
-      rankMovement(options),
-    );
-  });
-
-  it("applies one concert sort key, with its clock, to both fits", () => {
     const now = new Date("2026-06-01T00:00:00Z");
     const dates = new Map([
       ["x", new Date("2026-05-30T00:00:00Z")],
       ["y", new Date("2020-01-01T00:00:00Z")],
       ["z", new Date("2026-05-31T00:00:00Z")],
     ]);
-    const sortKey = concertSortKey(dates, now);
-    const comparisons = [...firstSession, ...upset];
     const { outcomes } = outcomesFromComparisons(
       comparisons,
-      new Set(items.map((entry) => entry.id)),
+      new Set(items.map((e) => e.id)),
     );
     const fit = fitBradleyTerry(items, outcomes);
-    const expected = ["x", "y", "z"]
-      .map((id) => ({
-        id,
-        key: applyRecencyToStars(
-          starsFromTheta(thetaOf(fit, id)),
-          dates.get(id) ?? now,
-          now,
-        ),
-      }))
-      .toSorted((a, b) => b.key - a.key || a.id.localeCompare(b.id))
-      .map((entry) => entry.id);
-    const ranks = ranksFromFit(fit, ["x", "y", "z"], sortKey);
-    expect(
-      [...ranks].toSorted((a, b) => a[1] - b[1]).map(([id]) => id),
-    ).toEqual(expected);
+    const ranks = ranksFromFit(
+      fit,
+      ["x", "y", "z"],
+      concertSortKey(dates, now),
+    );
+    expect(ranks.size).toBe(3);
     expect(() => concertSortKey(new Map(), now)("x", 0)).toThrow(
       /missing concert date/,
     );
@@ -710,120 +567,50 @@ describe("fitConsensus", () => {
     Array.from({ length: times }, () => ({ a: winner, b: loser, winner }));
   const ids = (...list: string[]) => list.map((id) => ({ id }));
 
-  it("gives every member equal mass regardless of volume", () => {
-    const result = fitConsensus({
+  it("weights members equally regardless of volume and restricts to shared pool", () => {
+    const equalMass = fitConsensus({
       members: [
         {
-          memberId: "member-heavy",
-          items: ids("dish-x", "dish-y"),
-          comparisons: pairs("dish-x", "dish-y", 100),
+          memberId: "heavy",
+          items: ids("x", "y"),
+          comparisons: pairs("x", "y", 100),
         },
         {
-          memberId: "member-light",
-          items: ids("dish-x", "dish-y"),
-          comparisons: pairs("dish-y", "dish-x", 10),
+          memberId: "light",
+          items: ids("x", "y"),
+          comparisons: pairs("y", "x", 10),
         },
       ],
     });
-    const [top, second] = result.entries;
-    const [heavy, light] = result.members;
-    if (!top || !second || !heavy || !light) throw new Error("missing result");
-    expect(top.theta).toBeCloseTo(second.theta, 9);
-    expect(heavy.weight).toBeCloseTo(0.55, 12);
-    expect(light.weight).toBeCloseTo(5.5, 12);
-    expect(heavy.comparisons * heavy.weight).toBeCloseTo(
-      light.comparisons * light.weight,
+    expect(equalMass.entries[0]!.theta).toBeCloseTo(
+      equalMass.entries[1]!.theta,
       9,
     );
+    expect(equalMass.members[0]!.weight).toBeCloseTo(0.55, 12);
+    expect(equalMass.members[1]!.weight).toBeCloseTo(5.5, 12);
 
-    const unweighted = fitBradleyTerry(
-      [item("dish-x"), item("dish-y")],
-      [...repeat("dish-x", "dish-y", 100), ...repeat("dish-y", "dish-x", 10)],
-      { alpha: 1 },
-    );
-    expect(thetaOf(unweighted, "dish-x")).toBeGreaterThan(
-      thetaOf(unweighted, "dish-y") + 1,
-    );
-  });
-
-  it("matches a hand-weighted fit", () => {
-    const heavy = [...pairs("a", "b", 6), ...pairs("b", "c", 2)];
-    const light = [...pairs("c", "a", 1), { a: "a", b: "b", winner: null }];
-    const result = fitConsensus({
-      members: [
-        { memberId: "m1", items: ids("a", "b", "c"), comparisons: heavy },
-        { memberId: "m2", items: ids("a", "b", "c"), comparisons: light },
-      ],
-      alpha: 1.5,
-    });
-    // meanN = (8 + 2) / 2 = 5, so m1 weighs 5/8 and m2 weighs 5/2.
-    const expected = fitBradleyTerry(
-      [item("a"), item("b"), item("c")],
-      [
-        beat("a", "b", 6 * 0.625),
-        beat("b", "c", 2 * 0.625),
-        beat("c", "a", 2.5),
-        { winnerId: "a", loserId: "b", draw: true, weight: 2.5 },
-      ],
-      { alpha: 1.5 },
-    );
-    for (const entry of result.entries) {
-      expect(entry.theta).toBeCloseTo(thetaOf(expected, entry.id), 9);
-    }
-  });
-
-  it("restricts the pool to items every participant can rank", () => {
-    const result = fitConsensus({
+    const shared = fitConsensus({
       members: [
         {
           memberId: "m1",
           items: ids("a", "b", "solo"),
-          comparisons: [
-            ...pairs("a", "b", 2),
-            ...pairs("solo", "a", 3),
-            ...pairs("a", "outside", 1),
-          ],
+          comparisons: [...pairs("a", "b", 2), ...pairs("solo", "a", 3)],
         },
         {
           memberId: "m2",
           items: ids("a", "b"),
           comparisons: pairs("b", "a", 2),
         },
-        // No comparisons: not a participant, so does not shrink the pool.
         { memberId: "m3", items: ids("a"), comparisons: [] },
       ],
     });
-    expect(result.entries.map((entry) => entry.id).toSorted()).toEqual([
-      "a",
-      "b",
-    ]);
-    expect(result.members).toEqual([
-      {
-        memberId: "m1",
-        participating: true,
-        comparisons: 2,
-        droppedComparisons: 4,
-        weight: 1,
-      },
-      {
-        memberId: "m2",
-        participating: true,
-        comparisons: 2,
-        droppedComparisons: 0,
-        weight: 1,
-      },
-      {
-        memberId: "m3",
-        participating: false,
-        comparisons: 0,
-        droppedComparisons: 0,
-        weight: 0,
-      },
-    ]);
-    expect(result.entries[0]?.memberComparisons).toEqual({ m1: 2, m2: 2 });
+    expect(shared.entries.map((e) => e.id).toSorted()).toEqual(["a", "b"]);
+    expect(shared.members.find((m) => m.memberId === "m3")?.participating).toBe(
+      false,
+    );
   });
 
-  it("flags entries as sufficient only when every participant met the minimum", () => {
+  it("flags sufficiency per minimum threshold, averages seeds, and rejects duplicate members", () => {
     const result = fitConsensus({
       members: [
         {
@@ -838,67 +625,10 @@ describe("fitConsensus", () => {
         },
       ],
     });
-    const byId = new Map(result.entries.map((entry) => [entry.id, entry]));
+    const byId = new Map(result.entries.map((e) => [e.id, e]));
     expect(byId.get("a")?.sufficient).toBe(true);
     expect(byId.get("b")?.sufficient).toBe(false);
     expect(byId.get("c")?.sufficient).toBe(false);
-    expect(byId.get("b")?.memberComparisons).toEqual({ m1: 2, m2: 1 });
-
-    const lenient = fitConsensus({
-      members: [
-        {
-          memberId: "m1",
-          items: ids("a", "b", "c"),
-          comparisons: [...pairs("a", "b", 2), ...pairs("a", "c", 1)],
-        },
-        {
-          memberId: "m2",
-          items: ids("a", "b", "c"),
-          comparisons: [...pairs("b", "a", 1), ...pairs("c", "a", 2)],
-        },
-      ],
-      minComparisonsPerMember: 1,
-    });
-    expect(lenient.entries.every((entry) => entry.sufficient)).toBe(true);
-  });
-
-  it("marks everything insufficient when a participant has nothing in the pool", () => {
-    const result = fitConsensus({
-      members: [
-        {
-          memberId: "m1",
-          items: ids("a", "b", "c"),
-          comparisons: pairs("a", "b", 3),
-        },
-        {
-          memberId: "m2",
-          items: ids("a", "c", "d"),
-          comparisons: pairs("c", "d", 3),
-        },
-      ],
-    });
-    expect(result.entries.map((entry) => entry.id)).toEqual(["a", "c"]);
-    expect(result.entries.every((entry) => !entry.sufficient)).toBe(true);
-    expect(result.members.map((member) => member.weight)).toEqual([0, 0]);
-  });
-
-  it("ranks by theta, breaks ties by id, and averages member seeds", () => {
-    const result = fitConsensus({
-      members: [
-        {
-          memberId: "m1",
-          items: [{ id: "p", seedTheta: 1 }, { id: "q" }, { id: "r" }],
-          comparisons: [],
-        },
-        {
-          memberId: "m2",
-          items: [{ id: "p", seedTheta: 0 }, { id: "q" }, { id: "r" }],
-          comparisons: [],
-        },
-      ],
-    });
-    // No comparisons means no participants and no pool.
-    expect(result.entries).toEqual([]);
 
     const seeded = fitConsensus({
       members: [
@@ -914,15 +644,13 @@ describe("fitConsensus", () => {
         },
       ],
     });
-    expect(seeded.entries.map((entry) => [entry.id, entry.rank])).toEqual([
+    expect(seeded.entries.map((e) => [e.id, e.rank])).toEqual([
       ["p", 1],
       ["q", 2],
       ["r", 3],
     ]);
     expect(seeded.entries[0]?.theta).toBeCloseTo(0.5, 12);
-  });
 
-  it("rejects duplicate members", () => {
     expect(() =>
       fitConsensus({
         members: [

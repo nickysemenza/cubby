@@ -8,6 +8,7 @@ import {
   calendarSourceMatches,
   matchesCalendarMembers,
 } from "@cubby/schemas/calendar";
+import { GOOGLE_CALENDAR_SOURCE } from "@cubby/schemas/external-id";
 import {
   and,
   eq,
@@ -29,8 +30,9 @@ import {
 } from "~/server/db/google-calendar-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ledgerParty } from "~/server/db/schema";
+import { entityExternalId, ledgerParty, outing } from "~/server/db/schema";
 
+import { UID_DOMAIN } from "./contracts";
 import {
   type ExpandedOccurrence,
   type ExpansionWindow,
@@ -347,6 +349,30 @@ const loadHouseholdMembers = async (db: Database) =>
       .where(and(notDeleted(ledgerParty), eq(ledgerParty.kind, "member")))
   ).map((row) => row.shortcode);
 
+const loadLinkedOutingOccurrenceIds = async (
+  db: Database,
+): Promise<ReadonlySet<string>> => {
+  const rows = await getDb(db)
+    .select({ externalId: entityExternalId.externalId })
+    .from(entityExternalId)
+    .innerJoin(
+      outing,
+      and(eq(outing.id, entityExternalId.entityId), notDeleted(outing)),
+    )
+    .where(
+      and(
+        notDeleted(entityExternalId),
+        eq(entityExternalId.entityKind, "outing"),
+        eq(entityExternalId.source, GOOGLE_CALENDAR_SOURCE),
+        eq(entityExternalId.kind, "calendar_occurrence_id"),
+      ),
+    );
+  return new Set(rows.map((row) => row.externalId));
+};
+
+const isCubbyEchoOccurrence = (iCalUid: string | null): boolean =>
+  iCalUid?.toLowerCase().endsWith(`@${UID_DOMAIN}`) === true;
+
 /**
  * The window's Google Calendar items: enabled, available sources after
  * calendar, timed, recurring and member filters, consolidated across calendars.
@@ -389,6 +415,7 @@ export async function loadCalendarEventItems(
     .where(
       and(
         eq(googleCalendarSource.enabled, true),
+        eq(googleCalendarSource.isCubbySubscription, false),
         isNotNull(googleCalendarSource.accountId),
         isNull(googleCalendarSource.unavailableAt),
       ),
@@ -501,11 +528,21 @@ export async function loadCalendarEventItems(
         contributions.push({ source: refOf(source), occurrence });
   }
   signal?.throwIfAborted();
-  const filtered = contributions.filter(
-    ({ occurrence }) =>
+  const linkedOutingOccurrences = await loadLinkedOutingOccurrenceIds(db);
+  signal?.throwIfAborted();
+  const filtered = contributions.filter(({ source, occurrence }) => {
+    if (isCubbyEchoOccurrence(occurrence.iCalUid)) return false;
+    if (
+      linkedOutingOccurrences.has(occurrence.occurrenceId) ||
+      linkedOutingOccurrences.has(`${source.id}:${occurrence.occurrenceId}`)
+    ) {
+      return false;
+    }
+    return (
       (input.includeTimed !== false || occurrence.allDay) &&
-      (input.includeRecurring !== false || !occurrence.recurring),
-  );
+      (input.includeRecurring !== false || !occurrence.recurring)
+    );
+  });
   const items = consolidateCalendarEvents(filtered);
   if (!input.members?.length && !input.membersExclude?.length) return items;
   const household = await loadHouseholdMembers(db);

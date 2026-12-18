@@ -63,6 +63,23 @@ describe("published calendar feed", () => {
     expect(read).toHaveBeenCalledWith("strong-token", "garden", null);
   });
 
+  it("serves the outings feed at its own filename", async () => {
+    const read = vi.fn<CalendarFeedState["read"]>(async () => ({
+      result: "served",
+      ...document,
+    }));
+    const handler = createCalendarFeedHandler(async () => state(read));
+
+    const response = await handler({
+      request: new Request(
+        "https://cubby.example/api/calendar/strong-token/outings.ics",
+      ),
+    });
+
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledWith("strong-token", "outings", null);
+  });
+
   it("returns 304 without a body for a matching ETag", async () => {
     const handler = createCalendarFeedHandler(async () =>
       state(async () => ({ result: "not_modified", ...document })),

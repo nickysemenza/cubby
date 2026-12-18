@@ -28,6 +28,7 @@ const extractedOrder = z.object({
   distinctFromPurchases: orderFields.distinctFromPurchases,
   defaultTrade: commitPurchaseImportInput.shape.defaultTrade,
   defaultProjectId: commitPurchaseImportInput.shape.defaultProjectId,
+  defaultOutingId: commitPurchaseImportInput.shape.defaultOutingId,
   extraction: importExtractionOutcome,
   products: z
     .array(preparedProductResolution.nullable())

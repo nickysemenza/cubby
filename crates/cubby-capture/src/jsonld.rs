@@ -89,6 +89,19 @@ const ORDER: &[&str] = &[
     "url",
 ];
 const ENUM_OBJECT: &[&str] = &["value", "@value", "url", "alternateName"];
+const EVENT_OWN: &[&str] = &[
+    "startDate",
+    "endDate",
+    "doorTime",
+    "eventStatus",
+    "eventAttendanceMode",
+    "location",
+    "performer",
+    "organizer",
+    "offers",
+    "subEvent",
+    "superEvent",
+];
 
 /// Each allowed type (lower-cased local name) and the fields it keeps.
 static LD_FIELDS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock::new(|| {
@@ -246,6 +259,44 @@ static LD_FIELDS: LazyLock<HashMap<&'static str, Vec<&'static str>>> = LazyLock:
         ("paymentmethod", join(&[NAMED, ENUM_OBJECT])),
         ("orderstatus", join(&[NAMED, ENUM_OBJECT])),
         ("paymentstatustype", join(&[NAMED, ENUM_OBJECT])),
+        ("event", join(&[NAMED, DESCRIBED, EVENT_OWN])),
+        ("place", join(&[NAMED, &["url", "address"]])),
+        (
+            "postaladdress",
+            vec![
+                "@type",
+                "addressLocality",
+                "addressRegion",
+                "addressCountry",
+            ],
+        ),
+        (
+            "eventreservation",
+            vec![
+                "@type",
+                "@id",
+                "reservationId",
+                "reservationNumber",
+                "reservationStatus",
+                "bookingTime",
+                "totalPrice",
+                "priceCurrency",
+                "broker",
+                "provider",
+                "reservationFor",
+                "reservedTicket",
+            ],
+        ),
+        (
+            "ticket",
+            vec![
+                "@type",
+                "name",
+                "ticketNumber",
+                "totalPrice",
+                "priceCurrency",
+            ],
+        ),
         ("webpage", vec!["@type", "@id", "mainEntity"]),
     ])
 });
@@ -273,6 +324,19 @@ const LD_ALIAS_PAIRS: &[(&str, &str)] = &[
     ("article", "webpage"),
     ("newsarticle", "webpage"),
     ("blogposting", "webpage"),
+    ("musicevent", "event"),
+    ("festival", "event"),
+    ("comedyevent", "event"),
+    ("theaterevent", "event"),
+    ("sportsevent", "event"),
+    ("socialevent", "event"),
+    ("danceevent", "event"),
+    ("performinggroup", "organization"),
+    ("musicgroup", "organization"),
+    ("musicvenue", "place"),
+    ("stadiumorarena", "place"),
+    ("performingartstheater", "place"),
+    ("civicstructure", "place"),
 ];
 
 const LD_IMPLIED_PAIRS: &[(&str, &[&str])] = &[
@@ -314,6 +378,14 @@ const LD_IMPLIED_PAIRS: &[(&str, &[&str])] = &[
     ("orderStatus", &["orderstatus"]),
     ("orderItemStatus", &["orderstatus"]),
     ("paymentStatus", &["paymentstatustype"]),
+    ("location", &["place"]),
+    ("address", &["postaladdress"]),
+    ("performer", &["organization", "person"]),
+    ("organizer", &["organization"]),
+    ("subEvent", &["event"]),
+    ("superEvent", &["event"]),
+    ("reservationFor", &["event"]),
+    ("reservedTicket", &["ticket"]),
 ];
 
 /// Returns the canonical JSON-LD allowlist schema tables.
@@ -353,7 +425,7 @@ fn implied(field: &str) -> &'static [&'static str] {
 // Enumeration values, whose vocabulary URL may name its member in a fragment.
 lazy_regex!(
     ENUM_FIELD,
-    r"^(?:availability|itemCondition|orderStatus|orderItemStatus|paymentMethod|paymentStatus|deliveryStatus|hasDeliveryMethod)$"
+    r"^(?:availability|itemCondition|orderStatus|orderItemStatus|paymentMethod|paymentStatus|deliveryStatus|hasDeliveryMethod|eventStatus|eventAttendanceMode|reservationStatus)$"
 );
 lazy_regex!(
     VOCABULARY,
@@ -680,6 +752,60 @@ mod tests {
     }
 
     #[test]
+    fn keeps_music_event_lineup_and_strips_address_pii() {
+        let input = json!({
+            "@context": "https://schema.org",
+            "@type": "MusicEvent",
+            "name": "Synthetic Sound Night",
+            "startDate": "2026-09-12T20:00:00-07:00",
+            "endDate": "2026-09-12T23:30:00-07:00",
+            "eventStatus": "https://schema.org/EventScheduled",
+            "location": {
+                "@type": "MusicVenue",
+                "name": "Harbor Hall",
+                "address": {
+                    "@type": "PostalAddress",
+                    "streetAddress": "999 Private St",
+                    "addressLocality": "Portland",
+                    "addressRegion": "OR",
+                    "addressCountry": "US"
+                }
+            },
+            "performer": [
+                {"@type": "MusicGroup", "name": "Synth Duo", "email": "booking@example.com"},
+                {"@type": "Person", "name": "Guest DJ", "telephone": "555-0199"}
+            ]
+        });
+        let scrubbed = scrub_json_ld(&[input], BASE);
+        assert_eq!(
+            scrubbed,
+            [json!({
+                "@context": "https://schema.org",
+                "@type": "MusicEvent",
+                "name": "Synthetic Sound Night",
+                "startDate": "2026-09-12T20:00:00-07:00",
+                "endDate": "2026-09-12T23:30:00-07:00",
+                "eventStatus": "https://schema.org/EventScheduled",
+                "location": {
+                    "@type": "MusicVenue",
+                    "name": "Harbor Hall",
+                    "address": {
+                        "@type": "PostalAddress",
+                        "addressLocality": "Portland",
+                        "addressRegion": "OR",
+                        "addressCountry": "US"
+                    }
+                },
+                "performer": [
+                    {"@type": "MusicGroup", "name": "Synth Duo"},
+                    {"@type": "Person", "name": "Guest DJ"}
+                ]
+            })]
+        );
+        assert_eq!(scrub_json_ld(&scrubbed, BASE), scrubbed);
+    }
+
+    #[test]
     fn untyped_and_unknown_drop() {
         assert!(
             scrub_json_ld(
@@ -802,12 +928,14 @@ mod tests {
     #[test]
     fn json_ld_schema_exports_canonical_allowlist_tables() {
         let schema = json_ld_schema();
-        assert_eq!(schema.fields.len(), 24);
-        assert_eq!(schema.aliases.len(), 8);
-        assert_eq!(schema.implied.len(), 38);
+        assert_eq!(schema.fields.len(), 29);
+        assert_eq!(schema.aliases.len(), 21);
+        assert_eq!(schema.implied.len(), 46);
         assert!(schema.fields["order"].contains(&"totalPaymentDue".to_owned()));
+        assert!(schema.fields["event"].contains(&"performer".to_owned()));
         assert!(schema.fields["webpage"].contains(&"mainEntity".to_owned()));
         assert_eq!(schema.aliases["blogposting"], "webpage");
+        assert_eq!(schema.aliases["musicevent"], "event");
         assert_eq!(
             schema.implied["orderedItem"],
             vec!["orderitem".to_owned(), "product".to_owned()]

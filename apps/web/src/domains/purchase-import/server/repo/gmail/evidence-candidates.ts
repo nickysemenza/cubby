@@ -52,6 +52,33 @@ const structuredOrder = z.looseObject({
   priceSpecification: z.array(adjustment).max(30).default([]),
 });
 
+const namedRef = z.looseObject({ name: z.string().trim().min(1) });
+const reservationTicket = z.looseObject({
+  name: z.string().trim().min(1).optional(),
+  totalPrice: amount.optional(),
+  priceCurrency: z.string().optional(),
+});
+const structuredEventReservation = z.looseObject({
+  "@type": z.literal("EventReservation"),
+  reservationNumber: z.string().trim().min(1).optional(),
+  reservationId: z.string().trim().min(1).optional(),
+  bookingTime: z.string().optional(),
+  priceCurrency: z.literal("USD").optional(),
+  totalPrice: amount.optional(),
+  provider: namedRef.optional(),
+  broker: namedRef.optional(),
+  reservationFor: z.looseObject({
+    name: z.string().trim().min(1),
+    startDate: z.string().optional(),
+    url: z.url().optional(),
+    location: namedRef.optional(),
+    organizer: namedRef.optional(),
+  }),
+  reservedTicket: z
+    .union([reservationTicket, z.array(reservationTicket).min(1).max(20)])
+    .optional(),
+});
+
 function orderLines(
   order: z.infer<typeof structuredOrder>,
 ): ExtractedPurchaseLine[] {
@@ -124,6 +151,105 @@ function readyOrder(value: StructuredEvidence) {
   return extraction;
 }
 
+function readyEventReservation(value: StructuredEvidence) {
+  const reservation = structuredEventReservation.parse(value);
+  const orderId = reservation.reservationNumber ?? reservation.reservationId;
+  const merchant =
+    reservation.provider?.name ??
+    reservation.broker?.name ??
+    reservation.reservationFor.organizer?.name;
+  const orderedAt =
+    reservation.bookingTime ?? reservation.reservationFor.startDate;
+  if (!orderId || !merchant || !orderedAt) {
+    throw new Error("EventReservation is missing order identity or date");
+  }
+  const tickets = reservation.reservedTicket
+    ? Array.isArray(reservation.reservedTicket)
+      ? reservation.reservedTicket
+      : [reservation.reservedTicket]
+    : [];
+  const currency =
+    reservation.priceCurrency ??
+    tickets.find((t) => t.priceCurrency)?.priceCurrency;
+  if (currency !== "USD") {
+    throw new Error("EventReservation currency must be USD");
+  }
+  const ticketSum =
+    tickets.length > 0 && tickets.every((t) => t.totalPrice !== undefined)
+      ? dollars(tickets.reduce((sum, t) => sum + cents(t.totalPrice!), 0))
+      : null;
+  const totalPrice = reservation.totalPrice ?? ticketSum;
+  if (totalPrice === null || totalPrice === undefined || totalPrice < 0) {
+    throw new Error("EventReservation is missing a non-negative totalPrice");
+  }
+  const eventLabel = [
+    reservation.reservationFor.name,
+    reservation.reservationFor.location?.name,
+    reservation.reservationFor.startDate?.slice(0, 10),
+  ]
+    .filter(Boolean)
+    .join(" — ");
+  const lines: ExtractedPurchaseLine[] =
+    tickets.length > 0 &&
+    tickets.every((t) => t.totalPrice !== undefined && t.totalPrice >= 0) &&
+    ticketSum === totalPrice
+      ? tickets.map((t) => ({
+          title: t.name ? `${eventLabel} (${t.name})` : eventLabel,
+          quantity: 1,
+          amount: t.totalPrice!,
+          lineKind: "principal",
+          ...(reservation.reservationFor.url
+            ? { productUrl: reservation.reservationFor.url }
+            : {}),
+        }))
+      : [
+          {
+            title: eventLabel,
+            quantity: Math.max(tickets.length, 1),
+            amount: totalPrice,
+            lineKind: "principal",
+            ...(reservation.reservationFor.url
+              ? { productUrl: reservation.reservationFor.url }
+              : {}),
+          },
+        ];
+  const extraction = importExtractionOutcome.parse({
+    status: "ready",
+    candidate: {
+      orderId,
+      merchant,
+      orderedAt,
+      currency: "USD",
+      printedGrandTotal: totalPrice,
+      lines,
+      payments: [],
+      shipments: [],
+    },
+  });
+  if (extraction.status !== "ready") throw new Error("Candidate is not ready");
+  const facts = sourceFinancialFacts(extraction.candidate);
+  const total = extraction.candidate.lines.reduce(
+    (sum, line) => sum + cents(wholeCentAmount.parse(line.amount)),
+    0,
+  );
+  if (
+    !Number.isSafeInteger(total) ||
+    total !== facts.total ||
+    dollars(total) !== totalPrice
+  ) {
+    throw new Error("EventReservation lines do not conserve the printed total");
+  }
+  return extraction;
+}
+
+function readyCandidate(value: StructuredEvidence) {
+  const obj = z.record(z.string(), structuredJson).safeParse(value);
+  if (obj.success && obj.data["@type"] === "EventReservation") {
+    return readyEventReservation(value);
+  }
+  return readyOrder(value);
+}
+
 function orderNodes(
   value: StructuredEvidence,
   depth = 0,
@@ -139,7 +265,8 @@ function orderNodes(
   const object = z.record(z.string(), structuredJson).safeParse(value);
   if (!object.success) return [];
   const record = object.data;
-  if (record["@type"] === "Order") return [record];
+  if (record["@type"] === "Order" || record["@type"] === "EventReservation")
+    return [record];
   if (record["@graph"]) return orderNodes(record["@graph"], depth + 1);
   return [];
 }
@@ -189,7 +316,7 @@ export async function prepareEmailEvidenceCandidates(
         json.length;
       const span = { start, end: start + json.length };
       for (const node of orderNodes(structuredJson.parse(JSON.parse(json)))) {
-        const extraction = readyOrder(node);
+        const extraction = readyCandidate(node);
         if (candidates.length >= 8)
           throw new Error("Order candidate count exceeds its bound");
         if (

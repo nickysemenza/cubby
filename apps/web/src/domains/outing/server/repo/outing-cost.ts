@@ -10,6 +10,7 @@ import { allocateProportionalMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
+import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
@@ -25,20 +26,14 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 export type OutingMemberTicketCost = {
   /** Confirmed net ledger share in cents for this member (null if no linked expenses for this member). */
-  confirmedTicketPriceCents: number | null;
+  effectiveTicketPriceCents: number | null;
   /**
    * Strict public-safe confirmed share in cents: ONLY populated when EVERY live
    * vendor expense linked to this outing has explicit recorded beneficiaries
    * (`ExpenseAttribution(role='beneficiary')`). Never uses paying-account or
    * household fallbacks.
    */
-  strictPublicConfirmedTicketPriceCents: number | null;
-  /** Effective ticket price in cents for internal UI (confirmed wins over historical). */
-  effectiveTicketPriceCents: number | null;
-  /** Effective ticket price in cents for public export (strict confirmed wins over historical). */
   publicEffectiveTicketPriceCents: number | null;
-  ticketPriceSource: "expense" | "historical" | "none";
-  hasDualTicketPrice: boolean;
   /** True when at least one live confirmed vendor expense is linked to this outing. */
   hasLinkedExpenses: boolean;
 };
@@ -47,6 +42,7 @@ type ExpenseRow = {
   id: ExpenseId;
   outingId: OutingId | null;
   purchaseId: PurchaseId | null;
+  economicRole?: string;
   lineKind: string;
   costMinor: bigint | null;
 };
@@ -101,14 +97,13 @@ function splitSignedMinor(
 
 /**
  * Pure computation of per-(outingId, ledgerPartyId) ticket costs from loaded
- * ledger rows, canonical purchase-adjustment shares, and historical fallbacks.
+ * ledger rows and canonical purchase-adjustment shares.
  */
 export function computeOutingTicketCosts(input: {
   outingExpenses: readonly ExpenseRow[];
   allocatedAdjustments: readonly AllocatedAdjustmentRow[];
   explicitBeneficiaries: readonly ExplicitBeneficiaryRow[];
   contributions: readonly ContributionRow[];
-  historicalByOutingParty: ReadonlyMap<string, number | null>;
 }): Map<string, OutingMemberTicketCost> {
   const expensesByOuting = new Map<OutingId, ExpenseRow[]>();
   for (const row of input.outingExpenses) {
@@ -153,6 +148,7 @@ export function computeOutingTicketCosts(input: {
     for (const row of pricedRows) {
       const baseCents = row.costMinor ?? 0n;
       const adjustmentCents =
+        row.economicRole !== expenseEconomicRoleSchema.enum.reimbursement &&
         row.lineKind === expenseLineKindSchema.enum.principal
           ? (allocatedAdjustmentByExpenseId.get(row.id) ?? 0n)
           : 0n;
@@ -179,80 +175,53 @@ export function computeOutingTicketCosts(input: {
     }
   }
 
-  // Collect every (outingId, ledgerPartyId) key that has either confirmed or historical data.
-  const allKeys = new Set<string>([
-    ...confirmedByKey.keys(),
-    ...input.historicalByOutingParty.keys(),
-  ]);
-
   const result = new Map<string, OutingMemberTicketCost>();
-  for (const key of allKeys) {
+  for (const [key, confirmedRaw] of confirmedByKey) {
     const [outingId] = key.split(":") as [OutingId, LedgerPartyId];
-    const hasLinkedExpenses = expensesByOuting.has(outingId);
-    const confirmedRaw = confirmedByKey.get(key);
-    const confirmedTicketPriceCents =
-      confirmedRaw !== undefined ? Number(confirmedRaw) : null;
-    const strictPublicConfirmedTicketPriceCents = outingAllExplicit.get(
-      outingId,
-    )
-      ? confirmedTicketPriceCents
+    const effectiveTicketPriceCents = Number(confirmedRaw);
+    const publicEffectiveTicketPriceCents = outingAllExplicit.get(outingId)
+      ? effectiveTicketPriceCents
       : null;
-    const historical = input.historicalByOutingParty.get(key) ?? null;
-
-    const effectiveTicketPriceCents =
-      confirmedTicketPriceCents !== null
-        ? confirmedTicketPriceCents
-        : historical;
-    const publicEffectiveTicketPriceCents =
-      strictPublicConfirmedTicketPriceCents !== null
-        ? strictPublicConfirmedTicketPriceCents
-        : historical;
-    const ticketPriceSource: "expense" | "historical" | "none" =
-      confirmedTicketPriceCents !== null
-        ? "expense"
-        : historical !== null
-          ? "historical"
-          : "none";
-    const hasDualTicketPrice =
-      confirmedTicketPriceCents !== null && historical !== null;
 
     result.set(key, {
-      confirmedTicketPriceCents,
-      strictPublicConfirmedTicketPriceCents,
       effectiveTicketPriceCents,
       publicEffectiveTicketPriceCents,
-      ticketPriceSource,
-      hasDualTicketPrice,
-      hasLinkedExpenses,
+      hasLinkedExpenses: expensesByOuting.has(outingId),
     });
   }
   return result;
 }
 
 /**
- * Load dual-layer ticket costs for a batch of outings and historical attendance fallbacks.
+ * Load ledger-derived ticket costs for a batch of outings, including both
+ * directly attributed expenses (`Expense.outingId`) and expenses inheriting
+ * `Purchase.defaultOutingId`.
  */
 export async function loadOutingTicketCosts(
   db: Database | DrizzleTransaction,
   outingIds: readonly OutingId[],
-  historicalByOutingParty: ReadonlyMap<string, number | null>,
 ): Promise<Map<string, OutingMemberTicketCost>> {
   if (outingIds.length === 0) return new Map();
   const queryDb = repositoryQueries(db);
+  const effectiveOutingId = effectiveExpenseOutingSql('"Expense"');
 
   const outingExpenses = await queryDb
     .select({
       id: expense.id,
-      outingId: expense.outingId,
+      outingId: effectiveOutingId,
       purchaseId: expense.purchaseId,
+      economicRole: expense.economicRole,
       lineKind: expense.lineKind,
       costMinor: expense.cost,
     })
     .from(expense)
     .where(
       and(
-        inArray(expense.outingId, [...outingIds]),
-        eq(expense.economicRole, "vendor"),
+        sql`${effectiveOutingId} = ANY(${uuidArrayParam(outingIds)})`,
+        inArray(expense.economicRole, [
+          expenseEconomicRoleSchema.enum.vendor,
+          expenseEconomicRoleSchema.enum.reimbursement,
+        ]),
         actualExpense(expense.future),
         notDeleted(expense),
       ),
@@ -261,6 +230,7 @@ export async function loadOutingTicketCosts(
   const expenseIds = outingExpenses.map((row) => row.id);
   const outingPrincipals = outingExpenses.filter(
     (row) =>
+      row.economicRole === expenseEconomicRoleSchema.enum.vendor &&
       row.lineKind === expenseLineKindSchema.enum.principal &&
       row.purchaseId !== null,
   );
@@ -368,6 +338,5 @@ export async function loadOutingTicketCosts(
     allocatedAdjustments,
     explicitBeneficiaries,
     contributions,
-    historicalByOutingParty,
   });
 }

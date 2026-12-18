@@ -1,0 +1,13 @@
+UPDATE "Place" SET "kind" = 'venue' WHERE "kind" IN ('festival_grounds', 'theater', 'stadium');--> statement-breakpoint
+DROP TRIGGER IF EXISTS "OutingAttendance_derived_capture_insert" ON "OutingAttendance";--> statement-breakpoint
+DROP TRIGGER IF EXISTS "OutingAttendance_derived_capture_update" ON "OutingAttendance";--> statement-breakpoint
+DROP TRIGGER IF EXISTS "OutingAttendance_derived_capture_delete" ON "OutingAttendance";--> statement-breakpoint
+ALTER TABLE "OutingAttendance" DROP CONSTRAINT "OutingAttendance_historicalTicketPriceCents_check";--> statement-breakpoint
+ALTER TABLE "Purchase" ADD COLUMN "defaultOutingId" uuid;--> statement-breakpoint
+ALTER TABLE "OutingAttendance" DROP COLUMN "historicalTicketPriceCents";--> statement-breakpoint
+CREATE INDEX "Purchase_defaultOutingId_idx" ON "Purchase" ("defaultOutingId");--> statement-breakpoint
+ALTER TABLE "Purchase" ADD CONSTRAINT "Purchase_defaultOutingId_Outing_id_fk" FOREIGN KEY ("defaultOutingId") REFERENCES "Outing"("id");--> statement-breakpoint
+ALTER TABLE "EntityExternalId" DROP CONSTRAINT "EntityExternalId_kind_check", ADD CONSTRAINT "EntityExternalId_kind_check" CHECK (("entityKind", "kind") IN (('product', 'asin'), ('product', 'retailer_sku'), ('product', 'internet_number'), ('product', 'item_number'), ('product', 'catalog_number'), ('product', 'manufacturer_part'), ('product', 'gtin_14'), ('purchase', 'platform_order_id'), ('purchase', 'order_status_token'), ('purchase', 'invoice_number'), ('vendor', 'shopify_domain'), ('vendor', 'shopify_shop_id'), ('vendor', 'platform_shop_id'), ('project', 'folder'), ('artist', 'spotify_artist_id'), ('artist', 'musicbrainz_mbid'), ('outing', 'calendar_occurrence_id')));--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "Expense_derived_capture_insert" AFTER INSERT ON "Expense" REFERENCING NEW TABLE AS derived_new FOR EACH STATEMENT EXECUTE FUNCTION derived_capture('*', '{}', '{"productId","projectId","purchaseId"}');--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "Expense_derived_capture_update" AFTER UPDATE ON "Expense" REFERENCING OLD TABLE AS derived_old NEW TABLE AS derived_new FOR EACH STATEMENT EXECUTE FUNCTION derived_capture('*', '{}', '{"productId","projectId","purchaseId"}');--> statement-breakpoint
+CREATE OR REPLACE TRIGGER "Expense_derived_capture_delete" AFTER DELETE ON "Expense" REFERENCING OLD TABLE AS derived_old FOR EACH STATEMENT EXECUTE FUNCTION derived_capture('*', '{}', '{"productId","projectId","purchaseId"}');

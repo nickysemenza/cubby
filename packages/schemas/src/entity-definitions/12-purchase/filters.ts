@@ -45,6 +45,13 @@ export const purchaseFilters = defineEntityFilters({
       placeholder: "Filter by default project...",
     },
     {
+      columnId: "defaultOutingId",
+      kind: "idMulti",
+      deriveSchema: true,
+      brandRef: { entity: "outing" },
+      placeholder: "Filter by default outing...",
+    },
+    {
       columnId: "defaultTrade",
       kind: "multiselect",
       deriveSchema: true,

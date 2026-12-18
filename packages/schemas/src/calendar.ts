@@ -51,6 +51,7 @@ import { dataQuality } from "./data-quality";
 import { money, moneyNullable } from "./money";
 import {
   mealShortcode,
+  outingShortcode,
   plantingShortcode,
   projectShortcode,
   expenseShortcode,
@@ -65,7 +66,9 @@ import {
 } from "./identifiers";
 import { mealFilterFields } from "./meal";
 import { plantingFilterFields } from "./planting";
+import { outingFilterFields } from "@cubby/schemas/entity-contracts/outing";
 import { shipmentFilterFields } from "@cubby/schemas/entity-contracts/shipment";
+import { outingKindSchema } from "./outing-fields";
 import { mealKindSchema, mealTypeSchema } from "./meal-classification";
 import { measureEstimate } from "./nutrition";
 import { plantingOut } from "@cubby/schemas/entities/planting";
@@ -147,6 +150,10 @@ export const rawCalendarShipmentSource = z.object({
   id: shipmentShortcode,
   displayImages: displayImagesField.default([]),
 });
+export const rawCalendarOutingSource = z.object({
+  id: outingShortcode,
+  displayImages: displayImagesField.default([]),
+});
 export const calendarMealSource = withFieldEnvelopes(
   rawCalendarMealSource,
   {
@@ -187,6 +194,10 @@ export const calendarPlantingSource = withFieldEnvelopes(
 );
 export const calendarShipmentSource = withFieldEnvelopes(
   rawCalendarShipmentSource,
+  { displayImages: null },
+);
+export const calendarOutingSource = withFieldEnvelopes(
+  rawCalendarOutingSource,
   { displayImages: null },
 );
 
@@ -376,6 +387,19 @@ export const calendarShipmentItem = z.object({
   interaction: z.literal("read-only"),
 });
 
+export const calendarOutingItem = z.object({
+  kind: z.literal("outing"),
+  source: calendarOutingSource,
+  id: outingShortcode,
+  title: z.string(),
+  outingKind: outingKindSchema,
+  placeName: z.string().nullable(),
+  setCount: z.number().int().min(0),
+  memberIds: z.array(ledgerPartyShortcode),
+  ...calendarItemBase,
+  interaction: z.literal("read-only"),
+});
+
 /** @public One Google calendar an event occurrence appears on. */
 export const calendarEventCalendarRef = z
   .object({
@@ -428,6 +452,7 @@ const calendarItem = z.discriminatedUnion("kind", [
   calendarProjectItem,
   calendarPlantingItem,
   calendarShipmentItem,
+  calendarOutingItem,
   calendarEventItem,
 ]);
 export type CalendarItem = z.infer<typeof calendarItem>;
@@ -598,6 +623,13 @@ const calendarFilterFields = {
         })
         .strict()
         .optional(),
+      outing: z
+        .object({
+          ...outingFilterFields,
+          ...calendarListFilterFields(outingShortcode),
+        })
+        .strict()
+        .optional(),
     })
     .strict()
     .optional(),
@@ -611,6 +643,7 @@ export const calendarSources = {
   project: { projection: "subtree-date-windows" },
   planting: { dates: ["season", "transplantedOn"] },
   shipment: { projection: "delivery-and-eta" },
+  outing: { projection: "date-span" },
   event: { projection: "google-calendar" },
 } as const satisfies {
   meal: { dates: readonly (keyof MealOut)[] };
@@ -619,6 +652,7 @@ export const calendarSources = {
   project: { projection: "subtree-date-windows" };
   planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
   shipment: { projection: "delivery-and-eta" };
+  outing: { projection: "date-span" };
   event: { projection: "google-calendar" };
 };
 
@@ -893,6 +927,12 @@ const calendarOverviewItem = z
       id: shipmentShortcode,
       ...calendarOverviewItemBase,
       stage: calendarShipmentStage,
+    }),
+    z.object({
+      kind: z.literal("outing"),
+      id: outingShortcode,
+      ...calendarOverviewItemBase,
+      outingKind: outingKindSchema,
     }),
     z.object({
       kind: z.literal("event"),

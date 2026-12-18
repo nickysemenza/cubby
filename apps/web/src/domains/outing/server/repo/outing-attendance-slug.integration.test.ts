@@ -116,7 +116,6 @@ describe("outing attendance and public slugs", () => {
       rating: 8.5,
       review: "Good",
       publishToSite: true,
-      historicalTicketPriceCents: 6500,
     };
     await f.attend(initial);
     expect((await f.attend({ rating: 9 })).outing.attendances).toMatchObject([
@@ -126,7 +125,6 @@ describe("outing attendance and public slugs", () => {
       tier: null,
       rating: null,
       review: null,
-      historicalTicketPriceCents: null,
     };
     expect((await f.attend(cleared)).outing.attendances).toMatchObject([
       { ...cleared, publishToSite: true },
