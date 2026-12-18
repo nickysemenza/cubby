@@ -991,7 +991,14 @@ export function recordAccountPage(
   const scan = doc.accountScan;
   const cursor = selection.evidenceCursor;
   if (offset === 0 && !cursor && !selection.afterPurchase) {
-    if (scan?.revision === revision && scan.loaded > 0) return;
+    if (
+      scan?.revision === revision &&
+      (scan.loaded > 0 ||
+        (scan.evidence &&
+          data.nextEvidence?.revision === scan.evidence.revision &&
+          data.nextEvidence.offset <= scan.evidence.offset))
+    )
+      return;
   } else if (
     !scan ||
     scan.revision !== revision ||

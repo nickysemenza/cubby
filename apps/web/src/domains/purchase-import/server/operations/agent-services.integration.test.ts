@@ -1,9 +1,23 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { repairContextSelection } from "@cubby/schemas/purchase-agent-services";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { createModels } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  createModels,
+  fauxProvider,
+  fauxAssistantMessage,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
@@ -23,10 +37,12 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
 import {
+  cubbyMcpExtension,
   loadPurchaseRepairMcpContext,
   runMcpClient,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
+import { readCodeExtension } from "~/domains/purchase-agent/server/service/read-code";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   listSettledPurchaseRepairSignals,
@@ -89,6 +105,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { handleMcpRequest } from "~/server/mcp/server";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -1984,7 +2001,7 @@ describe("non-agent host service authority", () => {
   });
 
   async function paperAccount() {
-    const { party, env } = await services();
+    const { party, env, owned, host } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic paper supplier",
@@ -1999,6 +2016,20 @@ describe("non-agent host service authority", () => {
       party,
       vendor,
       account,
+      owned,
+      host,
+      seed: async () => {
+        for (let i = 0; i < 126; i++) {
+          await insertWithShortcode(ctx.db, "purchase", {
+            vendorId: vendor.id,
+            vendorAccountId: account.id,
+            createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+            date:
+              i === 0 ? "2026-08-14" : i === 12 ? "2026-09-27" : "2026-10-01",
+            orderId: "PAPER-" + (3100 + i),
+          });
+        }
+      },
       start: async () => {
         const invoke = memberClient();
         const start = await withCfEnv(
@@ -2025,6 +2056,148 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("resumes a Code Mode account scan across SQLite restarts", async () => {
+    const { vendor, account, owned, host, seed } = await paperAccount();
+    await seed();
+    const generation = crypto.randomUUID();
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "vendor_account",
+          mode: "repair",
+          vendorAccountId: account.id,
+          vendorAccountShortcode: account.shortcode,
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const dir = await mkdtemp(join(tmpdir(), "pi-account-"));
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    const context = BACKGROUND_CONTEXT;
+    const offsets: number[] = [];
+    const orders: string[] = [];
+    async function scan(restart = false) {
+      const faux = fauxProvider();
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const registry = createRegistry();
+      registry.install(createToolSearchExtension());
+      registry.install(
+        readCodeExtension(
+          new CodemodeSandbox(),
+          "purchase_repair",
+          () => "saved",
+        ),
+      );
+      registry.install(
+        cubbyMcpExtension(
+          purchaseAgentToolCatalog("purchase_repair"),
+          async (...args) => {
+            const result = await invoke(...args);
+            if (!result.isError) {
+              const { vendorAccount: page } = z
+                .object({
+                  vendorAccount: z.object({
+                    purchaseOffset: z.number(),
+                    knownOrderIds: z.array(z.string()),
+                  }),
+                })
+                .parse(result.structuredContent);
+              offsets.push(page.purchaseOffset);
+              orders.push(...page.knownOrderIds);
+            }
+            return result;
+          },
+          async () => generation,
+          owned.id,
+          true,
+        ),
+      );
+      const pi = await Harness.open(
+        await openNodeSqliteStorage(join(dir, "session.sqlite")),
+        { models, registry },
+        context,
+      );
+      try {
+        const root = await pi.root(context);
+        await root.configure(
+          {
+            model: { provider: faux.provider.id, modelId: faux.getModel().id },
+          },
+          context,
+        );
+        let last = "";
+        faux.setResponses([
+          () =>
+            fauxAssistantMessage(
+              fauxToolCall("tool_search", { query: "codemode" }),
+              { stopReason: "toolUse" },
+            ),
+          () =>
+            fauxAssistantMessage(
+              fauxToolCall("codemode", {
+                code: `
+                  const scan = load("accountScan");
+                  text("start=" + (scan?.loaded ?? 0));
+                  let input = scan && !${restart} ? scan.nextSelection : {};
+                  for (let i = 0; i < 4 && input; i++) {
+                    const page = await tools.mcp__cubby__run_read({ action: "repair_context", input });
+                    input = page.nextSelection;
+                  }
+                  store("accountScan", { loaded: 999 });
+                `,
+              }),
+              { stopReason: "toolUse" },
+            ),
+          (request) => {
+            last = JSON.stringify(request.messages.at(-1));
+            return fauxAssistantMessage("Done");
+          },
+        ]);
+        const submission = await root.submit(
+          { type: "input", content: "Read saved orders" },
+          context,
+        );
+        expect((await submission.wait(context)).status).toBe("done");
+        return last;
+      } finally {
+        await pi.close(context);
+      }
+    }
+    try {
+      expect(await scan()).toContain("start=0");
+      expect(offsets).toEqual([0, 25, 50, 75]);
+      await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        createdAt: new Date("2026-10-02T00:00:00Z"),
+        date: "2026-10-02",
+        orderId: "PAPER-3226",
+      });
+      expect(await scan()).toContain("Restart from the first page");
+      expect(offsets).toEqual([0, 25, 50, 75]);
+      orders.length = 0;
+      expect(await scan(true)).toContain("start=100");
+      expect(await scan()).toContain("start=100");
+      expect(await scan()).toContain("start=127");
+      expect(offsets).toEqual([0, 25, 50, 75, 0, 25, 50, 75, 100, 125]);
+      expect(orders.sort()).toEqual(
+        Array.from({ length: 127 }, (_, i) => "PAPER-" + (3100 + i)),
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
     "matches printed orders beyond the first hundred without scanning the account",
     async () => {
@@ -2032,16 +2205,8 @@ describe("non-agent host service authority", () => {
         await import("tooling/ai/browser-investigation");
       const { purchaseRepairContextMcpResult } =
         await import("@cubby/schemas/purchase-agent-services");
-      const { vendor, account, start } = await paperAccount();
-      for (let i = 0; i < 126; i++) {
-        await insertWithShortcode(ctx.db, "purchase", {
-          vendorId: vendor.id,
-          vendorAccountId: account.id,
-          createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
-          date: i === 0 ? "2026-08-14" : i === 12 ? "2026-09-27" : "2026-10-01",
-          orderId: "PAPER-" + (3100 + i),
-        });
-      }
+      const { start, seed } = await paperAccount();
+      await seed();
       const { invoke, runId } = await start();
       // Verify the fixture outside Pi. A model may start with the filter directly.
       const load = async (selection: typeof repairContextSelection._input) => {

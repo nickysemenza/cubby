@@ -563,6 +563,14 @@ The revision covers the ordered purchase list, printed numbers and dates.
 Nested evidence has its own page revision. Run progress counts consecutive
 orders loaded with all evidence fragments. Filtered reads do not advance it.
 
+In a scripted local Code Mode test, Pi loaded 100 of 126 synthetic orders
+in four reads. An insert between SQLite sessions caused MCP to refuse the
+old cursor. After restarting the scan, two scripts read all 127 orders
+exactly once. A final session read no more pages. The host rebuilt
+`load("accountScan")` from saved progress despite a bogus script value.
+The test took 1.39 seconds with local PostgreSQL and a scripted model.
+It measures recovery between scripts and excludes model latency.
+
 In a separate synthetic replay using GPT-6.3 Astra, Pi returned all three
 receipt paths in order. It kept the revision through an evidence cursor
 and a purchase cursor in 12.90 seconds, with three model turns and no

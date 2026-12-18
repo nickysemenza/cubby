@@ -486,7 +486,15 @@ it("counts a continuous prefix of saved evidence across retries and lookups", ()
   recordAccountPage(doc, last, next);
   recordAccountPage(doc, first, { evidenceCursor: { ...cursor, offset: 4 } });
   expect(progress()).toEqual({ loaded: 0, total: 3 });
-  recordAccountPage(doc, first, { evidenceCursor: cursor });
+  const later = { ...cursor, offset: 8 };
+  recordAccountPage(
+    doc,
+    { ...first, nextEvidence: later },
+    { evidenceCursor: cursor },
+  );
+  recordAccountPage(doc, { ...first, nextEvidence: cursor });
+  expect(doc.accountScan?.evidence).toEqual(later);
+  recordAccountPage(doc, first, { evidenceCursor: later });
   recordAccountPage(doc, first, { evidenceCursor: cursor });
   recordAccountPage(doc, last, { orderNumbers: ["SYN-1"] });
   expect(progress()).toEqual({ loaded: 2, total: 3 });
