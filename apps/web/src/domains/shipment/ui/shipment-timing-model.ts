@@ -2,6 +2,7 @@ import type {
   PlotMetricId,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotShipmentRowsInput,
   PlotUnit,
 } from "@cubby/schemas/plot";
 
@@ -12,7 +13,28 @@ import {
 import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
 import { formatCount, formatPercent } from "~/lib/number-format";
 
-export type ShipmentTimingViewId = "order" | "notice" | "carrier";
+export type ShipmentTimingViewId = PlotShipmentRowsInput["basis"];
+export type ShipmentTimingInclusion = PlotShipmentRowsInput["inclusion"];
+export type ShipmentTimingSortBy = PlotShipmentRowsInput["sortBy"];
+export type ShipmentTimingSortDir = PlotShipmentRowsInput["sortDir"];
+export type ShipmentTimingExclusionReason = NonNullable<
+  PlotShipmentRowsInput["exclusionReason"]
+>;
+
+export const UNKNOWN_CARRIER_KEY = "__unknown_carrier__";
+export const OTHER_CARRIER_KEY = "__other__";
+
+/** True when a carrier key is a concrete vendor shortcode usable in `plot.query` filters. */
+export function isNamedCarrierKey(
+  key: string | null | undefined,
+): key is string {
+  return Boolean(
+    key &&
+    key !== UNKNOWN_CARRIER_KEY &&
+    key !== OTHER_CARRIER_KEY &&
+    /^VND-[A-Za-z0-9]+$/.test(key),
+  );
+}
 
 export interface ShipmentTimingViewSpec {
   id: ShipmentTimingViewId;
@@ -150,6 +172,44 @@ function sumArray(values: readonly number[] | undefined): number {
   return total;
 }
 
+function resolveCohortCount(
+  sampleCount: number,
+  eligibleCounts: readonly number[] | undefined,
+  exclusions: readonly { reason: string; count: number }[] | undefined,
+): { cohortCount: number; coverageShare: number | null } {
+  if (eligibleCounts !== undefined) {
+    const cohortCount = Math.max(sampleCount, sumArray(eligibleCounts));
+    return {
+      cohortCount,
+      coverageShare: cohortCount > 0 ? sampleCount / cohortCount : null,
+    };
+  }
+  if (exclusions !== undefined) {
+    const excludedTotal = exclusions.reduce((sum, item) => sum + item.count, 0);
+    const cohortCount = sampleCount + excludedTotal;
+    return {
+      cohortCount,
+      coverageShare: cohortCount > 0 ? sampleCount / cohortCount : null,
+    };
+  }
+  return { cohortCount: sampleCount, coverageShare: null };
+}
+
+/**
+ * Guard against rendering stale placeholder data from a different timing view
+ * (e.g. `order` series still in flight while switching to `notice` or `carrier`).
+ */
+export function hasTimingSpecData(
+  data: PlotQueryOutput | undefined,
+  spec: ShipmentTimingViewSpec,
+): data is PlotQueryOutput {
+  if (!data) return false;
+  if (data.series.length === 0) return true;
+  return data.series.some(
+    (s) => s.metric === spec.p50Metric || s.metric === spec.p90Metric,
+  );
+}
+
 export function extractTimingSummary(
   data: PlotQueryOutput | undefined,
   spec: ShipmentTimingViewSpec,
@@ -157,7 +217,8 @@ export function extractTimingSummary(
   overall: TimingSummaryStats;
   byCarrier: Map<string, CarrierTimingStats>;
 } {
-  const { plotted, rollups } = splitRollupSeries(data?.series ?? []);
+  const safeSeries = hasTimingSpecData(data, spec) ? data.series : [];
+  const { plotted, rollups } = splitRollupSeries(safeSeries);
   const rollupP50 =
     rollups.find((s) => s.metric === spec.p50Metric) ??
     plotted.find((s) => s.metric === spec.p50Metric && s.breakdownKey === null);
@@ -166,16 +227,17 @@ export function extractTimingSummary(
     plotted.find((s) => s.metric === spec.p90Metric && s.breakdownKey === null);
 
   const sampleCount = rollupP50?.meta?.sampleCount ?? rollupP50?.count ?? 0;
-  const cohortCount = Math.max(
+  const overallCohort = resolveCohortCount(
     sampleCount,
-    sumArray(rollupP50?.meta?.eligibleCounts),
+    rollupP50?.meta?.eligibleCounts,
+    rollupP50?.meta?.exclusions,
   );
   const overall: TimingSummaryStats = {
     p50: rollupP50?.total ?? null,
     p90: rollupP90?.total ?? null,
     sampleCount,
-    cohortCount,
-    coverageShare: cohortCount > 0 ? sampleCount / cohortCount : null,
+    cohortCount: overallCohort.cohortCount,
+    coverageShare: overallCohort.coverageShare,
     exclusions: rollupP50?.meta?.exclusions ?? [],
     perBucketSamples: rollupP50?.meta?.sampleCounts ?? [],
     perBucketCohort: rollupP50?.meta?.eligibleCounts ?? [],
@@ -193,7 +255,11 @@ export function extractTimingSummary(
     if (s.metric !== spec.p50Metric || s.breakdownKey === null) continue;
     const p90Series = p90ByKey.get(s.breakdownKey);
     const sCount = s.meta?.sampleCount ?? s.count ?? 0;
-    const cCount = Math.max(sCount, sumArray(s.meta?.eligibleCounts));
+    const carrierCohort = resolveCohortCount(
+      sCount,
+      s.meta?.eligibleCounts,
+      s.meta?.exclusions,
+    );
     byCarrier.set(s.breakdownKey, {
       key: s.breakdownKey,
       label: s.label,
@@ -201,8 +267,8 @@ export function extractTimingSummary(
       p50: s.total,
       p90: p90Series?.total ?? null,
       sampleCount: sCount,
-      cohortCount: cCount,
-      coverageShare: cCount > 0 ? sCount / cCount : null,
+      cohortCount: carrierCohort.cohortCount,
+      coverageShare: carrierCohort.coverageShare,
       exclusions: s.meta?.exclusions ?? [],
     });
   }
@@ -372,7 +438,7 @@ export function sliceTimingTrendQuery(
   data: PlotQueryOutput | undefined,
   spec: ShipmentTimingViewSpec,
 ): PlotQueryOutput | undefined {
-  if (!data) return undefined;
+  if (!hasTimingSpecData(data, spec)) return undefined;
   const trendSeries = data.series.filter(
     (s) =>
       (s.metric === spec.p50Metric || s.metric === spec.p90Metric) &&
@@ -396,4 +462,157 @@ export function sliceTimingTrendQuery(
       breakdownLabel: null,
     }));
   return { ...data, series: rollups };
+}
+
+/**
+ * Named carrier shortcodes to exclude when drilling into `__other__` so the
+ * server returns the exact complement of the top-N named carriers.
+ */
+export function resolveOtherExcludeCarriers(
+  timingByCarrier: ReadonlyMap<string, CarrierTimingStats>,
+  rankedRows: readonly Pick<RankedCarrierRow, "key" | "role">[],
+): string[] {
+  const source = timingByCarrier.has(OTHER_CARRIER_KEY)
+    ? [...timingByCarrier.values()]
+    : rankedRows;
+  const excluded: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of source) {
+    if (entry.role !== "named" || !isNamedCarrierKey(entry.key)) continue;
+    if (seen.has(entry.key)) continue;
+    seen.add(entry.key);
+    excluded.push(entry.key);
+    if (excluded.length >= 20) break;
+  }
+  return excluded;
+}
+
+/** Build the exact server input for `plot.shipmentRows`. */
+export function buildShipmentRowsQueryInput(params: {
+  dateFrom: string;
+  dateTo: string;
+  basis: ShipmentTimingViewId;
+  carrier: string | null;
+  excludeCarriers?: readonly string[];
+  inclusion: ShipmentTimingInclusion;
+  exclusionReason: ShipmentTimingExclusionReason | null;
+  sortBy: ShipmentTimingSortBy;
+  sortDir: ShipmentTimingSortDir;
+  page: number;
+  pageSize: number;
+}): PlotShipmentRowsInput {
+  const input: PlotShipmentRowsInput = {
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    basis: params.basis,
+    inclusion: params.exclusionReason ? "excluded" : params.inclusion,
+    sortBy: params.sortBy,
+    sortDir: params.sortDir,
+    page: Math.max(1, params.page),
+    pageSize: params.pageSize,
+  };
+  if (params.carrier) {
+    input.carrier = params.carrier;
+    if (
+      params.carrier === OTHER_CARRIER_KEY &&
+      params.excludeCarriers &&
+      params.excludeCarriers.length > 0
+    ) {
+      input.excludeCarriers = [...params.excludeCarriers].slice(0, 20);
+    }
+  }
+  if (params.exclusionReason) {
+    input.exclusionReason = params.exclusionReason;
+  }
+  return input;
+}
+
+export type ShipmentDateBasis = "delivery" | "activity";
+
+export interface ReportFilterCompatibility {
+  compatiblePanels: string[];
+  incompatiblePanels: string[];
+  note: string | null;
+}
+
+/**
+ * Preview which report panels can follow a highlighted carrier and/or date
+ * bucket before the user clicks "Filter report". Never mixes activity-date and
+ * delivery-date cohorts.
+ */
+export function describeReportFilterCompatibility(selection: {
+  carrierKey: string | null;
+  bucketDateBasis: ShipmentDateBasis | null;
+}): ReportFilterCompatibility {
+  const hasCarrier = Boolean(selection.carrierKey);
+  const isNamedCarrier = isNamedCarrierKey(selection.carrierKey);
+  const basis = selection.bucketDateBasis;
+
+  if (basis === "delivery") {
+    if (hasCarrier && !isNamedCarrier) {
+      return {
+        compatiblePanels: ["Contributing shipments"],
+        incompatiblePanels: [
+          "Timing trend",
+          "Carrier breakdown",
+          "Volume by carrier",
+          "Shipments by status",
+        ],
+        note: "Only Contributing shipments can filter by Other/Unknown carrier; activity-date charts never inherit delivery-date filters.",
+      };
+    }
+    return {
+      compatiblePanels: ["Timing trend", "Contributing shipments"],
+      incompatiblePanels: ["Volume by carrier", "Shipments by status"],
+      note: "Activity-date panels stay unfiltered (delivery-date filter is never applied to activity dates).",
+    };
+  }
+
+  if (basis === "activity") {
+    if (hasCarrier && !isNamedCarrier) {
+      return {
+        compatiblePanels: ["Contributing shipments"],
+        incompatiblePanels: [
+          "Timing trend",
+          "Carrier breakdown",
+          "Volume by carrier",
+          "Shipments by status",
+        ],
+        note: "Activity-date filter applies to Volume & Status; Other/Unknown carrier applies only to Contributing shipments.",
+      };
+    }
+    return {
+      compatiblePanels: ["Volume by carrier", "Shipments by status"],
+      incompatiblePanels: ["Timing trend", "Contributing shipments"],
+      note: "Delivery-date panels stay unfiltered (activity-date filter is never applied to delivery cohorts).",
+    };
+  }
+
+  if (hasCarrier) {
+    if (isNamedCarrier) {
+      return {
+        compatiblePanels: [
+          "Timing trend",
+          "Carrier breakdown",
+          "Volume by carrier",
+          "Shipments by status",
+          "Contributing shipments",
+        ],
+        incompatiblePanels: [],
+        note: null,
+      };
+    }
+    return {
+      compatiblePanels: ["Contributing shipments"],
+      incompatiblePanels: [
+        "Timing trend",
+        "Carrier breakdown",
+        "Volume by carrier",
+        "Shipments by status",
+      ],
+      note: "Plot series filters require a named carrier; charts above stay unfiltered.",
+    };
+  }
+
+  return { compatiblePanels: [], incompatiblePanels: [], note: null };
 }

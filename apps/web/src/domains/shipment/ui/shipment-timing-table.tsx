@@ -1,12 +1,12 @@
-import type { PlotUnit } from "@cubby/schemas/plot";
-import { humanize } from "@cubby/schemas/values/text-case";
-import { cn } from "cn";
-import { useMemo, useState } from "react";
-
 import type {
   PlotShipmentRow,
   PlotShipmentRowsOutput,
-} from "~/domains/plot/server/shipment-rows";
+  PlotUnit,
+} from "@cubby/schemas/plot";
+import { humanize } from "@cubby/schemas/values/text-case";
+import { cn } from "cn";
+
+import { QueryErrorSheet } from "~/domains/plot/ui/analytics-chrome";
 import { formatPlotValue } from "~/domains/plot/ui/plot-format";
 import { PlotSeriesRoleBadge } from "~/domains/plot/ui/plot-legend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -40,7 +40,13 @@ import {
   describeCarrierTiming,
   entityInitials,
   formatExclusionReason,
+  OTHER_CARRIER_KEY,
+  UNKNOWN_CARRIER_KEY,
   type RankedCarrierRow,
+  type ShipmentTimingExclusionReason,
+  type ShipmentTimingInclusion,
+  type ShipmentTimingSortBy,
+  type ShipmentTimingSortDir,
   type ShipmentTimingViewSpec,
 } from "./shipment-timing-model";
 
@@ -135,6 +141,8 @@ export interface CarrierBreakdownTableProps {
   timingScale: number;
   highlightedCarrier: string | null;
   carrierLogosByKey?: ReadonlyMap<string, string | null>;
+  unfilteredLabel?: string | null;
+  isUpdating?: boolean;
   onSelectCarrier: (row: RankedCarrierRow) => void;
   onInspectCarrier?: (row: RankedCarrierRow) => void;
 }
@@ -149,22 +157,45 @@ export function CarrierBreakdownTable({
   timingScale,
   highlightedCarrier,
   carrierLogosByKey,
+  unfilteredLabel,
+  isUpdating = false,
   onSelectCarrier,
   onInspectCarrier,
 }: CarrierBreakdownTableProps) {
   if (rows.length === 0) return null;
 
   return (
-    <Panel tone="default" flush className="overflow-hidden">
+    <Panel
+      tone="default"
+      flush
+      aria-busy={isUpdating || undefined}
+      className={cn(
+        "overflow-hidden transition-opacity",
+        isUpdating && "opacity-75",
+      )}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft px-4 py-3">
         <div>
-          <h3 className="text-sm font-semibold text-foreground-strong">
-            Carrier breakdown
-          </h3>
+          <Row gap="xs" align="center" className="flex-wrap">
+            <h3 className="text-sm font-semibold text-foreground-strong">
+              Carrier breakdown
+            </h3>
+            {unfilteredLabel ? (
+              <Badge variant="outline" size="xs">
+                {unfilteredLabel}
+              </Badge>
+            ) : null}
+            {isUpdating ? (
+              <Badge variant="secondary" size="xs">
+                Updating…
+              </Badge>
+            ) : null}
+          </Row>
           <p className="text-xs text-muted-foreground">
-            Volume, share, prior-period change, and{" "}
-            {timingSpec.shortLabel.toLowerCase()} ({timingSpec.unit}) on one
-            shared scale. Select a row to highlight.
+            Volume (activity date), share, prior-period change, and{" "}
+            {timingSpec.shortLabel.toLowerCase()} (delivery date,{" "}
+            {timingSpec.unit}) on one shared scale. Select a row to highlight
+            without changing totals.
           </p>
         </div>
         {highlightedCarrier ? (
@@ -224,9 +255,11 @@ export function CarrierBreakdownTable({
             return (
               <TableRow
                 key={row.key}
+                tabIndex={0}
+                aria-selected={isHighlighted}
                 data-selected={isHighlighted || undefined}
                 className={cn(
-                  "cursor-pointer transition-opacity",
+                  "cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
                   isHighlighted && "bg-fill-1",
                   isDimmed && "opacity-55 hover:opacity-100",
                 )}
@@ -234,8 +267,20 @@ export function CarrierBreakdownTable({
                   if ((e.target as HTMLElement).closest("a, button")) return;
                   onSelectCarrier(row);
                 }}
+                onKeyDown={(e) => {
+                  if ((e.target as HTMLElement).closest("a, button")) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectCarrier(row);
+                  }
+                }}
               >
-                <TableCell className="sticky left-0 z-10 bg-inherit">
+                <TableCell
+                  className={cn(
+                    "sticky left-0 z-10",
+                    isHighlighted ? "bg-fill-1" : "bg-card",
+                  )}
+                >
                   <div className="flex min-w-0 items-center gap-2">
                     <ChartSwatch color={row.color} />
                     <VendorMark
@@ -361,247 +406,421 @@ export function CarrierBreakdownTable({
   );
 }
 
-export interface FallbackShipmentRecord {
-  id: string;
-  name: string;
-  date: string;
-  status: string;
-  carrierId: string | null;
-  carrierName: string;
-  carrierLogoUrl?: string | null;
-  merchantId: string | null;
-  merchantName: string | null;
-  merchantLogoUrl?: string | null;
-  merchantCount?: number;
-  purchaseId?: string | null;
-  scanDate?: string | null;
-  deliveryDate?: string | null;
-}
-
-type SortKey = "date" | "elapsed" | "carrier" | "merchant" | "status";
-
 export interface ShipmentContributingTableProps {
   timingSpec: ShipmentTimingViewSpec;
   dateFrom: string;
   dateTo: string;
-  /** Exact server-side contributing rows from `plot.shipmentRows` when wired. */
-  rowsData?: PlotShipmentRowsOutput | null;
-  /** Fallback shipment list records when `plot.shipmentRows` is not yet wired. */
-  fallbackRecords?: readonly FallbackShipmentRecord[];
+  /** Exact server-side contributing rows from `plot.shipmentRows`. */
+  rowsData: PlotShipmentRowsOutput | null | undefined;
+  error?: unknown;
   isLoading?: boolean;
+  isUpdating?: boolean;
+  inclusion: ShipmentTimingInclusion;
+  onInclusionChange: (inclusion: ShipmentTimingInclusion) => void;
+  sortBy: ShipmentTimingSortBy;
+  sortDir: ShipmentTimingSortDir;
+  onSortChange: (
+    sortBy: ShipmentTimingSortBy,
+    sortDir: ShipmentTimingSortDir,
+  ) => void;
+  page: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  appliedCarrier: string | null;
+  appliedCarrierLabel: string | null;
+  onClearAppliedCarrier: () => void;
+  exclusionFilter: ShipmentTimingExclusionReason | null;
+  onSelectExclusion: (reason: ShipmentTimingExclusionReason | null) => void;
+  /** Transient highlight (visual only; does not filter or alter totals). */
   highlightedCarrier: string | null;
-  highlightedCarrierLabel: string | null;
-  exclusionFilter: string | null;
-  onClearCarrier: () => void;
-  onClearExclusion: () => void;
+  highlightedExcludeCarriers?: readonly string[];
+  highlightedDeliveryRange?: { start: string; end: string } | null;
+  unfilteredLabel?: string | null;
   listHref: string;
   pivotHref: string;
 }
-
-const PAGE_SIZE = 20;
 
 function formatStatusLabel(status: string): string {
   return humanize(status.replaceAll("_", " "));
 }
 
+function matchesHighlightedCarrier(
+  row: PlotShipmentRow,
+  highlightedCarrier: string | null,
+  excludeCarriers?: readonly string[],
+): boolean {
+  if (!highlightedCarrier) return false;
+  if (highlightedCarrier === UNKNOWN_CARRIER_KEY) {
+    return row.carrierId === null;
+  }
+  if (highlightedCarrier === OTHER_CARRIER_KEY) {
+    return (
+      row.carrierId !== null && !(excludeCarriers ?? []).includes(row.carrierId)
+    );
+  }
+  return row.carrierId === highlightedCarrier;
+}
+
+function matchesHighlightedDeliveryRange(
+  row: PlotShipmentRow,
+  range: { start: string; end: string } | null | undefined,
+): boolean {
+  if (!range) return false;
+  return row.cohortDate >= range.start && row.cohortDate <= range.end;
+}
+
+function renderScanCell(
+  row: PlotShipmentRow,
+  timingSpec: ShipmentTimingViewSpec,
+) {
+  if (timingSpec.id === "order") {
+    if (!row.orderDate) return "—";
+    const dateText = formatCalendarDay(row.orderDate, "dateShort");
+    if (row.purchaseId) {
+      return (
+        <EntityRefLink
+          entity="purchase"
+          id={row.purchaseId}
+          name={dateText}
+          bare
+        />
+      );
+    }
+    return dateText;
+  }
+  if (timingSpec.id === "notice") {
+    if (!row.dispatchDate) return "—";
+    const basisTag =
+      row.dispatchTimeBasis === "notification_received"
+        ? " · notice"
+        : row.dispatchSourceKind === "carrier_possession"
+          ? " · scan"
+          : "";
+    return `${formatCalendarDay(row.dispatchDate, "dateShort")}${basisTag}`;
+  }
+  if (!row.carrierScanDate) return "—";
+  return (
+    <span title={row.carrierScanAt ?? undefined}>
+      {formatCalendarDay(row.carrierScanDate, "dateShort")}
+    </span>
+  );
+}
+
+function ShipmentContributingRow({
+  row,
+  timingSpec,
+  isHighlighted,
+  isDimmed,
+}: {
+  row: PlotShipmentRow;
+  timingSpec: ShipmentTimingViewSpec;
+  isHighlighted: boolean;
+  isDimmed: boolean;
+}) {
+  const isMultiMerchant = row.merchantCount > 1;
+  return (
+    <TableRow
+      data-selected={isHighlighted || undefined}
+      className={cn(
+        "transition-opacity",
+        isHighlighted && "bg-fill-1",
+        isDimmed && "opacity-50",
+      )}
+    >
+      <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+        {formatCalendarDay(row.cohortDate, "dateShort")}
+      </TableCell>
+      <TableCell
+        className={cn(
+          "sticky left-0 z-10 max-w-[240px] truncate",
+          isHighlighted ? "bg-fill-1" : "bg-card",
+        )}
+      >
+        <EntityRefLink
+          entity="shipment"
+          id={row.shipmentId}
+          name={row.shipmentName}
+        />
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        {isMultiMerchant ? (
+          <span className="inline-flex items-center gap-1.5">
+            <VendorMark name="Multiple merchants" kind="multiple" />
+            <Badge variant="secondary" size="xs">
+              Multiple merchants
+            </Badge>
+          </span>
+        ) : row.merchantId && row.merchantName ? (
+          <span className="inline-flex items-center gap-1.5">
+            <VendorMark
+              name={row.merchantName}
+              logoUrl={row.merchantLogoUrl}
+              kind="named"
+            />
+            <EntityRefLink
+              entity="vendor"
+              id={row.merchantId}
+              name={row.merchantName}
+              bare
+            />
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5">
+          <VendorMark
+            name={row.carrierName}
+            logoUrl={row.carrierLogoUrl}
+            kind={row.carrierId ? "named" : "unresolved"}
+          />
+          {row.carrierId ? (
+            <EntityRefLink
+              entity="vendor"
+              id={row.carrierId}
+              name={row.carrierName}
+              bare
+            />
+          ) : (
+            <span className="text-muted-foreground">{row.carrierName}</span>
+          )}
+        </span>
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        <Badge
+          variant={row.status === "delivered" ? "positive" : "secondary"}
+          size="xs"
+        >
+          {formatStatusLabel(row.status)}
+        </Badge>
+      </TableCell>
+      <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
+        {renderScanCell(row, timingSpec)}
+      </TableCell>
+      <TableCell
+        title={row.deliveredAt ?? undefined}
+        className="font-mono whitespace-nowrap text-muted-foreground tabular-nums"
+      >
+        {row.deliveredDate
+          ? formatCalendarDay(row.deliveredDate, "dateShort")
+          : "—"}
+      </TableCell>
+      <TableCell className="text-right font-mono whitespace-nowrap tabular-nums">
+        {row.elapsed !== null ? (
+          <span className="font-medium text-foreground-strong">
+            {formatPlotValue(row.elapsed, timingSpec.unit)}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+      <TableCell className="whitespace-nowrap">
+        {row.exclusionReason ? (
+          <Badge variant="warning" size="xs">
+            {formatExclusionReason(row.exclusionReason)}
+          </Badge>
+        ) : row.legacyTimeBasis ? (
+          <Badge variant="outline" size="xs">
+            Legacy date basis
+          </Badge>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function SortableHeaderCell({
+  column,
+  label,
+  sortBy,
+  sortDir,
+  alignRight = false,
+  onToggle,
+}: {
+  column: ShipmentTimingSortBy;
+  label: string;
+  sortBy: ShipmentTimingSortBy;
+  sortDir: ShipmentTimingSortDir;
+  alignRight?: boolean;
+  onToggle: (key: ShipmentTimingSortBy) => void;
+}) {
+  const ariaSort =
+    sortBy !== column ? "none" : sortDir === "asc" ? "ascending" : "descending";
+  return (
+    <TableHead
+      scope="col"
+      className={alignRight ? "text-right" : undefined}
+      aria-sort={ariaSort}
+    >
+      <button
+        type="button"
+        onClick={() => onToggle(column)}
+        className="inline-flex items-center gap-1 font-medium"
+      >
+        {label}{" "}
+        {sortBy !== column ? (
+          <UnsortedIcon aria-hidden="true" className="size-3 opacity-50" />
+        ) : sortDir === "asc" ? (
+          <SortAscendingIcon aria-hidden="true" className="size-3" />
+        ) : (
+          <SortDescendingIcon aria-hidden="true" className="size-3" />
+        )}
+      </button>
+    </TableHead>
+  );
+}
+
 /**
- * Paginated, sortable contributing records table below the Shipping plot.
- * Shows date, linked shipment, merchant, carrier, status, scan/start, delivery,
- * elapsed time, and exclusion reason, with direct links to the Shipment list and pivot.
+ * Server-paginated, server-sorted contributing records table below the Shipping
+ * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
+ * complement, and percentiles reconcile with the delivery-cohort timing metrics.
  */
 export function ShipmentContributingTable({
   timingSpec,
   dateFrom,
   dateTo,
   rowsData,
-  fallbackRecords,
+  error,
   isLoading = false,
-  highlightedCarrier,
-  highlightedCarrierLabel,
+  isUpdating = false,
+  inclusion,
+  onInclusionChange,
+  sortBy,
+  sortDir,
+  onSortChange,
+  page,
+  pageSize,
+  onPageChange,
+  appliedCarrier,
+  appliedCarrierLabel,
+  onClearAppliedCarrier,
   exclusionFilter,
-  onClearCarrier,
-  onClearExclusion,
+  onSelectExclusion,
+  highlightedCarrier,
+  highlightedExcludeCarriers,
+  highlightedDeliveryRange,
+  unfilteredLabel,
   listHref,
   pivotHref,
 }: ShipmentContributingTableProps) {
-  const [inclusion, setInclusion] = useState<"all" | "eligible" | "excluded">(
-    "all",
-  );
-  const [sortBy, setSortBy] = useState<SortKey>("date");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-  const [page, setPage] = useState(1);
+  if (error) {
+    return <QueryErrorSheet label="contributing shipment rows" error={error} />;
+  }
 
-  const normalizedRows: PlotShipmentRow[] = useMemo(() => {
-    if (rowsData) return rowsData.rows;
-    return (fallbackRecords ?? []).map((record) => ({
-      shipmentId: record.id,
-      shipmentName: record.name,
-      cohortDate: record.date,
-      orderDate: record.scanDate ?? null,
-      purchaseId: record.purchaseId ?? null,
-      dispatchDate: null,
-      dispatchSourceKind: null,
-      dispatchTimeBasis: null,
-      carrierScanAt: null,
-      carrierScanDate: record.scanDate ?? null,
-      deliveredAt: null,
-      deliveredDate: record.deliveryDate ?? null,
-      status: record.status,
-      carrierId: record.carrierId,
-      carrierName: record.carrierName,
-      carrierLogoUrl: record.carrierLogoUrl ?? null,
-      merchantId: record.merchantId,
-      merchantName: record.merchantName,
-      merchantLogoUrl: record.merchantLogoUrl ?? null,
-      merchantCount: record.merchantCount ?? (record.merchantId ? 1 : 0),
-      eligible: false,
-      elapsed: null,
-      exclusionReason: null,
-      legacyTimeBasis: false,
-    }));
-  }, [rowsData, fallbackRecords]);
-
-  const filteredAndSorted = useMemo(() => {
-    const filtered = normalizedRows.filter((row) => {
-      if (highlightedCarrier && !rowsData) {
-        if (highlightedCarrier === "__unknown_carrier__") {
-          if (row.carrierId !== null) return false;
-        } else if (highlightedCarrier !== "__other__") {
-          if (row.carrierId !== highlightedCarrier) return false;
-        }
-      }
-      if (exclusionFilter) {
-        return row.exclusionReason === exclusionFilter;
-      }
-      if (rowsData) {
-        if (inclusion === "eligible") return row.eligible;
-        if (inclusion === "excluded") return !row.eligible;
-      }
-      return true;
-    });
-
-    const dir = sortDir === "asc" ? 1 : -1;
-    return [...filtered].sort((a, b) => {
-      let cmp = 0;
-      switch (sortBy) {
-        case "date":
-          cmp = a.cohortDate.localeCompare(b.cohortDate);
-          break;
-        case "elapsed": {
-          if (a.elapsed === null && b.elapsed === null) cmp = 0;
-          else if (a.elapsed === null) return 1;
-          else if (b.elapsed === null) return -1;
-          else cmp = a.elapsed - b.elapsed;
-          break;
-        }
-        case "carrier":
-          cmp = a.carrierName.localeCompare(b.carrierName);
-          break;
-        case "merchant":
-          cmp = (a.merchantName ?? "").localeCompare(b.merchantName ?? "");
-          break;
-        case "status":
-          cmp = a.status.localeCompare(b.status);
-          break;
-      }
-      return cmp !== 0 ? cmp * dir : a.shipmentId.localeCompare(b.shipmentId);
-    });
-  }, [
-    normalizedRows,
-    highlightedCarrier,
-    rowsData,
-    exclusionFilter,
-    inclusion,
-    sortBy,
-    sortDir,
-  ]);
-
-  const totalPages = Math.max(
-    1,
-    Math.ceil(filteredAndSorted.length / PAGE_SIZE),
-  );
-  const safePage = Math.min(page, totalPages);
-  const pageRows = filteredAndSorted.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE,
+  const rows = rowsData?.rows ?? [];
+  const filteredTotal = rowsData?.filteredTotal ?? 0;
+  const effectivePageSize = rowsData?.pageSize ?? pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredTotal / effectivePageSize));
+  const safePage = Math.min(Math.max(1, rowsData?.page ?? page), totalPages);
+  const rangeStart =
+    filteredTotal > 0 ? (safePage - 1) * effectivePageSize + 1 : 0;
+  const rangeEnd = Math.min(safePage * effectivePageSize, filteredTotal);
+  const hasTransientHighlight = Boolean(
+    highlightedCarrier || highlightedDeliveryRange,
   );
 
-  const toggleSort = (key: SortKey) => {
+  const toggleSort = (key: ShipmentTimingSortBy) => {
     if (sortBy === key) {
-      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+      onSortChange(key, sortDir === "asc" ? "desc" : "asc");
     } else {
-      setSortBy(key);
-      setSortDir(key === "date" || key === "elapsed" ? "desc" : "asc");
+      onSortChange(key, key === "date" || key === "elapsed" ? "desc" : "asc");
     }
-    setPage(1);
   };
 
-  const renderSortIcon = (key: SortKey) => {
-    if (sortBy !== key) {
-      return <UnsortedIcon aria-hidden="true" className="size-3 opacity-50" />;
-    }
-    return sortDir === "asc" ? (
-      <SortAscendingIcon aria-hidden="true" className="size-3" />
-    ) : (
-      <SortDescendingIcon aria-hidden="true" className="size-3" />
-    );
-  };
-
-  const renderScanCell = (row: PlotShipmentRow) => {
-    if (timingSpec.id === "order") {
-      return row.orderDate
-        ? formatCalendarDay(row.orderDate, "dateShort")
-        : "—";
-    }
-    if (timingSpec.id === "notice") {
-      if (!row.dispatchDate) return "—";
-      const basisTag =
-        row.dispatchTimeBasis === "notification_received"
-          ? " · notice"
-          : row.dispatchSourceKind === "carrier_possession"
-            ? " · scan"
-            : "";
-      return `${formatCalendarDay(row.dispatchDate, "dateShort")}${basisTag}`;
-    }
-    return row.carrierScanDate
-      ? formatCalendarDay(row.carrierScanDate, "dateShort")
-      : "—";
-  };
+  const showExclusionChips =
+    Boolean(rowsData && rowsData.exclusions.length > 0) &&
+    (inclusion === "excluded" || exclusionFilter !== null);
 
   return (
-    <Panel tone="default" flush className="overflow-hidden">
+    <Panel
+      tone="default"
+      flush
+      aria-busy={isLoading || isUpdating || undefined}
+      className={cn(
+        "overflow-hidden transition-opacity",
+        isUpdating && "opacity-75",
+      )}
+    >
       <Stack gap="xs" className="border-b border-hairline-soft px-4 py-3">
         <Row align="center" justify="between" gap="sm" className="flex-wrap">
           <div>
-            <h3 className="text-sm font-semibold text-foreground-strong">
-              {rowsData ? "Contributing shipments" : "Matching shipments"}
-            </h3>
+            <Row gap="xs" align="center" className="flex-wrap">
+              <h3 className="text-sm font-semibold text-foreground-strong">
+                Contributing shipments
+              </h3>
+              {unfilteredLabel ? (
+                <Badge variant="outline" size="xs">
+                  {unfilteredLabel}
+                </Badge>
+              ) : null}
+              {isUpdating ? (
+                <Badge variant="secondary" size="xs">
+                  Updating…
+                </Badge>
+              ) : null}
+            </Row>
             <p className="text-xs text-muted-foreground">
-              {rowsData
-                ? `${formatCount(rowsData.eligibleCount)} measured and ${formatCount(rowsData.excludedCount)} excluded across ${formatCount(rowsData.totalCohort)} incoming packages delivered ${dateFrom} to ${dateTo}.`
-                : `Recent shipments in ${dateFrom} to ${dateTo}. The Shipment list filters by activity date; timing metrics above group by confirmed delivery date.`}
+              {rowsData ? (
+                <>
+                  {formatCount(rowsData.eligibleCount)} measured and{" "}
+                  {formatCount(rowsData.excludedCount)} excluded across{" "}
+                  {formatCount(rowsData.totalCohort)} incoming{" "}
+                  {rowsData.totalCohort === 1 ? "package" : "packages"}{" "}
+                  delivered {rowsData.dateFrom} to {rowsData.dateTo}
+                  {rowsData.p50 !== null
+                    ? ` · p50 ${formatPlotValue(rowsData.p50, rowsData.unit)}${
+                        rowsData.p90 !== null
+                          ? `, p90 ${formatPlotValue(rowsData.p90, rowsData.unit)}`
+                          : ""
+                      }`
+                    : ""}
+                  {rowsData.legacyTimeBasisCount > 0
+                    ? ` · ${formatCount(rowsData.legacyTimeBasisCount)} legacy date basis`
+                    : ""}
+                  .
+                </>
+              ) : (
+                `Loading delivery-cohort packages (${dateFrom} to ${dateTo})…`
+              )}
             </p>
           </div>
           <Row gap="xs" align="center" className="flex-wrap">
-            {rowsData ? (
-              <Picker
-                mode="segmented"
-                compact
-                label="Row inclusion"
-                value={inclusion}
-                onValueChange={(v) => {
-                  setInclusion(v as "all" | "eligible" | "excluded");
-                  setPage(1);
-                }}
-                options={[
-                  { value: "all", label: "All" },
-                  { value: "eligible", label: "Measured" },
-                  { value: "excluded", label: "Excluded" },
-                ]}
-              />
-            ) : null}
+            <Picker
+              mode="segmented"
+              compact
+              label="Row inclusion"
+              value={exclusionFilter ? "excluded" : inclusion}
+              onValueChange={(v) => {
+                const next = v as ShipmentTimingInclusion;
+                onInclusionChange(next);
+              }}
+              options={[
+                {
+                  value: "all",
+                  label: rowsData
+                    ? `All (${formatCount(rowsData.totalCohort)})`
+                    : "All",
+                },
+                {
+                  value: "eligible",
+                  label: rowsData
+                    ? `Measured (${formatCount(rowsData.eligibleCount)})`
+                    : "Measured",
+                },
+                {
+                  value: "excluded",
+                  label: rowsData
+                    ? `Excluded (${formatCount(rowsData.excludedCount)})`
+                    : "Excluded",
+                },
+              ]}
+            />
             <a
               href={listHref}
+              title="Opens the Shipment list filtered by activity date"
               className={cn(
                 buttonVariants({ size: "sm", variant: "outline" }),
                 "gap-1.5",
@@ -612,6 +831,7 @@ export function ShipmentContributingTable({
             </a>
             <a
               href={pivotHref}
+              title="Opens the Shipment pivot filtered by activity date"
               className={cn(
                 buttonVariants({ size: "sm", variant: "ghost" }),
                 "gap-1.5",
@@ -623,15 +843,15 @@ export function ShipmentContributingTable({
           </Row>
         </Row>
 
-        {highlightedCarrierLabel || exclusionFilter ? (
+        {appliedCarrierLabel || exclusionFilter ? (
           <Row gap="xs" align="center" className="flex-wrap pt-1">
-            {highlightedCarrierLabel ? (
+            {appliedCarrier && appliedCarrierLabel ? (
               <Badge variant="secondary" size="sm" className="gap-1.5">
-                <span>Carrier: {highlightedCarrierLabel}</span>
+                <span>Carrier: {appliedCarrierLabel}</span>
                 <button
                   type="button"
-                  onClick={onClearCarrier}
-                  aria-label={`Clear carrier filter ${highlightedCarrierLabel}`}
+                  onClick={onClearAppliedCarrier}
+                  aria-label={`Clear carrier filter ${appliedCarrierLabel}`}
                   className="hover:text-foreground-strong"
                 >
                   ×
@@ -643,7 +863,7 @@ export function ShipmentContributingTable({
                 <span>Excluded: {formatExclusionReason(exclusionFilter)}</span>
                 <button
                   type="button"
-                  onClick={onClearExclusion}
+                  onClick={() => onSelectExclusion(null)}
                   aria-label="Clear exclusion filter"
                   className="hover:text-foreground-strong"
                 >
@@ -653,250 +873,147 @@ export function ShipmentContributingTable({
             ) : null}
           </Row>
         ) : null}
+
+        {showExclusionChips && rowsData ? (
+          <Row gap="xs" align="center" className="flex-wrap pt-1">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Exclusion reason:
+            </span>
+            {rowsData.exclusions.map((item) => {
+              const active = exclusionFilter === item.reason;
+              return (
+                <button
+                  key={item.reason}
+                  type="button"
+                  aria-label={`Filter excluded by ${formatExclusionReason(item.reason)} (${formatCount(item.count)})`}
+                  onClick={() => onSelectExclusion(active ? null : item.reason)}
+                  className="focus-visible:outline-none"
+                >
+                  <Badge
+                    variant={active ? "warning" : "outline"}
+                    size="xs"
+                    className="cursor-pointer gap-1"
+                  >
+                    <span>{formatExclusionReason(item.reason)}</span>
+                    <span className="font-mono tabular-nums">
+                      {formatCount(item.count)}
+                    </span>
+                  </Badge>
+                </button>
+              );
+            })}
+          </Row>
+        ) : null}
       </Stack>
 
-      {isLoading && pageRows.length === 0 ? (
+      {isLoading && rows.length === 0 ? (
         <div className="p-4">
           <Skeleton className="h-44 w-full rounded-control" />
         </div>
-      ) : pageRows.length === 0 ? (
+      ) : rows.length === 0 ? (
         <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-          No shipments match the current selection.
+          No contributing shipments match the current selection.
         </div>
       ) : (
         <>
-          <Table aria-label="Shipment records">
+          <Table aria-label="Contributing shipment records">
             <TableHeader>
               <TableRow>
-                <TableHead
-                  scope="col"
-                  aria-sort={
-                    sortBy === "date"
-                      ? sortDir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("date")}
-                    className="inline-flex items-center gap-1 font-medium"
-                  >
-                    Date {renderSortIcon("date")}
-                  </button>
-                </TableHead>
+                <SortableHeaderCell
+                  column="date"
+                  label="Date"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
                 <TableHead scope="col" className="sticky left-0 z-10 bg-card">
                   Shipment
                 </TableHead>
-                <TableHead
-                  scope="col"
-                  aria-sort={
-                    sortBy === "merchant"
-                      ? sortDir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("merchant")}
-                    className="inline-flex items-center gap-1 font-medium"
-                  >
-                    Merchant {renderSortIcon("merchant")}
-                  </button>
-                </TableHead>
-                <TableHead
-                  scope="col"
-                  aria-sort={
-                    sortBy === "carrier"
-                      ? sortDir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("carrier")}
-                    className="inline-flex items-center gap-1 font-medium"
-                  >
-                    Carrier {renderSortIcon("carrier")}
-                  </button>
-                </TableHead>
-                <TableHead
-                  scope="col"
-                  aria-sort={
-                    sortBy === "status"
-                      ? sortDir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("status")}
-                    className="inline-flex items-center gap-1 font-medium"
-                  >
-                    Status {renderSortIcon("status")}
-                  </button>
-                </TableHead>
+                <SortableHeaderCell
+                  column="merchant"
+                  label="Merchant"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <SortableHeaderCell
+                  column="carrier"
+                  label="Carrier"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
+                <SortableHeaderCell
+                  column="status"
+                  label="Status"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  onToggle={toggleSort}
+                />
                 <TableHead scope="col">{timingSpec.scanColumnLabel}</TableHead>
                 <TableHead scope="col">Delivery</TableHead>
-                <TableHead
-                  scope="col"
-                  className="text-right"
-                  aria-sort={
-                    sortBy === "elapsed"
-                      ? sortDir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none"
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort("elapsed")}
-                    className="inline-flex items-center gap-1 font-medium"
-                  >
-                    Elapsed {renderSortIcon("elapsed")}
-                  </button>
-                </TableHead>
+                <SortableHeaderCell
+                  column="elapsed"
+                  label="Elapsed"
+                  sortBy={sortBy}
+                  sortDir={sortDir}
+                  alignRight
+                  onToggle={toggleSort}
+                />
                 <TableHead scope="col">Exclusion</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {pageRows.map((row) => {
-                const isMultiMerchant = row.merchantCount > 1;
+              {rows.map((row) => {
+                const carrierMatch =
+                  highlightedCarrier === null ||
+                  matchesHighlightedCarrier(
+                    row,
+                    highlightedCarrier,
+                    highlightedExcludeCarriers,
+                  );
+                const deliveryMatch =
+                  !highlightedDeliveryRange ||
+                  matchesHighlightedDeliveryRange(
+                    row,
+                    highlightedDeliveryRange,
+                  );
+                const isHighlighted =
+                  hasTransientHighlight && carrierMatch && deliveryMatch;
+                const isDimmed = hasTransientHighlight && !isHighlighted;
+
                 return (
-                  <TableRow key={row.shipmentId}>
-                    <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
-                      {formatCalendarDay(row.cohortDate, "dateShort")}
-                    </TableCell>
-                    <TableCell className="sticky left-0 z-10 max-w-[240px] truncate bg-inherit">
-                      <EntityRefLink
-                        entity="shipment"
-                        id={row.shipmentId}
-                        name={row.shipmentName}
-                      />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {isMultiMerchant ? (
-                        <span className="inline-flex items-center gap-1.5">
-                          <VendorMark
-                            name="Multiple merchants"
-                            kind="multiple"
-                          />
-                          <Badge variant="secondary" size="xs">
-                            Multiple merchants
-                          </Badge>
-                        </span>
-                      ) : row.merchantId && row.merchantName ? (
-                        <span className="inline-flex items-center gap-1.5">
-                          <VendorMark
-                            name={row.merchantName}
-                            logoUrl={row.merchantLogoUrl}
-                            kind="named"
-                          />
-                          <EntityRefLink
-                            entity="vendor"
-                            id={row.merchantId}
-                            name={row.merchantName}
-                            bare
-                          />
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1.5">
-                        <VendorMark
-                          name={row.carrierName}
-                          logoUrl={row.carrierLogoUrl}
-                          kind={row.carrierId ? "named" : "unresolved"}
-                        />
-                        {row.carrierId ? (
-                          <EntityRefLink
-                            entity="vendor"
-                            id={row.carrierId}
-                            name={row.carrierName}
-                            bare
-                          />
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {row.carrierName}
-                          </span>
-                        )}
-                      </span>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <Badge
-                        variant={
-                          row.status === "delivered" ? "positive" : "secondary"
-                        }
-                        size="xs"
-                      >
-                        {formatStatusLabel(row.status)}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
-                      {renderScanCell(row)}
-                    </TableCell>
-                    <TableCell className="font-mono whitespace-nowrap text-muted-foreground tabular-nums">
-                      {row.deliveredDate
-                        ? formatCalendarDay(row.deliveredDate, "dateShort")
-                        : "—"}
-                    </TableCell>
-                    <TableCell className="text-right font-mono whitespace-nowrap tabular-nums">
-                      {row.elapsed !== null ? (
-                        <span className="font-medium text-foreground-strong">
-                          {formatPlotValue(row.elapsed, timingSpec.unit)}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {row.exclusionReason ? (
-                        <Badge variant="warning" size="xs">
-                          {formatExclusionReason(row.exclusionReason)}
-                        </Badge>
-                      ) : row.legacyTimeBasis ? (
-                        <Badge variant="outline" size="xs">
-                          Legacy date basis
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
+                  <ShipmentContributingRow
+                    key={row.shipmentId}
+                    row={row}
+                    timingSpec={timingSpec}
+                    isHighlighted={isHighlighted}
+                    isDimmed={isDimmed}
+                  />
                 );
               })}
             </TableBody>
           </Table>
 
-          {filteredAndSorted.length > PAGE_SIZE ? (
+          {filteredTotal > effectivePageSize ? (
             <Row
               align="center"
               justify="between"
               className="border-t border-hairline-soft px-4 py-2.5 text-xs text-muted-foreground"
             >
               <span className="font-mono tabular-nums">
-                Showing {formatCount((safePage - 1) * PAGE_SIZE + 1)}–
-                {formatCount(
-                  Math.min(safePage * PAGE_SIZE, filteredAndSorted.length),
-                )}{" "}
-                of {formatCount(filteredAndSorted.length)}
+                Showing {formatCount(rangeStart)}–{formatCount(rangeEnd)} of{" "}
+                {formatCount(filteredTotal)}
               </span>
-              <Row gap="xs">
+              <Row gap="xs" align="center">
+                <span className="font-mono tabular-nums">
+                  Page {formatCount(safePage)} of {formatCount(totalPages)}
+                </span>
                 <Button
                   size="xs"
                   variant="outline"
                   disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => onPageChange(Math.max(1, safePage - 1))}
                 >
                   Previous
                 </Button>
@@ -904,7 +1021,9 @@ export function ShipmentContributingTable({
                   size="xs"
                   variant="outline"
                   disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() =>
+                    onPageChange(Math.min(totalPages, safePage + 1))
+                  }
                 >
                   Next
                 </Button>
