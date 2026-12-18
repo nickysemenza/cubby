@@ -1099,6 +1099,7 @@ describe("browser evidence acquisition", () => {
     db: typeof ctx.db,
     buy: { shortcode: string },
     carrier: { shortcode: string },
+    carrierName = "UPS",
   ) {
     return (
       numbers: string[],
@@ -1121,7 +1122,7 @@ describe("browser evidence acquisition", () => {
             sourceShipmentKey: number,
             distinctPackageEvidence: null,
             carrierId: parseShortcodeFor("vendor", carrier.shortcode),
-            carrierName: "UPS",
+            carrierName,
             trackingNumber: number,
             extraTrackingNumbers: [],
             purpose: "incoming",
@@ -1136,7 +1137,7 @@ describe("browser evidence acquisition", () => {
                 rawStatus: "Synthetic pickup",
                 location: null,
                 carrierId: null,
-                carrierName: "UPS",
+                carrierName,
                 trackingNumber: number,
               },
             ],
@@ -1339,6 +1340,69 @@ describe("browser evidence acquisition", () => {
       });
     },
   );
+  it("refuses mixed postal evidence before review and accepts the same lease with one grouped ID", async () => {
+    const { db, vendor, account, primary, now } = await setup();
+    const buy = await insert(db, "purchase", {
+      displayLabel: "Fixture order",
+      date: householdLocalDate(),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+    });
+    const carrier = await insert(db, "vendor", { name: "USPS" });
+    const trackingNumber = "AA123456789US";
+    await parcelFixture(db, buy, carrier, "USPS")([trackingNumber], false);
+    const got = await handleBrowserEvidence(
+      db,
+      primary,
+      { action: "claim", version, carriers: ["usps"] },
+      now,
+      true,
+    );
+    if (got.action !== "claim" || !got.claim)
+      throw new Error("Missing postal claim");
+    const { run, lease, target } = got.claim;
+    expect(target).toMatchObject({ carrier: "usps", trackingNumber });
+    const numberQuote = "AA 123 456 789 US";
+    let reviews = 0;
+    const report = (excerpt: string) =>
+      handleBrowserEvidence(
+        db,
+        primary,
+        {
+          action: "report",
+          version,
+          run,
+          lease,
+          result: {
+            kind: "parcel_page",
+            finalUrl: browserEvidenceDestination(target)!.origin,
+            trackingNumber,
+            excerpt,
+          },
+        },
+        now,
+        true,
+        async () => {
+          reviews++;
+          return {
+            numberQuote,
+            statusQuote: "In transit",
+            status: "in_transit",
+          };
+        },
+      );
+    const single = numberQuote + "\nIn transit";
+    expect(await report(single + "\nBB123456789CA")).toMatchObject({
+      accepted: false,
+    });
+    expect(reviews).toBe(0);
+    expect(await report(single)).toMatchObject({
+      accepted: true,
+      verifiedStatus: "in_transit",
+    });
+    expect(reviews).toBe(1);
+  });
+
   it("retains matching carrier evidence without changing shipments or money", async () => {
     const {
       db,

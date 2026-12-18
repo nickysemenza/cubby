@@ -44,6 +44,7 @@ export async function readEvidenceDocument(
     | { kind: "inspect_order" },
   allowReceipt = false,
   allowDisclosure = false,
+  identifierSource?: string,
 ): Promise<DomRead> {
   const documentUrl = location.href;
   const actual = new URL(documentUrl);
@@ -1215,6 +1216,9 @@ export async function readEvidenceDocument(
         )
           after.push(text);
       }
+      if (!identifierSource)
+        return missing("Cannot check other parcel identifiers");
+      const anotherParcel = new RegExp(identifierSource, "iu");
       const bound = (parts: string[]) => {
         const text = parts.join("\n");
         const labels = [
@@ -1225,7 +1229,7 @@ export async function readEvidenceDocument(
         const value = text.slice(label.index + label[0].length);
         return (
           value.match(exact)?.index === 0 &&
-          !/(?:1Z[A-Z0-9]{16}|\d{12,34})/iu.test(text.replace(exact, ""))
+          !anotherParcel.test(text.replace(exact, ""))
         );
       };
       if (!bound(before)) return missing("Check the tracking ID above history");
@@ -1239,7 +1243,7 @@ export async function readEvidenceDocument(
       if (
         excerpt.length <= history.innerText.trim().length ||
         excerpt.length + id.length + 1 > 6000 ||
-        /(?:1Z[A-Z0-9]{16}|\d{12,34})/iu.test(excerpt)
+        anotherParcel.test(excerpt)
       )
         return missing("History is incomplete or ambiguous");
       return {

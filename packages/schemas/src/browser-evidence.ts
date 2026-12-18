@@ -174,12 +174,17 @@ export const browserEvidenceRefusal = z.enum([
   "timeout",
 ]);
 
+// Candidate identifiers only. The claim supplies the required number and
+// origin. Include international postal IDs regardless of issuing country so
+// a second parcel cannot disappear when Chrome isolates a history table.
+export const parcelIdentifierSource =
+  /(?:1[ \t-]*Z(?:[ \t-]*[A-Z0-9]){16}|[A-Z][ \t-]*[A-Z](?:[ \t-]*[0-9]){9}(?:[ \t-]*[A-Z]){2}|[0-9](?:[ \t-]*[0-9]){11,33})/iu
+    .source;
+
 /** Check both sides of the bridge before transmitting any page text. */
 export function singleParcelExcerpt(text: string, number: string) {
   const identifiers = Array.from(
-    text.matchAll(
-      /\b(?:1[ \t-]*Z(?:[ \t-]*[A-Z0-9]){16}|[0-9](?:[ \t-]*[0-9]){11,33})\b/giu,
-    ),
+    text.matchAll(new RegExp(`\\b${parcelIdentifierSource}\\b`, "giu")),
     ([printed]) => printed.replace(/[ \t-]/gu, "").toUpperCase(),
   );
   return identifiers.length > 0 && identifiers.every((id) => id === number);
