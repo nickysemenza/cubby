@@ -83,6 +83,9 @@ if (import.meta.main && process.send) {
           "-U",
           "postgres",
           "--encoding=UTF8",
+          // Keep Unicode case folding independent of the host's installed locales.
+          "--locale-provider=builtin",
+          "--builtin-locale=C.UTF-8",
           "--auth=scram-sha-256",
           `--pwfile=${password}`,
           "--no-sync",
