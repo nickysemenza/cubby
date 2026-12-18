@@ -12,9 +12,8 @@ import type { ReactNode } from "react";
 type PanelTone = "default" | "muted" | "warning" | "record";
 
 const TONE_CLASS = {
-  default:
-    "rounded-sheet border border-border bg-card text-sm text-card-foreground",
-  muted: "rounded-well bg-muted text-sm",
+  default: "rounded-sheet bg-card text-sm text-card-foreground shadow-sheet",
+  muted: "rounded-well bg-fill-2 text-sm",
   warning: "rounded-sheet bg-warning-panel text-sm text-warning-ink",
   record: "record-card",
 } as const satisfies Record<PanelTone, string>;

@@ -61,7 +61,7 @@ export function Section({
   const heading = hasHeader && (
     <div
       data-slot="section-heading"
-      className="flex flex-wrap items-center gap-x-3 border-b border-border pb-(--section-heading-pad)"
+      className="flex flex-wrap items-center gap-x-3 border-b border-hairline-soft pb-(--section-heading-pad)"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {title != null && (

@@ -1,9 +1,8 @@
 import { useId, useState } from "react";
 import { type FieldValues, useForm } from "react-hook-form";
 
-import { AliasesField } from "~/ui/forms/aliases-field";
 import { ArrayFieldManager } from "~/ui/forms/array-field-manager";
-import { ChipsInput } from "~/ui/forms/chips-input";
+import { AliasesField, ChipsInput } from "~/ui/forms/chips-input";
 import { DateRangeField } from "~/ui/forms/date-span-field";
 import { DragPreviewFrame } from "~/ui/forms/drag-preview-frame";
 import { FileDropField } from "~/ui/forms/file-drop-field";
@@ -212,8 +211,16 @@ function ChipsInputSpecimen() {
         onChange={setTags}
         placeholder="Add tag…"
       />
+      <AliasesFieldSample />
     </div>
   );
+}
+
+function AliasesFieldSample() {
+  const form = useForm<FieldValues>({
+    defaultValues: { aliases: ["EVOO", "Olive oil (extra virgin)"] },
+  });
+  return <AliasesField form={form} />;
 }
 
 function FormFieldGroupSpecimen() {
@@ -325,17 +332,6 @@ function DateSpanFieldSpecimen() {
   );
 }
 
-function AliasesFieldSpecimen() {
-  const form = useForm<FieldValues>({
-    defaultValues: { aliases: ["EVOO", "Olive oil (extra virgin)"] },
-  });
-  return (
-    <div className="max-w-md">
-      <AliasesField form={form} />
-    </div>
-  );
-}
-
 function ArrayFieldManagerSpecimen() {
   const form = useForm<FieldValues>({
     defaultValues: {
@@ -434,7 +430,6 @@ export const formSpecimens: SpecimenRenderers<"forms"> = {
   "form-field-group": FormFieldGroupSpecimen,
   "form-utils": FormUtilsSpecimen,
   "date-span-field": DateSpanFieldSpecimen,
-  "aliases-field": AliasesFieldSpecimen,
   "array-field-manager": ArrayFieldManagerSpecimen,
   "file-drop-field": FileDropFieldSpecimen,
   "inline-edit-actions": InlineEditActionsSpecimen,

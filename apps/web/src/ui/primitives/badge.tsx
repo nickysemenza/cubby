@@ -1,11 +1,16 @@
 // Orchard badge: compact chip geometry from `pillVariants`; tone fills carry
 // no border (the transparent border keeps chip sizes stable).
-import { mergeProps } from "@base-ui/react/merge-props"
-import { useRender } from "@base-ui/react/use-render"
-import { cva, type VariantProps } from "class-variance-authority"
+import { mergeProps } from "@base-ui/react/merge-props";
+import { useRender } from "@base-ui/react/use-render";
+import { cva, type VariantProps } from "class-variance-authority";
+import { cn } from "cn";
+import type { ReactNode } from "react";
 
-import { cn } from "cn"
-import { pillVariants } from "~/ui/primitives/pill"
+import { AddIcon } from "~/ui/icons/add.gen";
+import { DeleteIcon } from "~/ui/icons/delete.gen";
+import { EditIcon } from "~/ui/icons/edit.gen";
+import { LinkIcon } from "~/ui/icons/link.gen";
+import { pillVariants } from "~/ui/primitives/pill";
 
 const badgeVariants = cva(
   [
@@ -20,14 +25,14 @@ const badgeVariants = cva(
         // Orchard: tone fills sit on their own `*-surface` token with
         // the matching ink, so light and dark resolve without `dark:`.
         default: "bg-action-create-surface text-primary [a]:hover:underline",
-        outline: "border-border bg-sheet text-foreground [a]:hover:bg-well",
-        secondary: "bg-well text-foreground-secondary [a]:hover:bg-tray",
+        outline: "border-border bg-sheet text-foreground [a]:hover:bg-fill-1",
+        secondary: "bg-fill-2 text-foreground-secondary [a]:hover:bg-fill-3",
         info: "bg-info-surface text-info [a]:hover:underline",
         warning: "bg-warning-surface text-warning-ink [a]:hover:underline",
         destructive: "bg-destructive-surface text-destructive [a]:hover:underline focus-visible:ring-destructive/25",
         positive: "bg-positive-surface text-positive [a]:hover:underline",
         plum: "bg-domain-plan-surface text-plum [a]:hover:underline",
-        slate: "bg-well text-slate [a]:hover:bg-tray",
+        slate: "bg-fill-2 text-slate [a]:hover:bg-fill-3",
         /** Attention = Citron: Needs You badges and live counts only. */
         signal: "bg-signal text-signal-ink font-semibold",
         /** Urgency = Terracotta: overdue, low-stock countdowns, "now". */
@@ -37,8 +42,6 @@ const badgeVariants = cva(
         xs: "px-1 py-0.25 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-2.5",
         sm: "px-1 py-0.25 text-2xs leading-none h-4.5 min-w-4.5 gap-1 [&_svg:not([class*=size-])]:size-2.5",
         default: "",
-        lg: "px-1.5 py-0.5 text-xs h-5.5 min-w-5.5 gap-1 [&_svg:not([class*=size-])]:size-3",
-        xl: "px-2 py-0.75 text-sm h-6 min-w-6 gap-1.5 [&_svg:not([class*=size-])]:size-3.5",
       },
       /** `default`: active style radius. `full`: pill radius. */
       radius: {
@@ -122,4 +125,70 @@ export const badgeVariantColor: Record<BadgeVariant, string> = {
 };
 
 
-export { Badge, badgeVariants }
+/** What confirming a pending decision does to a record. */
+export type ActionOutcome = "create" | "link" | "change" | "remove";
+
+const ACTION_OUTCOMES = {
+  create: {
+    Icon: AddIcon,
+    ink: "text-action-create",
+    surface: "bg-action-create-surface",
+  },
+  link: {
+    Icon: LinkIcon,
+    ink: "text-action-link",
+    surface: "bg-fill-2",
+  },
+  change: {
+    Icon: EditIcon,
+    ink: "text-action-change",
+    surface: "bg-action-change-surface",
+  },
+  remove: {
+    Icon: DeleteIcon,
+    ink: "text-action-remove",
+    surface: "bg-destructive-surface",
+  },
+} as const;
+
+/** A decorative outcome mark; the words beside it carry the meaning. */
+export function ActionGlyph({
+  outcome,
+  className,
+}: {
+  outcome: ActionOutcome;
+  className?: string;
+}) {
+  const { Icon, ink } = ACTION_OUTCOMES[outcome];
+  return (
+    <Icon
+      aria-hidden
+      data-action-outcome={outcome}
+      className={cn("size-3 shrink-0", ink, className)}
+    />
+  );
+}
+
+/** The value or verb a pending decision would apply, in its action colour. */
+export function ActionChip({
+  outcome,
+  children,
+  className,
+}: {
+  outcome: ActionOutcome;
+  children: ReactNode;
+  className?: string;
+}) {
+  const { ink, surface } = ACTION_OUTCOMES[outcome];
+  return (
+    <Badge
+      variant="secondary"
+      className={cn("max-w-full min-w-0 shrink gap-1", surface, ink, className)}
+    >
+      <ActionGlyph outcome={outcome} />
+      <span className="min-w-0 truncate">{children}</span>
+    </Badge>
+  );
+}
+
+export { Badge, badgeVariants };

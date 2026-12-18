@@ -1,16 +1,5 @@
-/* Section rhythm follows the shared desktop density scope (styles.css): phones,
-   coarse pointers and hosted native workspaces keep the base gaps. */
-:root {
-  --section-heading-pad: 0.375rem;
-  --section-body-gap: 0.5rem;
-}
-@media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
-  :root:not([data-hosted-workspace]) {
-    --section-heading-pad: 0.25rem;
-    --section-body-gap: 0.25rem;
-    --compact-fact-pad: 0.125rem;
-  }
-}
+/* Section rhythm (--section-heading-pad, --section-body-gap, --compact-fact-pad)
+   lives in styles.css under the shared desktop density scope. */
 
 .ledger-container {
   container: ledger / inline-size;

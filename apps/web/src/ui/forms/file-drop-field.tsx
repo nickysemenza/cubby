@@ -164,7 +164,7 @@ export function FileDropField({
         })}
         disabled={disabled}
         className={cn(
-          "flex w-full flex-col items-center gap-2 rounded-well border border-dashed border-input-border bg-well p-6 text-center text-muted-foreground transition-colors outline-none hover:border-input-border-hover hover:bg-tray focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          "flex w-full flex-col items-center gap-2 rounded-well border border-dashed border-input-border bg-fill-1 p-6 text-center text-muted-foreground transition-colors outline-none hover:border-input-border-hover hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
           isDragActive && "border-ring bg-link-surface text-foreground",
           isDragReject &&
             "border-destructive bg-destructive-surface text-destructive",

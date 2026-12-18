@@ -17,9 +17,9 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { Well } from "~/ui/surfaces/sunroom";
 
 import { mealSlotDisplayName, sortMealsChronologically } from "./diary-model";
 import { SpokenMeasure } from "./meal-contributions";
@@ -177,12 +177,12 @@ function RepeatDiaryContent({
             {getErrorMessage(sourceNutrition.error)}
           </p>
         ) : sourceMeals.length === 0 ? (
-          <Well className="p-3">
+          <Panel tone="muted" flush className="p-3">
             <Description size="xs">
               No meals recorded on{" "}
               {formatCalendarDay(sourceDate, "weekdayMonthDay")}.
             </Description>
-          </Well>
+          </Panel>
         ) : (
           <Stack gap="xs">
             {sourceMeals.map((m) => {
@@ -233,7 +233,9 @@ function RepeatDiaryContent({
                 );
 
               return (
-                <Well
+                <Panel
+                  tone="muted"
+                  flush
                   key={m.id}
                   className="flex items-start justify-between gap-3 border border-hairline-soft p-3"
                 >
@@ -278,7 +280,7 @@ function RepeatDiaryContent({
                     <CopyIcon className="size-3" />
                     {copyingMealId === m.id ? "Copying…" : "Repeat meal"}
                   </Button>
-                </Well>
+                </Panel>
               );
             })}
           </Stack>

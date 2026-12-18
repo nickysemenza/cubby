@@ -20,7 +20,6 @@ import { ItemIcon } from "~/ui/icons/item.gen";
 import { NotificationIcon } from "~/ui/icons/notification.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
-import { ActionChip, ActionGlyph } from "~/ui/primitives/action-chip";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import {
   AlertDialog,
@@ -34,7 +33,7 @@ import {
 } from "~/ui/primitives/alert-dialog";
 import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
-import { Badge } from "~/ui/primitives/badge";
+import { ActionChip, ActionGlyph, Badge } from "~/ui/primitives/badge";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -80,7 +79,12 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { BooleanValue, EnumPill } from "~/ui/primitives/enum-pill";
 import { ErrorDetails, ErrorDetailsBody } from "~/ui/primitives/error-details";
 import { openErrorDetailsDialog } from "~/ui/primitives/error-details-store";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  ErrorDisplay,
+  InlineLoadFailure,
+  LoadFailureView,
+} from "~/ui/primitives/error-display";
 import {
   ExternalLinkIcon,
   ExternalLinkText,
@@ -100,14 +104,8 @@ import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
 import { InputGroup, InputGroupAddon } from "~/ui/primitives/input-group";
 import JsonRenderer from "~/ui/primitives/json-renderer";
-import { Kbd, KbdGroup } from "~/ui/primitives/kbd";
-import { KeyHint } from "~/ui/primitives/key-hint";
+import { Kbd, KbdGroup, KeyHint } from "~/ui/primitives/kbd";
 import { Label } from "~/ui/primitives/label";
-import {
-  ActionFailureNotice,
-  InlineLoadFailure,
-  LoadFailureView,
-} from "~/ui/primitives/load-failure";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   DashboardSectionLoading,
@@ -224,7 +222,7 @@ function ButtonSpecimen() {
           </Button>
         ))}
       </Demo>
-      <Demo label="Sizes">
+      <Demo label="Sizes (xs 24px · sm 26px · default 30px · lg 40px)">
         <Button size="xs">Extra small</Button>
         <Button size="sm">Small</Button>
         <Button>Default</Button>
@@ -264,17 +262,24 @@ function BadgeSpecimen() {
           </Badge>
         ))}
       </Demo>
-      <Demo label="Sizes and radius">
+      <Demo label="Sizes (xs 16px · sm 18px · default 22px) and radius">
         <Badge size="xs">xs</Badge>
         <Badge size="sm">sm</Badge>
         <Badge>default</Badge>
-        <Badge size="lg">lg</Badge>
         <Badge radius="full" variant="info">
           full
         </Badge>
         <Badge variant="secondary" className="max-w-56 truncate">
           {f.vendorName}
         </Badge>
+      </Demo>
+      <Demo label="ActionChip and ActionGlyph">
+        {(["create", "link", "change", "remove"] as const).map((outcome) => (
+          <span key={outcome} className="inline-flex items-center gap-2">
+            <ActionGlyph outcome={outcome} />
+            <ActionChip outcome={outcome}>{outcome}</ActionChip>
+          </span>
+        ))}
       </Demo>
     </div>
   );
@@ -336,19 +341,6 @@ function EnumPillSpecimen() {
         />
       </Demo>
     </div>
-  );
-}
-
-function ActionChipSpecimen() {
-  return (
-    <Demo label="Outcomes">
-      {(["create", "link", "change", "remove"] as const).map((outcome) => (
-        <span key={outcome} className="inline-flex items-center gap-2">
-          <ActionGlyph outcome={outcome} />
-          <ActionChip outcome={outcome}>{outcome}</ActionChip>
-        </span>
-      ))}
-    </Demo>
   );
 }
 
@@ -643,26 +635,23 @@ function FieldSpecimen() {
 
 function KbdSpecimen() {
   return (
-    <Demo label="Keys and groups">
-      <Kbd>⌘</Kbd>
-      <Kbd>K</Kbd>
-      <KbdGroup>
+    <div className="space-y-3">
+      <Demo label="Keys and groups">
         <Kbd>⌘</Kbd>
-        <Kbd>Enter</Kbd>
-      </KbdGroup>
-      <Kbd>Space</Kbd>
-      <Kbd>Esc</Kbd>
-    </Demo>
-  );
-}
-
-function KeyHintSpecimen() {
-  return (
-    <Demo label="Hints">
-      <KeyHint keys={["J", "K"]}>Move</KeyHint>
-      <KeyHint keys={["Space"]}>Peek</KeyHint>
-      <KeyHint keys={["⌘", "Enter"]}>Open dossier</KeyHint>
-    </Demo>
+        <Kbd>K</Kbd>
+        <KbdGroup>
+          <Kbd>⌘</Kbd>
+          <Kbd>Enter</Kbd>
+        </KbdGroup>
+        <Kbd>Space</Kbd>
+        <Kbd>Esc</Kbd>
+      </Demo>
+      <Demo label="KeyHint">
+        <KeyHint keys={["J", "K"]}>Move</KeyHint>
+        <KeyHint keys={["Space"]}>Peek</KeyHint>
+        <KeyHint keys={["⌘", "Enter"]}>Open dossier</KeyHint>
+      </Demo>
+    </div>
   );
 }
 
@@ -1005,24 +994,24 @@ const sampleError = new Error(
 
 function ErrorDisplaySpecimen() {
   return (
-    <Demo label="Titled, retryable and bare" stack>
-      <ErrorDisplay error={sampleError} title="shelves" onRetry={() => {}} />
-      <ErrorDisplay error={sampleError} />
-    </Demo>
-  );
-}
-
-function LoadFailureSpecimen() {
-  return (
-    <Demo label="View, inline and action" stack>
-      <LoadFailureView title="spend" error={sampleError} onRetry={() => {}} />
-      <InlineLoadFailure error={sampleError} onRetry={() => {}} />
-      <ActionFailureNotice
-        title="Couldn't sync"
-        error={sampleError}
-        onRetry={() => {}}
-      />
-    </Demo>
+    <div className="space-y-4">
+      <Demo label="Inline ErrorDisplay" stack>
+        <ErrorDisplay error={sampleError} title="shelves" onRetry={() => {}} />
+        <ErrorDisplay error={sampleError} />
+      </Demo>
+      <Demo
+        label="LoadFailureView, InlineLoadFailure and ActionFailureNotice"
+        stack
+      >
+        <LoadFailureView title="spend" error={sampleError} onRetry={() => {}} />
+        <InlineLoadFailure error={sampleError} onRetry={() => {}} />
+        <ActionFailureNotice
+          title="Couldn't sync"
+          error={sampleError}
+          onRetry={() => {}}
+        />
+      </Demo>
+    </div>
   );
 }
 
@@ -1511,7 +1500,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   badge: BadgeSpecimen,
   pill: PillSpecimen,
   "enum-pill": EnumPillSpecimen,
-  "action-chip": ActionChipSpecimen,
   alert: AlertSpecimen,
   avatar: AvatarSpecimen,
   breadcrumb: BreadcrumbSpecimen,
@@ -1526,7 +1514,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   textarea: TextareaSpecimen,
   field: FieldSpecimen,
   kbd: KbdSpecimen,
-  "key-hint": KeyHintSpecimen,
   eyebrow: EyebrowSpecimen,
   description: DescriptionSpecimen,
   "status-text": StatusTextSpecimen,
@@ -1549,7 +1536,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   "progress-step-strip": ProgressStepStripSpecimen,
   "empty-state": EmptyStateSpecimen,
   "error-display": ErrorDisplaySpecimen,
-  "load-failure": LoadFailureSpecimen,
   "error-details": ErrorDetailsSpecimen,
   "route-error": RouteErrorSpecimen,
   "route-not-found": RouteNotFoundSpecimen,

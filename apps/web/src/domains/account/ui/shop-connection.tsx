@@ -22,7 +22,7 @@ import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/primitives/load-failure";
+} from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";

@@ -6,7 +6,7 @@ import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ActionFailureNotice } from "~/ui/primitives/load-failure";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { StatusText } from "~/ui/primitives/status-text";

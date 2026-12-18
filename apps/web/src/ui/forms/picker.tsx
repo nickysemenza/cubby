@@ -514,9 +514,9 @@ function selectedLabelOf(value: ComboboxItem | undefined) {
 const fieldFrameClass = (compact: boolean | undefined) =>
   cn(
     inputFrameClassName,
-    "relative flex min-h-(--input-height) w-full min-w-0 items-center gap-1.5 overflow-hidden ps-2",
+    "relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden ps-2 text-sm",
+    compact ? "min-h-(--control-height-sm)" : "min-h-(--input-height)",
     "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50",
-    compact ? "text-md" : "text-sm",
   );
 
 /**

@@ -12,7 +12,7 @@ import {
   formatCurrency,
 } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";

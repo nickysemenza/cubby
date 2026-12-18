@@ -2,7 +2,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import "~/ui/data-ink/table/record-workspace.css";
 
@@ -68,14 +68,16 @@ export function HomeCard({
   children: ReactNode;
 }) {
   return (
-    <SunroomSheet
+    <Panel
+      tone="default"
+      flush
       className={cn(
         "px-3 py-2 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/4.5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong",
         className,
       )}
     >
       {children}
-    </SunroomSheet>
+    </Panel>
   );
 }
 

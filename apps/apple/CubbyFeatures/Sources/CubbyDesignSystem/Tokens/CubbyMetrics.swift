@@ -3,11 +3,11 @@ import SwiftUI
 
 package enum CubbyMetrics {
     static let radiusTray: CGFloat = 10
-    static let radiusSheet: CGFloat = 8
+    static let radiusSheet: CGFloat = 10
     static let radiusWell: CGFloat = 6
     static let radiusControl: CGFloat = 6
-    static let radiusPanel: CGFloat = 8
-    static let radiusChip: CGFloat = 5
+    static let radiusPanel: CGFloat = 10
+    static let radiusChip: CGFloat = 4
     static let radiusPill: CGFloat = 999
     static let space1: CGFloat = 4
     static let space2: CGFloat = 8

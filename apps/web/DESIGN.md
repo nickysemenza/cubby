@@ -19,24 +19,24 @@ Cubby uses Orchard colors and Ink density. Shared colors come from the same ligh
 
 Avoid wrapping rounded cards inside rounded outer Trays. Group sections directly on the flat Canvas with hairlines and whitespace; reserve shadows strictly for floating overlays.
 
-| Surface    | Light     | Dark      | Radius              | Tailwind                                 | Use                                                                   |
-| ---------- | --------- | --------- | ------------------- | ---------------------------------------- | --------------------------------------------------------------------- |
-| **Canvas** | `#FBFCF8` | `#151A16` | —                   | `bg-canvas` / `bg-background`            | The page behind everything                                            |
-| **Tray**   | `#F4F6EE` | `#29372B` | 10px `rounded-tray` | `bg-tray`, `<Tray>`                      | App sidebar & floating edge sheets only (never wrapping inline cards) |
-| **Sheet**  | `#FFFFFF` | `#202721` | 8px `rounded-sheet` | `bg-sheet` / `bg-card`, `<SunroomSheet>` | Working surface: record pages, dialogs, popovers, tables, cards       |
-| **Well**   | `#F4F6EE` | `#29372B` | 6px `rounded-well`  | `bg-well` / `bg-muted`, `<Well>`         | Inset inside a Sheet: entity pills, disabled inputs, tab tracks, code |
+| Surface    | Light     | Dark      | Radius               | Tailwind                        | Use                                                                   |
+| ---------- | --------- | --------- | -------------------- | ------------------------------- | --------------------------------------------------------------------- |
+| **Canvas** | `#F4F3EF` | `#101110` | —                    | `bg-canvas` / `bg-background`   | Sunlit warm-white ground behind everything (`≥1.10:1` vs Sheet)       |
+| **Tray**   | `#EAE8E2` | `#161715` | 10px `rounded-tray`  | `bg-tray`                       | App sidebar & floating edge sheets only (darker than Sheet in dark)   |
+| **Sheet**  | `#FFFFFF` | `#1C1D1B` | 10px `rounded-sheet` | `bg-sheet` / `bg-card`, `Panel` | Working surface: record pages, dialogs, popovers, tables, cards       |
+| **Well**   | `#EFEEEA` | `#252624` | 6px `rounded-well`   | `bg-well` / `bg-fill-2`         | Inset inside a Sheet: entity pills, disabled inputs, tab tracks, code |
 
-Hairlines use neutral greens (`border-border` / `border-hairline-strong`); form inputs rest on `border-input-border` (≥3:1 contrast) and strengthen to `border-input-border-hover` on hover. Controls use `rounded-control` (6px) and chips use `rounded-chip` (5px).
+Hairlines use warm neutrals (`border-border` / `border-hairline-strong` / `shadow-sheet` inset 1px edge) and interactive fills step through `--fill-1` (4%), `--fill-2` (6.5%), and `--fill-3` (11%) alpha ink. Controls use `rounded-control` (6px), chips use `rounded-chip` (4px), and cards/sheets/overlays use `rounded-sheet` (10px).
 
 ### Colour grammar
 
 Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 
-- **Domain = Place.** Plan (plum `domain-plan`), Cook (cinnamon `domain-cook`), Pantry/Inventory (deep teal `domain-pantry`), Garden (olive `domain-garden`), House (warm umber `domain-house`), Purchases (rose `domain-purchases`), Finance (steel blue `domain-finance`). Never encodes condition.
-- **Condition = State.** Positive (pine/mint `positive`), Warning (ochre gold `warning` / `warning-ink`), Destructive (crimson `destructive`), Running (ocean `running` / `info`). Always a glyph plus a label (`StateBadge`), never colour alone.
-- **Attention = Citron.** `bg-signal text-signal-ink` (`#DDF065` light, `#D9F05E` dark, always with dark ink or visible hairline border — never an inkless shape) marks Needs You badges and live counts only.
-- **Urgency = Terracotta.** `text-urgency` / `bg-urgency-surface` (`#B23E15` / `#F5824E`) marks low-stock countdowns, overdue tasks/cells (`inset 2px` shadow, never shifting cell text), and the telemetry "now" line.
-- **Primary action.** Use one filled primary action per view (`bg-primary text-primary-foreground hover:bg-primary-hover`). Orchard uses white on `#22633D` in light mode and `#151A16` on `#A4D9AB` in dark mode. Links use `text-link`. The current navigation row uses the primary fill, and inactive icons keep their domain colors.
+- **Domain = Place.** Plan (vivid violet `domain-plan`), Cook (tangerine `domain-cook`), Pantry/Inventory (cerulean `domain-pantry`), Garden (bright emerald `domain-garden`), House (warm saffron `domain-house`), Purchases (flamingo rose `domain-purchases`), Finance (cobalt blue `domain-finance`). Never encodes condition.
+- **Condition = State.** Positive (emerald `positive`), Warning (gold `warning` / `warning-ink`), Destructive (crimson `destructive`), Running (azure `running` / `info`). Always a glyph plus a label (`StateBadge`), never colour alone.
+- **Attention = Citron.** `bg-signal text-signal-ink` (`#DDF542` light, `#D9F24A` dark, always with dark ink or visible hairline border — never an inkless shape) marks Needs You badges and live counts only.
+- **Urgency = Persimmon.** `text-urgency` / `bg-urgency-surface` (`#C73E08` / `#FF7640`) marks low-stock countdowns, overdue tasks/cells (`inset 2px` shadow, never shifting cell text), and the telemetry "now" line.
+- **Primary action.** Use one filled primary action per view (`bg-primary text-primary-foreground hover:bg-primary-hover`). Cubby uses crisp white on vivid emerald `#0D7D45` in light mode and `#0A140E` on `#34D38B` in dark mode. Links use `text-link`. The current navigation row uses the primary fill, and inactive icons keep their domain colors.
 - **Unconfirmed proposals.** Quiet `1px` tinted border and fill (`border-proposal-border bg-proposal-surface`) with a plain `"Suggested"` label — no rainbow conic borders, no decorative `✦` sparkles.
 - **Whole-dollar money.** Money drops a whole `.00` everywhere it reads as prose or a headline (`$2,270`, `€563`), and keeps fixed cents wherever amounts stack as a digit-aligned column: web table cells (`CurrencyValue` on the table surface, or `formatCurrency(v, 2, { fixedCents: true })`), list rails, and native trailing columns (`ValueFormat.columnCurrency` / `.usdColumn`).
 - **Negative money.** Context-aware: expense credits/refunds use `positive` green in both tables and spend charts; net cash-flow deficits use `destructive` crimson.
@@ -48,10 +48,10 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 | Layer         | Folder           | Owns                                                                                                                                                                                                         |
 | ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Primitives | `ui/primitives/` | `Button`, `Badge` / `Pill`, `Alert`, `Input`, `Textarea`, `Tabs` (counted), `Dialog`, `AlertDialog`, `Popover`, `Sheet`, `Tooltip`, `DropdownMenu`, `Select`, `Kbd`, `Skeleton`, `Spinner`, toasts, `Avatar` |
-| 2. Surfaces   | `ui/surfaces/`   | `Tray` / `SunroomSheet` / `Well`, `Overlay`, `FloatingInspectorLayout` / `SidePanel`, `PeekPopover`, `NestedSheet`, page header and route tabs, layouts, popover elevation                                   |
-| 3. Data-Ink   | `ui/data-ink/`   | Entity table (46px ↔ 30px), `ChartCard` & `EChart`, spark bars, meter bars, `CurrencyValue`, `DateDisplay`, matrices, trees                                                                                  |
-| 4. Machinery  | `ui/machinery/`  | `IridescentProposalFrame`, `ProvenanceGlyph`, `LifecycleStepper`, `DispatchWidget`, value marks and source stacks                                                                                            |
-| 5. Domain     | `ui/domain/`     | `RecordPill`, `StateBadge`, `RecordList`, `KeyNumbers`, `ChipCluster`, `FilterChips`, `KindTag`, `MediaCover`, `IconTile`, facts and ledger                                                                  |
+| 2. Surfaces   | `ui/surfaces/`   | `Panel` (`default` / `muted` / `warning` / `record`), `Section`, `Overlay`, `FloatingInspectorLayout` / `SidePanel`, `PeekPopover`, `NestedSheet`, page header and route tabs, layouts, popover elevation    |
+| 3. Data-Ink   | `ui/data-ink/`   | Entity table (34px ↔ 28px desktop, 38px touch), `ChartCard` & `EChart`, spark bars, meter bars, `CurrencyValue`, `DateDisplay`, matrices, trees                                                              |
+| 4. Machinery  | `ui/machinery/`  | `IridescentProposalFrame`, `FieldValueMark` & `ProvenanceGlyph`, `DecisionLevels`, `SourceStack`, value changes                                                                                              |
+| 5. Domain     | `ui/domain/`     | `RecordPill`, `StateBadge`, `RecordList`, `KeyNumbers`, `ChipCluster`, `FilterChips`, `OptionGlyph` & `KindTag`, `MediaCover`, `IconTile` / `DomainDot` / `MonogramTile`, facts and ledger                   |
 | 6. Forms      | `ui/forms/`      | Fields, `Picker` / entity combobox, date spans, file drop, quantity and number inputs, chips input, sortable lists                                                                                           |
 
 Shared hooks live in `apps/web/src/lib/hooks/`. The month/fortnight/week event grid lives with its only consumer in `apps/web/src/domains/calendar/ui/event-calendar/` (it carries a CSS-grid ARIA `grid` with a continuous bar overlay per week row). Files under `ui/` never value-import from `~/domains/<name>/ui/`, `~/entity/` or `~/integrations/` (`cubby/domain-layers`).
@@ -64,8 +64,8 @@ When adding a component under `src/ui/`, register its file in `src/domains/syste
 
 ### Primitive contract
 
-- **Button.** It uses `rounded-control` and a thin border. Variants are `default` (Orchard CTA), `outline` (Sheet on hairline, Well on hover), `secondary` (Well), `ghost`, `destructive` (destructive surface + ink) and `link`. On phones, interactive controls keep their drawn size and extend a centred 44px `::after` hit target (`mobileSize="touch"`), so dense rows do not wrap. Only `default`/`lg` sizes get the 0.96 press scale.
-- **Badge / Pill.** They use chip geometry (`rounded-chip`, `--pill-height`). Tones sit on their `*-surface` token with matching ink: `default`, `outline`, `secondary`, `info`, `warning`, `destructive`, `positive`, `plum`, `slate`, plus `signal` (Needs You) and `urgency` (overdue/low stock).
+- **Button.** It uses `rounded-control` and a thin border. Variants are `default` (Emerald CTA), `outline` (Sheet on hairline, `--fill-1` on hover), `secondary` (`--fill-2`, `--fill-3` on hover), `ghost`, `destructive` (destructive surface + ink) and `link`. On phones, interactive controls keep their drawn size and extend a centred 44px `::after` hit target (`mobileSize="touch"`), so dense rows do not wrap. Only `default`/`lg` sizes get the 0.98 press scale.
+- **Badge / Pill.** They use chip geometry (`rounded-chip`, `--pill-height`), sizes `xs` (16px), `sm` (18px), and `default` (22px). Tones sit on their `*-surface` token with matching ink: `default`, `outline`, `secondary`, `info`, `warning`, `destructive`, `positive`, `plum`, `slate`, plus `signal` (Needs You) and `urgency` (overdue/low stock). `ActionChip` and `ActionGlyph` live in `badge.tsx`.
 - **Tabs.** `TabsTrigger` takes `count` for counted tabs (`Overview · Recipes 12 · Purchases 4`). The figure is SF Mono tabular, and `0` dims instead of hiding so the row never reflows. Dossiers lead with an `All` tab. The active tab is a Sheet lifted out of the Well track, or an underline in `variant="line"`. Tab switches are instant.
 - **Overlays.** `Dialog`, `Popover` and `Sheet` render on `bg-sheet` with `rounded-sheet` (Sheet edge sheets use `rounded-tray`), a hairline border, and `shadow-[var(--shadow-overlay)]` via `popoverElevationClassName`. Backdrops are a 20% ink wash with a 2px blur. Shadows belong only to floating layers.
 - **Inputs.** They rest on `bg-sheet` with `rounded-control` and a hairline that strengthens on hover. When disabled they sink into the Well.

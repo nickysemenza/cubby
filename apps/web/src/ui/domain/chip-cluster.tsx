@@ -267,7 +267,7 @@ function OverflowCount({
             // Rows open their preview on click; the list opens instead.
             onClick={(event) => event.stopPropagation()}
             // `::after` grows the 16px badge to a 24px desktop and 44px phone target.
-            className="relative shrink-0 cursor-pointer rounded-chip bg-well px-1 py-0.5 font-mono text-xs leading-3 text-foreground-secondary tabular-nums outline-none after:absolute after:-inset-1 hover:bg-tray hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:after:-inset-3.5"
+            className="relative shrink-0 cursor-pointer rounded-chip bg-fill-2 px-1 py-0.5 font-mono text-xs leading-3 text-foreground-secondary tabular-nums outline-none after:absolute after:-inset-1 hover:bg-fill-3 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:after:-inset-3.5"
           />
         }
       >

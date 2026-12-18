@@ -17,9 +17,8 @@ import { product } from "~/integrations/tanstack-query/generated/domains/product
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { CheckIcon } from "~/ui/icons/check.gen";
-import { ActionChip } from "~/ui/primitives/action-chip";
 import { Alert } from "~/ui/primitives/alert";
-import { Badge } from "~/ui/primitives/badge";
+import { ActionChip, Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";

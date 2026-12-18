@@ -28,7 +28,7 @@ import { HealthIcon } from "~/ui/icons/health.gen";
 import { LockIcon } from "~/ui/icons/lock.gen";
 import { ScheduledIcon } from "~/ui/icons/scheduled.gen";
 import { Button } from "~/ui/primitives/button";
-import { ActionFailureNotice } from "~/ui/primitives/load-failure";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Pill } from "~/ui/primitives/pill";
 import { Row } from "~/ui/surfaces/row";
 

@@ -42,8 +42,8 @@ import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import { StageGlyph } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
-import { RunningPulse } from "~/ui/machinery/running-pulse";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -55,7 +55,7 @@ import {
   DisclosureRoot,
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { MemberPi } from "./member-pi";
 import { NutritionRepair } from "./nutrition-repair";
@@ -176,7 +176,7 @@ function BackgroundStatus() {
         {/* Not a live region: these counts move on every poll, and a reader
           should hear them when they look, not each time Cubby works. */}
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <RunningPulse active={running > 0} animate={false} />
+          <StageGlyph stage={running > 0 ? "working" : "ended"} />
           <h2 className="mr-1 text-sm font-semibold text-foreground-strong">
             Background work
           </h2>
@@ -538,19 +538,28 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
             onRetry={() => void needs.refetch()}
           />
         ) : !hydrated || switching ? (
-          <SunroomSheet className="grid gap-px p-1" aria-busy="true">
+          <Panel
+            tone="default"
+            flush
+            className="grid gap-px p-1"
+            aria-busy="true"
+          >
             {Array.from({ length: 5 }, (_, row) => (
               <Skeleton key={row} className="h-11 w-full" />
             ))}
-          </SunroomSheet>
+          </Panel>
         ) : queue.length === 0 ? (
-          <SunroomSheet className="px-3 py-3 text-sm text-muted-foreground">
+          <Panel
+            tone="default"
+            flush
+            className="px-3 py-3 text-sm text-muted-foreground"
+          >
             {skipped.size > 0
               ? `${countLabel(skipped.size, "skipped group")} for later`
               : EMPTY_BAND[band]}
-          </SunroomSheet>
+          </Panel>
         ) : (
-          <SunroomSheet className="overflow-hidden">
+          <Panel tone="default" flush className="overflow-hidden">
             <ul
               aria-label="Needs you queue"
               className="max-h-[70vh] overflow-y-auto"
@@ -583,7 +592,7 @@ function NeedsYouInbox({ onStarted }: { onStarted: (run: string) => void }) {
                 </Fragment>
               ))}
             </ul>
-          </SunroomSheet>
+          </Panel>
         )}
         {needs.isFetchNextPageError ? (
           <ErrorDisplay
@@ -761,7 +770,9 @@ function DecisionSheet({
   const others = item.clusterCount - 1;
   const many = item.clusterCount > 1;
   return (
-    <SunroomSheet
+    <Panel
+      tone="default"
+      flush
       aria-labelledby="work-decision-title"
       className="flex min-w-0 flex-col gap-3 p-4"
     >
@@ -911,7 +922,7 @@ Recheck the question before reporting. Return a supported answer or the remainin
           </Button>
         </div>
       )}
-    </SunroomSheet>
+    </Panel>
   );
 }
 

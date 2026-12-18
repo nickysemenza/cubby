@@ -132,8 +132,8 @@
     {
       "name": "sheet",
       "token": "radius-sheet",
-      "value": "8px",
-      "px": 8
+      "value": "10px",
+      "px": 10
     },
     {
       "name": "well",
@@ -150,14 +150,14 @@
     {
       "name": "panel",
       "token": "radius-panel",
-      "value": "8px",
-      "px": 8
+      "value": "10px",
+      "px": 10
     },
     {
       "name": "chip",
       "token": "radius-chip",
-      "value": "5px",
-      "px": 5
+      "value": "4px",
+      "px": 4
     },
     {
       "name": "pill",

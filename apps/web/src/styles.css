@@ -78,9 +78,7 @@
   --text-2xs--line-height: 0.9375rem;
   --text-xs: 0.75rem; /* 12px */
   --text-xs--line-height: 1.0625rem;
-  --text-md: 0.8125rem; /* 13px dense control label */
-  --text-md--line-height: 1.25rem;
-  --text-sm: 0.8125rem; /* 13px */
+  --text-sm: 0.8125rem; /* 13px dense control & compact body */
   --text-sm--line-height: 1.25rem;
   --text-base: 0.875rem; /* 14px */
   --text-base--line-height: 1.3125rem;
@@ -514,6 +512,11 @@
   --color-hairline: var(--border);
   --color-hairline-soft: var(--hairline-soft);
   --color-hairline-strong: var(--hairline-strong);
+  --color-fill-1: var(--brand-fill-1);
+  --color-fill-2: var(--brand-fill-2);
+  --color-fill-3: var(--brand-fill-3);
+  --color-ink-edge: var(--brand-ink-edge);
+  --color-ink-edge-strong: var(--brand-ink-edge-strong);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-input-border: var(--input-border);
@@ -618,11 +621,14 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* Concentric Radius Ladder */
+  /* Concentric Radius Ladder (3 steps: 4px chip, 6px control/well, 10px card/sheet/tray) */
+  --radius-inner-chip: var(--brand-radius-inner-chip);
+  --radius-inner-control: var(--brand-radius-inner-control);
   --radius-chip: var(--brand-radius-chip);
   --radius-well: var(--brand-radius-well);
   --radius-control: var(--brand-radius-control);
   --radius-sheet: var(--brand-radius-sheet);
+  --radius-card: var(--brand-radius-sheet);
   --radius-tray: var(--brand-radius-tray);
   --radius-sm: var(--brand-radius-chip);
   --radius-md: var(--brand-radius-well);
@@ -749,22 +755,8 @@
     }
   }
 
-  /* Flatter paper-and-hairline surfaces (shadows belong strictly to floating overlays) */
-  .sunroom-tray {
-    border-radius: var(--brand-radius-tray);
-    background: var(--tray);
-    border: 1px solid var(--border);
-  }
-  .sunroom-sheet {
-    border-radius: var(--brand-radius-sheet);
-    background: var(--card);
-    border: 1px solid var(--border);
-  }
-  .sunroom-well {
-    border-radius: var(--brand-radius-well);
-    background: var(--well);
-    border: 1px solid var(--border);
-  }
+  /* Flatter paper-and-hairline surfaces live on Panel (ui/surfaces/panel.tsx)
+     and --shadow-sheet. */
 
   @keyframes progress-travel {
     from {

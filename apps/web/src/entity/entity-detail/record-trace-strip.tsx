@@ -10,7 +10,7 @@ import { isBrowserRoutedEntity } from "~/entity/entities";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { InlineLoadFailure } from "~/ui/primitives/load-failure";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
 type Step = RecordTrace["steps"][number];

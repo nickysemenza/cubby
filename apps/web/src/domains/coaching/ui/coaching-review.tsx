@@ -36,10 +36,10 @@ import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
 import { Input } from "~/ui/primitives/input";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import {
   CHECK_IN_RECOMMENDATION_LABELS,
@@ -798,20 +798,20 @@ export function WeeklyCheckInSection({
                 </Description>
               )}
               {previewQuery.data && (
-                <SunroomSheet className="p-3">
+                <Panel tone="default" flush className="p-3">
                   <ProposalBreakdown
                     proposal={
                       previewQuery.data.existingDecision?.proposal ??
                       previewQuery.data.liveProposal
                     }
                   />
-                </SunroomSheet>
+                </Panel>
               )}
             </Stack>
           </Disclosure>
         </Stack>
       ) : (
-        <SunroomSheet className="p-4">
+        <Panel tone="default" flush className="p-4">
           <Stack gap="md">
             <Row justify="between" align="center" gap="sm" wrap>
               <h4 className="text-sm font-semibold text-foreground-strong">
@@ -1041,7 +1041,7 @@ export function WeeklyCheckInSection({
               </Description>
             )}
           </Stack>
-        </SunroomSheet>
+        </Panel>
       )}
     </Section>
   );

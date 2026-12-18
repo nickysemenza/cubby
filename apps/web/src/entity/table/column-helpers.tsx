@@ -67,6 +67,7 @@ import {
   type FilterConfig,
 } from "~/ui/data-ink/table/table-meta";
 import { TreeNodeCell } from "~/ui/data-ink/table/tree-node-cell";
+import { MonogramTile } from "~/ui/domain/icon-tile";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { ImageIcon } from "~/ui/icons/image.gen";
 import { ShowIcon } from "~/ui/icons/show.gen";
@@ -76,7 +77,6 @@ import { NoneValue } from "~/ui/primitives/none-value";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 import { Row } from "~/ui/surfaces/row";
-import { MonogramTile } from "~/ui/surfaces/sunroom";
 
 import { renderOptionCell } from "../display/enum-field-display";
 import { isOpenDeadline, renderMoneyValue } from "../display/field-value";

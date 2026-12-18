@@ -19,8 +19,8 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { InspectorIcon } from "~/ui/icons/inspector.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
-import { ActionFailureNotice } from "~/ui/primitives/load-failure";
 import { Pill } from "~/ui/primitives/pill";
 
 import type {

@@ -34,7 +34,11 @@ export function IridescentProposalFrame({
       <div
         data-slot="proposal-frame"
         data-proposal-active="false"
-        className={cn("sunroom-sheet min-w-0", innerClassName, className)}
+        className={cn(
+          "min-w-0 rounded-sheet bg-card shadow-sheet",
+          innerClassName,
+          className,
+        )}
         {...props}
       >
         {children}

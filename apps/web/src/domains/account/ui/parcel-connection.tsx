@@ -20,12 +20,12 @@ import { formatCount } from "~/lib/number-format";
 import type { Fact } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { Input } from "~/ui/primitives/input";
-import { Label } from "~/ui/primitives/label";
 import {
   ActionFailureNotice,
   InlineLoadFailure,
-} from "~/ui/primitives/load-failure";
+} from "~/ui/primitives/error-display";
+import { Input } from "~/ui/primitives/input";
+import { Label } from "~/ui/primitives/label";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";

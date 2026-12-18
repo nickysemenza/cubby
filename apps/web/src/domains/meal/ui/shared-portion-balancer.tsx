@@ -25,7 +25,6 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-import { Well } from "~/ui/surfaces/sunroom";
 
 import {
   computeBudgetImpact,
@@ -438,7 +437,11 @@ function SharedPortionBalancerContent({
               Use nonnegative amounts and whole grams for shared food.
             </p>
           )}
-          <Well className="flex flex-wrap items-center justify-between gap-2 border border-hairline-soft p-3">
+          <Panel
+            tone="muted"
+            flush
+            className="flex flex-wrap items-center justify-between gap-2 border border-hairline-soft p-3"
+          >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <span className="font-medium text-foreground-strong">
                 Batch ({formatCount(preparation.scale, 2)}×)
@@ -526,7 +529,7 @@ function SharedPortionBalancerContent({
                 at least one diner, and a known amount available to split.
               </Description>
             ) : null}
-          </Well>
+          </Panel>
 
           <div className="grid gap-3 md:grid-cols-2">
             {previews.map((row) => {
@@ -612,7 +615,11 @@ function SharedPortionBalancerContent({
                       </Button>
                     </Row>
 
-                    <Well className="grid grid-cols-2 gap-2 p-2 text-2xs">
+                    <Panel
+                      tone="muted"
+                      flush
+                      className="grid grid-cols-2 gap-2 p-2 text-2xs"
+                    >
                       <div>
                         <div className="text-muted-foreground">
                           After · Calories
@@ -635,7 +642,7 @@ function SharedPortionBalancerContent({
                           />
                         </div>
                       </div>
-                    </Well>
+                    </Panel>
                   </Stack>
                 </Panel>
               );

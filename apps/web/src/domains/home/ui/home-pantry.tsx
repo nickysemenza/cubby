@@ -7,7 +7,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { HomeRowsLoading, TodaySection } from "./home-list";
 
@@ -27,7 +27,7 @@ export function HomePantry() {
       title="Inventory by location"
       action={<Link to="/inventory">Inventory</Link>}
     >
-      <SunroomSheet className="overflow-hidden">
+      <Panel tone="default" flush className="overflow-hidden">
         <QuerySection
           title="inventory value"
           fallback={
@@ -38,7 +38,7 @@ export function HomePantry() {
         >
           <PantryLocations />
         </QuerySection>
-      </SunroomSheet>
+      </Panel>
     </TodaySection>
   );
 }

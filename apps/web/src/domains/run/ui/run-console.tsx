@@ -20,8 +20,10 @@ import { SendIcon } from "~/ui/icons/send.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { ActionFailureNotice } from "~/ui/primitives/load-failure";
+import {
+  ActionFailureNotice,
+  ErrorDisplay,
+} from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";

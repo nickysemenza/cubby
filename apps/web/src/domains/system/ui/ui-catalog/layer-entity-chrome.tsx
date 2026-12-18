@@ -51,7 +51,7 @@ import { PurchaseIcon } from "~/ui/icons/purchase.gen";
 import { RecipeIcon } from "~/ui/icons/recipe.gen";
 import { Button } from "~/ui/primitives/button";
 import { PageHeader } from "~/ui/surfaces/page-header";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { SAMPLE_IMAGE_URL, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
@@ -525,12 +525,12 @@ function EntityEmptyStatesSpecimen() {
   return (
     <div className="grid min-w-0 gap-4 md:grid-cols-2">
       <Demo label="Empty list" stack>
-        <SunroomSheet className="p-2">
+        <Panel tone="default" flush className="p-2">
           <TableEmptyState table={emptyTable} />
-        </SunroomSheet>
+        </Panel>
       </Demo>
       <Demo label="Filtered empty state" stack>
-        <SunroomSheet className="p-2">
+        <Panel tone="default" flush className="p-2">
           <TableEmptyState
             table={emptyTable}
             additionalFilterActive={filtered}
@@ -547,7 +547,7 @@ function EntityEmptyStatesSpecimen() {
               </Button>
             </div>
           ) : null}
-        </SunroomSheet>
+        </Panel>
       </Demo>
     </div>
   );
@@ -747,7 +747,7 @@ function NeedsYouChromeSpecimen() {
         <RuleCode code="RUL-4K8M" />
       </Demo>
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-        <SunroomSheet className="space-y-2.5 p-3">
+        <Panel tone="default" flush className="space-y-2.5 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <UrgencyBadge item={alertCard} />
             <EntityRefLink
@@ -758,8 +758,8 @@ function NeedsYouChromeSpecimen() {
           </div>
           <p className="text-sm text-foreground">{alertCard.prompt}</p>
           <NeedsYouDetail item={alertCard} />
-        </SunroomSheet>
-        <SunroomSheet className="space-y-2.5 p-3">
+        </Panel>
+        <Panel tone="default" flush className="space-y-2.5 p-3">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <UrgencyBadge item={missingFactCard} />
             <EntityRefLink
@@ -776,7 +776,7 @@ function NeedsYouChromeSpecimen() {
               actions={missingFactCard.actions}
             />
           ) : null}
-        </SunroomSheet>
+        </Panel>
       </div>
     </div>
   );

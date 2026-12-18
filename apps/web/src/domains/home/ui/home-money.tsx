@@ -16,7 +16,7 @@ import { EChartBulletBar, EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QuerySection } from "~/ui/primitives/query-section";
-import { SunroomSheet } from "~/ui/surfaces/sunroom";
+import { Panel } from "~/ui/surfaces/panel";
 
 import type { HomeAsOfWindow } from "./home-as-of-window";
 import { HomeRowsLoading, TodaySection } from "./home-list";
@@ -59,14 +59,14 @@ export function HomeMoney({ asOf }: { asOf: HomeAsOfWindow }) {
       title="Monthly spend"
       action={<Link to="/finance/expenses">Expenses</Link>}
     >
-      <SunroomSheet className="px-3 py-2.5">
+      <Panel tone="default" flush className="px-3 py-2.5">
         <QuerySection
           title="recorded spend"
           fallback={<HomeRowsLoading label="Loading recorded spend" />}
         >
           <RecordedSpend asOf={asOf} />
         </QuerySection>
-      </SunroomSheet>
+      </Panel>
     </TodaySection>
   );
 }
