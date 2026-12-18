@@ -256,38 +256,6 @@ export const shipmentMerchantGroupKeySql = sql<string | null>`(
   FROM (${shipmentMerchantEvidenceSql}) m
 )`;
 
-/**
- * Nullable single-merchant shortcode projection for Shipment list/detail reads.
- * Multi-merchant Shipments project NULL here so `vendorId` stays a valid Vendor
- * shortcode while `vendorName` renders {@link SHIPMENT_MULTIPLE_MERCHANTS_LABEL}.
- */
-export const shipmentSingleMerchantShortcodeSql = sql<string | null>`(
-  SELECT CASE
-    WHEN count(*) = 1 THEN min(m.shortcode)
-    ELSE NULL::text
-  END
-  FROM (${shipmentMerchantEvidenceSql}) m
-)`;
-
-/**
- * Display merchant name for a Shipment across direct and item Purchase evidence:
- * single merchant name, {@link SHIPMENT_MULTIPLE_MERCHANTS_LABEL}, or NULL.
- */
-export const shipmentMerchantNameSql = sql<string | null>`(
-  SELECT CASE
-    WHEN count(*) = 1 THEN min(m.name)
-    WHEN count(*) > 1 THEN ${SHIPMENT_MULTIPLE_MERCHANTS_LABEL}::text
-    ELSE NULL::text
-  END
-  FROM (${shipmentMerchantEvidenceSql}) m
-)`;
-
-/** Whether a Shipment combines more than one distinct live merchant Vendor. */
-export const shipmentHasMultipleMerchantsSql = sql<boolean>`(
-  SELECT count(*) > 1
-  FROM (${shipmentMerchantEvidenceSql}) m
-)`;
-
 /** Distinct count of live merchant Vendors associated with a Shipment. */
 export const shipmentMerchantCountSql = sql<number>`(
   SELECT count(*)::int

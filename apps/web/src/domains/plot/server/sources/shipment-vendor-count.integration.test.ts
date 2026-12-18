@@ -1,9 +1,11 @@
+import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
 import {
   FILTER_ANY,
   FILTER_NONE,
   FILTER_NOT_PREFIX,
 } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { PlotDrillTarget } from "@cubby/schemas/plot";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -15,6 +17,7 @@ import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
+import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -33,14 +36,39 @@ import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
+import { drillListFilters } from "../../ui/plot-format";
 import { executePlotQuery } from "../engine";
 import { OTHER_BUCKET } from "../fold";
 import { executePlotShipmentRows } from "../shipment-rows";
 
-describe("shipment.count vendor multiple-merchants grouping and timing parity", () => {
+describe("shipment.count vendor multiple-merchants grouping, drills, and timing parity", () => {
   const ctx = withTestDb();
 
-  it("reconciles live-vendor union across shipment.count, timing rows, and restored direct-seller list semantics", async () => {
+  async function readDrillShipmentIds(
+    drill: PlotDrillTarget | null | undefined,
+    range: { start: string; end: string },
+  ) {
+    expect(drill).toBeTruthy();
+    const listFilters = drillListFilters(drill!, range);
+    const byId = new Map(listFilters.map((f) => [f.id, f.value]));
+    const rawFilters = buildFiltersFromManifest(
+      generatedEntityFilterCodecs.shipment,
+      (columnId) => byId.get(columnId),
+    );
+    const parsed = parseEntityListInput("shipment", {
+      entity: "shipment",
+      filters: rawFilters,
+      pagination: { pageIndex: 0, pageSize: 50 },
+    });
+    return shipmentScaffold.read(ctx.db, {
+      filters: parsed.filters,
+      pagination: { pageIndex: 0, pageSize: 50 },
+      sorts: [],
+      readIntent: "page",
+    });
+  }
+
+  it("reconciles live-vendor union across shipment.count, chart-to-list/pivot drills, timing rows, and restored direct-seller list semantics", async () => {
     const carrier = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Carrier One",
     });
@@ -402,6 +430,7 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
 
     const dateFrom = "2026-04-01";
     const dateTo = "2026-04-30";
+    const range = { start: dateFrom, end: dateTo };
     const context = {
       db: ctx.db,
       actorContext: ctx.actor,
@@ -441,21 +470,25 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
       compareValues: [1],
       additive: true,
     });
-    expect(multiSeries?.drill?.filters).toEqual([
-      {
-        id: "vendorId",
-        value: [
-          FILTER_ANY,
-          ...[
-            vendorAlpha.shortcode,
-            vendorBeta.shortcode,
-            vendorGamma.shortcode,
-          ]
-            .sort((a, b) => a.localeCompare(b))
-            .map((code) => `${FILTER_NOT_PREFIX}${code}`),
-        ],
-      },
-    ]);
+    expect(multiSeries?.drill).toMatchObject({
+      entity: "shipment",
+      pivotGroupBy: "merchantGroupId",
+      filters: [
+        {
+          id: "merchantGroupId",
+          value: [
+            FILTER_ANY,
+            ...[
+              vendorAlpha.shortcode,
+              vendorBeta.shortcode,
+              vendorGamma.shortcode,
+            ]
+              .sort((a, b) => a.localeCompare(b))
+              .map((code) => `${FILTER_NOT_PREFIX}${code}`),
+          ],
+        },
+      ],
+    });
 
     const alphaSeries = byVendor.series.find(
       (s) => s.breakdownKey === vendorAlpha.shortcode,
@@ -470,9 +503,19 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
       (s) => s.breakdownKey === FILTER_NONE,
     );
 
-    expect(alphaSeries?.count).toBe(2);
-    expect(betaSeries?.count).toBe(1);
-    expect(gammaSeries?.count).toBe(1);
+    expect(alphaSeries).toMatchObject({
+      label: "Synthetic Merchant Alpha",
+      count: 2,
+    });
+    // Single item-only shipment (S5) must resolve Beta's label, not NULL/direct seller.
+    expect(betaSeries).toMatchObject({
+      label: "Synthetic Merchant Beta",
+      count: 1,
+    });
+    expect(gammaSeries).toMatchObject({
+      label: "Synthetic Merchant Gamma",
+      count: 1,
+    });
     expect(unresolvedSeries).toMatchObject({
       role: "unresolved",
       count: 1,
@@ -480,7 +523,49 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
       values: [1],
     });
 
-    // 2. When topN folds tail groups into Other, counts remain exact and additive.
+    // Verify exact chart-to-list drill for every group through the real filter codec + schema + scaffold,
+    // while keeping direct-seller read fields intact on the returned rows.
+    const multiDrill = await readDrillShipmentIds(multiSeries?.drill, range);
+    expect(multiDrill.count).toBe(3);
+    expect(multiDrill.data.map((row) => row.id).sort()).toEqual(
+      [s3.shortcode, s4.shortcode, s8.shortcode].sort(),
+    );
+    const multiRowById = new Map(multiDrill.data.map((row) => [row.id, row]));
+    expect(multiRowById.get(s3.shortcode)).toMatchObject({
+      vendorId: vendorAlpha.shortcode,
+      vendorName: "Synthetic Merchant Alpha",
+    });
+    expect(multiRowById.get(s4.shortcode)).toMatchObject({
+      vendorId: null,
+      vendorName: null,
+    });
+    expect(multiRowById.get(s8.shortcode)).toMatchObject({
+      vendorId: vendorAlpha.shortcode,
+      vendorName: "Synthetic Merchant Alpha",
+    });
+
+    const alphaDrill = await readDrillShipmentIds(alphaSeries?.drill, range);
+    expect(alphaDrill.count).toBe(2);
+    expect(alphaDrill.data.map((row) => row.id).sort()).toEqual(
+      [s1.shortcode, s2.shortcode].sort(),
+    );
+
+    const betaDrill = await readDrillShipmentIds(betaSeries?.drill, range);
+    expect(betaDrill.count).toBe(1);
+    expect(betaDrill.data.map((row) => row.id)).toEqual([s5.shortcode]);
+
+    const gammaDrill = await readDrillShipmentIds(gammaSeries?.drill, range);
+    expect(gammaDrill.count).toBe(1);
+    expect(gammaDrill.data.map((row) => row.id)).toEqual([s7.shortcode]);
+
+    const unresolvedDrill = await readDrillShipmentIds(
+      unresolvedSeries?.drill,
+      range,
+    );
+    expect(unresolvedDrill.count).toBe(1);
+    expect(unresolvedDrill.data.map((row) => row.id)).toEqual([s6.shortcode]);
+
+    // 2. When topN folds tail groups into Other, counts and drills remain exact and additive.
     const topOne = await executePlotQuery(
       context,
       {
@@ -501,8 +586,73 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
     expect(otherSeries?.count).toBe(4);
     expect(topUnresolved?.count).toBe(1);
 
+    const keptDrill = await readDrillShipmentIds(keptTop?.drill, range);
+    expect(keptDrill.count).toBe(3);
+    expect(keptDrill.data.map((row) => row.id).sort()).toEqual(
+      [s3.shortcode, s4.shortcode, s8.shortcode].sort(),
+    );
+    const otherDrill = await readDrillShipmentIds(otherSeries?.drill, range);
+    expect(otherDrill.count).toBe(4);
+    expect(otherDrill.data.map((row) => row.id).sort()).toEqual(
+      [s1.shortcode, s2.shortcode, s5.shortcode, s7.shortcode].sort(),
+    );
+    const topUnresolvedDrill = await readDrillShipmentIds(
+      topUnresolved?.drill,
+      range,
+    );
+    expect(topUnresolvedDrill.count).toBe(1);
+    expect(topUnresolvedDrill.data.map((row) => row.id)).toEqual([
+      s6.shortcode,
+    ]);
+    expect(
+      [
+        ...keptDrill.data.map((row) => row.id),
+        ...otherDrill.data.map((row) => row.id),
+        ...topUnresolvedDrill.data.map((row) => row.id),
+      ].sort(),
+    ).toEqual(
+      [
+        s1.shortcode,
+        s2.shortcode,
+        s3.shortcode,
+        s4.shortcode,
+        s5.shortcode,
+        s6.shortcode,
+        s7.shortcode,
+        s8.shortcode,
+      ].sort(),
+    );
+
+    // Complement filter (used when Other folds Multiple merchants alongside single merchants)
+    // matches all non-Alpha assigned merchant groups while keeping Unknown (S6) excluded.
+    const otherWithMultiDrill = await readDrillShipmentIds(
+      {
+        entity: "shipment",
+        filters: [
+          {
+            id: "merchantGroupId",
+            value: [FILTER_ANY, `${FILTER_NOT_PREFIX}${vendorAlpha.shortcode}`],
+          },
+        ],
+        supportsPivot: true,
+        pivotGroupBy: "merchantGroupId",
+        dateFilterId: "activityDate",
+      },
+      range,
+    );
+    expect(otherWithMultiDrill.count).toBe(5);
+    expect(otherWithMultiDrill.data.map((row) => row.id).sort()).toEqual(
+      [
+        s3.shortcode,
+        s4.shortcode,
+        s5.shortcode,
+        s7.shortcode,
+        s8.shortcode,
+      ].sort(),
+    );
+
     // 3. Multi-dimensional pivot: vendor -> shipmentStatus keeps Multiple merchants
-    //    additive across delivered (S3, S8) and in_transit (S4).
+    //    additive across delivered (S3, S8) and in_transit (S4) and drills accurately.
     const multiDim = await executePlotQuery(
       context,
       {
@@ -533,6 +683,24 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
     );
     expect(multiDelivered?.count).toBe(2);
     expect(multiInTransit?.count).toBe(1);
+
+    const multiDeliveredDrill = await readDrillShipmentIds(
+      multiDelivered?.drill,
+      range,
+    );
+    expect(multiDeliveredDrill.count).toBe(2);
+    expect(multiDeliveredDrill.data.map((row) => row.id).sort()).toEqual(
+      [s3.shortcode, s8.shortcode].sort(),
+    );
+
+    const multiInTransitDrill = await readDrillShipmentIds(
+      multiInTransit?.drill,
+      range,
+    );
+    expect(multiInTransitDrill.count).toBe(1);
+    expect(multiInTransitDrill.data.map((row) => row.id)).toEqual([
+      s4.shortcode,
+    ]);
 
     // 4. General shipment list semantics (Blocker B): vendorId filters and reads
     //    preserve the direct seller so multi-merchant shipments (S3, S8) are never hidden.
@@ -601,6 +769,52 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
       path: [FILTER_NONE],
       label: "Unassigned",
       count: 3,
+    });
+
+    // Chart-to-pivot grouping by merchantGroupId preserves exclusive merchant buckets,
+    // including single item-only Beta, Multiple merchants sentinel, and Unknown.
+    const merchantPivotGrouped = await shipmentScaffold.read(ctx.db, {
+      filters: withListGroupBy(aprilFilters, [{ key: "merchantGroupId" }]),
+      pagination: { pageIndex: 0, pageSize: 50 },
+      sorts: [],
+      readIntent: "page",
+    });
+
+    expect(merchantPivotGrouped.count).toBe(8);
+    expect(merchantPivotGrouped.membershipCount).toBe(8);
+    expect(
+      (merchantPivotGrouped.groups ?? []).reduce((sum, g) => sum + g.count, 0),
+    ).toBe(8);
+
+    const merchantGroupByKey = new Map(
+      (merchantPivotGrouped.groups ?? []).map((g) => [g.path[0], g]),
+    );
+    expect(merchantGroupByKey.get(vendorAlpha.shortcode)).toMatchObject({
+      path: [vendorAlpha.shortcode],
+      label: "Synthetic Merchant Alpha",
+      count: 2,
+    });
+    expect(merchantGroupByKey.get(vendorBeta.shortcode)).toMatchObject({
+      path: [vendorBeta.shortcode],
+      label: "Synthetic Merchant Beta",
+      count: 1,
+    });
+    expect(merchantGroupByKey.get(vendorGamma.shortcode)).toMatchObject({
+      path: [vendorGamma.shortcode],
+      label: "Synthetic Merchant Gamma",
+      count: 1,
+    });
+    expect(
+      merchantGroupByKey.get(SHIPMENT_MULTIPLE_MERCHANTS_KEY),
+    ).toMatchObject({
+      path: [SHIPMENT_MULTIPLE_MERCHANTS_KEY],
+      label: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+      count: 3,
+    });
+    expect(merchantGroupByKey.get(FILTER_NONE)).toMatchObject({
+      path: [FILTER_NONE],
+      label: "Unassigned",
+      count: 1,
     });
 
     // 5. Timing rows drill-through reuses the same live-vendor union, including

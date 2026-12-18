@@ -19,7 +19,12 @@ import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/deliv
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
 import { updateShipmentRows } from "~/domains/shipment/server/repo/shipment-mutations";
-import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
+import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+  shipmentMerchantGroupKeySql,
+  shipmentSellerIdSql,
+} from "~/domains/shipment/server/repo/shipment-vendor";
 import { loadEmailsByShipmentIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   shipmentRepositoryReadSchema,
@@ -164,7 +169,15 @@ const shipmentTitleSql = sql`COALESCE(
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
-  derived: { vendorId: shipmentSeller.value<string>((v) => v.shortcode) },
+  derived: {
+    vendorId: shipmentSeller.value<string>((v) => v.shortcode),
+    merchantGroupId: {
+      sql: shipmentMerchantGroupKeySql,
+      groupSentinels: {
+        [SHIPMENT_MULTIPLE_MERCHANTS_KEY]: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+      },
+    },
+  },
   read: {
     columns: { vendorName: shipmentVendorNameSql },
     title: shipmentTitleSql,

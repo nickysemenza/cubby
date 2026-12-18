@@ -320,6 +320,7 @@ const { definition, readSchemas } = defineEntityModel({
     grouping: [
       "purchaseAssociationReviewed",
       "vendorId",
+      "merchantGroupId",
       "shipmentStatus",
       "activityDate",
     ],
@@ -410,6 +411,15 @@ const { definition, readSchemas } = defineEntityModel({
       readField("vendorName", "text", z.string().nullable(), {
         nullable: true,
       }),
+      {
+        key: "merchantGroupId",
+        kind: "identifier",
+        nullable: true,
+        output: false,
+        label: "Merchant",
+        reference: { entity: "vendor" },
+        display: { list: false, detail: false },
+      },
       {
         audit: true,
         key: "carrierId",
@@ -657,6 +667,7 @@ const { definition, readSchemas } = defineEntityModel({
 
     derived: {
       vendorId: { type: "text" },
+      merchantGroupId: { type: "text" },
       firstEventDate: {
         type: "date",
         fromResult: { key: "eventSummary", path: ["firstEventDate"] },
@@ -1000,6 +1011,19 @@ const { definition, readSchemas } = defineEntityModel({
         brandRef: { entity: "vendor" },
         deriveSchema: true,
         placeholder: "Filter vendors...",
+      },
+      {
+        columnId: "merchantGroupId",
+        derived: "merchantGroupId",
+        nullable: {
+          field: "merchantGroupIdPresenceFilter",
+          label: "merchant",
+        },
+        kind: "idMulti",
+        brandRef: { entity: "vendor" },
+        deriveSchema: true,
+        label: "Merchant",
+        placeholder: "Filter merchants...",
       },
       {
         columnId: "carrierId",

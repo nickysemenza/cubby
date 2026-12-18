@@ -136,9 +136,10 @@ describe("shipment.count vendor multiple-merchants drill construction", () => {
     );
     expect(multi?.drill).toMatchObject({
       entity: "shipment",
+      pivotGroupBy: "merchantGroupId",
       filters: [
         {
-          id: "vendorId",
+          id: "merchantGroupId",
           value: [
             FILTER_ANY,
             `${FILTER_NOT_PREFIX}VND-AAA1`,
@@ -164,9 +165,10 @@ describe("shipment.count vendor multiple-merchants drill construction", () => {
     expect(other?.count).toBe(3);
     expect(other?.drill).toMatchObject({
       entity: "shipment",
+      pivotGroupBy: "merchantGroupId",
       filters: [
         {
-          id: "vendorId",
+          id: "merchantGroupId",
           value: [FILTER_ANY, `${FILTER_NOT_PREFIX}VND-AAA1`],
         },
       ],

@@ -4,14 +4,8 @@ import {
   FILTER_NOT_PREFIX,
 } from "@cubby/schemas/filter-sentinel-fields";
 import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot";
-import { sql } from "drizzle-orm";
 
-import {
-  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
-  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
-  shipmentHasMultipleMerchantsSql,
-  shipmentMerchantGroupKeySql,
-} from "~/domains/shipment/server/repo/shipment-vendor";
+import { SHIPMENT_MULTIPLE_MERCHANTS_KEY } from "~/domains/shipment/server/repo/shipment-vendor";
 
 import { OTHER_BUCKET } from "../fold";
 import { queryShipmentTimingFacts } from "../shipment-rows";
@@ -46,7 +40,11 @@ const shipmentCount: CompiledEntityAnalyticsMeasure = {
   countNoun: ["shipment", "shipments"],
   dimensions: [
     { groupBy: "carrier", field: "carrierId", filterId: "carrierId" },
-    { groupBy: "vendor", field: "vendorId", filterId: "vendorId" },
+    {
+      groupBy: "vendor",
+      field: "merchantGroupId",
+      filterId: "merchantGroupId",
+    },
     {
       groupBy: "shipmentStatus",
       field: "shipmentStatus",
@@ -58,19 +56,8 @@ const shipmentCount: CompiledEntityAnalyticsMeasure = {
 };
 
 const shipmentCountOptions: EntityPlotSourceOptions = {
-  customizeGroup: (group) =>
-    group.choice.key === "vendorId"
-      ? {
-          ...group,
-          key: shipmentMerchantGroupKeySql,
-          label: sql`CASE
-            WHEN (${shipmentHasMultipleMerchantsSql}) THEN ${SHIPMENT_MULTIPLE_MERCHANTS_LABEL}::text
-            ELSE (${group.label})
-          END`,
-        }
-      : group,
   resolveSegmentFilter: ({ segment, siblingKeys, maxDrillOtherKeys }) => {
-    if (segment.dimension.filterId !== "vendorId") return undefined;
+    if (segment.dimension.filterId !== "merchantGroupId") return undefined;
 
     if (segment.key === SHIPMENT_MULTIPLE_MERCHANTS_KEY) {
       const singleMerchantKeys = siblingKeys
@@ -81,7 +68,7 @@ const shipmentCountOptions: EntityPlotSourceOptions = {
         .sort((a, b) => a.localeCompare(b));
       if (singleMerchantKeys.length > maxDrillOtherKeys) return null;
       return {
-        id: "vendorId",
+        id: "merchantGroupId",
         value: [
           FILTER_ANY,
           ...singleMerchantKeys.map((key) => `${FILTER_NOT_PREFIX}${key}`),
@@ -104,7 +91,7 @@ const shipmentCountOptions: EntityPlotSourceOptions = {
         .sort((a, b) => a.localeCompare(b));
       if (keptSingleMerchantKeys.length > maxDrillOtherKeys) return null;
       return {
-        id: "vendorId",
+        id: "merchantGroupId",
         value: [
           FILTER_ANY,
           ...keptSingleMerchantKeys.map((key) => `${FILTER_NOT_PREFIX}${key}`),
