@@ -762,6 +762,7 @@ export function WeightTrendChart({
             option={option}
             ariaLabel={chartAriaLabel}
             periods={allDates}
+            formatPeriod={(date) => formatCalendarDay(date, "dateShort")}
             initial={latestTrendDay?.date}
             describe={(i, date) => {
               const trend = trendPoints[i]?.y,
@@ -1623,13 +1624,25 @@ export function ExpenditureIntakeChart({
             option={option}
             ariaLabel={chartAriaLabel}
             periods={dates}
-            describe={(i) => {
+            formatPeriod={(date) => formatCalendarDay(date, "dateShort")}
+            describe={(i, date) => {
               const energy = expenditurePoints[i]?.y,
                 intake = intakePoints[i]?.y;
+              const intakeLabel = fastingDates.has(date)
+                ? "Explicit fasting (0 kcal)"
+                : intake != null
+                  ? `Intake ${formatKcal(intake)}${
+                      partialDates.has(date)
+                        ? " (partial)"
+                        : estimatedDates.has(date)
+                          ? " (includes estimates)"
+                          : ""
+                    }`
+                  : "Not logged";
               return (
                 [
                   energy != null && "Expenditure " + formatKcal(energy),
-                  intake != null && "Intake " + formatKcal(intake),
+                  intakeLabel,
                 ]
                   .filter(Boolean)
                   .join(" · ") || "No reading"

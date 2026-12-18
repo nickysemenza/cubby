@@ -56,6 +56,8 @@ export function CohortBurnDown({
         )
       }
       periods={periods}
+      formatPeriod={(day) => formatCalendarDay(day, "dateShort")}
+      caption="Historical snapshots share legacy check rules; missing days stay blank rather than zero."
       summary={`${formatCount(last.totalOpen)} open · ${change > 0 ? "+" : ""}${formatCount(change)} across snapshots`}
       describe={(_, period) => {
         const snapshot = byDay.get(period);

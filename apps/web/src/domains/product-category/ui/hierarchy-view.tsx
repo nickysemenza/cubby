@@ -21,7 +21,7 @@ import {
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
@@ -224,22 +224,33 @@ function HierarchyLinks({
 
 interface EChartTreeNode {
   name: string;
+  label: string;
   id: string;
   linked: boolean;
+  own: number;
   total: number;
   itemStyle: { color: string; borderColor: string; borderWidth: number };
   children?: EChartTreeNode[];
 }
 
-function TidyTree({ data }: { data: HierarchyNode }) {
+function TidyTree({
+  data,
+  entity,
+}: {
+  data: HierarchyNode;
+  entity: HierarchyEntity;
+}) {
   const tokens = useChartTokens();
   const navigate = useNavigate();
+  const unit = UNIT[entity];
 
   const option = useMemo((): EChartsCoreOption => {
     const toTree = (node: HierarchyNode): EChartTreeNode => ({
       id: node.id,
+      label: node.name,
       name: `${node.name} (${formatCount(node.total)})`,
       linked: node.linked,
+      own: node.own,
       total: node.total,
       itemStyle: {
         color: node.total
@@ -257,8 +268,27 @@ function TidyTree({ data }: { data: HierarchyNode }) {
         ...orchardBaseOption(tokens).tooltip,
         trigger: "item",
         formatter: (params: unknown) => {
-          const raw = (params as { data?: { name?: string } })?.data;
-          return raw?.name ? escapeTooltipHtml(raw.name) : "";
+          const raw = (
+            params as {
+              data?: {
+                label?: string;
+                name?: string;
+                own?: number;
+                total?: number;
+                linked?: boolean;
+              };
+            }
+          )?.data;
+          if (!raw?.name) return "";
+          const heading = escapeTooltipHtml(raw.label ?? raw.name);
+          const total = formatCount(raw.total ?? 0);
+          const own = formatCount(raw.own ?? 0);
+          const detail =
+            raw.own != null && raw.total != null && raw.own !== raw.total
+              ? `${total} ${unit} total (${own} direct)`
+              : `${total} ${unit}`;
+          const hint = raw.linked ? " · Click to open" : "";
+          return `<strong>${heading}</strong><br/><span style="font-family:var(--font-mono);font-variant-numeric:tabular-nums;">${escapeTooltipHtml(detail + hint)}</span>`;
         },
       },
       series: [
@@ -291,32 +321,43 @@ function TidyTree({ data }: { data: HierarchyNode }) {
         },
       ],
     };
-  }, [data, tokens]);
+  }, [data, tokens, unit]);
 
   return (
-    <div className="max-h-[600px] overflow-auto">
-      <div
-        style={{
-          height: Math.max(360, countNodes(data) * 28),
-          minWidth: Math.max(640, treeDepth(data) * 200 + 220),
-        }}
-      >
-        <EChart
-          option={option}
-          ariaLabel={`${data.name} hierarchy; counts include descendants.`}
-          interactive
-          onClick={(event) => {
-            const raw = event.data as
-              | { id?: string; linked?: boolean }
-              | undefined;
-            if (!raw?.linked || !raw.id) return;
-            void navigate({
-              to: "/$shortcode",
-              params: { shortcode: raw.id },
-            });
+    <div>
+      <div className="max-h-[600px] overflow-auto">
+        <div
+          style={{
+            height: Math.max(360, countNodes(data) * 28),
+            minWidth: Math.max(640, treeDepth(data) * 200 + 220),
           }}
-        />
+        >
+          <EChart
+            option={option}
+            ariaLabel={`${data.name} hierarchy; counts include descendants.`}
+            ariaDescription={`Tree of ${formatCount(data.total)} ${unit} across ${formatCount(countNodes(data))} nodes. Counts include descendants; hollow nodes have zero. Click a linked node to open its record, or use the Counts and record links disclosure below for keyboard navigation.`}
+            interactive
+            onClick={(event) => {
+              const raw = event.data as
+                | { id?: string; linked?: boolean }
+                | undefined;
+              if (!raw?.linked || !raw.id) return;
+              void navigate({
+                to: "/$shortcode",
+                params: { shortcode: raw.id },
+              });
+            }}
+          />
+        </div>
       </div>
+      <Disclosure
+        summary="Counts and record links"
+        className="border-t border-border py-2"
+      >
+        <ul className="max-h-64 overflow-auto py-2 text-xs">
+          <HierarchyLinks data={data} entity={entity} />
+        </ul>
+      </Disclosure>
     </div>
   );
 }
@@ -373,7 +414,12 @@ function Sunburst({
         formatter: (params: unknown) => {
           const item = params as { name?: string; value?: number };
           if (!item.name) return "";
-          return `${escapeTooltipHtml(item.name)}: <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCount(Number(item.value ?? 0)))}</strong> ${UNIT[entity]}`;
+          const count = Number(item.value ?? 0);
+          const share =
+            data.total > 0
+              ? ` (${formatPercent(count / data.total, { maximumFractionDigits: 1 })})`
+              : "";
+          return `${escapeTooltipHtml(item.name)}: <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatCount(count))}</strong> ${UNIT[entity]}${escapeTooltipHtml(share)}`;
         },
       },
       series: [
@@ -399,6 +445,7 @@ function Sunburst({
           <EChart
             option={option}
             ariaLabel={`${data.name} sunburst breakdown`}
+            ariaDescription={`Sunburst of ${formatCount(data.total)} ${UNIT[entity]}. Inner rings are parents and outer rings are children. Click a slice to zoom in, or use the top-level list and Counts and record links disclosure for a keyboard-accessible breakdown.`}
             interactive
           />
         </div>
@@ -434,6 +481,15 @@ function Sunburst({
                   </span>
                   <span className="text-xs font-medium tabular-nums">
                     {formatCount(branch.total)}
+                    {data.total > 0 ? (
+                      <span className="ml-1 font-normal text-muted-foreground">
+                        (
+                        {formatPercent(branch.total / data.total, {
+                          maximumFractionDigits: 0,
+                        })}
+                        )
+                      </span>
+                    ) : null}
                   </span>
                 </li>
               ))}
@@ -463,7 +519,7 @@ export function HierarchyView({ entity }: { entity: HierarchyEntity }) {
         description={`Each count includes the ${unit} in every node below it; hollow dots have none. Scroll to explore.`}
       >
         <HierarchyState entity={entity} height={600}>
-          {(data) => <TidyTree data={data} />}
+          {(data) => <TidyTree data={data} entity={entity} />}
         </HierarchyState>
       </Visualization>
       <Visualization

@@ -332,7 +332,10 @@ function JobHistory({ job }: { job: ScheduledJob }) {
         polarity="cashflow"
         height={14}
         label={`${job.label} outcomes, oldest first`}
-        describe={(index) => history.samples[index]?.outcome ?? ""}
+        describe={(index) => {
+          const sample = history.samples[index];
+          return sample ? `#${index + 1} · ${sample.outcome}` : "";
+        }}
       />
       <EChartSparkBars
         values={history.samples.map((sample) => sample.durationMs)}
@@ -341,7 +344,7 @@ function JobHistory({ job }: { job: ScheduledJob }) {
         describe={(index) => {
           const sample = history.samples[index];
           return sample
-            ? `${sample.outcome} · ${sample.durationMs === null ? "Duration unavailable" : formatDuration(sample.durationMs)}`
+            ? `#${index + 1} · ${sample.outcome} · ${sample.durationMs === null ? "Duration unavailable" : formatDuration(sample.durationMs)}`
             : "";
         }}
       />

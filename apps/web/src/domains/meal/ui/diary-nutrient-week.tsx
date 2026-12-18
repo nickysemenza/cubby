@@ -92,6 +92,11 @@ export function DiaryNutrientWeek({
     0,
     ...series.flatMap((s) => s.points.map((p) => p.upper ?? 0)),
   );
+  const hasRange = series.some((s) =>
+    s.points.some(
+      (p) => p.lower != null && p.upper != null && p.upper > p.lower,
+    ),
+  );
   return (
     <Disclosure summary="Nutrients this week" keepFolded>
       <div className="grid gap-3">
@@ -118,45 +123,67 @@ export function DiaryNutrientWeek({
               onValueChange={(value) => setIncludePlans(value === "projected")}
             />
           )}
+          {hasRange ? (
+            <span className="ml-auto inline-flex items-center gap-3 text-2xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-3 rounded-[2px] bg-foreground/70"
+                />
+                Known floor
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-3 rounded-[2px] bg-foreground/15"
+                />
+                Estimate range
+              </span>
+            </span>
+          ) : null}
         </div>
         {series.map(({ name, id, points }) => (
           <section key={id}>
             {series.length > 1 && (
               <h4 className="text-sm font-medium">{name}</h4>
             )}
-            {points.map(({ date, lower, upper, text, note }) => (
-              <button
-                type="button"
-                key={date}
-                onClick={() => onSelect(date)}
-                className="grid min-h-11 w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 border-b border-border py-1 text-left text-sm hover:bg-muted"
-              >
-                <span>{formatCalendarDay(date, "weekdayMonthDay")}</span>
-                <span aria-hidden="true">
-                  {lower != null && upper != null && max > 0 && (
-                    <span
-                      className="block h-2 rounded-sm bg-foreground/15"
-                      style={{ width: `${(upper / max) * 100}%` }}
-                    >
+            {points.map(({ date, lower, upper, text, note }) => {
+              const dayLabel = formatCalendarDay(date, "weekdayMonthDay");
+              return (
+                <button
+                  type="button"
+                  key={date}
+                  onClick={() => onSelect(date)}
+                  aria-label={`${dayLabel}: ${text}${note ? `, ${note}` : ""}`}
+                  className="grid min-h-11 w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 border-b border-border py-1 text-left text-sm hover:bg-muted"
+                >
+                  <span>{dayLabel}</span>
+                  <span aria-hidden="true">
+                    {lower != null && upper != null && max > 0 && (
                       <span
-                        className="block h-full rounded-sm bg-foreground/70"
-                        style={{
-                          width: `${upper > 0 ? (lower / upper) * 100 : 0}%`,
-                        }}
-                      />
-                    </span>
-                  )}
-                </span>
-                <span className="text-right tabular-nums">
-                  {text}
-                  {note && (
-                    <span className="block text-xs text-muted-foreground">
-                      {note}
-                    </span>
-                  )}
-                </span>
-              </button>
-            ))}
+                        className="block h-2 rounded-sm bg-foreground/15"
+                        style={{ width: `${(upper / max) * 100}%` }}
+                      >
+                        <span
+                          className="block h-full rounded-sm bg-foreground/70"
+                          style={{
+                            width: `${upper > 0 ? (lower / upper) * 100 : 0}%`,
+                          }}
+                        />
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-right tabular-nums">
+                    {text}
+                    {note && (
+                      <span className="block text-xs text-muted-foreground">
+                        {note}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
           </section>
         ))}
       </div>

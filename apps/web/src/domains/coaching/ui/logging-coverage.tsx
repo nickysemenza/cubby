@@ -11,30 +11,52 @@ import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import {
   ActivityCalendarCard,
   type ActivityDay,
+  type ActivityDayState,
 } from "~/ui/data-ink/activity-calendar-card";
 
 const COVERAGE_DAYS = 84;
 
 const COMPLETENESS_LABEL: Record<DayCompletenessKind, string> = {
   complete: "complete",
-  fasting: "fasting",
+  fasting: "explicit fasting (0 kcal)",
   partial: "partial",
   uncertain: "uncertain",
-  untracked: "untracked",
+  untracked: "not logged",
 };
+
+const COVERAGE_COUNT: Record<
+  Exclude<DayCompletenessKind, "untracked">,
+  number
+> = {
+  fasting: 1,
+  partial: 2,
+  uncertain: 2,
+  complete: 3,
+};
+
+function formatCoverageCount(count: number): string {
+  if (count === COVERAGE_COUNT.fasting) return "Explicit fasting (0 kcal)";
+  if (count === COVERAGE_COUNT.partial) return "Partial / uncertain";
+  if (count === COVERAGE_COUNT.complete) return "Complete";
+  return "Not logged";
+}
 
 export interface LoggingCoverage {
   from: string;
   to: string;
   days: ActivityDay[];
+  dayStates: Map<string, ActivityDayState>;
   logged: number;
   complete: number;
+  fasting: number;
   status: Map<string, DayCompletenessKind | "missing">;
 }
 
 /** Twelve weeks of intake logging ending at `asOfDate`. A day counts as
- * logged when the coaching replay holds an intake total (or a fasting day). */
-function loggingCoverage(
+ * logged when the coaching replay holds an intake total (or an explicit
+ * fasting day). Unlogged/untracked days are marked `missing` so they render
+ * distinctly from explicit fasting. */
+export function loggingCoverage(
   series: readonly CoachingDailyStateOut[],
   asOfDate: string,
 ): LoggingCoverage {
@@ -43,21 +65,40 @@ function loggingCoverage(
     addDays(parsePlainDate(asOfDate), -(COVERAGE_DAYS - 1)),
   );
   const status = new Map<string, DayCompletenessKind | "missing">();
+  const dayStates = new Map<string, ActivityDayState>();
   const days: ActivityDay[] = [];
   let logged = 0;
   let complete = 0;
+  let fasting = 0;
   for (const day of series) {
     if (day.date < from || day.date > to) continue;
-    const hasIntake =
-      day.intakeKcal !== null || day.dayCompleteness === "fasting";
+    const isFasting = day.dayCompleteness === "fasting";
+    const hasIntake = day.intakeKcal !== null || isFasting;
     const kind = hasIntake ? day.dayCompleteness : "missing";
     status.set(day.date, kind);
-    if (!hasIntake) continue;
+    if (!hasIntake || kind === "untracked" || kind === "missing") {
+      dayStates.set(day.date, "missing");
+      continue;
+    }
     logged++;
-    if (kind === "complete" || kind === "fasting") complete++;
-    days.push({ date: day.date, count: 1 });
+    if (isFasting) {
+      fasting++;
+      complete++;
+      dayStates.set(day.date, "observed");
+      days.push({ date: day.date, count: COVERAGE_COUNT.fasting });
+    } else if (kind === "complete") {
+      complete++;
+      dayStates.set(day.date, "observed");
+      days.push({ date: day.date, count: COVERAGE_COUNT.complete });
+    } else if (kind === "partial") {
+      dayStates.set(day.date, "partial");
+      days.push({ date: day.date, count: COVERAGE_COUNT.partial });
+    } else {
+      dayStates.set(day.date, "estimated");
+      days.push({ date: day.date, count: COVERAGE_COUNT.uncertain });
+    }
   }
-  return { from, to, days, logged, complete, status };
+  return { from, to, days, dayStates, logged, complete, fasting, status };
 }
 
 export function LoggingCoverageCalendar({
@@ -77,16 +118,29 @@ export function LoggingCoverageCalendar({
       kind && kind !== "missing" ? COMPLETENESS_LABEL[kind] : "not logged";
     return `${formatCalendarDay(day.date, "dateShort")} · ${label}`;
   };
+  const meta = [
+    "Last 12 weeks",
+    `${formatCount(coverage.logged)} of ${formatCount(COVERAGE_DAYS)} days logged`,
+    `${formatCount(coverage.complete)} complete`,
+    coverage.fasting > 0 ? `${formatCount(coverage.fasting)} fasting` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <ActivityCalendarCard
       days={coverage.days}
+      dayStates={coverage.dayStates}
+      treatUnlistedAsMissing
+      missingLabel="Not logged"
+      weekStart={0}
       from={coverage.from}
       to={coverage.to}
       title="Meal logging coverage"
-      meta={`Last 12 weeks · ${formatCount(coverage.logged)} of ${formatCount(COVERAGE_DAYS)} days logged · ${formatCount(coverage.complete)} complete`}
+      meta={meta}
       rowsLabel="Logged days"
+      formatCount={formatCoverageCount}
       describeDay={describe}
-      footer="Coverage, not a streak. Shaded days have an intake total; hover a day for complete, partial or uncertain."
+      footer="Coverage, not a streak. Dashed outline = not logged; solid fill = logged (explicit fasting stays distinct from unlogged days); dashed border = partial or uncertain."
     />
   );
 }

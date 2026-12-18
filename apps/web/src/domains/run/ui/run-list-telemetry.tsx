@@ -39,6 +39,9 @@ function RunsTelemetry() {
     const count = all?.values[index];
     return count == null ? [] : [{ date: bucket.start, count }];
   });
+  const missingDates = buckets.flatMap((bucket, index) =>
+    all?.values[index] == null ? [bucket.start] : [],
+  );
   const hourly = health.data?.data?.runsByHour;
   const pulseMeta = health.data?.meta;
   const cached = pulseMeta?.fromCache;
@@ -132,16 +135,23 @@ function RunsTelemetry() {
               onRetry={() => void volume.refetch()}
             />
           ) : null}
-          {all && days.length === buckets.length && days.length > 0 ? (
+          {all && buckets.length > 0 ? (
             <ActivityCalendarCard
               title="Daily run volume"
               rowsLabel="Household runs created per day"
               days={days}
+              missingDates={missingDates}
+              dayStates={{ [last]: "partial" }}
+              missingLabel="No data"
+              weekStart={0}
               from={first}
               to={last}
               describeDay={({ date, count }) =>
-                `${date} · ${formatCount(count)} runs${date === last ? " · partial" : ""}`
+                missingDates.includes(date)
+                  ? `${date} · no data`
+                  : `${date} · ${formatCount(count)} runs${date === last ? " · partial" : ""}`
               }
+              footer="Household day counts by run creation date; today is partial."
             />
           ) : null}
         </div>

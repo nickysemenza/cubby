@@ -7,7 +7,11 @@ import {
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
-import { formatCurrency, formatPercent } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatPercent,
+} from "~/lib/number-format";
 import type { IngredientDataItem } from "~/lib/recipe-costing";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Visualization } from "~/ui/data-ink/visualization";
@@ -99,15 +103,23 @@ export default function RecipeCostTreemap({
     );
   }
 
-  return <Treemap data={treemapData} />;
+  return <Treemap data={treemapData} totalCost={totalCost} />;
 }
 
-function Treemap({ data }: { data: TreemapNode }) {
+function Treemap({
+  data,
+  totalCost,
+}: {
+  data: TreemapNode;
+  totalCost: number;
+}) {
   const tokens = useChartTokens();
+  const totalItems = data.children?.length ?? 0;
   const pricedItems = useMemo(
     () => (data.children ?? []).filter((node) => node.hasPrice),
     [data],
   );
+  const unpricedCount = totalItems - pricedItems.length;
 
   const option = useMemo((): EChartsCoreOption => {
     const tileFill = tokens.resolveColor("var(--chart-seq-5)");
@@ -171,10 +183,34 @@ function Treemap({ data }: { data: TreemapNode }) {
 
   return (
     <div>
+      <p className="pb-1.5 text-xs text-muted-foreground tabular-nums">
+        {formatCount(pricedItems.length)} of {formatCount(totalItems)}{" "}
+        ingredients priced · {formatCurrency(totalCost)} total
+        {unpricedCount > 0
+          ? ` · ${formatCount(unpricedCount)} unpriced excluded from tile areas`
+          : ""}
+      </p>
       <div style={{ height: 300 }}>
         <EChart
           option={option}
           ariaLabel="Recipe cost by ingredient. Unpriced ingredients are listed separately and excluded from tile areas."
+          ariaDescription={`Treemap of ${formatCount(pricedItems.length)} priced ingredients totaling ${formatCurrency(totalCost)}. Use arrow keys to step through priced ingredients by cost, or expand Ingredient costs and links below.`}
+          keyboardNavigation={
+            pricedItems.length > 0
+              ? {
+                  bucketCount: pricedItems.length,
+                  label: "Priced recipe ingredients by cost",
+                  describeBucket: (index) => {
+                    const item = pricedItems[index];
+                    if (!item) return "";
+                    const pct = formatPercent(item.percentage / 100, {
+                      maximumFractionDigits: 1,
+                    });
+                    return `${item.name}: ${formatCurrency(item.value)} (${pct})`;
+                  },
+                }
+              : undefined
+          }
         />
       </div>
       <Disclosure

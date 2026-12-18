@@ -717,7 +717,11 @@ function RunTelemetryDeckBody({
   onOpenSummary,
   fallbackRecordBody,
 }: EntityRecordProps<"run">) {
-  const data = useRunConsoleData(record, { includeTimeline: true });
+  const [streamPaused, setStreamPaused] = useState(false);
+  const data = useRunConsoleData(record, {
+    includeTimeline: true,
+    paused: streamPaused,
+  });
   const hash = useLocation({
     select: (location) => location.hash.replace(/^#/u, ""),
   });
@@ -1238,6 +1242,8 @@ function RunTelemetryDeckBody({
               <RunTelemetryCharts
                 live={live}
                 active={data.active}
+                paused={streamPaused}
+                onPausedChange={setStreamPaused}
                 clock={clock}
                 samples={samples}
                 operations={operations}
