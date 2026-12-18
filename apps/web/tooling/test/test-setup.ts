@@ -12,17 +12,13 @@ import {
   type DatabaseLease,
   leaseDatabase,
   leaseTemplateDatabase,
-  prepareTemplate,
 } from "./test-database-lease";
 import {
   fixtureMailContentDirectory,
   prepareFixtureTemplate,
-  setupFixtureRun,
-  teardownFixtureRun,
 } from "./test-fixture-template";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TestProject } from "vite-plus/test/node";
 import {
   BASE_HOME_ID,
   BASE_HOME_SHORTCODE,
@@ -83,8 +79,8 @@ async function ensureTestMailContentStorage() {
   });
 }
 
-// globalSetup runs before test.env; the owned-column guard must stay lazy so
-// it loads only after the test environment is active.
+// This file's lint scope keeps server modules lazy (see the note above
+// `seedEntity`); the guard loads once the test environment is active.
 async function ensureOwnedWriteGuard() {
   if (!ownedWriteGuardInstalled) {
     ownedWriteGuardInstalled = true;
@@ -133,16 +129,6 @@ export const TEST_HOME_SHORTCODE = BASE_HOME_SHORTCODE;
 export const TEST_ACTOR: ActorContext = buildActorContext(
   testUserId(TEST_USER_ID),
 );
-
-/**
- * Vitest `globalSetup`: prepare the template every integration file leases
- * from, and name the run that owns {@link TestDbContext.fixture} templates.
- */
-export async function setup(project: TestProject) {
-  await prepareTemplate("vitest");
-  const run = setupFixtureRun(project);
-  return () => teardownFixtureRun(run);
-}
 
 /**
  * The rows the template does not carry. `AuditLog.userId` is NOT NULL ->
@@ -578,9 +564,7 @@ const LOCK_POLL_TIMEOUT_MS = 5_000;
  * fast with a clear message instead of hanging the test.
  */
 async function waitForLockWaiter(db: Database): Promise<void> {
-  // Lazy: this module is also vitest's `globalSetup`, which runs in the main
-  // process before `test.env` applies, and `db/helpers/core` pulls in
-  // `env.ts`, whose validation would fail there.
+  // Lazy, like the other server imports here (see the note above `seedEntity`).
   // oxlint-disable-next-line no-restricted-imports -- lazy by design, see above
   const { getDb } = await import("../../src/server/db/helpers/core");
   await pollUntil(
@@ -667,8 +651,10 @@ export async function raceUniqueInsert<TWinner, TLoser>(
   }
 }
 
-// NOTE: We use dynamic imports for repo modules to avoid loading env.js
-// during vitest globalSetup phase (before test.env variables are applied)
+// NOTE: Server modules load through import(). This file was once Vitest's
+// globalSetup, which runs before test.env applies; that moved to
+// integration-global-setup.ts, but the root lint scope still restricts eager
+// server imports here.
 
 type SeedOverrides<E extends EntityKernelEntity> = Partial<
   EntityCreateInput<E>
