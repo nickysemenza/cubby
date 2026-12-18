@@ -18,6 +18,7 @@ import {
   labelledDay,
 } from "~/domains/purchase-import/server/repo/gmail/carrier-email-parsers";
 import { jsonLdSignals } from "~/domains/purchase-import/server/repo/gmail/structured-signals";
+import { printedParcelNumbers } from "~/domains/shipment/server/policy/parcel-quote";
 import {
   isUnsafeTrackingTarget,
   redactTrackingUrl,
@@ -168,14 +169,16 @@ function parseTrackingPageText(
   markdown: string,
   expectedNumbers: readonly string[],
   today: string,
+  trackingless = false,
 ): TrackingPageParcel[] | null {
   const found = statusLine(markdown);
   const expected = expectedPageDates(markdown, today);
   if (!found && !expected) return null;
-  const text = compact(markdown);
-  const numbers = expectedNumbers.filter((number) =>
-    text.includes(compact(number)),
-  );
+  const numbers = [
+    ...new Set(expectedNumbers.map(normalizeTrackingNumber)),
+  ].filter(printedParcelNumbers(markdown));
+  // Only an explicitly trackingless target can accept a numberless update.
+  if (expectedNumbers.length && !numbers.length && !trackingless) return null;
   const eventDay =
     found?.status === "delivered"
       ? labelledDay(markdown, DELIVERED_LABEL, today)
@@ -200,12 +203,13 @@ function verifiedModelParcels(
   markdown: string,
   today: string,
 ): TrackingPageParcel[] {
+  const printed = printedParcelNumbers(markdown);
   const text = compact(markdown);
   const copied = (value: string | null) =>
     !value || text.includes(compact(value));
   return output.parcels.flatMap((parcel) => {
     if (!copied(parcel.statusText) || !copied(parcel.carrierName)) return [];
-    if (parcel.trackingNumber && !copied(parcel.trackingNumber)) return [];
+    if (parcel.trackingNumber && !printed(parcel.trackingNumber)) return [];
     const day = (value: string | null) => (isDay(value) ? value : null);
     const eventDay = day(parcel.eventDate);
     return [
@@ -247,6 +251,15 @@ function markupParcels(html: string, today: string): TrackingPageParcel[] {
   );
 }
 
+// Keep the gateway and both readers on whole tokens. A cut inside a
+// longer tracking number must never make a shorter number look complete.
+function trackingExcerpt(text: string, limit: number) {
+  if (text.length <= limit) return text;
+  let end = limit;
+  while (end && text[end]!.trim() && text[end - 1]!.trim()) end--;
+  return text.slice(0, end);
+}
+
 /**
  * The gateway's semantic check for a tracking page: JSON-LD parcels or a known
  * status layout accept it; a sign-in form or a missing-order notice ends the
@@ -258,6 +271,7 @@ function judgeTrackingPage(
   expectedNumbers: readonly string[],
   today: string,
   spa: boolean,
+  trackingless: boolean,
 ): WebFetchVerdict {
   const html = document.format === "html";
   if (html && /<input[^>]+type=["']?password/iu.test(document.body))
@@ -284,7 +298,14 @@ function judgeTrackingPage(
       outcome: "auth_wall",
       reason: "asks the reader to sign in",
     };
-  if (parseTrackingPageText(document.markdown, expectedNumbers, today))
+  if (
+    parseTrackingPageText(
+      trackingExcerpt(document.markdown, MAX_MARKDOWN_CHARS),
+      expectedNumbers,
+      today,
+      trackingless,
+    )
+  )
     return { accepted: true };
   const shell = html
     ? detectJsShellOrChallenge(document.markdown, document.body)
@@ -308,6 +329,7 @@ export async function readTrackingPage(
   input: {
     url: string;
     expectedNumbers: readonly string[];
+    trackingless: boolean;
     today: string;
     /** The record the fetch serves, for the web-fetch attempt log. */
     entityType?: string | null;
@@ -351,7 +373,13 @@ export async function readTrackingPage(
             );
         },
         accept: (document) =>
-          judgeTrackingPage(document, input.expectedNumbers, input.today, spa),
+          judgeTrackingPage(
+            document,
+            input.expectedNumbers,
+            input.today,
+            spa,
+            input.trackingless,
+          ),
       },
       {
         fetchResponse: ports.fetchResponse,
@@ -406,11 +434,12 @@ export async function readTrackingPage(
         finalUrl: page.finalUrl,
       };
   }
-  const markdown = page.markdown.slice(0, MAX_MARKDOWN_CHARS);
+  const markdown = trackingExcerpt(page.markdown, MAX_MARKDOWN_CHARS);
   const parsed = parseTrackingPageText(
     markdown,
     input.expectedNumbers,
     input.today,
+    input.trackingless,
   );
   if (parsed)
     return {
@@ -427,8 +456,8 @@ export async function readTrackingPage(
       detail: "No known tracking layout.",
     };
   let output: TrackingPageExtraction;
+  const excerpt = trackingExcerpt(markdown, MODEL_MARKDOWN_CHARS);
   try {
-    const excerpt = markdown.slice(0, MODEL_MARKDOWN_CHARS);
     output = ports.extract
       ? await ports.extract(excerpt, ports.usage)
       : await runStructuredFeature(
@@ -442,7 +471,7 @@ export async function readTrackingPage(
       detail: `Model reading failed: ${getErrorMessage(error)}`,
     };
   }
-  const parcels = verifiedModelParcels(output, markdown, input.today);
+  const parcels = verifiedModelParcels(output, excerpt, input.today);
   return parcels.length
     ? {
         outcome: "read",

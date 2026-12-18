@@ -132,6 +132,11 @@ from the observed page. The number can be the parcel’s primary number or a
 saved handoff number. A quote cut inside a longer number cannot prove a match.
 If another parcel on the purchase shares the number, leave the contents open.
 
+When a saved tracking link points to a numbered parcel, its page must show
+a complete number for that parcel. Spaces between groups of digits are fine.
+Cubby checks the link and parcel again before recording an update. A delivery
+for another box leaves the linked parcel open.
+
 Before review and again under the money lock at apply time, Cubby checks
 whether another parcel claims the line or lists the product without a line
 on this purchase. Each attachment needs member approval. If one fails, other

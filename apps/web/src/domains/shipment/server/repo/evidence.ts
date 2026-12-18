@@ -110,6 +110,10 @@ import {
 } from "./evidence-intake";
 import { parcelRevision, undoShopParcelItems } from "./parcel-receipt";
 import { canonicalShipment, shipmentEvidenceRef } from "./timeline";
+import {
+  type TrackingPageBinding,
+  verifyTrackingPageBinding,
+} from "./tracking-links";
 
 export async function recordShipmentEvidence(
   db: Database,
@@ -122,6 +126,21 @@ export async function recordShipmentEvidence(
     recordShipmentEvidenceInput.parse(raw),
     actor,
     authority,
+  );
+}
+
+export async function recordTrackingPageEvidence(
+  db: Database,
+  raw: RecordShipmentEvidenceInput,
+  actor: ActorContext,
+  trackingPage: TrackingPageBinding,
+) {
+  return writeShipmentEvidence(
+    db,
+    recordShipmentEvidenceInput.parse(raw),
+    actor,
+    undefined,
+    { convergeDelivered: true, trackingPage },
   );
 }
 
@@ -194,7 +213,10 @@ async function writeShipmentEvidence(
   input: ShipmentWriterInput,
   actor: ActorContext,
   authority?: "discovery",
-  options: { convergeDelivered: boolean } = { convergeDelivered: true },
+  options: {
+    convergeDelivered: boolean;
+    trackingPage?: TrackingPageBinding;
+  } = { convergeDelivered: true },
 ) {
   await prepareShipmentEvidenceCapture(db, input, actor);
   const inCallerTransaction =
@@ -225,6 +247,12 @@ async function writeShipmentEvidence(
       tdb,
       usePerKeyLock ? [...trackingKeys] : undefined,
     );
+    if (options.trackingPage)
+      await verifyTrackingPageBinding(
+        tdb,
+        options.trackingPage,
+        input.shipments,
+      );
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
       await retainSourceCapture(tdb, input, actor, authority);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
@@ -242,7 +270,8 @@ async function writeShipmentEvidence(
       insertedObservations: 0,
       repeatedObservations: 0,
     };
-    for (const submitted of input.shipments)
+    for (const [index, submitted] of input.shipments.entries()) {
+      const count = state.shipmentIds.length;
       await processShipmentPacket(
         tdb,
         {
@@ -260,6 +289,16 @@ async function writeShipmentEvidence(
         },
         state,
       );
+      const linked = options.trackingPage?.destinations[index];
+      if (
+        linked &&
+        state.shipmentIds.length > count &&
+        state.shipmentIds[count] !== linked.shortcode
+      )
+        return constraintViolation(
+          "The tracking page resolved to a different parcel.",
+        );
+    }
     // Keep one receipt per affected parcel inside the evidence transaction.
     // Repeated sightings only refresh timestamps and add no new revision.
     await logAuditEntries(

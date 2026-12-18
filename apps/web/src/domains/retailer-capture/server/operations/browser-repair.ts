@@ -123,6 +123,7 @@ import {
   loadRunScopeByShortcode,
   scheduleCoordinatorExecution,
 } from "~/domains/run/server/repo/run-control";
+import { quotesParcelNumber } from "~/domains/shipment/server/policy/parcel-quote";
 import {
   applyReviewedParcelLine,
   validateParcelLines,
@@ -185,7 +186,6 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
-import { quotesParcelNumber } from "../policy/parcel-quote";
 import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";

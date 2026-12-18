@@ -9,6 +9,7 @@ import type {
   ShipmentTrackingLinkStatus,
   ShipmentTrackingPortalKind,
 } from "@cubby/schemas/shipment-evidence";
+import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
 import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
 
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
@@ -27,6 +28,7 @@ import {
   shipmentTrackingRegistration,
 } from "~/server/db/schema";
 import { sqlEnumList } from "~/server/db/sql-enum";
+import { constraintViolation } from "~/server/errors/app-error";
 
 import {
   redactTrackingUrl,
@@ -262,10 +264,7 @@ export async function trackingLinkOwnerUser(
 /** Records one check and schedules the next, closing the link when terminal. */
 export async function recordTrackingLinkCheck(
   db: Database,
-  link: Pick<
-    TrackingLinkRow,
-    "id" | "attemptCount" | "expiresAt" | "lastOutcome"
-  >,
+  link: TrackingLinkRow,
   check: {
     outcome: ShipmentTrackingLinkOutcome;
     delivered: boolean;
@@ -303,21 +302,23 @@ export async function recordTrackingLinkCheck(
       }),
       updatedAt: now,
     })
-    .where(eq(shipmentTrackingLink.id, link.id))
+    .where(sameLink(link))
     .returning();
   return row ?? null;
 }
 
-/** Known tracking numbers for a link: its Shipment's, else its Purchase's. */
+/** Read the target and purchase siblings to distinguish shared pages. */
 export async function trackingLinkNumbers(
   db: Database,
   link: Pick<TrackingLinkRow, "shipmentId" | "purchaseId">,
-): Promise<{ id: string; shortcode: string; trackingNumber: string | null }[]> {
+) {
   if (!link.shipmentId && !link.purchaseId) return [];
   return getDb(db)
     .select({
       id: shipment.id,
       shortcode: shipment.shortcode,
+      purchaseId: shipment.purchaseId,
+      extraTrackingNumbers: shipment.extraTrackingNumbers,
       trackingNumber: shipment.trackingNumber,
     })
     .from(shipment)
@@ -327,11 +328,112 @@ export async function trackingLinkNumbers(
           link.shipmentId ? eq(shipment.id, link.shipmentId) : undefined,
           link.purchaseId
             ? eq(shipment.purchaseId, link.purchaseId)
-            : undefined,
+            : link.shipmentId
+              ? sql`${shipment.purchaseId} = (select s."purchaseId" from "Shipment" s where s.id = ${link.shipmentId}::uuid and ${notDeleted("s")})`
+              : undefined,
         ),
         notDeleted(shipment),
       ),
     );
+}
+
+type LinkedShipment = Awaited<ReturnType<typeof trackingLinkNumbers>>[number];
+
+export function trackingReferences(row: LinkedShipment) {
+  return [
+    row.trackingNumber,
+    ...row.extraTrackingNumbers.map((ref) => ref.trackingNumber),
+  ].filter((number): number is string => !!number);
+}
+
+export function pageParcelTarget(
+  known: LinkedShipment[],
+  target: LinkedShipment,
+  parcel: { trackingNumber: string | null },
+) {
+  if (!parcel.trackingNumber)
+    return trackingReferences(target).length ? null : target;
+  const key = shipmentTrackingIdentityNumber(parcel.trackingNumber);
+  const matches = known.filter((row) =>
+    trackingReferences(row).some(
+      (number) => shipmentTrackingIdentityNumber(number) === key,
+    ),
+  );
+  return matches.length === 1 && matches[0]!.purchaseId === target.purchaseId
+    ? matches[0]!
+    : null;
+}
+
+export async function trackingLinkScope(db: Database, link: TrackingLinkRow) {
+  const anchor =
+    link.emailId && (!link.shipmentId || !link.purchaseId)
+      ? await emailShipmentAnchor(db, link.emailId)
+      : { shipmentId: null, purchaseId: null };
+  return {
+    shipmentId:
+      link.shipmentId ??
+      (anchor.shipmentId ? parseEntityId("shipment", anchor.shipmentId) : null),
+    purchaseId:
+      link.purchaseId ??
+      (anchor.purchaseId ? parseEntityId("purchase", anchor.purchaseId) : null),
+  };
+}
+
+export type TrackingPageBinding = {
+  link: TrackingLinkRow;
+  scope: Pick<TrackingLinkRow, "shipmentId" | "purchaseId">;
+  target: LinkedShipment | null;
+  destinations: (LinkedShipment | null)[];
+};
+
+function sameLink(link: TrackingLinkRow) {
+  return and(
+    eq(shipmentTrackingLink.id, link.id),
+    eq(shipmentTrackingLink.url, link.url),
+    eq(shipmentTrackingLink.attemptCount, link.attemptCount),
+    eq(shipmentTrackingLink.status, "active"),
+    sql`${shipmentTrackingLink.shipmentId} is not distinct from ${link.shipmentId}::uuid`,
+    sql`${shipmentTrackingLink.purchaseId} is not distinct from ${link.purchaseId}::uuid`,
+    sql`${shipmentTrackingLink.emailId} is not distinct from ${link.emailId}::uuid`,
+  );
+}
+
+// The external read can outlive a correction. Recheck inside the existing
+// shipment write lock, before retaining a page or publishing observations.
+export async function verifyTrackingPageBinding(
+  db: Database,
+  { link, scope, target, destinations }: TrackingPageBinding,
+  packets: readonly { trackingNumber: string | null }[],
+) {
+  const [current] = await getDb(db)
+    .select({ id: shipmentTrackingLink.id })
+    .from(shipmentTrackingLink)
+    .where(sameLink(link))
+    .for("update");
+  if (!current)
+    return constraintViolation("The tracking link changed during the read.");
+  const liveScope = await trackingLinkScope(db, link);
+  if (
+    liveScope.shipmentId !== scope.shipmentId ||
+    liveScope.purchaseId !== scope.purchaseId
+  )
+    return constraintViolation("The source email changed during the read.");
+  if (!target) return;
+  const known = await trackingLinkNumbers(db, {
+    shipmentId: target.id,
+    purchaseId: target.purchaseId,
+  });
+  const live = known.find((row) => row.id === target.id);
+  if (
+    !live ||
+    live.purchaseId !== target.purchaseId ||
+    !packets.every(
+      (packet, i) =>
+        destinations[i] &&
+        pageParcelTarget(known, live, packet)?.id === destinations[i]?.id,
+    )
+  )
+    return constraintViolation("The linked parcel changed during the read.");
 }
 
 /**
