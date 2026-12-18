@@ -45,13 +45,14 @@ env:
 jobs:
   plan:
     name: Select checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     outputs:
       # Manual runs start every filtered lane.
+      wasm: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && steps.filter.outputs.wasm == 'true' }}
       rust: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.rust == 'true' }}
       chrome: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.chrome == 'true' }}
-      apple: &run-apple ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
+      apple: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && steps.filter.outputs.apple == 'true') }}
       purchase: ${{ inputs.purchase-import || steps.filter.outputs.purchase == 'true' }}
     steps:
       # A push diffs against its `before` commit with git; a pull request
@@ -63,6 +64,20 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
+            wasm:
+              - 'crates/recipebridge/**'
+              - 'crates/cubby-media/**'
+              - 'crates/cubby-html/**'
+              - 'crates/cubby-capture/**'
+              - 'crates/cookbook-wasm/**'
+              - 'Cargo.{toml,lock}'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'vite.config.ts'
+              - 'tools/{ensure,wasm,rust-fingerprint}.ts'
+              - 'tools/lib/{tree-digest,artifact-stamp}.ts'
+              - 'packages/wasm/*.{js,json}'
+              - '.github/actions/setup-node-with-deps/**'
             apple:
               - 'apps/apple/**'
               - '.github/actions/setup-apple/**'
@@ -109,21 +124,59 @@ jobs:
               - 'apps/web/src/server/mcp/purchase-agent-protocol.ts'
               - '.agents/skills/purchase-import/**'
               - 'packages/schemas/src/purchase*'
-      - if: *run-apple
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - if: *run-apple
-        uses: ./.github/actions/setup-node-with-deps
+
+  # Compile changed WASM modules once on x86_64 Linux so downstream jobs
+  # restore them from Vite Task remote cache instead of compiling in parallel.
+  wasm:
+    name: Build WASM modules
+    needs: plan
+    if: needs.plan.outputs.wasm == 'true'
+    permissions: &cache-writer
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VP_REMOTE_CACHE: &publish-cache ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'read-write' || inputs.fresh && 'off' || 'read' }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-node-with-deps
+        with:
+          workspace-filter: "cubby"
+          ignore-scripts: "true"
+          wasm: toolchain
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: ". -> target"
+          prefix-key: wasm-v1
+          key: ${{ hashFiles('Cargo.toml') }}
+          cache-bin: false
+          cache-on-failure: false
+      - run: pnpm exec vp run modules
+
+  apple-inputs:
+    name: Generate Apple inputs
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    permissions: *cache-writer
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VP_REMOTE_CACHE: *publish-cache
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
           wasm: toolchain
       - name: Generate Apple inputs
         id: generated
-        if: *run-apple
         run: |
           pnpm exec vp run contracts && pnpm run safari-extension
           node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Upload Apple generated inputs
-        if: *run-apple
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apple-generated
@@ -135,14 +188,14 @@ jobs:
             apps/apple/App/SafariExtension/dist
 
   validation:
-    permissions: &cache-writer
-      contents: read
-      id-token: write
+    needs: wasm
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
+    permissions: *cache-writer
     name: Validation and docs
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      VP_REMOTE_CACHE: &publish-cache ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'read-write' || inputs.fresh && 'off' || 'read' }}
+      VP_REMOTE_CACHE: *publish-cache
       NODE_OPTIONS: "--max-old-space-size=4096"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -184,6 +237,8 @@ jobs:
 
   # test-services.ts starts isolated PostgreSQL only for commands that run.
   vitest:
+    needs: wasm
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     permissions: *cache-writer
     name: Vitest (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
@@ -228,14 +283,15 @@ jobs:
           retention-days: 7
       # Keeps its own result even after the shard's tests fail.
       - name: Database schema check
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.shard == 3 }}
         run: pnpm --dir apps/web db:check
 
   # Warm the Worker cache once on trusted PRs. Main usually restores the
   # PR build. Every shard can still build on a miss, including on forks.
   worker:
     name: Build Playwright Worker
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: wasm
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions: *cache-writer
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -253,8 +309,8 @@ jobs:
 
   playwright:
     name: Playwright (${{ matrix.shard }}/4)
-    needs: worker
-    if: ${{ !cancelled() && (needs.worker.result == 'success' || needs.worker.result == 'skipped') }}
+    needs: [wasm, worker]
+    if: ${{ !cancelled() && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') && (needs.worker.result == 'success' || needs.worker.result == 'skipped') }}
     permissions: *cache-writer
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -289,8 +345,8 @@ jobs:
     env:
       VP_REMOTE_CACHE: *publish-cache
     name: Chrome capture (${{ matrix.shard }}/3)
-    needs: plan
-    if: needs.plan.outputs.chrome == 'true'
+    needs: [plan, wasm]
+    if: ${{ !cancelled() && needs.plan.outputs.chrome == 'true' && (needs.wasm.result == 'success' || needs.wasm.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -346,8 +402,8 @@ jobs:
   # extensions and test targets on the same runner.
   apple:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Apple (host tests and simulator build)' || 'Apple (host tests)' }}
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' }}
+    needs: [plan, apple-inputs]
+    if: ${{ !cancelled() && needs.plan.outputs.apple == 'true' && needs.apple-inputs.result == 'success' }}
     permissions:
       contents: read
       actions: write
@@ -402,7 +458,18 @@ jobs:
   # Manual diagnostics never satisfy the PR merge check.
   ci-passed:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual CI diagnostics' || 'CI passed' }}
-    needs: [plan, validation, vitest, playwright, rust, apple, chrome]
+    needs:
+      [
+        plan,
+        wasm,
+        apple-inputs,
+        validation,
+        vitest,
+        playwright,
+        rust,
+        apple,
+        chrome,
+      ]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -411,8 +478,10 @@ jobs:
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: >-
+            ${{ needs.plan.outputs.wasm != 'true' && 'wasm,' || '' }}
             ${{ needs.plan.outputs.chrome != 'true' && 'chrome,' || '' }}
             ${{ needs.plan.outputs.rust != 'true' && 'rust,' || '' }}
+            ${{ needs.plan.outputs.apple == 'false' && 'apple-inputs,' || '' }}
             ${{ needs.plan.outputs.apple == 'false' && 'apple,' || '' }}
 
   # Informative only, outside `CI passed` and allowed to fail: the purchase

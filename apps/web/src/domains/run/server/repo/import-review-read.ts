@@ -138,8 +138,7 @@ export const importReviewHistory = importReviewRows(
 export const openImportReviewSql = (row: typeof importReviewGap) =>
   sql`(${row.active} AND ${withinReviewDeadline(row.expiresAt)})`;
 
-export const findingHasExpired = (expiresAt: Date | string | null): boolean =>
-  expiresAt !== null && new Date(expiresAt).getTime() <= Date.now();
+export { findingHasExpired } from "./import-review-expiry";
 
 export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
   (${runId}) IN (SELECT ${importReviewGap.runId} FROM ${importReviewGap}

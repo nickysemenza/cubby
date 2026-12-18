@@ -19,14 +19,10 @@ import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 
 import {
   CALENDAR_KINDS_FILTER,
+  calendarFilterKey,
   calendarKinds,
   entityCalendarKinds,
 } from "./calendar-search";
-
-export const calendarFilterKey = (
-  kind: EntityCalendarSourceKind,
-  key: string,
-) => `${kind}.${key}`;
 
 export function calendarEntityFilterSpecs(
   queryClient: QueryClient,
