@@ -1370,7 +1370,11 @@ export function PlotRelationshipView({
             variant="ghost"
             aria-label="Swap X and Y series"
             onClick={() =>
-              updateState({ xSeriesId: ySeries.id, ySeriesId: xSeries.id })
+              updateState({
+                xSeriesId: ySeries.id,
+                ySeriesId: xSeries.id,
+                lag: lag === 0 ? 0 : -lag,
+              })
             }
           >
             Swap

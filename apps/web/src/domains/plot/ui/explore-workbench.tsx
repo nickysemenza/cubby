@@ -78,7 +78,6 @@ import {
   evaluatePanelFilters,
   formatMetricMeta,
   getSeriesDimensions,
-  metricDateBasis,
   panelDisplayTitle,
   panelFromPreset,
   parseExploreSearch,
@@ -177,6 +176,13 @@ export function ExploreWorkbench(props: ExploreWorkbenchProps) {
   if (!catalog.data) return <Skeleton className="h-64 w-full" />;
   return <ResolvedWorkbench {...props} catalog={catalog.data} />;
 }
+function panelIsUnbounded(
+  all: boolean,
+  resolution: ReturnType<typeof evaluatePanelFilters>,
+) {
+  return all && !resolution.appliedFilters.some((filter) => filter.dateSpan);
+}
+
 function ResolvedWorkbench({
   search,
   onSearchChange,
@@ -350,7 +356,7 @@ function ResolvedWorkbench({
     queries: deskState.panels.map((panel, idx) => {
       const res = panelResolutions[idx]!;
       const panelGranularity = panel.granularity ?? deskState.granularity;
-      const panelCompare = isAllTime
+      const panelCompare = panelIsUnbounded(isAllTime, res)
         ? "none"
         : (panel.compare ?? deskState.compare);
       return {
@@ -359,7 +365,7 @@ function ResolvedWorkbench({
           dateTo: res.effectiveDateTo,
           granularity: panelGranularity,
           compare: panelCompare,
-          trimLeadingEmpty: isAllTime || undefined,
+          trimLeadingEmpty: panelIsUnbounded(isAllTime, res) || undefined,
           series: res.effectiveSeries,
           formulas: panel.formulas,
         }),
@@ -392,7 +398,8 @@ function ResolvedWorkbench({
       requests: activeResolution.effectiveSeries,
     });
   const activeGranularity = activePanel.granularity ?? deskState.granularity;
-  const activeCompare = isAllTime
+  const activeUnbounded = panelIsUnbounded(isAllTime, activeResolution);
+  const activeCompare = activeUnbounded
     ? "none"
     : (activePanel.compare ?? deskState.compare);
 
@@ -402,8 +409,9 @@ function ResolvedWorkbench({
     [activePanel.series, metricById],
   );
   const compareCompat = useMemo(
-    () => compatibleCompareModes(activePanel.series, isAllTime, metricById),
-    [activePanel.series, isAllTime, metricById],
+    () =>
+      compatibleCompareModes(activePanel.series, activeUnbounded, metricById),
+    [activePanel.series, activeUnbounded, metricById],
   );
 
   const donutReason = useMemo(() => {
@@ -763,12 +771,6 @@ function ResolvedWorkbench({
     });
   }, []);
 
-  // Shared cursor periods from primary panel for linked hover/scrubbing.
-  const sharedPeriods = useMemo(
-    () => (panelQueries[0]?.data?.buckets ?? []).map((b) => b.key),
-    [panelQueries],
-  );
-
   // Slot contexts for ROOT extensions.
   const formulaSlotCtx = useMemo(
     () => ({
@@ -907,18 +909,6 @@ function ResolvedWorkbench({
     );
 
     const localPeriods = query.data?.buckets.map((b) => b.key) ?? [];
-    const dateBases = new Set(
-      [
-        ...res.effectiveSeries,
-        ...(panelResolutions[0]?.effectiveSeries ?? []),
-      ].map((item) => metricDateBasis(item.metric)),
-    );
-    const sharedAxis =
-      (index === 0 || dateBases.size === 1) &&
-      localPeriods.length === sharedPeriods.length &&
-      localPeriods.every((key, i) => key === sharedPeriods[i]) &&
-      panelGranularity ===
-        (deskState.panels[0]?.granularity ?? deskState.granularity);
     const canvasProps: PlotCanvasProps | null = query.data
       ? {
           data: query.data,
@@ -949,19 +939,23 @@ function ResolvedWorkbench({
                     (candidate) => candidate.id === value,
                   );
                   if (!member) return;
-                  updatePanelAt(index, (p) => ({
-                    ...p,
-                    presetId: undefined,
-                    starterId: undefined,
-                    series: p.series.map((req, i) =>
-                      requestIds.includes(req.seriesKey ?? "s" + i)
-                        ? {
-                            ...req,
-                            filters: { ...req.filters, member: member.id },
-                          }
-                        : req,
-                    ),
-                  }));
+                  updatePanelAt(
+                    index,
+                    (p) => ({
+                      ...p,
+                      presetId: undefined,
+                      starterId: undefined,
+                      series: p.series.map((req, i) =>
+                        requestIds.includes(req.seriesKey ?? "s" + i)
+                          ? {
+                              ...req,
+                              filters: { ...req.filters, member: member.id },
+                            }
+                          : req,
+                      ),
+                    }),
+                    { from: analyticsWindow.storedFrom, to: dateTo },
+                  );
                 },
             requests: panelResolutions[index]!.effectiveSeries,
           },
@@ -1048,13 +1042,9 @@ function ResolvedWorkbench({
                 ))}
               </Row>
             ) : null}
-            {sharedAxis ? (
-              chart
-            ) : (
-              <SeriesCursorProvider periods={localPeriods}>
-                {chart}
-              </SeriesCursorProvider>
-            )}
+            <SeriesCursorProvider periods={localPeriods}>
+              {chart}
+            </SeriesCursorProvider>
           </Stack>
         ) : null}
       </section>
@@ -1617,26 +1607,24 @@ function ResolvedWorkbench({
           />
 
           <div className="min-w-0 flex-1 space-y-3">
-            <SeriesCursorProvider periods={sharedPeriods}>
-              {deskState.deskLayout === "focus" ? (
-                renderPanelCard(deskState.panels[0]!, 0)
-              ) : deskState.deskLayout === "pair" ? (
+            {deskState.deskLayout === "focus" ? (
+              renderPanelCard(deskState.panels[0]!, 0)
+            ) : deskState.deskLayout === "pair" ? (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {deskState.panels
+                  .slice(0, 2)
+                  .map((p, i) => renderPanelCard(p, i))}
+              </div>
+            ) : (
+              <Stack gap="sm">
+                {renderPanelCard(deskState.panels[0]!, 0)}
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                   {deskState.panels
-                    .slice(0, 2)
-                    .map((p, i) => renderPanelCard(p, i))}
+                    .slice(1, 3)
+                    .map((p, i) => renderPanelCard(p, i + 1))}
                 </div>
-              ) : (
-                <Stack gap="sm">
-                  {renderPanelCard(deskState.panels[0]!, 0)}
-                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                    {deskState.panels
-                      .slice(1, 3)
-                      .map((p, i) => renderPanelCard(p, i + 1))}
-                  </div>
-                </Stack>
-              )}
-            </SeriesCursorProvider>
+              </Stack>
+            )}
 
             {/* One synchronized inspector below */}
             {deskState.shippingRows && (
@@ -1719,7 +1707,7 @@ function ResolvedWorkbench({
                         compare: activeCompare,
                         series: activeResolution.effectiveSeries,
                         formulas: activePanel.formulas,
-                        trimLeadingEmpty: isAllTime || undefined,
+                        trimLeadingEmpty: activeUnbounded || undefined,
                       }}
                       data={activePanelData}
                       inspect={inspectActive}

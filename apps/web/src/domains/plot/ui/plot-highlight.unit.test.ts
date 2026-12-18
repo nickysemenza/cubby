@@ -4,6 +4,7 @@ import type {
   PlotSeriesOut,
   PlotSeriesRequest,
 } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { TEST_CHART_TOKENS } from "~/ui/data-ink/chart-tokens.fixtures";
@@ -761,4 +762,39 @@ describe("resolvePlotHighlight", () => {
       { seriesId: "t0:all", dataIndex: 1 },
     ]);
   });
+});
+
+it("does not highlight a status for a different carrier", () => {
+  const a = makeSeries({
+    id: "a",
+    requestId: "s0",
+    metric: "shipment.count",
+    breakdownKey: "delivered",
+    path: [
+      { dimension: "shipmentStatus", key: "delivered", label: "Delivered" },
+    ],
+  });
+  const b = { ...a, id: "b", requestId: "s1" };
+  const filters = { carrier: testShortcode("vendor", "first") };
+  const result = resolvePlotHighlight({
+    highlight: makeHighlight({
+      series: a,
+      sourceScope: { requestId: "s0", metric: "shipment.count", filters },
+    }),
+    data: makePlotData([a, b]),
+    plotted: [a, b],
+    layout: "breakdown",
+    breakdownMode: "amount",
+    requests: [
+      { metric: "shipment.count", groupBy: "shipmentStatus", filters },
+      {
+        metric: "shipment.count",
+        groupBy: "shipmentStatus",
+        filters: { carrier: testShortcode("vendor", "second") },
+      },
+    ],
+  });
+  expect(
+    result.matches.filter((m) => m.seriesMatched).map((m) => m.series.id),
+  ).toEqual(["a"]);
 });

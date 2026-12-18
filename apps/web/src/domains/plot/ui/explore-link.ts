@@ -1128,7 +1128,7 @@ function parsePanelsParam(
       if (!matchedStarter && rawPanel.presetId && !matchedPreset) {
         repairs.push({
           code: "unknown_preset",
-          message: `Starter "${rawPanel.presetId}" was not found; restored default measures.`,
+          message: `Starter "${rawPanel.presetId}" was not found. Check the panel measurements.`,
         });
       }
 
@@ -1144,21 +1144,16 @@ function parsePanelsParam(
         series: repairedSeries,
         droppedRequestIds,
         unauthorizedRequestIds,
-        droppedInvalidFilterCount,
       } = repairSeriesList(rawSeriesInput, metricById, repairs, options);
 
-      const fallbackPreset = matchedPreset ?? presets[0];
-      // Do not fall back to unrestricted preset/default series when `series`
-      // was explicitly supplied or rejected due to invalid linked filters.
-      const series =
-        repairedSeries.length > 0
-          ? repairedSeries
-          : rawPanel.series !== undefined || droppedInvalidFilterCount > 0
-            ? []
-            : assignStableSeriesKeys(
-                fallbackPreset?.series.map(cloneSeriesRequest) ??
-                  DEFAULT_SERIES.map(cloneSeriesRequest),
-              );
+      const series = repairedSeries;
+      if (!rawSeriesInput.length) {
+        repairs.push({
+          code: "invalid_panels_param",
+          message:
+            "A linked panel has no valid measurements. Choose measures to resume.",
+        });
+      }
 
       const rawFormulasInput =
         rawPanel.formulas !== undefined

@@ -1947,3 +1947,20 @@ describe("scope after unrelated desk edits", () => {
     ).toBeUndefined();
   });
 });
+
+it("never fills an incomplete linked panel with default spending", () => {
+  for (const panel of [
+    { id: "p1", title: "Shipping" },
+    { id: "p1", presetId: "not-a-preset" },
+  ]) {
+    const state = parseExploreSearch(
+      { v: 2, panels: JSON.stringify([panel]) },
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(state.panels[0]?.series).toEqual([]);
+    expect(
+      state.repairs.some((item) => item.code === "invalid_panels_param"),
+    ).toBe(true);
+  }
+});
