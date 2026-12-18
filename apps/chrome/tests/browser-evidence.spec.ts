@@ -2211,3 +2211,92 @@ test("scheduled poll drains multiple automatic parcels before recording lastTrac
     await harness.cleanup();
   }
 });
+
+test("scheduled poll skips lastTracking cooldown when server reports busy null claim", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+
+    const page = await connect(harness);
+    await expect
+      .poll(() => harness.mock.callsTo("commands/next").length)
+      .toBeGreaterThan(0);
+
+    const grantId = harness.mock.config.grant.id;
+    const lastTrackingKey = `lastTracking:${grantId}`;
+    const readLastTracking = () =>
+      harness.worker.evaluate(
+        async (key) => (await chrome.storage.local.get(key))[key],
+        lastTrackingKey,
+      );
+
+    await page.locator("#tracking-sites summary").click();
+    await page.getByRole("checkbox", { name: "USPS" }).check();
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(
+          async (key) => (await chrome.storage.local.get(key))[key],
+          `parcelReview:${grantId}`,
+        ),
+      )
+      .toEqual(expect.arrayContaining(["usps"]));
+    await page.close();
+    expect(await readLastTracking()).toBeUndefined();
+
+    let busy = true;
+    const claimRequests: Array<{
+      pendingOnly: boolean;
+      carriers: string[] | undefined;
+      busy: boolean;
+    }> = [];
+    harness.mock.setEvidence((request) => {
+      if (request.action !== "claim")
+        throw new Error(`Unexpected evidence action: ${request.action}`);
+      const isBusy = busy;
+      claimRequests.push({
+        pendingOnly: request.pendingOnly === true,
+        carriers: request.carriers,
+        busy: isBusy,
+      });
+      return {
+        action: "claim",
+        version: 1,
+        claim: null,
+        ...(isBusy && { busy: true as const }),
+      };
+    });
+
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => claimRequests.length).toBe(1);
+    expect(claimRequests[0]).toEqual({
+      pendingOnly: false,
+      carriers: ["usps"],
+      busy: true,
+    });
+    expect(await readLastTracking()).toBeUndefined();
+
+    busy = false;
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => claimRequests.length).toBe(2);
+    await expect.poll(readLastTracking).toEqual(expect.any(Number));
+    const recordedAt = await readLastTracking();
+    expect(claimRequests[1]).toEqual({
+      pendingOnly: false,
+      carriers: ["usps"],
+      busy: false,
+    });
+
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => claimRequests.length).toBe(3);
+    expect(claimRequests[2]).toEqual({
+      pendingOnly: true,
+      carriers: ["usps"],
+      busy: false,
+    });
+    expect(await readLastTracking()).toBe(recordedAt);
+  } finally {
+    await harness.cleanup();
+  }
+});

@@ -190,7 +190,8 @@ or order after each verified result. It requests pending pages first when
 an order spans several pages. Each scheduled poll handles up to five commands.
 If it reaches that limit, the next scheduled poll can continue. The 15-minute
 discovery interval starts when Cubby reports no more eligible work and no
-other local check is running.
+other local check is running. If Cubby skipped a site or account because a
+previous check still holds its lease, Capture tries again on the next poll.
 
 **Check now** asks for eligible work. It can return **No new check started**
 when nothing is available. When a carrier pauses tracking, the Capture

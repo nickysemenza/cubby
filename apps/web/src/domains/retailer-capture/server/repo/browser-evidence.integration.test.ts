@@ -723,10 +723,12 @@ describe("browser evidence acquisition", () => {
     await order(account.id, "SO-102");
     // Its format must not redirect this order to a different store.
     await order(second.id, orderNumber);
-    expect(await send(poll)).toMatchObject({
+    const secondClaim = await send(poll);
+    expect(secondClaim).toMatchObject({
       claim: { target: { ...profiles[1], orderNumber } },
     });
-    expect(await send(poll)).toMatchObject({ claim: null });
+    expect(secondClaim).not.toHaveProperty("busy");
+    expect(await send(poll)).toMatchObject({ claim: null, busy: true });
   });
 
   it("leases only one job per scope across overlapping polls", async () => {
@@ -1855,5 +1857,82 @@ describe("browser evidence acquisition", () => {
     });
     expect(await repositoryQueries(db).select().from(purchase)).toHaveLength(1);
     expect(await repositoryQueries(db).select().from(expense)).toHaveLength(0);
+  });
+
+  it("marks null discovery claims busy only when an eligible scope has an active lease", async () => {
+    const { db, vendor, account, send, now } = await setup();
+    const buy = await insert(db, "purchase", {
+      displayLabel: "Fixture order",
+      date: householdLocalDate(),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+    });
+    const carrier = await insert(db, "vendor", { name: "UPS" });
+    await parcelFixture(db, buy, carrier)(["1Z0000000000000001"], false);
+
+    const leased = await send({ action: "claim", version, carriers: ["ups"] });
+    if (leased.action !== "claim" || !leased.claim)
+      throw new Error("Expected carrier claim");
+    expect(leased).not.toHaveProperty("busy");
+
+    expect(
+      await send({ action: "claim", version, carriers: ["ups"] }),
+    ).toMatchObject({ claim: null, busy: true });
+    expect(
+      await send({ action: "claim", version, carriers: ["ups", "usps"] }),
+    ).toMatchObject({ claim: null, busy: true });
+
+    const otherScope = await send({
+      action: "claim",
+      version,
+      carriers: ["usps"],
+    });
+    expect(otherScope).toMatchObject({ claim: null });
+    expect(otherScope).not.toHaveProperty("busy");
+
+    const pendingOnly = await send({
+      action: "claim",
+      version,
+      pendingOnly: true,
+      carriers: ["ups"],
+    });
+    expect(pendingOnly).toMatchObject({ claim: null });
+    expect(pendingOnly).not.toHaveProperty("busy");
+
+    // Transient retry backoff clears leaseUntil, so the scope is no longer busy.
+    expect(
+      await send({
+        action: "report",
+        version,
+        run: leased.claim.run,
+        lease: leased.claim.lease,
+        result: { kind: "refused", reason: "timeout" },
+      }),
+    ).toMatchObject({ accepted: true });
+    const waitingRetry = await send({
+      action: "claim",
+      version,
+      carriers: ["ups"],
+    });
+    expect(waitingRetry).toMatchObject({ claim: null });
+    expect(waitingRetry).not.toHaveProperty("busy");
+
+    // A cancelled or completed run also leaves the scope idle.
+    const later = new Date(now.getTime() + 6 * 60_000);
+    const retried = await send(
+      { action: "claim", version, carriers: ["ups"] },
+      later,
+    );
+    if (retried.action !== "claim" || !retried.claim)
+      throw new Error("Expected retried carrier claim");
+    expect(
+      await send({ action: "cancel", version, run: retried.claim.run }, later),
+    ).toMatchObject({ accepted: true });
+    const idle = await send(
+      { action: "claim", version, carriers: ["ups"] },
+      later,
+    );
+    expect(idle).toMatchObject({ claim: null });
+    expect(idle).not.toHaveProperty("busy");
   });
 });

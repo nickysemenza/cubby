@@ -3180,12 +3180,13 @@ export async function runAgentCommands(
           const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
           if (!evidence.success || evidence.data.action !== "claim") return;
           const claim = evidence.data.claim;
-          // The server returns one lease at a time. A concurrent poll may see
-          // an empty queue while a busy site's next parcel is still hidden.
+          // The server returns one lease at a time. A concurrent poll or an
+          // outstanding server lease may hide a busy site's next item.
           if (
             discover &&
             !selectedEvidence &&
             !claim &&
+            !evidence.data.busy &&
             busyEvidenceSlots.size === 1
           )
             await chrome.storage.local.set({ [lastKey]: Date.now() });
