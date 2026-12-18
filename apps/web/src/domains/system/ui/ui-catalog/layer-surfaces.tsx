@@ -50,8 +50,10 @@ import {
   Well,
 } from "~/ui/surfaces/sunroom";
 import { Toolbar } from "~/ui/surfaces/toolbar";
-import { AccountPlaceholder } from "~/ui/surfaces/user-avatar-dropdown";
-import { UserAvatarMenu } from "~/ui/surfaces/user-avatar-dropdown-content";
+import {
+  AccountPlaceholder,
+  UserAvatarMenu,
+} from "~/ui/surfaces/user-avatar-dropdown";
 
 import { useFixture } from "./sandbox-context";
 import {

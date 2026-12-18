@@ -212,10 +212,6 @@ const SPECIMEN_SPECS = {
       "user-avatar-dropdown",
       undefined,
       {
-        files: [
-          "ui/surfaces/user-avatar-dropdown.tsx",
-          "ui/surfaces/user-avatar-dropdown-content.tsx",
-        ],
         note: "The account menu uses sample data and shows the selected action here.",
       },
     ],
