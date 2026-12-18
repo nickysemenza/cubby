@@ -309,7 +309,7 @@ describe("consolidated household ledger", () => {
     await expect(
       updateLedgerTransfer(
         ctx.db,
-        transfer.output!.id,
+        transfer.output.id,
         {
           evidenceTransactionIds: [
             parseShortcodeFor("financialTransaction", inflow.shortcode),
@@ -359,7 +359,7 @@ describe("consolidated household ledger", () => {
       ]),
     ).rejects.toThrow("cannot be deleted until the transfer releases it");
     await deleteThroughKernel(ctx.db, ctx.actor, "ledgerTransfer", [
-      transfer.output!.id,
+      transfer.output.id,
     ]);
     const [cleared] = await unwrapDb(ctx.db)
       .select({ id: financialTransaction.id })
@@ -519,13 +519,13 @@ describe("consolidated household ledger", () => {
     const [repointed] = await unwrapDb(ctx.db)
       .select({ fromPartyId: ledgerTransfer.fromPartyId })
       .from(ledgerTransfer)
-      .where(eq(ledgerTransfer.shortcode, transfer.output!.id));
+      .where(eq(ledgerTransfer.shortcode, transfer.output.id));
     expect(repointed?.fromPartyId).toBe(keep.entityId);
 
     const [inbound] = await unwrapDb(ctx.db)
       .select({ toPartyId: ledgerTransfer.toPartyId })
       .from(ledgerTransfer)
-      .where(eq(ledgerTransfer.shortcode, inboundTransfer.output!.id));
+      .where(eq(ledgerTransfer.shortcode, inboundTransfer.output.id));
     expect(inbound?.toPartyId).toBe(keep.entityId);
 
     const [account] = await unwrapDb(ctx.db)

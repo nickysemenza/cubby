@@ -144,7 +144,7 @@ describe("Mail import settlement", () => {
         })),
       }),
     });
-    const runId = owner.id as RunId;
+    const runId = owner.id;
     const actor: ActorContext = { ...ctx.actor, runId };
     if (openFinding)
       await publishImportReview(ctx.db, {

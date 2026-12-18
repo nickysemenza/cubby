@@ -139,91 +139,82 @@ export async function processMessageIntakeJob(
   const content = receipt.pendingContent;
   const now = deps.now?.() ?? new Date();
   const kind = classifyMessage(content).kind;
-  try {
-    if (kind === "receipt") {
-      const outcome = await importToastReceipt(
-        db,
-        {
-          userId: receipt.userId,
-          ledgerPartyId: receipt.ledgerPartyId,
-          externalKey: receipt.externalKey,
-          sender: receipt.sender,
-          receivedAt: receipt.receivedAt.toISOString(),
+  const prepareSettlement = async (): Promise<
+    [Parameters<typeof settleReceipt>[3], Parameters<typeof settleReceipt>[4]]
+  > => {
+    try {
+      if (kind === "receipt") {
+        const outcome = await importToastReceipt(
+          db,
+          {
+            userId: receipt.userId,
+            ledgerPartyId: receipt.ledgerPartyId,
+            externalKey: receipt.externalKey,
+            sender: receipt.sender,
+            receivedAt: receipt.receivedAt.toISOString(),
+            content,
+            existingRefs: receipt.entityRefsJson,
+          },
+          deps,
+        );
+        return [
+          outcome,
+          { domain: "receipt", parserStage: outcome.parserStage },
+        ];
+      }
+      if (kind === "shipment") {
+        const parse = parseSmsShipment({
           content,
-          existingRefs: receipt.entityRefsJson,
-        },
-        deps,
-      );
-      return settleReceipt(
-        db,
-        receipt,
-        content,
-        outcome,
-        { domain: "receipt", parserStage: outcome.parserStage },
-        now,
-      );
-    }
-    if (kind === "shipment") {
-      const parse = parseSmsShipment({
-        content,
-        receivedAt: receipt.receivedAt.toISOString(),
+          receivedAt: receipt.receivedAt.toISOString(),
+        });
+        const outcome = parse
+          ? await recordSmsShipment(
+              db,
+              {
+                userId: receipt.userId,
+                externalKey: receipt.externalKey,
+                sender: receipt.sender,
+                receivedAt: receipt.receivedAt.toISOString(),
+                content,
+              },
+              parse,
+              deps,
+              now,
+            )
+          : await shipmentByModel(db, receipt, content, deps, now);
+        return [
+          outcome,
+          {
+            domain: outcome.status === "ignored" ? null : "shipment",
+            parserStage: parse ? "deterministic" : "llm",
+          },
+        ];
+      }
+      return [
+        { status: "ignored", summary: "No delivery or receipt cue." },
+        { domain: null, parserStage: null },
+      ];
+    } catch (error) {
+      log.warn("message intake failed", {
+        receiptId,
+        error: getErrorMessage(error),
       });
-      const outcome = parse
-        ? await recordSmsShipment(
-            db,
-            {
-              userId: receipt.userId,
-              externalKey: receipt.externalKey,
-              sender: receipt.sender,
-              receivedAt: receipt.receivedAt.toISOString(),
-              content,
-            },
-            parse,
-            deps,
-            now,
-          )
-        : await shipmentByModel(db, receipt, content, deps, now);
-      return settleReceipt(
-        db,
-        receipt,
-        content,
-        outcome,
+      return [
         {
-          domain: outcome.status === "ignored" ? null : "shipment",
-          parserStage: parse ? "deterministic" : "llm",
+          status: "failed",
+          error: getErrorMessage(error).slice(0, 1000),
+          summary: "Message intake failed.",
         },
-        now,
-      );
+        {
+          domain: kind === "receipt" ? "receipt" : "shipment",
+          parserStage: null,
+        },
+      ];
     }
-    return settleReceipt(
-      db,
-      receipt,
-      content,
-      { status: "ignored", summary: "No delivery or receipt cue." },
-      { domain: null, parserStage: null },
-      now,
-    );
-  } catch (error) {
-    log.warn("message intake failed", {
-      receiptId,
-      error: getErrorMessage(error),
-    });
-    return settleReceipt(
-      db,
-      receipt,
-      content,
-      {
-        status: "failed",
-        error: getErrorMessage(error).slice(0, 1000),
-        summary: "Message intake failed.",
-      },
-      {
-        domain: kind === "receipt" ? "receipt" : "shipment",
-        parserStage: null,
-      },
-      now,
-    );
-  }
+  };
+
+  const [outcome, stage] = await prepareSettlement();
+  return settleReceipt(db, receipt, content, outcome, stage, now);
 }
 
 /** Hand a queued receipt to the worker; without a queue (local dev) it runs now. */

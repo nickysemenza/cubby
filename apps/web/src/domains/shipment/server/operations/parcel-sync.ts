@@ -127,10 +127,7 @@ type ConnectedAccount = {
 function defaultAccount(ledgerPartyId: string): ParcelSyncAccount | null {
   // SAFETY: the stub's RPC methods return the ExternalAccountCoreRpc shapes;
   // every argument and result is structured-cloneable plain data.
-  return externalAccountStub(
-    "parcel",
-    ledgerPartyId,
-  ) as unknown as ParcelSyncAccount | null;
+  return externalAccountStub("parcel", ledgerPartyId);
 }
 
 type AccountDiscovery = {

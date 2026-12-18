@@ -941,14 +941,11 @@ describe("isolated Mail coordinator replay", () => {
                     cacheWriteTokens: row.cacheWriteTokens,
                     durationMs: row.durationMs,
                   })),
-                  usd: usage.reduce<Record<string, number>>(
-                    (byModel, row) => ({
-                      ...byModel,
-                      [row.model]:
-                        (byModel[row.model] ?? 0) + (row.standardCost ?? 0),
-                    }),
-                    {},
-                  ),
+                  usd: usage.reduce<Record<string, number>>((byModel, row) => {
+                    byModel[row.model] =
+                      (byModel[row.model] ?? 0) + (row.standardCost ?? 0);
+                    return byModel;
+                  }, Object.create(null)),
                 };
               },
               record: (report) => {

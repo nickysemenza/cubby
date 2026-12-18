@@ -51,11 +51,8 @@ export async function recordSessionOperation<T>(
   },
   effect: (database: Database, receiptRunId: RunId) => Promise<T>,
 ): Promise<T> {
-  const fingerprint = await sha256Hex(
-    canonicalJson(
-      JSON.parse(JSON.stringify([options.operation, options.input])),
-    ),
-  );
+  const wireInput = JSON.stringify([options.operation, options.input]);
+  const fingerprint = await sha256Hex(canonicalJson(JSON.parse(wireInput)));
   const key = {
     runId: await sessionReceiptRun(db, actor),
     operationId: options.operationId,

@@ -141,7 +141,7 @@ describe("financial-only Email evidence", () => {
     const pi: ActorContext = {
       ...ctx.actor,
       agentId: "pi:synthetic",
-      runId: owner.id as RunId,
+      runId: owner.id,
     };
     return { account, posted, mail, pi };
   }

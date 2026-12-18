@@ -4,10 +4,8 @@ import {
   type LedgerPartyId,
   type ProductId,
   type PurchaseId,
-  type PurchaseShortcode,
   type RunId,
   type VendorAccountId,
-  type VendorAccountShortcode,
   type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
@@ -41,10 +39,7 @@ const makeUuid = (prefix: number, index: number): string =>
   `${String(prefix).padStart(8, "0")}-0000-4000-8000-${String(index).padStart(12, "0")}`;
 
 /** The capturing member, who owns the synthetic Vendor account. */
-const SYNTHETIC_MEMBER_PARTY_ID = parseEntityId(
-  "ledgerParty",
-  makeUuid(8, 1),
-) as LedgerPartyId;
+const SYNTHETIC_MEMBER_PARTY_ID = parseEntityId("ledgerParty", makeUuid(8, 1));
 
 const makeShortcode = <
   E extends
@@ -367,13 +362,13 @@ function buildSyntheticCohort(orderCount: number) {
     );
 
     previewOrders.push({
-      vendorId: vendorShortcode as VendorShortcode,
-      vendorAccountId: vendorAccountShortcode as VendorAccountShortcode,
+      vendorId: vendorShortcode,
+      vendorAccountId: vendorAccountShortcode,
       orderId: orderNumber,
       externalKey,
       orderedAt,
       totalAmount: isCancelled ? 0 : 30,
-      targetPurchaseId: purchaseCode as PurchaseShortcode,
+      targetPurchaseId: purchaseCode,
       lines: orderProducts.map((p) => ({
         title: p.name,
         brandName: p.brandName,

@@ -575,13 +575,13 @@ describe("purchase import run admission", () => {
       reconcileSettledRun(ctx.db, {
         runId: run.id,
         operationId: `submission-settled:${receivedEventIds.length}`,
-        generation: run.dispatchEventId!,
+        generation: run.dispatchEventId,
         sequence: receivedEventIds.length + 1,
         receivedEventIds: new Set(receivedEventIds),
         failure,
       });
     const kept = { reconciled: false, status: "running" };
-    const dispatch = run.dispatchEventId!;
+    const dispatch = run.dispatchEventId;
     const wake = "approval:00000000-0000-4000-8000-000000000001:rejected";
 
     // The current dispatch generation is still queued for the agent.

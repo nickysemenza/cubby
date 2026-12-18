@@ -221,7 +221,7 @@ export async function ledgerCorroborates(
   // member's own Purchase of this very order, never for a new one.
   const thisOrder = (row: (typeof allocations)[number]) =>
     !!row.owned &&
-    vendorIdSet.has(row.vendorId as string) &&
+    vendorIdSet.has(row.vendorId) &&
     orderKey !== "" &&
     !!row.orderId &&
     normalizeOrderKey(row.orderId) === orderKey;

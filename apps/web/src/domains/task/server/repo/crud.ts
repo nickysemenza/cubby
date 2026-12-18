@@ -262,7 +262,7 @@ const createTaskWithOutput = async <TOutput>(
     if (data.projectId) {
       projectId = await resolveOrThrow(tx, "project", data.projectId);
     }
-    let subjectProductId = data.subjectProductId
+    const subjectProductId = data.subjectProductId
       ? await resolveSubjectProductId(tx, data.subjectProductId)
       : null;
 

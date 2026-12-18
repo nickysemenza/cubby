@@ -77,12 +77,14 @@ function largeBatch(name: string, colorways: number): EvalCase {
     for (const [itemKey, description, label] of LARGE_BATCH_ITEMS) {
       const key = `${itemKey}-${colorKey}`;
       const group = [key, `${key}-label`];
-      photos.push({ key, description: `${color} ${description}.` });
-      photos.push({
-        key: `${key}-label`,
-        description: "Close-up of a sewn or printed tag.",
-        labelText: `${label} · ${color} · ${size}`,
-      });
+      photos.push(
+        { key, description: `${color} ${description}.` },
+        {
+          key: `${key}-label`,
+          description: "Close-up of a sewn or printed tag.",
+          labelText: `${label} · ${color} · ${size}`,
+        },
+      );
       if (index % 2 === 0) {
         group.push(`${key}-back`);
         photos.push({

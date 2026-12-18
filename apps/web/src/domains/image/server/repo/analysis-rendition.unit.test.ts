@@ -153,7 +153,7 @@ describe("fetchAnalysisRendition", () => {
         ? new Response(EDGE_DECODE_REFUSAL, { status: 422 })
         : new Response(damagedMetadataPng(1500, 3000)),
     );
-    const bytes = await fetchRendition(fetcher as typeof fetch);
+    const bytes = await fetchRendition(fetcher);
     const inspected = await inspectImageFile(bytes, "image/jpeg");
     expect(inspected).toMatchObject({
       detectedContentType: "image/jpeg",
@@ -171,7 +171,7 @@ describe("fetchAnalysisRendition", () => {
       String(url) === RENDITION_URL
         ? new Response(EDGE_DECODE_REFUSAL, { status: 422 })
         : new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]));
-    await expect(fetchRendition(fetcher as typeof fetch)).rejects.toThrow(
+    await expect(fetchRendition(fetcher)).rejects.toThrow(
       /HTTP 422.*ERROR 9516/,
     );
   });
@@ -281,7 +281,7 @@ describe("fetchAnalysisRendition", () => {
           body: new Response(jpeg).body!,
         }),
       readStoredObject,
-      fetcher: fetcher as typeof fetch,
+      fetcher: fetcher,
     });
 
     expect(readStoredObject).toHaveBeenCalledTimes(originalReads);
@@ -310,7 +310,7 @@ describe("fetchAnalysisRendition", () => {
           size: MAX_IMAGES_BINDING_INPUT_BYTES + 1,
           body: { cancel },
         }),
-      fetcher: fetcher as typeof fetch,
+      fetcher: fetcher,
     });
 
     expect(cancel).toHaveBeenCalledOnce();

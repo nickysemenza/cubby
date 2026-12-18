@@ -465,10 +465,10 @@ describe("canonical source claim families", () => {
           extraction: {
             ...refreshed.extraction,
             candidate: {
-              ...refreshed.extraction.candidate!,
+              ...refreshed.extraction.candidate,
               payments: [
                 {
-                  ...refreshed.extraction.candidate!.payments[0]!,
+                  ...refreshed.extraction.candidate.payments[0]!,
                   chargedAt: "2026-09-04T12:00:00.000Z",
                 },
               ],

@@ -73,17 +73,18 @@ export function splitDetail(
   }
   const origin: [string, unknown][] = [];
   const rest: [string, unknown][] = [];
+  // Object entries visit each flag-bearing field once.
   let flags = 0;
   for (const [key, value] of Object.entries(fields)) {
     if (originKeys.has(key)) origin.push([key, value]);
-    else if (key === "count" && value === 1) flags |= flag.count;
+    else if (key === "count" && value === 1) flags += flag.count;
     else if (key === "cumulativeSum" && value !== null && value === row.value)
-      flags |= flag.sum;
+      flags += flag.sum;
     else if (
       key === "discreteStatistics" &&
       JSON.stringify(value) === JSON.stringify(statistics(row))
     )
-      flags |= flag.statistics;
+      flags += flag.statistics;
     else rest.push([key, value]);
   }
   const split = {

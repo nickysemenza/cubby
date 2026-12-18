@@ -269,31 +269,31 @@ export function planSourceIdentity(
       { kind: "move_evidence", from: originalOwner.id, to: owner.id },
     );
   }
-  writes.push({
-    kind: "set_owner",
-    id: owner.id,
-    set: {
-      lastObservedAt:
-        owner.lastObservedAt > originalOwner.lastObservedAt
-          ? owner.lastObservedAt
-          : originalOwner.lastObservedAt,
-      currentObservationId: assign
-        ? owner.currentObservationId
-        : observation.id,
-      accountId: account.id,
-      ...financialJudgment,
-      acceptedTransactionId: target?.id ?? null,
-      withdrawnAt: assign ? owner.withdrawnAt : null,
-      withdrawalImportId: assign ? owner.withdrawalImportId : null,
-      identityProof: proof,
-      version: owner.version + 1,
-      updatedAt: now,
-    },
-    overlap: assign
-      ? { source: owner.source, providerIdentity: owner.providerIdentity }
-      : undefined,
-  });
   writes.push(
+    {
+      kind: "set_owner",
+      id: owner.id,
+      set: {
+        lastObservedAt:
+          owner.lastObservedAt > originalOwner.lastObservedAt
+            ? owner.lastObservedAt
+            : originalOwner.lastObservedAt,
+        currentObservationId: assign
+          ? owner.currentObservationId
+          : observation.id,
+        accountId: account.id,
+        ...financialJudgment,
+        acceptedTransactionId: target?.id ?? null,
+        withdrawnAt: assign ? owner.withdrawnAt : null,
+        withdrawalImportId: assign ? owner.withdrawalImportId : null,
+        identityProof: proof,
+        version: owner.version + 1,
+        updatedAt: now,
+      },
+      overlap: assign
+        ? { source: owner.source, providerIdentity: owner.providerIdentity }
+        : undefined,
+    },
     {
       kind: "audit_resolution",
       ownerIds: owners.map((item) => item.id),

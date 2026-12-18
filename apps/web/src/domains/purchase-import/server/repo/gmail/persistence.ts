@@ -765,7 +765,7 @@ export async function disposeUnrelatedOriginalsPage(
   }
   let cleared = 0;
   let moreEmails = false;
-  let gateBusy = false;
+  const gateBusy = false;
   let nextAfterId: string | null = null;
   if (!retiredAfter || afterId !== null) {
     const retainedRows = await getDb(db)
@@ -873,7 +873,7 @@ export async function disposeExpiredSearchOriginalsPage(
     .orderBy(asc(emailTable.id))
     .limit(limit);
   let cleared = 0;
-  let gateBusy = false;
+  const gateBusy = false;
   let lastCompletedId: string | null = afterId;
   const failures: unknown[] = [];
   for (const candidate of expired) {

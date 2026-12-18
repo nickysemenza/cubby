@@ -1593,14 +1593,9 @@ describe("mail research admission", () => {
       (await readSenderAttributions(ctx.db, ["receipts@shop.example"]))[0]
         ?.state,
     ).toBe("verified");
-    let held!: () => void;
-    const holding = new Promise<void>((done) => {
-      held = done;
-    });
-    let release!: () => void;
-    const released = new Promise<void>((done) => {
-      release = done;
-    });
+    const { promise: holding, resolve: held } = Promise.withResolvers<void>();
+    const { promise: released, resolve: release } =
+      Promise.withResolvers<void>();
     const holder = withTransaction(ctx.db, async (tx) => {
       await tx.execute(
         sql`SELECT id FROM "LedgerParty" WHERE id = ${party.id}::uuid FOR NO KEY UPDATE`,
@@ -2325,7 +2320,7 @@ describe("mail research admission", () => {
         userId: ctx.actor.userId,
         messageIds: [mail.id],
         expectedChecksums: [
-          { orderMailId: mail.id, checksum: mail.rawChecksum! },
+          { orderMailId: mail.id, checksum: mail.rawChecksum },
         ],
       });
       if (!admitted) throw new Error("Selected mail Run missing");

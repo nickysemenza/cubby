@@ -339,7 +339,7 @@ export async function ensureReceiptLineProducts(
       seenSlots.add(slot);
       return { ...identifier, isPrimary, url: line.productUrl };
     });
-    let productId: ProductId | null = null;
+    let productId: ProductId | null;
     try {
       productId = await withTransaction(tx, async (savepoint) => {
         // A peer holding (name, Brand) keeps this Product unbranded.

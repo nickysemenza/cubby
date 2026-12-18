@@ -374,7 +374,7 @@ describe("one order from two source documents", () => {
       });
       await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
         transactionId: charge.id,
-        purchaseId: rows.find((row) => row.owner === keepId)!.ownerId!,
+        purchaseId: rows.find((row) => row.owner === keepId)!.ownerId,
         amountMinor: 1250n,
         confirmsMerchant: true,
       });

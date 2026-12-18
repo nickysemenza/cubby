@@ -1081,7 +1081,7 @@ async function memberIdForUser(
       ),
     )
     .limit(1);
-  return (row?.id as LedgerPartyId | undefined) ?? null;
+  return row?.id ?? null;
 }
 
 /**
@@ -1273,7 +1273,7 @@ export async function updateGoogleCalendar(
         "CONSTRAINT_VIOLATION",
         "memberId must name a household member.",
       );
-    memberId = member.id as LedgerPartyId;
+    memberId = member.id;
   }
   const newlyEnabled = input.enabled === true && !source.enabled;
   if (input.enabled === false && source.unavailableAt !== null) {

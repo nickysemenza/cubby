@@ -453,7 +453,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
         rowById.set(change.id, {
           ...beforeRow,
           ...Object.fromEntries(definedEntries),
-        } as InferSelectModel<Table<K>>);
+        });
       }
       await insertMoneyAssignments(tx, assignments);
       // The seller guard is an UPDATE OF vendorId trigger. Other patches

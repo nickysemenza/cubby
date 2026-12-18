@@ -215,8 +215,8 @@ describe("Mail import source admission", () => {
         .update(emailTable)
         .set({ runId: owner.id, status: "researching" })
         .where(eq(emailTable.orderMailId, mail.id));
-    const actor: ActorContext = { ...ctx.actor, runId: owner.id as RunId };
-    return { id: owner.id as RunId, actor };
+    const actor: ActorContext = { ...ctx.actor, runId: owner.id };
+    return { id: owner.id, actor };
   }
 
   function prepareInput(

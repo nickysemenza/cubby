@@ -4,7 +4,6 @@
  * rows, grew statements with the page, or a unique violation aborted the page
  * instead of replaying it per Product.
  */
-import type { VendorId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray } from "drizzle-orm";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
@@ -57,7 +56,7 @@ describe("structured identity backfill page", () => {
     const brand = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Ridge Works",
     });
-    const brandId = brand.id as VendorId;
+    const brandId = brand.id;
     await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic Peer Name",
       brandId,
@@ -233,7 +232,7 @@ describe("structured identity backfill page", () => {
       name: "Synthetic Kettle",
     });
     const identities = new Map([
-      [kettle.id, agreed({ brandId: maker.id as VendorId, model: "K-1" })],
+      [kettle.id, agreed({ brandId: maker.id, model: "K-1" })],
     ]);
     const guards = await loadBackfillGuards(
       ctx.db,

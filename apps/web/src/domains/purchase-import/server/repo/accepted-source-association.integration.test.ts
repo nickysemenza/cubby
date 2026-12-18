@@ -848,7 +848,7 @@ describe("reviewed accepted source Product association", () => {
     await w.db
       .update(runTable)
       .set({ vendorId: w.vendor.id, vendorAccountId: loserAccount.id })
-      .where(eq(runTable.id, parseEntityId("run", claim.firstRunId!)));
+      .where(eq(runTable.id, parseEntityId("run", claim.firstRunId)));
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: w.party.id,
       messageId: "synthetic-merged-vendor-mail",
@@ -892,7 +892,7 @@ describe("reviewed accepted source Product association", () => {
         vendorAccountId: runTable.vendorAccountId,
       })
       .from(runTable)
-      .where(eq(runTable.id, parseEntityId("run", claim.firstRunId!)));
+      .where(eq(runTable.id, parseEntityId("run", claim.firstRunId)));
     expect(movedRun).toEqual({
       vendorId: keeper.id,
       vendorAccountId: keeperAccount.id,

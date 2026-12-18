@@ -101,10 +101,10 @@ export function readStoredBrowserInvestigationDoc(
     .toArray();
   for (const delta of deltas) {
     if (delta.version !== base.version) return undefined;
-    value = apply(
+    value = apply<JsonObject>(
       value,
       JSON.parse(delta.content) as readonly Op[],
-    ) as JsonObject;
+    );
   }
   return value as unknown as BrowserInvestigationDocState;
 }

@@ -95,6 +95,8 @@ import {
 import { mealScaffold } from "~/domains/meal/server/repo/crud";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { loadProjectDateWindows } from "~/domains/project/server/repo/subtree";
+// The scaffold registers the read ports used by Purchase field reads.
+import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { loadPurchaseSpending } from "~/domains/purchase/server/repo/purchase-spending";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { readTasksByIds } from "~/domains/task/server/repo/crud";
@@ -102,9 +104,6 @@ import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateEstimates } from "~/lib/nutrition-estimates";
-// Purchase field reads below resolve through the read ports this scaffold
-// registers; without the import, they depend on module load order.
-import "~/domains/purchase/server/repo/purchase";
 import { effectiveTaskDueDate } from "~/lib/task-dates";
 import type { Database } from "~/server/db";
 import {
@@ -395,7 +394,7 @@ const loadCalendarPurchaseItems = async (
         ),
     )
     .map((event) => ({
-      kind: "purchase",
+      kind: purchaseScaffold.entity,
       id: event.purchase.id,
       title: event.purchase.vendorName ?? event.purchase.title,
       vendor: event.purchase.vendorName,

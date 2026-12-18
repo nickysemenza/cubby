@@ -141,11 +141,11 @@ describe("settlement allocations — write path", () => {
         }),
       ),
     );
-    const first = await mkTransaction(accounts[0]!.id, {
+    const first = await mkTransaction(accounts[0].id, {
       merchant: "  SYNTHETIC   MARKET  ",
       allocations: [{ purchaseId: purchases[0]!.output.id, amount: -16.76 }],
     });
-    const second = await mkTransaction(accounts[1]!.id, {
+    const second = await mkTransaction(accounts[1].id, {
       merchant: "synthetic market",
     });
     const mcpActor = buildActorContext(ctx.actor.userId, "mcp");
@@ -163,7 +163,7 @@ describe("settlement allocations — write path", () => {
       }),
       mcpActor,
     );
-    const unattended = await mkTransaction(accounts[1]!.id, {
+    const unattended = await mkTransaction(accounts[1].id, {
       merchant: "synthetic market",
     });
     await updateFinancialTransaction(

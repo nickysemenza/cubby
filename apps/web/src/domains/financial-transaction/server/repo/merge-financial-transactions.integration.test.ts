@@ -1,7 +1,5 @@
 import {
-  type EntityId,
   type FinancialTransactionShortcode,
-  type LedgerPartyId,
   type PurchaseShortcode,
   parseEntityId,
   parseShortcodeFor,
@@ -821,8 +819,8 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       { name: "Synthetic Member B", kind: "member", notes: null },
       ctx.actor,
     );
-    const partyA = partyResA.entityId as LedgerPartyId;
-    const partyB = partyResB.entityId as LedgerPartyId;
+    const partyA = partyResA.entityId;
+    const partyB = partyResB.entityId;
 
     const checkingA = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Synthetic Checking A",
@@ -858,7 +856,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       amount: moneyToMinor(100),
       transactionDate: "2026-08-11",
       postedDate: "2026-08-11",
-      ledgerTransferId: transfer1.id as EntityId<"ledgerTransfer">,
+      ledgerTransferId: transfer1.id,
     });
 
     const keeperCode = parseShortcodeFor(
@@ -906,7 +904,7 @@ describe("financialTransaction merge (entity.merge + entity_read.preview)", () =
       amount: moneyToMinor(100),
       transactionDate: "2026-08-11",
       postedDate: "2026-08-11",
-      ledgerTransferId: transfer2.id as EntityId<"ledgerTransfer">,
+      ledgerTransferId: transfer2.id,
     });
     const conflictingCode = parseShortcodeFor(
       "financialTransaction",

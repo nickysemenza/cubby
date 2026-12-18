@@ -47,10 +47,7 @@ import { correctEmailRelevance } from "./relevance-correction";
 import type { GmailMessage, GmailProvider } from "./types";
 
 function signal<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
+  const { promise, resolve } = Promise.withResolvers<T>();
   return { promise, resolve };
 }
 
@@ -528,7 +525,7 @@ describe("Gmail final publication concurrency", () => {
         } catch (error) {
           // The Pass classifies this wait while its Run execution is current.
           caught = error;
-          deferred = mailDiscoveryBackpressure(error as Error);
+          deferred = mailDiscoveryBackpressure(error);
         }
       });
     } finally {

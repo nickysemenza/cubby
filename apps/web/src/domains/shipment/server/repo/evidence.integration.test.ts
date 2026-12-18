@@ -3007,7 +3007,7 @@ describe("Shipment retained evidence", () => {
           ctx.actor,
         ),
       ).rejects.toThrow(/Another Shipment already lists/);
-      expect((await findParcel(sibling.shipmentIds[0]!)).purchaseId).toBeNull();
+      expect((await findParcel(sibling.shipmentIds[0])).purchaseId).toBeNull();
 
       await expect(
         associateShipment(

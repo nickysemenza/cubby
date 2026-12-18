@@ -180,7 +180,7 @@ const pad = (value: number) => String(value).padStart(2, "0");
 
 function weekdayOf(day: string): number {
   const [year, month, date] = day.split("-").map(Number);
-  return new Date(Date.UTC(year!, month! - 1, date!)).getUTCDay();
+  return new Date(Date.UTC(year!, month! - 1, date)).getUTCDay();
 }
 
 /** A month/day without a year lands within a season of the notification. */

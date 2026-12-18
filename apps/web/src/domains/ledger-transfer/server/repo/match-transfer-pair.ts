@@ -542,8 +542,8 @@ export async function linkConfirmedTransferPair(
       changes: computeChanges(
         {},
         {
-          fromPartyId: outAcc.ledgerPartyId!,
-          toPartyId: inAcc.ledgerPartyId!,
+          fromPartyId: outAcc.ledgerPartyId,
+          toPartyId: inAcc.ledgerPartyId,
           amount: outflow.amount.toString(),
           date: transferDate,
         },

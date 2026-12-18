@@ -55,11 +55,12 @@ function element(
   text?: string,
 ): Element {
   const node = document.createElementNS(namespace, name);
-  if (text !== undefined) node.appendChild(document.createTextNode(text));
+  if (text !== undefined)
+    node.insertBefore(document.createTextNode(text), null);
   return node;
 }
 function append(parent: Element, ...children: Element[]): Element {
-  for (const child of children) parent.appendChild(child);
+  for (const child of children) parent.insertBefore(child, null);
   return parent;
 }
 function documentRoot(document: Document): Element {
@@ -101,7 +102,7 @@ function davError(status: number, tag: string, description: string): Response {
 function multistatus(entries: Element[]): Response {
   const document = dom.createDocument(DAV, "D:multistatus", null);
   for (const entry of entries)
-    documentRoot(document).appendChild(document.importNode(entry, true));
+    documentRoot(document).insertBefore(document.importNode(entry, true), null);
   return xml(document);
 }
 function hrefFor(collection?: CalDavCollection, filename?: string): string {
@@ -481,6 +482,7 @@ function todoMatches(resource: CalDavResource, filters: TodoFilter[]) {
         return matched !== filter.negate;
       }
     }
+    return false;
   });
 }
 async function requestBody(request: Request): Promise<string> {

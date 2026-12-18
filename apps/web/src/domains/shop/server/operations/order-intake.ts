@@ -255,7 +255,7 @@ async function orderVendor(
     await ensureExternalSources(db, ["shopify"]);
     await q.insert(entityExternalId).values(
       missing.map((item) => ({
-        entityId: id!,
+        entityId: id,
         entityKind: "vendor" as const,
         source: "shopify",
         kind: item.kind,

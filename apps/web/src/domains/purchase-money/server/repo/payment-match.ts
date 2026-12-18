@@ -36,7 +36,7 @@ const orderProofRow = z.object({
   purchases: z.array(z.object({ orderId: z.string(), event: z.string() })),
   posting: z
     .object({
-      amountMinor: z.string().transform((value) => BigInt(value)),
+      amountMinor: z.string().transform(BigInt),
       posted: z.boolean(),
       date: z.string().nullable(),
       purchaser: z.string().nullable(),

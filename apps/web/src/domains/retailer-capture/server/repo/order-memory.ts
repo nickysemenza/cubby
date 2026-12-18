@@ -94,7 +94,7 @@ export async function findMemberPurchasesByOrder(
         label: row.label ?? null,
         date: row.date ?? null,
         total: row.total,
-        vendorId: row.vendorId as string,
+        vendorId: row.vendorId,
         state: states.get(row.id)!,
       },
     ]);
@@ -136,7 +136,7 @@ export async function readMemberPurchase(
     label: row.label ?? null,
     date: row.date ?? null,
     total: row.total,
-    vendorId: row.vendorId as string,
+    vendorId: row.vendorId,
     state,
   };
 }

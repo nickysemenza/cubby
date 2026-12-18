@@ -161,9 +161,10 @@ describe("Member sessions (lightweight batch provenance & direct MCP edits)", ()
         model: "synthetic",
       };
       const { tools } = await listMcpTools(createMcpServer(), session, {});
+      const wireTools = JSON.stringify(tools);
       expect(await callHttp("mcp.listTools", null)).toMatchObject({
         ok: true,
-        data: { tools: JSON.parse(JSON.stringify(tools)) },
+        data: { tools: JSON.parse(wireTools) },
       });
       const writeHttp = async () =>
         z

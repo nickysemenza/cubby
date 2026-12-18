@@ -386,7 +386,7 @@ export function fitMailRead<
     if (fits(withLinks(mid, base))) low = mid;
     else high = mid - 1;
   }
-  let fitted = withLinks(low, base);
+  const fitted = withLinks(low, base);
   const body = fitted.content.bodyHtml ?? fitted.content.bodyText;
   let budget =
     body === null ? 0 : encoder.encode(JSON.stringify(body)).length - 2;
@@ -398,7 +398,7 @@ export function fitMailRead<
         "MAIL_READ_TOO_LARGE",
         `This Email read is ${agentBytes(fitted)} bytes without links or headers, over the ${MAIL_READ_RESPONSE_MAX_BYTES}-byte response cap even with its body cut; its Purchase associations or attachment list alone are too large.`,
       );
-    fitted = { ...fitted, content };
+    fitted.content = content;
   }
   return fitted;
 }
