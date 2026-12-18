@@ -197,6 +197,7 @@ import { coverReceipt, coverRevision } from "../repo/cover-receipt";
 import { verifyCoverOnce } from "../repo/cover-verification";
 import { type CaptureMember, fenceGrant, withGrantFence } from "../repo/grants";
 import {
+  automaticOrderSource,
   orderMemoryKey,
   upsertOrderLocatorForRepair,
   type OrderLocatorUpsertResult,
@@ -3156,6 +3157,50 @@ async function classifyCreateProductTier(
   return !hasStrongCatalogMatch && !hasSkuCollision ? 2 : 3;
 }
 
+// A URL in a page's links proves neither the destination nor which
+// Purchase it belongs to. Bind one side independently before filling the other.
+async function supportsAutomaticOrderRepair(
+  db: Database,
+  member: CaptureMember,
+  action: Extract<
+    BrowserRepairAction,
+    { kind: "update_purchase_metadata" | "record_browser_evidence" }
+  >,
+  target:
+    | Pick<PartitionPurchaseInfo, "id" | "vendorId" | "orderId">
+    | undefined,
+  observations: readonly BrowserCommandObservation[],
+  lock: boolean,
+) {
+  const number =
+    action.kind === "update_purchase_metadata" ? action.orderId : undefined;
+  const destination =
+    action.kind === "update_purchase_metadata"
+      ? action.orderLocatorUrl
+      : action.detailUrl;
+  if (!number && !destination) return true;
+  if (
+    !target?.vendorId ||
+    (number && target.orderId && number !== target.orderId)
+  )
+    return false;
+  if (target.orderId && !destination) return true;
+  const orderId = target.orderId ?? number;
+  if (!orderId) return false;
+  const source = await automaticOrderSource(db, member, {
+    vendorId: target.vendorId,
+    purchaseId: target.id,
+    orderId,
+    destination,
+    requireSavedNumber: !target.orderId,
+    lock,
+  });
+  return (
+    !!source &&
+    supportsOrderFinding(observations, source, { orderId }, "complete_detail")
+  );
+}
+
 async function classifyActionAutoTier(
   db: Database,
   member: CaptureMember,
@@ -3164,37 +3209,33 @@ async function classifyActionAutoTier(
   prodInfoByCode: ReadonlyMap<string, PartitionProductInfo>,
   observedEvidence: RunObservedEvidence,
 ): Promise<1 | 2 | 3 | 4> {
-  const observedUrls = observedEvidence.urls;
-
   if (action.kind === "attach_parcel_line") return 3;
   if (action.kind === "note_financial_discrepancy") return 4;
 
-  if (action.kind === "record_browser_evidence") {
-    const normalized = action.detailUrl
-      ? (parseVerifiedBrowserUrl(action.detailUrl)?.toString() ?? null)
-      : null;
-    const conflicts = Boolean(
-      normalized &&
+  if (
+    action.kind === "record_browser_evidence" ||
+    action.kind === "update_purchase_metadata"
+  ) {
+    const url =
+      action.kind === "record_browser_evidence"
+        ? action.detailUrl
+        : action.orderLocatorUrl;
+    if (
+      url &&
       pInfo?.locatorDetailUrl &&
-      pInfo.locatorDetailUrl !== normalized,
-    );
-    return (!normalized || observedUrls.has(normalized)) && !conflicts ? 1 : 3;
-  }
-
-  if (action.kind === "update_purchase_metadata") {
-    const overwritesOrder = Boolean(
-      action.orderId && pInfo?.orderId && pInfo.orderId !== action.orderId,
-    );
-    const normalizedLoc = action.orderLocatorUrl
-      ? (parseVerifiedBrowserUrl(action.orderLocatorUrl)?.toString() ?? null)
-      : null;
-    const conflictsLoc = Boolean(
-      normalizedLoc &&
-      pInfo?.locatorDetailUrl &&
-      pInfo.locatorDetailUrl !== normalizedLoc,
-    );
-    const observedOk = !normalizedLoc || observedUrls.has(normalizedLoc);
-    return !overwritesOrder && !conflictsLoc && observedOk ? 1 : 3;
+      pInfo.locatorDetailUrl !== parseVerifiedBrowserUrl(url)?.toString()
+    )
+      return 3;
+    return (await supportsAutomaticOrderRepair(
+      db,
+      member,
+      action,
+      pInfo,
+      observedEvidence.observations,
+      false,
+    ))
+      ? 1
+      : 3;
   }
 
   if (action.kind === "attach_product_cover") {
@@ -5590,13 +5631,13 @@ async function applyUpdatePurchaseMetadataAction(
             orderId: ctx.runningOrderId.value,
             purchaseId: ctx.purchaseId,
             detailUrl: parsed.toString(),
-            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+            requireMatchingLocator: ctx.requireUnlinkedForAuto,
           },
         );
         if (!locResult.written) {
           throw createAppError(
             "RUN_CONTROL_REFUSED",
-            "Order locator already points to a different URL; refusing automatic overwrite.",
+            "The order locator changed. Review the purchase and URL before replacing it.",
           );
         }
         writtenOrderKey = key;
@@ -5686,13 +5727,13 @@ async function applyRecordBrowserEvidenceAction(
             orderId: ctx.runningOrderId.value,
             purchaseId: ctx.purchaseId,
             detailUrl: parsed.toString(),
-            onlyIfEmptyOrMatchingDetailUrl: ctx.requireUnlinkedForAuto,
+            requireMatchingLocator: ctx.requireUnlinkedForAuto,
           },
         );
         if (!locResult.written) {
           throw createAppError(
             "RUN_CONTROL_REFUSED",
-            "Order locator already points to a different URL; refusing automatic overwrite.",
+            "The order locator changed. Review the purchase and URL before replacing it.",
           );
         }
         writtenOrderKey = key;
@@ -5794,6 +5835,23 @@ async function applySingleRepairAction(
   ctx: ApplyRepairContext,
   action: BrowserRepairAction,
 ): Promise<BrowserRepairActionOutcome> {
+  if (
+    ctx.decisionSource === "auto" &&
+    (action.kind === "record_browser_evidence" ||
+      action.kind === "update_purchase_metadata") &&
+    !(await supportsAutomaticOrderRepair(
+      ctx.db,
+      ctx.member,
+      action,
+      ctx.purchaseRow ?? undefined,
+      ctx.observedEvidence?.observations ?? [],
+      true,
+    ))
+  )
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "The observed order no longer matches this purchase.",
+    );
   if (action.kind === "attach_parcel_line") {
     if (
       ctx.decisionSource !== "member" ||

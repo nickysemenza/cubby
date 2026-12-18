@@ -73,6 +73,7 @@ import {
   resolveBrowserInstance,
   revokeMemberGrant,
 } from "~/domains/retailer-capture/server/repo/grants";
+import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-memory";
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -1217,6 +1218,7 @@ describe("non-agent host service authority", () => {
       return snapshot;
     }
     return {
+      vendor,
       owned,
       db,
       order,
@@ -1234,6 +1236,7 @@ describe("non-agent host service authority", () => {
   async function reviewedParcelFixture(reference: "primary" | "alternate") {
     const url = "https://store.example/orders/TEST-495";
     const {
+      vendor,
       owned,
       db,
       order,
@@ -1298,6 +1301,7 @@ describe("non-agent host service authority", () => {
     return {
       url,
       member,
+      vendor,
       owned,
       db,
       order,
@@ -1310,6 +1314,146 @@ describe("non-agent host service authority", () => {
       generation,
     };
   }
+
+  it.each([
+    "unsupported",
+    "different",
+    "truncated",
+    "unbound",
+    "matched",
+    "unverified",
+    "edited",
+    "other purchase",
+    "matching detail",
+    "matching locator",
+    "wrong locator",
+    "wrong detail",
+  ] as const)(
+    "checks the observed order against the purchase before automatic repair (%s)",
+    async (scenario) => {
+      const { db, vendor, order, owned, generation, url, member } =
+        await reviewedParcelFixture("primary");
+      const orderId = "TEST-495";
+      const locator =
+        scenario === "matching detail" ||
+        scenario === "matching locator" ||
+        scenario === "wrong locator" ||
+        scenario === "wrong detail" ||
+        scenario === "other purchase";
+      if (!locator)
+        await db
+          .update(purchase)
+          .set({ orderId: null })
+          .where(eq(purchase.id, order.id));
+      if (scenario !== "unbound")
+        await db
+          .update(browserOrderLocator)
+          .set({ orderKey: orderMemoryKey(orderId)!, orderId })
+          .where(eq(browserOrderLocator.purchaseId, order.id));
+      if (
+        scenario === "unverified" ||
+        scenario === "matching locator" ||
+        scenario === "other purchase"
+      ) {
+        const patch =
+          scenario !== "other purchase"
+            ? { verifiedAt: null, detailUrl: null }
+            : {
+                purchaseId: (
+                  await insertWithShortcode(ctx.db, "purchase", {
+                    vendorId: vendor.id,
+                    date: "2026-01-02",
+                  })
+                ).id,
+              };
+        await db
+          .update(browserOrderLocator)
+          .set(patch)
+          .where(eq(browserOrderLocator.purchaseId, order.id));
+      }
+      if (scenario !== "unsupported") {
+        const text =
+          "Order #" +
+          (scenario === "different" || scenario.startsWith("wrong")
+            ? "OTHER-888"
+            : orderId);
+        await db
+          .update(browserAgentCommand)
+          .set({
+            observation: sql`${browserAgentCommand.observation} || jsonb_build_object('text', ${text}::text, 'truncated', ${scenario === "truncated"}::boolean)`,
+          })
+          .where(eq(browserAgentCommand.runId, owned.id));
+      }
+      const proposalId = crypto.randomUUID();
+      const base = {
+        id: "repair",
+        label: "Order",
+        rationale: "Order details",
+        purchaseShortcode: order.shortcode,
+      };
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "order",
+        proposal: {
+          summary: "Check number",
+          findings: [],
+          actions: [
+            scenario === "wrong detail" || scenario === "matching detail"
+              ? {
+                  ...base,
+                  kind: "record_browser_evidence",
+                  detailUrl: url.replace("store.example", "STORE.example"),
+                }
+              : {
+                  ...base,
+                  kind: "update_purchase_metadata",
+                  ...(locator ? { orderLocatorUrl: url } : { orderId }),
+                },
+          ],
+        },
+      });
+      const matched =
+        scenario === "matched" ||
+        scenario === "edited" ||
+        scenario === "matching locator" ||
+        scenario === "matching detail";
+      expect(result.autoApprovedActionIds).toEqual(matched ? ["repair"] : []);
+      expect(result.pendingReviewActionIds).toEqual(matched ? [] : ["repair"]);
+      const current = async () =>
+        (
+          await db
+            .select({ orderId: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, order.id))
+        )[0]?.orderId;
+      expect(await current()).toBe(matched || locator ? orderId : null);
+      if (!matched) return;
+      if (scenario === "edited")
+        await db
+          .update(purchase)
+          .set({ orderId: "MEMBER-123" })
+          .where(eq(purchase.id, order.id));
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undo.undoneCount).toBe(scenario === "edited" ? 0 : 1);
+      expect(await current()).toBe(
+        scenario === "edited" ? "MEMBER-123" : locator ? orderId : null,
+      );
+      const [saved] = await db
+        .select({ detailUrl: browserOrderLocator.detailUrl })
+        .from(browserOrderLocator)
+        .where(eq(browserOrderLocator.purchaseId, order.id));
+      expect(saved?.detailUrl).toBe(
+        scenario === "matching locator" ? null : url,
+      );
+    },
+  );
 
   it
     .runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")

@@ -586,6 +586,13 @@ and a purchase cursor in 12.90 seconds, with three model turns and no
 navigation. This leaves source verification, hosted replay after eviction
 and large-account latency open.
 
+J1, G4 · Six synthetic PostgreSQL cases reproduced automatic acceptance
+of unsupported order numbers or receipt links. For automatic repair, require
+a complete detail page with the same printed number as the Purchase or its
+verified saved receipt. An exact history row still supports discovery.
+Check the saved binding again during apply. Test undo both before and after
+a subsequent edit. Live repair and undo remain unverified.
+
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact
 commit and guidance on comparing printed variants, Luna reused both

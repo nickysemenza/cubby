@@ -112,7 +112,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
        \`createProduct\` with exact observed title, brand/SKU if printed,
        \`productUrl\`, and Clef-verified \`stagedMediaKey\`).
      - Linked Product missing a cover photo → \`attach_product_cover\`.
-     - Missing \`orderLocatorUrl\` or \`orderId\` → \`update_purchase_metadata\`.
+     - Missing \`orderLocatorUrl\` or \`orderId\` → \`update_purchase_metadata\`. Inspect the full order detail and match its printed number to the Purchase or its saved detail. Leave uncertain matches for review.
      - Verified order detail or product listing URL → \`record_browser_evidence\`.
      - Financial/total/split-payment discrepancy → cite verbatim \`evidenceQuote\`
        in \`findings\` and optionally propose \`note_financial_discrepancy\` (never
