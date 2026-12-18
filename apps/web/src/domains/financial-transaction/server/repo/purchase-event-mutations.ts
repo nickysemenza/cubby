@@ -98,6 +98,24 @@ export function purchaseEventAuditDiff(
   return computeChanges(beforeAudit, afterAudit, fields);
 }
 
+// Reconciliation inserts directly so each line can cite its own source
+// decisions. Project the same business fields as the money writer, plus
+// immutable origin links that cannot be changed by an ordinary edit.
+export function createdMoneyChanges<K extends "purchase" | "expense">(
+  entity: K,
+  row: InferSelectModel<Table<K>>,
+) {
+  const { columns } = purchaseEventTablesImported[entity].target;
+  const origin = entity === "expense" ? "offsetsExpenseId" : "runId";
+  return purchaseEventAuditDiff(
+    {},
+    Object.entries(row).filter(
+      ([field, value]) =>
+        value != null && (field === origin || columns.includes(field)),
+    ),
+  );
+}
+
 /** Verifies `allocationSetViolation` for all affected transactions before mutating allocations. */
 async function assertAllocationConservation(
   tx: Database,

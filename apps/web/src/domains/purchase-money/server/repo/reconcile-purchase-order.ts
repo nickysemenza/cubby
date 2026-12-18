@@ -61,7 +61,10 @@ import {
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
 import { purchaseSettlementDirection } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
-import { purchaseEventAuditDiff } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createdMoneyChanges,
+  purchaseEventAuditDiff,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { getCachedExchangeRate } from "~/domains/fx/server/repo/exchange-rate";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
@@ -1440,40 +1443,13 @@ async function createPurchaseFromBankTransaction(
       entityKind: "purchase",
       entityId: createdPurchase.id,
       action: "create",
-      changes: computeChanges(
-        {},
-        {
-          vendorId: createdPurchase.vendorId,
-          date: createdPurchase.date,
-          displayLabel: createdPurchase.displayLabel,
-          purchaserOverrideId: createdPurchase.purchaserOverrideId,
-        },
-        ["vendorId", "date", "displayLabel", "purchaserOverrideId"],
-      ),
+      changes: createdMoneyChanges("purchase", createdPurchase),
     }),
     logAuditEntry(tx, actor, {
       entityKind: "expense",
       entityId: createdExpense.id,
       action: "create",
-      changes: computeChanges(
-        {},
-        {
-          purchaseId: createdExpense.purchaseId,
-          name: createdExpense.name,
-          cost: createdExpense.cost?.toString() ?? null,
-          date: createdExpense.date,
-          lineBasis: createdExpense.lineBasis,
-          bookingTransactionCode: createdExpense.bookingTransactionCode,
-        },
-        [
-          "purchaseId",
-          "name",
-          "cost",
-          "date",
-          "lineBasis",
-          "bookingTransactionCode",
-        ],
-      ),
+      changes: createdMoneyChanges("expense", createdExpense),
     }),
     logAuditEntry(tx, actor, {
       entityKind: "financialTransaction",
@@ -3232,27 +3208,7 @@ async function insertItemizedOrderExpenses(
         entityKind: "expense",
         entityId: row.id,
         action: "create",
-        changes: computeChanges(
-          {},
-          {
-            purchaseId: row.purchaseId,
-            name: row.name,
-            cost: row.cost?.toString() ?? null,
-            date: row.date,
-            lineKind: row.lineKind,
-            lineBasis: row.lineBasis,
-            productId: row.productId,
-          },
-          [
-            "purchaseId",
-            "name",
-            "cost",
-            "date",
-            "lineKind",
-            "lineBasis",
-            "productId",
-          ],
-        ),
+        changes: createdMoneyChanges("expense", row),
       }),
     );
   }
@@ -3297,18 +3253,7 @@ async function insertUnpricedAllocationExpense(
         entityKind: "expense",
         entityId: inserted.id,
         action: "create",
-        changes: computeChanges(
-          {},
-          {
-            purchaseId: inserted.purchaseId,
-            name: inserted.name,
-            cost: inserted.cost?.toString() ?? null,
-            date: inserted.date,
-            lineKind: inserted.lineKind,
-            lineBasis: inserted.lineBasis,
-          },
-          ["purchaseId", "name", "cost", "date", "lineKind", "lineBasis"],
-        ),
+        changes: createdMoneyChanges("expense", inserted),
       }),
   );
   return inserted.id;
@@ -6207,27 +6152,7 @@ async function handleOrderCancellation(
         entityKind: "expense",
         entityId: offsetRow.id,
         action: "create",
-        changes: computeChanges(
-          {},
-          {
-            purchaseId: offsetRow.purchaseId,
-            name: offsetRow.name,
-            offsetsExpenseId: offsetRow.offsetsExpenseId,
-            cost: offsetRow.cost?.toString() ?? null,
-            date: offsetRow.date,
-            lineKind: offsetRow.lineKind,
-            lineBasis: offsetRow.lineBasis,
-          },
-          [
-            "purchaseId",
-            "offsetsExpenseId",
-            "name",
-            "cost",
-            "date",
-            "lineKind",
-            "lineBasis",
-          ],
-        ),
+        changes: createdMoneyChanges("expense", offsetRow),
       }),
     );
   }
@@ -8041,27 +7966,26 @@ async function createNewPurchaseFromOrder(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const provenance = buildOrderProvenance(eventKey, observation.id);
 
-  const values = {
-    vendorId: effectiveVendorId,
-    vendorAccountId,
-    purchaserOverrideId,
-    orderId: canonOrderId,
-    displayLabel,
-    date: orderDate,
-    statedTotal: incomplete ? null : orderTotalMinor,
-    sourceCurrency: incomplete ? null : booking.sourceCurrency,
-    sourceStatedTotalMinor: incomplete ? null : booking.sourceStatedTotalMinor,
-    fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
-    defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-    defaultProjectId: scopeDecisions.headerDefaultProjectId,
-    spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-    notes,
-    runId: observation.runId ?? null,
-  } satisfies Omit<typeof purchase.$inferInsert, "id" | "shortcode">;
   const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
     insertPayloadWithIdentity(innerTx, purchase, "purchase", {
       shortcode: generateShortcode("purchase"),
-      ...values,
+      vendorId: effectiveVendorId,
+      vendorAccountId,
+      purchaserOverrideId,
+      orderId: canonOrderId,
+      displayLabel,
+      date: orderDate,
+      statedTotal: incomplete ? null : orderTotalMinor,
+      sourceCurrency: incomplete ? null : booking.sourceCurrency,
+      sourceStatedTotalMinor: incomplete
+        ? null
+        : booking.sourceStatedTotalMinor,
+      fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
+      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+      defaultProjectId: scopeDecisions.headerDefaultProjectId,
+      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+      notes,
+      runId: observation.runId ?? null,
     }),
   );
 
@@ -8070,7 +7994,7 @@ async function createNewPurchaseFromOrder(
       entityKind: "purchase",
       entityId: createdPurchase.id,
       action: "create",
-      changes: purchaseEventAuditDiff({}, Object.entries(values)),
+      changes: createdMoneyChanges("purchase", createdPurchase),
     }),
   );
 

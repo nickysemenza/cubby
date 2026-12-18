@@ -44,6 +44,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   aiUsage,
+  auditLog,
   email as emailTable,
   expense,
   product as productTable,
@@ -370,6 +371,101 @@ function parcelDisposition(id: string, tracked: boolean) {
     }),
   };
 }
+// These fixtures share the same two principal lines and tax. The catalog
+// fixture must reuse both Products, while the scripts explicitly create them.
+async function orderEffectGaps(
+  db: ReturnType<typeof getDb>,
+  runId: typeof runOperation.$inferSelect.runId,
+  purchaseId: typeof purchase.$inferSelect.id,
+  initialProductCount: number,
+  expectedNewProducts: 0 | 2,
+) {
+  const persistenceGaps: string[] = [];
+  // A replay can balance while duplicating Products or losing
+  // quantity history. Compare stored effects independently.
+  const operations = await db
+    .select({
+      kind: runOperation.kind,
+      state: runOperation.state,
+    })
+    .from(runOperation)
+    .where(
+      and(
+        eq(runOperation.runId, runId),
+        inArray(runOperation.kind, [
+          "prepare_purchase_import",
+          "commit_purchase_import",
+        ]),
+      ),
+    );
+  if (
+    operations.length !== 2 ||
+    new Set(operations.map((op) => op.kind)).size !== 2 ||
+    operations.some((op) => op.state !== "completed")
+  )
+    persistenceGaps.push("import_operations");
+  const lines = await db
+    .select({
+      id: expense.id,
+      cost: expense.cost,
+      quantity: expense.productQuantity,
+      product: expense.productId,
+      kind: expense.lineKind,
+    })
+    .from(expense)
+    .where(and(notDeleted(expense), eq(expense.purchaseId, purchaseId)));
+  const [products] = await db
+    .select({ count: count() })
+    .from(productTable)
+    .where(notDeleted(productTable));
+  const principal = lines.filter((line) => line.kind === "principal");
+  if (
+    products!.count - initialProductCount !== expectedNewProducts ||
+    new Set(principal.map((line) => line.product)).size !== 2 ||
+    principal.some((line) => !line.product)
+  )
+    persistenceGaps.push("new_products");
+  if (
+    principal.length !== 2 ||
+    !principal.some((line) => line.cost === 1200n && line.quantity === 1) ||
+    !principal.some((line) => line.cost === 900n && line.quantity === 2)
+  )
+    persistenceGaps.push("line_quantities");
+  const receipts = await db
+    .select({
+      id: auditLog.entityId,
+      changes: auditLog.changes,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.action, "create"),
+        inArray(auditLog.entityId, [
+          purchaseId,
+          ...lines.map((line) => line.id),
+        ]),
+      ),
+    );
+  const created = receipts.filter((r) => r.id === purchaseId);
+  if (created.length !== 1 || created[0]?.changes?.statedTotal?.to !== "2289")
+    persistenceGaps.push("purchase_history");
+  if (
+    lines.some((line) => {
+      const entries = receipts.filter((r) => r.id === line.id);
+      const changes = entries[0]?.changes;
+      return (
+        entries.length !== 1 ||
+        changes?.cost?.to !== String(line.cost) ||
+        (changes?.productId?.to ?? null) !== line.product ||
+        (changes?.productQuantity?.to ?? null) !== line.quantity
+      );
+    })
+  )
+    persistenceGaps.push("line_history");
+
+  return persistenceGaps;
+}
+
 async function verifyHostedReceipt(
   db: ReturnType<typeof getDb>,
   runId: typeof runOperation.$inferSelect.runId,
@@ -682,7 +778,7 @@ describe("isolated Mail coordinator replay", () => {
             });
             catalogProductIds.push(product.id);
           }
-          if (catalogProductIds.length) {
+          if (catalogProductIds.length || scripted) {
             const [row] = await getDb(ctx.db)
               .select({ count: count() })
               .from(productTable)
@@ -877,6 +973,7 @@ describe("isolated Mail coordinator replay", () => {
                   }
                   const orders = await db
                     .select({
+                      id: purchase.id,
                       orderId: purchase.orderId,
                       vendorId: purchase.vendorId,
                     })
@@ -888,6 +985,20 @@ describe("isolated Mail coordinator replay", () => {
                     orders[0].vendorId !== vendor.id
                   )
                     persistenceGaps.push("purchase_identity");
+                  if (
+                    (scripted || sample.subject === catalogOrder.subject) &&
+                    orders.length === 1
+                  ) {
+                    persistenceGaps.push(
+                      ...(await orderEffectGaps(
+                        db,
+                        runId,
+                        orders[0]!.id,
+                        initialProductCount,
+                        scripted ? 2 : 0,
+                      )),
+                    );
+                  }
                 }
                 if (parcelTarget && status === "completed") {
                   const db = getDb(ctx.db);
