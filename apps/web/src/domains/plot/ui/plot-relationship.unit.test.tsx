@@ -216,6 +216,7 @@ describe("PlotRelationshipView UI", () => {
     rerender(
       <PlotRelationshipView
         key="matched"
+        value={{ lag: -1 }}
         onChange={change}
         data={data}
         plotted={[sleepSeries, weightSeries]}
@@ -228,13 +229,23 @@ describe("PlotRelationshipView UI", () => {
         onInspectSeries={onInspectSeries}
       />,
     );
-    fireEvent.click(screen.getByText("Day before waking"));
-    expect(change).toHaveBeenCalledWith(expect.objectContaining({ lag: -1 }));
+    fireEvent.click(screen.getByText("Wake date"));
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({ lag: 0 }));
+    fireEvent.click(screen.getByLabelText("Swap X and Y series"));
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        lag: 1,
+        xSeriesId: weightSeries.id,
+        ySeriesId: sleepSeries.id,
+      }),
+    );
 
     const pairList = screen.getByRole("region", {
       name: "Paired observations list",
     });
-    fireEvent.click(within(pairList).getByRole("button", { name: "Jan 2" }));
+    fireEvent.click(
+      within(pairList).getByRole("button", { name: "Jan 2 → Jan 1" }),
+    );
     const inspector = screen.getByRole("region", {
       name: "Selected paired observation",
     });

@@ -167,16 +167,6 @@ function syntheticKeyForDimension(
         key: testShortcode("project", `proj-${slot}`),
         label: slot === "alpha" ? "Project Alpha" : "Project Beta",
       };
-    case "member":
-      return {
-        key: testShortcode("member", `member-${slot}`),
-        label: slot === "alpha" ? "Member Alpha" : "Member Beta",
-      };
-    case "location":
-      return {
-        key: testShortcode("location", `loc-${slot}`),
-        label: slot === "alpha" ? "Location Alpha" : "Location Beta",
-      };
     default:
       return {
         key: `${dimension}:${slot}`,
@@ -196,7 +186,7 @@ function buildSeriesOut(
   const requestId = req.seriesKey ?? `s${requestIndex}`;
   const unit = desc?.unit ?? "count";
   const missingPolicy = desc?.missingPolicy ?? "zero";
-  const aggregation = desc?.aggregation ?? "sum";
+  const aggregation = desc?.defaultAggregation ?? "sum";
   const additive = desc?.additive ?? true;
   const countNoun: [string, string] = desc?.countNoun
     ? [desc.countNoun[0], desc.countNoun[1]]
@@ -546,7 +536,7 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
           data: {
             members: [
               {
-                id: testShortcode("member", "member-alpha"),
+                id: testShortcode("ledgerParty", "member-alpha"),
                 name: "Member Alpha",
               },
             ],

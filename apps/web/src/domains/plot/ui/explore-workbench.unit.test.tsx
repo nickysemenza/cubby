@@ -170,6 +170,48 @@ describe("ExploreWorkbench Market desk", () => {
     return harness;
   }
 
+  it("keeps previous-period comparison on a bounded activity filter in an all-time report", async () => {
+    const queries: PlotQueryInput[] = [];
+    const { wrapper: Wrapper } = setupHarness(queries);
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{
+            v: 2,
+            from: "all",
+            panels: JSON.stringify([
+              {
+                id: "p1",
+                compare: "previous_period",
+                series: [{ metric: "shipment.count", groupBy: "carrier" }],
+              },
+            ]),
+            filters: JSON.stringify([
+              {
+                id: "activity",
+                l: "Shipment activity",
+                d: {
+                  from: "2025-03-01",
+                  to: "2025-03-31",
+                  basis: "shipment_activity",
+                  label: "March",
+                },
+              },
+            ]),
+          }}
+        />
+      </Wrapper>,
+    );
+    await waitFor(
+      () =>
+        expect(queries[0]).toMatchObject({
+          dateFrom: "2025-03-01",
+          dateTo: "2025-03-31",
+          compare: "previous_period",
+        }),
+      { timeout: 5000 },
+    );
+  });
   it("never queries a broader population before catalog resolution and drops stale evidence after reset", async () => {
     const queries: PlotQueryInput[] = [];
     const { wrapper: Wrapper } = setupHarness(queries);
