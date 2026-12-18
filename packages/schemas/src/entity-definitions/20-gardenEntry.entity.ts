@@ -22,7 +22,7 @@ import { imageOut } from "./field-primitives.js";
 import { z } from "zod";
 
 const optionalText = z.string().trim().min(1).nullable();
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "gardenEntry",
   edges: [
     fkEdge({
@@ -480,3 +480,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

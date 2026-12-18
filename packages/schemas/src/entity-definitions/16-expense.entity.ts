@@ -55,7 +55,7 @@ import {
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
 import { z } from "zod";
 import { optionalProjectAllocationsSchema } from "@cubby/schemas/field-resolution";
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "expense",
   edges: [
     fkEdge({
@@ -1801,3 +1801,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

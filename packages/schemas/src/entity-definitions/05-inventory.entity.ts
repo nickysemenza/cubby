@@ -45,7 +45,7 @@ import {
   OWNER_FILTER_UNKNOWN,
 } from "@cubby/schemas/values/filter";
 import { z } from "zod";
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "inventory",
     names: { singular: "Inventory Item", plural: "Inventory" },
@@ -1296,3 +1296,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

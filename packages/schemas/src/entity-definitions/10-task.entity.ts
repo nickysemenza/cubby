@@ -40,7 +40,7 @@ const inheritanceModeSchema = z.enum(["inherit", "explicit"]);
 /** A parent's subtasks; subtasks have none of their own. */
 const SUBTASKS = { table: "Task", from: "parentTaskId", to: "id" } as const;
 
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "task",
   edges: [
     fkEdge({
@@ -1820,3 +1820,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

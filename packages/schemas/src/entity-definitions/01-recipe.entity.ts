@@ -61,7 +61,7 @@ const ingredientRecipePaths = [
   ],
 ] satisfies NonNullable<DerivedStoredInput["paths"]>;
 
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "recipe",
     edges: [
@@ -1992,3 +1992,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

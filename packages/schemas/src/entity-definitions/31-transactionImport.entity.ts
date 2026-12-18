@@ -19,7 +19,7 @@ const membership = {
   from: "statementRowId",
   to: "importId",
 } as const;
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "transactionImport",
   edges: [
     fkEdge({
@@ -452,3 +452,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

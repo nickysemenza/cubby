@@ -91,7 +91,7 @@ const REIMPORTED_PURCHASE = {
   where: { channel: "assignment", field: "reimport-purchase", kind: "set" },
 };
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "purchase",
   edges: [
     fkEdge({
@@ -2490,3 +2490,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

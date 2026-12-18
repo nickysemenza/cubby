@@ -233,7 +233,7 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
   },
 ];
 const inheritanceModeSchema = z.enum(["inherit", "explicit"]);
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "project",
   edges: [
     fkEdge({
@@ -2028,3 +2028,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };
