@@ -396,7 +396,7 @@ export class WebFetchEgressDurableObject
         .from(webFetchAttempts)
         .groupBy(column)
         .orderBy(desc(count()), column);
-      return (limit ? query.limit(limit) : query).all();
+      return limit ? query.limit(limit).all() : query.all();
     };
     const [total] = this.db
       .select({ count: count() })
