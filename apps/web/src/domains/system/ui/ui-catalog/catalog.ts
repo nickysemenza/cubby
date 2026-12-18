@@ -58,7 +58,13 @@ export const UI_CATALOG_LAYERS = [
     id: "entity-chrome",
     label: "Entity chrome",
     blurb:
-      "Record links, covers and page headers from ~/entity, on synthetic records.",
+      "Record links, covers, navigation, totals, proposals and Needs You from ~/entity.",
+  },
+  {
+    id: "domain-widgets",
+    label: "Domain widgets",
+    blurb:
+      "Today, Calendar, Money, Meals, Recipes and Garden surfaces from domains/*/ui.",
   },
 ] as const;
 
@@ -68,8 +74,10 @@ export interface UiSpecimenMeta {
   readonly id: UiSpecimenId;
   readonly layer: UiCatalogLayer;
   readonly title: string;
-  /** Every `ui/` file this specimen draws; empty for tokens and entity chrome. */
+  /** Every `ui/` file this specimen draws; empty for tokens, entity chrome and domain widgets. */
   readonly files: readonly string[];
+  /** Non-`ui/` source files drawn by entity chrome and domain widget specimens. */
+  readonly sourceFiles?: readonly string[];
   /** An overlay: the card shows a static chrome preview and a live trigger. */
   readonly overlay?: boolean;
   /** One line on how to read the specimen, or a caveat. */
@@ -78,6 +86,7 @@ export interface UiSpecimenMeta {
 
 type SpecimenExtras = {
   readonly files?: readonly string[];
+  readonly sourceFiles?: readonly string[];
   readonly overlay?: true;
   readonly note?: string;
 };
@@ -459,9 +468,135 @@ const SPECIMEN_SPECS = {
     "drag-preview-frame",
   ],
   "entity-chrome": [
-    "entity-ref-link",
-    "entity-cover",
-    ["page-header-chrome", "Page header chrome"],
+    [
+      "entity-ref-link",
+      "EntityRefLink",
+      { sourceFiles: ["entity/components/entity-ref-link.tsx"] },
+    ],
+    [
+      "entity-cover",
+      "EntityCover",
+      { sourceFiles: ["entity/components/entity-cover.tsx"] },
+    ],
+    [
+      "page-header-chrome",
+      "Page header chrome",
+      { sourceFiles: ["entity/page/entity-page-header.tsx"] },
+    ],
+    [
+      "entity-identity-marks",
+      "Identity marks (RecordMark, EntityPill, VendorMark, MemberAvatar)",
+      {
+        sourceFiles: [
+          "entity/components/record-mark.tsx",
+          "entity/components/entity-pill.tsx",
+          "entity/components/vendor-cell.tsx",
+          "entity/components/member-avatar.tsx",
+        ],
+      },
+    ],
+    [
+      "sidebar-rail",
+      "Sidebar rail groups",
+      { sourceFiles: ["entity/navigation/sidebar-rail-group.tsx"] },
+    ],
+    [
+      "list-totals-evidence",
+      "List totals and evidence summary",
+      {
+        sourceFiles: [
+          "entity/entity-list/list-total-summary.tsx",
+          "entity/entity-list/list-evidence-summary.tsx",
+        ],
+      },
+    ],
+    [
+      "table-footer-bar",
+      "TableFooterBar",
+      { sourceFiles: ["entity/table/table-footer-bar.tsx"] },
+    ],
+    [
+      "entity-empty-states",
+      "TableEmptyState",
+      { sourceFiles: ["entity/table/entity-empty-states.tsx"] },
+    ],
+    [
+      "related-record-row",
+      "RelatedRecordRow",
+      { sourceFiles: ["entity/relatedness/related-record-row.tsx"] },
+    ],
+    [
+      "check-outcome",
+      "CheckOutcome",
+      { sourceFiles: ["entity/display/check-outcome.tsx"] },
+    ],
+    [
+      "ai-proposal-card",
+      "AiProposalCard, AiProvenance and AiTextDiff",
+      { sourceFiles: ["entity/suggestions/ai-proposal-card.tsx"] },
+    ],
+    [
+      "needs-you-chrome",
+      "Needs you triage chrome",
+      { sourceFiles: ["entity/machinery/needs-you-parts.tsx"] },
+    ],
+  ],
+  "domain-widgets": [
+    [
+      "today-home-cards",
+      "Today sections and Home cards",
+      { sourceFiles: ["domains/home/ui/home-list.tsx"] },
+    ],
+    [
+      "calendar-agenda",
+      "CalendarAgenda",
+      { sourceFiles: ["domains/calendar/ui/calendar-agenda.tsx"] },
+    ],
+    [
+      "expense-summary-strip",
+      "ExpenseSummaryStrip",
+      { sourceFiles: ["domains/expense/ui/expense-summary-strip.tsx"] },
+    ],
+    [
+      "spend-charts",
+      "CostTypeDonut and MonthlySpend",
+      {
+        sourceFiles: [
+          "domains/expense/ui/charts/cost-type-donut.tsx",
+          "domains/expense/ui/charts/monthly-spend.tsx",
+        ],
+      },
+    ],
+    [
+      "purchase-reconciliation",
+      "ReconciliationStatus",
+      { sourceFiles: ["domains/purchase/ui/purchase-reconciliation.tsx"] },
+    ],
+    [
+      "diary-week-strip",
+      "DiaryWeekStrip",
+      { sourceFiles: ["domains/meal/ui/diary-week-strip.tsx"] },
+    ],
+    [
+      "shopping-card",
+      "ShoppingCard",
+      { sourceFiles: ["domains/meal/ui/shopping-card.tsx"] },
+    ],
+    [
+      "recipe-tags-scale",
+      "RecipeTagList and RecipeScaleControl",
+      {
+        sourceFiles: [
+          "domains/recipe/ui/recipe-tag.tsx",
+          "domains/recipe/ui/recipe-scale-control.tsx",
+        ],
+      },
+    ],
+    [
+      "garden-workbench",
+      "GardenWorkbench (Timing and Practice)",
+      { sourceFiles: ["domains/garden/ui/garden-workbench.tsx"] },
+    ],
   ],
 } as const satisfies Record<UiCatalogLayer, readonly SpecimenSpec[]>;
 
@@ -490,7 +625,9 @@ function expandSpec(
   const extra: SpecimenExtras | undefined =
     typeof spec === "string" ? undefined : spec[2];
   const defaultFiles =
-    layer === "tokens" || layer === "entity-chrome"
+    layer === "tokens" ||
+    layer === "entity-chrome" ||
+    layer === "domain-widgets"
       ? []
       : [`ui/${layer}/${id}.tsx`];
   return {
@@ -498,6 +635,7 @@ function expandSpec(
     layer,
     title: title ?? titleFromId(id),
     files: extra?.files ?? defaultFiles,
+    ...(extra?.sourceFiles ? { sourceFiles: extra.sourceFiles } : {}),
     ...(extra?.overlay ? { overlay: true } : {}),
     ...(extra?.note ? { note: extra.note } : {}),
   };
