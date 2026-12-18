@@ -1,38 +1,110 @@
 import {
-  useState,
+  createContext,
+  createElement,
+  useContext,
+  useId,
+  useMemo,
   useRef,
+  useState,
+  type Dispatch,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
+  type SetStateAction,
 } from "react";
 
-type Cursor = { period: string; locked: boolean } | null;
+/** The active bucket: a period key, whether a click or Enter locked it, and
+ * which surface last moved it (so another surface's pointer leave does not
+ * clear it). */
+export type SeriesCursorState = {
+  period: string;
+  locked: boolean;
+  sourceId?: string;
+} | null;
+
+interface SeriesCursorContextValue {
+  periods: readonly string[];
+  cursor: SeriesCursorState;
+  setCursor: Dispatch<SetStateAction<SeriesCursorState>>;
+}
+
+const SeriesCursorContext = createContext<SeriesCursorContextValue | null>(
+  null,
+);
+
+/**
+ * One React-owned cursor for every chart, sparkline, KPI readout and lane
+ * header beneath it. `periods` is the whole shared axis (bucket keys or
+ * observation dates). A cursor whose period leaves the axis is dropped; a
+ * sparse row that lacks the period keeps the cursor and shows no value.
+ */
+export function SeriesCursorProvider({
+  periods,
+  children,
+}: {
+  periods: readonly string[];
+  children: ReactNode;
+}) {
+  const [cursor, setCursor] = useState<SeriesCursorState>(null);
+  if (cursor && !periods.includes(cursor.period)) setCursor(null);
+  const value = useMemo(
+    () => ({ periods, cursor, setCursor }),
+    [periods, cursor],
+  );
+  return createElement(SeriesCursorContext.Provider, { value }, children);
+}
+
+/** The nearest provider's axis and cursor, or null when standalone. */
+export function useSeriesCursorContext() {
+  return useContext(SeriesCursorContext);
+}
 
 /** Share one cursor across comparable series. Keys are observation dates or
- * bucket labels, never offsets into another row's (possibly sparse) data. */
-export function useSeriesCursor(hasPeriod: (period: string) => boolean) {
-  const [cursor, setCursor] = useState<Cursor>(null);
+ * bucket labels, never offsets into another row's (possibly sparse) data.
+ *
+ * Inside a `SeriesCursorProvider` the cursor is the provider's; standalone it
+ * is local state checked against `hasPeriod`. */
+export function useSeriesCursor(
+  hasPeriod: (period: string) => boolean,
+  options?: { sourceId?: string },
+) {
+  const shared = useContext(SeriesCursorContext);
+  const [local, setLocal] = useState<SeriesCursorState>(null);
+  const autoId = useId();
+  const sourceId = options?.sourceId ?? autoId;
   // Check the whole axis. A sparse peer can legitimately lack the selected date.
-  if (cursor && !hasPeriod(cursor.period)) setCursor(null);
+  if (!shared && local && !hasPeriod(local.period)) setLocal(null);
+  const cursor = shared ? shared.cursor : local;
+  const setCursor = shared ? shared.setCursor : setLocal;
   const touch = useRef<{ id: number; start: number; dragging: boolean } | null>(
     null,
   );
   return {
     touch,
     cursor,
+    sourceId,
+    shared: shared !== null,
     preview(period: string) {
       setCursor((current) =>
-        current?.locked || current?.period === period
+        current?.locked ||
+        (current?.period === period && current.sourceId === sourceId)
           ? current
-          : { period, locked: false },
+          : { period, locked: false, sourceId },
       );
     },
     lock(period: string) {
-      setCursor({ period, locked: true });
+      setCursor({ period, locked: true, sourceId });
     },
     leave() {
-      setCursor((current) => (current?.locked ? current : null));
+      setCursor((current) =>
+        !current ||
+        current.locked ||
+        (current.sourceId !== undefined && current.sourceId !== sourceId)
+          ? current
+          : null,
+      );
     },
     clear() {
       setCursor(null);
@@ -41,6 +113,72 @@ export function useSeriesCursor(hasPeriod: (period: string) => boolean) {
 }
 
 export type SeriesCursor = ReturnType<typeof useSeriesCursor>;
+
+/** Index of the cursor's period in `periods`, or -1 (no cursor, or a sparse
+ * row without that period). */
+export function cursorIndex(
+  selection: Pick<SeriesCursor, "cursor">,
+  periods: readonly string[],
+): number {
+  return selection.cursor ? periods.indexOf(selection.cursor.period) : -1;
+}
+
+/**
+ * Keyboard scrubbing shared by every cursor surface: ArrowLeft/ArrowRight
+ * step, Home/End jump, Escape clears. A locked cursor stays locked while it
+ * moves. With `lockOnEnter` (surfaces that are not buttons), Enter toggles
+ * the lock like a click. Returns true when the key was handled.
+ */
+export function scrubKeyDown(
+  event: KeyboardEvent<HTMLElement>,
+  {
+    periods,
+    selection,
+    lockOnEnter = false,
+  }: {
+    periods: readonly string[];
+    selection: Pick<SeriesCursor, "cursor" | "preview" | "lock" | "clear">;
+    lockOnEnter?: boolean;
+  },
+): boolean {
+  const { cursor } = selection;
+  if (event.key === "Escape") {
+    if (!cursor) return false;
+    event.stopPropagation();
+    selection.clear();
+    return true;
+  }
+  const last = periods.length - 1;
+  if (last < 0) return false;
+  // A sparse row lacking the cursor's period steps from its own start.
+  const selected = cursor ? periods.indexOf(cursor.period) : last;
+  if (lockOnEnter && event.key === "Enter") {
+    const period = periods[selected < 0 ? last : selected];
+    if (period === undefined) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (cursor?.locked && cursor.period === period) selection.clear();
+    else selection.lock(period);
+    return true;
+  }
+  const index =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? last
+        : event.key === "ArrowLeft"
+          ? Math.max(0, selected - 1)
+          : event.key === "ArrowRight"
+            ? Math.min(last, selected + 1)
+            : undefined;
+  if (index === undefined) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const period = periods[index];
+  if (period !== undefined)
+    (cursor?.locked ? selection.lock : selection.preview)(period);
+  return true;
+}
 
 export function seriesControls({
   periods,
@@ -123,26 +261,7 @@ export function seriesControls({
       else lock(period);
     },
     onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-      if (event.key === "Escape" && cursor) {
-        event.stopPropagation();
-        clear();
-        return;
-      }
-      const index =
-        event.key === "Home"
-          ? 0
-          : event.key === "End"
-            ? last
-            : event.key === "ArrowLeft"
-              ? Math.max(0, selected - 1)
-              : event.key === "ArrowRight"
-                ? Math.min(last, selected + 1)
-                : undefined;
-      if (index === undefined) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const period = periods[index];
-      if (period !== undefined) (cursor?.locked ? lock : preview)(period);
+      scrubKeyDown(event, { periods, selection });
     },
   };
 }
