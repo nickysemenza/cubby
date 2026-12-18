@@ -6,12 +6,13 @@ import {
   extractedOrderCandidate,
   type ExtractedOrderCandidate,
 } from "@cubby/schemas/purchase-import";
-import { parsePrintedUsd } from "@cubby/schemas/receipt-validator";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { z } from "zod";
 
 import { parseSettlementMinor } from "~/domains/message-intake/server/policy/settlement-notice-amount";
 import { createAppError } from "~/server/errors/app-error";
+
+import { parsePrintedUsd } from "./printed-usd";
 
 const csvError = (message: string): never => {
   throw createAppError("CONSTRAINT_VIOLATION", message);

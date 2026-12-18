@@ -332,3 +332,19 @@ checks. The rerun passed all three cases with GPT-6.3 Astra at low effort.
 Pi requested only the target invoice in document order (10.33 s) and
 reverse order (9.17 s). It made no request without positions (4.84 s).
 These are single local runs with simulated browser responses.
+
+### Hosted receipt and Mail handoffs
+
+J1, J14 · The scripted model stopped after resolving the first of three
+emails. It selected a script before restoring the claim that identified
+the next email. With the claim restored first, all five scripted cases
+passed within the original timeouts. The three-email case recorded three
+separate resolutions and verified both follow-up dispositions.
+
+Run `pnpm --dir apps/web test:pi-mail:subscription -t 'hosted receipt|replays case 2'`
+for the paired synthetic check. GPT-6.3 Astra imported the verified order
+in 13.43 seconds and retained the unverified receipt for review in 7.53
+seconds. Both outcomes matched semantically. Only the reason wording
+differed. The held receipt took one turn, one resolution, no research
+and no purchase writes. Local startup added 30 and 31 seconds respectively.
+This single pair measures no production speedup.

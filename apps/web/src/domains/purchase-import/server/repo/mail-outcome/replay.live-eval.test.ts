@@ -342,6 +342,43 @@ function parcelDisposition(id: string, tracked: boolean) {
     }),
   };
 }
+async function verifyHostedReceipt(
+  db: ReturnType<typeof getDb>,
+  runId: typeof runOperation.$inferSelect.runId,
+  peer: Awaited<ReturnType<typeof startSubscriptionReplay>>,
+) {
+  const selected = peer.selections().flat();
+  expect(selected).not.toContain("research_web");
+  expect(selected).not.toContain("import_extracted_order");
+
+  expect(await db.select({ id: purchase.id }).from(purchase)).toEqual([]);
+  const operations = await db
+    .select({ kind: runOperation.kind })
+    .from(runOperation)
+    .where(eq(runOperation.runId, runId));
+  expect(operations.map((op) => op.kind)).not.toContain(
+    "mail_extraction_attempt",
+  );
+  expect(operations.filter((op) => op.kind === "mail_resolve")).toHaveLength(1);
+  expect(peer.turns()).toBe(1);
+}
+
+const hostedReceipt = {
+  ...syntheticOwnOrder,
+  sender: "Receipts <receipts@platform.example.test>",
+  subject: "Your Synthetic Garden Shop order SYN-481",
+  headers: {
+    ...syntheticOwnOrder.headers,
+    From: "Receipts <receipts@platform.example.test>",
+  },
+  bodyText:
+    "Synthetic Garden Shop. Order SYN-481 confirmed on September 20, 2026. One plant $15.00. Total $15.00.",
+  baseline: {
+    kind: "unresolved",
+    category: "identity_ambiguity",
+    reason: "The platform does not prove the seller.",
+  },
+};
 const synthetic = [
   {
     ...syntheticInquiry,
@@ -364,6 +401,7 @@ const synthetic = [
   ...(scripted ? [syntheticAttemptLimit] : []),
   parcelCase,
   citedOrder,
+  ...(subscription ? [hostedReceipt] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -522,7 +560,7 @@ describe("isolated Mail coordinator replay", () => {
   });
   for (const [index, sample] of cases.entries())
     it(
-      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : !inputUrl && sample.subject === citedOrder.subject ? " cited order" : ""}`,
+      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : !inputUrl && sample.subject === citedOrder.subject ? " cited order" : !inputUrl && sample.subject === hostedReceipt.subject ? " hosted receipt" : ""}`,
       async () => {
         attempted.add(index);
         const caseStartedAt = Date.now();
@@ -1228,6 +1266,8 @@ describe("isolated Mail coordinator replay", () => {
                   observedOutcome = await observe(async () => {
                     await dispatch(harness);
                     await waitForSettlement();
+                    if (sample.subject === hostedReceipt.subject)
+                      await verifyHostedReceipt(getDb(ctx.db), runId, peer);
                     if (!peer.completed())
                       throw new Error(
                         "No subscription turns reached the model",

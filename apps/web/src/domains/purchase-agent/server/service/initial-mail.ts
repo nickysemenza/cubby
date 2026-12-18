@@ -1,9 +1,8 @@
-import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Message } from "@earendil-works/pi-ai";
 
 import type { RunServices } from "./environment";
-import { claimImportTool } from "./mail-attempts";
+import { canPreloadMail, claimImportTool } from "./mail-attempts";
 import { parseSignal } from "./signals";
 
 /** Only the first queue submission can supply the initial Email. The
@@ -46,7 +45,7 @@ export async function initialMailEvidence(input: {
     !work ||
     !("kind" in work) ||
     work.kind !== "email" ||
-    claimImportTool(work) !== EXTRACT_ORDER_TOOL
+    !canPreloadMail(work)
   ) {
     input.save("");
     return;
@@ -57,7 +56,10 @@ export async function initialMailEvidence(input: {
     input.save("");
     return;
   }
-  const evidence = JSON.stringify({ importTool: EXTRACT_ORDER_TOOL, ...work });
+  const evidence = JSON.stringify({
+    importTool: claimImportTool(work),
+    ...work,
+  });
   input.save(evidence);
   return evidence;
 }

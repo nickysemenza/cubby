@@ -75,22 +75,18 @@ establish who placed the order.
 
 In Laptop, preview an Amazon order-history export or eBay transaction report.
 Review every unmatched row, duplicate and conflicting itemization. eBay seller
-payouts, fees and refunds supply settlement evidence only. With permission,
-[Chrome Capture](import-journey.md#chrome-capture-and-pi) reads Amazon
-receipts, syncs order lists and checks order history in a background tab.
-Search by order number for items, payment splits and confirmed gift-card credits.
-For a new item expense, Cubby checks the receipt's exact Amazon product ID
-against the catalog. A unique match can supply a Product link and a missing
-cover photo. Conflicting identifiers or variants stay unlinked. Reopening
-a receipt preserves existing item assignments.
-A stored-value debit preserves the gross price. A credit requires explicit
-refund evidence. A return request alone cannot establish a refund.
-Amazon Fresh uses the paired Amazon account. The receipt must balance after
-fees, tax and tip. Enable Whole Foods separately for in-store receipts hosted
-by Amazon. Cubby requires a single matching grocery
-account for the paired member. Turn off Amazon or revoke the pairing to stop
-all three readers. Check the popup for progress. Check the payment section
-separately before treating a movement as posted.
+payouts, fees and refunds supply settlement evidence only.
+
+[Chrome Capture](import-journey.md#chrome-capture-and-pi) can review the
+current receipt or check an enrolled order history. Verify the signed-in
+account on its order list in Capture settings. Pause or stop checks there.
+If Capture cannot confirm the account, keep the order open until the
+member verifies the account or another authorized source supplies it.
+
+Match each item to its exact variant. Keep existing item assignments and
+hold conflicting identifiers for review. A stored-value debit preserves
+the gross price. A credit requires explicit refund evidence. Check the
+payment section separately before treating a movement as posted.
 
 After authorized intake, read `work.capture_convergence` and check Purchase
 itemization, Product identity and payment allocations independently. An accepted

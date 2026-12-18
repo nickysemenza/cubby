@@ -184,7 +184,7 @@ function signals(input: InputItem[]) {
   });
 }
 
-function selectedScript(input: InputItem[]) {
+function sourceScript(input: InputItem[]) {
   for (const source of sourceScripts) {
     const observed = outputCandidates(toolOutput(input, source.call));
     if (
@@ -195,6 +195,10 @@ function selectedScript(input: InputItem[]) {
     )
       return source.steps;
   }
+  return undefined;
+}
+
+function purposeScript(input: InputItem[]) {
   for (const signal of signals(input)) {
     if (signal.type !== "purchase-import.start_or_resume") continue;
     const event = JSON.parse(signal.body) as { purpose?: string };
@@ -481,8 +485,11 @@ export default {
                   ? "function_call_output"
                   : item.type,
           }));
-    const steps = selectedScript(transcript);
-    const input = withHandoffClaim(transcript, steps);
+    // A reset removes the tool output used to choose this Email's script.
+    // Restore the base claim before matching the source and resolving arguments.
+    const base = purposeScript(transcript);
+    const input = withHandoffClaim(transcript, base);
+    const steps = sourceScript(input) ?? base;
     const normalized = {
       ...body,
       input,

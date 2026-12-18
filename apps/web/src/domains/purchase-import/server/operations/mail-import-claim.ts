@@ -1241,6 +1241,7 @@ export async function claimMailImportWork(db: Database, runId: string) {
       shortcode: runTable.shortcode,
       status: runTable.status,
       trigger: runTable.trigger,
+      vendorId: runTable.vendorId,
       actorUserId: runTable.actorUserId,
     })
     .from(runTable)
@@ -1291,6 +1292,14 @@ export async function claimMailImportWork(db: Database, runId: string) {
     return {
       kind: "email" as const,
       evidenceVersion,
+      // Delegated preparation cannot provide a seller other than the
+      // proven sender. Without a Run default there is no legal fallback.
+      ...(known?.senderVendor === null &&
+        !current.vendorId &&
+        !known.pendingQuestion && {
+          orderImportHold:
+            "No Vendor is authorized for order import from this Email. A printed seller or public research cannot prove a sender relationship. Use purchase_import.mail_resolve for supported links or other dispositions. For an unlinked receipt, retain it unresolved with category identity_ambiguity and name the missing Vendor proof.",
+        }),
       ...(offerCitation && { orderIdProof: "preheader_and_body" as const }),
       ...(recovery ? { recovery } : {}),
       runId: current.shortcode,

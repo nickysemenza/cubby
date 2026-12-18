@@ -40,17 +40,28 @@ const currentEvidence = z.object({
   source: evidence,
   complete: z.boolean(),
   purchaseLinkPending: z.boolean().optional(),
+  orderImportHold: z.string().optional(),
   text: z.string().optional(),
 });
+const sellerHold = z.object({ orderImportHold: z.string().min(1) });
+function heldOrderImport(claimed: unknown) {
+  return sellerHold.safeParse(claimed).data?.orderImportHold;
+}
 const heldClaim = z.object({
   known: z.object({ pendingQuestion: z.literal("purchase_link") }),
 });
+export function canPreloadMail(claimed: unknown) {
+  return (
+    !heldClaim.safeParse(claimed).success &&
+    completeMailClaim.safeParse(claimed).success
+  );
+}
 /**
- * Resolve pending link questions before extraction. Otherwise the complete
+ * Resolve seller and purchase-link holds before extraction. Otherwise the complete
  * compact read selects the ordinary writer and partial evidence needs prepare.
  */
 export function claimImportTool(claimed: unknown) {
-  if (heldClaim.safeParse(claimed).success)
+  if (heldClaim.safeParse(claimed).success || heldOrderImport(claimed))
     return "purchase_import.mail_resolve";
   return completeMailClaim.safeParse(claimed).success
     ? EXTRACT_ORDER_TOOL
@@ -89,6 +100,7 @@ export function mailAttempts(store: EscalationStore) {
     source: () => current()?.source,
     extractionBlock: (toolName: string) => {
       const value = current();
+      if (value?.orderImportHold) return value.orderImportHold;
       if (value?.purchaseLinkPending)
         return "An existing Purchase-link question blocks extraction. Use mail_resolve to preserve the question or link a proven target.";
       if (toolName === EXTRACT_ORDER_TOOL && !value?.complete)
@@ -104,7 +116,10 @@ export function mailAttempts(store: EscalationStore) {
     observeClaim(result: unknown) {
       const parsed = claim.safeParse(result);
       const purchaseLinkPending = heldClaim.safeParse(result).success;
+      const orderImportHold = heldOrderImport(result);
       const complete = completeMailClaim.safeParse(result);
+      const ordinary =
+        complete.success && !purchaseLinkPending && !orderImportHold;
       // A none/stopped/unreadable claim must not reuse the previous original.
       store.write(
         CURRENT,
@@ -117,17 +132,17 @@ export function mailAttempts(store: EscalationStore) {
                   parsed.data.read?.checksum ?? parsed.data.email.checksum,
               },
               purchaseLinkPending,
-              complete: complete.success && !purchaseLinkPending,
-              text:
-                complete.success && !purchaseLinkPending
-                  ? [
-                      complete.data.read.subject,
-                      complete.data.read.content.preheader,
-                      complete.data.read.content.bodyText,
-                    ]
-                      .filter(Boolean)
-                      .join("\n")
-                  : undefined,
+              orderImportHold,
+              complete: ordinary,
+              text: ordinary
+                ? [
+                    complete.data.read.subject,
+                    complete.data.read.content.preheader,
+                    complete.data.read.content.bodyText,
+                  ]
+                    .filter(Boolean)
+                    .join("\n")
+                : undefined,
             })
           : "",
       );

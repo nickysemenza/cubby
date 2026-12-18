@@ -161,3 +161,27 @@ it("leaves partial, held and empty claims with the ordinary tool path", async ()
     expect(args.saved).toBe("");
   }
 });
+
+it("keeps an unproved seller out of both writers without losing the first Email", async () => {
+  const { args, attempts } = setup();
+  const orderImportHold =
+    "No Vendor authority for this Email. Use mail_resolve.";
+  args.services.claimNextWork.mockResolvedValueOnce({
+    ...work,
+    orderImportHold,
+  });
+  const initial = await initialMailEvidence(args);
+  expect(JSON.parse(initial ?? "null")).toMatchObject({
+    importTool: "purchase_import.mail_resolve",
+    orderImportHold,
+  });
+  expect(attempts.source()?.messageId).toBe("first");
+  expect(attempts.ordinaryEvidence()).toBeUndefined();
+  for (const tool of ["import_extracted_order", "mcp__cubby__purchase_import"])
+    expect(attempts.extractionBlock(tool)).toBe(orderImportHold);
+  attempts.observeClaim({
+    ...work,
+    email: { ...work.email, messageId: "next" },
+  });
+  expect(attempts.ordinaryEvidence()?.messageId).toBe("next");
+});
