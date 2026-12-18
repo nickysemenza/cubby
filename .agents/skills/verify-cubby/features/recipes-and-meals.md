@@ -24,7 +24,7 @@ Preconditions:
 - **Verify persistence in list view.** Navigate to `/recipes?name=Verify+Oats&view=table`. Confirm the row shows `Verify Oats` and `2 bowls`.
 - **Exercise unsaved-edit guard.** Open `/recipes/RCP-...?edit=true`, append ` draft` to `Name`, and click `Cancel`. Confirm alertdialog `Discard unsaved edits?` appears. Click `Keep editing` to stay on `edit=true`, then click `Cancel` and `Discard edits` to return to the clean detail view.
 - **Verify meal nutrition loop.** Open a seeded meal from `/meals`, open entity actions, click `Add food`, pick `Jamie Chen` and `Old Fashioned Oats, 42 oz canister`, enter `100` and `g`, and submit `Add food`. Confirm the member nutrition region updates calories and macros, then edit the amount or remove the added food so seeded data stays clean.
-- **Run scripted Playwright proofs.** Run `pnpm --dir apps/web run test:e2e -- tests/e2e/create-recipe-full-flow.spec.ts tests/e2e/meal-nutrition.spec.ts`.
+- **Run scripted Playwright proofs.** Run `pnpm --dir apps/web run test:e2e tests/e2e/create-recipe-full-flow.spec.ts tests/e2e/meal-nutrition.spec.ts`.
 - **Proof.** Save screenshots and snapshots of the created recipe detail page, its `/recipes` table row, and the updated meal nutrition region in `/tmp/cubby-verify/<run-id>/recipes-and-meals/`.
 
 ## Gotchas

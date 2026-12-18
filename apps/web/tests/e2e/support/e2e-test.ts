@@ -14,6 +14,7 @@ import {
   createE2EWorkerRuntime,
   type E2EWorkerRuntime,
 } from "./e2e-worker-runtime";
+import { buildWorkerForRun } from "./e2e-global-setup";
 
 type TestFixtures = {
   e2eFailureDiagnostics: void;
@@ -22,6 +23,7 @@ type TestFixtures = {
   signedIn: boolean;
 };
 type WorkerFixtures = {
+  e2eWorkerBuild: void;
   e2eRuntime: E2EWorkerRuntime;
   /** Which queues and peers the Worker runs (`WORKERD_PROFILES`). */
   workerdProfile: WorkerdProfile;
@@ -39,8 +41,22 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   workerdProfile: ["offline", { scope: "worker", option: true }],
   objectStoragePublicUrl: [undefined, { scope: "worker", option: true }],
+  // Runs only once a worker has a selected test; a cold build outlasts the
+  // runtime's start budget.
+  e2eWorkerBuild: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, provide) => {
+      await buildWorkerForRun();
+      await provide();
+    },
+    { scope: "worker", timeout: 600_000 },
+  ],
   e2eRuntime: [
-    async ({ workerdProfile, objectStoragePublicUrl }, provide, workerInfo) => {
+    async (
+      { e2eWorkerBuild: _built, workerdProfile, objectStoragePublicUrl },
+      provide,
+      workerInfo,
+    ) => {
       const runtime = await createE2EWorkerRuntime({
         authenticated: true,
         parallelIndex: workerInfo.parallelIndex,

@@ -1,24 +1,28 @@
 import { expect, it, vi } from "vite-plus/test";
 
+import * as directAnswer from "~/server/ai/direct-answer";
 import type { Database } from "~/server/db/database";
 import { withIsolateActivity } from "~/server/observability/isolate-activity";
 
 import { runAgentTurn } from "./agent-turn-ask";
 
-const replay = vi.hoisted(() => ({ stored: false }));
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub toggles a stored answer to cover replay without a database.
-vi.mock("~/server/ai/direct-answer", () => ({
-  withDirectAnswer: async (
-    _db: unknown,
-    kind: { produce: () => Promise<{ output: unknown }> },
-  ) =>
-    replay.stored
-      ? { status: 200, body: "stored" }
-      : (await kind.produce()).output,
-}));
-
 it("distinguishes a stored answer from a send without logging model content", async () => {
   const runId = crypto.randomUUID();
+  // A spy on the shared module, restored below, because the unit project
+  // shares its module cache across files and a module mock would not hold.
+  let stored = false;
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input, options) =>
+      stored
+        ? spec.output.parse({ status: 200, headers: {}, body: "stored" })
+        : (
+            await spec.produce(spec.input.parse(input), {
+              runId: options?.runId ?? null,
+              attributedRunId: options?.runId ?? null,
+            })
+          ).output,
+    );
   const send = vi.fn(
     async () =>
       new Response("answer 🍎", { headers: { "x-provider": "test-header" } }),
@@ -38,7 +42,7 @@ it("distinguishes a stored answer from a send without logging model content", as
   const sink = vi.spyOn(console, "info").mockImplementation(() => {});
   try {
     expect(await (await invoke()).text()).toBe("answer 🍎");
-    replay.stored = true;
+    stored = true;
     expect(await (await invoke()).text()).toBe("stored");
     expect(send).toHaveBeenCalledTimes(1);
     const rows = sink.mock.calls
@@ -67,7 +71,7 @@ it("distinguishes a stored answer from a send without logging model content", as
       /input 🍊|answer 🍎|test-header|stored/,
     );
   } finally {
-    replay.stored = false;
+    directAnswerSpy.mockRestore();
     sink.mockRestore();
   }
 });

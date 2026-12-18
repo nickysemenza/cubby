@@ -62,16 +62,17 @@
       "inputs": ["webGate"]
     },
     // Local verification runs both tiers together. CI starts Chromium and
-    // workerd once, reserving three runners for database tests.
+    // workerd once, reserving three runners for database tests. Routine
+    // `pnpm run test` skips the Chromium capability specs; these lanes keep them.
     "vitest-ci": {
       "executor": "nx:run-commands",
       "options": {
         "cwd": "apps/web",
-        "command": "node tooling/dev-services/test-services.ts -- pnpm run test --project workers --project integration"
+        "command": "node tooling/dev-services/test-services.ts -- pnpm run test --project workers --project capability --project integration"
       },
       "configurations": {
         "browser": {
-          "command": "pnpm run test --project workers"
+          "command": "pnpm run test --project workers --project capability"
         },
         "integration": {
           "command": "pnpm run test:postgres --shard=${CUBBY_VITEST_SHARD:-1/1}"

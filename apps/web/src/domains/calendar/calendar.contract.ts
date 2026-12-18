@@ -2,7 +2,6 @@ import {
   calendarCredentialOut,
   clearCalendarUncertainWriteInput,
   calendarFeedOut,
-  calendarFeedInspectionOut,
   calendarDetailInput,
   calendarOverviewOut,
   calendarRangeInput,
@@ -18,6 +17,7 @@ import {
   syncGoogleCalendarsOut,
   updateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
+import { calendarFeedInspectionOut } from "@cubby/schemas/calendar-feed-inspection";
 import { plantingFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/planting";
 import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
 import { z } from "zod";

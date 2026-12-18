@@ -1,7 +1,7 @@
 import type {
   CalendarFeedDocumentInspection,
   CalendarFeedInspection,
-} from "@cubby/schemas/calendar";
+} from "@cubby/schemas/calendar-feed-inspection";
 import type { UserId } from "@cubby/schemas/identifiers";
 
 import { encodeBase64Url } from "~/lib/base64";

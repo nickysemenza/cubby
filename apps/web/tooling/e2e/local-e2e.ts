@@ -1,12 +1,11 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildWebWorker } from "../workerd/build-cf";
 
 /**
  * Small native smoke by default; select affected domain lanes or --all for
- * extended acceptance. Lanes stay sequential; after the first Nx build each
- * lane's own build-cf run is a cache hit.
+ * extended acceptance. Lanes stay sequential. Each lane makes the built Worker
+ * current through Nx, so the first builds and later lanes restore a cache hit.
  */
 const webRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -44,35 +43,19 @@ const selected = names.includes("--all")
   ? lanes
   : lanes.filter((lane) => names.includes(lane.name));
 
-const time = (run: () => number) => {
+const results = selected.map((lane) => {
   const started = Date.now();
-  const status = run();
-  return { status, seconds: Math.round((Date.now() - started) / 1000) };
-};
-const buildStarted = Date.now();
-await buildWebWorker();
-const build = {
-  status: 0,
-  seconds: Math.round((Date.now() - buildStarted) / 1000),
-};
-
-const results = [{ name: "web build", ...build }];
-for (const lane of selected) {
-  results.push({
+  const status =
+    spawnSync("pnpm", ["exec", "vpx", `tooling/${lane.script}`, ...lane.args], {
+      cwd: webRoot,
+      stdio: "inherit",
+    }).status ?? 1;
+  return {
     name: lane.name,
-    ...time(
-      () =>
-        spawnSync(
-          "pnpm",
-          ["exec", "vpx", `tooling/${lane.script}`, ...lane.args],
-          {
-            cwd: webRoot,
-            stdio: "inherit",
-          },
-        ).status ?? 1,
-    ),
-  });
-}
+    status,
+    seconds: Math.round((Date.now() - started) / 1000),
+  };
+});
 console.log("\nLocal-only E2E lanes:");
 for (const result of results)
   console.log(

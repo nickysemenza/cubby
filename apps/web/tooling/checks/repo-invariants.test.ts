@@ -63,6 +63,7 @@ test("apps/web keeps PWA manifests and native fieldwork routes absent", () => {
   }
   const manifests = globSync("apps/web/**/manifest.{json,webmanifest}", {
     cwd: repoRoot,
+    exclude: ["apps/web/playwright-report/**"],
   });
   assert.deepEqual(manifests, []);
 });

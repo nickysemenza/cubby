@@ -11,7 +11,8 @@ Read [features/README.md](features/README.md) and follow the matching journey.
 
 Start with synthetic component tests. Neither needs a server.
 
-- Web: `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`. Substitute the preview file. Press `r` to rerun, `q` to exit.
+- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits: it reruns affected tests on save, and `r` reruns them all. Never relaunch per edit; a fresh run pays Chromium and Vite startup again. Press `q` when the component is done.
+- Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm exec nx run @cubby/web:vitest-ci` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
 - SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
@@ -101,9 +102,9 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 ### Scripted web via Playwright
 
-- Full merge gate (builds Worker and starts isolated Postgres): `pnpm test:e2e`.
-- Changed specs only: `pnpm test:e2e:affected`.
-- Targeted spec: `pnpm --dir apps/web run test:e2e -- tests/e2e/<spec>.spec.ts`.
+- Full merge gate: `pnpm test:e2e`. It starts isolated Postgres and builds the Worker once a spec is selected.
+- Changed specs only: `pnpm test:e2e:affected`. With no changed spec it builds nothing.
+- Targeted spec: `pnpm --dir apps/web run test:e2e tests/e2e/<spec>.spec.ts`.
 - Warm local HMR suite against running `pnpm dev`: `pnpm --dir apps/web run test:e2e:hmr`.
 - Seeded household screenshot lane: `pnpm test:e2e:household`.
 

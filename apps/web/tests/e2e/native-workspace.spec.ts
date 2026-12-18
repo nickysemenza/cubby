@@ -9,11 +9,12 @@ import { fixtureUserId, getFixtureDb } from "./fixtures/core";
 import { expect, test } from "./support/e2e-test";
 import { seedProductPrerequisite } from "./fixtures/catalog";
 
-declare global {
-  interface Window {
-    workspaceTestMessages: NativeWorkspaceMessage[];
-  }
-}
+// A local cast keeps this spec a module; `declare global` would make tsc
+// re-check every file that reaches the ambient `Window`. Optional: only the
+// init script below installs it.
+type WorkspaceTestWindow = Window & {
+  workspaceTestMessages?: NativeWorkspaceMessage[];
+};
 
 // Regression boundaries: ambient browser cookies must not choose bootstrap
 // identity; missing/invalid native credentials must fail; installing the
@@ -130,7 +131,11 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   await expect(evidence).toBeInViewport();
   await expect(page.locator('[data-app-shell="authenticated"]')).toHaveCount(0);
   await expect
-    .poll(() => page.evaluate(() => window.workspaceTestMessages))
+    .poll(() =>
+      page.evaluate(
+        () => (window as WorkspaceTestWindow).workspaceTestMessages,
+      ),
+    )
     .toContainEqual({ version: 1, type: "ready" });
   await page.keyboard.press("Meta+k");
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -143,7 +148,11 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
   await expect(productLink).toBeVisible();
   await productLink.click();
   await expect
-    .poll(() => page.evaluate(() => window.workspaceTestMessages))
+    .poll(() =>
+      page.evaluate(
+        () => (window as WorkspaceTestWindow).workspaceTestMessages,
+      ),
+    )
     .toContainEqual({
       version: 1,
       type: "navigate",
@@ -206,7 +215,11 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
     `/runs/${run.shortcode}?nativeWorkspace=run-evidence#evidence`,
   );
   await expect
-    .poll(() => page.evaluate(() => window.workspaceTestMessages))
+    .poll(() =>
+      page.evaluate(
+        () => (window as WorkspaceTestWindow).workspaceTestMessages,
+      ),
+    )
     .toContainEqual({
       version: 1,
       type: "authRequired",

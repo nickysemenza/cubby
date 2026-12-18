@@ -120,7 +120,7 @@ const iconDependencies = Object.values(ICONS).flatMap((spec: IconSpec) =>
 const requiredCapabilityTests = [
   "src/lib/test/browser-harness.preview.test.tsx",
   "src/entity/entity-list/list-capabilities.preview.test.tsx",
-  "src/entity/entity-detail/spend-chart.preview.test.tsx",
+  "src/ui/data-ink/period-chart.preview.test.tsx",
   "src/entity/fields/field-explanation.preview.test.tsx",
   "src/entity/table/date-range.preview.test.tsx",
   "src/domains/run/ui/photo-run-detail.preview.test.tsx",
