@@ -1,0 +1,229 @@
+import type { PlacesReport } from "@cubby/schemas/plot";
+import type { EChartsCoreOption } from "echarts/core";
+import { useMemo, useState, type ReactNode } from "react";
+
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { useChartTokens } from "~/lib/chart-theme";
+import { formatCount } from "~/lib/number-format";
+import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
+import { EChart } from "~/ui/data-ink/echarts";
+import { Badge } from "~/ui/primitives/badge";
+
+export interface VenueMapChartProps {
+  clusters: PlacesReport["clusters"];
+  unmappedCount: number;
+  title?: ReactNode;
+  meta?: ReactNode;
+  footer?: ReactNode;
+}
+
+/**
+ * Reusable Orchard geographic scatter map over recorded Place coordinates.
+ * Renders colocated venue clusters with proportional bubbles on an offline
+ * longitude/latitude graticule — never calls external geocoders or tile servers.
+ */
+export function VenueMapChart({
+  clusters,
+  unmappedCount,
+  title = "Recorded venue map",
+  meta,
+  footer,
+}: VenueMapChartProps) {
+  const tokens = useChartTokens();
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(
+    null,
+  );
+
+  const selectedCluster = useMemo(
+    () => clusters.find((c) => c.clusterId === selectedClusterId) ?? null,
+    [clusters, selectedClusterId],
+  );
+
+  const option = useMemo<EChartsCoreOption>(() => {
+    const lats = clusters.map((c) => c.latitude);
+    const lngs = clusters.map((c) => c.longitude);
+    const minLat = lats.length > 0 ? Math.min(...lats) : 24;
+    const maxLat = lats.length > 0 ? Math.max(...lats) : 50;
+    const minLng = lngs.length > 0 ? Math.min(...lngs) : -125;
+    const maxLng = lngs.length > 0 ? Math.max(...lngs) : -66;
+    const latPad = Math.max(1.5, (maxLat - minLat) * 0.15);
+    const lngPad = Math.max(2.5, (maxLng - minLng) * 0.15);
+    const maxVisits = Math.max(1, ...clusters.map((c) => c.visitCount));
+
+    return {
+      animation: false,
+      grid: { top: 18, right: 20, bottom: 32, left: 48 },
+      tooltip: {
+        trigger: "item",
+        backgroundColor: tokens.card,
+        borderColor: tokens.border,
+        textStyle: {
+          color: tokens.foreground,
+          fontFamily: tokens.fontSans,
+          fontSize: 12,
+        },
+        formatter: (params: { data?: { name?: string; visits?: number; sets?: number; lat?: number; lng?: number } }) => {
+          const d = params.data;
+          if (!d) return "";
+          return `${d.name ?? ""}<br/>${formatCount(d.visits ?? 0)} visits · ${formatCount(d.sets ?? 0)} sets<br/>${(d.lat ?? 0).toFixed(3)}, ${(d.lng ?? 0).toFixed(3)}`;
+        },
+      },
+      xAxis: {
+        type: "value",
+        name: "Lng",
+        nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+        min: Math.max(-180, Math.floor((minLng - lngPad) * 10) / 10),
+        max: Math.min(180, Math.ceil((maxLng + lngPad) * 10) / 10),
+        axisLine: { lineStyle: { color: tokens.border } },
+        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
+        axisLabel: {
+          color: tokens.mutedForeground,
+          fontFamily: tokens.fontMono,
+          fontSize: 11,
+        },
+      },
+      yAxis: {
+        type: "value",
+        name: "Lat",
+        nameTextStyle: { color: tokens.mutedForeground, fontSize: 11 },
+        min: Math.max(-90, Math.floor((minLat - latPad) * 10) / 10),
+        max: Math.min(90, Math.ceil((maxLat + latPad) * 10) / 10),
+        axisLine: { lineStyle: { color: tokens.border } },
+        splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
+        axisLabel: {
+          color: tokens.mutedForeground,
+          fontFamily: tokens.fontMono,
+          fontSize: 11,
+        },
+      },
+      series: [
+        {
+          name: "Venues",
+          type: "scatter",
+          data: clusters.map((c) => ({
+            value: [c.longitude, c.latitude],
+            name: c.label,
+            visits: c.visitCount,
+            sets: c.setCount,
+            lat: c.latitude,
+            lng: c.longitude,
+            clusterId: c.clusterId,
+            symbolSize: Math.max(
+              10,
+              Math.min(34, 10 + Math.sqrt(c.visitCount / maxVisits) * 24),
+            ),
+            itemStyle: {
+              color:
+                c.clusterId === selectedClusterId
+                  ? (tokens.palette[1] ?? "var(--chart-2)")
+                  : (tokens.palette[0] ?? "var(--chart-1)"),
+              opacity: 0.85,
+              borderColor: tokens.card,
+              borderWidth: 1.5,
+            },
+          })),
+          label: {
+            show: clusters.length <= 16,
+            position: "top",
+            formatter: "{b}",
+            color: tokens.foreground,
+            fontFamily: tokens.fontSans,
+            fontSize: 11,
+          },
+        },
+      ],
+    };
+  }, [clusters, tokens, selectedClusterId]);
+
+  const rows: ChartRowsDatum[] = useMemo(
+    () =>
+      clusters.map((cluster) => ({
+        key: cluster.clusterId,
+        label: cluster.label,
+        value: cluster.visitCount,
+        detail: `${cluster.latitude.toFixed(3)}, ${cluster.longitude.toFixed(3)} · ${formatCount(cluster.setCount)} sets`,
+        color: tokens.palette[0],
+        onSelect: () => setSelectedClusterId(cluster.clusterId),
+      })),
+    [clusters, tokens.palette],
+  );
+
+  return (
+    <ChartCard
+      title={title}
+      meta={
+        meta ??
+        `${formatCount(clusters.length)} mapped clusters · ${formatCount(unmappedCount)} unmapped places (recorded coordinates only)`
+      }
+      rows={rows}
+      rowsLabel="Mapped venue clusters"
+      formatValue={(v) => `${formatCount(v)} visits`}
+      hideRowsToggle={clusters.length === 0}
+      footer={footer}
+    >
+      {clusters.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          No venues in this period have recorded coordinates yet.
+        </p>
+      ) : (
+        <div className="space-y-3">
+          <div className="h-[280px] w-full">
+            <EChart
+              option={option}
+              ariaLabel={`Geographic map of ${clusters.length} venue clusters`}
+              interactive
+              onClick={(event) => {
+                const idx =
+                  typeof event.dataIndex === "number" ? event.dataIndex : -1;
+                const picked = clusters[idx];
+                if (picked) {
+                  setSelectedClusterId((prev) =>
+                    prev === picked.clusterId ? null : picked.clusterId,
+                  );
+                }
+              }}
+            />
+          </div>
+          {selectedCluster ? (
+            <div className="rounded-well border border-border bg-well p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-foreground-strong">
+                  {selectedCluster.label}
+                </p>
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {selectedCluster.latitude.toFixed(4)},{" "}
+                  {selectedCluster.longitude.toFixed(4)}
+                </span>
+              </div>
+              <ul className="mt-2 space-y-1.5">
+                {selectedCluster.places.map((p) => (
+                  <li
+                    key={p.place.id}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <EntityRefLink
+                        entity="place"
+                        id={p.place.id}
+                        name={p.place.name}
+                      />
+                      {p.coordinatesInherited ? (
+                        <Badge variant="secondary" size="xs">
+                          Inherited coords
+                        </Badge>
+                      ) : null}
+                    </span>
+                    <span className="font-mono text-muted-foreground tabular-nums">
+                      {formatCount(p.visitCount)} visits ·{" "}
+                      {formatCount(p.setCount)} sets
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </ChartCard>
+  );
+}
