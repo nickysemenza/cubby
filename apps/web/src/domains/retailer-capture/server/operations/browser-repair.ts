@@ -221,6 +221,7 @@ import {
   deliverPurchaseRepairSignal,
   hasConnectedBrowserGrant,
   loadActivePurchaseRepairRun,
+  orderBinding,
 } from "./browser-command-lifecycle";
 import type { ActiveGrant } from "./capture-endpoint";
 import { findProductMatch } from "./context-lookup";
@@ -702,9 +703,9 @@ async function repairOrderPages(
           inArray(purchase.id, ids),
           eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
           isNotNull(browserOrderLocator.detailUrl),
+          eq(browserOrderLocator.vendorId, purchase.vendorId),
           account &&
             and(
-              eq(browserOrderLocator.vendorId, account.vendorId),
               eq(purchase.vendorAccountId, account.vendorAccountId),
               eq(purchase.vendorId, account.vendorId),
             ),
@@ -1755,6 +1756,9 @@ export async function loadPurchaseRepairContext(
     );
   }
 
+  const staleInitial =
+    verifiedInitialUrl &&
+    (await orderBinding(db, loaded, verifiedInitialUrl)) === false;
   return loadSavedOrderContext(
     db,
     member,
@@ -1763,7 +1767,7 @@ export async function loadPurchaseRepairContext(
       mode: input.mode,
       reconciliation: input.reconciliation,
       allowedOrigins: input.allowedOrigins,
-      initialUrl: verifiedInitialUrl,
+      initialUrl: staleInitial ? null : verifiedInitialUrl,
       hasConnectedBrowser,
     },
   );

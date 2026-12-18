@@ -1316,6 +1316,52 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it("drops a previous vendor's saved order URL from context and browser reads", async () => {
+    const initial = "https://store.example/orders/old";
+    const other = "https://store.example/orders/other";
+    const { db, owned, generation, order, member, vendor, invoke, load } =
+      await parcelFixture(initial);
+    await load();
+    await db.insert(browserOrderLocator).values({
+      ledgerPartyId: member.id,
+      vendorId: vendor.id,
+      purchaseId: order.id,
+      orderKey: "order:other",
+      verifiedAt: new Date(),
+      detailUrl: other,
+    });
+    const read = (url: string) =>
+      enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: crypto.randomUUID(),
+        kind: "read",
+        url,
+      });
+    expect(await read(other)).toMatchObject({ status: "queued" });
+    const replacement = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Replacement",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: replacement.id,
+      ledgerPartyId: member.id,
+    });
+    await db
+      .update(purchase)
+      .set({ vendorId: replacement.id, vendorAccountId: account.id })
+      .where(eq(purchase.id, order.id));
+    const result = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: owned.shortcode },
+    });
+    expect.soft(result.structuredContent).toMatchObject({
+      initialUrl: null,
+      purchase: { orderUrl: null, locatorDetailUrl: null },
+    });
+    for (const url of [initial, other])
+      expect.soft(await read(url)).toMatchObject({ status: "refused" });
+  });
+
   function repairMail(
     partyId: LedgerPartyId,
     vendorId: VendorId | null,
