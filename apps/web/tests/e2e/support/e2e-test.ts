@@ -1,8 +1,7 @@
 import { test as base, expect } from "@playwright/test";
-import { attachRecorder } from "playwright-recorder-plus";
 import { withDerivedRefresh } from "./derived-refresh";
 import { disableBrowserSentry } from "./browser-bootstrap";
-import { closeFixtureDb, getFixtureDb } from "../fixtures/core";
+import { closeFixtureDb, openFixtureDb } from "../fixtures/core";
 
 import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
 import {
@@ -64,6 +63,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
         objectStorage: { publicUrl: objectStoragePublicUrl },
       });
       try {
+        await openFixtureDb();
         await provide(runtime);
       } finally {
         try {
@@ -95,6 +95,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   page: async ({ page }, provide, testInfo) => {
     if (!recordingVideo) return provide(page);
+    const { attachRecorder } = await import("playwright-recorder-plus");
     const videoPath = testInfo.outputPath("video.mp4");
     const recorder = await attachRecorder(page, { path: videoPath });
     try {
@@ -116,7 +117,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   // Every profile settles projections through the real paged frontier.
   e2eDerivedRefresh: [
     async ({ e2eRuntime: _e2eRuntime }, provide) => {
-      await withDerivedRefresh(getFixtureDb(), provide);
+      await withDerivedRefresh(await openFixtureDb(), provide);
     },
     { auto: true },
   ],

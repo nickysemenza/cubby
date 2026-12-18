@@ -1,30 +1,11 @@
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { generateShortcode } from "@cubby/schemas/values/shortcode";
-import {
-  parseEntityId,
-  parseShortcodeFor,
-  type ImageShortcode,
-} from "@cubby/schemas/identifiers";
-import type { Page } from "@playwright/test";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
-import * as schema from "~/server/db/schema";
-import {
-  attachExistingImageToEntity,
-  createUploadedImageRecord,
-} from "~/domains/image/server/repo/image";
-import { getDb } from "~/server/db/helpers/core";
-import { ensureRun } from "~/domains/run/server/repo/ensure-run";
-import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { requireActor } from "~/server/http/request-context";
-import { createTestRequestContext } from "~/server/testing/request-context";
-import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
+import type { Page } from "@playwright/test";
 import {
   createFixtureGraph,
-  getFixtureDb,
+  openFixtureDb,
   fixtureUserId,
   ensureMemberParty,
   createEvidenceHarnessContext,
@@ -32,6 +13,10 @@ import {
 
 /** A verified Image record over real, servable synthetic bytes. */
 const uploadSyntheticImage = async (name: string, objectStorageUrl: string) => {
+  const [db, { createUploadedImageRecord }] = await Promise.all([
+    openFixtureDb(),
+    import("~/domains/image/server/repo/image"),
+  ]);
   const bytes = readFileSync(
     new URL("./synthetic-wardrobe-shirt.png", import.meta.url),
   );
@@ -42,7 +27,7 @@ const uploadSyntheticImage = async (name: string, objectStorageUrl: string) => {
   );
   if (!upload.ok)
     throw new Error(`Synthetic image upload failed: ${upload.status}`);
-  const created = await createUploadedImageRecord(getFixtureDb(), {
+  const created = await createUploadedImageRecord(db, {
     key,
     filename: `${name}.png`,
     contentType: "image/png",
@@ -62,7 +47,10 @@ export const seedImagePrerequisite = async (
   name: string,
   objectStorageUrl: string,
 ) => {
-  const created = await uploadSyntheticImage(name, objectStorageUrl);
+  const [created, { parseShortcodeFor }] = await Promise.all([
+    uploadSyntheticImage(name, objectStorageUrl),
+    import("@cubby/schemas/identifiers"),
+  ]);
   return { id: parseShortcodeFor("image", created.shortcode) };
 };
 
@@ -72,16 +60,27 @@ export const attachProductImagePrerequisite = async (
   imageId: ImageShortcode,
   productId: string,
   purpose: "item" | "label",
-) =>
-  attachExistingImageToEntity(
-    getFixtureDb(),
+) => {
+  const [
+    db,
+    userId,
+    { attachExistingImageToEntity },
+    { requireActor },
+    { createTestRequestContext },
+  ] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    import("~/domains/image/server/repo/image"),
+    import("~/server/http/request-context"),
+    import("~/server/testing/request-context"),
+  ]);
+  return attachExistingImageToEntity(
+    db,
     { imageId, targetId: productId, purpose },
-    requireActor(
-      createTestRequestContext(getFixtureDb(), {
-        auth: { userId: await fixtureUserId(page) },
-      }),
-    ).actorContext,
+    requireActor(createTestRequestContext(db, { auth: { userId } }))
+      .actorContext,
   );
+};
 
 /** Durable failed history only; this fixture never dispatches or calls AI. */
 export async function seedActiveResearchHistory(
@@ -89,9 +88,25 @@ export async function seedActiveResearchHistory(
   name: string,
   childTrigger: "discovery" | "ephemeral" = "discovery",
 ) {
-  const db = getFixtureDb();
-  const { actor } = await createEvidenceHarnessContext(page);
-  const party = await ensureMemberParty(page, name);
+  const [
+    db,
+    { actor },
+    party,
+    { eq },
+    schema,
+    { getDb },
+    { ensureRun },
+    { insertWithShortcode },
+  ] = await Promise.all([
+    openFixtureDb(),
+    createEvidenceHarnessContext(page),
+    ensureMemberParty(page, name),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/run/server/repo/ensure-run"),
+    import("~/server/generic/shortcode/repo/shortcode-utils"),
+  ]);
   const vendor = await insertWithShortcode(db, "vendor", { name });
   const values = {
     ledgerPartyId: party.id,
@@ -154,7 +169,15 @@ export async function setResearchHistoryStatus(
   status: "running" | "completed" | "failed",
   dispatchError?: string,
 ) {
-  await getDb(getFixtureDb())
+  const [db, { eq }, schema, { getDb }, { parseShortcodeFor }] =
+    await Promise.all([
+      openFixtureDb(),
+      import("drizzle-orm"),
+      import("~/server/db/schema"),
+      import("~/server/db/helpers/core"),
+      import("@cubby/schemas/identifiers"),
+    ]);
+  await getDb(db)
     .update(schema.run)
     .set({
       status,
@@ -169,10 +192,33 @@ export async function seedActivityHistory(
   name: string,
   objectStorageUrl: string,
 ) {
-  const db = getFixtureDb();
-  await ensureMemberParty(page, name);
-  const { actor } = await createEvidenceHarnessContext(page);
-  const source = await uploadSyntheticImage(name, objectStorageUrl);
+  const [
+    db,
+    _party,
+    { actor },
+    source,
+    { eq },
+    schema,
+    { getDb },
+    { ensureRun },
+    { insertEntityFixtures },
+    { seedImageExecutionReceipts },
+    { generateShortcode },
+    { parseEntityId },
+  ] = await Promise.all([
+    openFixtureDb(),
+    ensureMemberParty(page, name),
+    createEvidenceHarnessContext(page),
+    uploadSyntheticImage(name, objectStorageUrl),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/run/server/repo/ensure-run"),
+    import("~/server/testing/repo.fixtures"),
+    import("~/domains/image-processing/server/repo/image-execution.fixtures"),
+    import("@cubby/schemas/values/shortcode"),
+    import("@cubby/schemas/identifiers"),
+  ]);
   const database = getDb(db);
   const parentId = await ensureRun(db, actor, {
     purpose: "background",
@@ -279,7 +325,25 @@ export async function seedActivityHistory(
  * and `count` events for the detail's own cursors.
  */
 export async function seedPagedActivityHistory(name: string, count: number) {
-  const db = getFixtureDb();
+  const [
+    db,
+    schema,
+    { getDb },
+    { createUploadedImageRecord },
+    { insertEntityFixtures },
+    { seedImageExecutionReceipts },
+    { generateShortcode },
+    { parseEntityId },
+  ] = await Promise.all([
+    openFixtureDb(),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/image/server/repo/image"),
+    import("~/server/testing/repo.fixtures"),
+    import("~/domains/image-processing/server/repo/image-execution.fixtures"),
+    import("@cubby/schemas/values/shortcode"),
+    import("@cubby/schemas/identifiers"),
+  ]);
   const database = getDb(db);
   const [submission] = await database
     .insert(schema.imageProcessingSubmission)
@@ -370,8 +434,25 @@ export async function seedPhotoGroupReviewRun(
   name: string,
   objectStorageUrl: string,
 ) {
-  const db = getFixtureDb();
-  const userId = await fixtureUserId(page);
+  const [
+    db,
+    userId,
+    { and, eq, inArray, isNull },
+    schema,
+    { getDb },
+    { createUploadedImageRecord },
+    { startPhotoInventoryRun },
+    { parseEntityId, parseShortcodeFor },
+  ] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/image/server/repo/image"),
+    import("~/domains/photo-import/server/repo/run/photo-run"),
+    import("@cubby/schemas/identifiers"),
+  ]);
 
   await ensureMemberParty(page, name);
 
@@ -508,9 +589,25 @@ export async function seedPhotoGroupReviewRun(
  * vendor so the history table can tell them apart.
  */
 export async function seedRunHistoryDefaults(page: Page, name: string) {
-  const db = getFixtureDb();
-  await ensureMemberParty(page, name);
-  const { actor } = await createEvidenceHarnessContext(page);
+  const [
+    db,
+    _party,
+    { actor },
+    { eq },
+    schema,
+    { getDb },
+    { ensureRun },
+    { insertWithShortcode },
+  ] = await Promise.all([
+    openFixtureDb(),
+    ensureMemberParty(page, name),
+    createEvidenceHarnessContext(page),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/run/server/repo/ensure-run"),
+    import("~/server/generic/shortcode/repo/shortcode-utils"),
+  ]);
   const database = getDb(db);
   const insertRun = async (
     label: string,
@@ -549,8 +646,23 @@ export async function seedRunHistoryDefaults(page: Page, name: string) {
 
 /** Retained mail-import report state only; no dispatch, inference or domain writes. */
 export async function seedMailImportReportRun(page: Page, name: string) {
-  const db = getFixtureDb();
-  const member = await ensureMemberParty(page, name);
+  const [
+    db,
+    member,
+    { eq },
+    schema,
+    { getDb },
+    { ensureRun },
+    { insertWithShortcode },
+  ] = await Promise.all([
+    openFixtureDb(),
+    ensureMemberParty(page, name),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/run/server/repo/ensure-run"),
+    import("~/server/generic/shortcode/repo/shortcode-utils"),
+  ]);
   const checksum = createHash("sha256").update(name).digest("hex");
   const [original] = await getDb(db)
     .insert(schema.orderMail)

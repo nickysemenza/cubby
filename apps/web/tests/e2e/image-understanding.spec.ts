@@ -1,20 +1,3 @@
-import { eq, and } from "drizzle-orm";
-import {
-  image,
-  aiAnalysis,
-  entityAttachment,
-  imageProcessingJob,
-} from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers/core";
-import {
-  createImageProcessingJob,
-  saveImageDescriptionAnalysis,
-} from "~/domains/image-processing/server/repo/image-processing";
-import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
-import {
-  imageDescriptionInputFingerprint,
-  preferredImageDescriptionPolicy,
-} from "~/domains/image-processing/server/repo/processor-policy";
 import {
   IMAGE_IDENTIFICATION_MODEL,
   IMAGE_IDENTIFICATION_PROMPT_REVISION,
@@ -35,6 +18,23 @@ test("image results compare descriptions and require explicit attachment confirm
   page,
   e2eRuntime,
 }) => {
+  const [
+    { eq, and },
+    { image, aiAnalysis, entityAttachment, imageProcessingJob },
+    { getDb },
+    { createImageProcessingJob, saveImageDescriptionAnalysis },
+    {
+      IMAGE_IDENTIFICATION_PROCESSOR_REVISION,
+      imageDescriptionInputFingerprint,
+      preferredImageDescriptionPolicy,
+    },
+  ] = await Promise.all([
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/image-processing/server/repo/image-processing"),
+    import("~/domains/image-processing/server/repo/processor-policy"),
+  ]);
   const source = await seedImagePrerequisite(
     "synthetic-image-understanding",
     e2eRuntime.objectStorageUrl,

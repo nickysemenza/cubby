@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AUTHENTICATED_SHELL_READY } from "./browser-bootstrap";
 import { entityApi } from "./entity-api";
 import { SHORTCODE_BODY_PATTERN } from "@cubby/schemas/values/shortcode";
@@ -10,13 +11,6 @@ import {
 } from "@playwright/test";
 import type { Faker } from "@faker-js/faker";
 import { z } from "zod";
-
-import {
-  deterministicToken,
-  FAKER_SEED_ANNOTATION,
-  fakerFromSeed,
-  hashSeed,
-} from "#web/tooling/factories/faker.ts";
 
 import {
   NAVIGATION_ANNOTATION,
@@ -67,14 +61,19 @@ export function uniqueName(testInfo: TestInfo, label: string): string {
   uniqueNameCalls.set(testInfo, calls);
   const call = calls.get(label) ?? 0;
   calls.set(label, call + 1);
-  const token = deterministicToken(
-    testInfo.project.name,
-    ...testInfo.titlePath,
-    testInfo.repeatEachIndex,
-    testInfo.retry,
-    label,
-    call,
-  );
+  const digest = createHash("sha256")
+    .update(
+      [
+        testInfo.project.name,
+        ...testInfo.titlePath,
+        testInfo.repeatEachIndex,
+        testInfo.retry,
+        label,
+        call,
+      ].join("\u0000"),
+    )
+    .digest();
+  const token = digest.readUInt32BE(0).toString(36).padStart(7, "0").slice(-6);
   return `${label} ${token}`;
 }
 
@@ -85,10 +84,12 @@ const testFakers = new WeakMap<TestInfo, Faker>();
  * successive draws differ. The seed is recorded as a `faker-seed` annotation,
  * which the HTML report shows beside a failure.
  */
-export function e2eFaker(): Faker {
+export async function e2eFaker(): Promise<Faker> {
   const info = test.info();
   const existing = testFakers.get(info);
   if (existing) return existing;
+  const { FAKER_SEED_ANNOTATION, fakerFromSeed, hashSeed } =
+    await import("#web/tooling/factories/faker.ts");
   const seed = hashSeed(info.project.name, ...info.titlePath);
   info.annotations.push({
     type: FAKER_SEED_ANNOTATION,

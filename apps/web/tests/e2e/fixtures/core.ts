@@ -1,31 +1,15 @@
-import { getDb } from "~/server/db/helpers/core";
-import { relationalSchema } from "~/server/db/schema";
-import { createDatabase } from "~/server/db/database-runtime";
-import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
-import { installBuildConstants } from "../support/build-constants";
-import { buildActorContext } from "@cubby/schemas/context";
-import { testUserId } from "@cubby/schemas/testing";
 import type { Page } from "@playwright/test";
-import { and, eq, isNull } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
-
 import { z } from "zod";
-import { Database } from "~/server/db";
-import * as schema from "~/server/db/schema";
-import {
-  entityBrowserMutationCommandSchema,
-  type EntityBrowserMutationCommand,
-} from "~/server/entity-kernel/contracts";
-import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
-import {
-  type CreatableEntity,
-  type EntityOverrides,
-  buildEntity,
+import type { testUserId } from "@cubby/schemas/testing";
+import type { Database } from "~/server/db";
+import type { EntityBrowserMutationCommand } from "~/server/entity-kernel/contracts";
+import type {
+  CreatableEntity,
+  EntityOverrides,
 } from "#web/tooling/factories/build.ts";
-import { buildKernelContext } from "#web/tooling/scenarios/context.ts";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
-import { withMoneyLock } from "~/server/db/money-lock";
+import type { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
+import type { buildKernelContext } from "#web/tooling/scenarios/context.ts";
+import { installBuildConstants } from "../support/build-constants";
 import { e2eFaker } from "../support/e2e-helpers";
 
 installBuildConstants();
@@ -38,6 +22,13 @@ async function createIdentityFixture<Input>(
   entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
   input: Input,
 ): Promise<CreatedEntity> {
+  const [
+    { entityBrowserMutationCommandSchema },
+    { executeEntityMutationRead },
+  ] = await Promise.all([
+    import("~/server/entity-kernel/contracts"),
+    import("~/server/entity-kernel/execute"),
+  ]);
   const command = entityBrowserMutationCommandSchema.parse({
     action: "create",
     entity,
@@ -57,37 +48,67 @@ type FixtureUserId = ReturnType<typeof testUserId>;
 let fixture:
   | { database: Database; pool: ReturnType<typeof createPostgresPool> }
   | undefined;
+let openingFixture: Promise<Database> | undefined;
 
 const fixtureUserIds = new WeakMap<object, Promise<FixtureUserId>>();
 
-export function getFixtureDb(): Database {
-  if (fixture) return fixture.database;
+export function openFixtureDb(): Promise<Database> {
+  if (fixture) return Promise.resolve(fixture.database);
+  if (openingFixture) return openingFixture;
   const connectionString =
     process.env.E2E_DATABASE_URL ?? process.env.DATABASE_URL;
   if (!connectionString) {
-    throw new Error(
-      "E2E_DATABASE_URL is required for server-side Playwright fixtures",
+    return Promise.reject(
+      new Error(
+        "E2E_DATABASE_URL is required for server-side Playwright fixtures",
+      ),
     );
   }
-  const pool = createPostgresPool({
-    connectionString,
-    max: 8,
-    allowExitOnIdle: true,
+  openingFixture = (async () => {
+    const [
+      { createPostgresPool },
+      { drizzle },
+      { relationalSchema },
+      { createDatabase },
+    ] = await Promise.all([
+      import("#web/tooling/db/postgres-pool.ts"),
+      import("drizzle-orm/node-postgres"),
+      import("~/server/db/schema"),
+      import("~/server/db/database-runtime"),
+    ]);
+    const pool = createPostgresPool({
+      connectionString,
+      max: 8,
+      allowExitOnIdle: true,
+    });
+    const client = drizzle({
+      client: pool,
+      relations: relationalSchema,
+      paramsInErrors: true,
+    });
+    const database = createDatabase(() => ({
+      client,
+      withConnection: (run) => run(client),
+    }));
+    fixture = { database, pool };
+    return database;
+  })().finally(() => {
+    openingFixture = undefined;
   });
-  const client = drizzle({
-    client: pool,
-    relations: relationalSchema,
-    paramsInErrors: true,
-  });
-  const database = createDatabase(() => ({
-    client,
-    withConnection: (run) => run(client),
-  }));
-  fixture = { database, pool };
-  return database;
+  return openingFixture;
+}
+
+export function getFixtureDb(): Database {
+  if (!fixture) {
+    throw new Error(
+      "Fixture database is not open; ensure openFixtureDb() ran in the worker fixture",
+    );
+  }
+  return fixture.database;
 }
 
 export async function closeFixtureDb(): Promise<void> {
+  openingFixture = undefined;
   const active = fixture;
   fixture = undefined;
   await active?.pool.end();
@@ -108,6 +129,7 @@ export function fixtureUserId(page: Page): Promise<FixtureUserId> {
     if (!userId) {
       throw new Error("Fixture session has no authenticated user id");
     }
+    const { testUserId } = await import("@cubby/schemas/testing");
     return testUserId(userId);
   })();
   fixtureUserIds.set(context, pending);
@@ -117,8 +139,12 @@ export function fixtureUserId(page: Page): Promise<FixtureUserId> {
 /** Authenticated binding for production import writers in convergence scenarios.
  * Economic records are created by those writers, never fixture inserts. */
 export async function createEvidenceHarnessContext(page: Page) {
-  const userId = await fixtureUserId(page);
-  return { db: getFixtureDb(), actor: buildActorContext(userId, "web") };
+  const [db, userId, { buildActorContext }] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    import("@cubby/schemas/context"),
+  ]);
+  return { db, actor: buildActorContext(userId, "web") };
 }
 
 export async function createFixture<Input>(
@@ -126,15 +152,36 @@ export async function createFixture<Input>(
   entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
   input: Input,
 ): Promise<CreatedEntity> {
-  const context = buildKernelContext(getFixtureDb(), await fixtureUserId(page));
+  const [db, userId, { buildKernelContext }, { drainDerivedRefreshFrontier }] =
+    await Promise.all([
+      openFixtureDb(),
+      fixtureUserId(page),
+      import("#web/tooling/scenarios/context.ts"),
+      import("~/server/testing/derived-refresh"),
+    ]);
+  const context = buildKernelContext(db, userId);
   const created = await createIdentityFixture(context, entity, input);
-  await drainDerivedRefreshFrontier(getFixtureDb());
+  await drainDerivedRefreshFrontier(db);
   return created;
 }
 
 /** The kernel context a fixture writes through, acting as the page's signed-in user. */
 export async function fixtureKernelContext(page: Page) {
-  return buildKernelContext(getFixtureDb(), await fixtureUserId(page));
+  const [db, userId, { buildKernelContext }] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    import("#web/tooling/scenarios/context.ts"),
+  ]);
+  return buildKernelContext(db, userId);
+}
+
+/** Build one entity payload from factory defaults plus `overrides` on demand. */
+export async function buildEntityFixture<E extends CreatableEntity>(
+  entity: E,
+  overrides: EntityOverrides<E> = {},
+) {
+  const { buildEntity } = await import("#web/tooling/factories/build.ts");
+  return buildEntity(entity, overrides);
 }
 
 /**
@@ -147,14 +194,20 @@ export async function createEntityFixture<E extends CreatableEntity>(
   entity: E,
   overrides: EntityOverrides<E> = {},
 ): Promise<CreatedEntity> {
+  const [context, faker, { buildEntity }, { drainDerivedRefreshFrontier }, db] =
+    await Promise.all([
+      fixtureKernelContext(page),
+      e2eFaker(),
+      import("#web/tooling/factories/build.ts"),
+      import("~/server/testing/derived-refresh"),
+      openFixtureDb(),
+    ]);
   const created = await createIdentityFixture(
-    await fixtureKernelContext(page),
+    context,
     entity,
-    buildEntity(entity, overrides, {
-      faker: e2eFaker(),
-    }),
+    buildEntity(entity, overrides, { faker }),
   );
-  await drainDerivedRefreshFrontier(getFixtureDb());
+  await drainDerivedRefreshFrontier(db);
   return created;
 }
 
@@ -182,27 +235,56 @@ export async function createFixtureGraph<Result>(
     db: Database,
   ) => Promise<Result>,
 ): Promise<Result> {
-  const userId = await fixtureUserId(page);
-  const created = await withMoneyLock(getFixtureDb(), async (db) => {
-    const context = buildKernelContext(db, userId);
+  const [
+    db,
+    userId,
+    faker,
+    { withMoneyLock },
+    { buildKernelContext },
+    { buildEntity },
+    { drainDerivedRefreshFrontier },
+  ] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    e2eFaker(),
+    import("~/server/db/money-lock"),
+    import("#web/tooling/scenarios/context.ts"),
+    import("#web/tooling/factories/build.ts"),
+    import("~/server/testing/derived-refresh"),
+  ]);
+  const created = await withMoneyLock(db, async (lockedDb) => {
+    const context = buildKernelContext(lockedDb, userId);
     return build(
       (entity, input) =>
         createIdentityFixture(
           context,
           entity,
-          buildEntity(entity, input, { faker: e2eFaker() }),
+          buildEntity(entity, input, { faker }),
         ),
-      db,
+      lockedDb,
     );
   });
-  await drainDerivedRefreshFrontier(getFixtureDb());
+  await drainDerivedRefreshFrontier(db);
   return created;
 }
 
 /** The signed-in user's member LedgerParty, created on first use. */
 export async function ensureMemberParty(page: Page, name: string) {
-  const db = getFixtureDb();
-  const userId = await fixtureUserId(page);
+  const [
+    db,
+    userId,
+    { and, eq, isNull },
+    { getDb },
+    schema,
+    { insertWithShortcode },
+  ] = await Promise.all([
+    openFixtureDb(),
+    fixtureUserId(page),
+    import("drizzle-orm"),
+    import("~/server/db/helpers/core"),
+    import("~/server/db/schema"),
+    import("~/server/generic/shortcode/repo/shortcode-utils"),
+  ]);
   const [existing] = await getDb(db)
     .select()
     .from(schema.ledgerParty)

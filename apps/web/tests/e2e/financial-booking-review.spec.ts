@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { entityApi } from "./support/entity-api";
 import {
   financialBookingPreview,
@@ -159,6 +158,8 @@ test("reviews spending in the browser with stale and replay guards", async ({
     result.purchaseId,
     {},
   );
+  const { entityFieldEnvelopeSchemas } =
+    await import("@cubby/schemas/entity-field-envelopes");
   const purchase = entityFieldEnvelopeSchemas.purchase.detail
     .pick({})
     .extend({

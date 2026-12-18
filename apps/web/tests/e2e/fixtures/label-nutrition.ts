@@ -1,18 +1,26 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
-import { entityAttachment, image, product } from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers/core";
-import { saveImageDescriptionAnalysis } from "~/domains/image-processing/server/repo/image-processing";
-import { normalizeImageDescriptionResult } from "~/domains/image/server/service/image-description.service";
-import {
-  imageDescriptionInputFingerprint,
-  preferredImageDescriptionPolicy,
-} from "~/domains/image-processing/server/repo/processor-policy";
-import { getFixtureDb } from "./core";
+import { openFixtureDb } from "./core";
 
 /** Synthetic provider output for a verified, servable label; review/save remain real. */
 export async function seedDetectedLabelNutrition(productName: string) {
-  const db = getFixtureDb();
+  const [
+    db,
+    { parseEntityId },
+    { and, eq },
+    { entityAttachment, image, product },
+    { getDb },
+    { saveImageDescriptionAnalysis },
+    { normalizeImageDescriptionResult },
+    { imageDescriptionInputFingerprint, preferredImageDescriptionPolicy },
+  ] = await Promise.all([
+    openFixtureDb(),
+    import("@cubby/schemas/identifiers"),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/domains/image-processing/server/repo/image-processing"),
+    import("~/domains/image/server/service/image-description.service"),
+    import("~/domains/image-processing/server/repo/processor-policy"),
+  ]);
   const [source] = await getDb(db)
     .select({
       id: image.id,
@@ -69,7 +77,13 @@ export async function seedDetectedLabelNutrition(productName: string) {
 }
 
 export async function readStoredLabelNutrition(productName: string) {
-  const [row] = await getDb(getFixtureDb())
+  const [db, { eq }, { product }, { getDb }] = await Promise.all([
+    openFixtureDb(),
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+  ]);
+  const [row] = await getDb(db)
     .select({ value: product.labelNutrition })
     .from(product)
     .where(eq(product.name, productName));

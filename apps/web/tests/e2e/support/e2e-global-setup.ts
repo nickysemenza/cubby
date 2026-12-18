@@ -1,7 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { holdLock } from "#web/tooling/dev-services/harness-lock.ts";
-import { prepareTemplate } from "#web/tooling/test/test-database-lease.ts";
 
 /**
  * Prepare immutable inputs before Playwright starts isolated worker runtimes.
@@ -11,6 +9,8 @@ import { prepareTemplate } from "#web/tooling/test/test-database-lease.ts";
 async function globalSetup(): Promise<void> {
   console.log("[E2E Setup] Preparing shared PostgreSQL template...");
   const templateStart = performance.now();
+  const { prepareTemplate } =
+    await import("#web/tooling/test/test-database-lease.ts");
   await prepareTemplate("browser");
   console.log(
     `[E2E Setup] Shared PostgreSQL template is ready ${Math.round(performance.now() - templateStart)}ms`,
@@ -28,6 +28,8 @@ export async function buildWorkerForRun(): Promise<void> {
   const directory = process.env.CUBBY_TEST_DIRECTORY;
   if (process.env.CUBBY_E2E_BUILD !== "1" || !directory) return;
   const outcomeFile = join(directory, "worker-build-outcome");
+  const { holdLock } =
+    await import("#web/tooling/dev-services/harness-lock.ts");
   const release = await holdLock({
     path: join(directory, "worker-build"),
     label: "E2E Worker build",

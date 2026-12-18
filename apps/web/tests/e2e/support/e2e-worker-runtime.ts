@@ -6,11 +6,7 @@ import {
   type WorkerdLog,
 } from "#web/tooling/e2e/e2e-workerd-logs.ts";
 import { scenarioControls } from "#web/tooling/e2e/purchase-agent-workerd-harness.ts";
-import { WORKERD_PROFILES } from "#web/tooling/workerd/workerd-harness.ts";
-import {
-  openWorkerdRuntime,
-  type WorkerdRuntimeOptions,
-} from "#web/tooling/workerd/workerd-runtime.ts";
+import type { WorkerdRuntimeOptions } from "#web/tooling/workerd/workerd-runtime.ts";
 import { createE2EDatabase } from "./e2e-database";
 
 type E2EStorageState = Awaited<ReturnType<APIRequestContext["storageState"]>>;
@@ -80,6 +76,10 @@ export async function createE2EWorkerRuntime({
     );
     phaseStart = now;
   };
+  const [{ WORKERD_PROFILES }, { openWorkerdRuntime }] = await Promise.all([
+    import("#web/tooling/workerd/workerd-harness.ts"),
+    import("#web/tooling/workerd/workerd-runtime.ts"),
+  ]);
   const {
     runtime,
     prepared: { storageState, objectStorageUrl },

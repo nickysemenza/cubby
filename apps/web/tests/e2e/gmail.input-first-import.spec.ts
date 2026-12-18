@@ -1,20 +1,10 @@
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
-import * as schema from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers/core";
-import { notDeleted } from "~/server/db/helpers/predicates";
-import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login";
-import { account as googleAccount } from "~/server/db/auth.schema";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { resolveDateRange } from "~/lib/date-range-presets";
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCalendarDay } from "~/lib/date-format";
-import { createGmailApiClient } from "~/domains/purchase-import/server/repo/gmail/client";
-import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
-import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
-import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import {
   createEvidenceHarnessContext,
   createEntityFixture,
@@ -35,6 +25,29 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
 }) => {
   const provider = e2eRuntime.googleProvider;
   if (!provider) throw new Error("Gmail journey requires its local provider");
+  const [
+    { and, eq },
+    schema,
+    { getDb },
+    { notDeleted },
+    { setMemberLoginParty },
+    { account: googleAccount },
+    { createGmailApiClient },
+    { ingestGmailMessages },
+    { readRetainedMail },
+    { retainedMailFixture },
+  ] = await Promise.all([
+    import("drizzle-orm"),
+    import("~/server/db/schema"),
+    import("~/server/db/helpers/core"),
+    import("~/server/db/helpers/predicates"),
+    import("~/domains/ledger-party/server/repo/member-login"),
+    import("~/server/db/auth.schema"),
+    import("~/domains/purchase-import/server/repo/gmail/client"),
+    import("~/domains/purchase-import/server/service/gmail/ingest"),
+    import("~/domains/mail/server/repo/retained-mail"),
+    import("~/domains/purchase-import/server/operations/order-import.fixtures"),
+  ]);
   const token = `gmail-${Date.now()}`;
   const messageId = `synthetic-message-${token}`;
   const sender = "orders@synthetic-retailer.example.test";

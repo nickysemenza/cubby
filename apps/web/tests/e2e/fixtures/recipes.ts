@@ -1,11 +1,5 @@
-import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
-import { saveMealFoodInput } from "@cubby/schemas/meal";
 import type { Page } from "@playwright/test";
-import { saveMealFood } from "~/domains/meal/server/repo/food";
-import { requireActor } from "~/server/http/request-context";
-import { createTestRequestContext } from "~/server/testing/request-context";
-import { householdLocalDate } from "~/lib/household-date";
-import { getFixtureDb, fixtureUserId, createFixtureGraph } from "./core";
+import { openFixtureDb, fixtureUserId, createFixtureGraph } from "./core";
 
 /**
  * An ingredient priced by one linked product: 1 cup = $2.50 and 100 g = $1.50.
@@ -17,6 +11,8 @@ export async function seedCostedIngredientPrerequisite(
   name: string,
 ) {
   return createFixtureGraph(page, async (create, db) => {
+    const { resolveProductBrandName } =
+      await import("~/domains/vendor/server/repo/product-brand");
     const ingredient = await create("ingredient", { name });
     const brandId = await resolveProductBrandName(db, "E2E fixture");
     const product = await create("product", {
@@ -41,6 +37,21 @@ export async function seedCostedIngredientPrerequisite(
 }
 
 export async function seedMealNutritionPrerequisite(page: Page, name: string) {
+  const [
+    { resolveProductBrandName },
+    { householdLocalDate },
+    { saveMealFoodInput },
+    { saveMealFood },
+    { requireActor },
+    { createTestRequestContext },
+  ] = await Promise.all([
+    import("~/domains/vendor/server/repo/product-brand"),
+    import("~/lib/household-date"),
+    import("@cubby/schemas/meal"),
+    import("~/domains/meal/server/repo/food"),
+    import("~/server/http/request-context"),
+    import("~/server/testing/request-context"),
+  ]);
   const { member, guest, ingredient, product, today, meal } =
     await createFixtureGraph(page, async (create, db) => {
       const member = await create("ledgerParty", {
@@ -75,7 +86,7 @@ export async function seedMealNutritionPrerequisite(page: Page, name: string) {
       });
       return { member, guest, ingredient, product, today, meal };
     });
-  const db = getFixtureDb();
+  const db = await openFixtureDb();
   const context = requireActor(
     createTestRequestContext(db, {
       auth: { userId: await fixtureUserId(page) },

@@ -71,12 +71,13 @@ export const test = base.extend<
     const [
       { executeEntity },
       { createEntity },
-      { fixtureKernelContext, getFixtureDb },
+      { fixtureKernelContext, getFixtureDb, openFixtureDb },
     ] = await Promise.all([
       import("~/server/entity-kernel/execute"),
       import("#web/tooling/factories/create.ts"),
       import("../fixtures/core"),
     ]);
+    await openFixtureDb();
     const run = randomUUID().slice(0, 8);
     const faker = fakerFromSeed(hashSeed(...testInfo.titlePath, run));
     const created: Array<{ entity: CreatableEntity; id: string }> = [];

@@ -1,21 +1,24 @@
-import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { moneyToMinor } from "@cubby/schemas/values/money";
-import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
-
 import type { Page } from "@playwright/test";
-import { count } from "drizzle-orm";
-import * as schema from "~/server/db/schema";
-import { getDb } from "~/server/db/helpers/core";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
-import { getFixtureDb, createFixtureGraph, ensureMemberParty } from "./core";
+import { openFixtureDb, createFixtureGraph, ensureMemberParty } from "./core";
 
 /** Two Purchases sharing one unallocated synthetic statement charge. */
 export async function seedSplitSettlementPrerequisite(
   page: Page,
   name: string,
 ) {
-  const db = getFixtureDb();
-  const member = await ensureMemberParty(page, name);
+  const [
+    db,
+    member,
+    { insertFieldsFixture },
+    { moneyToMinor },
+    { insertWithShortcode },
+  ] = await Promise.all([
+    openFixtureDb(),
+    ensureMemberParty(page, name),
+    import("~/server/ai/fields/fields.fixtures"),
+    import("@cubby/schemas/values/money"),
+    import("~/server/generic/shortcode/repo/shortcode-utils"),
+  ]);
   const vendor = await insertWithShortcode(db, "vendor", { name });
   const first = await insertFieldsFixture(db, "purchase", {
     vendorId: vendor.id,
@@ -50,14 +53,22 @@ export async function seedRelationshipReviewPrerequisite(
   page: Page,
   name: string,
 ) {
+  const [db, { count }, schema, { getDb }, { resolveProductBrandName }] =
+    await Promise.all([
+      openFixtureDb(),
+      import("drizzle-orm"),
+      import("~/server/db/schema"),
+      import("~/server/db/helpers/core"),
+      import("~/domains/vendor/server/repo/product-brand"),
+    ]);
   // Separate date windows keep earlier browser cases out of the top-three candidates.
-  const [projectCount] = await getDb(getFixtureDb())
+  const [projectCount] = await getDb(db)
     .select({ value: count() })
     .from(schema.project);
   const year = 2100 + (projectCount?.value ?? 0);
   const { current, target, product, expense } = await createFixtureGraph(
     page,
-    async (create, db) => {
+    async (create, graphDb) => {
       const current = await create("project", {
         name: `${name} current`,
         dates: { start: `${year}-05-01`, end: `${year}-05-31` },
@@ -66,7 +77,7 @@ export async function seedRelationshipReviewPrerequisite(
         name: `${name} suggested`,
         dates: { start: `${year}-05-01`, end: `${year}-05-31` },
       });
-      const brandId = await resolveProductBrandName(db, "E2E fixture");
+      const brandId = await resolveProductBrandName(graphDb, "E2E fixture");
       const product = await create("product", {
         brandId,
         name: `${name} switch`,
