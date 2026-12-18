@@ -1,0 +1,334 @@
+import {
+  PLOT_METRICS,
+  PLOT_PRESETS,
+  type PlotQueryInput,
+  type PlotQueryOutput,
+} from "@cubby/schemas/plot";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+
+import type { ExploreSearch } from "./explore-search";
+import {
+  ExploreWorkbench,
+  type ExploreWorkbenchSlots,
+} from "./explore-workbench";
+import type { PlotCanvasProps } from "./plot-canvas";
+
+function renderSyntheticCanvas({
+  title,
+  data,
+  headerControls,
+  onSeriesClick,
+}: PlotCanvasProps) {
+  return (
+    <div data-testid={`plot-canvas-${title ?? "untitled"}`}>
+      <div className="flex items-center justify-between">
+        <h3>{title}</h3>
+        <div>{headerControls}</div>
+      </div>
+      {data.series.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          onClick={() =>
+            onSeriesClick?.({
+              series: s,
+              bucketIndex: 0,
+              bucket: data.buckets[0] ?? null,
+              value: s.values[0] ?? s.total,
+              buckets: data.buckets,
+            })
+          }
+        >
+          Select {s.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function buildSyntheticQueryOutput(input: PlotQueryInput): PlotQueryOutput {
+  const first = input.series[0]!;
+  const isShipment = first.metric.startsWith("shipment.");
+  const carrierFilter = first.filters?.carrier;
+  return {
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
+    granularity: input.granularity,
+    compare: input.compare,
+    compareRange: null,
+    buckets: [
+      {
+        key: "2026-01",
+        label: "Jan 2026",
+        start: "2026-01-01",
+        end: "2026-01-31",
+        isPartial: false,
+      },
+      {
+        key: "2026-02",
+        label: "Feb 2026",
+        start: "2026-02-01",
+        end: "2026-02-28",
+        isPartial: false,
+      },
+    ],
+    series: [
+      {
+        id: `${first.metric}:alpha`,
+        requestId: "s0",
+        metric: first.metric,
+        label: isShipment ? "Parcel Alpha" : "Category Alpha",
+        unit: isShipment ? "count" : "currency_cents",
+        missingPolicy: "zero",
+        aggregation: isShipment ? "count" : "sum",
+        role: "named",
+        rank: 0,
+        additive: true,
+        countNoun: isShipment
+          ? ["shipment", "shipments"]
+          : ["expense", "expenses"],
+        semanticTone: null,
+        breakdownKey: isShipment ? "VEN-2345" : "CAT-2345",
+        breakdownLabel: isShipment ? "Parcel Alpha" : "Category Alpha",
+        emoji: null,
+        values: carrierFilter ? [2, 3] : [5, 7],
+        compareValues: null,
+        total: carrierFilter ? 5 : 12,
+        compareTotal: null,
+        count: carrierFilter ? 5 : 12,
+        drill: null,
+        meta: { sampleCount: carrierFilter ? 5 : 12 },
+      },
+    ],
+    warnings: [],
+  };
+}
+
+function Harness({
+  initialSearch = {},
+  slots,
+}: {
+  initialSearch?: ExploreSearch;
+  slots?: ExploreWorkbenchSlots;
+}) {
+  const [search, setSearch] = useState<ExploreSearch>(initialSearch);
+  return (
+    <div>
+      <ExploreWorkbench
+        search={search}
+        slots={slots}
+        renderCanvas={renderSyntheticCanvas}
+        onSearchChange={(next) => setSearch(next)}
+      />
+      <output data-testid="serialized-search">{JSON.stringify(search)}</output>
+    </div>
+  );
+}
+
+describe("ExploreWorkbench Market desk", () => {
+  let restoreDispatch: (() => void) | null = null;
+  let disposeHarness: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreDispatch?.();
+    restoreDispatch = null;
+    disposeHarness?.();
+    disposeHarness = null;
+  });
+
+  function setupHarness() {
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.catalog") {
+        return {
+          ok: true,
+          data: {
+            metrics: [...PLOT_METRICS],
+            presets: [...PLOT_PRESETS],
+            healthAuthorized: true,
+          },
+        };
+      }
+      if (operationId === "plot.query") {
+        return {
+          ok: true,
+          data: buildSyntheticQueryOutput(input as PlotQueryInput),
+        };
+      }
+      throw new Error(`Unexpected operation in test: ${operationId}`);
+    });
+    return harness;
+  }
+
+  it("renders watchlist with units/aggregation, supports highlight-first then Filter report, and Escape clears highlight only", async () => {
+    const { wrapper: Wrapper } = setupHarness();
+
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{
+            v: 2,
+            desk: "pair",
+            panels: JSON.stringify([
+              {
+                id: "p1",
+                presetId: "shipments-carrier-volume",
+                series: [
+                  { metric: "shipment.count", groupBy: "carrier", topN: 7 },
+                ],
+                layout: "breakdown",
+              },
+              {
+                id: "p2",
+                presetId: "finance-spending-by-category",
+                series: [
+                  {
+                    metric: "expense.spending_net",
+                    groupBy: "spendingCategory",
+                    topN: 7,
+                  },
+                ],
+                layout: "breakdown",
+              },
+            ]),
+          }}
+        />
+      </Wrapper>,
+    );
+
+    // Wait for both linked panels to render
+    await waitFor(() => {
+      expect(screen.getByText("Select Parcel Alpha")).toBeTruthy();
+      expect(screen.getByText("Select Category Alpha")).toBeTruthy();
+    });
+
+    // Click Parcel Alpha -> Highlight first (no applied report filters yet!)
+    fireEvent.click(screen.getByText("Select Parcel Alpha"));
+
+    await waitFor(() => {
+      expect(screen.getByText("Highlighted")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: /Filter report/ }),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText("Report filters")).toBeNull();
+
+    // Pressing Escape clears highlight
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByText("Highlighted")).toBeNull();
+    });
+
+    // Highlight again and click explicit "Filter report"
+    fireEvent.click(screen.getByText("Select Parcel Alpha"));
+    const filterBtn = await screen.findByRole("button", {
+      name: /Filter report/,
+    });
+    fireEvent.click(filterBtn);
+
+    // Filter chip appears and incompatible finance panel shows "Unfiltered"
+    await waitFor(() => {
+      expect(screen.getByText("Report filters")).toBeTruthy();
+      expect(screen.getByText("Carrier: Parcel Alpha")).toBeTruthy();
+      expect(screen.getAllByText("Unfiltered").length).toBeGreaterThan(0);
+    });
+
+    // Reset filters clears chips
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Report filters")).toBeNull();
+    });
+  });
+
+  it("mounts ROOT extension slots (formulaBuilder, eventBands, pivotTable, specializedReportBanner)", async () => {
+    const { wrapper: Wrapper } = setupHarness();
+
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{ view: "pivot" }}
+          slots={{
+            specializedReportBanner: () => <div>Custom report banner</div>,
+            formulaBuilder: () => <button type="button">Formula slot</button>,
+            eventBands: () => <div>Event bands strip</div>,
+            pivotTable: () => <div>Custom 3-way pivot</div>,
+          }}
+        />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Custom report banner")).toBeTruthy();
+      expect(screen.getByText("Formula slot")).toBeTruthy();
+      expect(screen.getByText("Event bands strip")).toBeTruthy();
+      expect(screen.getByText("Custom 3-way pivot")).toBeTruthy();
+    });
+  });
+
+  it("supports swapping panels in pair layout and undoing the swap", async () => {
+    const { wrapper: Wrapper } = setupHarness();
+
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{
+            v: 2,
+            desk: "pair",
+            panels: JSON.stringify([
+              {
+                id: "p1",
+                presetId: "shipments-carrier-volume",
+                series: [
+                  { metric: "shipment.count", groupBy: "carrier", topN: 7 },
+                ],
+                layout: "breakdown",
+              },
+              {
+                id: "p2",
+                presetId: "finance-spending-by-category",
+                series: [
+                  {
+                    metric: "expense.spending_net",
+                    groupBy: "spendingCategory",
+                    topN: 7,
+                  },
+                ],
+                layout: "breakdown",
+              },
+            ]),
+          }}
+        />
+      </Wrapper>,
+    );
+
+    const swapBtn = await screen.findByRole("button", { name: "Swap panels" });
+    fireEvent.click(swapBtn);
+
+    await waitFor(() => {
+      const serialized =
+        screen.getByTestId("serialized-search").textContent ?? "";
+      const parsed = JSON.parse(serialized) as ExploreSearch;
+      const panels = JSON.parse(parsed.panels!) as Array<{ id: string }>;
+      expect(panels[0]!.id).toBe("p2");
+      expect(panels[1]!.id).toBe("p1");
+    });
+
+    const undoBtn = screen.getByRole("button", { name: "Undo" });
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => {
+      const serialized =
+        screen.getByTestId("serialized-search").textContent ?? "";
+      const parsed = JSON.parse(serialized) as ExploreSearch;
+      const panels = JSON.parse(parsed.panels!) as Array<{ id: string }>;
+      expect(panels[0]!.id).toBe("p1");
+      expect(panels[1]!.id).toBe("p2");
+    });
+  });
+});

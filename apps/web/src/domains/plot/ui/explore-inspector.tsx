@@ -1,0 +1,674 @@
+import type {
+  PlotGranularity,
+  PlotMetricDescriptor,
+  PlotMetricId,
+  PlotPreset,
+  PlotQueryOutput,
+  PlotSeriesOut,
+} from "@cubby/schemas/plot";
+import { cn } from "cn";
+import { type ReactNode, useState } from "react";
+
+import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
+import { formatCount } from "~/lib/number-format";
+import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
+import { CloseIcon } from "~/ui/icons/close.gen";
+import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { InfoIcon } from "~/ui/icons/info.gen";
+import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
+import { Kbd } from "~/ui/primitives/kbd";
+import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
+
+import type { ExploreInspectorView } from "./explore-search";
+import {
+  EXPLORE_AGGREGATION_LABELS,
+  EXPLORE_DATE_BASIS_LABELS,
+  EXPLORE_GRANULARITY_LABELS,
+  formatMetricMeta,
+  metricDateBasis,
+  panelDisplayTitle,
+  type ExploreHighlight,
+  type ExplorePanelState,
+  type ExploreReportFilter,
+  type HighlightFilterPreview,
+} from "./explore-state";
+import type { PlotInspectTarget } from "./plot-canvas";
+import {
+  formatHumanDateRange,
+  formatPlotDelta,
+  formatPlotValue,
+} from "./plot-format";
+import { seriesDisplayLabel } from "./plot-legend";
+
+export interface ExploreInspectorProps {
+  view: ExploreInspectorView;
+  onViewChange: (view: ExploreInspectorView) => void;
+  panels: readonly ExplorePanelState[];
+  activePanel: ExplorePanelState;
+  dataByPanelId: ReadonlyMap<string, PlotQueryOutput | undefined>;
+  dateFrom: string;
+  dateTo: string;
+  granularity: PlotGranularity;
+  presets: readonly PlotPreset[];
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  highlight: ExploreHighlight | null;
+  filterPreview: HighlightFilterPreview;
+  filters: readonly ExploreReportFilter[];
+  onApplyHighlightFilter: () => void;
+  onClearHighlight: () => void;
+  onInspectHighlight: () => void;
+  onSelectSeriesRow: (series: PlotSeriesOut) => void;
+  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
+  /** Optional ROOT-mounted full 3-way pivot table slot. */
+  pivotSlot?: ReactNode;
+}
+
+/**
+ * One synchronized inspector below the Market-desk plot(s).
+ *
+ * Shows the active highlight (with explicit "Filter report" preview,
+ * "Inspect records", and cross-panel matching values), a Rows ledger, Pivot
+ * slot (with built-in grouped summary fallback), and "How calculated"
+ * provenance disclosure.
+ */
+export function ExploreInspector({
+  view,
+  onViewChange,
+  panels,
+  activePanel,
+  dataByPanelId,
+  dateFrom,
+  dateTo,
+  granularity,
+  presets,
+  metricById,
+  highlight,
+  filterPreview,
+  onApplyHighlightFilter,
+  onClearHighlight,
+  onInspectHighlight,
+  onSelectSeriesRow,
+  onInspectTarget,
+  pivotSlot,
+}: ExploreInspectorProps) {
+  const tokens = useChartTokens();
+  const [showHowCalculated, setShowHowCalculated] = useState(false);
+
+  const activeData = dataByPanelId.get(activePanel.id);
+  const activeSeries = (activeData?.series ?? []).filter(
+    (s) => s.role !== "rollup",
+  );
+
+  // Cross-panel highlight matches (totals/axes unchanged; read-only inspection).
+  const crossPanelMatches = highlight
+    ? panels
+        .filter((p) => p.id !== highlight.sourcePanelId)
+        .map((panel) => {
+          const panelData = dataByPanelId.get(panel.id);
+          if (!panelData) return null;
+          const matchedSeries = highlight.key
+            ? panelData.series.find(
+                (s) =>
+                  s.breakdownKey === highlight.key ||
+                  s.path?.some((step) => step.key === highlight.key),
+              )
+            : undefined;
+          const matchedBucketIdx = highlight.bucket
+            ? panelData.buckets.findIndex(
+                (b) => b.key === highlight.bucket!.key,
+              )
+            : -1;
+          if (!matchedSeries && matchedBucketIdx < 0) return null;
+          const targetSeries = matchedSeries ?? panelData.series[0];
+          if (!targetSeries) return null;
+          const val =
+            matchedBucketIdx >= 0
+              ? (targetSeries.values[matchedBucketIdx] ?? null)
+              : targetSeries.total;
+          return {
+            panelId: panel.id,
+            panelTitle: panelDisplayTitle(panel, presets, metricById),
+            seriesLabel: seriesDisplayLabel(targetSeries),
+            valueText: formatPlotValue(val, targetSeries.unit),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+
+  const highlightMetric = highlight
+    ? metricById.get(highlight.series.metric)
+    : undefined;
+  const highlightDelta =
+    highlight && highlight.bucketIndex === null
+      ? formatPlotDelta(
+          highlight.series.total,
+          highlight.series.compareTotal,
+          highlight.series.unit,
+        )
+      : null;
+
+  return (
+    <section
+      aria-label="Synchronized inspector"
+      className="rounded-sheet border border-border bg-sheet"
+    >
+      {/* Inspector header strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+        <Row gap="xs" align="center" className="flex-wrap">
+          <h2 className="text-xs font-semibold text-foreground-strong">
+            Inspector
+          </h2>
+          <div
+            role="tablist"
+            aria-label="Inspector view"
+            className="inline-flex rounded-well bg-well p-0.5"
+          >
+            {(
+              [
+                { id: "chart", label: "Summary" },
+                { id: "rows", label: "Rows" },
+                { id: "pivot", label: "Pivot" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={view === tab.id}
+                onClick={() => onViewChange(tab.id)}
+                className={cn(
+                  "rounded-control px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                  view === tab.id
+                    ? "bg-sheet text-foreground-strong shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </Row>
+
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          aria-expanded={showHowCalculated}
+          onClick={() => setShowHowCalculated((prev) => !prev)}
+          className="gap-1 text-muted-foreground hover:text-foreground"
+        >
+          <InfoIcon className="size-3.5" aria-hidden="true" />
+          <span>How calculated</span>
+          <ChevronDownIcon
+            className={cn(
+              "size-3 transition-transform",
+              showHowCalculated ? "rotate-180" : "",
+            )}
+            aria-hidden="true"
+          />
+        </Button>
+      </div>
+
+      {/* Highlight-first action bar */}
+      {highlight ? (
+        <section
+          aria-label="Highlighted selection"
+          className="border-b border-border bg-well/50 px-3 py-2.5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="size-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: resolvePlotSeriesStyle(
+                      highlight.series,
+                      tokens,
+                    ).color,
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="text-xs font-semibold text-foreground-strong">
+                  {highlight.label}
+                </span>
+                <Badge variant="secondary" size="xs">
+                  Highlighted
+                </Badge>
+                <span className="font-mono text-xs text-foreground-strong tabular-nums">
+                  {formatPlotValue(highlight.value, highlight.series.unit)}
+                </span>
+                {highlightDelta ? (
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {highlightDelta.text}
+                    {highlightDelta.pctText
+                      ? ` (${highlightDelta.pctText})`
+                      : ""}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+                <span>{highlightMetric?.label ?? highlight.series.metric}</span>
+                <span>
+                  {highlight.bucket
+                    ? `${highlight.bucket.label} (${formatHumanDateRange(highlight.bucket.start, highlight.bucket.end)})`
+                    : formatHumanDateRange(dateFrom, dateTo)}
+                </span>
+                {highlight.series.meta?.sampleCount !== undefined ? (
+                  <span className="font-mono tabular-nums">
+                    {formatCount(highlight.series.meta.sampleCount)}{" "}
+                    {highlight.series.meta.sampleCount === 1
+                      ? highlight.series.countNoun[0]
+                      : highlight.series.countNoun[1]}
+                  </span>
+                ) : highlight.series.count !== null ? (
+                  <span className="font-mono tabular-nums">
+                    {formatCount(highlight.series.count)}{" "}
+                    {highlight.series.count === 1
+                      ? highlight.series.countNoun[0]
+                      : highlight.series.countNoun[1]}
+                  </span>
+                ) : null}
+                <span>{EXPLORE_DATE_BASIS_LABELS[highlight.dateBasis]}</span>
+              </div>
+
+              {crossPanelMatches.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-2xs text-muted-foreground">
+                  <span className="font-medium text-foreground">
+                    Linked panels:
+                  </span>
+                  {crossPanelMatches.map((m) => (
+                    <span
+                      key={m.panelId}
+                      className="inline-flex items-center gap-1 rounded-chip border border-hairline bg-sheet px-1.5 py-0.5"
+                    >
+                      <span>{m.panelTitle}:</span>
+                      <span className="font-mono text-foreground-strong tabular-nums">
+                        {m.valueText}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <Row gap="xs" align="center" className="flex-wrap">
+              {filterPreview.filter ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  onClick={onApplyHighlightFilter}
+                  className="gap-1"
+                >
+                  <FilterIcon className="size-3" aria-hidden="true" />
+                  <span>Filter report</span>
+                  {panels.length > 1 ? (
+                    <span className="font-mono text-2xs tabular-nums opacity-90">
+                      ({filterPreview.matchingPanelIds.length}/{panels.length})
+                    </span>
+                  ) : null}
+                </Button>
+              ) : (
+                <span className="text-2xs text-muted-foreground">
+                  {filterPreview.reason}
+                </span>
+              )}
+
+              {highlight.series.drill ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onInspectHighlight}
+                  className="gap-1"
+                >
+                  <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                  <span>Inspect records</span>
+                  <Kbd>Enter</Kbd>
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={onClearHighlight}
+                aria-label="Clear highlight"
+                className="gap-1"
+              >
+                <CloseIcon className="size-3" aria-hidden="true" />
+                <span>Clear</span>
+                <Kbd>Esc</Kbd>
+              </Button>
+            </Row>
+          </div>
+          {filterPreview.filter &&
+          filterPreview.unaffectedPanelIds.length > 0 ? (
+            <p className="mt-1.5 text-2xs text-muted-foreground">
+              Preview: {filterPreview.matchingPanelIds.length} of{" "}
+              {panels.length} {panels.length === 1 ? "panel" : "panels"} will
+              filter by{" "}
+              <span className="font-medium text-foreground">
+                {filterPreview.filter.label}
+              </span>
+              ; {filterPreview.unaffectedPanelIds.length} will remain
+              unfiltered.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* How calculated provenance disclosure */}
+      {showHowCalculated ? (
+        <div className="border-b border-border bg-canvas/50 px-3 py-2.5 text-xs">
+          <Stack gap="xs">
+            {activePanel.series.map((req) => {
+              const desc = metricById.get(req.metric);
+              if (!desc) return null;
+              const matchedOut = activeData?.series.find(
+                (s) => s.metric === req.metric,
+              );
+              const exclusions = matchedOut?.meta?.exclusions ?? [];
+              return (
+                <div
+                  key={req.seriesKey ?? req.metric}
+                  className="flex flex-col gap-0.5 border-b border-hairline pb-2 last:border-b-0 last:pb-0"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-foreground-strong">
+                      {desc.label}
+                    </span>
+                    <Badge variant="outline" size="xs">
+                      {formatMetricMeta(desc)}
+                    </Badge>
+                    <span className="text-2xs text-muted-foreground">
+                      {EXPLORE_DATE_BASIS_LABELS[metricDateBasis(desc)]} ·{" "}
+                      {EXPLORE_GRANULARITY_LABELS[granularity]} buckets ·
+                      Missing: {desc.missingPolicy}
+                    </span>
+                  </div>
+                  <p className="text-2xs text-muted-foreground">
+                    {desc.description}
+                  </p>
+                  {exclusions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5 text-2xs text-muted-foreground">
+                      <span>Exclusions:</span>
+                      {exclusions.map((ex) => (
+                        <span
+                          key={ex.reason}
+                          className="font-mono tabular-nums"
+                        >
+                          {ex.reason} ({formatCount(ex.count)})
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </Stack>
+        </div>
+      ) : null}
+
+      {/* View body: Summary | Rows | Pivot */}
+      <div className="p-3">
+        {view === "pivot" ? (
+          pivotSlot ? (
+            pivotSlot
+          ) : (
+            <PivotFallbackSummary
+              series={activeSeries}
+              data={activeData}
+              tokens={tokens}
+              onSelectRow={onSelectSeriesRow}
+              onInspectTarget={onInspectTarget}
+            />
+          )
+        ) : view === "rows" ? (
+          <RowsLedger
+            series={activeSeries}
+            data={activeData}
+            tokens={tokens}
+            highlightKey={highlight?.key}
+            onSelectRow={onSelectSeriesRow}
+            onInspectTarget={onInspectTarget}
+          />
+        ) : (
+          <SummaryGrid
+            series={activeSeries}
+            data={activeData}
+            tokens={tokens}
+            highlightId={highlight?.series.id}
+            onSelectRow={onSelectSeriesRow}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SummaryGrid({
+  series,
+  data,
+  tokens,
+  highlightId,
+  onSelectRow,
+}: {
+  series: readonly PlotSeriesOut[];
+  data: PlotQueryOutput | undefined;
+  tokens: ReturnType<typeof useChartTokens>;
+  highlightId?: string;
+  onSelectRow: (series: PlotSeriesOut) => void;
+}) {
+  if (!data || series.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Select any mark or series on the plot to highlight across compatible
+        panels, then filter or inspect records.
+      </p>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+      {series.slice(0, 12).map((s) => {
+        const style = resolvePlotSeriesStyle(s, tokens);
+        const selected = s.id === highlightId;
+        const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+        return (
+          <button
+            key={s.id}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => onSelectRow(s)}
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-control border px-2.5 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              selected
+                ? "border-foreground-strong/30 bg-well"
+                : "border-hairline bg-canvas/40 hover:bg-well/70",
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: style.color }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <div className="truncate text-xs font-medium text-foreground-strong">
+                  {seriesDisplayLabel(s)}
+                </div>
+                <div className="text-2xs text-muted-foreground">
+                  {EXPLORE_AGGREGATION_LABELS[s.aggregation]}
+                  {s.count !== null
+                    ? ` · ${formatCount(s.count)} ${s.count === 1 ? s.countNoun[0] : s.countNoun[1]}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+            <div className="shrink-0 text-right">
+              <div className="font-mono text-xs text-foreground-strong tabular-nums">
+                {formatPlotValue(s.total, s.unit, true)}
+              </div>
+              {delta?.pctText ? (
+                <div className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {delta.pctText}
+                </div>
+              ) : null}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RowsLedger({
+  series,
+  data,
+  tokens,
+  highlightKey,
+  onSelectRow,
+  onInspectTarget,
+}: {
+  series: readonly PlotSeriesOut[];
+  data: PlotQueryOutput | undefined;
+  tokens: ReturnType<typeof useChartTokens>;
+  highlightKey?: string;
+  onSelectRow: (series: PlotSeriesOut) => void;
+  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
+}) {
+  if (!data || series.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        No rows in the current window.
+      </p>
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto">
+      <div
+        aria-label="Series rows"
+        className="min-w-[32rem] divide-y divide-hairline text-xs"
+      >
+        <div className="grid grid-cols-[minmax(10rem,2fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_auto] items-center gap-2 pb-1.5 text-2xs font-medium text-muted-foreground">
+          <span>Series</span>
+          <span className="text-right">Value</span>
+          <span className="text-right">Compare</span>
+          <span className="text-right">Samples</span>
+          <span className="text-right">Records</span>
+        </div>
+
+        <ul className="divide-y divide-hairline">
+          {series.map((s) => {
+            const style = resolvePlotSeriesStyle(s, tokens);
+            const highlighted =
+              Boolean(highlightKey) &&
+              (s.breakdownKey === highlightKey ||
+                s.path?.some((step) => step.key === highlightKey));
+            const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+            const samples = s.meta?.sampleCount ?? s.count;
+
+            return (
+              <li
+                key={s.id}
+                className={cn(
+                  "grid grid-cols-[minmax(10rem,2fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_minmax(5rem,1fr)_auto] items-center gap-2 py-1.5",
+                  highlighted ? "bg-well/70" : "",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectRow(s)}
+                  className="flex min-w-0 items-center gap-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: style.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-medium text-foreground-strong">
+                    {s.path && s.path.length > 0
+                      ? s.path.map((step) => step.label).join(" › ")
+                      : seriesDisplayLabel(s)}
+                  </span>
+                </button>
+                <span className="text-right font-mono text-foreground-strong tabular-nums">
+                  {formatPlotValue(s.total, s.unit)}
+                </span>
+                <span className="text-right font-mono text-muted-foreground tabular-nums">
+                  {delta ? (delta.pctText ?? delta.text) : "—"}
+                </span>
+                <span className="text-right font-mono text-muted-foreground tabular-nums">
+                  {samples !== null && samples !== undefined
+                    ? formatCount(samples)
+                    : "—"}
+                </span>
+                <div className="text-right">
+                  {s.drill ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() =>
+                        onInspectTarget(
+                          {
+                            series: s,
+                            bucketIndex: null,
+                            bucket: null,
+                            value: s.total,
+                            buckets: data.buckets,
+                          },
+                          data,
+                        )
+                      }
+                    >
+                      Inspect
+                    </Button>
+                  ) : (
+                    <span className="text-2xs text-muted-foreground">—</span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function PivotFallbackSummary({
+  series,
+  data,
+  tokens,
+  onSelectRow,
+  onInspectTarget,
+}: {
+  series: readonly PlotSeriesOut[];
+  data: PlotQueryOutput | undefined;
+  tokens: ReturnType<typeof useChartTokens>;
+  onSelectRow: (series: PlotSeriesOut) => void;
+  onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
+}) {
+  return (
+    <Stack gap="sm">
+      <p className="text-2xs text-muted-foreground">
+        Grouped breakdown totals for the active panel. Select a row to highlight
+        or inspect its underlying records.
+      </p>
+      <RowsLedger
+        series={series}
+        data={data}
+        tokens={tokens}
+        onSelectRow={onSelectRow}
+        onInspectTarget={onInspectTarget}
+      />
+    </Stack>
+  );
+}

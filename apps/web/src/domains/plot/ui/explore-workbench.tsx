@@ -1,6 +1,5 @@
 import {
   PLOT_PRESETS,
-  plotSeriesRequestSchema,
   type PlotBucket,
   type PlotCompareMode,
   type PlotDomain,
@@ -10,29 +9,38 @@ import {
   type PlotMetricDescriptor,
   type PlotMetricId,
   type PlotPreset,
+  type PlotQueryOutput,
+  type PlotSeriesOut,
   type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useMemo, useState } from "react";
-import { z } from "zod";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
-import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
+import { copyText } from "~/lib/clipboard";
+import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { Picker } from "~/ui/forms/picker";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { CloseIcon } from "~/ui/icons/close.gen";
+import { CopyIcon } from "~/ui/icons/copy.gen";
+import { FilterIcon } from "~/ui/icons/filter.gen";
+import { ResetIcon } from "~/ui/icons/reset.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
+import { SortIcon } from "~/ui/icons/sort.gen";
+import { UndoIcon } from "~/ui/icons/undo.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "~/ui/primitives/dropdown-menu";
 import { Input } from "~/ui/primitives/input";
 import {
   Popover,
@@ -44,8 +52,43 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { AnalyticsRangeControls, QueryErrorSheet } from "./analytics-chrome";
-import type { ExploreSearch } from "./explore-search";
-import { PlotCanvas } from "./plot-canvas";
+import { ExploreInspector } from "./explore-inspector";
+import type { ExploreDeskLayout, ExploreSearch } from "./explore-search";
+import type { ExploreWorkbenchSlots } from "./explore-slots";
+import {
+  EXPLORE_DOMAIN_LABELS,
+  EXPLORE_GRANULARITY_LABELS,
+  EXPLORE_GROUP_BY_LABELS,
+  MAX_DIMENSIONS,
+  MAX_SERIES,
+  buildExploreStarters,
+  buildHighlightFromTarget,
+  checkMeasureAddition,
+  compatibleCompareModes,
+  compatibleGranularities,
+  defaultGroupByForMetric,
+  evaluatePanelFilters,
+  formatMetricMeta,
+  getSeriesDimensions,
+  panelDisplayTitle,
+  panelFromPreset,
+  parseExploreSearch,
+  previewHighlightAsFilter,
+  resizeDeskPanels,
+  serializeExploreState,
+  swapDeskPanels,
+  withSeriesDimensions,
+  type ExploreDeskState,
+  type ExploreHighlight,
+  type ExplorePanelState,
+  type ExploreStarterItem,
+} from "./explore-state";
+import { ExploreWatchlist } from "./explore-watchlist";
+import {
+  PlotCanvas,
+  type PlotCanvasProps,
+  type PlotInspectTarget,
+} from "./plot-canvas";
 import {
   PlotEvidenceInspector,
   usePlotEvidence,
@@ -57,21 +100,11 @@ import {
 } from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import { shareLayoutUnavailableReason } from "./plot-layout";
-import type { PlotTrendlineMode } from "./plot-trendline";
 import { useAnalyticsWindow } from "./use-analytics-window";
 
-const MAX_SERIES = 6;
+export type { ExploreWorkbenchSlots } from "./explore-slots";
 
-const DOMAIN_LABELS: Record<PlotDomain, string> = {
-  finance: "Finance",
-  health: "Health",
-  coaching: "Coaching",
-  shipments: "Shipments",
-  kitchen: "Kitchen",
-  household: "Household",
-  garden: "Garden",
-  system: "System",
-};
+const MAX_UNDO_STACK = 30;
 
 const LAYOUT_OPTIONS: ReadonlyArray<{ id: PlotLayoutMode; label: string }> = [
   { id: "auto", label: "Auto" },
@@ -89,69 +122,35 @@ const COMPARE_OPTIONS: ReadonlyArray<{ id: PlotCompareMode; label: string }> = [
   { id: "prior_year", label: "Prior year" },
 ];
 
-const GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
-  spendingCategory: "Category",
-  vendor: "Vendor",
-  project: "Project",
-  costType: "Cost type",
-  trade: "Trade",
-  carrier: "Carrier",
-  shipmentStatus: "Status",
-  sleepStage: "Sleep stage",
-  aiFeature: "Feature",
-  aiModel: "Model",
-  aiProvider: "Provider",
-  aiTransport: "Transport",
-  purpose: "Purpose",
-  trigger: "Trigger",
-  status: "Status",
-  routine: "Routine",
-  ledgerPartyId: "Member",
-  vendorId: "Vendor",
-  classification: "Classification",
-  importOutcome: "Import outcome",
-  plantId: "Plant",
-  locationId: "Location",
-  outcome: "Outcome",
-  accountId: "Account",
-  kind: "Kind",
-  proofTier: "Proof",
-};
-
-const DEFAULT_SERIES: PlotSeriesRequest[] = [
-  { metric: "expense.spending_net", groupBy: "spendingCategory", topN: 7 },
+const DESK_LAYOUT_OPTIONS: ReadonlyArray<{
+  value: ExploreDeskLayout;
+  label: string;
+}> = [
+  { value: "focus", label: "Focus" },
+  { value: "pair", label: "Pair" },
+  { value: "main-2", label: "Main + 2" },
 ];
 
-function parseSeriesParam(raw: string | undefined): PlotSeriesRequest[] | null {
-  if (!raw) return null;
-  try {
-    const res = z
-      .array(plotSeriesRequestSchema)
-      .min(1)
-      .max(MAX_SERIES)
-      .safeParse(JSON.parse(raw));
-    return res.success ? res.data : null;
-  } catch {
-    // SILENT: a hand-edited or stale `?series=` falls back to the preset.
-    return null;
-  }
-}
-
-/** A metric whose only meaningful reading is per part (sleep stages). */
-function defaultGroupBy(metric: PlotMetricDescriptor): PlotGroupBy | undefined {
-  return metric.supportedGroupBys.includes("sleepStage")
-    ? "sleepStage"
-    : undefined;
+export interface ExploreSearchChangeOptions {
+  replace?: boolean;
 }
 
 export function ExploreWorkbench({
   search,
   onSearchChange,
+  slots,
+  renderCanvas,
 }: {
   search: ExploreSearch;
-  onSearchChange: (next: ExploreSearch) => void;
+  onSearchChange: (
+    next: ExploreSearch,
+    options?: ExploreSearchChangeOptions,
+  ) => void;
+  /** Optional ROOT-mounted extension slots (formula builder, event bands, pivot, reports). */
+  slots?: ExploreWorkbenchSlots;
+  /** Optional PlotCanvas renderer override for dependency injection in tests. */
+  renderCanvas?: (props: PlotCanvasProps) => ReactNode;
 }) {
-  const tokens = useChartTokens();
   const evidence = usePlotEvidence();
 
   const catalogQuery = useQuery(plot.catalog.queryOptions(undefined));
@@ -169,175 +168,678 @@ export function ExploreWorkbench({
     [metrics],
   );
 
-  const activePreset: PlotPreset | undefined = useMemo(
-    () =>
-      presets.find((p) => p.id === search.preset) ??
-      (!search.series ? presets[0] : undefined),
-    [presets, search.preset, search.series],
+  // Parse versioned or legacy v1 search params with automatic repair.
+  const deskState = useMemo(
+    () => parseExploreSearch(search, presets, metrics),
+    [metrics, presets, search],
   );
 
-  const analyticsWindow = useAnalyticsWindow({
-    value: { from: search.from, to: search.to },
-    onChange: (next) =>
-      onSearchChange({
-        ...search,
-        from: next.from,
-        to: next.to,
-        compare: next.from === ALL_TIME_SEARCH_VALUE ? "none" : search.compare,
-      }),
-    defaultRange: "1y",
-    fallbackDays: activePreset?.defaultDays,
-  });
-  const { isAllTime, dateFrom, dateTo } = analyticsWindow;
-  // The URL window before the first brush drag, for the one-click reset.
+  const [activePanelId, setActivePanelId] = useState<string>(
+    deskState.activePanelId,
+  );
+  const resolvedActivePanelId = deskState.panels.some(
+    (p) => p.id === activePanelId,
+  )
+    ? activePanelId
+    : deskState.panels[0]!.id;
+  const activePanelIndex = Math.max(
+    0,
+    deskState.panels.findIndex((p) => p.id === resolvedActivePanelId),
+  );
+  const activePanel = deskState.panels[activePanelIndex]!;
+
+  // Transient highlight (never written to URL; Escape clears without clearing filters).
+  const [highlight, setHighlight] = useState<ExploreHighlight | null>(null);
+  const [undoStack, setUndoStack] = useState<ExploreSearch[]>([]);
+  const [repairsDismissed, setRepairsDismissed] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [starterPickerOpen, setStarterPickerOpen] = useState(false);
   const [preBrush, setPreBrush] = useState<{
     from?: string;
     to?: string;
   } | null>(null);
-  const brushWindow = (start: PlotBucket, end: PlotBucket) => {
-    const from = start.start < dateFrom ? dateFrom : start.start;
-    const to = end.end > dateTo ? dateTo : end.end;
-    if (from === dateFrom && to === dateTo) return;
-    evidence.close();
-    setPreBrush((saved) => saved ?? { from: search.from, to: search.to });
-    onSearchChange({ ...search, from, to });
-  };
-  const resetWindow = () => {
-    if (!preBrush) return;
-    evidence.close();
-    onSearchChange({ ...search, from: preBrush.from, to: preBrush.to });
-    setPreBrush(null);
-  };
 
-  const granularity: PlotGranularity =
-    search.granularity ?? activePreset?.granularity ?? "month";
-  const compare: PlotCompareMode = isAllTime
-    ? "none"
-    : (search.compare ?? activePreset?.compare ?? "none");
-  const layout: PlotLayoutMode =
-    search.layout ?? activePreset?.layout ?? "auto";
-  const trendline: PlotTrendlineMode =
-    search.trendline ?? (layout === "lanes" ? "rolling" : "none");
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
-  const series: PlotSeriesRequest[] = useMemo(
-    () =>
-      parseSeriesParam(search.series) ??
-      (activePreset
-        ? activePreset.series.map((s) => ({ ...s }))
-        : DEFAULT_SERIES),
-    [activePreset, search.series],
+  // Commit a new DeskState into versioned URL search params (pushing history for Back/Forward).
+  const commitState = useCallback(
+    (
+      next: ExploreDeskState,
+      options?: { replace?: boolean; skipUndo?: boolean },
+    ) => {
+      if (!options?.skipUndo) {
+        setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STACK - 1)), search]);
+      }
+      setRepairsDismissed(false);
+      const serialized = serializeExploreState(next, presets);
+      onSearchChange(serialized, { replace: options?.replace ?? false });
+    },
+    [onSearchChange, presets, search],
   );
 
-  const plotQuery = useQuery({
-    ...plot.query.queryOptions({
-      dateFrom,
-      dateTo,
-      granularity,
-      compare,
-      trimLeadingEmpty: isAllTime || undefined,
-      series,
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const previous = prev[prev.length - 1]!;
+      evidence.close();
+      setHighlight(null);
+      onSearchChange(previous, { replace: false });
+      return prev.slice(0, -1);
+    });
+  }, [evidence, onSearchChange]);
+
+  const activePreset = useMemo(
+    () =>
+      activePanel.presetId
+        ? presets.find((p) => p.id === activePanel.presetId)
+        : undefined,
+    [activePanel.presetId, presets],
+  );
+
+  const analyticsWindow = useAnalyticsWindow({
+    value: { from: deskState.from, to: deskState.to },
+    onChange: (next) => {
+      evidence.close();
+      setHighlight(null);
+      commitState({
+        ...deskState,
+        from: next.from,
+        to: next.to,
+        compare:
+          next.from === ALL_TIME_SEARCH_VALUE ? "none" : deskState.compare,
+      });
+    },
+    defaultRange: "1y",
+    fallbackDays: activePreset?.defaultDays,
+  });
+  const { isAllTime, dateFrom, dateTo } = analyticsWindow;
+
+  // Evaluate explicit report filters per panel (preserving unaffected panels honestly).
+  const panelResolutions = useMemo(
+    () =>
+      deskState.panels.map((panel) =>
+        evaluatePanelFilters(
+          panel,
+          deskState.filters,
+          dateFrom,
+          dateTo,
+          metricById,
+        ),
+      ),
+    [dateFrom, dateTo, deskState.filters, deskState.panels, metricById],
+  );
+
+  // Run one typed plot.query per visible panel via useQueries.
+  const panelQueries = useQueries({
+    queries: deskState.panels.map((panel, idx) => {
+      const res = panelResolutions[idx]!;
+      const panelGranularity = panel.granularity ?? deskState.granularity;
+      const panelCompare = isAllTime
+        ? "none"
+        : (panel.compare ?? deskState.compare);
+      return {
+        ...plot.query.queryOptions({
+          dateFrom: res.effectiveDateFrom,
+          dateTo: res.effectiveDateTo,
+          granularity: panelGranularity,
+          compare: panelCompare,
+          trimLeadingEmpty: isAllTime || undefined,
+          series: res.effectiveSeries,
+        }),
+        placeholderData: (prev: PlotQueryOutput | undefined) => prev,
+      };
     }),
-    placeholderData: (prev) => prev,
   });
 
-  const displayedDateFrom =
-    (isAllTime ? plotQuery.data?.dateFrom : undefined) ?? dateFrom;
-  const displayedDateTo = plotQuery.data?.dateTo ?? dateTo;
-
-  const applyPreset = (preset: PlotPreset) => {
-    evidence.close();
-    onSearchChange({
-      preset: preset.id,
-      from: undefined,
-      to: undefined,
-      granularity: preset.granularity,
-      compare: preset.compare,
-      layout: preset.layout,
-      trendline: undefined,
-      series: undefined,
+  const dataByPanelId = useMemo(() => {
+    const map = new Map<string, PlotQueryOutput | undefined>();
+    deskState.panels.forEach((panel, idx) => {
+      map.set(panel.id, panelQueries[idx]?.data);
     });
-  };
+    return map;
+  }, [deskState.panels, panelQueries]);
 
-  const updateSeries = (nextSeries: PlotSeriesRequest[]) => {
-    evidence.close();
-    onSearchChange({
-      ...search,
-      preset: undefined,
-      from: analyticsWindow.storedFrom,
-      to: search.to,
-      granularity,
-      compare,
-      layout,
-      series: JSON.stringify(nextSeries),
+  const unaffectedByPanelId = useMemo(() => {
+    const map = new Map<string, number>();
+    deskState.panels.forEach((panel, idx) => {
+      map.set(panel.id, panelResolutions[idx]?.unaffectedFilters.length ?? 0);
     });
-  };
+    return map;
+  }, [deskState.panels, panelResolutions]);
 
-  const activeMetricIds = useMemo(
-    () => new Set<PlotMetricId>(series.map((s) => s.metric)),
-    [series],
+  const activePanelQuery = panelQueries[activePanelIndex];
+  const activePanelData = activePanelQuery?.data;
+  const activeGranularity = activePanel.granularity ?? deskState.granularity;
+  const activeCompare = isAllTime
+    ? "none"
+    : (activePanel.compare ?? deskState.compare);
+
+  // Compatibility checks & disabled reasons for the active panel.
+  const granularityCompat = useMemo(
+    () => compatibleGranularities(activePanel.series, metricById),
+    [activePanel.series, metricById],
+  );
+  const compareCompat = useMemo(
+    () => compatibleCompareModes(activePanel.series, isAllTime, metricById),
+    [activePanel.series, isAllTime, metricById],
   );
 
-  /** Chip swatch: the first drawn series for that metric, styled by role/rank. */
-  const swatchByMetric = useMemo(() => {
-    const map = new Map<PlotMetricId, string>();
-    for (const s of plotQuery.data?.series ?? []) {
-      if (s.role === "rollup" || map.has(s.metric)) continue;
-      map.set(s.metric, resolvePlotSeriesStyle(s, tokens).color);
-    }
-    return map;
-  }, [plotQuery.data?.series, tokens]);
-
-  const toggleMetric = (metric: PlotMetricDescriptor) => {
-    const existingIdx = series.findIndex((s) => s.metric === metric.id);
-    if (existingIdx >= 0) {
-      if (series.length <= 1) return;
-      updateSeries(series.filter((_, i) => i !== existingIdx));
-      return;
-    }
-    if (series.length >= MAX_SERIES) return;
-    updateSeries([
-      ...series,
-      { metric: metric.id, groupBy: defaultGroupBy(metric) },
-    ]);
-  };
-
-  const removeSeriesAt = (idx: number) => {
-    if (series.length <= 1) return;
-    updateSeries(series.filter((_, i) => i !== idx));
-  };
-
-  const setGroupByAt = (idx: number, groupBy: PlotGroupBy | null) => {
-    updateSeries(
-      series.map((s, i) =>
-        i === idx
-          ? {
-              ...s,
-              groupBy: groupBy ?? undefined,
-              topN: groupBy ? (s.topN ?? 7) : undefined,
-            }
-          : s,
-      ),
-    );
-  };
-
-  /** Donut needs additive parts of one measure; disabled (with reason) otherwise. */
   const donutReason = useMemo(() => {
-    if (plotQuery.data)
-      return shareLayoutUnavailableReason(plotQuery.data.series);
-    if (series.length !== 1)
+    if (activePanelData)
+      return shareLayoutUnavailableReason(activePanelData.series);
+    if (activePanel.series.length !== 1)
       return "Shares need a single measure split into parts";
-    const desc = metricById.get(series[0]!.metric);
+    const desc = metricById.get(activePanel.series[0]!.metric);
     return desc && !desc.additive
       ? "These values do not add up to a whole (averages or percentiles)"
       : null;
-  }, [metricById, plotQuery.data, series]);
+  }, [activePanel.series, activePanelData, metricById]);
 
-  const title =
-    !search.series && activePreset
-      ? activePreset.title
-      : series
-          .map((s) => metricById.get(s.metric)?.shortLabel ?? s.metric)
-          .join(" · ");
+  const scatterReason =
+    activePanel.series.length < 2
+      ? "Scatter needs at least two measures"
+      : undefined;
+
+  // Starters enriched with unit/grouping metadata for search and domain quick-picks.
+  const allStarters = useMemo(
+    () => buildExploreStarters(presets, metricById),
+    [metricById, presets],
+  );
+  const activeDomain: PlotDomain | undefined =
+    activePreset?.domain ??
+    metricById.get(activePanel.series[0]!.metric)?.domain;
+  const domainStarters = useMemo(
+    () =>
+      activeDomain
+        ? allStarters.filter((s) => s.preset.domain === activeDomain)
+        : allStarters.slice(0, 4),
+    [activeDomain, allStarters],
+  );
+
+  // Helper to update the active panel cleanly.
+  const updatePanelAt = useCallback(
+    (
+      index: number,
+      updater: (panel: ExplorePanelState) => ExplorePanelState,
+      deskOverrides?: Partial<ExploreDeskState>,
+    ) => {
+      const nextPanels = deskState.panels.map((p, i) =>
+        i === index ? updater(p) : p,
+      );
+      commitState({
+        ...deskState,
+        ...deskOverrides,
+        panels: nextPanels,
+      });
+    },
+    [commitState, deskState],
+  );
+
+  const applyStarterToActive = useCallback(
+    (preset: PlotPreset) => {
+      evidence.close();
+      setHighlight(null);
+      const nextPanel = panelFromPreset(activePanel.id, preset);
+      if (deskState.deskLayout === "focus") {
+        commitState({
+          ...deskState,
+          from: undefined,
+          to: undefined,
+          granularity: preset.granularity,
+          compare: preset.compare,
+          panels: [nextPanel],
+        });
+      } else {
+        updatePanelAt(activePanelIndex, () => ({
+          ...nextPanel,
+          granularity:
+            preset.granularity !== deskState.granularity
+              ? preset.granularity
+              : undefined,
+        }));
+      }
+    },
+    [
+      activePanel.id,
+      activePanelIndex,
+      commitState,
+      deskState,
+      evidence,
+      updatePanelAt,
+    ],
+  );
+
+  const resetToStarter = useCallback(() => {
+    evidence.close();
+    setHighlight(null);
+    setPreBrush(null);
+    const starter = activePreset ?? presets[0];
+    if (!starter) return;
+    commitState({
+      ...deskState,
+      deskLayout: "focus",
+      from: undefined,
+      to: undefined,
+      granularity: starter.granularity,
+      compare: starter.compare,
+      filters: [],
+      view: "chart",
+      panels: [panelFromPreset("p1", starter)],
+      repairs: [],
+    });
+    setActivePanelId("p1");
+  }, [activePreset, commitState, deskState, evidence, presets]);
+
+  const updateActiveSeries = useCallback(
+    (nextSeries: PlotSeriesRequest[], nextGranularity?: PlotGranularity) => {
+      evidence.close();
+      setHighlight(null);
+      const isSingle = deskState.panels.length === 1;
+      updatePanelAt(
+        activePanelIndex,
+        (panel) => ({
+          ...panel,
+          presetId: undefined,
+          series: nextSeries,
+          granularity: nextGranularity
+            ? isSingle
+              ? undefined
+              : nextGranularity
+            : panel.granularity,
+        }),
+        nextGranularity && isSingle
+          ? { granularity: nextGranularity }
+          : undefined,
+      );
+    },
+    [activePanelIndex, deskState.panels.length, evidence, updatePanelAt],
+  );
+
+  const addMeasureInSeparatePanel = useCallback(
+    (metric: PlotMetricDescriptor) => {
+      evidence.close();
+      setHighlight(null);
+      const nextDeskLayout: ExploreDeskLayout =
+        deskState.deskLayout === "focus" ? "pair" : deskState.deskLayout;
+      const resized = resizeDeskPanels(
+        deskState.panels,
+        nextDeskLayout,
+        presets,
+      );
+      const targetIdx = activePanelIndex === 0 ? 1 : 0;
+      const compatibleG = metric.supportedGranularities.includes(
+        deskState.granularity,
+      )
+        ? undefined
+        : metric.supportedGranularities[0];
+      const nextPanels = resized.map((p, i) =>
+        i === targetIdx
+          ? {
+              ...p,
+              presetId: undefined,
+              title: metric.label,
+              series: [
+                {
+                  metric: metric.id,
+                  groupBy: defaultGroupByForMetric(metric),
+                },
+              ],
+              granularity: compatibleG,
+              layout: "auto",
+              trendline: "none",
+            }
+          : p,
+      );
+      setActivePanelId(nextPanels[targetIdx]!.id);
+      commitState({
+        ...deskState,
+        deskLayout: nextDeskLayout,
+        panels: nextPanels,
+      });
+    },
+    [activePanelIndex, commitState, deskState, evidence, presets],
+  );
+
+  const handleBrushWindow = useCallback(
+    (start: PlotBucket, end: PlotBucket) => {
+      const from = start.start < dateFrom ? dateFrom : start.start;
+      const to = end.end > dateTo ? dateTo : end.end;
+      if (from === dateFrom && to === dateTo) return;
+      evidence.close();
+      setHighlight(null);
+      setPreBrush(
+        (saved) => saved ?? { from: deskState.from, to: deskState.to },
+      );
+      commitState({ ...deskState, from, to });
+    },
+    [commitState, dateFrom, dateTo, deskState, evidence],
+  );
+
+  const resetBrushWindow = useCallback(() => {
+    if (!preBrush) return;
+    evidence.close();
+    setHighlight(null);
+    commitState({ ...deskState, from: preBrush.from, to: preBrush.to });
+    setPreBrush(null);
+  }, [commitState, deskState, evidence, preBrush]);
+
+  // Highlight-first filter preview & explicit "Filter report" application.
+  const filterPreview = useMemo(
+    () => previewHighlightAsFilter(highlight, deskState.panels, metricById),
+    [deskState.panels, highlight, metricById],
+  );
+
+  const applyHighlightFilter = useCallback(() => {
+    const candidate = filterPreview.filter;
+    if (!candidate) return;
+    const alreadyApplied = deskState.filters.some((f) => f.id === candidate.id);
+    if (alreadyApplied) return;
+    setHighlight(null);
+    commitState({
+      ...deskState,
+      filters: [...deskState.filters, candidate],
+    });
+  }, [commitState, deskState, filterPreview.filter]);
+
+  const removeFilter = useCallback(
+    (filterId: string) => {
+      commitState({
+        ...deskState,
+        filters: deskState.filters.filter((f) => f.id !== filterId),
+      });
+    },
+    [commitState, deskState],
+  );
+
+  const resetFilters = useCallback(() => {
+    if (deskState.filters.length === 0) return;
+    commitState({ ...deskState, filters: [] });
+  }, [commitState, deskState]);
+
+  const inspectHighlight = useCallback(() => {
+    if (!highlight || !highlight.series.drill) return;
+    const panelData = dataByPanelId.get(highlight.sourcePanelId);
+    if (!panelData) return;
+    evidence.inspect(
+      {
+        series: highlight.series,
+        bucketIndex: highlight.bucketIndex ?? null,
+        bucket: highlight.bucket ?? null,
+        value: highlight.value,
+        buckets: panelData.buckets,
+      },
+      panelData,
+    );
+  }, [dataByPanelId, evidence, highlight]);
+
+  // Keyboard shortcuts: Escape clears highlight (not filters), Enter inspects, Cmd/Ctrl+Z undoes.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable);
+      if (inEditable) return;
+
+      if (event.key === "Escape" && highlight) {
+        event.preventDefault();
+        setHighlight(null);
+        return;
+      }
+      if (
+        event.key === "Enter" &&
+        highlight &&
+        highlight.series.drill &&
+        target?.tagName !== "BUTTON" &&
+        target?.tagName !== "A"
+      ) {
+        event.preventDefault();
+        inspectHighlight();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "z" &&
+        !event.shiftKey
+      ) {
+        if (undoStack.length > 0) {
+          event.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndo, highlight, inspectHighlight, undoStack.length]);
+
+  const copyShareLink = useCallback(() => {
+    const href = typeof window !== "undefined" ? window.location.href : "";
+    if (!href) return;
+    void copyText(href).then(() => {
+      setCopiedLink(true);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => setCopiedLink(false), 1800);
+    });
+  }, []);
+
+  // Shared cursor periods from primary panel for linked hover/scrubbing.
+  const sharedPeriods = useMemo(
+    () => (panelQueries[0]?.data?.buckets ?? []).map((b) => b.key),
+    [panelQueries],
+  );
+
+  // Slot contexts for ROOT extensions.
+  const formulaSlotCtx = useMemo(
+    () => ({
+      activePanel,
+      metrics,
+      dateFrom,
+      dateTo,
+      granularity: activeGranularity,
+      addSeries: (req: PlotSeriesRequest) => {
+        if (activePanel.series.length >= MAX_SERIES) return;
+        updateActiveSeries([...activePanel.series, req]);
+      },
+      updateSeries: (nextSeries: PlotSeriesRequest[]) =>
+        updateActiveSeries(nextSeries),
+    }),
+    [
+      activeGranularity,
+      activePanel,
+      dateFrom,
+      dateTo,
+      metrics,
+      updateActiveSeries,
+    ],
+  );
+
+  const eventBandsSlotCtx = useMemo(
+    () => ({
+      dateFrom,
+      dateTo,
+      granularity: deskState.granularity,
+      enabledSources: deskState.overlays,
+      onToggleSource: (sourceId: string) => {
+        const next = deskState.overlays.includes(sourceId)
+          ? deskState.overlays.filter((id) => id !== sourceId)
+          : [...deskState.overlays, sourceId];
+        commitState({ ...deskState, overlays: next });
+      },
+      onSetSources: (sourceIds: readonly string[]) => {
+        commitState({ ...deskState, overlays: [...new Set(sourceIds)] });
+      },
+    }),
+    [commitState, dateFrom, dateTo, deskState],
+  );
+
+  const primarySeriesRequest = activePanel.series[0]!;
+  const primarySeriesDesc = metricById.get(primarySeriesRequest.metric);
+
+  const renderPanelCard = (panel: ExplorePanelState, index: number) => {
+    const query = panelQueries[index]!;
+    const res = panelResolutions[index]!;
+    const isActive = panel.id === activePanel.id;
+    const panelGranularity = panel.granularity ?? deskState.granularity;
+    const displayedDateFrom =
+      (isAllTime ? query.data?.dateFrom : undefined) ?? res.effectiveDateFrom;
+    const displayedDateTo = query.data?.dateTo ?? res.effectiveDateTo;
+    const title = panelDisplayTitle(panel, presets, metricById);
+    const unaffectedCount = res.unaffectedFilters.length;
+    const isMulti = deskState.panels.length > 1;
+
+    const handlePanelSeriesClick = (target: PlotInspectTarget) => {
+      setActivePanelId(panel.id);
+      const nextHighlight = buildHighlightFromTarget(
+        panel.id,
+        panel,
+        target,
+        metricById,
+      );
+      // Clicking the already-highlighted mark a second time opens records if drillable.
+      if (
+        highlight &&
+        highlight.sourcePanelId === panel.id &&
+        highlight.series.id === target.series.id &&
+        highlight.bucketIndex === target.bucketIndex &&
+        target.series.drill &&
+        query.data
+      ) {
+        evidence.inspect(target, query.data);
+        return;
+      }
+      setHighlight(nextHighlight);
+    };
+
+    const panelHeaderExtra = slots?.panelHeaderExtra?.({
+      panel,
+      panelIndex: index,
+      isActive,
+      data: query.data,
+      dateFrom: displayedDateFrom,
+      dateTo: displayedDateTo,
+      granularity: panelGranularity,
+    });
+
+    const headerControls = (
+      <Row gap="xs" align="center" className="flex-wrap">
+        {unaffectedCount > 0 ? (
+          <Badge
+            variant="outline"
+            size="xs"
+            title={`Not filtered by: ${res.unaffectedFilters.map((f) => f.label).join(", ")}`}
+          >
+            Unfiltered
+          </Badge>
+        ) : null}
+        {panel.granularity && isMulti ? (
+          <Badge variant="secondary" size="xs">
+            {EXPLORE_GRANULARITY_LABELS[panel.granularity]}
+          </Badge>
+        ) : null}
+        {isMulti && index > 0 ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={(e) => {
+              e.stopPropagation();
+              commitState({
+                ...deskState,
+                panels: swapDeskPanels(deskState.panels, 0, index),
+              });
+            }}
+            aria-label={
+              deskState.deskLayout === "pair"
+                ? "Swap panels"
+                : `Promote panel ${index + 1} to main`
+            }
+            className="gap-1"
+          >
+            <SortIcon className="size-3" aria-hidden="true" />
+            <span>
+              {deskState.deskLayout === "pair" ? "Swap" : "Make main"}
+            </span>
+          </Button>
+        ) : null}
+        {panelHeaderExtra}
+      </Row>
+    );
+
+    const canvasProps: PlotCanvasProps | null = query.data
+      ? {
+          data: query.data,
+          layout: panel.layout,
+          onBrushRange: handleBrushWindow,
+          trendline: panel.trendline,
+          onTrendlineChange: (next) =>
+            updatePanelAt(index, (p) => ({ ...p, trendline: next })),
+          title,
+          subtitle: `${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${EXPLORE_GRANULARITY_LABELS[panelGranularity]} buckets${
+            query.data.compareRange
+              ? ` · vs ${formatHumanDateRange(query.data.compareRange.dateFrom, query.data.compareRange.dateTo)}`
+              : ""
+          }`,
+          height:
+            deskState.deskLayout === "focus"
+              ? 380
+              : index === 0 && deskState.deskLayout === "main-2"
+                ? 340
+                : 290,
+          showNetLine: panel.series.some(
+            (s) =>
+              getSeriesDimensions(s).length > 0 &&
+              metricById.get(s.metric)?.unit === "currency_cents",
+          ),
+          onSeriesClick: handlePanelSeriesClick,
+          headerControls,
+          csvFilename: `cubby-explore-${panel.id}-${displayedDateFrom}-${displayedDateTo}.csv`,
+        }
+      : null;
+
+    return (
+      <section
+        key={panel.id}
+        aria-label={title}
+        onFocusCapture={() => {
+          if (isMulti && !isActive) setActivePanelId(panel.id);
+        }}
+        className={cn(
+          "min-w-0 rounded-sheet transition-shadow",
+          isMulti && isActive ? "ring-1 ring-foreground-strong/25" : "",
+        )}
+      >
+        {query.isLoading && !query.data ? (
+          <Skeleton className="h-[360px] w-full rounded-sheet" />
+        ) : query.error ? (
+          <QueryErrorSheet label={title} error={query.error} />
+        ) : query.data && canvasProps ? (
+          <Stack gap="xs">
+            {query.data.warnings.length > 0 ? (
+              <Row gap="xs" className="flex-wrap">
+                {query.data.warnings.map((w) => (
+                  <Badge key={w} variant="secondary" size="xs">
+                    {w}
+                  </Badge>
+                ))}
+              </Row>
+            ) : null}
+            {renderCanvas ? (
+              renderCanvas(canvasProps)
+            ) : (
+              <PlotCanvas {...canvasProps} />
+            )}
+          </Stack>
+        ) : null}
+      </section>
+    );
+  };
 
   return (
     <PlotEvidenceInspector
@@ -345,85 +847,172 @@ export function ExploreWorkbench({
       onClose={evidence.close}
     >
       <Stack gap="md">
-        {/* Quiet Ledger rail: one hairline strip directly on Canvas */}
+        {slots?.specializedReportBanner?.({
+          state: deskState,
+          dateFrom,
+          dateTo,
+          activePanel,
+          filters: deskState.filters,
+        })}
+
+        {/* Market desk top rail: period, starter, add measure, break down, layout & actions */}
         <div className="flex flex-col gap-2 border-b border-border pb-3">
-          <Row gap="xs" align="center" className="flex-wrap">
-            <PresetPicker
-              presets={presets}
-              activePresetId={!search.series ? activePreset?.id : undefined}
-              onApply={applyPreset}
-            />
-            <span className="h-4 w-px bg-border" aria-hidden />
-            {series.map((s, idx) => (
-              <MetricChip
-                key={s.seriesKey ?? `${s.metric}:${s.groupBy ?? "total"}`}
-                request={s}
-                desc={metricById.get(s.metric)}
-                swatch={
-                  swatchByMetric.get(s.metric) ??
-                  tokens.palette[idx % tokens.palette.length] ??
-                  tokens.foreground
-                }
-                removable={series.length > 1}
-                onGroupBy={(g) => setGroupByAt(idx, g)}
-                onRemove={() => removeSeriesAt(idx)}
+          <Row justify="between" align="center" className="flex-wrap gap-2">
+            <Row gap="xs" align="center" className="flex-wrap">
+              <AnalyticsRangeControls
+                analyticsWindow={analyticsWindow}
+                label="Explore date range"
+                showDates
               />
-            ))}
-            <MeasurePicker
-              metrics={metrics}
-              activeMetricIds={activeMetricIds}
-              selectedCount={series.length}
-              onToggle={toggleMetric}
-            />
+              {preBrush ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={resetBrushWindow}
+                >
+                  <CloseIcon aria-hidden="true" className="size-3" />
+                  Reset zoom
+                </Button>
+              ) : null}
+            </Row>
+
+            <Row gap="xs" align="center" className="flex-wrap">
+              <StarterPicker
+                starters={allStarters}
+                activePresetId={activePanel.presetId}
+                open={starterPickerOpen}
+                onOpenChange={setStarterPickerOpen}
+                onApply={applyStarterToActive}
+              />
+              <MeasurePicker
+                metrics={metrics}
+                activePanel={activePanel}
+                panelGranularity={activeGranularity}
+                metricById={metricById}
+                onToggle={(metric) => {
+                  const existingIdx = activePanel.series.findIndex(
+                    (s) => s.metric === metric.id,
+                  );
+                  if (existingIdx >= 0) {
+                    if (activePanel.series.length <= 1) return;
+                    updateActiveSeries(
+                      activePanel.series.filter((_, i) => i !== existingIdx),
+                    );
+                    return;
+                  }
+                  updateActiveSeries([
+                    ...activePanel.series,
+                    {
+                      metric: metric.id,
+                      groupBy: defaultGroupByForMetric(metric),
+                    },
+                  ]);
+                }}
+                onSwitchGranularityAndAdd={(metric, nextGranularity) => {
+                  updateActiveSeries(
+                    [
+                      ...activePanel.series,
+                      {
+                        metric: metric.id,
+                        groupBy: defaultGroupByForMetric(metric),
+                      },
+                    ],
+                    nextGranularity,
+                  );
+                }}
+                onOpenSeparatePanel={addMeasureInSeparatePanel}
+              />
+              <BreakdownPicker
+                request={primarySeriesRequest}
+                desc={primarySeriesDesc}
+                onChange={(nextDims) =>
+                  updateActiveSeries(
+                    activePanel.series.map((s, i) =>
+                      i === 0 ? withSeriesDimensions(s, nextDims) : s,
+                    ),
+                  )
+                }
+              />
+              {slots?.formulaBuilder?.(formulaSlotCtx)}
+              {slots?.eventBandsToggle?.(eventBandsSlotCtx)}
+            </Row>
           </Row>
 
           <Row justify="between" align="center" className="flex-wrap gap-2">
-            <AnalyticsRangeControls
-              analyticsWindow={analyticsWindow}
-              label="Explore date range"
-              showDates
-            />
             <Row gap="xs" align="center" className="flex-wrap">
               <Picker
                 mode="segmented"
                 compact
-                label="Granularity"
-                value={granularity}
-                onValueChange={(val) =>
-                  val &&
-                  onSearchChange({
-                    ...search,
-                    granularity: val as PlotGranularity,
-                  })
-                }
-                options={[
-                  { value: "day", label: "Day" },
-                  { value: "week", label: "Week" },
-                  { value: "month", label: "Month" },
-                ]}
+                label="Desk layout"
+                value={deskState.deskLayout}
+                onValueChange={(val) => {
+                  if (!val) return;
+                  const nextDeskLayout = val as ExploreDeskLayout;
+                  const nextPanels = resizeDeskPanels(
+                    deskState.panels,
+                    nextDeskLayout,
+                    presets,
+                  );
+                  commitState({
+                    ...deskState,
+                    deskLayout: nextDeskLayout,
+                    panels: nextPanels,
+                  });
+                }}
+                options={[...DESK_LAYOUT_OPTIONS]}
               />
-              <div className="w-[164px] sm:w-[136px]">
+              <Picker
+                mode="segmented"
+                compact
+                label="Interval"
+                value={activeGranularity}
+                onValueChange={(val) => {
+                  if (!val) return;
+                  const nextG = val as PlotGranularity;
+                  if (deskState.panels.length === 1) {
+                    commitState({
+                      ...deskState,
+                      granularity: nextG,
+                      panels: [{ ...activePanel, granularity: undefined }],
+                    });
+                  } else {
+                    updatePanelAt(activePanelIndex, (p) => ({
+                      ...p,
+                      granularity: nextG,
+                    }));
+                  }
+                }}
+                options={(["day", "week", "month"] as const).map((g) => ({
+                  value: g,
+                  label: EXPLORE_GRANULARITY_LABELS[g],
+                  disabledReason: granularityCompat.disabledReasons[g],
+                }))}
+              />
+              <div className="w-[152px] sm:w-[132px]">
                 <Picker
                   mode="choose"
                   options={COMPARE_OPTIONS.map((c) => ({
                     value: c.id,
                     label: c.label,
-                    disabledReason:
-                      isAllTime && c.id !== "none"
-                        ? "All time has no prior period"
-                        : undefined,
+                    disabledReason: compareCompat.disabledReasons[c.id],
                   }))}
-                  value={compare}
-                  onValueChange={(val) =>
-                    onSearchChange({
-                      ...search,
-                      compare: (val || "none") as PlotCompareMode,
-                    })
-                  }
+                  value={activeCompare}
+                  onValueChange={(val) => {
+                    const nextCompare = (val || "none") as PlotCompareMode;
+                    if (deskState.panels.length === 1) {
+                      commitState({ ...deskState, compare: nextCompare });
+                    } else {
+                      updatePanelAt(activePanelIndex, (p) => ({
+                        ...p,
+                        compare: nextCompare,
+                      }));
+                    }
+                  }}
                   label="Comparison period"
                 />
               </div>
-              <div className="w-[164px] sm:w-[136px]">
+              <div className="w-[152px] sm:w-[132px]">
                 <Picker
                   mode="choose"
                   options={LAYOUT_OPTIONS.map((opt) => ({
@@ -432,122 +1021,318 @@ export function ExploreWorkbench({
                     disabledReason:
                       opt.id === "donut"
                         ? (donutReason ?? undefined)
-                        : undefined,
+                        : opt.id === "scatter"
+                          ? scatterReason
+                          : undefined,
                   }))}
-                  value={layout}
+                  value={activePanel.layout}
                   onValueChange={(val) =>
-                    onSearchChange({
-                      ...search,
+                    updatePanelAt(activePanelIndex, (p) => ({
+                      ...p,
                       layout: (val || "auto") as PlotLayoutMode,
-                    })
+                    }))
                   }
-                  label="Chart layout"
+                  label="Chart style"
                 />
               </div>
+            </Row>
+
+            <Row gap="xs" align="center" className="flex-wrap">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+                className="gap-1"
+              >
+                <UndoIcon className="size-3.5" aria-hidden="true" />
+                <span>Undo</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={resetToStarter}
+                className="gap-1"
+              >
+                <ResetIcon className="size-3.5" aria-hidden="true" />
+                <span>Reset to starter</span>
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={copyShareLink}
+                className="gap-1"
+              >
+                {copiedLink ? (
+                  <CheckIcon
+                    className="size-3.5 text-positive"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <CopyIcon className="size-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedLink ? "Link copied" : "Copy link"}</span>
+              </Button>
             </Row>
           </Row>
         </div>
 
-        {plotQuery.isLoading && !plotQuery.data ? (
-          <Skeleton className="h-[400px] w-full rounded-sheet" />
-        ) : plotQuery.error ? (
-          <QueryErrorSheet label="this plot" error={plotQuery.error} />
-        ) : plotQuery.data ? (
-          <Stack gap="sm">
-            {plotQuery.data.warnings.length > 0 ? (
-              <Row gap="xs" className="flex-wrap">
-                {plotQuery.data.warnings.map((w) => (
-                  <Badge key={w} variant="secondary">
-                    {w}
-                  </Badge>
-                ))}
-              </Row>
-            ) : null}
-            <Row gap="xs" align="center" className="flex-wrap">
-              <span className="text-xs text-muted-foreground">
-                Drag across the chart to zoom the window.
+        {/* Actionable URL repair notice */}
+        {deskState.repairs.length > 0 && !repairsDismissed ? (
+          <output className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
+            <div className="flex min-w-0 items-center gap-2">
+              <WarningIcon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {deskState.repairs.map((r) => r.message).join(" ")}
               </span>
-              {preBrush ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={resetWindow}
-                  className="font-sans"
-                >
-                  <CloseIcon aria-hidden="true" className="size-3" />
-                  Reset window
-                </Button>
-              ) : null}
+            </div>
+            <Row gap="xs" align="center">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={resetToStarter}
+              >
+                Reset to starter
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setRepairsDismissed(true)}
+              >
+                Dismiss
+              </Button>
             </Row>
-            <PlotCanvas
-              data={plotQuery.data}
-              layout={layout}
-              onBrushRange={brushWindow}
-              trendline={trendline}
-              onTrendlineChange={(next) =>
-                onSearchChange({ ...search, trendline: next })
-              }
-              title={title}
-              subtitle={`${formatHumanDateRange(displayedDateFrom, displayedDateTo)} · ${granularity} buckets${
-                plotQuery.data.compareRange
-                  ? ` · vs ${formatHumanDateRange(plotQuery.data.compareRange.dateFrom, plotQuery.data.compareRange.dateTo)}`
-                  : ""
-              }`}
-              height={380}
-              showNetLine={series.some(
-                (s) =>
-                  Boolean(s.groupBy) &&
-                  metricById.get(s.metric)?.unit === "currency_cents",
-              )}
-              onInspect={(target) =>
-                plotQuery.data && evidence.inspect(target, plotQuery.data)
-              }
-              csvFilename={`cubby-explore-${displayedDateFrom}-${displayedDateTo}.csv`}
-            />
-          </Stack>
+          </output>
         ) : null}
+
+        {/* Explicit applied report filters strip */}
+        {deskState.filters.length > 0 ? (
+          <Row
+            gap="xs"
+            align="center"
+            className="flex-wrap rounded-control border border-hairline bg-sheet px-3 py-1.5"
+          >
+            <span className="inline-flex items-center gap-1 text-2xs font-medium text-muted-foreground">
+              <FilterIcon className="size-3" aria-hidden="true" />
+              Report filters
+            </span>
+            {deskState.filters.map((filter) => (
+              <span
+                key={filter.id}
+                className="inline-flex h-6 items-center gap-1 rounded-chip border border-hairline bg-well px-2 text-xs text-foreground-strong"
+              >
+                <span>{filter.label}</span>
+                <button
+                  type="button"
+                  onClick={() => removeFilter(filter.id)}
+                  aria-label={`Remove filter ${filter.label}`}
+                  className="inline-flex size-4 items-center justify-center rounded-chip text-muted-foreground hover:bg-sheet hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <CloseIcon className="size-2.5" aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={resetFilters}
+              className="ms-auto"
+            >
+              Reset filters
+            </Button>
+          </Row>
+        ) : null}
+
+        {/* Optional ROOT-mounted event bands strip */}
+        {slots?.eventBands?.(eventBandsSlotCtx)}
+
+        {/* Market desk main body: compact watchlist left, linked plot(s) right */}
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+          <ExploreWatchlist
+            panels={deskState.panels}
+            activePanelId={activePanel.id}
+            activePanelData={activePanelData}
+            sharedGranularity={deskState.granularity}
+            unaffectedByPanelId={unaffectedByPanelId}
+            presets={presets}
+            metricById={metricById}
+            domainStarters={domainStarters}
+            onSelectPanel={(id) => setActivePanelId(id)}
+            onSwapPanelWithMain={(panelIndex) =>
+              commitState({
+                ...deskState,
+                panels: swapDeskPanels(deskState.panels, 0, panelIndex),
+              })
+            }
+            onRemoveSeries={(seriesIdx) => {
+              if (activePanel.series.length <= 1) return;
+              updateActiveSeries(
+                activePanel.series.filter((_, i) => i !== seriesIdx),
+              );
+            }}
+            onUpdateSeriesDimensions={(seriesIdx, nextDims) =>
+              updateActiveSeries(
+                activePanel.series.map((s, i) =>
+                  i === seriesIdx ? withSeriesDimensions(s, nextDims) : s,
+                ),
+              )
+            }
+            onApplyStarter={applyStarterToActive}
+            onOpenAllStarters={() => setStarterPickerOpen(true)}
+          />
+
+          <div className="min-w-0 flex-1 space-y-3">
+            <SeriesCursorProvider periods={sharedPeriods}>
+              {deskState.deskLayout === "focus" ? (
+                renderPanelCard(deskState.panels[0]!, 0)
+              ) : deskState.deskLayout === "pair" ? (
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  {deskState.panels
+                    .slice(0, 2)
+                    .map((p, i) => renderPanelCard(p, i))}
+                </div>
+              ) : (
+                <Stack gap="sm">
+                  {renderPanelCard(deskState.panels[0]!, 0)}
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {deskState.panels
+                      .slice(1, 3)
+                      .map((p, i) => renderPanelCard(p, i + 1))}
+                  </div>
+                </Stack>
+              )}
+            </SeriesCursorProvider>
+
+            {/* One synchronized inspector below */}
+            <ExploreInspector
+              view={deskState.view}
+              onViewChange={(view) => commitState({ ...deskState, view })}
+              panels={deskState.panels}
+              activePanel={activePanel}
+              dataByPanelId={dataByPanelId}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              granularity={activeGranularity}
+              presets={presets}
+              metricById={metricById}
+              highlight={highlight}
+              filterPreview={filterPreview}
+              filters={deskState.filters}
+              onApplyHighlightFilter={applyHighlightFilter}
+              onClearHighlight={() => setHighlight(null)}
+              onInspectHighlight={inspectHighlight}
+              onSelectSeriesRow={(series: PlotSeriesOut) => {
+                setHighlight(
+                  buildHighlightFromTarget(
+                    activePanel.id,
+                    activePanel,
+                    {
+                      series,
+                      bucket: null,
+                      bucketIndex: null,
+                      value: series.total,
+                    },
+                    metricById,
+                  ),
+                );
+              }}
+              onInspectTarget={(target, data) => evidence.inspect(target, data)}
+              pivotSlot={slots?.pivotTable?.({
+                activePanel,
+                data: activePanelData,
+                isLoading: Boolean(activePanelQuery?.isLoading),
+                dateFrom,
+                dateTo,
+                granularity: activeGranularity,
+                filters: deskState.filters,
+                highlight,
+                onHighlight: setHighlight,
+                onInspect: (target, data) => evidence.inspect(target, data),
+              })}
+            />
+          </div>
+        </div>
       </Stack>
     </PlotEvidenceInspector>
   );
 }
 
-function PresetPicker({
-  presets,
+/** Searchable starter library popover with domain tabs and unit/grouping hints. */
+function StarterPicker({
+  starters,
   activePresetId,
+  open,
+  onOpenChange,
   onApply,
 }: {
-  presets: readonly PlotPreset[];
+  starters: readonly ExploreStarterItem[];
   activePresetId: string | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onApply: (preset: PlotPreset) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [domain, setDomain] = useState<PlotDomain | "all">("all");
+  const [query, setQuery] = useState("");
+
   const domains = useMemo(
-    () => [...new Set(presets.map((p) => p.domain))],
-    [presets],
+    () => [...new Set(starters.map((s) => s.preset.domain))],
+    [starters],
   );
-  const visible =
-    domain === "all" ? presets : presets.filter((p) => p.domain === domain);
-  const active = presets.find((p) => p.id === activePresetId);
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return starters.filter((item) => {
+      if (domain !== "all" && item.preset.domain !== domain) return false;
+      if (q && !item.searchText.includes(q)) return false;
+      return true;
+    });
+  }, [domain, query, starters]);
+
+  const active = starters.find((s) => s.preset.id === activePresetId);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        if (!next) setQuery("");
+      }}
+    >
       <PopoverTrigger
         render={<Button size="sm" variant="outline" className="gap-1" />}
       >
-        <span className="max-w-[16rem] truncate">
-          {active ? active.title : "Presets"}
+        <span className="max-w-[14rem] truncate">
+          {active ? active.preset.title : "Starter"}
         </span>
-        <ChevronDownIcon className="size-3" aria-hidden />
+        <ChevronDownIcon className="size-3" aria-hidden="true" />
       </PopoverTrigger>
       <PopoverContent
         align="start"
         sideOffset={6}
-        className="w-[min(calc(100vw-2rem),26rem)] gap-0 overflow-hidden p-0"
+        className="w-[min(calc(100vw-2rem),28rem)] gap-0 overflow-hidden p-0"
       >
+        <div className="border-b border-border px-3 py-2">
+          <div className="relative">
+            <SearchIcon
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search starters (delivery, spending, sleep…)"
+              aria-label="Search starters"
+              className="h-7 ps-8 text-xs"
+            />
+          </div>
+        </div>
         <fieldset
-          aria-label="Preset domain"
+          aria-label="Starter domain"
           className="flex flex-wrap gap-1 border-b border-border px-3 py-2"
         >
           {(["all", ...domains] as const).map((d) => (
@@ -563,46 +1348,160 @@ function PresetPicker({
                   : "bg-well text-muted-foreground hover:text-foreground",
               )}
             >
-              {d === "all" ? "All" : DOMAIN_LABELS[d]}
+              {d === "all" ? "All" : EXPLORE_DOMAIN_LABELS[d]}
             </button>
           ))}
         </fieldset>
         <ul className="max-h-[min(60vh,24rem)] overflow-y-auto p-1">
-          {visible.map((preset) => {
-            const DomainIcon = PLOT_DOMAIN_ICONS[preset.domain];
-            const selected = preset.id === activePresetId;
+          {visible.length === 0 ? (
+            <li className="py-6 text-center text-xs text-muted-foreground">
+              No starters match “{query.trim()}”.
+            </li>
+          ) : (
+            visible.map((item) => {
+              const DomainIcon = PLOT_DOMAIN_ICONS[item.preset.domain];
+              const selected = item.preset.id === activePresetId;
+              return (
+                <li key={item.preset.id}>
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      onApply(item.preset);
+                      onOpenChange(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-control px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                      selected ? "bg-well" : "hover:bg-well",
+                    )}
+                  >
+                    <DomainIcon
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium text-foreground-strong">
+                        {item.preset.title}
+                      </span>
+                      <span className="block truncate text-2xs text-muted-foreground">
+                        {item.preset.subtitle}
+                      </span>
+                      {item.unitSummary || item.groupingSummary ? (
+                        <span className="mt-0.5 block truncate text-2xs text-muted-foreground">
+                          {[item.unitSummary, item.groupingSummary]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      ) : null}
+                    </span>
+                    {selected ? (
+                      <CheckIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-link"
+                        weight="bold"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Break down popover for the active panel's primary measure (1..3 ordered dimensions). */
+function BreakdownPicker({
+  request,
+  desc,
+  onChange,
+}: {
+  request: PlotSeriesRequest;
+  desc: PlotMetricDescriptor | undefined;
+  onChange: (nextDimensions: PlotGroupBy[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const supported = desc?.supportedGroupBys ?? [];
+  const current = getSeriesDimensions(request);
+
+  if (supported.length === 0) {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled
+        title="This measure has no breakdown dimensions"
+      >
+        <span>Break down</span>
+      </Button>
+    );
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={<Button size="sm" variant="outline" className="gap-1" />}
+      >
+        <span>
+          {current.length === 0
+            ? "Break down"
+            : `by ${current.map((d) => EXPLORE_GROUP_BY_LABELS[d]).join(" › ")}`}
+        </span>
+        <ChevronDownIcon className="size-3" aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-[min(calc(100vw-2rem),18rem)] p-2"
+      >
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="text-xs font-medium text-foreground-strong">
+            Dimensions ({current.length}/{MAX_DIMENSIONS})
+          </span>
+          {current.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="text-2xs text-muted-foreground hover:text-foreground"
+            >
+              Clear
+            </button>
+          ) : null}
+        </div>
+        <ul className="space-y-1">
+          {supported.map((dim) => {
+            const position = current.indexOf(dim);
+            const selected = position >= 0;
+            const atLimit = !selected && current.length >= MAX_DIMENSIONS;
             return (
-              <li key={preset.id}>
+              <li key={dim}>
                 <button
                   type="button"
+                  disabled={atLimit}
                   aria-pressed={selected}
                   onClick={() => {
-                    onApply(preset);
-                    setOpen(false);
+                    if (selected) {
+                      onChange(current.filter((d) => d !== dim));
+                    } else if (current.length < MAX_DIMENSIONS) {
+                      onChange([...current, dim]);
+                    }
                   }}
                   className={cn(
-                    "flex w-full items-start gap-2 rounded-control px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                    selected ? "bg-well" : "hover:bg-well",
+                    "flex w-full items-center justify-between rounded-control px-2 py-1 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    selected
+                      ? "bg-well font-medium text-foreground-strong"
+                      : "text-foreground hover:bg-well/70",
+                    atLimit ? "cursor-not-allowed opacity-50" : "",
                   )}
                 >
-                  <DomainIcon
-                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-medium text-foreground-strong">
-                      {preset.title}
-                    </span>
-                    <span className="block truncate text-2xs text-muted-foreground">
-                      {preset.subtitle}
-                    </span>
-                  </span>
+                  <span>{EXPLORE_GROUP_BY_LABELS[dim]}</span>
                   {selected ? (
-                    <CheckIcon
-                      className="mt-0.5 size-3.5 shrink-0 text-link"
-                      weight="bold"
-                      aria-hidden
-                    />
+                    <Badge variant="secondary" size="xs">
+                      {position + 1}
+                    </Badge>
                   ) : null}
                 </button>
               </li>
@@ -614,117 +1513,41 @@ function PresetPicker({
   );
 }
 
-function MetricChip({
-  request,
-  desc,
-  swatch,
-  removable,
-  onGroupBy,
-  onRemove,
-}: {
-  request: PlotSeriesRequest;
-  desc: PlotMetricDescriptor | undefined;
-  swatch: string;
-  removable: boolean;
-  onGroupBy: (groupBy: PlotGroupBy | null) => void;
-  onRemove: () => void;
-}) {
-  const MetricIcon = PLOT_METRIC_ICONS[request.metric];
-  const supportedGroups = desc?.supportedGroupBys ?? [];
-  const name = desc?.shortLabel ?? request.metric;
-  return (
-    <div className="inline-flex h-7 items-center gap-1.5 rounded-chip border border-hairline bg-sheet ps-2 pe-1 text-xs">
-      <span
-        className="size-2 shrink-0 rounded-full"
-        style={{ backgroundColor: swatch }}
-        aria-hidden
-      />
-      <MetricIcon
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
-      <span className="font-medium text-foreground-strong">{name}</span>
-      {supportedGroups.length > 0 ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            aria-label={`Group ${name}`}
-            className="inline-flex h-5 items-center gap-0.5 rounded-chip px-1 text-2xs font-medium text-muted-foreground transition-colors hover:bg-well hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            <span>
-              {request.groupBy
-                ? `by ${GROUP_BY_LABELS[request.groupBy]}`
-                : "Total"}
-            </span>
-            <ChevronDownIcon className="size-2.5" aria-hidden />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem
-              onClick={() => onGroupBy(null)}
-              className="justify-between"
-            >
-              <span>Total</span>
-              {!request.groupBy ? (
-                <CheckIcon
-                  className="size-3.5 text-link"
-                  weight="bold"
-                  aria-hidden
-                />
-              ) : null}
-            </DropdownMenuItem>
-            {supportedGroups.map((g) => (
-              <DropdownMenuItem
-                key={g}
-                onClick={() => onGroupBy(g)}
-                className="justify-between"
-              >
-                <span>by {GROUP_BY_LABELS[g]}</span>
-                {request.groupBy === g ? (
-                  <CheckIcon
-                    className="size-3.5 text-link"
-                    weight="bold"
-                    aria-hidden
-                  />
-                ) : null}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-      {removable ? (
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label={`Remove ${name}`}
-          className="inline-flex size-5 items-center justify-center rounded-chip text-muted-foreground transition-colors hover:bg-well hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          <CloseIcon className="size-3" aria-hidden />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** `+ Measure`: searchable roster split into entity measures and domain providers. */
+/** `+ Add measure`: searchable roster with units, aggregation, and interval-compatibility remedies. */
 function MeasurePicker({
   metrics,
-  activeMetricIds,
-  selectedCount,
+  activePanel,
+  panelGranularity,
+  metricById,
   onToggle,
+  onSwitchGranularityAndAdd,
+  onOpenSeparatePanel,
 }: {
   metrics: readonly PlotMetricDescriptor[];
-  activeMetricIds: ReadonlySet<PlotMetricId>;
-  selectedCount: number;
+  activePanel: ExplorePanelState;
+  panelGranularity: PlotGranularity;
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
   onToggle: (metric: PlotMetricDescriptor) => void;
+  onSwitchGranularityAndAdd: (
+    metric: PlotMetricDescriptor,
+    nextGranularity: PlotGranularity,
+  ) => void;
+  onOpenSeparatePanel: (metric: PlotMetricDescriptor) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+
+  const activeMetricIds = useMemo(
+    () => new Set<PlotMetricId>(activePanel.series.map((s) => s.metric)),
+    [activePanel.series],
+  );
 
   const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
     const matches = metrics.filter(
       (m) =>
         !q ||
-        `${m.label} ${m.shortLabel} ${DOMAIN_LABELS[m.domain]} ${plotUnitLabel(m.unit)}`
+        `${m.label} ${m.shortLabel} ${EXPLORE_DOMAIN_LABELS[m.domain]} ${plotUnitLabel(m.unit)} ${formatMetricMeta(m)}`
           .toLowerCase()
           .includes(q),
     );
@@ -762,10 +1585,10 @@ function MeasurePicker({
       }}
     >
       <PopoverTrigger
-        render={<Button size="sm" variant="ghost" className="gap-1" />}
+        render={<Button size="sm" variant="outline" className="gap-1" />}
       >
-        <AddIcon className="size-3.5" aria-hidden />
-        <span>Measure</span>
+        <AddIcon className="size-3.5" aria-hidden="true" />
+        <span>Add measure</span>
       </PopoverTrigger>
       <PopoverContent
         align="start"
@@ -776,18 +1599,18 @@ function MeasurePicker({
           <div className="relative min-w-0 flex-1 sm:max-w-80">
             <SearchIcon
               className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
+              aria-hidden="true"
             />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Find a measure (protein, sleep, spend…)"
+              placeholder="Find a measure (delivery, sleep, spend…)"
               aria-label="Find a measure"
               className="h-7 ps-8 text-xs"
             />
           </div>
           <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-            {selectedCount} of {MAX_SERIES} selected
+            {activePanel.series.length} of {MAX_SERIES} selected
           </span>
         </div>
 
@@ -799,7 +1622,7 @@ function MeasurePicker({
           ) : (
             sections.map((section) => (
               <section key={section.id} aria-label={section.title}>
-                <div className="mb-2 flex items-baseline gap-2 border-b border-border pb-1">
+                <div className="mb-2 flex items-baseline justify-between gap-2 border-b border-hairline pb-1">
                   <h3 className="text-xs font-semibold text-foreground-strong">
                     {section.title}
                   </h3>
@@ -807,29 +1630,126 @@ function MeasurePicker({
                     {section.hint}
                   </span>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {section.groups.map(([domain, list]) => {
                     const DomainIcon = PLOT_DOMAIN_ICONS[domain];
                     return (
-                      <div key={domain}>
-                        <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
-                          <DomainIcon
-                            className="size-3.5 shrink-0"
-                            aria-hidden
-                          />
-                          <span>{DOMAIN_LABELS[domain]}</span>
+                      <div key={domain} className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                          <DomainIcon className="size-3" aria-hidden="true" />
+                          <span>{EXPLORE_DOMAIN_LABELS[domain]}</span>
                         </div>
-                        <div className="flex flex-col gap-0.5">
-                          {list.map((m) => (
-                            <MeasureOption
-                              key={m.id}
-                              metric={m}
-                              selected={activeMetricIds.has(m.id)}
-                              selectedCount={selectedCount}
-                              onToggle={onToggle}
-                            />
-                          ))}
-                        </div>
+                        <ul className="space-y-1">
+                          {list.map((m) => {
+                            const selected = activeMetricIds.has(m.id);
+                            const check = checkMeasureAddition(
+                              activePanel,
+                              m,
+                              panelGranularity,
+                              metricById,
+                            );
+                            const MetricIcon = PLOT_METRIC_ICONS[m.id];
+
+                            if (!selected && !check.ok) {
+                              return (
+                                <li
+                                  key={m.id}
+                                  className="rounded-control border border-hairline bg-well/40 p-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-xs">
+                                    <span className="flex min-w-0 items-center gap-1 font-medium text-foreground">
+                                      <MetricIcon
+                                        className="size-3 shrink-0 text-muted-foreground"
+                                        aria-hidden="true"
+                                      />
+                                      <span className="truncate">
+                                        {m.shortLabel}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 text-2xs text-muted-foreground">
+                                      {formatMetricMeta(m)}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-2xs text-muted-foreground">
+                                    {check.reason}
+                                  </p>
+                                  <div className="mt-1 flex flex-wrap gap-1">
+                                    {check.suggestedGranularity ? (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        onClick={() => {
+                                          onSwitchGranularityAndAdd(
+                                            m,
+                                            check.suggestedGranularity!,
+                                          );
+                                          setOpen(false);
+                                        }}
+                                      >
+                                        Switch to{" "}
+                                        {
+                                          EXPLORE_GRANULARITY_LABELS[
+                                            check.suggestedGranularity
+                                          ]
+                                        }
+                                      </Button>
+                                    ) : null}
+                                    {check.canOpenSeparatePanel ? (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() => {
+                                          onOpenSeparatePanel(m);
+                                          setOpen(false);
+                                        }}
+                                      >
+                                        Separate panel
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </li>
+                              );
+                            }
+
+                            return (
+                              <li key={m.id}>
+                                <button
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => onToggle(m)}
+                                  className={cn(
+                                    "flex w-full items-center justify-between gap-1.5 rounded-control px-2 py-1 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                                    selected
+                                      ? "bg-well font-medium text-foreground-strong"
+                                      : "text-foreground hover:bg-well/70",
+                                  )}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <MetricIcon
+                                      className="size-3 shrink-0 text-muted-foreground"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate">
+                                      {m.shortLabel}
+                                    </span>
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                                    <span>{formatMetricMeta(m)}</span>
+                                    {selected ? (
+                                      <CheckIcon
+                                        className="size-3 text-link"
+                                        weight="bold"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
                       </div>
                     );
                   })}
@@ -840,57 +1760,5 @@ function MeasurePicker({
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-function MeasureOption({
-  metric,
-  selected,
-  selectedCount,
-  onToggle,
-}: {
-  metric: PlotMetricDescriptor;
-  selected: boolean;
-  selectedCount: number;
-  onToggle: (metric: PlotMetricDescriptor) => void;
-}) {
-  const MetricIcon = PLOT_METRIC_ICONS[metric.id];
-  const disabled =
-    (!selected && selectedCount >= MAX_SERIES) ||
-    (selected && selectedCount <= 1);
-  return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      disabled={disabled}
-      title={metric.description}
-      onClick={() => onToggle(metric)}
-      className={cn(
-        "flex w-full items-center justify-between gap-2 rounded-control px-2 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
-        selected
-          ? "bg-link-surface text-foreground-strong"
-          : "text-foreground hover:bg-well",
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-2">
-        <MetricIcon
-          className={cn(
-            "size-4 shrink-0",
-            selected ? "text-link" : "text-muted-foreground",
-          )}
-          weight={selected ? "fill" : "regular"}
-          aria-hidden
-        />
-        <span className="truncate font-medium">{metric.label}</span>
-      </span>
-      <span className="inline-flex shrink-0 items-center gap-1.5">
-        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-          {plotUnitLabel(metric.unit)}
-        </span>
-        {selected ? (
-          <CheckIcon className="size-3.5 text-link" weight="bold" aria-hidden />
-        ) : null}
-      </span>
-    </button>
   );
 }
