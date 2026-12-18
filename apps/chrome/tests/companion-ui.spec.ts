@@ -310,3 +310,54 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
     await harness.cleanup();
   }
 });
+
+test("panel never sends a rejected member URL when skipping a wait", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.contexts.set(ORDER_URL, { purchase });
+    const popup = await connect(harness);
+    const panel = await harness.context.newPage();
+    await panel.goto(
+      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
+    );
+    const order = await visit(harness, ORDER_URL);
+    await popupFor(popup, order);
+    await popup.getByRole("button", { name: "Repair with Pi" }).click();
+    await expect.poll(() => harness.mock.runStatuses.size).toBe(1);
+    const [status] = harness.mock.runStatuses.values();
+    if (!status) throw Error("Missing synthetic investigation");
+    status.pendingIntervention = {
+      interventionId: "first",
+      taskId: "1",
+      kind: "missing_url",
+      prompt: "Which page?",
+      openUrl: null,
+    };
+    const box = panel.locator(".run-intervention-box");
+    const input = box.getByPlaceholder("Paste order URL (optional)");
+    await input.fill("http://shop.example.com");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await expect(
+      panel.getByText("Enter a valid HTTPS page URL or clear the field."),
+    ).toBeVisible();
+    await input.fill(ORDER_URL);
+    await box.getByRole("button", { name: "Continue" }).click();
+    await expect(panel.getByText("Outside selection.")).toBeVisible();
+    await expect(input).toHaveValue(ORDER_URL);
+    await box.getByRole("button", { name: "Skip wait" }).click();
+    const calls = () =>
+      harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
+    await expect.poll(() => calls().length).toBe(2);
+    expect(calls().map((c) => c.body)).toEqual([
+      {
+        interventionId: "first",
+        taskId: "1",
+        action: "continue",
+        url: ORDER_URL,
+      },
+      { interventionId: "first", taskId: "1", action: "cancel" },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});

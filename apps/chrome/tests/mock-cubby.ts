@@ -13,6 +13,8 @@ import {
   browserMediaUploadInput,
   browserMediaUploadOut,
   browserRunStatusOut,
+  browserRunInterventionInput,
+  browserRunInterventionOut,
   type BrowserClipInput,
   type BrowserInvestigateInput,
   type BrowserOrderStatus,
@@ -326,6 +328,22 @@ export async function startMockCubby(): Promise<MockCubby> {
     );
   };
 
+  const answerIntervention = (path: string, body: unknown, send: Send) => {
+    const input = accept(path, browserRunInterventionInput, body, send);
+    if (!input) return;
+    if (input.url)
+      return send(422, {
+        error: "invalid_payload",
+        message: "Outside selection.",
+      });
+    return reply(
+      path,
+      browserRunInterventionOut,
+      { accepted: true, action: input.action },
+      send,
+    );
+  };
+
   const answerContext = (path: string, body: unknown, send: Send) => {
     const input = accept(path, browserContextInput, body, send);
     if (!input) return;
@@ -397,6 +415,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     }
     if (method !== "POST")
       return send(404, { error: "not_found", message: "Not found." });
+    if (/^\/api\/capture\/runs\/[^/]+\/intervention$/u.test(path)) {
+      return answerIntervention(path, body, send);
+    }
     if (path === "/api/capture/heartbeat") {
       if (!accept(path, browserCompanionHeartbeatInput, body, send)) return;
       return send(204);

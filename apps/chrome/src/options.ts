@@ -1773,15 +1773,27 @@ function buildRunInterventionBox(
   }
   const sendIv = (action: "continue" | "cancel") => {
     if (!iv.interventionId || !iv.taskId || runActionBusy) return;
+    const submittedUrl =
+      action === "continue" && iv.kind === "missing_url"
+        ? interventionDraft.url.trim()
+        : "";
+    const submittedNote = interventionDraft.note.trim();
+    if (submittedUrl && !isHttpsUrl(submittedUrl)) {
+      runActionMessage = {
+        runShortcode,
+        text: "Enter a valid HTTPS page URL or clear the field.",
+        problem: true,
+      };
+      void render();
+      return;
+    }
     runActionBusy = true;
     runActionMessage = {
       runShortcode,
-      text: action === "continue" ? "Resuming…" : "Cancelling…",
+      text: action === "continue" ? "Resuming…" : "Skipping wait…",
       problem: false,
     };
     void render();
-    const submittedUrl = interventionDraft.url.trim();
-    const submittedNote = interventionDraft.note.trim();
     void sendToWorker<
       | { ok: true; result: RunInterventionResponse }
       | { ok: false; message: string }
@@ -1793,25 +1805,30 @@ function buildRunInterventionBox(
         interventionId: iv.interventionId,
         taskId: iv.taskId,
         action,
-        ...(submittedUrl && isHttpsUrl(submittedUrl)
-          ? { url: submittedUrl }
-          : {}),
+        ...(submittedUrl ? { url: submittedUrl } : {}),
         ...(submittedNote ? { note: submittedNote } : {}),
       },
     })
       .catch(() => null)
       .then((res) => {
         runActionBusy = false;
-        runActionMessage = res?.ok
+        const accepted =
+          res?.ok && res.result.accepted && res.result.action === action;
+        runActionMessage = accepted
           ? {
               runShortcode,
               text:
-                action === "continue" ? "Resumed investigation." : "Cancelled.",
+                action === "continue"
+                  ? "Resumed investigation."
+                  : "Skipped wait.",
               problem: false,
             }
           : {
               runShortcode,
-              text: res?.message ?? "Could not send response.",
+              text:
+                res && !res.ok
+                  ? res.message
+                  : "Could not confirm the response.",
               problem: true,
             };
         void pollActiveRunOnce();
@@ -1824,7 +1841,7 @@ function buildRunInterventionBox(
   contBtn.addEventListener("click", () => sendIv("continue"));
   const cancelBtn = element("button", {
     className: "secondary",
-    text: "Cancel",
+    text: "Skip wait",
   });
   cancelBtn.type = "button";
   cancelBtn.disabled = runActionBusy;
@@ -2431,8 +2448,14 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
 
   const iv = status?.pendingIntervention ?? null;
   if (iv && status?.status === "running") {
-    if (interventionDraft.id !== (iv.interventionId ?? "")) {
-      interventionDraft = { id: iv.interventionId ?? "", url: "", note: "" };
+    const id = JSON.stringify([
+      activeSearchGrantId,
+      run.runShortcode,
+      iv.taskId,
+      iv.interventionId,
+    ]);
+    if (interventionDraft.id !== id) {
+      interventionDraft = { id, url: "", note: "" };
     }
     if (isSidePanel) card.append(buildRunInterventionBox(run.runShortcode, iv));
   }

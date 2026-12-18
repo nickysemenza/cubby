@@ -88,6 +88,12 @@ read the destination to gather product evidence.
 Commands have no general click, typing, form submission or arbitrary script
 action. Sign-in and challenges require the member.
 
+If Pi asks for a missing page, paste its HTTPS URL in the side panel or on
+the Run page. **Continue** checks whether Pi can read that page within the
+current selection. If Cubby refuses the URL, you can edit it or choose
+**Skip wait**. Skipping sends your optional note without the URL and lets
+Pi continue with the evidence it already has.
+
 The Run records progress and any decisions or requests for help. Cubby can
 apply verified, reversible repairs under member policy and holds conflicts
 for review. Starting reconciliation does not authorize overriding member

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { afterAll, vi, it, expect } from "vite-plus/test";
 
@@ -104,4 +104,72 @@ it("shows the source and whole parcel before member approval", () => {
     "shipment SHIP-TEST2",
   ])
     expect(screen.getByText(entity)).toBeTruthy();
+});
+
+it("keeps the draft on refusal, skips without the URL and resets for a new request", async () => {
+  const client = new QueryClient();
+  const view = (interventionId: string) => (
+    <QueryClientProvider client={client}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          status: "running",
+          startedAt: "2026-11-01T00:00:00Z",
+        })}
+        browserState={fromPartial({
+          visitedPages: [],
+          pendingIntervention: {
+            kind: "missing_url",
+            interventionId,
+            taskId: "1",
+            prompt: "Which page?",
+          },
+        })}
+      />
+    </QueryClientProvider>
+  );
+  const sent: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ error: "Outside selection" }, { status: 400 });
+  });
+  try {
+    const { rerender } = render(view("first"));
+    const url = () =>
+      screen.getByPlaceholderText("https://store.example.com/orders/...");
+    const note = () => screen.getByPlaceholderText("Optional note…");
+    fireEvent.change(url(), {
+      target: { value: "https://shop.example.com/items" },
+    });
+    fireEvent.change(note(), { target: { value: "First page" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Skip wait" }),
+      ).not.toBeDisabled(),
+    );
+    expect(url()).toHaveValue("https://shop.example.com/items");
+    fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Continue" }),
+      ).not.toBeDisabled(),
+    );
+    expect(sent[0]).toMatchObject({
+      payload: { action: "continue", url: "https://shop.example.com/items" },
+    });
+    expect(sent[1]).toEqual({
+      kind: "intervention",
+      taskId: "1",
+      payload: {
+        interventionId: "first",
+        action: "cancel",
+        note: "First page",
+      },
+    });
+    rerender(view("second"));
+    expect(url()).toHaveValue("");
+    expect(note()).toHaveValue("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
