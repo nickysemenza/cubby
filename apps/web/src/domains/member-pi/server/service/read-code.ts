@@ -31,6 +31,18 @@ const traceRead = z.strictObject({
     referencesOnly: z.literal(true),
   }),
 });
+const recordChecksRead = z.strictObject({
+  action: z.literal("record_checks"),
+  input: z.strictObject({
+    id: z.string().max(40),
+  }),
+});
+const readSchemas = {
+  entity_read: recordRead,
+  entity_graph_read: traceRead,
+  activity_read: recordChecksRead,
+} as const;
+type MemberPiReadTool = keyof typeof readSchemas;
 const scriptReads = new Set<string>(CUBBY_MCP_SCRIPT_READS);
 const selectedFields = z.record(z.string(), z.string().nullable());
 
@@ -65,17 +77,19 @@ export async function runMemberPiReadCode(
     if (limit) throw new Error(limit);
   }
 
-  async function read(name: string, args: unknown, signal: AbortSignal) {
+  async function read(
+    name: MemberPiReadTool,
+    args: unknown,
+    signal: AbortSignal,
+  ) {
     signal.throwIfAborted();
     requireBudget();
     if (calls++ >= MAX_READS || !ports.takeCall()) {
       limit = "Code Mode reached its read call limit.";
       throw new Error(limit);
     }
-    const request = (name === "entity_read" ? recordRead : traceRead).safeParse(
-      args,
-    );
-    if (!request.success || !scriptReads.has(name + "." + request.data.action))
+    const request = readSchemas[name].safeParse(args);
+    if (!request.success || !scriptReads.has(`${name}.${request.data.action}`))
       throw new Error("Use a supported scoped read and explicit fields.");
     const { id } = request.data.input;
     const record = parseShortcode(id);
@@ -139,6 +153,12 @@ export async function runMemberPiReadCode(
           description: "Trace saved evidence by shortcode for a leased record.",
           execute: (args, { signal }) =>
             read("entity_graph_read", args, signal),
+        },
+        {
+          name: "mcp__cubby__activity_read",
+          description:
+            "Read open Work check keys, counts, coverage and Cubby link for one leased record.",
+          execute: (args, { signal }) => read("activity_read", args, signal),
         },
       ],
     });

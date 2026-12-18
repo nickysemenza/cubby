@@ -9,15 +9,44 @@ const request = {
   action: "get",
   input: { entity: "task", id: "TSK-2ABC", fields: ["name"] },
 };
+const checksRequest = {
+  action: "record_checks",
+  input: { id: "TSK-2ABC" },
+};
 
 function runWith(
-  script: (read: Execute) => Promise<unknown>,
+  script: (read: Execute, tools: Record<string, Execute>) => Promise<unknown>,
   overrides: Partial<Ports> = {},
 ) {
-  const call = vi.fn<Ports["call"]>(async () => ({
-    ok: true,
-    value: { item: { name: "Synthetic task", notes: "Unrequested data" } },
-  }));
+  const call = vi.fn<Ports["call"]>(async (name) =>
+    name === "activity_read"
+      ? {
+          ok: true,
+          value: {
+            entity: "task",
+            id: "TSK-2ABC",
+            href: "/tasks/TSK-2ABC",
+            checks: ["task_due_date"],
+            counts: {
+              checks: 1,
+              rows: 1,
+              byExecutor: { automatic: 0, agent: 1, human: 0, external: 0 },
+            },
+            coverage: {
+              complete: true,
+              incompleteProjectCount: 0,
+              incompleteDiagnosticSources: [],
+              incompleteSources: [],
+            },
+          },
+        }
+      : {
+          ok: true,
+          value: {
+            item: { name: "Synthetic task", notes: "Unrequested data" },
+          },
+        },
+  );
   const result = runMemberPiReadCode(
     { code: "synthetic script" },
     {
@@ -29,12 +58,18 @@ function runWith(
           expect(tools?.map((tool) => tool.name)).toEqual([
             "mcp__cubby__entity_read",
             "mcp__cubby__entity_graph_read",
+            "mcp__cubby__activity_read",
           ]);
-          const tool = tools?.[0];
-          if (!tool) throw new Error("Missing synthetic read tool.");
-          const value = await script((args) =>
-            tool.execute(args, { signal: new AbortController().signal }),
+          const byName = Object.fromEntries(
+            (tools ?? []).map((tool) => [
+              tool.name,
+              (args: unknown) =>
+                tool.execute(args, { signal: new AbortController().signal }),
+            ]),
           );
+          const read = byName.mcp__cubby__entity_read;
+          if (!read) throw new Error("Missing synthetic read tool.");
+          const value = await script(read, byName);
           return {
             ok: true,
             value: undefined,
@@ -58,6 +93,42 @@ describe("Member Pi Code Mode reads", () => {
       value: { output: '{"name":"Synthetic task"}' },
     });
     expect(call).toHaveBeenCalledExactlyOnceWith("entity_read", request);
+  });
+
+  it("reads open Work checks for one leased record and refuses broad or stale activity reads", async () => {
+    const isLeased = vi
+      .fn<Ports["isLeased"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const { result, call } = runWith(
+      async (_read, tools) => {
+        const activity = tools.mcp__cubby__activity_read!;
+        const checks = await activity(checksRequest);
+        for (const args of [
+          { action: "causes", input: {} },
+          { action: "list", input: {} },
+          { action: "record_checks", input: { id: "tsk-2abc" } },
+          { action: "record_checks", input: { id: "TSK-2ABC", extra: true } },
+          { action: "record_checks", input: { id: "TSK-3DEF" } },
+          // Same record after lease closes mid-script.
+          checksRequest,
+        ]) {
+          await expect(activity(args)).rejects.toThrow(/Use |outside /);
+        }
+        return checks;
+      },
+      { isLeased },
+    );
+    await expect(result).resolves.toEqual({
+      ok: true,
+      value: {
+        output: expect.stringContaining('"checks":["task_due_date"]'),
+      },
+    });
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      "activity_read",
+      checksRequest,
+    );
   });
 
   it("refuses writes, broad reads, unleased IDs, and untrusted fields", async () => {

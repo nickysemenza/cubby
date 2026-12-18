@@ -8,7 +8,10 @@ import {
   listStandingRules,
   removeStandingRule,
 } from "~/domains/work/server/repo/standing-rules";
-import { readMemberWorkCauses } from "~/domains/work/server/service/work-queue-read";
+import {
+  readMemberRecordChecks,
+  readMemberWorkCauses,
+} from "~/domains/work/server/service/work-queue-read";
 import { readWorkStatus } from "~/domains/work/server/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -30,6 +33,26 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
         "Sign in as a household member to see open checks.",
       );
     return readMemberWorkCauses(context.db, member.id, input);
+  },
+  recordChecks: async (context, input) => {
+    const actor = context.actorContext;
+    // The Member Pi gate rechecks the assignment. Other Run principals
+    // must not gain this read through the shared script catalog.
+    if (
+      !isDirectMember(actor) &&
+      !(actor.runId && actor.agentId?.startsWith("member-pi:"))
+    )
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Record checks require a member or a selected record in Member Pi.",
+      );
+    const member = await context.currentParty();
+    if (!member)
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "Sign in as a household member to see open checks.",
+      );
+    return readMemberRecordChecks(context.db, member.id, input.id);
   },
   standingRules: async (context) => {
     const member = await context.currentParty();

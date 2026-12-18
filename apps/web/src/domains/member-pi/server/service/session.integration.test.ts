@@ -7,15 +7,20 @@
 import { buildActorContext } from "@cubby/schemas/context";
 import type { MemberPiModelStep } from "@cubby/schemas/member-pi";
 import { testUserId } from "@cubby/schemas/testing";
+import { workRecordChecksOutput } from "@cubby/schemas/work-queue";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withMcpRequestDatabase } from "tooling/test/mcp-request-database";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { completeMemberSessionAssignment } from "~/domains/run/server/repo/member-session";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
+import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { requireActor } from "~/server/http/request-context";
 import { withCubbyTools } from "~/server/mcp/member-pi-client";
+import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
@@ -299,6 +304,168 @@ describe("member Pi sessions", () => {
       ]),
     );
     expect(session.changes).toEqual([]);
+  });
+
+  it("reads open Work checks for one leased record directly and in Code Mode while enforcing lease and member scope", async () => {
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Private Pi owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherUser = testUserId("other-pi-member");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUser,
+      name: "Other Pi member",
+      email: "other-pi@example.test",
+    });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Other Pi member",
+      kind: "member",
+      userId: otherUser,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Secret synthetic merchant",
+    });
+    const leasedAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: owner.id,
+    });
+    const anotherVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Second synthetic merchant",
+    });
+    const unleasedAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: anotherVendor.id,
+      ledgerPartyId: owner.id,
+    });
+    await publishQualityFixtures(ctx.db, "vendorAccount");
+
+    const { run } = await startPiSession(ctx.db, ctx.actor, [
+      leasedAccount.shortcode,
+    ]);
+    const checksCall = (id: string): ScriptedCall => ({
+      tool: "activity_read",
+      action: "record_checks",
+      input: { id },
+    });
+    const { port } = ports([
+      step([
+        checksCall(leasedAccount.shortcode),
+        checksCall(unleasedAccount.shortcode),
+        { tool: "activity_read", action: "causes", input: {} },
+        { tool: "codemode", action: "read", input: { code: "synthetic" } },
+      ]),
+    ]);
+    port.readSandbox = async ({ tools }) => ({
+      execute: async () => {
+        const activity = tools?.find(
+          (tool) => tool.name === "mcp__cubby__activity_read",
+        );
+        if (!activity) throw new Error("Missing scoped activity_read tool.");
+        const value = await activity.execute(
+          { action: "record_checks", input: { id: leasedAccount.shortcode } },
+          { signal: new AbortController().signal },
+        );
+        return {
+          ok: true,
+          value: undefined,
+          output: [{ type: "text", text: JSON.stringify(value) }],
+          calls: [],
+          storeWrites: { set: {}, delete: [] },
+        };
+      },
+    });
+
+    const session = await sendPiMessage(
+      context(),
+      run,
+      "Check open Work items",
+      port,
+    );
+    const replies = session.messages
+      .filter((message) => message.role === "tool")
+      .map((message) => message.text);
+    const directPayload = workRecordChecksOutput.parse(
+      JSON.parse(replies[0]!.replace(/^activity_read\.record_checks → /u, "")),
+    );
+    expect(directPayload).toMatchObject({
+      entity: "vendorAccount",
+      id: leasedAccount.shortcode,
+      href: `/vendor-accounts/${leasedAccount.shortcode}`,
+      checks: expect.arrayContaining(["vendoraccount_display_image"]),
+    });
+    expect(directPayload.counts.checks).toBeGreaterThanOrEqual(1);
+    expect(directPayload.counts.rows).toBeGreaterThanOrEqual(1);
+    expect(replies[1]).toContain("refused");
+    expect(replies[2]).toContain("refused");
+    expect(replies[3]).toContain("vendoraccount_display_image");
+    expect(replies[3]).toContain(`/vendor-accounts/${leasedAccount.shortcode}`);
+    const serialized = JSON.stringify(session.messages);
+    expect(serialized).not.toContain("Secret synthetic merchant");
+    expect(serialized).not.toContain("Private Pi owner");
+    expect(serialized).not.toContain(unleasedAccount.shortcode);
+    expect(session.changes).toEqual([]);
+
+    // Completing the lease mid-turn refuses both direct and Code Mode reads.
+    const { port: stalePort } = ports([]);
+    stalePort.model = async () => {
+      await completeMemberSessionAssignment(
+        ctx.db,
+        ctx.actor,
+        run,
+        leasedAccount.shortcode,
+        async () => false,
+      );
+      return step([
+        checksCall(leasedAccount.shortcode),
+        { tool: "codemode", action: "read", input: { code: "stale" } },
+      ]);
+    };
+    stalePort.readSandbox = port.readSandbox;
+    const stale = await sendPiMessage(
+      context(),
+      run,
+      "Read after lease closes",
+      stalePort,
+    );
+    const staleReplies = stale.messages
+      .filter((message) => message.role === "tool")
+      .slice(-2)
+      .map((message) => message.text);
+    expect(staleReplies).toEqual([
+      expect.stringContaining("refused"),
+      expect.stringContaining("refused"),
+    ]);
+
+    // Another member's session receives zero private checks for the first member's account.
+    const otherActor = buildActorContext(otherUser);
+    const otherContext = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: otherUser } }),
+    );
+    const { run: otherRun } = await startPiSession(ctx.db, otherActor, [
+      leasedAccount.shortcode,
+    ]);
+    const { port: otherPort } = ports([
+      step([checksCall(leasedAccount.shortcode)]),
+    ]);
+    const otherSession = await sendPiMessage(
+      otherContext,
+      otherRun,
+      "Check open Work items",
+      otherPort,
+    );
+    const otherReply = otherSession.messages.find(
+      (message) => message.role === "tool",
+    )!.text;
+    const otherPayload = workRecordChecksOutput.parse(
+      JSON.parse(otherReply.replace(/^activity_read\.record_checks → /u, "")),
+    );
+    expect(otherPayload).toMatchObject({
+      entity: "vendorAccount",
+      id: leasedAccount.shortcode,
+      href: `/vendor-accounts/${leasedAccount.shortcode}`,
+      checks: [],
+      counts: { checks: 0, rows: 0 },
+    });
   });
 
   it("auto-applies a reversible rename with Undo, and Undo restores it", async () => {

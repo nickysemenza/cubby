@@ -337,6 +337,103 @@ describe("Work causes MCP", () => {
       expect((await read(filter, blocked)).isError).toBe(true);
     }
   });
+
+  it("reads single-record open checks with member scoping and incomplete coverage without prose", async () => {
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic check owner",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherUserId = userId.parse("synthetic-other-check-user");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUserId,
+      name: "Synthetic other check member",
+      email: "other-check@example.test",
+    });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic other check member",
+      kind: "member",
+      userId: otherUserId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Private synthetic vendor",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: owner.id,
+    });
+    await publishQualityFixtures(ctx.db, "vendorAccount");
+
+    const callRecordChecks = (id: string, actor = ctx.actor) =>
+      callMcpTool(
+        createMcpServer(),
+        "activity_read",
+        { action: "record_checks", input: { id } },
+        {
+          ...requireActor(
+            createTestRequestContext(ctx.db, {
+              auth: { userId: actor.userId },
+            }),
+          ),
+          actorContext: actor,
+        },
+      );
+    const recordChecksOutput = workQueueContract.ops.recordChecks.output;
+
+    const delegated = await callRecordChecks(account.shortcode, {
+      ...ctx.actor,
+      agentId: "background-import",
+    });
+    expect(delegated.isError).toBe(true);
+
+    const mine = recordChecksOutput.parse(
+      (await callRecordChecks(account.shortcode)).structuredContent,
+    );
+    expect(mine).toMatchObject({
+      entity: "vendorAccount",
+      id: account.shortcode,
+      href: `/vendor-accounts/${account.shortcode}`,
+      checks: expect.arrayContaining(["vendoraccount_display_image"]),
+    });
+    expect(JSON.stringify(mine)).not.toContain("Private synthetic vendor");
+    expect(JSON.stringify(mine)).not.toContain("Synthetic check owner");
+
+    const otherView = recordChecksOutput.parse(
+      (
+        await callRecordChecks(
+          account.shortcode,
+          buildActorContext(otherUserId, "mcp"),
+        )
+      ).structuredContent,
+    );
+    expect(otherView).toMatchObject({
+      entity: "vendorAccount",
+      id: account.shortcode,
+      checks: [],
+      counts: { checks: 0, rows: 0 },
+    });
+
+    // An unpublished product reports incomplete coverage with canonical source keys only.
+    const unpublishedProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Private unpublished product",
+    });
+    const incomplete = recordChecksOutput.parse(
+      (await callRecordChecks(unpublishedProduct.shortcode)).structuredContent,
+    );
+    expect(incomplete.coverage.complete).toBe(false);
+    expect(incomplete.coverage.incompleteSources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: "productsWithIslandedMappings",
+          count: 1,
+        }),
+      ]),
+    );
+    expect(JSON.stringify(incomplete)).not.toContain(
+      "Private unpublished product",
+    );
+    expect(JSON.stringify(incomplete)).not.toContain("derived-data pass");
+  });
 });
 
 describe("Standing rule authority", () => {
