@@ -39,53 +39,59 @@ const normalizeText = (value: string) =>
 const PARTIAL_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\bpartial(?:ly)?\b/u,
   /\bin\s+part\b/u,
-  /\bpart\s+of\s+(?:your|this|the)\s+order\b/u,
+  /\bpart\s+of\s+(?:(?:your|this|the)\s+)?order\b/u,
   /\b(?:remaining|other)\s+(?:item|items|product|products|shipment|shipments|package|packages|order)\b/u,
-  /\brest\s+of\s+(?:your|this|the)\s+order\b/u,
+  /\brest\s+of\s+(?:(?:your|this|the)\s+)?order\b/u,
   /\b(?:will\s+still|still)\s+(?:ship|be\s+shipped|be\s+delivered|arrive|process|be\s+processed|be\s+fulfilled|on\s+the\s+way)\b/u,
   /\b\d+\s+of\s+\d+\s+items?\b/u,
   /\bitem\s+cancell?ation\b/u,
   /\bsome\s+(?:of\s+(?:your|the)\s+)?(?:items?|products?|lines?)\b/u,
   /\bone\s+or\s+more\s+(?:items?|products?|lines?)\b/u,
+  /\b(?:one|an|a|the|\d+)\s+(?:item|product|line|unit|piece)\b[^.\n]{0,60}\bcancell?ed\b/u,
   /\bfollowing\s+(?:item|items|product|products|line|lines)\b[^.\n]{0,60}\bcancell?ed\b/u,
-  /\b(?:item|items|product|products|line|lines|unit|units|portion)\b[^.\n]{0,60}\b(?:from|in|on|of)\s+(?:your|this|the)\s+order\b/u,
-  /\b(?:from|in|on)\s+(?:your|this|the)\s+order\b[^.\n]{0,80}\bcancell?ed\b/u,
-  /\bcancell?ed\b[^.\n]{0,80}\b(?:from|in|on)\s+(?:your|this|the)\s+order\b/u,
+  /\b(?:item|items|product|products|line|lines|unit|units|portion)\b[^.\n]{0,60}\b(?:from|in|on|of)\s+(?:(?:your|this|the)\s+)?order\b/u,
+  /\b(?:from|in|on)\s+(?:(?:your|this|the)\s+)?order\b[^.\n]{0,80}\bcancell?ed\b/u,
+  /\bcancell?ed\b[^.\n]{0,80}\b(?:from|in|on)\s+(?:(?:your|this|the)\s+)?order\b/u,
 ];
 
 // Plural or multi-order wording makes single-order scope ambiguous.
 const MULTI_ORDER_PATTERNS: readonly RegExp[] = [
   /\b(?:your|these|the|following|multiple|both|all)\s+orders\b/u,
+  /\borders\s*[:#]/u,
   /\borders\s+#?[a-z0-9][a-z0-9_-]*\d[a-z0-9_-]*\b/u,
+  /\borders\b[^.\n]{0,40}\band\b/u,
   /\borders\s+(?:have\s+been|were|are)\s+cancell?ed\b/u,
 ];
 
-// Requests, denials, failures, or pending notices do not prove a completed cancellation.
+// Requests, denials, failures, negations, conditionals, or pending notices do
+// not prove a completed cancellation.
 const NON_COMPLETED_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\b(?:could\s+not|couldn't|cannot|can't|unable\s+to|too\s+late\s+to|failed\s+to|fail(?:ed)?\s+to)\s+(?:be\s+)?cancell?/u,
   /\b(?:failed|unable|couldn't|could\s+not|cannot|can't|too\s+late|unsuccessful|denied|declined|rejected)\b[^.\n]{0,60}\bcancell?/u,
+  /\b(?:haven't|have\s+not|hasn't|has\s+not|didn't|did\s+not|won't|will\s+not|wasn't|was\s+not|isn't|is\s+not|weren't|were\s+not|never|not)\s+(?:been\s+)?cancell?ed\b/u,
+  /\b(?:if|should|when|in\s+case|once|unless|before|until)\b[^.\n]{0,80}\bcancell?(?:ed|ation)\b/u,
   /\bcancell?ation\s+(?:failed|unsuccessful|denied|declined|rejected|request|requested|pending|attempt|error|issue|problem)\b/u,
-  /\bnot\s+(?:been\s+)?cancell?ed\b/u,
-  /\bwill\s+not\s+be\s+cancell?ed\b/u,
   /\b(?:received|submitted|reviewing|processing)\s+(?:your\s+)?cancell?ation\s+request\b/u,
   /\brequest(?:ed|ing)?\s+(?:a\s+|to\s+)?cancell?/u,
   /\bcancell?ation\s+request\b/u,
   /\bpending\s+cancell?ation\b/u,
 ];
 
-// Explicit affirmative completed whole-order cancellation signals (bare
-// "order cancellation" without a completion signal is not sufficient).
+// Explicit affirmative completed whole-order cancellation signals where the
+// grammatical subject or object is the whole order (bare "order cancellation"
+// without a completion signal, or a prepositional "in/from/on/of order ..."
+// phrase, is not sufficient).
 const WHOLE_ORDER_CANCELLATION_PATTERNS: readonly RegExp[] = [
-  /\b(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
-  /\border(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
-  /\border\s+#?[a-z0-9_/-]+\s*[:—-]\s*cancell?ed\b/u,
-  /\b(?:full\s+)?order\s+cancell?ation\s+(?:confirmation|confirmed|complete|completed)\b/u,
-  /\bcancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:is\s+(?:complete|confirmed)|has\s+been\s+(?:completed|confirmed))\b/u,
-  /\b(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order\b/u,
+  /(?:^|[\n.!?:;]\s*|\bconfirm(?:ing)?\s+that\s+)(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
+  /(?:^|[\n.!?:;]\s*|\bconfirm(?:ing)?\s+that\s+)order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
+  /(?:^|[\n.!?:;]\s*)order\s+#?[a-z0-9_/-]+\s*[:—-]\s*cancell?ed\b/u,
+  /(?:^|[\n.!?:;]\s*)(?:full\s+)?order\s+cancell?ation\s+(?:confirmation|confirmed|complete|completed)\b/u,
+  /(?:^|[\n.!?:;]\s*)cancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:is\s+(?:complete|confirmed)|has\s+been\s+(?:completed|confirmed))\b/u,
+  /(?:^|[\n.!?:;]\s*)(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\b/u,
 ];
 
 const EXPLICIT_ORDER_TOKEN_RE =
-  /\borders?\s*(?:#|number\s*|no\.?\s*|id\s*)?#?([a-z0-9][a-z0-9_-]*\d[a-z0-9_-]*)\b/gu;
+  /\borders?\s*(?:#|number\s*|no\.?\s*|id\s*)?[:#]?\s*([a-z0-9][a-z0-9_-]*\d[a-z0-9_-]*)\b/gu;
 
 /**
  * Evaluates whether a linked cancellation Email establishes proved whole-order

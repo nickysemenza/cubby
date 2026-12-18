@@ -158,6 +158,7 @@ import {
   type PaymentMatchRead,
 } from "~/domains/purchase-money/server/policy/payment-match";
 import { isMoreSpecificSiblingVendor } from "~/domains/purchase-money/server/policy/sibling-retailers";
+import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { reclaimableLineRecords } from "~/domains/purchase-money/server/repo/deleted-purchase-reimport";
 import {
   purchaseForOrderAliases,
@@ -1140,31 +1141,20 @@ async function restoreCancelledPurchaseIfBankProven(
       },
     },
   });
+  const boundCancelObsSql = acceptedOrdersBoundToSql(
+    (purchaseId) => sql`${purchaseId} = ${purchaseRow.id}::uuid`,
+  );
   const resolvedCancelObs = await q
     .select({
-      id: sourceOrderObservation.id,
-      emailId: sourceOrderObservation.emailId,
-      purchaseId: sourceOrderObservation.purchaseId,
-      ledgerPartyId: sourceOrderObservation.ledgerPartyId,
+      id: sql<string>`bound_obs.id`,
+      emailId: sql<string | null>`bound_obs."emailId"`,
+      extraction: sql<
+        typeof sourceOrderObservation.$inferSelect.extraction
+      >`bound_obs.extraction`,
     })
-    .from(sourceOrderObservation)
+    .from(sql`${boundCancelObsSql} bound_obs`)
     .where(
-      and(
-        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
-        or(
-          eq(sourceOrderObservation.purchaseId, purchaseRow.id),
-          purchaseRow.orderId
-            ? and(
-                isNull(sourceOrderObservation.purchaseId),
-                eq(sourceOrderObservation.vendorId, purchaseRow.vendorId),
-                matchingOrderIdSql(
-                  sql`${sourceOrderObservation.extraction}->'candidate'->>'orderId'`,
-                  sql`${purchaseRow.orderId}`,
-                ),
-              )
-            : sql`false`,
-        ),
-      ),
+      sql`bound_obs.extraction->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
     );
   const cancelLinkSql = emailLinkDecisionsForPurchasesSql(
     sql`SELECT ${purchaseRow.id}::uuid AS id`,
@@ -1184,27 +1174,15 @@ async function restoreCancelledPurchaseIfBankProven(
         isNull(orderMailEvent.supersededAt),
       ),
     );
-  const purchaseVendorAccountPartyId = purchaseRow.vendorAccountId
-    ? await q
-        .select({ ledgerPartyId: vendorAccount.ledgerPartyId })
-        .from(vendorAccount)
-        .where(eq(vendorAccount.id, purchaseRow.vendorAccountId))
-        .limit(1)
-        .then((rows) => rows[0]?.ledgerPartyId ?? null)
-    : null;
-  const purchaseEffectivePartyId =
-    purchaseRow.purchaserOverrideId ?? purchaseVendorAccountPartyId;
-  const compatibleCancelObs = resolvedCancelObs.filter(
-    (obs) =>
-      obs.purchaseId === purchaseRow.id ||
-      arePurchasersCompatible(obs.ledgerPartyId, purchaseEffectivePartyId),
+  const activeBoundCancelObs = resolvedCancelObs.filter(
+    (obs) => !isBrowserReviewHeld(obs.extraction),
   );
   const resolvedObservationIds = [
-    ...new Set(compatibleCancelObs.map((obs) => obs.id)),
+    ...new Set(activeBoundCancelObs.map((obs) => obs.id)),
   ].sort();
   const resolvedEmailIds = [
     ...new Set([
-      ...compatibleCancelObs.flatMap((obs) =>
+      ...activeBoundCancelObs.flatMap((obs) =>
         obs.emailId ? [String(obs.emailId)] : [],
       ),
       ...resolvedCancelMail.map((row) => row.emailId),
@@ -8923,6 +8901,9 @@ async function filterIncompatibleCancellationPreLink(
     return preLinkedPurchase;
   }
   const q = repositoryQueries(tx);
+  const preBoundSql = acceptedOrdersBoundToSql(
+    (purchaseId) => sql`${purchaseId} = ${preLinkedPurchase.id}::uuid`,
+  );
   const [preVa, preObs] = await Promise.all([
     preLinkedPurchase.vendorAccountId
       ? q
@@ -8934,11 +8915,10 @@ async function filterIncompatibleCancellationPreLink(
       : Promise.resolve(null),
     q
       .select({
-        id: sourceOrderObservation.id,
-        ledgerPartyId: sourceOrderObservation.ledgerPartyId,
+        id: sql<string>`bound_obs.id`,
+        ledgerPartyId: sql<LedgerPartyId | null>`bound_obs."ledgerPartyId"`,
       })
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.purchaseId, preLinkedPurchase.id)),
+      .from(sql`${preBoundSql} bound_obs`),
   ]);
   const prePurchasers = [
     preLinkedPurchase.purchaserOverrideId,
@@ -9061,9 +9041,21 @@ async function reconcileCancellationOrderTarget(
       observation.purchaseId === cancelTarget.id ||
       (Boolean(incomingNormOrderId) &&
         targetNormOrderId === incomingNormOrderId);
+    const targetBoundSql = acceptedOrdersBoundToSql(
+      (purchaseId) => sql`${purchaseId} = ${cancelTarget!.id}::uuid`,
+    );
+    const targetBoundObs = await q
+      .select({
+        id: sql<string>`bound_obs.id`,
+        ledgerPartyId: sql<LedgerPartyId | null>`bound_obs."ledgerPartyId"`,
+      })
+      .from(sql`${targetBoundSql} bound_obs`);
     const targetObsParties = [
       ...new Set(
-        (graph.observationsByPurchase.get(cancelTarget.id) ?? [])
+        [
+          ...(graph.observationsByPurchase.get(cancelTarget.id) ?? []),
+          ...targetBoundObs,
+        ]
           .filter((o) => o.id !== observation.id)
           .map((o) => o.ledgerPartyId)
           .filter((id): id is LedgerPartyId => id !== null),

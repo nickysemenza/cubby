@@ -1279,37 +1279,35 @@ export async function findUnappliedOrderCancellations(
         AND (
           obs."purchaseId" IS NOT NULL
           OR obs."ledgerPartyId" IS NULL
-          OR coalesce(
-            p."purchaserOverrideId",
-            va."ledgerPartyId",
+          OR (
             (
-              SELECT o2."ledgerPartyId"
-              FROM "SourceOrderObservation" o2
-              WHERE o2."purchaseId" = p.id
-                AND o2."ledgerPartyId" IS NOT NULL
-              ORDER BY o2."createdAt" DESC, o2.id DESC
-              LIMIT 1
+              p."purchaserOverrideId" IS NULL
+              OR p."purchaserOverrideId" = obs."ledgerPartyId"
             )
-          ) IS NULL
-          OR coalesce(
-            p."purchaserOverrideId",
-            va."ledgerPartyId",
-            (
-              SELECT o2."ledgerPartyId"
-              FROM "SourceOrderObservation" o2
-              WHERE o2."purchaseId" = p.id
-                AND o2."ledgerPartyId" IS NOT NULL
-              ORDER BY o2."createdAt" DESC, o2.id DESC
-              LIMIT 1
+            AND (
+              va."ledgerPartyId" IS NULL
+              OR va."ledgerPartyId" = obs."ledgerPartyId"
             )
-          ) = obs."ledgerPartyId"
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "SourceOrderObservation" o2
+              LEFT JOIN "Entity" o2_ent ON o2_ent.id = o2."purchaseId"
+              WHERE o2.id <> obs.id
+                AND o2."ledgerPartyId" IS NOT NULL
+                AND o2."ledgerPartyId" <> obs."ledgerPartyId"
+                AND (
+                  o2."purchaseId" = p.id
+                  OR o2_ent."mergedIntoId" = p.id
+                )
+            )
+          )
         )
         AND NOT EXISTS (
           SELECT 1 FROM "SourceOrderObservation" newer
           WHERE newer."sourceKind" = obs."sourceKind"
             AND newer."sourceExternalKey" = obs."sourceExternalKey"
             AND obs."sourceExternalKey" <> ''
-            AND coalesce(newer.extraction->'candidate'->>'sourceEvent', '') <> ${cancelledMailEvent}
+            AND newer.id <> obs.id
             AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
         )
         AND NOT EXISTS (
@@ -1420,7 +1418,7 @@ export async function findUnappliedOrderCancellations(
                 WHERE newer."sourceKind" = obs."sourceKind"
                   AND newer."sourceExternalKey" = obs."sourceExternalKey"
                   AND obs."sourceExternalKey" <> ''
-                  AND coalesce(newer.extraction->'candidate'->>'sourceEvent', '') <> ${cancelledMailEvent}
+                  AND newer.id <> obs.id
                   AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
               )
               OR EXISTS (

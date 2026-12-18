@@ -647,21 +647,25 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
     expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
   });
 
-  it("refuses automatic cancellation when a second order ID appears past the first 120KB mail page", async () => {
+  it("refuses automatic cancellation when a second order ID straddles or appears past the first 120KB mail page", async () => {
     const w = await seedWorld();
     const orderId = "SYN-CNL-601";
     const confirmed = await w.importConfirmationMail(orderId);
     const purchaseCode = confirmed.purchaseId!;
-    const padding = "Synthetic filler line for page boundary test.\n".repeat(
-      3_000,
-    );
+    const prefix = `Your order ${orderId} has been cancelled.\n`;
+    // Position "Order SYN-CNL-602" so the 120,000-byte page boundary cuts right
+    // through the order token ("Order SYN-CNL-" | "602").
+    const markerPrefix = "Order SYN-CNL-";
+    const targetPadBytes =
+      120_000 - Buffer.byteLength(prefix) - Buffer.byteLength(markerPrefix);
+    const padding = `${"x".repeat(Math.max(0, targetPadBytes - 1))}\n`;
 
     await w.linkMail({
-      messageId: "cancel-long-second-order",
+      messageId: "cancel-boundary-split-second-order",
       purchaseCode,
       event: "cancelled",
       subject: `Order ${orderId} cancelled`,
-      bodyText: `Your order ${orderId} has been cancelled.\n${padding}\nOrder SYN-CNL-602 details.`,
+      bodyText: `${prefix}${padding}${markerPrefix}602 details.`,
     });
 
     const after = await w.readLedger(purchaseCode);

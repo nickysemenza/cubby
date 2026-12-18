@@ -167,6 +167,38 @@ describe("evaluateWholeOrderCancellationMailProof", () => {
     expect(
       evaluateWholeOrderCancellationMailProof({
         ...validInput(),
+        subject: "Order SYN-1001 update",
+        text: "We haven't cancelled your order SYN-1001.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 policy",
+        text: "If your order SYN-1001 is cancelled, you will receive an email.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 update",
+        text: "One item in order SYN-1001 was cancelled.",
+      }),
+    ).toMatchObject({ proved: false, scope: "partial" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 cancelled",
+        text: "Your order SYN-1001 was cancelled. Orders: SYN-1001 and SYN-1002.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
         truncated: true,
       }),
     ).toMatchObject({ proved: false, scope: "unproved" });

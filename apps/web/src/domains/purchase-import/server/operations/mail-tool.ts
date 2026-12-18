@@ -3141,7 +3141,10 @@ function readCompleteMailForCancellationProof(
     }
     byteOffset = page.nextByteOffset;
   }
-  const text = [preheader, ...chunks].filter(Boolean).join("\n");
+  // Concatenate bodyText pages without inserting separators so a 120KB page
+  // boundary cannot split an order identifier across a newline.
+  const body = chunks.join("");
+  const text = [preheader, body].filter(Boolean).join("\n");
   return { text, links: [...links], truncated };
 }
 
