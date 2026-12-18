@@ -6,8 +6,6 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { playwright } from "vite-plus/test/browser-playwright";
-import type { HookHandler, Plugin } from "vite-plus";
-import wasm from "vite-plugin-wasm";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
@@ -23,55 +21,6 @@ try {
   // The child printed the cause. Knip would continue past a thrown error
   // and report importers of the missing output as unused.
   process.exit(1);
-}
-
-/**
- * `vite-plugin-wasm` with its "inline the WASM as a base64 data URI" branch
- * forced on for every project.
- *
- * The plugin emits one of two things for a `.wasm` import: a base64 data URI
- * (decoded with `Buffer`, works under Node) when it thinks it's running in SSR
- * or under Vitest, or an `import … from "<id>?url"` (fetched at runtime) when it
- * thinks it's running in a browser. Its Vitest detection is
- * `config.plugins.some((p) => p.name === "vitest")`, and that plugin name is
- * only present on the *root* config — a Vitest **project** config gets
- * `vitest:project` / `vitest:project:server` instead, so the check is false
- * there. That was invisible for the node-environment `unit` project (its
- * transforms are SSR, which takes the same base64 branch anyway) but broke the
- * jsdom `ui` project, where the client transform emitted a `/@fs/…` URL that
- * `fetch` can't parse under Node:
- *
- *     TypeError: Failed to parse URL from /@fs/…/packages/wasm/worker/recipebridge_bg.wasm
- *
- * That made every module transitively reaching `@cubby/recipebridge` — notably
- * `data-table/column-helpers.tsx` → `~/lib/wasm` — unimportable
- * in a `.unit.test.tsx`, forcing whole-module `vi.mock`s instead of real tests.
- *
- * Forcing `ssr: true` on the plugin's `load` hook picks the base64 branch
- * everywhere. It is the same code path the `unit` project already runs, so ui
- * tests get the **real** WASM module (no stub, no mocked exports) and a genuine
- * WASM failure still surfaces as a genuine failure.
- */
-function wasmInlinedForVitest(): Plugin {
-  // SAFETY: vite-plugin-wasm returns one concrete plugin here, while Vite's
-  // public PluginOption type also permits arrays and falsy conditional entries.
-  const plugin = wasm() as Plugin;
-  const load = plugin.load;
-  if (!isPluginLoadHook(load)) {
-    throw new Error("vite-plugin-wasm no longer exposes a `load` function");
-  }
-  return {
-    ...plugin,
-    load(id, options) {
-      return load.call(this, id, { ...options, ssr: true });
-    },
-  };
-}
-
-type PluginLoadHook = HookHandler<NonNullable<Plugin["load"]>>;
-
-function isPluginLoadHook(load: Plugin["load"]): load is PluginLoadHook {
-  return typeof load === "function";
 }
 
 /** Keep PostgreSQL opt-in while supporting both direct and full-suite commands. */
@@ -248,10 +197,9 @@ export default defineConfig({
   define: {
     __R2_PUBLIC_URL__: JSON.stringify(readR2PublicUrl()),
   },
-  // https://github.com/Menci/vite-plugin-wasm#usage
-  plugins: [wasmInlinedForVitest()],
   resolve: { tsconfigPaths: true },
   test: {
+    env: webTestEnv,
     // Reuse source/config-keyed transforms across focused runs; assertions still execute.
     fsModuleCache: true,
     // Dependency prebundling regresses this import-heavy graph; remeasure before
@@ -284,8 +232,6 @@ export default defineConfig({
     projects: (
       [
         {
-          // will inherit options from this config like plugins and pool
-          extends: true,
           test: {
             name: "unit",
             // Folds the former `unit-pure` project's 2 catalog/schema files
@@ -308,7 +254,6 @@ export default defineConfig({
           },
         },
         {
-          extends: true,
           test: {
             name: "mcp-contract",
             include: mcpContractTests,
@@ -328,12 +273,12 @@ export default defineConfig({
           },
         },
         {
-          // will inherit options from this config like plugins and pool
-          extends: true,
           plugins: [react()],
           test: {
             name: "ui",
             environment: "jsdom",
+            // Let Node load wasm-bindgen modules directly. jsdom cannot fetch Vite's /@fs URLs.
+            server: { deps: { external: [/\/packages\/wasm\//] } },
             include: ["**/*.unit.test.tsx"],
             setupFiles: ["./tooling/test/ui-test-setup.ts"],
             // Global teardown restores DOM, storage, timers, mocks, globals,
@@ -357,7 +302,6 @@ export default defineConfig({
               // boxes, `getComputedStyle`, whether a rerender changed an
               // element's height) that jsdom cannot: jsdom has no layout engine,
               // so every box is 0x0 and CSS media queries never match a width.
-              extends: true,
               // Tailwind (unlike `unit`/`ui`, which never render real layout)
               // has to actually generate the utility classes the components use
               // — a real browser's layout engine reads them for real, so a
@@ -448,7 +392,6 @@ export default defineConfig({
             }) satisfies TestProjectConfiguration,
         ),
         {
-          extends: true,
           test: {
             ...integrationProject,
             name: "integration",
@@ -464,6 +407,7 @@ export default defineConfig({
           // services, Apple host tooling). They import plain Node modules
           // without aliases or WASM, so they do not extend the web config.
           // Many spawn processes or change directories: keep forks isolated.
+          extends: false,
           test: {
             name: "scripts",
             root: join(import.meta.dirname, "../.."),
@@ -489,6 +433,7 @@ export default defineConfig({
         },
         {
           // Workspace package suites; they need no web aliases or plugins.
+          extends: false,
           test: {
             name: "packages",
             root: join(import.meta.dirname, "../.."),
@@ -498,9 +443,8 @@ export default defineConfig({
           },
         },
         {
-          // Worker suites inside workerd. No `extends`: the Cloudflare pool
-          // brings its own module runner, and the root WASM/alias plugins
-          // target Node.
+          // workerd has its own module runner and bindings. Skip the web test environment.
+          extends: false,
           plugins: [cloudflareTest(workersTestPluginOptions())],
           resolve: { tsconfigPaths: true },
           test: {
@@ -524,7 +468,6 @@ export default defineConfig({
         {
           // Opt-in, billed model evals (`*.live-eval.test.ts`) on the integration
           // database harness. Never part of test:postgres; select explicitly.
-          extends: true,
           test: {
             globalSetup: ["./tooling/test/test-setup.ts"],
             setupFiles: ["./tooling/test/integration-teardown.ts"],
@@ -539,19 +482,13 @@ export default defineConfig({
           },
         },
       ] satisfies TestProjectConfiguration[]
-    )
-      .map((project) =>
-        project.extends === true
-          ? { ...project, test: { env: webTestEnv, ...project.test } }
-          : project,
-      )
-      .filter((project) => {
-        if (project.test.name === "integration")
-          return wantsIntegrationTier(project.test.name);
-        if (project.test.name === "preview") return wantsPreviewTier();
-        if (project.test.name === "live-eval")
-          return explicitlySelectsProject("live-eval");
-        return true;
-      }),
+    ).filter((project) => {
+      if (project.test.name === "integration")
+        return wantsIntegrationTier(project.test.name);
+      if (project.test.name === "preview") return wantsPreviewTier();
+      if (project.test.name === "live-eval")
+        return explicitlySelectsProject("live-eval");
+      return true;
+    }),
   },
 });

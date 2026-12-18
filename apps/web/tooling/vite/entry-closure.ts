@@ -62,39 +62,44 @@ type ClosureChunk =
     }>
   | Readonly<{ type: "asset" }>;
 
-export function entryClosureViolations(
-  bundle: Readonly<Record<string, ClosureChunk>>,
-): string[] {
-  const violations: string[] = [];
-  const parent = new Map<string, string | null>();
-  const queue: string[] = [];
-  for (const chunk of Object.values(bundle)) {
-    if (chunk.type === "chunk" && chunk.isEntry) {
-      parent.set(chunk.fileName, null);
-      queue.push(chunk.fileName);
+export function analyzeEntries(bundle: Readonly<Record<string, ClosureChunk>>) {
+  const shortest = new Map<string, string[]>();
+  let common: Set<string> | undefined;
+  for (const entry of Object.values(bundle)) {
+    if (entry.type !== "chunk" || !entry.isEntry) continue;
+    // Map iteration visits newly appended imports in breadth-first order.
+    const paths = new Map([[entry.fileName, [entry.fileName]]]);
+    for (const [file, chain] of paths) {
+      const chunk = bundle[file];
+      if (chunk?.type !== "chunk") continue;
+      const previous = shortest.get(file);
+      if (!previous || chain.length < previous.length)
+        shortest.set(file, chain);
+      for (const next of chunk.imports) {
+        if (!paths.has(next) && bundle[next]?.type === "chunk")
+          paths.set(next, [...chain, next]);
+      }
     }
+    if (!common) common = new Set(paths.keys());
+    else
+      for (const file of common) {
+        if (!paths.has(file)) common.delete(file);
+      }
   }
-  const chainTo = (file: string): string => {
-    const chain: string[] = [];
-    for (let at: string | null | undefined = file; at; at = parent.get(at))
-      chain.unshift(at);
-    return chain.join(" -> ");
-  };
-  for (let file = queue.shift(); file; file = queue.shift()) {
+
+  const violations: string[] = [];
+  for (const [file, chain] of shortest) {
     const chunk = bundle[file];
     if (chunk?.type !== "chunk") continue;
     for (const id of chunk.moduleIds) {
       const ban = ENTRY_CLOSURE_BANS.find(({ test }) => test.test(id));
       if (ban)
-        violations.push(`${file}: ${ban.label} (${id}) via ${chainTo(file)}`);
-    }
-    for (const next of chunk.imports) {
-      if (parent.has(next)) continue;
-      parent.set(next, file);
-      queue.push(next);
+        violations.push(
+          `${file}: ${ban.label} (${id}) via ${chain.join(" -> ")}`,
+        );
     }
   }
-  return violations;
+  return { violations, common: common ?? new Set<string>() };
 }
 
 export function entryClosureGuard(): Plugin {
@@ -102,13 +107,28 @@ export function entryClosureGuard(): Plugin {
     name: "entry-closure-guard",
     apply: "build",
     applyToEnvironment: (environment) => environment.name === "client",
-    generateBundle(_options, bundle) {
-      const violations = entryClosureViolations(bundle);
-      if (violations.length > 0)
-        this.error(
-          `Lazy-only modules reached the app entry's static closure:\n  ${violations.join("\n  ")}\n` +
-            "Move the import behind a route component/loader or a dynamic import().",
-        );
+    // Preloads are written after hashing. Invalidate URLs on policy changes.
+    augmentChunkHash: () =>
+      entryClosureGuard.toString() + analyzeEntries.toString(),
+    generateBundle: {
+      order: "pre",
+      handler(_options, bundle) {
+        const result = analyzeEntries(bundle);
+        // Vite reads this in the next generateBundle hook. Only dynamic JS
+        // imports can assume every entry's static imports have already loaded.
+        const preload = this.environment.config.build.modulePreload;
+        if (preload) {
+          preload.resolveDependencies = (_url, deps, { hostType }) =>
+            hostType === "js"
+              ? deps.filter((file) => !result.common.has(file))
+              : deps;
+        }
+        if (result.violations.length)
+          this.error(
+            `Lazy-only modules reached the app entry's static closure:\n  ${result.violations.join("\n  ")}\n` +
+              "Move the import behind a route component/loader or a dynamic import().",
+          );
+      },
     },
   };
 }

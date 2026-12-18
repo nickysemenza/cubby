@@ -1,5 +1,5 @@
-import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
+import { betterAuth } from "better-auth/minimal";
 import { bearer } from "better-auth/plugins";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 

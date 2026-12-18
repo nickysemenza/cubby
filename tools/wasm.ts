@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
@@ -98,6 +99,16 @@ export function prepareWasm(mode: string, artifact: string) {
         ],
         { cwd: ROOT, stdio: "inherit" },
       );
+      // A zero-byte cookbook module was restored as a successful Nx hit.
+      // Reject invalid wasm-pack output before Nx can cache it.
+      const binary = join(
+        ROOT,
+        "packages/wasm",
+        output,
+        `${crate.replaceAll("-", "_")}_bg.wasm`,
+      );
+      if (!WebAssembly.validate(readFileSync(binary)))
+        throw new Error(`Invalid WASM module: ${binary}`);
       console.log(`wasm: built packages/wasm/${output}`);
     }
   }

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { sentryTanstackStart } from "@sentry/tanstackstart-react/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { devtools } from "@tanstack/devtools-vite";
@@ -11,14 +10,12 @@ import {
   type UserConfig,
   lazyPlugins,
 } from "vite-plus";
-import wasm from "vite-plugin-wasm";
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
 import { routeFileIgnorePattern } from "./tooling/web-paths.ts";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
 import {
   clientCodeSplittingGroups,
-  entryPreloadDependencies,
   workerChunkFileName,
 } from "./tooling/vite/chunks.ts";
 import { entryClosureGuard } from "./tooling/vite/entry-closure.ts";
@@ -30,8 +27,7 @@ import {
 import { precomputeMcpCatalogs } from "./tooling/workerd/mcp-catalogs.ts";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, "../..");
+const repoRoot = path.resolve(import.meta.dirname, "../..");
 const productionR2PublicUrl = readR2PublicUrl();
 /**
  * The client's transform gate must name the host the SERVER stamps on image
@@ -139,12 +135,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     },
     // Compression reports are opt-in (CUBBY_BUNDLE_REPORT=1).
     build: { reportCompressedSize: process.env.CUBBY_BUNDLE_REPORT === "1" },
-    // Browser Dedicated Workers (cookbook.worker.ts, bundle.worker.ts) run as
-    // `{ type: "module" }` and import WASM via `vite-plugin-wasm` (top-level await).
-    worker: {
-      format: "es" as const,
-      plugins: () => [wasm()],
-    },
+    // Browser workers import WASM with top-level await.
+    worker: { format: "es" },
     // CF Workers build-time flag for dead code elimination in db.ts
     define: {
       "import.meta.env.CUBBY_LOCAL_RUNTIME": JSON.stringify(local),
@@ -175,7 +167,6 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       } satisfies Plugin,
       precomputeMcpCatalogs(),
       entryClosureGuard(),
-      entryPreloadDependencies(),
       // Permit the JS Self-Profiling API in dev (`window.__jsProfile`, see
       // lib/perf/js-self-profile.ts). The header must be on the SSR document, and
       // `server.headers` doesn't reach TanStack Start's response — set it via
@@ -195,7 +186,6 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       deployPlugin,
       cfWorkerStubs(),
       phosphorWeights(),
-      wasm(),
       devtools({
         // Keep the runtime devtools available to the production lazy chunk;
         // visibility is controlled by the persisted developer flag.

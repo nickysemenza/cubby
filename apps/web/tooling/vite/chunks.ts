@@ -1,8 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Plugin } from "vite-plus";
 
 const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+
+const sharedVendor = { entriesAware: true, entriesAwareMergeThreshold: 65536 };
 
 // Consolidate the CLIENT build's request fan-out. Default Rolldown splitting
 // gives each route its own chunk (correct, keep) but also hoists every shared
@@ -60,20 +61,17 @@ export const clientCodeSplittingGroups = [
   {
     name: "es-toolkit",
     test: /[\\/]es-toolkit[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
   {
     name: "date-fns",
     test: /[\\/]date-fns[\\/]|[\\/]@date-fns[\\/]tz[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
   {
     name: "tanstack-router",
     test: /[\\/]@tanstack[\\/]react-router[\\/]|[\\/]@tanstack[\\/]router-core[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
     // React initialization must stay outside entry-specific router chunks.
     includeDependenciesRecursively: false,
   },
@@ -87,26 +85,22 @@ export const clientCodeSplittingGroups = [
   {
     name: "floating-ui",
     test: /[\\/]@floating-ui[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
   {
     name: "react-hook-form",
     test: /[\\/]react-hook-form[\\/]|[\\/]@hookform[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
   {
     name: "radix-ui",
     test: /[\\/]@radix-ui[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
   {
     name: "small-runtime-utils",
     test: /[\\/]clsx[\\/]|[\\/]goober[\\/]|[\\/]pluralize[\\/]/,
-    entriesAware: true,
-    entriesAwareMergeThreshold: 65536,
+    ...sharedVendor,
   },
 ];
 
@@ -146,50 +140,3 @@ export const workerChunkFileName = ({
   if (stem.startsWith("..")) return "assets/[name].js";
   return `assets/${stem.replace(/\.[cm]?[jt]sx?$/, "")}.js`;
 };
-
-export function entryPreloadDependencies(): Plugin {
-  return {
-    name: "entry-preload-dependencies",
-    apply: "build",
-    // The preload lists are edited after hashing; policy changes need new URLs.
-    augmentChunkHash: () => entryPreloadDependencies.toString(),
-    applyToEnvironment: (environment) => environment.name === "client",
-    generateBundle: {
-      order: "pre",
-      handler(_options, bundle) {
-        const entries = Object.values(bundle).filter(
-          (chunk) => chunk.type === "chunk" && chunk.isEntry,
-        );
-        const closures = entries.map((entry) => {
-          const imports = new Set<string>();
-          const visit = (file: string) => {
-            if (imports.has(file)) return;
-            const chunk = bundle[file];
-            if (chunk?.type !== "chunk") return;
-            imports.add(file);
-            chunk.imports.forEach(visit);
-          };
-          visit(entry.fileName);
-          return imports;
-        });
-        // Every entry loads these modules before its dynamic imports run.
-        // Keep HTML preloads and CSS; neither is guaranteed by JS evaluation.
-        const entryImports = new Set<string>();
-        for (const file of closures[0] ?? []) {
-          if (closures.every((closure) => closure.has(file)))
-            entryImports.add(file);
-        }
-        // Vite reads this callback in its following generateBundle hook.
-        const preload = this.environment.config.build.modulePreload;
-        if (preload) {
-          preload.resolveDependencies = (_url, dependencies, { hostType }) =>
-            hostType === "js"
-              ? dependencies.filter(
-                  (dependency) => !entryImports.has(dependency),
-                )
-              : dependencies;
-        }
-      },
-    },
-  };
-}

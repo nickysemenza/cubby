@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { entryClosureViolations } from "./entry-closure.ts";
+import { analyzeEntries } from "./entry-closure.ts";
 
 function chunk(
   fileName: string,
@@ -25,7 +25,7 @@ function chunk(
   };
 }
 
-describe("entryClosureViolations", () => {
+describe("analyzeEntries", () => {
   it("reports each banned module once with its shortest static import chain", () => {
     const wasm = "/app/src/lib/wasm.ts";
     const route = "/app/src/routes/products.tsx?tsr-split=loader,component";
@@ -43,7 +43,10 @@ describe("entryClosureViolations", () => {
       }),
     };
 
-    expect(entryClosureViolations(bundle)).toEqual([
+    expect(analyzeEntries(bundle).common).toEqual(
+      new Set(["bridge.js", "shared.js"]),
+    );
+    expect(analyzeEntries(bundle).violations).toEqual([
       `main.js: split route component (${route}) via main.js`,
       `shared.js: WASM runtime (~/lib/wasm*) (${wasm}) via admin.js -> shared.js`,
     ]);
@@ -69,6 +72,9 @@ describe("entryClosureViolations", () => {
       }),
     };
 
-    expect(entryClosureViolations(bundle)).toEqual([]);
+    expect(analyzeEntries(bundle)).toEqual({
+      violations: [],
+      common: new Set(["main.js", "shared.js"]),
+    });
   });
 });
