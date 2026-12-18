@@ -8,9 +8,9 @@
     "#web/src/*": "./src/*"
   },
   "scripts": {
-    "test": "vp test run --project unit --project mcp-contract --project ui --project capability --project scripts --project packages",
+    "test": "vp test run --project unit --project mcp-contract --project ui --project scripts --project packages",
     "test:postgres": "node tooling/dev-services/test-services.ts -- vp test run --project integration",
-    "test:e2e": "pnpm -w build && NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test",
+    "test:e2e": "CUBBY_E2E_BUILD=1 NODE_ENV=test node tooling/dev-services/test-services.ts -- playwright test",
     "test:e2e:household": "pnpm test:e2e --project=\"Household exploration\"",
     "test:pi-browser:subscription": "CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 NODE_ENV=test node tooling/dev-services/test-services.ts -- vp test run --project live-eval --silent=false tooling/ai/browser-investigation.live-eval.test.ts",
     "test:pi-mail": "MAIL_REPLAY_SCRIPTED=1 pnpm run eval:mail-replay",

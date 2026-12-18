@@ -35,6 +35,7 @@
     "test:postgres": "pnpm --filter @cubby/web test:postgres",
     "knip:production": "knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache",
     "test:e2e": "pnpm --filter @cubby/web test:e2e",
+    "test:e2e:affected": "pnpm --filter @cubby/web test:e2e:affected",
     "test:e2e:household": "pnpm --filter @cubby/web test:e2e:household",
     "test:e2e:local": "pnpm --dir apps/web exec vpx tooling/e2e/local-e2e.ts",
     "test:e2e:sim": "pnpm --dir apps/web exec vpx tooling/native/sim-e2e.ts",
