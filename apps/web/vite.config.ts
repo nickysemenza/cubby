@@ -170,9 +170,9 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         name: "cubby:ensure-generated",
         // Task discovery skips lazy plugins. Dev and build need the generated
         // routes before TanStack scans them in configResolved.
-        config() {
+        async config() {
           // The dev supervisor sets the marker after preparing the inputs.
-          prepareWebArtifacts("CUBBY_VITE_ENSURED");
+          await prepareWebArtifacts("CUBBY_VITE_ENSURED");
         },
       } satisfies Plugin,
       ...(previewBuild ? [] : [precomputeMcpCatalogs()]),

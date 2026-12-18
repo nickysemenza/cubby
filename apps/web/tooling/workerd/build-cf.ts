@@ -130,7 +130,7 @@ async function prepareSentrySourcemaps(): Promise<void> {
 
 async function buildCloudflare() {
   // Prepare before clearing the previous build. Vite shares the same marker.
-  prepareWebArtifacts("CUBBY_VITE_ENSURED");
+  await prepareWebArtifacts("CUBBY_VITE_ENSURED");
   rmSync(path.join(webRoot, ".cloudflare/output"), {
     recursive: true,
     force: true,

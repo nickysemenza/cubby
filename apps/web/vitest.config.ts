@@ -12,7 +12,7 @@ import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 // before any test imports. Tasks (root vite.config.ts) declare these inputs
 // as prerequisites. Vitest can evaluate this file more than once per run.
 try {
-  prepareWebArtifacts("CUBBY_VITEST_ENSURED");
+  await prepareWebArtifacts("CUBBY_VITEST_ENSURED");
 } catch {
   // The child printed the cause. Knip would continue past a thrown error
   // and report importers of the missing output as unused.

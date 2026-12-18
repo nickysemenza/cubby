@@ -6,26 +6,41 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { spawnToExit } from "./lib/run.ts";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
   "Usage: ensure.ts web | generate [--force] | wasm [--keys|--build|--validate] | capture-web [--build] | apple-ffi [--build|--bindgen-fingerprint] | safari-extension";
 
-function runTarget(name: string, force = false) {
+async function runTarget(name: string, force = false) {
   if (process.env.CUBBY_TASK) return false;
-  execFileSync(
-    join(ROOT, "node_modules/.bin/vp"),
-    ["run", ...(force ? ["--no-cache"] : []), name],
-    { cwd: ROOT, stdio: "inherit" },
-  );
-  return true;
+  // Two simultaneous Vite Task restores can unpack over the same snapshot
+  // or WASM file. Serialize direct callers in this checkout only.
+  const { default: lockfile } = await import("proper-lockfile");
+  const directory = join(ROOT, ".cubby-tasks");
+  mkdirSync(directory, { recursive: true });
+  const release = await lockfile.lock(directory, {
+    lockfilePath: join(directory, "prepare.lock"),
+    retries: { forever: true, minTimeout: 50, maxTimeout: 500 },
+  });
+  try {
+    const status = await spawnToExit(
+      join(ROOT, "node_modules/.bin/vp"),
+      ["run", ...(force ? ["--no-cache"] : []), name],
+      { cwd: ROOT, stdio: "inherit" },
+    );
+    if (status !== 0) throw new Error(`vp run ${name} exited with ${status}`);
+    return true;
+  } finally {
+    await release();
+  }
 }
 
-export function prepareWebArtifacts(
+export async function prepareWebArtifacts(
   marker?: "CUBBY_VITE_ENSURED" | "CUBBY_VITEST_ENSURED",
 ) {
   if (marker && process.env[marker] !== undefined) return;
-  if (runTarget("prepare-web") && marker) process.env[marker] = "1";
+  if ((await runTarget("prepare-web")) && marker) process.env[marker] = "1";
 }
 
 if (import.meta.main) {
@@ -33,12 +48,12 @@ if (import.meta.main) {
   if (extra.length > 0) throw new Error(usage);
 
   if (target === "web" && mode === undefined) {
-    prepareWebArtifacts();
+    await prepareWebArtifacts();
   } else if (
     target === "generate" &&
     (mode === undefined || mode === "--force")
   ) {
-    runTarget("contracts", mode === "--force");
+    await runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
     const { wasmFingerprints } = await import("./wasm.ts");
     const keysDir = join(ROOT, ".cubby-tasks");
@@ -55,7 +70,8 @@ if (import.meta.main) {
       (mode === undefined || mode === "--build" || mode === "--validate")) ||
     (target === "capture-web" && (mode === undefined || mode === "--build"))
   ) {
-    if (mode === undefined) runTarget(target === "wasm" ? "modules" : target);
+    if (mode === undefined)
+      await runTarget(target === "wasm" ? "modules" : target);
     else {
       const { prepareWasm } = await import("./wasm.ts");
       prepareWasm(mode, target);
