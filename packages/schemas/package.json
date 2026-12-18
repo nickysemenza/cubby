@@ -29,8 +29,6 @@
     "./extracted-order": "./src/extracted-order.ts",
     "./member-pi": "./src/member-pi.ts",
     "./order-export": "./src/order-export.ts",
-    "./retailer-registry": "./src/retailer-registry.ts",
-    "./receipt-validator": "./src/receipt-validator.ts",
     "./retailer-intake": "./src/retailer-intake.ts",
     "./browser-companion": "./src/browser-companion.ts",
     "./browser-repair": "./src/browser-repair.ts",

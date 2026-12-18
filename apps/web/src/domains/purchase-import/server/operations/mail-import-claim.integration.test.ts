@@ -234,6 +234,44 @@ describe("Mail import claim", () => {
     ]);
   });
 
+  it("states when a hosted receipt has no authorized seller before offering extraction", async () => {
+    const { party, retain } = await world();
+    const receipt = await retain(
+      "platform",
+      "Order confirmation SYN-481",
+      "Synthetic Garden Shop. Order SYN-481. One plant $15.00. Total $15.00.",
+      "Receipts <receipts@platform.example.test>",
+    );
+    const { owner } = await admit(party, [receipt]);
+    const work = await claimMailImportWork(ctx.db, owner.id);
+    expect(work).toMatchObject({
+      kind: "email",
+      known: { senderVendor: null },
+      orderImportHold: expect.stringContaining("Vendor"),
+    });
+  });
+
+  it("keeps extraction available for a hosted receipt in a seller-scoped Run", async () => {
+    const { party, seller, retain } = await world();
+    const receipt = await retain(
+      "platform",
+      "Order confirmation SYN-481",
+      "Synthetic Garden Shop. Order SYN-481. One plant $15.00. Total $15.00.",
+      "Receipts <receipts@platform.example.test>",
+    );
+    const { owner } = await admit(party, [receipt]);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ vendorId: seller.id })
+      .where(eq(run.id, owner.id));
+    const work = await claimMailImportWork(ctx.db, owner.id);
+    expect(work).toMatchObject({
+      kind: "email",
+      known: { senderVendor: null },
+    });
+    expect(work).not.toHaveProperty("orderImportHold");
+  });
+
   it("carries complete sibling reads only from the frozen roster without changing the current claim", async () => {
     const { party, retain } = await world();
     const at = Date.UTC(2026, 0, 15);
