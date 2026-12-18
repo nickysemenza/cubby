@@ -1,3 +1,7 @@
+import type {
+  PlotHeadToHeadCell,
+  PlotHeadToHeadMatrixItem,
+} from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
@@ -17,11 +21,6 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-
-import type {
-  PlotHeadToHeadCell,
-  PlotHeadToHeadMatrixItem,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 
 function cellVisual(cell: PlotHeadToHeadCell): {
   label: string;

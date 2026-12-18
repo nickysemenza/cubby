@@ -1,3 +1,4 @@
+import type { PlotRankingsOutput } from "@cubby/schemas/plot";
 import { useState } from "react";
 
 import {
@@ -23,7 +24,6 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import type { PlotRankingsOutput } from "../../../../../../../packages/schemas/src/plot-rankings";
 import { RankingBumpChart } from "./bump-chart";
 import { HeadToHeadEvidenceMatrix } from "./evidence-matrix";
 

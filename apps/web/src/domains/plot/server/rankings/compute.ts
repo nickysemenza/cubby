@@ -1,4 +1,23 @@
 import { estimateFigure, type MeasureEstimate } from "@cubby/schemas/nutrition";
+import type {
+  PlotFoodFavoriteItem,
+  PlotFoodFavorites,
+  PlotForgottenFavoriteCandidate,
+  PlotForgottenFavorites,
+  PlotHeadToHeadCell,
+  PlotHeadToHeadCellState,
+  PlotHeadToHeadMatrixItem,
+  PlotMethodComparisonMember,
+  PlotMethodComparisonRow,
+  PlotRankCorrelation,
+  PlotRankingEvolution,
+  PlotRankingMethodComparison,
+  PlotRankingMover,
+  PlotRankingRecipePool,
+  PlotRankingSession,
+  PlotRankingTarget,
+  PlotRankingTrack,
+} from "@cubby/schemas/plot";
 import type { RankingScope } from "@cubby/schemas/ranking";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 
@@ -35,26 +54,6 @@ import {
   type IntakeClock,
 } from "~/lib/meal-intake";
 import { resolveRecipeServingBounds } from "~/lib/recipe-servings";
-
-import type {
-  PlotFoodFavoriteItem,
-  PlotFoodFavorites,
-  PlotForgottenFavoriteCandidate,
-  PlotForgottenFavorites,
-  PlotHeadToHeadCell,
-  PlotHeadToHeadCellState,
-  PlotHeadToHeadMatrixItem,
-  PlotMethodComparisonMember,
-  PlotMethodComparisonRow,
-  PlotRankCorrelation,
-  PlotRankingEvolution,
-  PlotRankingMethodComparison,
-  PlotRankingMover,
-  PlotRankingRecipePool,
-  PlotRankingSession,
-  PlotRankingTarget,
-  PlotRankingTrack,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 
 const MAX_MATRIX_ITEMS = 12;
 

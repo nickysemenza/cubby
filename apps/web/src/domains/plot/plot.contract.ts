@@ -5,6 +5,8 @@ import {
   plotOutingsOutputSchema,
   plotExpenseRowsInputSchema,
   plotExpenseRowsOutputSchema,
+  plotRankingsInputSchema,
+  plotRankingsOutputSchema,
   plotEventsInputSchema,
   plotEventsOutputSchema,
   plotShipmentRowsInputSchema,
@@ -78,6 +80,25 @@ export const plotContract = defineContract(
       description:
         "Inspect signed expense allocations or distinct receipts behind a spending selection. Allocated cents and full receipt cents have different scopes.",
       cache: { tags: [...metricTags], profile: "live-status" },
+    }),
+    rankings: query({
+      input: plotRankingsInputSchema,
+      output: plotRankingsOutputSchema,
+      description:
+        "Reconstruct ranking sessions, compare judgments and inspect recipe preferences alongside actual meal history. Show and recipe rankings use separate scales.",
+      cache: {
+        tags: [
+          ["ranking"],
+          ["outing"],
+          ["recipe"],
+          ["meal"],
+          ["ledgerParty"],
+          ["expense"],
+          ["product"],
+          ["purchase"],
+        ],
+        profile: "live-status",
+      },
     }),
     shipmentRows: query({
       input: plotShipmentRowsInputSchema,

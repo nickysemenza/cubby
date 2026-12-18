@@ -1,3 +1,8 @@
+import type {
+  PlotRankingEvolution,
+  PlotRankingSession,
+  PlotRankingTrack,
+} from "@cubby/schemas/plot";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState } from "react";
 
@@ -19,12 +24,6 @@ import {
 import { EChart } from "~/ui/data-ink/echarts";
 import { Badge } from "~/ui/primitives/badge";
 import { EmptyState } from "~/ui/primitives/empty-state";
-
-import type {
-  PlotRankingEvolution,
-  PlotRankingSession,
-  PlotRankingTrack,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 
 function sessionAxisLabel(session: PlotRankingSession): string {
   return `S${session.sessionIndex} · ${formatCalendarDay(session.date, "monthDay")}`;

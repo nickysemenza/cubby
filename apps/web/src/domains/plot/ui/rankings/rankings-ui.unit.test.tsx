@@ -1,10 +1,10 @@
+import type { PlotRankingsOutput } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import type { PlotRankingsOutput } from "../../../../../../../packages/schemas/src/plot-rankings";
 import { RANKING_REPORTS, RankingReport } from "./index";
 
 const memberOne = testShortcode("ledgerParty", "synthetic ui member one");

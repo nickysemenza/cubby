@@ -1,3 +1,7 @@
+import {
+  plotRankingsInputSchema,
+  plotRankingsOutputSchema,
+} from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,10 +15,6 @@ import {
 } from "~/domains/ranking/server/repo/ranking";
 import { createIntakeClock } from "~/lib/meal-intake";
 
-import {
-  plotRankingsInputSchema,
-  plotRankingsOutputSchema,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 import {
   buildFoodFavorites,
   buildForgottenFavorites,

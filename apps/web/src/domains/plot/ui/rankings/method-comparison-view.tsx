@@ -1,3 +1,8 @@
+import type {
+  PlotMethodComparisonRow,
+  PlotRankCorrelation,
+  PlotRankingsOutput,
+} from "@cubby/schemas/plot";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, useState } from "react";
 
@@ -32,12 +37,6 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-
-import type {
-  PlotMethodComparisonRow,
-  PlotRankCorrelation,
-  PlotRankingsOutput,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 
 type MethodSortKey =
   | "fittedRank"

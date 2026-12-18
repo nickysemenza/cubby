@@ -472,13 +472,14 @@ function UnattributedAmountsPanel({
   const consumptionCents = Math.round(data.unattributed.consumption * 100);
   const fundingCents = Math.round(data.unattributed.funding * 100);
   const allAttributed = consumptionCents === 0 && fundingCents === 0;
-  const unattributedSearch = {
-    ledgerPartyId: "__none__",
-    ...(data.since ? { dateFrom: data.since } : {}),
-    dateTo: data.asOf,
-    future: "false",
-    view: "table" as const,
-  };
+  const [review, setReview] = useState<"consumption" | "funding" | null>(null);
+  const gaps = data.gaps.filter(({ code }) =>
+    review === "consumption"
+      ? code === "missing_beneficiaries" || code === "partial_beneficiaries"
+      : code === "missing_funders" ||
+        code === "partial_funders" ||
+        code === "funder_account_unowned",
+  );
 
   if (allAttributed) {
     return (
@@ -534,13 +535,17 @@ function UnattributedAmountsPanel({
             })}
           </span>
           {consumptionCents !== 0 ? (
-            <Link
-              to="/finance/expenses"
-              search={unattributedSearch}
-              className="font-medium text-link hover:underline"
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-expanded={review === "consumption"}
+              aria-label="Review unattributed consumption"
+              onClick={() =>
+                setReview(review === "consumption" ? null : "consumption")
+              }
             >
-              Review ›
-            </Link>
+              {review === "consumption" ? "Hide records" : "Review"}
+            </Button>
           ) : null}
         </div>
       </div>
@@ -577,16 +582,40 @@ function UnattributedAmountsPanel({
             {formatCurrency(data.unattributed.funding, 2, { fixedCents: true })}
           </span>
           {fundingCents !== 0 ? (
-            <Link
-              to="/finance/expenses"
-              search={unattributedSearch}
-              className="font-medium text-link hover:underline"
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-expanded={review === "funding"}
+              aria-label="Review unattributed funding"
+              onClick={() => setReview(review === "funding" ? null : "funding")}
             >
-              Review ›
-            </Link>
+              {review === "funding" ? "Hide records" : "Review"}
+            </Button>
           ) : null}
         </div>
       </div>
+      {review && (
+        <div className="p-3">
+          {data.gapsTruncated && (
+            <p className="text-xs text-muted-foreground">
+              Only the first 200 reconciliation gaps are available. Narrow the
+              date range to see more.
+            </p>
+          )}
+          {gaps.length ? (
+            <ContributionGapsTable
+              key={review}
+              gaps={gaps}
+              since={data.since}
+              asOf={data.asOf}
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No individual {review} records in the returned gaps.
+            </p>
+          )}
+        </div>
+      )}
     </Panel>
   );
 }

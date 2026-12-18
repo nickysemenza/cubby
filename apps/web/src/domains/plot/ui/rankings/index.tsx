@@ -1,9 +1,10 @@
+import type { PlotRankingsOutput } from "@cubby/schemas/plot";
+
 import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
 import { Picker } from "~/ui/forms/picker";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import type { PlotRankingsOutput } from "../../../../../../../packages/schemas/src/plot-rankings";
 import { RankingEvolutionView } from "./evolution-view";
 import { FoodFavoritesView } from "./food-favorites-view";
 import { ForgottenFavoritesView } from "./forgotten-favorites-view";

@@ -1,3 +1,8 @@
+import type {
+  PlotFoodFavoriteItem,
+  PlotForgottenBucket,
+  PlotRankingsOutput,
+} from "@cubby/schemas/plot";
 import { useId, useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -19,12 +24,6 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
-
-import type {
-  PlotFoodFavoriteItem,
-  PlotForgottenBucket,
-  PlotRankingsOutput,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 
 interface ClassifiedFavorite {
   item: PlotFoodFavoriteItem;

@@ -4,6 +4,13 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
+import type {
+  PlotMethodComparisonMember,
+  PlotRankingMember,
+  PlotRankingRecipePool,
+  PlotRankingsInput,
+  PlotRankingsOutput,
+} from "@cubby/schemas/plot";
 import type { RankingScope } from "@cubby/schemas/ranking";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
@@ -37,13 +44,6 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
-import type {
-  PlotMethodComparisonMember,
-  PlotRankingMember,
-  PlotRankingRecipePool,
-  PlotRankingsInput,
-  PlotRankingsOutput,
-} from "../../../../../../../packages/schemas/src/plot-rankings";
 import {
   buildFoodFavorites,
   buildForgottenFavorites,

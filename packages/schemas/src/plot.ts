@@ -1424,3 +1424,5 @@ export const PLOT_PRESETS: readonly PlotPreset[] = [
 export * from "./plot-outings";
 
 export * from "./plot-expense-rows";
+
+export * from "./plot-rankings";
