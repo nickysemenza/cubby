@@ -25,6 +25,7 @@ import {
   type UsageChartSelection,
   usageChartDimensions,
 } from "~/domains/ai/ui/ai-usage-chart";
+import { AI_USAGE_DEFAULT_DAYS } from "~/domains/system/ui/infra-search";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { categoryReference } from "~/entity/presentation/category-reference";
 import RTable from "~/entity/table/table";
@@ -622,11 +623,11 @@ function DimensionSelect({
   );
 }
 
-/** The summary window the Usage tab opens with; the route loader starts it. */
-export const AI_USAGE_DEFAULT_DAYS = 7;
-const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [7, 30, 90].map(
-  (value) => ({ value: String(value), label: `${value}d` }),
-);
+const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
+  AI_USAGE_DEFAULT_DAYS,
+  30,
+  90,
+].map((value) => ({ value: String(value), label: `${value}d` }));
 const RECENT_LIMIT_OPTIONS: readonly PickerOption[] = [25, 50, 100, 200].map(
   (value) => ({ value: String(value), label: String(value) }),
 );

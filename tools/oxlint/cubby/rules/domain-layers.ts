@@ -208,6 +208,8 @@ export const domainLayersRule = defineRule({
         'A service may not import "{{source}}": reach the database through a repo function.',
       platformUpward:
         'Platform and generic code may not import a domain\'s service or operations ("{{source}}"); depend on its repo or invert the call.',
+      routePage:
+        "Only route files may import #web/route-page components. Import the implementation directly elsewhere.",
       serverRoute:
         'Server code may not import browser route or TSX module "{{source}}".',
       serverCoreDomain:
@@ -240,6 +242,13 @@ export const domainLayersRule = defineRule({
       )
         return;
       const source = sourceNode.value;
+      if (
+        source.startsWith("#web/route-page/") &&
+        !filename.startsWith(`${SRC}routes/`)
+      ) {
+        context.report({ node, messageId: "routePage" });
+        return;
+      }
       const to = targetPath(filename, source);
       if (!to) return;
       const messageId = violation(filename, to, typeOnly);

@@ -62,9 +62,13 @@ function routePageArtifacts(pages: Map<string, Set<string>>) {
         [
           "type Check<Page, Implementation extends Page> = Implementation;",
           "export type VerifiedRoutePageModules = {",
-          ...targets.map(
-            (target) =>
-              `  "${target}": Check<typeof import("#web/route-page/${target}"), typeof import("~/domains/${target}.tsx")>;`,
+          ...targets.flatMap((target) =>
+            [...pages.get(target)!]
+              .sort()
+              .map(
+                (name) =>
+                  `  "${target}.${name}": Check<typeof import("#web/route-page/${target}").${name}, typeof import("~/domains/${target}.tsx").${name}>;`,
+              ),
           ),
           "};",
           "",
