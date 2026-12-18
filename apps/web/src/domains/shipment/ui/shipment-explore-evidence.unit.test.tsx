@@ -1,4 +1,6 @@
 import type {
+  PlotQueryInput,
+  PlotQueryOutput,
   PlotShipmentRowsInput,
   PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
@@ -18,6 +20,7 @@ import {
   parseShippingRowsParam,
   UNKNOWN_CARRIER_KEY,
 } from "./shipment-timing-model";
+import { ShipmentsInsights } from "./shipments-insights";
 
 function buildSyntheticRowsOutput(
   input: PlotShipmentRowsInput,
@@ -241,5 +244,308 @@ describe("ShipmentExploreEvidence", () => {
       screen.getByRole("button", { name: /Dismiss shipping evidence/i }),
     );
     expect(onChange).toHaveBeenCalledWith(undefined);
+  });
+
+  it("fails closed without issuing a query when encoded shippingRows has Other without excludeCarriers", () => {
+    const { wrapper: Wrapper, requests } = setupHarness();
+    const onChange = vi.fn();
+
+    render(
+      <Wrapper>
+        <ShipmentExploreEvidence
+          encoded={JSON.stringify({
+            dateFrom: "2026-03-01",
+            dateTo: "2026-03-31",
+            basis: "order",
+            carrier: OTHER_CARRIER_KEY,
+          })}
+          onChange={onChange}
+        />
+      </Wrapper>,
+    );
+
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/Invalid shipping evidence scope/i)).toBeTruthy();
+    expect(requests).toHaveLength(0);
+  });
+});
+
+function buildSyntheticPlotOutput(
+  input: PlotQueryInput,
+  namedCarriers: readonly { key: string; label: string }[],
+): PlotQueryOutput {
+  const buckets = [
+    {
+      key: "2026-03",
+      label: "Mar 2026",
+      start: input.dateFrom,
+      end: input.dateTo,
+      isPartial: false,
+    },
+  ];
+  const series = input.series.flatMap((req, idx) => {
+    const requestId = req.seriesKey ?? `s${idx}`;
+    const isTiming =
+      req.metric.includes("_days") || req.metric.includes("_hours");
+    const unit = req.metric.includes("_hours")
+      ? ("hours" as const)
+      : isTiming
+        ? ("days" as const)
+        : ("count" as const);
+    const baseSeries = {
+      requestId,
+      metric: req.metric,
+      unit,
+      missingPolicy: isTiming ? ("gap" as const) : ("zero" as const),
+      aggregation: isTiming ? ("p50" as const) : ("count" as const),
+      role: "named" as const,
+      additive: !isTiming,
+      countNoun: ["shipment", "shipments"] as [string, string],
+      semanticTone: null,
+      emoji: null,
+      compareValues: null,
+      compareTotal: null,
+      drill: null,
+    };
+    if (req.groupBy === "carrier") {
+      return namedCarriers.map((carrier, rank) => ({
+        ...baseSeries,
+        id: `${requestId}:${carrier.key}`,
+        label: carrier.label,
+        rank,
+        breakdownKey: carrier.key,
+        breakdownLabel: carrier.label,
+        values: [isTiming ? 4 : 3],
+        total: isTiming ? 4 : 3,
+        count: 3,
+        meta: isTiming
+          ? { sampleCounts: [3], eligibleCounts: [3], exclusions: [] }
+          : undefined,
+      }));
+    }
+    return [
+      {
+        ...baseSeries,
+        id: requestId,
+        label: req.metric,
+        rank: 0,
+        breakdownKey: null,
+        breakdownLabel: null,
+        values: [namedCarriers.length > 0 ? 4 : null],
+        total: namedCarriers.length > 0 ? 4 : null,
+        count: namedCarriers.length > 0 ? 3 : 0,
+        meta: isTiming
+          ? {
+              sampleCounts: [namedCarriers.length > 0 ? 3 : 0],
+              eligibleCounts: [namedCarriers.length > 0 ? 3 : 0],
+              exclusions: [],
+            }
+          : undefined,
+      },
+    ];
+  });
+  return {
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
+    granularity: input.granularity,
+    compare: input.compare,
+    compareRange: null,
+    buckets,
+    warnings: [],
+    series,
+  };
+}
+
+describe("ShipmentsInsights Other complement proof", () => {
+  let restoreDispatch: (() => void) | null = null;
+  let disposeHarness: (() => void) | null = null;
+
+  afterEach(() => {
+    restoreDispatch?.();
+    restoreDispatch = null;
+    disposeHarness?.();
+    disposeHarness = null;
+  });
+
+  it("defers plot.shipmentRows and Explore handoff for a saved Other URL until ranking proves exclusions", async () => {
+    const carrierA = testShortcode("vendor", "VND-TOP1");
+    const carrierB = testShortcode("vendor", "VND-TOP2");
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const pendingPlotResolvers: Array<() => void> = [];
+
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        const typed = input as PlotQueryInput;
+        await new Promise<void>((resolve) => {
+          pendingPlotResolvers.push(resolve);
+        });
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(typed, [
+            { key: carrierA, label: "Carrier One" },
+            { key: carrierB, label: "Carrier Two" },
+          ]),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        const typed = input as PlotShipmentRowsInput;
+        rowRequests.push(typed);
+        return { ok: true, data: buildSyntheticRowsOutput(typed) };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    const Wrapper = harness.wrapper;
+    render(
+      <Wrapper>
+        <ShipmentsInsights
+          search={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: OTHER_CARRIER_KEY,
+          }}
+          onSearchChange={() => {}}
+        />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(pendingPlotResolvers.length).toBeGreaterThanOrEqual(2);
+    });
+    // Before ranking settles: no unproven plot.shipmentRows call, no Explore link offered.
+    expect(rowRequests).toHaveLength(0);
+    expect(screen.queryByRole("link", { name: /Open in Explore/i })).toBeNull();
+
+    // Resolve ranking queries -> complement is now proven.
+    for (const resolve of pendingPlotResolvers.splice(0)) {
+      resolve();
+    }
+
+    await waitFor(() => {
+      expect(rowRequests).toHaveLength(1);
+    });
+    expect(rowRequests[0]?.carrier).toBe(OTHER_CARRIER_KEY);
+    expect(rowRequests[0]?.excludeCarriers).toEqual([carrierA, carrierB]);
+
+    const exploreLink = await screen.findByRole("link", {
+      name: /Open in Explore/i,
+    });
+    const href = exploreLink.getAttribute("href") ?? "";
+    const shippingRowsParam = new URL(
+      href,
+      "https://example.test",
+    ).searchParams.get("shippingRows");
+    expect(shippingRowsParam).toBeTruthy();
+    const routerUnwrapped =
+      typeof JSON.parse(shippingRowsParam!) === "string"
+        ? (JSON.parse(shippingRowsParam!) as string)
+        : shippingRowsParam!;
+    const decoded = parseShippingRowsParam(routerUnwrapped);
+    expect(decoded?.carrier).toBe(OTHER_CARRIER_KEY);
+    expect(decoded?.excludeCarriers).toEqual([carrierA, carrierB]);
+  });
+
+  it("renders a clean empty state without querying plot.shipmentRows for a saved Other URL in an empty window", async () => {
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(input as PlotQueryInput, []),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        rowRequests.push(input as PlotShipmentRowsInput);
+        return {
+          ok: true,
+          data: buildSyntheticRowsOutput(input as PlotShipmentRowsInput),
+        };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    const Wrapper = harness.wrapper;
+    render(
+      <Wrapper>
+        <ShipmentsInsights
+          search={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: OTHER_CARRIER_KEY,
+          }}
+          onSearchChange={() => {}}
+        />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /No contributing shipments match the current selection/i,
+        ),
+      ).toBeTruthy();
+    });
+    expect(rowRequests).toHaveLength(0);
+
+    const exploreLink = screen.getByRole("link", {
+      name: /Open in Explore/i,
+    });
+    const href = exploreLink.getAttribute("href") ?? "";
+    expect(
+      new URL(href, "https://example.test").searchParams.get("shippingRows"),
+    ).toBeNull();
+  });
+
+  it("fails closed without querying plot.shipmentRows or offering Explore when ranking fails on a saved Other URL", async () => {
+    const rowRequests: PlotShipmentRowsInput[] = [];
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        return {
+          ok: false,
+          error: {
+            code: "INTERNAL",
+            message: "Ranking unavailable",
+            status: 500,
+            retryable: false,
+          },
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        rowRequests.push(input as PlotShipmentRowsInput);
+        return {
+          ok: true,
+          data: buildSyntheticRowsOutput(input as PlotShipmentRowsInput),
+        };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    const Wrapper = harness.wrapper;
+    render(
+      <Wrapper>
+        <ShipmentsInsights
+          search={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: OTHER_CARRIER_KEY,
+          }}
+          onSearchChange={() => {}}
+        />
+      </Wrapper>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(/Ranking unavailable/i).length,
+      ).toBeGreaterThan(0);
+    });
+    expect(rowRequests).toHaveLength(0);
+    expect(screen.queryByRole("link", { name: /Open in Explore/i })).toBeNull();
   });
 });

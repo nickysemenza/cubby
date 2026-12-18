@@ -1094,4 +1094,65 @@ describe("evaluateShipmentTiming — acceptance fixtures", () => {
     expect(drill.p50).toBe(chartP50?.total);
     expect(drill.p90).toBe(chartP90?.total);
   });
+
+  it("rejects unproven Other carrier complement inputs in buildPlotShipmentRowsOutput", () => {
+    const facts = [
+      evaluateShipmentTiming(
+        makeShipment({
+          id: "s-1",
+          carrierKey: "VND-A",
+          carrierLabel: "Carrier A",
+          carrierShortcode: "VND-A",
+          purchaseDate: "2026-04-01",
+          observations: [
+            makeObs("d1", "delivered", { kind: "day", value: "2026-04-04" }),
+          ],
+        }),
+      ),
+    ];
+
+    expect(() =>
+      buildPlotShipmentRowsOutput(facts, {
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        basis: "order",
+        carrier: OTHER_BUCKET,
+        inclusion: "all",
+        sortBy: "date",
+        sortDir: "desc",
+        page: 1,
+        pageSize: 25,
+      }),
+    ).toThrow(/excludeCarriers/i);
+
+    expect(() =>
+      buildPlotShipmentRowsOutput(facts, {
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        basis: "order",
+        carrier: OTHER_BUCKET,
+        excludeCarriers: [],
+        inclusion: "all",
+        sortBy: "date",
+        sortDir: "desc",
+        page: 1,
+        pageSize: 25,
+      }),
+    ).toThrow(/excludeCarriers/i);
+
+    expect(() =>
+      buildPlotShipmentRowsOutput(facts, {
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        basis: "order",
+        carrier: "VND-A",
+        excludeCarriers: ["VND-B"],
+        inclusion: "all",
+        sortBy: "date",
+        sortDir: "desc",
+        page: 1,
+        pageSize: 25,
+      }),
+    ).toThrow(/excludeCarriers/i);
+  });
 });

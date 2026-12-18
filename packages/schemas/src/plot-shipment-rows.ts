@@ -20,23 +20,64 @@ const shipmentTimingExclusionReasonSchema = z.enum([
   "negative_duration",
 ]);
 
-export const plotShipmentRowsInputSchema = z.object({
-  dateFrom: plainDate,
-  dateTo: plainDate,
-  basis: shipmentTimingBasisSchema.default("order"),
-  /** Carrier vendor shortcode, "__unknown_carrier__", or "__other__" (with excludeCarriers). */
-  carrier: z.string().min(1).max(64).optional(),
-  /** Named carrier shortcodes excluded when drilling into "__other__". */
-  excludeCarriers: z.array(z.string().min(1).max(64)).max(20).optional(),
-  inclusion: z.enum(["all", "eligible", "excluded"]).default("all"),
-  exclusionReason: shipmentTimingExclusionReasonSchema.optional(),
-  sortBy: z
-    .enum(["date", "elapsed", "carrier", "merchant", "status"])
-    .default("date"),
-  sortDir: z.enum(["asc", "desc"]).default("desc"),
-  page: z.number().int().min(1).default(1),
-  pageSize: z.number().int().min(1).max(100).default(25),
-});
+const OTHER_CARRIER_BUCKET = "__other__";
+const UNKNOWN_CARRIER_BUCKET = "__unknown_carrier__";
+
+export const plotShipmentRowsInputSchema = z
+  .object({
+    dateFrom: plainDate,
+    dateTo: plainDate,
+    basis: shipmentTimingBasisSchema.default("order"),
+    /** Carrier vendor shortcode, "__unknown_carrier__", or "__other__" (with excludeCarriers). */
+    carrier: z.string().min(1).max(64).optional(),
+    /** Named carrier shortcodes excluded when drilling into "__other__". */
+    excludeCarriers: z.array(z.string().min(1).max(64)).max(20).optional(),
+    inclusion: z.enum(["all", "eligible", "excluded"]).default("all"),
+    exclusionReason: shipmentTimingExclusionReasonSchema.optional(),
+    sortBy: z
+      .enum(["date", "elapsed", "carrier", "merchant", "status"])
+      .default("date"),
+    sortDir: z.enum(["asc", "desc"]).default("desc"),
+    page: z.number().int().min(1).default(1),
+    pageSize: z.number().int().min(1).max(100).default(25),
+  })
+  .superRefine((input, ctx) => {
+    const excluded = input.excludeCarriers;
+    if (input.carrier === OTHER_CARRIER_BUCKET) {
+      if (!excluded || excluded.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["excludeCarriers"],
+          message:
+            "excludeCarriers is required to prove Other carrier complement membership.",
+        });
+        return;
+      }
+      excluded.forEach((key, index) => {
+        if (
+          key.trim().length === 0 ||
+          key === OTHER_CARRIER_BUCKET ||
+          key === UNKNOWN_CARRIER_BUCKET
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["excludeCarriers", index],
+            message:
+              "excludeCarriers must contain named carrier keys, not synthetic buckets.",
+          });
+        }
+      });
+      return;
+    }
+
+    if (excluded && excluded.length > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["excludeCarriers"],
+        message: 'excludeCarriers is only valid when carrier is "__other__".',
+      });
+    }
+  });
 export type PlotShipmentRowsInput = z.infer<typeof plotShipmentRowsInputSchema>;
 
 const plotShipmentRowSchema = z.object({

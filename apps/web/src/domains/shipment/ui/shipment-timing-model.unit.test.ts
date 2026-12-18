@@ -2,17 +2,21 @@ import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
   PLOT_METRICS,
   PLOT_PRESETS,
+  plotShipmentRowsInputSchema,
+  plotShipmentRowsOutputSchema,
   type PlotQueryOutput,
   type PlotSeriesOut,
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { MCP_ACTION_OVERRIDES } from "~/contracts/mcp-tools";
 import { parseExploreSearch } from "~/domains/plot/ui/explore-link";
 import { exploreSearchSchema } from "~/domains/plot/ui/explore-search";
 
 import {
   type CarrierTimingStats,
+  buildEmptyShipmentRowsOutput,
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
   buildShipmentsInsightsSearchFromRowsInput,
@@ -34,6 +38,7 @@ import {
   OTHER_CARRIER_KEY,
   OTHER_DELIVERY_CARRIER_KEY,
   parseShippingRowsParam,
+  resolveOtherComplementState,
   resolveOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
@@ -1111,6 +1116,56 @@ describe("shipment-timing-model", () => {
           dateTo: "2026-04-30",
           basis: "order",
           carrier: OTHER_CARRIER_KEY,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: OTHER_CARRIER_KEY,
+          excludeCarriers: [],
+        }),
+      ),
+    ).toBeNull();
+    const unprovenOtherInput = buildShipmentRowsQueryInput({
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      carrier: OTHER_CARRIER_KEY,
+      inclusion: "all",
+      exclusionReason: null,
+      sortBy: "date",
+      sortDir: "desc",
+      page: 1,
+      pageSize: 20,
+    });
+    expect(encodeShippingRowsInput(unprovenOtherInput)).toBeUndefined();
+    expect(
+      buildShippingExploreSearch({
+        from: "2026-04-01",
+        to: "2026-04-30",
+        granularity: "week",
+        isAllTime: false,
+        timingSpec: SHIPMENT_TIMING_VIEWS.order,
+        breakdownMode: "amount",
+        appliedCarrier: OTHER_CARRIER_KEY,
+        appliedCarrierLabel: "Other carriers",
+        appliedDeliveryRange: null,
+        appliedActivityRange: null,
+        rowsInput: unprovenOtherInput,
+      }).shippingRows,
+    ).toBeUndefined();
+
+    expect(
+      parseShippingRowsParam(
+        JSON.stringify({
+          dateFrom: "2026-04-01",
+          dateTo: "2026-04-30",
+          basis: "order",
+          carrier: OTHER_CARRIER_KEY,
           excludeCarriers: ["PrivateName"],
         }),
       ),
@@ -1162,6 +1217,181 @@ describe("shipment-timing-model", () => {
       exclusion: "label_only",
       sortBy: "elapsed",
       sortDir: "asc",
+      page: 2,
+    });
+  });
+
+  it("resolves Other complement proof states across loading, proven, expected-empty, and error", () => {
+    const carrierA = testShortcode("vendor", "VND-AAA");
+
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: null,
+        excludeCarriers: [],
+        timingSettled: false,
+        volumeSettled: false,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "not_applicable" });
+
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [],
+        timingSettled: false,
+        volumeSettled: false,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "pending" });
+
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA],
+        timingSettled: true,
+        volumeSettled: false,
+        timingHasOther: true,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "proven", excludeCarriers: [carrierA] });
+
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [],
+        timingSettled: true,
+        volumeSettled: true,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "expected_empty" });
+
+    const timingErr = new Error("timing failed");
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [],
+        timingSettled: false,
+        volumeSettled: true,
+        timingHasOther: false,
+        timingError: timingErr,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "error", error: timingErr });
+
+    const emptyOutput = buildEmptyShipmentRowsOutput({
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      page: 1,
+      pageSize: 20,
+    });
+    expect(plotShipmentRowsOutputSchema.parse(emptyOutput)).toEqual(
+      emptyOutput,
+    );
+  });
+
+  it("fails closed on unproven Other in plot.shipmentRows schema and direct MCP inputs without blocking valid states", () => {
+    const carrierA = testShortcode("vendor", "VND-AAA");
+    const carrierB = testShortcode("vendor", "VND-BBB");
+    const mcpOverride = MCP_ACTION_OVERRIDES["plot.shipmentRows"];
+    const runMcpInput = (raw: Record<string, unknown>) => {
+      const parsed = mcpOverride.input!.parse(raw);
+      return mcpOverride.mapInput!(parsed);
+    };
+
+    // Unproven Other inputs must fail closed in both schema and MCP mapInput
+    expect(
+      plotShipmentRowsInputSchema.safeParse({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: OTHER_CARRIER_KEY,
+      }).success,
+    ).toBe(false);
+    expect(() =>
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: OTHER_CARRIER_KEY,
+      }),
+    ).toThrow(/excludeCarriers/i);
+    expect(() =>
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [],
+      }),
+    ).toThrow(/excludeCarriers/i);
+    expect(() =>
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [UNKNOWN_CARRIER_KEY],
+      }),
+    ).toThrow(/excludeCarriers/i);
+    expect(() =>
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: UNKNOWN_CARRIER_KEY,
+        excludeCarriers: [carrierA],
+      }),
+    ).toThrow(/excludeCarriers/i);
+
+    // Valid MCP states remain accepted
+    expect(
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+      }),
+    ).toMatchObject({
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      basis: "order",
+      page: 1,
+    });
+    expect(
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: UNKNOWN_CARRIER_KEY,
+        pageIndex: 2,
+      }),
+    ).toMatchObject({
+      carrier: UNKNOWN_CARRIER_KEY,
+      page: 3,
+    });
+    expect(
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: carrierA,
+        exclusionReason: "label_only",
+      }),
+    ).toMatchObject({
+      carrier: carrierA,
+      exclusionReason: "label_only",
+      page: 1,
+    });
+    expect(
+      runMcpInput({
+        dateFrom: "2026-04-01",
+        dateTo: "2026-04-30",
+        carrier: OTHER_CARRIER_KEY,
+        excludeCarriers: [carrierA, carrierB],
+        pageIndex: 1,
+      }),
+    ).toMatchObject({
+      carrier: OTHER_CARRIER_KEY,
+      excludeCarriers: [carrierA, carrierB],
       page: 2,
     });
   });

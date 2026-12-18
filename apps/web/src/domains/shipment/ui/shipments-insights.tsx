@@ -2,6 +2,7 @@ import type {
   PlotBucket,
   PlotGranularity,
   PlotQueryOutput,
+  PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -45,6 +46,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  buildEmptyShipmentRowsOutput,
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
   buildShippingExploreSearch,
@@ -59,6 +61,7 @@ import {
   isOtherCarrierKey,
   isUnknownCarrierKey,
   OTHER_CARRIER_KEY,
+  resolveOtherComplementState,
   resolveOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEW_ORDER,
   SHIPMENT_TIMING_VIEWS,
@@ -146,12 +149,14 @@ function HighlightFilterBar({
   highlightedCarrierLabel,
   highlightedBucket,
   compatibility,
+  canApply,
   onApply,
   onClear,
 }: {
   highlightedCarrierLabel: string | null;
   highlightedBucket: HighlightedBucket | null;
   compatibility: ReportFilterCompatibility;
+  canApply: boolean;
   onApply: () => void;
   onClear: () => void;
 }) {
@@ -194,7 +199,13 @@ function HighlightFilterBar({
           ) : null}
         </Stack>
         <Row gap="xs" align="center">
-          <Button type="button" size="xs" variant="default" onClick={onApply}>
+          <Button
+            type="button"
+            size="xs"
+            variant="default"
+            disabled={!canApply}
+            onClick={onApply}
+          >
             Filter report
           </Button>
           <Button type="button" size="xs" variant="ghost" onClick={onClear}>
@@ -862,17 +873,22 @@ function resolveInsightsQueryScopes(
 function mergeHighlightIntoSearch(params: {
   prev: ShipmentsInsightsSearch;
   highlightedCarrier: string | null;
+  canApplyOtherCarrier: boolean;
   highlightedBucket: HighlightedBucket | null;
   deliveryBounds: { from: string; to: string };
   activityBounds: { from: string; to: string };
 }): ShipmentsInsightsSearch {
   const next: ShipmentsInsightsSearch = { ...params.prev, page: 1 };
   if (params.highlightedCarrier) {
-    next.carrier = isUnknownCarrierKey(params.highlightedCarrier)
-      ? UNKNOWN_CARRIER_KEY
-      : isOtherCarrierKey(params.highlightedCarrier)
-        ? OTHER_CARRIER_KEY
-        : params.highlightedCarrier;
+    if (isUnknownCarrierKey(params.highlightedCarrier)) {
+      next.carrier = UNKNOWN_CARRIER_KEY;
+    } else if (isOtherCarrierKey(params.highlightedCarrier)) {
+      if (params.canApplyOtherCarrier) {
+        next.carrier = OTHER_CARRIER_KEY;
+      }
+    } else {
+      next.carrier = params.highlightedCarrier;
+    }
   }
   if (params.highlightedBucket?.dateBasis === "delivery") {
     const clamped = clampDateRangeToBounds(
@@ -911,7 +927,85 @@ interface ShipmentsInsightsProps {
   ) => void;
 }
 
-function ShipmentsInsights({
+function resolveShipmentRowsQueryOptions(params: {
+  enabled: boolean;
+  rowsInput: ReturnType<typeof buildShipmentRowsQueryInput>;
+  dateFrom: string;
+  dateTo: string;
+  basis: ShipmentTimingViewId;
+  page: number;
+  pageSize: number;
+}) {
+  if (params.enabled) {
+    return plot.shipmentRows.queryOptions(params.rowsInput);
+  }
+  return {
+    queryKey: [
+      "plot.shipmentRows",
+      "unproven-other",
+      params.dateFrom,
+      params.dateTo,
+      params.basis,
+    ] as const,
+    queryFn: async (): Promise<PlotShipmentRowsOutput> =>
+      buildEmptyShipmentRowsOutput({
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        basis: params.basis,
+        page: params.page,
+        pageSize: params.pageSize,
+      }),
+  };
+}
+
+function resolveShipmentRowsViewState(params: {
+  otherComplement: ReturnType<typeof resolveOtherComplementState>;
+  rowsQueryEnabled: boolean;
+  rowsQueryData: PlotShipmentRowsOutput | undefined;
+  rowsQueryError: unknown;
+  rowsQueryLoading: boolean;
+  rowsQueryPlaceholder: boolean;
+  rowsQueryFetching: boolean;
+  timingView: ShipmentTimingViewId;
+  emptyRowsData: PlotShipmentRowsOutput;
+}) {
+  const { otherComplement, rowsQueryEnabled } = params;
+  const matchedRowsData =
+    otherComplement.status === "expected_empty"
+      ? params.emptyRowsData
+      : rowsQueryEnabled && params.rowsQueryData?.basis === params.timingView
+        ? params.rowsQueryData
+        : undefined;
+  const rowsError =
+    otherComplement.status === "error"
+      ? otherComplement.error
+      : rowsQueryEnabled
+        ? params.rowsQueryError
+        : undefined;
+  const rowsIsLoading =
+    otherComplement.status === "pending" ||
+    (rowsQueryEnabled && (params.rowsQueryLoading || !matchedRowsData));
+  const rowsIsUpdating = Boolean(
+    rowsQueryEnabled &&
+    matchedRowsData &&
+    (params.rowsQueryPlaceholder || params.rowsQueryFetching),
+  );
+  return { matchedRowsData, rowsError, rowsIsLoading, rowsIsUpdating };
+}
+
+function buildCarrierLogoMap(
+  rows: readonly { carrierId: string | null; carrierLogoUrl: string | null }[],
+): Map<string, string | null> {
+  const map = new Map<string, string | null>();
+  for (const row of rows) {
+    if (row.carrierId && row.carrierLogoUrl) {
+      map.set(row.carrierId, row.carrierLogoUrl);
+    }
+  }
+  return map;
+}
+
+export function ShipmentsInsights({
   search: controlledSearch,
   onSearchChange,
 }: ShipmentsInsightsProps = {}) {
@@ -1185,15 +1279,27 @@ function ShipmentsInsights({
       resolveOtherExcludeCarriers(timingSummary.byCarrier, rankedCarriers.rows),
     [timingSummary.byCarrier, rankedCarriers.rows],
   );
+  const otherComplement = resolveOtherComplementState({
+    appliedCarrier,
+    excludeCarriers: otherExcludeCarriers,
+    timingSettled: Boolean(matchedTimingData && !timingQuery.isPlaceholderData),
+    volumeSettled: Boolean(
+      carrierVolumeQuery.data && !carrierVolumeQuery.isPlaceholderData,
+    ),
+    timingHasOther: timingSummary.byCarrier.has(OTHER_CARRIER_KEY),
+    timingError: timingQuery.error,
+    volumeError: carrierVolumeQuery.error,
+  });
 
   const rowsInput = buildShipmentRowsQueryInput({
     dateFrom: displayedDeliveryFrom,
     dateTo: displayedDeliveryTo,
     basis: timingView,
     carrier: appliedCarrier,
-    excludeCarriers: isOtherCarrierKey(appliedCarrier)
-      ? otherExcludeCarriers
-      : undefined,
+    excludeCarriers:
+      otherComplement.status === "proven"
+        ? otherComplement.excludeCarriers
+        : undefined,
     inclusion,
     exclusionReason: exclusionFilter,
     sortBy,
@@ -1202,26 +1308,49 @@ function ShipmentsInsights({
     pageSize: ROWS_PAGE_SIZE,
   });
 
+  const rowsQueryEnabled =
+    otherComplement.status === "not_applicable" ||
+    otherComplement.status === "proven";
+
+  const rowsQueryOptions = resolveShipmentRowsQueryOptions({
+    enabled: rowsQueryEnabled,
+    rowsInput,
+    dateFrom: displayedDeliveryFrom,
+    dateTo: displayedDeliveryTo,
+    basis: timingView,
+    page,
+    pageSize: ROWS_PAGE_SIZE,
+  });
+
   const rowsQuery = useQuery({
-    ...plot.shipmentRows.queryOptions(rowsInput),
+    ...rowsQueryOptions,
+    enabled: rowsQueryEnabled,
     placeholderData: (prev) => prev,
   });
 
-  const matchedRowsData =
-    rowsQuery.data?.basis === timingView ? rowsQuery.data : undefined;
-  const rowsIsUpdating = Boolean(
-    matchedRowsData && (rowsQuery.isPlaceholderData || rowsQuery.isFetching),
-  );
+  const emptyRowsData = buildEmptyShipmentRowsOutput({
+    dateFrom: displayedDeliveryFrom,
+    dateTo: displayedDeliveryTo,
+    basis: timingView,
+    page,
+    pageSize: ROWS_PAGE_SIZE,
+  });
 
-  const carrierLogosByKey = useMemo(() => {
-    const map = new Map<string, string | null>();
-    for (const row of matchedRowsData?.rows ?? []) {
-      if (row.carrierId && row.carrierLogoUrl) {
-        map.set(row.carrierId, row.carrierLogoUrl);
-      }
-    }
-    return map;
-  }, [matchedRowsData]);
+  const { matchedRowsData, rowsError, rowsIsLoading, rowsIsUpdating } =
+    resolveShipmentRowsViewState({
+      otherComplement,
+      rowsQueryEnabled,
+      rowsQueryData: rowsQuery.data,
+      rowsQueryError: rowsQuery.error,
+      rowsQueryLoading: rowsQuery.isLoading,
+      rowsQueryPlaceholder: rowsQuery.isPlaceholderData,
+      rowsQueryFetching: rowsQuery.isFetching,
+      timingView,
+      emptyRowsData,
+    });
+
+  const resolvedRows = matchedRowsData?.rows ?? [];
+  const carrierLogosByKey = buildCarrierLogoMap(resolvedRows);
 
   const timingScale = useMemo(
     () =>
@@ -1245,16 +1374,15 @@ function ShipmentsInsights({
     [timingTrendData, volumeQuery.data],
   );
 
-  const matchedRows = matchedRowsData?.rows ?? [];
   const highlightedCarrierLabel = resolveCarrierDisplayLabel(
     highlightedCarrier,
     rankedCarriers.rows,
-    matchedRows,
+    resolvedRows,
   );
   const appliedCarrierLabel = resolveCarrierDisplayLabel(
     appliedCarrier,
     rankedCarriers.rows,
-    matchedRows,
+    resolvedRows,
   );
 
   const highlightCompatibility = useMemo(
@@ -1272,11 +1400,18 @@ function ShipmentsInsights({
     hasActivityFilter: Boolean(clampedAppliedActivityRange),
   });
 
+  const canApplyHighlightedOther =
+    !isOtherCarrierKey(highlightedCarrier) || otherExcludeCarriers.length > 0;
+  const canApplyHighlightedFilter =
+    canApplyHighlightedOther || Boolean(highlightedBucket);
+
   const applyHighlightedFilters = () => {
+    if (!canApplyHighlightedFilter) return;
     commitSearch((prev) =>
       mergeHighlightIntoSearch({
         prev,
         highlightedCarrier,
+        canApplyOtherCarrier: otherExcludeCarriers.length > 0,
         highlightedBucket,
         deliveryBounds: {
           from: displayedDeliveryFrom,
@@ -1319,19 +1454,23 @@ function ShipmentsInsights({
     }
   };
 
-  const exploreSearch = buildShippingExploreSearch({
-    from: analyticsWindow.storedFrom,
-    to: isAllTime ? undefined : dateTo,
-    granularity,
-    isAllTime,
-    timingSpec,
-    breakdownMode,
-    appliedCarrier,
-    appliedCarrierLabel,
-    appliedDeliveryRange: clampedAppliedDeliveryRange,
-    appliedActivityRange: clampedAppliedActivityRange,
-    rowsInput,
-  });
+  const exploreSearch =
+    otherComplement.status === "pending" || otherComplement.status === "error"
+      ? undefined
+      : buildShippingExploreSearch({
+          from: analyticsWindow.storedFrom,
+          to: isAllTime ? undefined : dateTo,
+          granularity,
+          isAllTime,
+          timingSpec,
+          breakdownMode,
+          appliedCarrier,
+          appliedCarrierLabel,
+          appliedDeliveryRange: clampedAppliedDeliveryRange,
+          appliedActivityRange: clampedAppliedActivityRange,
+          rowsInput:
+            otherComplement.status === "expected_empty" ? undefined : rowsInput,
+        });
 
   const inspectVolume = (target: PlotInspectTarget) =>
     volumeQuery.data && evidence.inspect(target, volumeQuery.data);
@@ -1432,6 +1571,7 @@ function ShipmentsInsights({
             highlightedCarrierLabel={highlightedCarrierLabel}
             highlightedBucket={highlightedBucket}
             compatibility={highlightCompatibility}
+            canApply={canApplyHighlightedFilter}
             onApply={applyHighlightedFilters}
             onClear={clearHighlight}
           />
@@ -1585,8 +1725,8 @@ function ShipmentsInsights({
             dateFrom={displayedDeliveryFrom}
             dateTo={displayedDeliveryTo}
             rowsData={matchedRowsData}
-            error={rowsQuery.error}
-            isLoading={rowsQuery.isLoading || !matchedRowsData}
+            error={rowsError}
+            isLoading={rowsIsLoading}
             isUpdating={rowsIsUpdating}
             inclusion={inclusion}
             onInclusionChange={(nextInclusion) =>

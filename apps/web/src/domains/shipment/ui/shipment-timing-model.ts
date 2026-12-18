@@ -10,6 +10,7 @@ import {
   type PlotQueryOutput,
   type PlotSeriesOut,
   type PlotShipmentRowsInput,
+  type PlotShipmentRowsOutput,
   type PlotUnit,
 } from "@cubby/schemas/plot";
 
@@ -757,6 +758,95 @@ export function resolveOtherExcludeCarriers(
   return excluded;
 }
 
+export type OtherComplementResolution =
+  | { status: "not_applicable" }
+  | { status: "pending" }
+  | { status: "proven"; excludeCarriers: string[] }
+  | { status: "expected_empty" }
+  | { status: "error"; error: unknown };
+
+/**
+ * Determine whether an applied `Other` carrier filter has a proven named
+ * exclusion complement for the current window before issuing `plot.shipmentRows`
+ * or offering a `shippingRows` handoff to Explore.
+ */
+export function resolveOtherComplementState(params: {
+  appliedCarrier: string | null;
+  excludeCarriers: readonly string[];
+  timingSettled: boolean;
+  volumeSettled: boolean;
+  timingHasOther: boolean;
+  timingError: unknown;
+  volumeError: unknown;
+}): OtherComplementResolution {
+  if (!isOtherCarrierKey(params.appliedCarrier)) {
+    return { status: "not_applicable" };
+  }
+
+  if (params.timingError) {
+    return { status: "error", error: params.timingError };
+  }
+
+  // When delivery timing itself folds into Other, use fresh timing siblings as
+  // soon as timing settles so exclusions match the delivery cohort.
+  if (params.timingSettled && params.timingHasOther) {
+    if (params.excludeCarriers.length > 0) {
+      return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
+    }
+    return {
+      status: "error",
+      error: new Error(
+        "Cannot prove Other carrier complement without named sibling carriers.",
+      ),
+    };
+  }
+
+  const volumeDone = params.volumeSettled || Boolean(params.volumeError);
+  if (!params.timingSettled || !volumeDone) {
+    return { status: "pending" };
+  }
+
+  if (params.excludeCarriers.length > 0) {
+    return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
+  }
+
+  if (params.volumeError) {
+    return { status: "error", error: params.volumeError };
+  }
+
+  // Both ranking queries settled cleanly with zero named carriers: Other
+  // (named carriers only) is provably empty without issuing an unproven query.
+  return { status: "expected_empty" };
+}
+
+/** Deterministic empty `plot.shipmentRows` payload for a provably empty Other cohort. */
+export function buildEmptyShipmentRowsOutput(params: {
+  dateFrom: string;
+  dateTo: string;
+  basis: ShipmentTimingViewId;
+  page: number;
+  pageSize: number;
+}): PlotShipmentRowsOutput {
+  return {
+    basis: params.basis,
+    unit: params.basis === "carrier" ? "hours" : "days",
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    totalCohort: 0,
+    eligibleCount: 0,
+    excludedCount: 0,
+    undatedDeliveryCount: 0,
+    legacyTimeBasisCount: 0,
+    p50: null,
+    p90: null,
+    exclusions: [],
+    filteredTotal: 0,
+    page: Math.max(1, params.page),
+    pageSize: params.pageSize,
+    rows: [],
+  };
+}
+
 /** Build the exact server input for `plot.shipmentRows`. */
 export function buildShipmentRowsQueryInput(params: {
   dateFrom: string;
@@ -963,6 +1053,12 @@ function validateShippingRowsInput(raw: unknown): PlotShipmentRowsInput | null {
       data.carrier === OTHER_CARRIER_KEY ||
       isNamedCarrierKey(data.carrier);
     if (!validCarrier) return null;
+  }
+
+  if (data.carrier === OTHER_CARRIER_KEY) {
+    if (!data.excludeCarriers || data.excludeCarriers.length === 0) {
+      return null;
+    }
   }
 
   if (data.excludeCarriers !== undefined) {

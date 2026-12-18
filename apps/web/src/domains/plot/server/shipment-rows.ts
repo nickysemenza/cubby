@@ -1,7 +1,8 @@
-import type {
-  PlotShipmentRow,
-  PlotShipmentRowsInput,
-  PlotShipmentRowsOutput,
+import {
+  plotShipmentRowsInputSchema,
+  type PlotShipmentRow,
+  type PlotShipmentRowsInput,
+  type PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
 import {
   shipmentEventKind,
@@ -50,8 +51,9 @@ import { round2 } from "./types";
  */
 export function buildPlotShipmentRowsOutput(
   facts: readonly EvaluatedShipmentTiming[],
-  input: PlotShipmentRowsInput,
+  rawInput: PlotShipmentRowsInput,
 ): PlotShipmentRowsOutput {
+  const input = plotShipmentRowsInputSchema.parse(rawInput);
   const excludeSet = new Set(input.excludeCarriers ?? []);
   const matchingCohort: EvaluatedShipmentTiming[] = [];
   let undatedDeliveryCount = 0;
@@ -406,8 +408,9 @@ export async function queryShipmentTimingFacts(
 
 export async function executePlotShipmentRows(
   context: AuthenticatedOperationContext,
-  input: PlotShipmentRowsInput,
+  rawInput: PlotShipmentRowsInput,
 ): Promise<PlotShipmentRowsOutput> {
+  const input = plotShipmentRowsInputSchema.parse(rawInput);
   const facts = await queryShipmentTimingFacts(
     context.db,
     input.dateFrom,
