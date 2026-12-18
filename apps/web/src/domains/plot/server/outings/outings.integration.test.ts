@@ -85,7 +85,7 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       }),
       insertFieldsFixture(ctx.db, "place", {
         name: "Synthetic Meadow Grounds",
-        kind: "festival_grounds",
+        kind: "venue",
         city: "Portland",
         region: "OR",
         country: "US",
@@ -200,7 +200,6 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
         ledgerPartyId: memberA.id,
         tier: "ga",
         rating: "7.5",
-        historicalTicketPriceCents: 4500,
       },
     ]);
 
@@ -499,11 +498,10 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
     }
 
     // 2. Cross-check worth_it against canonical loadOutingTicketCosts
-    const canonicalCosts = await loadOutingTicketCosts(
-      ctx.db,
-      [festival.id, historicalShow.id],
-      new Map([[`${historicalShow.id}:${memberA.id}`, 4500]]),
-    );
+    const canonicalCosts = await loadOutingTicketCosts(ctx.db, [
+      festival.id,
+      historicalShow.id,
+    ]);
     const worthItOut = await executePlotOutings(
       opContext,
       plotOutingsInputSchema.parse({
@@ -521,9 +519,9 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       `${festival.id}:${memberA.id}`,
     );
     // 3000 + 300 allocated fee = 3300 split 1:1 = 1650 (future 5000 excluded; ambiguous locker 1200 has no beneficiary)
-    expect(canonicalFestCost?.confirmedTicketPriceCents).toBe(1650);
+    expect(canonicalFestCost?.effectiveTicketPriceCents).toBe(1650);
     expect(festWorthIt?.ticketCostCents).toBe(
-      canonicalFestCost?.confirmedTicketPriceCents,
+      canonicalFestCost?.effectiveTicketPriceCents,
     );
     expect(festWorthIt?.ticketPriceSource).toBe("expense");
 
@@ -531,8 +529,8 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
       (r) =>
         r.outing.id === parseShortcodeFor("outing", historicalShow.shortcode),
     );
-    expect(histWorthIt?.ticketCostCents).toBe(4500);
-    expect(histWorthIt?.ticketPriceSource).toBe("historical");
+    expect(histWorthIt?.ticketCostCents).toBeNull();
+    expect(histWorthIt?.ticketPriceSource).toBe("none");
 
     // 3. Cross-check entertainment_spending: canonical adjustment allocation,
     // project-linked contribution shares, no future spend, explicit ambiguous bucket, late import
@@ -608,5 +606,166 @@ describe("executePlotOutings PG regression parity with #5428 canonical helpers",
     );
     expect(clubVenue?.visitCount).toBe(1);
     expect(clubVenue?.setCount).toBe(0);
+  });
+
+  it("inherits Purchase.defaultOutingId and nets outing-linked reimbursements in worth_it and entertainment_spending", async () => {
+    const [memberA, memberB, vendor, venue] = await Promise.all([
+      insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Member Gamma",
+        kind: "member",
+      }),
+      insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Member Delta",
+        kind: "member",
+      }),
+      insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Box Office",
+      }),
+      insertFieldsFixture(ctx.db, "place", {
+        name: "Synthetic Hall",
+        kind: "venue",
+      }),
+    ]);
+
+    const show = await insertFieldsFixture(ctx.db, "outing", {
+      name: "Synthetic Inherited Concert",
+      kind: "concert",
+      startDate: "2025-10-12",
+      placeId: venue.id,
+    });
+
+    const db = getDb(ctx.db);
+    await db.insert(outingAttendance).values([
+      {
+        outingId: show.id,
+        ledgerPartyId: memberA.id,
+        tier: "ga",
+        rating: "8.5",
+      },
+    ]);
+
+    const inheritedPurchase = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: vendor.id,
+        date: "2025-09-01",
+        defaultOutingId: show.id,
+      },
+    );
+
+    const [principalTicket, _unattributedFee, ticketReimbursement] =
+      await Promise.all([
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Concert Tickets",
+          date: "2025-09-01",
+          cost: 4000n,
+          costType: "services",
+          future: false,
+          lineKind: "principal",
+          trade: "other",
+          purchaseId: inheritedPurchase.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Box Office Fee",
+          date: "2025-09-01",
+          cost: 600n,
+          costType: "services",
+          future: false,
+          lineKind: "fee",
+          trade: null,
+          purchaseId: inheritedPurchase.id,
+        }),
+        createPurchaseEventRecord(ctx.db, "expense", {
+          name: "Synthetic Ticket Reimbursement",
+          date: "2025-09-05",
+          cost: -1000n,
+          costType: "services",
+          economicRole: "reimbursement",
+          future: false,
+          lineKind: "unclassified",
+          trade: null,
+          outingId: show.id,
+        }),
+      ]);
+
+    await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
+      {
+        expenseId: principalTicket.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 1,
+      },
+      {
+        expenseId: principalTicket.id,
+        role: "beneficiary",
+        ledgerPartyId: memberB.id,
+        weight: 1,
+      },
+      {
+        expenseId: ticketReimbursement.id,
+        role: "beneficiary",
+        ledgerPartyId: memberA.id,
+        weight: 1,
+      },
+    ]);
+
+    const memberAShortcode = parseShortcodeFor(
+      "ledgerParty",
+      memberA.shortcode,
+    );
+    const opContext = makeContext(memberA);
+
+    const [canonicalCosts, worthItOut, spendHouseholdOut, spendMemberOut] =
+      await Promise.all([
+        loadOutingTicketCosts(ctx.db, [show.id]),
+        executePlotOutings(
+          opContext,
+          plotOutingsInputSchema.parse({
+            dateFrom: "2025-01-01",
+            dateTo: "2025-12-31",
+            report: "worth_it",
+            member: memberAShortcode,
+          }),
+        ),
+        executePlotOutings(
+          opContext,
+          plotOutingsInputSchema.parse({
+            dateFrom: "2025-10-01",
+            dateTo: "2025-10-31",
+            report: "entertainment_spending",
+            spendingDateBasis: "outing",
+          }),
+        ),
+        executePlotOutings(
+          opContext,
+          plotOutingsInputSchema.parse({
+            dateFrom: "2025-10-01",
+            dateTo: "2025-10-31",
+            report: "entertainment_spending",
+            spendingDateBasis: "outing",
+            member: memberAShortcode,
+          }),
+        ),
+      ]);
+
+    // (4000 + 600 fee allocated once) split 1:1 = 2300 for memberA, minus 1000 reimbursement = 1300
+    expect(
+      canonicalCosts.get(`${show.id}:${memberA.id}`)?.effectiveTicketPriceCents,
+    ).toBe(1300);
+    const showRow = worthItOut.worthIt!.rows.find(
+      (r) => r.outing.id === parseShortcodeFor("outing", show.shortcode),
+    );
+    expect(showRow?.ticketCostCents).toBe(1300);
+    expect(showRow?.ticketPriceSource).toBe("expense");
+
+    // Household entertainment_spending: 4000 + 600 allocated fee - 1000 reimbursement = 3600
+    expect(spendHouseholdOut.entertainmentSpending!.summary.ticketsCents).toBe(
+      3600,
+    );
+    // Member A entertainment_spending: 2300 ticket share - 1000 reimbursement = 1300
+    expect(spendMemberOut.entertainmentSpending!.summary.ticketsCents).toBe(
+      1300,
+    );
   });
 });

@@ -77,10 +77,6 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       { expenseId: EXP_TICKET_DUAL, ledgerPartyId: PARTY_SAM, weight: 1 },
     ],
     contributions: [],
-    historicalByOutingParty: new Map([
-      [`${OUTING_CLUB_2025}:${PARTY_ALEX}`, 4500],
-      [`${OUTING_2024}:${PARTY_ALEX}`, 3000],
-    ]),
   });
 
   return {
@@ -101,7 +97,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         id: PLACE_PARK,
         shortcode: testShortcode("place", "PLC-PARK"),
         name: "Meadow Grounds",
-        kind: "festival_grounds",
+        kind: "venue",
         parentPlaceId: null,
         city: "Portland",
         region: "OR",
@@ -291,28 +287,24 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         ledgerPartyId: PARTY_ALEX,
         tier: "ga",
         rating: 8.0,
-        historicalTicketPriceCents: 3000,
       },
       {
         outingId: OUTING_FEST_2025,
         ledgerPartyId: PARTY_ALEX,
         tier: "vip",
         rating: 9.2,
-        historicalTicketPriceCents: null,
       },
       {
         outingId: OUTING_FEST_2025,
         ledgerPartyId: PARTY_SAM,
         tier: "vip",
         rating: 8.4,
-        historicalTicketPriceCents: null,
       },
       {
         outingId: OUTING_CLUB_2025,
         ledgerPartyId: PARTY_ALEX,
         tier: "ga",
         rating: 7.5,
-        historicalTicketPriceCents: 4500,
       },
     ],
     setAttendances: [
@@ -871,10 +863,13 @@ describe("computePlotOutings", () => {
     const clubRow = worthIt.rows.find(
       (r) => r.outing.id === testShortcode("outing", "OUT-CLUB"),
     );
-    expect(clubRow?.ticketCostCents).toBe(4500);
-    expect(clubRow?.ticketPriceSource).toBe("historical");
+    expect(clubRow?.ticketCostCents).toBeNull();
+    expect(clubRow?.ticketPriceSource).toBe("none");
+    expect(clubRow?.hasDualTicketPrice).toBe(false);
     expect(clubRow?.attendanceIncomplete).toBe(true);
     expect(clubRow?.costPerAttendedSetCents).toBeNull();
+    expect(worthIt.summary.historicalFallbackCount).toBe(0);
+    expect(worthIt.summary.missingPriceCount).toBe(1);
   });
 
   it("rolls up parent places, deduplicates colocated clusters, and lists unmapped places separately", () => {
@@ -1208,9 +1203,41 @@ describe("computePlotOutings", () => {
     ).entertainmentSpending!;
     expect(spendByPurchase2026.summary.travelCents).toBe(2200);
 
-    // Historical prices are never classified as confirmed when fallback is disabled
-    const strictWorthIt = computePlotOutings(
-      extended,
+    // Unlinked outings remain unpriced in ledger-only mode, while outing-linked
+    // reimbursements net against member ticket cost in computeOutingTicketCosts.
+    const reimbId = "00000000-0000-4000-8000-000000000599" as ExpenseId;
+    const withReimbursement: OutingsAnalyticsDataset = {
+      ...extended,
+      ticketCosts: computeOutingTicketCosts({
+        outingExpenses: [
+          {
+            id: EXP_TICKET_DUAL,
+            outingId: OUTING_FEST_2025,
+            purchaseId: null,
+            economicRole: "vendor",
+            lineKind: "principal",
+            costMinor: 40000n,
+          },
+          {
+            id: reimbId,
+            outingId: OUTING_FEST_2025,
+            purchaseId: null,
+            economicRole: "reimbursement",
+            lineKind: "unclassified",
+            costMinor: -5000n,
+          },
+        ],
+        allocatedAdjustments: [],
+        explicitBeneficiaries: [
+          { expenseId: EXP_TICKET_DUAL, ledgerPartyId: PARTY_ALEX, weight: 1 },
+          { expenseId: EXP_TICKET_DUAL, ledgerPartyId: PARTY_SAM, weight: 1 },
+          { expenseId: reimbId, ledgerPartyId: PARTY_ALEX, weight: 1 },
+        ],
+        contributions: [],
+      }),
+    };
+    const netWorthIt = computePlotOutings(
+      withReimbursement,
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
@@ -1219,7 +1246,12 @@ describe("computePlotOutings", () => {
         includeHistoricalTicketFallback: false,
       }),
     ).worthIt!;
-    const strictClub = strictWorthIt.rows.find(
+    const netFest = netWorthIt.rows.find(
+      (r) => r.outing.id === testShortcode("outing", "OUT-FEST"),
+    );
+    expect(netFest?.ticketCostCents).toBe(15000);
+    expect(netFest?.ticketPriceSource).toBe("expense");
+    const strictClub = netWorthIt.rows.find(
       (r) => r.outing.id === testShortcode("outing", "OUT-CLUB"),
     );
     expect(strictClub?.ticketCostCents).toBeNull();

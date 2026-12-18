@@ -139,7 +139,6 @@ interface RawOutingAttendance {
   ledgerPartyId: LedgerPartyId;
   tier: OutingTier | null;
   rating: number | null;
-  historicalTicketPriceCents: number | null;
 }
 
 interface RawOutingSetAttendance {
@@ -2100,27 +2099,9 @@ function computeWorthIt(args: {
       if (input.tier && tier !== input.tier) continue;
       const costInfo = args.dataset.ticketCosts.get(`${o.id}:${partyId}`);
 
-      let ticketCostCents: number | null = null;
-      let ticketPriceSource: "expense" | "historical" | "none" = "none";
-      if (costInfo) {
-        if (costInfo.confirmedTicketPriceCents !== null) {
-          ticketCostCents = costInfo.confirmedTicketPriceCents;
-          ticketPriceSource = "expense";
-        } else if (
-          input.includeHistoricalTicketFallback &&
-          costInfo.effectiveTicketPriceCents !== null
-        ) {
-          ticketCostCents = costInfo.effectiveTicketPriceCents;
-          ticketPriceSource = costInfo.ticketPriceSource;
-        }
-      } else if (
-        input.includeHistoricalTicketFallback &&
-        att?.historicalTicketPriceCents !== null &&
-        att?.historicalTicketPriceCents !== undefined
-      ) {
-        ticketCostCents = att.historicalTicketPriceCents;
-        ticketPriceSource = "historical";
-      }
+      const ticketCostCents = costInfo?.effectiveTicketPriceCents ?? null;
+      const ticketPriceSource: "expense" | "historical" | "none" =
+        ticketCostCents !== null ? "expense" : "none";
 
       const attendedSetCount = outingSets.filter((s) =>
         args.setAttendanceByKey.has(`${s.id}:${partyId}`),
@@ -2139,7 +2120,7 @@ function computeWorthIt(args: {
         rating: att?.rating ?? null,
         ticketCostCents,
         ticketPriceSource,
-        hasDualTicketPrice: costInfo?.hasDualTicketPrice ?? false,
+        hasDualTicketPrice: false,
         attendedSetCount,
         totalOutingSetCount: outingSets.length,
         attendanceIncomplete,
@@ -2194,9 +2175,7 @@ function computeWorthIt(args: {
         "Outing, OutingAttendance, OutingSetAttendance, Expense, ExpenseAttribution, ExpenseContribution",
       dateBasis: `Outing startDate (${input.dateFrom} to ${input.dateTo}).`,
       exclusions: [
-        input.includeHistoricalTicketFallback
-          ? "Historical ticket price fallback is used only when no confirmed ledger share exists and is flagged separately."
-          : "Historical ticket price fallback is disabled; only confirmed ledger shares are shown.",
+        "Ticket costs use ledger expenses (direct Expense.outingId, inherited Purchase.defaultOutingId on principal/unclassified lines, and outing-linked reimbursements); outings without linked expenses are flagged missing.",
         "Outings without recorded set-level attendance are flagged incomplete rather than assuming every set was attended.",
       ],
     },

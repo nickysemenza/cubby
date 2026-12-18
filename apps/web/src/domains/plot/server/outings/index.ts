@@ -38,6 +38,7 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense-inheritance";
 import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
@@ -186,9 +187,12 @@ async function loadEntertainmentSpendingData(args: {
     .map((o) => o.placeId)
     .filter((id): id is PlaceId => id !== null);
 
+  const effectiveOutingId = effectiveExpenseOutingSql('"Expense"');
   const expenseScopeClauses: SQL[] = [];
   if (outingIds.length > 0) {
-    expenseScopeClauses.push(inArray(expense.outingId, outingIds));
+    expenseScopeClauses.push(
+      sql`${effectiveOutingId} = ANY(${uuidArrayParam(outingIds)})`,
+    );
   }
   if (projectIds.length > 0) {
     expenseScopeClauses.push(inArray(expense.projectId, projectIds));
@@ -200,6 +204,7 @@ async function loadEntertainmentSpendingData(args: {
     shortcode: string;
     name: string;
     date: string | null;
+    economicRole: string;
     lineKind: string;
     costMinor: bigint | null;
     outingId: OutingId | null;
@@ -232,9 +237,10 @@ async function loadEntertainmentSpendingData(args: {
             shortcode: expense.shortcode,
             name: expense.name,
             date: expense.date,
+            economicRole: expense.economicRole,
             lineKind: expense.lineKind,
             costMinor: expense.cost,
-            outingId: expense.outingId,
+            outingId: effectiveOutingId,
             projectId: expense.projectId,
             purchaseId: expense.purchaseId,
             spendingCategoryId: expense.spendingCategoryId,
@@ -243,7 +249,10 @@ async function loadEntertainmentSpendingData(args: {
           .where(
             and(
               or(...expenseScopeClauses),
-              eq(expense.economicRole, "vendor"),
+              inArray(expense.economicRole, [
+                expenseEconomicRoleSchema.enum.vendor,
+                expenseEconomicRoleSchema.enum.reimbursement,
+              ]),
               actualExpense(expense.future),
               notDeleted(expense),
             ),
@@ -307,6 +316,7 @@ async function loadEntertainmentSpendingData(args: {
 
   const linkedPrincipals = entertainmentExpenseRows.filter(
     (row) =>
+      row.economicRole === expenseEconomicRoleSchema.enum.vendor &&
       row.lineKind === expenseLineKindSchema.enum.principal &&
       row.purchaseId !== null,
   );
@@ -480,6 +490,7 @@ async function loadEntertainmentSpendingData(args: {
     .map((row): RawEntertainmentExpense => {
       const baseCents = row.costMinor!;
       const adjustmentCents =
+        row.economicRole !== expenseEconomicRoleSchema.enum.reimbursement &&
         row.lineKind === expenseLineKindSchema.enum.principal
           ? (allocatedAdjustmentByExpenseId.get(row.id) ?? 0n)
           : 0n;
@@ -1011,7 +1022,6 @@ export async function executePlotOutings(
         ledgerPartyId: outingAttendance.ledgerPartyId,
         tier: outingAttendance.tier,
         rating: outingAttendance.rating,
-        historicalTicketPriceCents: outingAttendance.historicalTicketPriceCents,
       })
       .from(outingAttendance)
       .where(
@@ -1027,7 +1037,6 @@ export async function executePlotOutings(
       ledgerPartyId: a.ledgerPartyId,
       tier: a.tier ? outingTierSchema.parse(a.tier) : null,
       rating: numericToNumber(a.rating),
-      historicalTicketPriceCents: a.historicalTicketPriceCents,
     }));
   };
 
@@ -1308,8 +1317,6 @@ export async function executePlotOutings(
                   ledgerPartyId: outingAttendance.ledgerPartyId,
                   tier: outingAttendance.tier,
                   rating: outingAttendance.rating,
-                  historicalTicketPriceCents:
-                    outingAttendance.historicalTicketPriceCents,
                 })
                 .from(outingAttendance)
                 .where(
@@ -1326,7 +1333,6 @@ export async function executePlotOutings(
                 ledgerPartyId: a.ledgerPartyId,
                 tier: a.tier ? outingTierSchema.parse(a.tier) : null,
                 rating: numericToNumber(a.rating),
-                historicalTicketPriceCents: a.historicalTicketPriceCents,
               }));
             },
           ],
@@ -1358,19 +1364,11 @@ export async function executePlotOutings(
           }));
         }
 
-        const historicalByOutingParty = new Map<string, number | null>();
-        for (const att of dataset.outingAttendances) {
-          historicalByOutingParty.set(
-            `${att.outingId}:${att.ledgerPartyId}`,
-            att.historicalTicketPriceCents,
-          );
-        }
         // Run loadOutingTicketCosts sequentially so its internal Promise.all
         // never stacks with sibling queries.
         dataset.ticketCosts = await loadOutingTicketCosts(
           context.db,
           outingIds,
-          historicalByOutingParty,
         );
       }
       break;
@@ -1510,8 +1508,6 @@ export async function executePlotOutings(
                 ledgerPartyId: outingAttendance.ledgerPartyId,
                 tier: outingAttendance.tier,
                 rating: outingAttendance.rating,
-                historicalTicketPriceCents:
-                  outingAttendance.historicalTicketPriceCents,
               })
               .from(outingAttendance)
               .where(
@@ -1528,7 +1524,6 @@ export async function executePlotOutings(
               ledgerPartyId: a.ledgerPartyId,
               tier: a.tier ? outingTierSchema.parse(a.tier) : null,
               rating: numericToNumber(a.rating),
-              historicalTicketPriceCents: a.historicalTicketPriceCents,
             }));
           },
           async () => {
