@@ -24,6 +24,7 @@ export function ReportVerb({
   const typed = record as never;
   return (
     <Suspense fallback={null}>
+      {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
       <Verb record={typed} item={row} />
     </Suspense>
   );

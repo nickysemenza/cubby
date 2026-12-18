@@ -478,6 +478,7 @@ export function BulkEditDialogBody({
         const normalized = (operation: "add" | "remove") => {
           const items = z
             .json()
+            // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON round-trip normalizes the patch to JSON values before parsing
             .parse(JSON.parse(JSON.stringify(patch[operation])));
           return z
             .array(z.json())

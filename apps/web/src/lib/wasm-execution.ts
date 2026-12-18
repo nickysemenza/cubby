@@ -82,9 +82,9 @@ export function executeWasm<TArgs extends unknown[], TResult>(
   try {
     const result = method(...args);
     if (result instanceof Promise) {
-      const reject = <TError>(error: TError): Promise<never> => {
+      const reject = (error: unknown): never => {
         complete(true, "async");
-        return Promise.reject(error);
+        throw error;
       };
       return result.then((value) => {
         complete(false, "async");

@@ -95,13 +95,12 @@ export function detailPage<TQuery extends DetailQueryFactory>({
   render = (data, shortcode) => {
     if (entity === undefined)
       throw new Error("detailPage needs `render` or `entity`");
-    // SAFETY: a generated route pairs `entity` with that entity's own detail
-    // query, so the loaded record is the entity's detail shape.
+    // SAFETY: a generated route always names a detail-capable entity.
     return (
       <GenericEntityDetail
         key={shortcode}
         entity={entity as GenericDetailEntity}
-        record={data as never}
+        record={data}
       />
     );
   },
@@ -114,10 +113,12 @@ export function detailPage<TQuery extends DetailQueryFactory>({
     // `useParams({ strict: false })` because this component is built before any
     // route object exists to read the literal path from. Every caller is a
     // `$shortcode` route, which is what makes the narrowing safe.
-    // SAFETY: this component is only installed on `$shortcode` detail routes.
-    const { shortcode } = useParams({ strict: false }) as {
-      shortcode: string;
-    };
+    const shortcode = useParams({
+      strict: false,
+      select: (params) => params.shortcode,
+    });
+    if (shortcode === undefined)
+      throw new Error("detailPage is installed only on `$shortcode` routes");
     // SAFETY: the route factory's query options resolve to the page's
     // schema-derived record, while the router library hides that correlation
     // behind conditional generic overloads.
@@ -132,6 +133,7 @@ export function detailPage<TQuery extends DetailQueryFactory>({
     // The loader covers the initial request. Focus/reconnect refetches can
     // still observe a record deleted since navigation, which is a real
     // not-found transition rather than a blank successful detail page.
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
 
     return (

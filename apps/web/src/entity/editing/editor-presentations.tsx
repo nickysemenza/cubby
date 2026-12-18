@@ -382,8 +382,5 @@ export function getEntityEditorPresentation<E extends EditableEntity>(
   if (presentation === undefined) {
     return genericPresentation(queryClient, input);
   }
-  // SAFETY: `presentations` is keyed `${entity}:${operation}:${intent}` and
-  // each value is typed against that key's entity; the string match above
-  // recovers the entry for this call's entity.
-  return presentation as EntityEditorPresentation<E>;
+  return presentation;
 }

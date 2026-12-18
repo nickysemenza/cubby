@@ -78,6 +78,7 @@ function SearchHitIcon({
   if (locationType) {
     const Icon = getLocationIcon(locationType);
     return (
+      // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
       <Icon
         className={className}
         style={{ color: getLocationTypeColor(locationType) }}
@@ -199,12 +200,12 @@ export function getSearchMatchSnippet(
 /** Render a ts_headline snippet using `<<...>>` delimiters safely as React nodes. */
 export function MatchSnippet({ snippet }: { snippet: string }) {
   const parts = snippet.split(/<<([^>]+)>>/gu);
+  const segments: { key: string; part: string; match: boolean }[] = [];
   let offset = 0;
-  const segments = parts.map((part, index) => {
-    const start = offset;
+  for (const [index, part] of parts.entries()) {
+    segments.push({ key: `${offset}:${part}`, part, match: index % 2 === 1 });
     offset += part.length;
-    return { key: `${start}:${part}`, part, match: index % 2 === 1 };
-  });
+  }
   return (
     <>
       {segments.map((segment) =>

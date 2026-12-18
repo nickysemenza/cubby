@@ -31,13 +31,20 @@ export function createConcurrencyLimiter(limit: number) {
             return;
           }
           active += 1;
-          Promise.resolve()
-            .then(work)
-            .then(resolve, reject)
-            .finally(() => {
+          const execute = async () => {
+            try {
+              // `.then` keeps `work` off the caller's stack, as a sync throw
+              // still becomes this run's rejection.
+              resolve(await Promise.resolve().then(work));
+            } catch (error) {
+              // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- forwards `work`'s own rejection reason unchanged
+              reject(error);
+            } finally {
               active -= 1;
               drain();
-            });
+            }
+          };
+          void execute();
         };
         if (signal.aborted) {
           abort();

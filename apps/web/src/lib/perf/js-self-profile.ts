@@ -40,7 +40,7 @@ const captureProfile: CaptureProfile = async (
     return [];
   }
 
-  await new Promise((r) => setTimeout(r, ms));
+  await new Promise((resolve) => setTimeout(resolve, ms));
   const trace = await profiler.stop();
 
   const counts = new Map<string, number>();

@@ -8,11 +8,8 @@ import { FormWrapper, UnifiedTextField } from "~/ui/forms/form-utils";
 import { Overlay } from "./overlay";
 
 function deferred() {
-  let resolve: () => void = () => undefined;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
+  const { promise, resolve } = Promise.withResolvers<void>();
+  return { promise, resolve: () => resolve() };
 }
 
 afterEach(() => vi.unstubAllGlobals());

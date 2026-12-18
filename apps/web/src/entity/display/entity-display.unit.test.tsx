@@ -681,10 +681,10 @@ describe("declared entity displays", () => {
         overrides={{
           kind: (record) => ({
             value: <strong>{record.kind.toUpperCase()}</strong>,
-            filterAction: <button>Filter guests</button>,
+            filterAction: <button type="button">Filter guests</button>,
           }),
         }}
-        actions={<button>Edit party</button>}
+        actions={<button type="button">Edit party</button>}
       />,
     );
     expect(screen.getByText("Name")).toBeInTheDocument();
@@ -1192,7 +1192,7 @@ it.each(["network", "primaryCardholderId"])(
       add(
         helper.display({
           id: key,
-          cell: () => <button>Edit</button>,
+          cell: () => <button type="button">Edit</button>,
         }),
       ),
     );

@@ -76,13 +76,12 @@ const publicEntityDependencyMetadataLoaders = Object.fromEntries(
         summaryPromise,
         fieldsPromise,
       ]);
-      // SAFETY: each leaf projection was generated for this exact entity key.
       return freezeMetadata({
         entity,
         descriptor,
         summary,
         fields,
-      } as DependencyMetadataSlice);
+      });
     },
   ]),
 ) as Record<Entity, () => Promise<DependencyMetadataSlice>>;

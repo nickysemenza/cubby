@@ -30,6 +30,7 @@ it("focuses an invalid reference picker", () => {
           }
         />
         <button
+          type="button"
           onClick={() =>
             form.setError(
               "reference",

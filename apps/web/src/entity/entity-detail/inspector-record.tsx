@@ -65,7 +65,7 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
     isGeneratedBrowserCrudEntity(entity) && !EditOverride && editing
       ? (detailEditRequest(
           queryClient,
-          entity as EditableEntity,
+          entity,
           record as never,
         ) as EntityEditDialogRequest<EditableEntity>)
       : null;
@@ -99,6 +99,7 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
         page={false}
       />
       {EditOverride && editing ? (
+        // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
         <EditOverride
           record={
             // SAFETY: the override registry returns this entity's record editor.

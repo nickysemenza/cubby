@@ -536,12 +536,13 @@ export function useEntityList<
         (choice) => choice.key === groupBy[0]?.key && choice.reason === null,
       )
     : undefined;
+  const groupChoiceKey = groupChoice?.key;
   const tableGrouping = useMemo(
     () =>
       onGroupByChange && {
         choices: metadata.listFields.grouping.flatMap((choice) =>
           (choice.listed ||
-            (choice.key === groupChoice?.key &&
+            (choice.key === groupChoiceKey &&
               listGroupingMenuKey(queryClient, entity, choice.key) ===
                 choice.key)) &&
           choice.reason === null &&
@@ -556,8 +557,8 @@ export function useEntityList<
               ]
             : [],
         ),
-        active: groupChoice?.key
-          ? listGroupingMenuKey(queryClient, entity, groupChoice.key)
+        active: groupChoiceKey
+          ? listGroupingMenuKey(queryClient, entity, groupChoiceKey)
           : null,
         // A bucketed or levelled section summarizes its column; the rows still
         // differ within it, so that column stays.
@@ -570,7 +571,7 @@ export function useEntityList<
         }),
         onChange: onGroupByChange,
       },
-    [metadata, groupChoice?.key, groupBy, onGroupByChange, queryClient, entity],
+    [metadata, groupChoiceKey, groupBy, onGroupByChange, queryClient, entity],
   );
   const inspection = useEntityPreview(
     fixedPreviewEntity(entity, previewOptions),

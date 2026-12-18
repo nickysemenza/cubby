@@ -98,6 +98,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
       params.delete("nativeWorkspace");
       const query = params.toString();
       const hash = location.hash.replace(/^#/u, "");
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       throw redirect({
         href: `${location.pathname}${query ? `?${query}` : ""}${hash ? `#${hash}` : ""}`,
         replace: true,
@@ -116,6 +117,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
   head: ({ loaderData }) => ({
     meta: [
       {
+        // oxlint-disable-next-line unicorn/text-encoding-identifier-case -- HTML requires the literal `utf-8` charset label
         charSet: "utf-8",
       },
       // Browser Sentry reads the deployed release before hydration (router.tsx).

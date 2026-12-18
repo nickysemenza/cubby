@@ -6,7 +6,6 @@ import {
   type FieldPathByValue,
   type FieldValues,
   type Path,
-  type PathValue,
   type UseFormReturn,
   useController,
   useWatch,
@@ -275,11 +274,7 @@ const recordAdapters = {
     valueKind: "item",
     read: (value): StoredRecord | null => {
       const parsed = comboboxItemValue.safeParse(value);
-      // SAFETY: an item-valued field only ever stores a picker row, which
-      // the schema above proves carries the row's id and name.
-      return parsed.success
-        ? { id: parsed.data.id, item: parsed.data as ComboboxItem }
-        : null;
+      return parsed.success ? { id: parsed.data.id, item: parsed.data } : null;
     },
     write: (item) => item,
   },
@@ -393,15 +388,7 @@ function RecordPickerField<TFieldValues extends FieldValues>({
             setValue={(item) => {
               if (item) setLastSelected(item);
               field.onBlur();
-              field.onChange(
-                // SAFETY: `name` is a caller-owned Path whose value is the
-                // adapter's stored shape; RHF cannot derive that relationship
-                // from this generic form type.
-                adapter.write(item) as PathValue<
-                  TFieldValues,
-                  Path<TFieldValues>
-                >,
-              );
+              field.onChange(adapter.write(item));
               onSelect?.(item);
             }}
             hasNextPage={search.hasNextPage}
@@ -494,14 +481,7 @@ function VendorNamePickerField<TFieldValues extends FieldValues>({
               // into a null vendor.
               setValue={(item) => {
                 field.onBlur();
-                field.onChange(
-                  // SAFETY: `name` is a caller-owned Path whose value is the
-                  // vendor-name string.
-                  (item?.id ?? "") as PathValue<
-                    TFieldValues,
-                    Path<TFieldValues>
-                  >,
-                );
+                field.onChange(item?.id ?? "");
               }}
               onCreateNew={search.onCreateNew}
               onOpenChange={(open) => {

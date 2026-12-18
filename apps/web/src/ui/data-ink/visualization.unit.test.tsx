@@ -6,7 +6,11 @@ import { Visualization, visualizationState } from "./visualization";
 
 function Engine() {
   const [selection, setSelection] = useState("none");
-  return <button onClick={() => setSelection("selected")}>{selection}</button>;
+  return (
+    <button type="button" onClick={() => setSelection("selected")}>
+      {selection}
+    </button>
+  );
 }
 
 describe("Visualization query presentation", () => {

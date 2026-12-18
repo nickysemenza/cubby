@@ -595,6 +595,7 @@ export function GenericEntityList({
     const Slot = listSlotFor(entity, view.id);
     return Slot ? (
       <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
+        {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
         <Slot search={search} navigate={navigate} />
       </Suspense>
     ) : null;
@@ -671,19 +672,20 @@ function ServerListBody({
     return { ...parts.list, nameEditable: identityEditable };
   }, [identityEditable, parts.list]);
   const previewOptions = useListPreviewOptions(listOptions);
+  const listOperation = operations?.list;
   const queryOptions = useMemo((): ListQueryOptionsFn<object, BaseListRow> => {
-    if (operations?.list) return operations.list;
+    if (listOperation) return listOperation;
     if (!isListEntity(entity)) throw new Error(`${entity} has no list read`);
     return entityListFor(entity).listQueryPlan;
-  }, [entity, operations?.list]);
+  }, [entity, listOperation]);
 
   const selectedQueryOptions = useMemo(():
     | ListQueryOptionsFn<object, BaseListRow>
     | undefined => {
-    if (operations?.list || !readProjection || !isListEntity(entity))
+    if (listOperation || !readProjection || !isListEntity(entity))
       return undefined;
     return entityListFor(entity).selectedListQueryPlan;
-  }, [entity, operations?.list, readProjection]);
+  }, [entity, listOperation, readProjection]);
 
   // `deletable` defaults ON: a top-level list page owns its entity's rows,
   // where an embedded relationship ledger does not.
@@ -1198,9 +1200,7 @@ function ListTimeline({
     <Suspense fallback={<Skeleton className="h-[400px] w-full" />}>
       <EntityTimeline
         entity={entity}
-        // SAFETY: `currentFilters` is the entity's own list filter object, which
-        // is what its timeline read takes.
-        filters={filters as never}
+        filters={filters}
         from={controls.timelineFrom}
         to={controls.timelineTo}
         order={controls.timelineOrder ?? "desc"}

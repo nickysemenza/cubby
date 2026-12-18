@@ -457,9 +457,7 @@ function EditableInputEditor<T>({
   const clearLabel =
     config.type === "currency" ? config.clearable?.label : undefined;
 
-  const format = useCallback((v: T): string => {
-    return String(v);
-  }, []);
+  const format: (v: T) => string = String;
 
   const [inputValue, setInputValue] = useState(() =>
     value !== null ? format(value) : "",

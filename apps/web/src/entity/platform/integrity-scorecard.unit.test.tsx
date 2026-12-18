@@ -87,7 +87,7 @@ beforeEach(() => {
             },
       };
     }
-    return Promise.reject(new Error(`unexpected ${operation}`));
+    throw new Error(`unexpected ${operation}`);
   });
 });
 

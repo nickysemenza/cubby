@@ -15,7 +15,13 @@ import type { FieldExplanationOutput } from "@cubby/schemas/field-explanation";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import { createContext, useContext, useId, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 import { segmentsFromQuality } from "~/entity/display/quality-segments";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -240,83 +246,92 @@ function AssessedRecordQuality({
   renderedSections,
 }: RecordQualityProps) {
   const prefix = useId();
-  // The detail projection lists gaps and recorded exceptions; the full set
-  // of applicable checks and their controls belongs to the explanation.
-  const gaps = new Set(quality?.gaps.map((gap) => gap.check));
-  const allChecks: RecordQualityCheck[] = [];
-  const reasons = new Map(
-    quality?.exceptions
-      .filter((e) => e.state === "active")
-      .map((e) => [e.check, e.reason]),
-  );
-  for (const raw of new Set([...gaps, ...reasons.keys()])) {
-    const parsed = dataCheck.safeParse(raw);
-    if (!parsed.success) continue;
-    const check = parsed.data;
-    const gap = gaps.has(check);
-    const kind = dataCheckKind[check];
-    allChecks.push({
-      check,
-      kind,
-      label: dataCheckLabel[check],
-      weight: dataCheckAssessed[check] ? 1 : 0,
-      state: gap ? "gap" : "excepted",
-      stateLabel: qualityCheckStateLabel(
-        check,
-        gap ? "gap" : "excepted",
-        reasons.get(check),
-      ),
-    });
-  }
-  const placed = (check: RecordQualityCheck) => {
-    const placement = placementOf(check);
-    if (!placement) return false;
-    if ("field" in placement)
-      return !visibleFields || visibleFields.includes(placement.field);
-    return (
-      (!visibleSections || visibleSections.includes(placement.section)) &&
-      (!renderedSections || renderedSections.includes(placement.section))
+  const { qualityValue, assessment } = useMemo(() => {
+    // The detail projection lists gaps and recorded exceptions; the full set
+    // of applicable checks and their controls belongs to the explanation.
+    const gaps = new Set(quality?.gaps.map((gap) => gap.check));
+    const allChecks: RecordQualityCheck[] = [];
+    const reasons = new Map(
+      quality?.exceptions
+        .filter((e) => e.state === "active")
+        .map((e) => [e.check, e.reason]),
     );
-  };
-  const checks = allChecks.filter(placed);
-  // Diagnostics stay beside their evidence. Defects always require attention.
-  const unresolved = allChecks.filter((check) => check.state === "gap");
-  const attention = unresolved.filter(
-    (check) => check.weight > 0 || check.kind === "defect",
-  );
-  const anchor = (check: RecordQualityCheck) => {
-    const placement = placementOf(check);
-    return placement && "field" in placement && placed(check)
-      ? `${prefix}-field-${placement.field}`
-      : `${prefix}-${check.check}`;
-  };
-  return (
-    <QualityContext
-      value={{
+    for (const raw of new Set([...gaps, ...reasons.keys()])) {
+      const parsed = dataCheck.safeParse(raw);
+      if (!parsed.success) continue;
+      const check = parsed.data;
+      const gap = gaps.has(check);
+      const kind = dataCheckKind[check];
+      allChecks.push({
+        check,
+        kind,
+        label: dataCheckLabel[check],
+        weight: dataCheckAssessed[check] ? 1 : 0,
+        state: gap ? "gap" : "excepted",
+        stateLabel: qualityCheckStateLabel(
+          check,
+          gap ? "gap" : "excepted",
+          reasons.get(check),
+        ),
+      });
+    }
+    const placed = (check: RecordQualityCheck) => {
+      const placement = placementOf(check);
+      if (!placement) return false;
+      if ("field" in placement)
+        return !visibleFields || visibleFields.includes(placement.field);
+      return (
+        (!visibleSections || visibleSections.includes(placement.section)) &&
+        (!renderedSections || renderedSections.includes(placement.section))
+      );
+    };
+    const checks = allChecks.filter(placed);
+    // Diagnostics stay beside their evidence. Defects always require attention.
+    const unresolved = allChecks.filter((check) => check.state === "gap");
+    const attention = unresolved.filter(
+      (check) => check.weight > 0 || check.kind === "defect",
+    );
+    const anchor = (check: RecordQualityCheck) => {
+      const placement = placementOf(check);
+      return placement && "field" in placement && placed(check)
+        ? `${prefix}-field-${placement.field}`
+        : `${prefix}-${check.check}`;
+    };
+    return {
+      qualityValue: {
         entity,
         id,
         prefix,
         // Beside a field or a section: what fails and what was accepted.
         checks,
         resolution,
-      }}
-    >
-      <AssessmentContext
-        value={{
-          entity,
-          id,
-          status: quality?.status,
-          quality,
-          resolution,
-          all: allChecks,
-          checks,
-          unresolved,
-          attention,
-          anchor,
-        }}
-      >
-        {children}
-      </AssessmentContext>
+      },
+      assessment: {
+        entity,
+        id,
+        status: quality?.status,
+        quality,
+        resolution,
+        all: allChecks,
+        checks,
+        unresolved,
+        attention,
+        anchor,
+      } satisfies QualityAssessment,
+    };
+  }, [
+    entity,
+    id,
+    prefix,
+    quality,
+    resolution,
+    visibleFields,
+    visibleSections,
+    renderedSections,
+  ]);
+  return (
+    <QualityContext value={qualityValue}>
+      <AssessmentContext value={assessment}>{children}</AssessmentContext>
     </QualityContext>
   );
 }

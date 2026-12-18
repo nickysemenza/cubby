@@ -31,6 +31,7 @@ export function SparkLine({
   };
   return (
     <button
+      type="button"
       {...seriesControls({
         selection,
         periods,

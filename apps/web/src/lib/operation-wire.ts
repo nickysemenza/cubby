@@ -104,15 +104,10 @@ interface WalkableDef extends z.core.$ZodTypeDef {
   defaultValue?: unknown;
 }
 
-// SAFETY: `_zod.def` is the runtime def whose `type` names which optional
-// child fields are present; the walker checks `type` before reading any.
-const defOf = (schema: z.ZodType): WalkableDef =>
-  schema._zod.def as WalkableDef;
+const defOf = (schema: z.ZodType): WalkableDef => schema._zod.def;
 
-// SAFETY: `z.clone` rebuilds the same class from a def; the patch only
-// replaces child schemas with their wire projections, never the def type.
 const rebuild = (schema: z.ZodType, patch: Partial<WalkableDef>) =>
-  z.clone(schema, { ...defOf(schema), ...patch } as typeof schema._zod.def);
+  z.clone(schema, { ...defOf(schema), ...patch });
 
 type JsonLiteral = string | number | boolean | null;
 

@@ -7,6 +7,7 @@ import {
   createContext,
   useContext,
   useRef,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -48,16 +49,16 @@ const useSuggestionVisit = () => useContext(SuggestionVisitContext);
 
 export function SuggestionVisitProvider({ children }: { children: ReactNode }) {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+  const visit = useMemo(
+    () => ({
+      dismissed,
+      dismiss: (key: string) =>
+        setDismissed((previous) => new Set([...previous, key])),
+    }),
+    [dismissed],
+  );
   return (
-    <SuggestionVisitContext
-      value={{
-        dismissed,
-        dismiss: (key) =>
-          setDismissed((previous) => new Set([...previous, key])),
-      }}
-    >
-      {children}
-    </SuggestionVisitContext>
+    <SuggestionVisitContext value={visit}>{children}</SuggestionVisitContext>
   );
 }
 

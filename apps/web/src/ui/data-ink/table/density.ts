@@ -76,7 +76,6 @@ function readChosenDensity(): TableDensity {
     stored = localStorage.getItem(DENSITY_KEY);
   } catch {
     // SILENT: storage can be blocked (private mode); the default applies.
-    stored = null;
   }
   chosenDensity = stored === "comfortable" ? "comfortable" : "dense";
   return chosenDensity;

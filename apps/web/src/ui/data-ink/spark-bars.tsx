@@ -113,6 +113,7 @@ export function PeriodBars({
   return (
     <span className="inline-flex flex-wrap items-center gap-2 text-xs">
       <button
+        type="button"
         {...seriesControls({
           periods,
           label,

@@ -113,12 +113,20 @@ export function Overlay({
   const submitLabel = busy
     ? (primary?.pendingLabel ?? "Saving…")
     : primary?.label;
-  const submitProps = {
-    type: primary?.form ? ("submit" as const) : ("button" as const),
-    form: primary?.form,
-    onClick: primary?.form ? undefined : run,
-    disabled: busy || primary?.disabled,
-  };
+  const submitDisabled = busy || primary?.disabled;
+  const submitProps = primary?.form
+    ? {
+        type: "submit" as const,
+        form: primary.form,
+        onClick: undefined,
+        disabled: submitDisabled,
+      }
+    : {
+        type: "button" as const,
+        form: undefined,
+        onClick: run,
+        disabled: submitDisabled,
+      };
   const Content =
     isMobile || placement === "panel" ? SheetContent : DialogContent;
   return (
@@ -164,6 +172,7 @@ export function Overlay({
               {title}
             </DialogTitle>
             <button
+              type={primary?.form ? "submit" : "button"}
               {...submitProps}
               className="min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words text-primary disabled:opacity-50"
             >

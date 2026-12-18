@@ -163,10 +163,8 @@ export function referenceEntitySearch(entity: PickerEntity): SearchProvider {
     default: {
       const cached = genericSearchProviders.get(entity);
       if (cached) return cached;
-      // SAFETY: the switch removed all specialized providers; remaining
-      // PickerEntity literals are exactly EntitySearchEntity's union.
       const provider: SearchProvider = (props) => (
-        <GenericEntitySearch entity={entity as never} {...props} />
+        <GenericEntitySearch entity={entity} {...props} />
       );
       genericSearchProviders.set(entity, provider);
       return provider;

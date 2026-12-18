@@ -4,6 +4,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- mirrors `throwIfAborted`: rejects with the signal's own reason
       reject(signal?.reason);
     };
     const timer = setTimeout(() => {

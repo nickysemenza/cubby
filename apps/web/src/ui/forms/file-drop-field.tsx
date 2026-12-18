@@ -155,8 +155,8 @@ export function FileDropField({
     <Stack gap="xs">
       {input}
       <button
+        type="button"
         {...getRootProps({
-          type: "button",
           // react-dropzone stamps `role="presentation"` on its root unless a
           // role is given; keep the native button's own role.
           role: "button",

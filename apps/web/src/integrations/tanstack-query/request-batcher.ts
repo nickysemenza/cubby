@@ -60,7 +60,7 @@ export function createRequestBatcher<TInput, TOutput>(
   const dispatch = (batch: Pending<TInput, TOutput>[]) => {
     const [lone] = batch;
     if (sendOne && lone && batch.length === 1) {
-      sendOne(lone.input, lone.signal).then(lone.resolve, lone.reject);
+      sendOne(lone.input, lone.signal).then(lone.resolve).catch(lone.reject);
       return;
     }
     const controller = new AbortController();
@@ -95,18 +95,18 @@ export function createRequestBatcher<TInput, TOutput>(
         () => (admit ? admit(sendLive, controller.signal) : sendLive()),
         controller.signal,
       )
-      .then(
-        () => {
-          // Settlement is idempotent: this only reaches items never answered.
-          for (const entry of batch)
-            entry.reject(new Error("Batch omitted this item"));
-        },
-        (error: UnparsedError) => batch.forEach((entry) => entry.reject(error)),
-      )
       .finally(() => {
         for (const entry of batch)
           entry.signal.removeEventListener("abort", onItemAbort);
-      });
+      })
+      .then(() => {
+        // Settlement is idempotent: this only reaches items never answered.
+        for (const entry of batch)
+          entry.reject(new Error("Batch omitted this item"));
+      })
+      .catch((error: UnparsedError) =>
+        batch.forEach((entry) => entry.reject(error)),
+      );
   };
 
   const flush = () => {

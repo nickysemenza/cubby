@@ -97,7 +97,6 @@ function restoreWidth() {
     stored = sessionStorage.getItem(SIDE_PANEL_WIDTH_KEY);
   } catch {
     // SILENT: unreadable storage means no saved width; the default applies.
-    stored = null;
   }
   const parsed = stored === null ? Number.NaN : Number(stored);
   if (Number.isFinite(parsed)) writeWidth(parsed);
@@ -385,15 +384,20 @@ export function InspectorStack({
         },
   );
 
-  const levelFor = (levelDepth: number): InspectorLevel => ({
-    depth: levelDepth,
-    floating,
-    drill,
-    setRoot,
-    close: onClose,
-    minimize: onMinimize,
-    pin,
-  });
+  // One stable level value per mounted depth: the root, then each drill entry.
+  const levels = useMemo(
+    () =>
+      Array.from({ length: depth }, (_, index): InspectorLevel => ({
+        depth: index + 1,
+        floating,
+        drill,
+        setRoot,
+        close: onClose,
+        minimize: onMinimize,
+        pin,
+      })),
+    [depth, floating, drill, setRoot, onClose, onMinimize, pin],
+  );
   const crumbs =
     depth > 1
       ? [
@@ -427,7 +431,7 @@ export function InspectorStack({
             }
           />
         ) : null}
-        <InspectorLevelContext value={levelFor(1)}>
+        <InspectorLevelContext value={levels[0] ?? null}>
           <div
             hidden={depth > 1}
             data-direction="back"
@@ -440,7 +444,10 @@ export function InspectorStack({
           </div>
         </InspectorLevelContext>
         {drill.stack.map((entry, index) => (
-          <InspectorLevelContext key={entry.key} value={levelFor(index + 2)}>
+          <InspectorLevelContext
+            key={entry.key}
+            value={levels[index + 1] ?? null}
+          >
             <div
               hidden={index !== drill.stack.length - 1}
               data-direction={direction}

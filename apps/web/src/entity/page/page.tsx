@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
 } from "react";
 
@@ -220,10 +221,14 @@ function ListPageShell(props: PageListProps) {
   const loadingLabel = isTextTitle(title)
     ? `Loading ${title.toLocaleLowerCase()} records…`
     : "Loading records…";
-  const identity: PageIdentity | null =
-    listChrome === "workbench"
-      ? { title, eyebrow, entity, count, actions: props.actions }
-      : null;
+  const actions = props.actions;
+  const identity = useMemo<PageIdentity | null>(
+    () =>
+      listChrome === "workbench"
+        ? { title, eyebrow, entity, count, actions }
+        : null,
+    [listChrome, title, eyebrow, entity, count, actions],
+  );
   const page = (
     <PageWrapper layout={layout}>
       <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
@@ -231,7 +236,7 @@ function ListPageShell(props: PageListProps) {
           title={title}
           eyebrow={eyebrow}
           entity={entity}
-          actions={props.actions}
+          actions={actions}
           chrome={listChrome}
           gutter={bodyGutter === "standard"}
           controls={props.workbenchControls}
@@ -312,22 +317,59 @@ function ListPageBody({
   );
 }
 
+const ignoreCount = () => undefined;
+
 function DetailPageShell(props: PageDetailProps) {
   const loadingLabel = isTextTitle(props.title)
     ? `Loading ${props.title.toLocaleLowerCase()} details…`
     : "Loading records…";
-  const header = {
-    entity: props.entity,
-    wayfinding: props.wayfinding,
-    title: props.title,
-    rawData: props.rawData,
-    heroNo: props.heroNo,
-    status: props.status,
-    summary: props.summary,
-    heroActions: props.heroActions,
-    heroImages: props.heroImages,
-    heroDisplayImage: props.heroDisplayImage,
-  };
+  const {
+    entity,
+    wayfinding,
+    title,
+    rawData,
+    heroNo,
+    status,
+    summary,
+    heroActions,
+    heroImages,
+    heroDisplayImage,
+    workspace,
+  } = props;
+  const header = useMemo(
+    () => ({
+      entity,
+      wayfinding,
+      title,
+      rawData,
+      heroNo,
+      status,
+      summary,
+      heroActions,
+      heroImages,
+      heroDisplayImage,
+    }),
+    [
+      entity,
+      wayfinding,
+      title,
+      rawData,
+      heroNo,
+      status,
+      summary,
+      heroActions,
+      heroImages,
+      heroDisplayImage,
+    ],
+  );
+  const detail = useMemo(
+    () => ({
+      entity,
+      rawData,
+      identity: workspace ? <RecordTitleBar {...header} /> : undefined,
+    }),
+    [entity, rawData, workspace, header],
+  );
   return (
     <PageWrapper layout={props.workspace ? "full" : props.layout}>
       <div
@@ -339,16 +381,8 @@ function DetailPageShell(props: PageDetailProps) {
       >
         {props.workspace ? null : <DetailPageHeader {...header} />}
         <PageIdentityContext.Provider value={null}>
-          <PageDetailContext.Provider
-            value={{
-              entity: props.entity,
-              rawData: props.rawData,
-              identity: props.workspace ? (
-                <RecordTitleBar {...header} />
-              ) : undefined,
-            }}
-          >
-            <PageCountContext.Provider value={() => undefined}>
+          <PageDetailContext.Provider value={detail}>
+            <PageCountContext.Provider value={ignoreCount}>
               <Suspense fallback={<ListLoadingSkeleton label={loadingLabel} />}>
                 {props.children}
               </Suspense>

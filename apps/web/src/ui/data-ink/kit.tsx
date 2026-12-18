@@ -438,9 +438,7 @@ export interface CategoryDonutProps {
 
 function distinctSliceColors(data: readonly CategoryDonutDatum[]): string[] {
   const given = data.map((d) => d.color);
-  const distinct =
-    given.every((color) => Boolean(color)) &&
-    new Set(given).size === given.length;
+  const distinct = given.every(Boolean) && new Set(given).size === given.length;
   if (distinct) return given;
   return data.map(
     (_, index) =>

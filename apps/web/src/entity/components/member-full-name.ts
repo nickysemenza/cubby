@@ -40,6 +40,7 @@ const MEMBER_LOGINS_QUERY_KEY: OperationQueryKey<null> = [
 
 /** Stands in when a component renders outside a QueryClientProvider. */
 let detachedClient: QueryClient | undefined;
+const getDetachedClient = () => (detachedClient ??= new QueryClient());
 
 function buildMemberIndex(roster: MemberLogins): MemberIndex {
   const byShortcode = new Map<string, MemberLoginUser>();
@@ -61,7 +62,7 @@ function buildMemberIndex(roster: MemberLogins): MemberIndex {
 function useCachedMemberIndex(): MemberIndex | undefined {
   const contextClient = useContext(QueryClientContext);
   const hydrated = useHydrated();
-  const client = contextClient ?? (detachedClient ??= new QueryClient());
+  const client = contextClient ?? getDetachedClient();
   const { data } = useQuery<MemberLogins, Error, MemberIndex>(
     {
       queryKey: MEMBER_LOGINS_QUERY_KEY,

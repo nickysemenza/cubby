@@ -14,6 +14,7 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
     const data = await context.queryClient.ensureQueryData(
       usdaFood.detail.queryOptions({ id: parseInt(params.id, 10) }),
     );
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
     return { description: data.foodInfo.description };
   },

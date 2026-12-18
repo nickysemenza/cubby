@@ -329,12 +329,7 @@ export function buildBulkUpdateCommandFactory<
   BulkUpdateCommandInput<Bindings, Entities>
 > {
   if (entities.length === 0) {
-    return () =>
-      // SAFETY: empty `Entities` tuple makes both output and input types `never`.
-      z.never() as z.ZodType<
-        BulkUpdateCommandOutput<Bindings, Entities>,
-        BulkUpdateCommandInput<Bindings, Entities>
-      >;
+    return () => z.never();
   }
   return (ids: z.ZodType<string[]>) => {
     const variants = entities.map((entity) => {

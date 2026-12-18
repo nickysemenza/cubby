@@ -362,7 +362,7 @@ function pickerConfig<E extends EntitySearchEntity>(
         ? locationConfig(queryClient)
         : manifestConfig(
             queryClient,
-            entity as ManifestPickerEntity,
+            entity,
             dialogCreateEntities.has(entity) ? "dialog" : "none",
           );
   // SAFETY: see above — `config` belongs to `entity`'s own id and rows.

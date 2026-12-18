@@ -27,11 +27,11 @@ export function useNavigationGuard(active: boolean) {
   const shouldBlockFn = useCallback(
     ({ current, next }: { current: Spot; next: Spot }) => {
       if (!activeRef.current || sameSpot(current, next)) return false;
-      return new Promise<boolean>((settle) => {
+      return new Promise<boolean>((resolve) => {
         setTimeout(() =>
           setResolve(() => (block: boolean) => {
             setResolve(null);
-            settle(block);
+            resolve(block);
           }),
         );
       });

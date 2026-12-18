@@ -96,6 +96,7 @@ describe("operation call", () => {
       createError: (error) => new DetailError(error),
     });
 
+    // oxlint-disable-next-line eslint/no-useless-call -- `call` is the operation's own method, not Function#call
     await expect(operation.call(null)).rejects.toMatchObject({
       name: "OperationError",
       requestId: "ray-operation-test",

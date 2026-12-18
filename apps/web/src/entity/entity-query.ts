@@ -11,7 +11,7 @@ export const isDetailEntity = (entity: Entity): entity is DetailEntity =>
   detailEntities.some((candidate) => candidate === entity);
 
 export const fdcIdFromParam = (id: string): number => Number.parseInt(id, 10);
-export const usdaRouteId = (fdcId: number): string => String(fdcId);
+export const usdaRouteId: (fdcId: number) => string = String;
 
 /**
  * Map an entity + route id to its detail query options — the single source for

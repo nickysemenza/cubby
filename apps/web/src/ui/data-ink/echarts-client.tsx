@@ -113,14 +113,7 @@ export default function EChartClient({
     };
     const handleDataZoom = (params: unknown) => {
       if (typeof params === "object" && params !== null) {
-        onDataZoomRef.current?.(
-          params as {
-            start?: number;
-            end?: number;
-            startValue?: unknown;
-            endValue?: unknown;
-          },
-        );
+        onDataZoomRef.current?.(params);
       }
     };
 

@@ -78,7 +78,7 @@ export function DataTablePagination<TData extends RowData>({
       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-2 font-sans"
     >
       <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-        <table.Subscribe source={table.atoms.rowSelection!}>
+        <table.Subscribe source={table.atoms.rowSelection}>
           {() => {
             const selected = table.getFilteredSelectedRowModel().rows.length;
             return (

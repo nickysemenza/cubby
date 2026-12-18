@@ -136,7 +136,7 @@ describe("listPage", () => {
         .getAllByRole("columnheader")
         .map((header) => header.textContent ?? "");
       const amount = headers.findIndex((label) => label.includes("Amount"));
-      const date = headers.findIndex((label) => label === "Date");
+      const date = headers.indexOf("Date");
       const account = headers.findIndex((label) => label.includes("Account"));
       const status = headers.findIndex((label) => label.includes("Status"));
       expect([amount, date, account, status].every((index) => index >= 0)).toBe(

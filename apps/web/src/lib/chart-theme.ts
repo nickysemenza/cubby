@@ -93,7 +93,7 @@ function getProbeElement(): HTMLSpanElement | null {
     probeEl.style.pointerEvents = "none";
     probeEl.style.width = "0";
     probeEl.style.height = "0";
-    document.documentElement.appendChild(probeEl);
+    document.documentElement.append(probeEl);
   }
   return probeEl;
 }

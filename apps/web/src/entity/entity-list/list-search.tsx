@@ -3,6 +3,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -35,8 +36,9 @@ export function EntityListCardDensityProvider({
   value?: CardDensityState;
 }) {
   const [density, setDensity] = useState<CardDensity>("cards");
+  const ownState = useMemo(() => ({ density, setDensity }), [density]);
   return (
-    <CardDensityContext value={value ?? { density, setDensity }}>
+    <CardDensityContext value={value ?? ownState}>
       {children}
     </CardDensityContext>
   );
