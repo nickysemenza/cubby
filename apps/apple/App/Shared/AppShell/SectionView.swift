@@ -4,6 +4,7 @@ import CubbyCalendar
 import CubbyCooking
 import CubbyDesignSystem
 import CubbyDesignSystemKitchenSink
+import CubbyFinance
 import CubbyKit
 import CubbyPhoto
 import CubbyRecordLists
@@ -77,6 +78,8 @@ struct AppRouteDestinationView: View {
         switch route {
         case .activityList: ActivityView()
         case .auditHistory: AuditHistoryView()
+        case .spendingBreakdown: SpendingBreakdownView()
+        case .healthArchive: HealthArchiveView()
         case .graph(let root): GraphWorkspaceView(initialRoot: root)
         case .nutrition(let day):
             DailyNutritionView(day: day)

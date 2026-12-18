@@ -1,6 +1,5 @@
 import CubbyAppCore
 import CubbyDesignSystem
-import CubbyFinance
 import CubbyKit
 import SwiftUI
 
@@ -9,6 +8,7 @@ import SwiftUI
 /// locks it, and each row then offers its records for that day. At rest a row shows the window's
 /// figure and its change against the 30 days before.
 struct TodayTrendRows: View {
+    @Environment(AppModel.self) private var appModel
     let model: TodayTrendsModel
     @State private var selection = MarkSelection()
 
@@ -38,11 +38,22 @@ struct TodayTrendRows: View {
                 }
             }
         }
-        NavigationLink {
-            SpendingBreakdownView()
+        destination("Spending by category", icon: .money, route: .spendingBreakdown)
+            .accessibilityIdentifier("today.trends.spending")
+        if case .loaded(let frame) = model.state,
+            TodayTrendsModel.rows(frame).contains(where: { $0.metric == .healthSleepDuration })
+        {
+            destination("Sleep stages", icon: .sleep, route: .healthArchive)
+                .accessibilityIdentifier("today.trends.sleep")
+        }
+    }
+
+    private func destination(_ title: String, icon: CubbyIcon, route: Route) -> some View {
+        Button {
+            appModel.navigator.push(route)
         } label: {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Label("Spending by category", icon: .money).foregroundStyle(CubbyTokens.foreground)
+                Label(title, icon: icon).foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
                 Image(.chevronRight)
                     .font(.caption.weight(.semibold))
@@ -53,7 +64,6 @@ struct TodayTrendRows: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("today.trends.spending")
     }
 
     private var rowHeight: CGFloat {

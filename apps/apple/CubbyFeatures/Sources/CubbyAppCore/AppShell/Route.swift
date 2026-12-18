@@ -5,6 +5,8 @@ import SwiftUI
 package enum Route: Hashable, Codable {
     case activityList
     case auditHistory
+    case spendingBreakdown
+    case healthArchive
     case graph(EntityRef?)
     case nutrition(day: String)
     /// A device-local `BackgroundActivity`'s own detail, resolved by id against whatever is
