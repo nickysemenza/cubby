@@ -112,6 +112,7 @@ async function readLines(
       (item) =>
         item.basis === "unknown" ||
         item.basis === "derived_from_purchaser" ||
+        item.basis === "assumed_solo_purchaser" ||
         item.basis === "assumed_household",
     ),
     paymentDerived: (attributions[row.id] ?? []).some(

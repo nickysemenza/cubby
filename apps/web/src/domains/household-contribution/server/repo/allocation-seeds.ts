@@ -1,4 +1,6 @@
 import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { purchaseSettlementKinds } from "@cubby/schemas/financial-transaction";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
@@ -7,6 +9,7 @@ import type {
   ProjectId,
 } from "@cubby/schemas/identifiers";
 import { contributionRole, ledgerPartyKind } from "@cubby/schemas/ledger-party";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { and, gte, isNotNull, lte, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -27,6 +30,7 @@ import {
   ledgerParty,
   purchase,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /**
  * Where a row's party came from. One boolean could not carry this once funder
@@ -39,12 +43,16 @@ type AllocationBasis =
   | "derived_from_payment"
   /** Beneficiary inherited from the Purchase's effective purchaser. */
   | "derived_from_purchaser"
+  /** Funder inherited from an unambiguous live member purchaser before the household started. */
+  | "assumed_solo_purchaser"
   /** Beneficiary defaulted to the singleton household party. */
   | "assumed_household"
   /** Paid from an account with no funding party known for that payment. */
   | "unowned_account"
   /** Funder of a future expense: not due yet, so nobody has paid it. */
   | "not_yet_paid"
+  /** Funder of an uncharged cancelled or $0-billed discounted Purchase: no money moved. */
+  | "not_charged"
   /** No signal at all — the residual seed. */
   | "unknown";
 
@@ -84,6 +92,8 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
+  /** Expand `expenseIds` to every Expense sharing their Purchase (for `not_charged` coherence). */
+  expandPurchaseSiblings?: boolean;
   since?: string;
   asOf?: string;
   projectIds?: readonly ProjectId[];
@@ -97,7 +107,9 @@ const scopeCondition = (
   and(
     notDeleted(expense),
     scope.expenseIds
-      ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+      ? scope.expandPurchaseSiblings
+        ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
+        : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
       : undefined,
     scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
@@ -120,6 +132,62 @@ export const expenseAllocationSeedsSql = (
   const settlementKinds = sql.raw(
     purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
   );
+  const roleFunder = sqlEnumConstant(
+    contributionRole,
+    contributionRole.enum.funder,
+  );
+  const roleBeneficiary = sqlEnumConstant(
+    contributionRole,
+    contributionRole.enum.beneficiary,
+  );
+  const txStatusVoid = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.void,
+  );
+  const lifecycleCancelled = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    purchaseLifecycleDisposition.enum.cancelled,
+  );
+  const lifecycleActive = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    purchaseLifecycleDisposition.enum.active,
+  );
+  const econVendor = sqlEnumConstant(
+    expenseEconomicRoleSchema,
+    expenseEconomicRoleSchema.enum.vendor,
+  );
+  const lineDiscount = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.discount,
+  );
+  const partyMember = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.member,
+  );
+  const partyHousehold = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.household,
+  );
+  const basisRecorded = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.recorded,
+  );
+  const basisDerivedPayment = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment,
+  );
+  const basisDerivedPurchaser = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser,
+  );
+  const basisAssumedHousehold = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.assumed_household,
+  );
+  const basisUnknown = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.unknown,
+  );
   return sql`
     WITH scoped_expense AS (
       SELECT
@@ -127,13 +195,165 @@ export const expenseAllocationSeedsSql = (
         ${expense.shortcode} AS "expenseShortcode",
         ${includeUnpriced ? sql`NULL::uuid` : scope.projectIds ? sql`derived_cost."projectId"` : effectiveExpenseProjectSql()} AS "projectId",
         ${expense.purchaseId} AS "purchaseId",
+        ${expense.date} AS expense_date,
         ${expense.future} AS future,
         ${scope.projectIds ? sql`derived_cost."costCents"` : sql`${expense.cost}`} AS cost_cents
       FROM ${expense}
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
       WHERE ${scopeCondition(scope, includeUnpriced)}
     ), roles(role) AS (
-      VALUES (${contributionRole.enum.beneficiary}::text), (${contributionRole.enum.funder}::text)
+      VALUES (${roleBeneficiary}::text), (${roleFunder}::text)
+    ), purchase_settlement_activity AS MATERIALIZED (
+      -- Any non-void settlement allocation on the Purchase (even on a soft-deleted
+      -- account) counts as settlement activity and blocks not_charged and
+      -- assumed_solo_purchaser so unresolved payment accounts stay unresolved.
+      SELECT DISTINCT fta."purchaseId"
+      FROM ${financialTransactionAllocation} fta
+      JOIN ${financialTransaction} ft
+        ON ft.id = fta."transactionId"
+       AND ${notDeleted("ft")}
+       AND ft.kind IN (${settlementKinds})
+       AND ft.status <> ${txStatusVoid}
+      WHERE ${notDeleted("fta")}
+        AND fta."purchaseId" IN (
+          SELECT DISTINCT "purchaseId" FROM scoped_expense WHERE "purchaseId" IS NOT NULL
+        )
+    ), candidate_not_charged_purchases AS MATERIALIZED (
+      SELECT
+        p.id,
+        p."lifecycleDisposition",
+        p."statedTotalMinor"
+      FROM ${purchase} p
+      WHERE p.id IN (
+          SELECT DISTINCT "purchaseId" FROM scoped_expense WHERE "purchaseId" IS NOT NULL
+        )
+        AND ${notDeleted("p")}
+        AND p."statedTotalMinor" = 0
+        AND p."lifecycleDisposition" IN (
+          ${lifecycleCancelled},
+          ${lifecycleActive}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM purchase_settlement_activity psa WHERE psa."purchaseId" = p.id
+        )
+        AND NOT EXISTS (
+          -- Preserve explicit funders and never hide contradictory sibling attribution.
+          SELECT 1 FROM ${expense} pe
+          JOIN ${expenseAttribution} pa
+            ON pa."expenseId" = pe.id
+           AND pa.role = ${roleFunder}
+           AND ${notDeleted("pa")}
+          WHERE pe."purchaseId" = p.id
+            AND ${notDeleted("pe")}
+        )
+    ), purchase_all_expenses AS MATERIALIZED (
+      SELECT
+        e.id,
+        e."purchaseId",
+        e.future,
+        e."economicRole",
+        e."bookingTransactionCode",
+        e."costMinor",
+        e."lineKind",
+        e."productId",
+        e."productQuantity",
+        e."offsetsExpenseId"
+      FROM ${expense} e
+      WHERE e."purchaseId" IN (SELECT id FROM candidate_not_charged_purchases)
+        AND ${notDeleted("e")}
+    ), purchase_not_charged AS MATERIALIZED (
+      -- Evaluated Purchase-wide (independent of date/project scope) so date or
+      -- project slices never misclassify one half of a $0-net Purchase.
+      SELECT cp.id AS "purchaseId"
+      FROM candidate_not_charged_purchases cp
+      WHERE EXISTS (SELECT 1 FROM purchase_all_expenses pae WHERE pae."purchaseId" = cp.id)
+        AND (
+          (
+            cp."lifecycleDisposition" = ${lifecycleCancelled}
+            -- Mirrors hasCompleteCancellationOffsets (cancellation-offsets.ts).
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses pae
+              WHERE pae."purchaseId" = cp.id
+                AND (
+                  pae.future
+                  OR pae."economicRole" <> ${econVendor}
+                  OR pae."costMinor" IS NULL
+                  OR pae."bookingTransactionCode" IS NOT NULL
+                )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses off
+              LEFT JOIN purchase_all_expenses orig
+                ON orig.id = off."offsetsExpenseId"
+               AND orig."purchaseId" = off."purchaseId"
+               AND orig."offsetsExpenseId" IS NULL
+              WHERE off."purchaseId" = cp.id
+                AND off."offsetsExpenseId" IS NOT NULL
+                AND (
+                  orig.id IS NULL
+                  OR orig."costMinor" <> -off."costMinor"
+                  OR orig."lineKind" <> off."lineKind"
+                  OR orig."productId" IS DISTINCT FROM off."productId"
+                  OR (
+                    CASE
+                      WHEN orig."productQuantity" IS NOT NULL AND orig."productQuantity" <> 0
+                        THEN -orig."productQuantity"
+                      ELSE NULL
+                    END
+                  ) IS DISTINCT FROM off."productQuantity"
+                )
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses off
+              WHERE off."purchaseId" = cp.id
+                AND off."offsetsExpenseId" IS NOT NULL
+              GROUP BY off."offsetsExpenseId"
+              HAVING count(*) > 1
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses orig
+              WHERE orig."purchaseId" = cp.id
+                AND orig."offsetsExpenseId" IS NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM purchase_all_expenses off
+                  WHERE off."purchaseId" = cp.id
+                    AND off."offsetsExpenseId" = orig.id
+                )
+                AND (
+                  orig."costMinor" <> 0
+                  OR (orig."productQuantity" IS NOT NULL AND orig."productQuantity" <> 0)
+                )
+            )
+          )
+          OR (
+            cp."lifecycleDisposition" = ${lifecycleActive}
+            -- Genuinely $0-billed order (100% discount / fee forgiveness): all lines
+            -- non-future, priced, unbooked vendor lines, Purchase-wide sum = 0, and
+            -- every negative line is a discount (rejecting reimbursements, unlinked
+            -- refunds, or ad-hoc negative principals).
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses pae
+              WHERE pae."purchaseId" = cp.id
+                AND (
+                  pae.future
+                  OR pae."costMinor" IS NULL
+                  OR pae."economicRole" <> ${econVendor}
+                  OR pae."bookingTransactionCode" IS NOT NULL
+                )
+            )
+            AND (
+              SELECT coalesce(sum(pae."costMinor"), 0)
+              FROM purchase_all_expenses pae
+              WHERE pae."purchaseId" = cp.id
+            ) = 0
+            AND NOT EXISTS (
+              SELECT 1 FROM purchase_all_expenses pae
+              WHERE pae."purchaseId" = cp.id
+                AND pae."costMinor" < 0
+                AND pae."lineKind" <> ${lineDiscount}
+            )
+          )
+        )
     ), explicit_attr AS (
       SELECT
         e."expenseId",
@@ -149,7 +369,7 @@ export const expenseAllocationSeedsSql = (
         END AS "allocationKey",
         (a."ledgerPartyId" IS NOT NULL AND (p.id IS NULL OR p."deletedAt" IS NOT NULL)) AS "partyDeleted",
         a.weight::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.recorded}::text AS basis
+        ${basisRecorded}::text AS basis
       FROM scoped_expense e
       CROSS JOIN roles r
       JOIN ${expenseAttribution} a
@@ -175,14 +395,14 @@ export const expenseAllocationSeedsSql = (
         ON ft.id = fta."transactionId"
        AND ${notDeleted("ft")}
        AND ft.kind IN (${settlementKinds})
-       AND ft.status <> ${financialTransactionStatus.enum.void}
+       AND ft.status <> ${txStatusVoid}
       JOIN ${financialAccount} fa
         ON fa.id = ft."accountId" AND ${notDeleted("fa")}
       LEFT JOIN ${ledgerParty} account_owner
         ON account_owner.id = fa."ledgerPartyId" AND ${notDeleted(accountOwner)}
       CROSS JOIN LATERAL (VALUES
-        (${contributionRole.enum.funder}::text, ${paymentFundingPartySql(sql`fa`, sql`ft`)}),
-        (${contributionRole.enum.beneficiary}::text, account_owner.id)
+        (${roleFunder}::text, ${paymentFundingPartySql(sql`fa`, sql`ft`)}),
+        (${roleBeneficiary}::text, account_owner.id)
       ) party_source(role, owner_party_id)
       GROUP BY e."expenseId", party_source.role, party_source.owner_party_id
     ), payment_weight AS (
@@ -194,20 +414,20 @@ export const expenseAllocationSeedsSql = (
           THEN f.gross_cents ELSE f.inflow_cents END AS weight_cents
       FROM payment_party_flow f
     ), funder_weight AS (
-      SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${contributionRole.enum.funder}
+      SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${roleFunder}
     ), funder_derived AS (
       SELECT
         e."expenseId",
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.funder}::text AS role,
+        ${roleFunder}::text AS role,
         n.owner_party_id AS "ledgerPartyId",
         coalesce(p.shortcode, '~unowned-account') AS "allocationKey",
         false AS "partyDeleted",
         n.weight_cents AS weight,
         CASE WHEN n.owner_party_id IS NOT NULL
-          THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE 'unowned_account' END AS basis
+          THEN ${basisDerivedPayment} ELSE 'unowned_account' END AS basis
       FROM scoped_expense e
       JOIN funder_weight n ON n."expenseId" = e."expenseId"
       LEFT JOIN ${ledgerParty} p
@@ -216,7 +436,7 @@ export const expenseAllocationSeedsSql = (
         AND NOT EXISTS (
           SELECT 1 FROM ${expenseAttribution} a
           WHERE a."expenseId" = e."expenseId"
-            AND a.role = ${contributionRole.enum.funder}
+            AND a.role = ${roleFunder}
             AND ${notDeleted("a")}
         )
     ), beneficiary_payment_weight AS MATERIALIZED (
@@ -224,60 +444,129 @@ export const expenseAllocationSeedsSql = (
         bool_or(p.id IS NOT NULL) OVER (PARTITION BY n."expenseId") AS has_known_owner
       FROM payment_weight n
       LEFT JOIN ${ledgerParty} p ON p.id = n.owner_party_id AND ${notDeleted(nullableParty)}
-      WHERE n.role = ${contributionRole.enum.beneficiary} AND n.weight_cents > 0
+      WHERE n.role = ${roleBeneficiary} AND n.weight_cents > 0
     ), beneficiary_payment AS (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role, n.owner_party_id AS "ledgerPartyId",
+        ${roleBeneficiary}::text AS role, n.owner_party_id AS "ledgerPartyId",
         coalesce(n.party_shortcode, '~unattributed') AS "allocationKey",
         false AS "partyDeleted",
         n.weight_cents AS weight,
-        CASE WHEN n.live_owner_id IS NOT NULL THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE ${expenseBeneficiaryEvidence.shape.basis.enum.unknown} END AS basis
+        CASE WHEN n.live_owner_id IS NOT NULL THEN ${basisDerivedPayment} ELSE ${basisUnknown} END AS basis
       FROM scoped_expense e
       JOIN beneficiary_payment_weight n ON n."expenseId" = e."expenseId"
       WHERE n.has_known_owner
-        AND NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${contributionRole.enum.beneficiary})
+        AND NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
     ), purchaser_sources AS MATERIALIZED (
       ${purchasePurchasersSql(sql`${purchaseRowSql(sql`"Purchase"`)} FROM "Purchase"
         WHERE "Purchase".id IN (SELECT "purchaseId" FROM scoped_expense)
           AND ${notDeleted(purchase)}`)}
     ), beneficiary_purchaser AS (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
+        ${roleBeneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
         purchaser_party.shortcode AS "allocationKey", false AS "partyDeleted", 1::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser}::text AS basis
+        ${basisDerivedPurchaser}::text AS basis
       FROM scoped_expense e
       JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
       JOIN purchaser_sources purchaser_source ON purchaser_source.id = ${purchase.id}
       JOIN ${ledgerParty} purchaser_party
         ON purchaser_party.shortcode = purchaser_source.value AND ${notDeleted(purchaserParty)}
-      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${contributionRole.enum.beneficiary})
+      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
         AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
     ), household_party AS (
-      SELECT id, shortcode
+      SELECT id, shortcode, "activeFrom" AS active_from
       FROM ${ledgerParty}
-      WHERE kind = ${ledgerPartyKind.enum.household} AND ${notDeleted("LedgerParty")}
+      WHERE kind = ${partyHousehold} AND ${notDeleted("LedgerParty")}
       ORDER BY shortcode
       LIMIT 1
+    ), funder_not_charged AS (
+      SELECT
+        e."expenseId",
+        e."expenseShortcode",
+        e."projectId",
+        e.cost_cents,
+        ${roleFunder}::text AS role,
+        NULL::uuid AS "ledgerPartyId",
+        '~not-charged'::text AS "allocationKey",
+        false AS "partyDeleted",
+        1::bigint AS weight,
+        'not_charged'::text AS basis
+      FROM scoped_expense e
+      JOIN purchase_not_charged nc ON nc."purchaseId" = e."purchaseId"
+      WHERE NOT e.future
+        AND NOT EXISTS (
+          SELECT 1 FROM explicit_attr a
+          WHERE a."expenseId" = e."expenseId"
+            AND a.role = ${roleFunder}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM funder_derived f
+          WHERE f."expenseId" = e."expenseId"
+        )
+    ), funder_solo_purchaser AS (
+      -- Before the Household LedgerParty activeFrom date, unbacked orders with an
+      -- unambiguous live member purchaser inherit that member as solo funder.
+      -- Explicit attributions, settlement allocations (even on deleted accounts),
+      -- and verified uncharged orders all take precedence.
+      SELECT
+        e."expenseId",
+        e."expenseShortcode",
+        e."projectId",
+        e.cost_cents,
+        ${roleFunder}::text AS role,
+        purchaser_party.id AS "ledgerPartyId",
+        purchaser_party.shortcode AS "allocationKey",
+        false AS "partyDeleted",
+        1::bigint AS weight,
+        'assumed_solo_purchaser'::text AS basis
+      FROM scoped_expense e
+      JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
+      CROSS JOIN household_party h
+      JOIN purchaser_sources purchaser_source ON purchaser_source.id = ${purchase.id}
+      JOIN ${ledgerParty} purchaser_party
+        ON purchaser_party.shortcode = purchaser_source.value
+       AND ${notDeleted(purchaserParty)}
+       AND purchaser_party.kind = ${partyMember}
+      WHERE NOT e.future
+        AND h.active_from IS NOT NULL
+        AND ${purchase.date} < h.active_from
+        AND NOT EXISTS (
+          SELECT 1 FROM explicit_attr a
+          WHERE a."expenseId" = e."expenseId"
+            AND a.role = ${roleFunder}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM purchase_settlement_activity psa
+          WHERE psa."purchaseId" = e."purchaseId"
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM funder_not_charged nc
+          WHERE nc."expenseId" = e."expenseId"
+        )
     ), beneficiary_assumed AS (
       SELECT
         e."expenseId",
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role,
+        ${roleBeneficiary}::text AS role,
         h.id AS "ledgerPartyId",
         h.shortcode AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.assumed_household}::text AS basis
+        ${basisAssumedHousehold}::text AS basis
       FROM scoped_expense e
+      LEFT JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
       CROSS JOIN household_party h
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ${expenseAttribution} a
-        WHERE a."expenseId" = e."expenseId"
-          AND a.role = ${contributionRole.enum.beneficiary}
-          AND ${notDeleted("a")}
-      )
+      WHERE (
+          h.active_from IS NULL
+          OR coalesce(${purchase.date}, e.expense_date) >= h.active_from
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ${expenseAttribution} a
+          WHERE a."expenseId" = e."expenseId"
+            AND a.role = ${roleBeneficiary}
+            AND ${notDeleted("a")}
+        )
         AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
         AND NOT EXISTS (SELECT 1 FROM beneficiary_purchaser b WHERE b."expenseId" = e."expenseId")
     ), residual_unattributed AS (
@@ -291,8 +580,8 @@ export const expenseAllocationSeedsSql = (
         '~unattributed'::text AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        CASE WHEN r.role = ${contributionRole.enum.funder} AND e.future
-          THEN 'not_yet_paid' ELSE ${expenseBeneficiaryEvidence.shape.basis.enum.unknown} END AS basis
+        CASE WHEN r.role = ${roleFunder} AND e.future
+          THEN 'not_yet_paid' ELSE ${basisUnknown} END AS basis
       FROM scoped_expense e
       CROSS JOIN roles r
       WHERE NOT EXISTS (
@@ -302,19 +591,21 @@ export const expenseAllocationSeedsSql = (
             AND ${notDeleted("a")}
         )
         AND (
-          (r.role = ${contributionRole.enum.funder} AND NOT EXISTS (
-            SELECT 1 FROM funder_weight n
-            WHERE n."expenseId" = e."expenseId" AND n.weight_cents > 0
-          ))
+          (r.role = ${roleFunder}
+            AND NOT EXISTS (SELECT 1 FROM funder_derived f WHERE f."expenseId" = e."expenseId")
+            AND NOT EXISTS (SELECT 1 FROM funder_not_charged f WHERE f."expenseId" = e."expenseId")
+            AND NOT EXISTS (SELECT 1 FROM funder_solo_purchaser f WHERE f."expenseId" = e."expenseId"))
           OR
-          (r.role = ${contributionRole.enum.beneficiary} AND NOT EXISTS (
-            SELECT 1 FROM household_party
-          ) AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
-            AND NOT EXISTS (SELECT 1 FROM beneficiary_purchaser b WHERE b."expenseId" = e."expenseId"))
+          (r.role = ${roleBeneficiary}
+            AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
+            AND NOT EXISTS (SELECT 1 FROM beneficiary_purchaser b WHERE b."expenseId" = e."expenseId")
+            AND NOT EXISTS (SELECT 1 FROM beneficiary_assumed b WHERE b."expenseId" = e."expenseId"))
         )
     ), seeded AS (
       SELECT * FROM explicit_attr
       UNION ALL SELECT * FROM funder_derived
+      UNION ALL SELECT * FROM funder_not_charged
+      UNION ALL SELECT * FROM funder_solo_purchaser
       UNION ALL SELECT * FROM beneficiary_payment
       UNION ALL SELECT * FROM beneficiary_purchaser
       UNION ALL SELECT * FROM beneficiary_assumed

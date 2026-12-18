@@ -1,8 +1,14 @@
 import { relatedFilterTriplet } from "./filter-helpers";
 import { fkEdge } from "./edges";
-import { defaultVal, recordBaseFields, requiredVal } from "./field-policy";
+import {
+  defaultVal,
+  optionalVal,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
+import { plainDate } from "@cubby/schemas/base-entity";
 import { ledgerPartyShortcode } from "../identifier-fields.js";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import { z } from "zod";
@@ -1006,6 +1012,18 @@ const { definition, readSchemas } = defineEntityModel({
         validation: requiredVal(ledgerPartyKind),
       },
       {
+        key: "activeFrom",
+        column: true,
+        kind: "date",
+        nullable: true,
+        control: { kind: "date" },
+        display: {
+          columnGroup: "Party",
+          format: "plainDate",
+        },
+        validation: optionalVal(plainDate.nullable()),
+      },
+      {
         key: "notes",
         column: true,
         kind: "text",
@@ -1063,6 +1081,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         name: "LedgerParty_user_member_check",
         sql: "{userId} IS NULL OR {kind} = 'member'",
+      },
+      {
+        name: "LedgerParty_active_from_household_check",
+        sql: "{activeFrom} IS NULL OR {kind} = 'household'",
       },
     ],
     unindexedReferences: {

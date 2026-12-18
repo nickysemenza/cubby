@@ -1,0 +1,77 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "834b0569-ea0b-400b-8af6-feef9bac9655",
+  "prevIds": [
+    "e752c139-6c7e-41f3-8df6-a5e1dff4fc21"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "LedgerParty",
+        "activeFrom"
+      ],
+      "writes": [
+        "s|col|public.LedgerParty.activeFrom",
+        "n|col|public.LedgerParty.activeFrom",
+        "e|col|public.LedgerParty.activeFrom"
+      ],
+      "reads": [
+        "n|tbl|public.LedgerParty",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "LedgerParty"
+      ],
+      "writes": [
+        "s|ck|public.LedgerParty.LedgerParty_active_from_household_check",
+        "n|ck|public.LedgerParty.LedgerParty_active_from_household_check",
+        "e|ck|public.LedgerParty.LedgerParty_active_from_household_check",
+        "n|con|public.LedgerParty.LedgerParty_active_from_household_check"
+      ],
+      "reads": [
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.LedgerParty.activeFrom",
+        "n|col|public.LedgerParty.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "LedgerParty",
+        "name": "activeFrom",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "LedgerParty",
+        "name": "LedgerParty_active_from_household_check",
+        "value": "\"activeFrom\" IS NULL OR \"kind\" = 'household'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
