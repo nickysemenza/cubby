@@ -150,6 +150,51 @@ export async function tryActivateStagedUpdate(
   );
 }
 
+// Persist only a deferred automatic attempt across service-worker eviction.
+// A popup's manual check never opts a different build into this retry.
+const retryKey = "deferredCaptureUpdate";
+export async function deferredUpdate(): Promise<{
+  version: string;
+  reason: string;
+} | null> {
+  if (!UPDATER_ENABLED) return null;
+  const entry = (await chrome.storage.session.get(retryKey))[retryKey];
+  return entry &&
+    typeof entry === "object" &&
+    "version" in entry &&
+    "reason" in entry &&
+    typeof entry.version === "string" &&
+    typeof entry.reason === "string"
+    ? { version: entry.version, reason: entry.reason }
+    : null;
+}
+
+async function activateAutomatic(version: string, isBusy: () => boolean) {
+  const result = await tryActivateStagedUpdate(isBusy);
+  if (result.deferred) {
+    await chrome.storage.session.set({
+      [retryKey]: { version, reason: result.message ?? "Busy." },
+    });
+  } else {
+    await chrome.storage.session.remove(retryKey);
+  }
+}
+
+export async function retryDeferredUpdate(isBusy: () => boolean) {
+  const pending = await deferredUpdate();
+  if (!pending || isUpdateActivating() || isBusy()) return;
+  const current = await getUpdaterStatus();
+  if (!current?.ok) return;
+  if (
+    current.stagedVersion !== pending.version ||
+    current.runningVersion === pending.version
+  ) {
+    await chrome.storage.session.remove(retryKey);
+    return;
+  }
+  await activateAutomatic(pending.version, isBusy);
+}
+
 /** Checks for a newer release, stages it, and activates immediately if idle. */
 export async function checkAndMaybeActivateUpdate(
   isBusy: () => boolean,
@@ -163,7 +208,7 @@ export async function checkAndMaybeActivateUpdate(
     checked.stagedVersion &&
     checked.stagedVersion !== checked.runningVersion
   ) {
-    await tryActivateStagedUpdate(isBusy);
+    await activateAutomatic(checked.stagedVersion, isBusy);
   }
   return checked;
 }

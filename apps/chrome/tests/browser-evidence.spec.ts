@@ -300,6 +300,119 @@ test("scheduled update activates after its own evidence poll drains", async () =
   }
 });
 
+for (const replaced of [false, true]) {
+  test(
+    replaced
+      ? "deferred staged update drops the retry when staging changes"
+      : "deferred staged update activates after the Run finishes without another download",
+    async () => {
+      const harness = await launch("consented", {
+        updater: true,
+        nativeProbe: true,
+      });
+      try {
+        harness.mock.setConfig((config) => {
+          config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        });
+        const options = await connect(harness);
+        await options.close();
+        await harness.worker.evaluate(async (changed) => {
+          await chrome.alarms.clear("cubby-tasks");
+          await chrome.storage.session.set({
+            activeRuns: [
+              {
+                runShortcode: "RUN-AAAA",
+                runUrl: "https://cubby.example/runs/RUN-AAAA",
+                targetLabel: "Synthetic active run",
+                startedAt: Date.now(),
+              },
+            ],
+          });
+          const calls: Array<{ host: string; cmd: string }> = [];
+          (
+            globalThis as typeof globalThis & {
+              __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
+            }
+          ).__updaterNativeCalls = calls;
+          Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+            configurable: true,
+            value: (
+              host: string,
+              request: { cmd: string },
+              done: (value: unknown) => void,
+            ) => {
+              calls.push({ host, cmd: request.cmd });
+              if (request.cmd === "check" || request.cmd === "status") {
+                done({
+                  ok: true,
+                  stagedVersion:
+                    changed && request.cmd === "status"
+                      ? "99.0.0.2"
+                      : "99.0.0.1",
+                });
+              } else {
+                done({ ok: false });
+              }
+            },
+          });
+        }, replaced);
+
+        const nativeCalls = () =>
+          harness.worker.evaluate(
+            () =>
+              (
+                globalThis as typeof globalThis & {
+                  __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
+                }
+              ).__updaterNativeCalls ?? [],
+          );
+
+        await fireAlarm(harness, "cubby-config");
+        await expect
+          .poll(async () => (await nativeCalls()).map((call) => call.cmd))
+          .toContain("check");
+        await expect
+          .poll(() => inspectChecks(harness))
+          .toMatchObject({
+            data: {
+              deferredUpdate: {
+                version: "99.0.0.1",
+                reason: "Waiting for active work to finish.",
+              },
+            },
+          });
+
+        const busyCalls = await nativeCalls();
+        const busyCmds = busyCalls.map((call) => call.cmd);
+        expect(busyCmds).not.toContain("activate");
+        expect(busyCmds.filter((cmd) => cmd === "check")).toHaveLength(1);
+
+        await harness.worker.evaluate(async () => {
+          await chrome.storage.session.remove([
+            "activeRuns",
+            "activeRun",
+            "selectedRunShortcode",
+          ]);
+        });
+
+        await fireAlarm(harness, "cubby-tasks");
+        await expect
+          .poll(() => inspectChecks(harness))
+          .not.toHaveProperty("data.deferredUpdate");
+        const calls = await nativeCalls();
+        expect(
+          calls.every((call) => call.host === "com.cubby.capture.updater"),
+        ).toBe(true);
+        expect(calls.map((call) => call.cmd)).toEqual(
+          replaced ? ["check", "status"] : ["check", "status", "activate"],
+        );
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
+}
+
 test("defers updater activation during an evidence poll and observation", async () => {
   const harness = await launch("consented", { updater: true });
   let releasePoll!: () => void;

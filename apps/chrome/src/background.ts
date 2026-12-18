@@ -108,6 +108,8 @@ import {
 } from "./state.ts";
 import {
   checkAndMaybeActivateUpdate,
+  deferredUpdate,
+  retryDeferredUpdate,
   getUpdaterStatus,
   isUpdateActivating,
   tryActivateStagedUpdate,
@@ -302,12 +304,20 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
-      await refreshConfig({ waitForCommands: UPDATER_ENABLED });
-      await checkAndMaybeActivateUpdate(isUpdaterBusy);
+      // A failed server refresh must not suppress local updater recovery.
+      try {
+        await refreshConfig({ waitForCommands: UPDATER_ENABLED });
+      } finally {
+        await checkAndMaybeActivateUpdate(isUpdaterBusy);
+      }
     }
     if (alarm.name === TASKS_ALARM) {
       await runnerReady;
-      await runAgentCommands();
+      try {
+        await runAgentCommands();
+      } finally {
+        await retryDeferredUpdate(isUpdaterBusy);
+      }
     }
   })().catch(() => {});
 });
@@ -1034,6 +1044,7 @@ async function inspectChecks(
   };
   if (!connection || connection.refusedAt || connection.signedOut || !grantId)
     return disconnected;
+  const update = await deferredUpdate();
   const { sites } = await carrierEligibility(grantId, state);
   const orders = await Promise.all(
     (await orderEnrollments(grantId)).map(async (entry) => ({
@@ -1053,6 +1064,7 @@ async function inspectChecks(
   return {
     ok: true,
     data: {
+      ...(update ? { deferredUpdate: update } : {}),
       browserPaused: current.paused,
       quietHours: isQuietHoursNow(current.config?.config.quietHours),
       orders,
