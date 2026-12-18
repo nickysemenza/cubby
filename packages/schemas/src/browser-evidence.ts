@@ -284,6 +284,10 @@ export const evidenceClaimRequest = z.strictObject({
   pendingOnly: z.literal(true).optional(),
   parcelLinks: z.literal(true).optional(),
   histories: z.array(historyEnrollment).max(20).optional(),
+  /** An explicit check may only lease work for this exact enrollment. */
+  checkHistory: historyEnrollment
+    .extend({ resume: runShortcode.optional() })
+    .optional(),
   ...previousProfileFields,
   carriers: z.array(browserEvidenceCarrier).max(3).optional(),
   resumeParcel: runShortcode.optional(),

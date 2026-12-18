@@ -844,6 +844,24 @@ describe("capture browser evidence protocol", () => {
         accountIdentityDigest: "2".repeat(64),
       },
     ];
+    const selected = {
+      action: "claim",
+      version: 1,
+      checkHistory: histories[0],
+    };
+    claimAgentCommand.mockClear();
+    await call({ evidence: selected }, { [BROWSER_GRANT_HEADER]: GRANT_ID });
+    expect(claimAgentCommand).not.toHaveBeenCalled();
+    expect(browserEvidence).toHaveBeenLastCalledWith(
+      expect.anything(),
+      selected,
+      undefined,
+      undefined,
+    );
+    browserEvidence.mockResolvedValueOnce({
+      ...orderClaim,
+      claim: { ...orderClaim.claim, automatic: true },
+    });
     const next = await call(
       {
         pendingEvidence: pending,

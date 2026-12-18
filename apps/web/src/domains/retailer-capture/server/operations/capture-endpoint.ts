@@ -843,6 +843,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           headers,
         );
       const pending = (!evidence?.resumeParcel &&
+        !evidence?.checkHistory &&
         (await deps.claimAgentCommand?.(grant))) || {
         command: null,
         pendingCount: 0,

@@ -283,6 +283,17 @@ export async function loadRunDetail(
   ]);
   if (!header || !run) throw new Error("Import run was not found");
 
+  // Capture evidence Runs inherit a default model on insert but have no
+  // coordinator. Only a recorded parcel review can identify their reader.
+  const browserEvidence =
+    run.purpose === "background" &&
+    run.input !== null &&
+    typeof run.input === "object" &&
+    "kind" in run.input &&
+    run.input.kind === "browser_evidence";
+  const modelFeature = browserEvidence
+    ? "parcel-review"
+    : "purchase_import_agent";
   const now = new Date();
   const [
     healthRows,
@@ -346,7 +357,8 @@ export async function loadRunDetail(
     database
       .select({
         model: aiUsage.model,
-        agentMs: sql<number>`coalesce(sum(${aiUsage.durationMs}) FILTER (WHERE ${aiUsage.feature}='purchase_import_agent'),0)`,
+        agentMs: sql<number>`coalesce(sum(${aiUsage.durationMs}) FILTER (WHERE ${aiUsage.feature}=${modelFeature}),0)`,
+        used: sql<boolean>`bool_or(${aiUsage.feature}=${modelFeature})`,
         micros: sql<number>`round(coalesce(sum(${aiUsage.chargedCost}),0)::numeric * 1000000)`,
         tokensIn: sql<number>`coalesce(sum(${aiUsage.inputTokens}),0)`,
         tokensOut: sql<number>`coalesce(sum(${aiUsage.outputTokens}),0)`,
@@ -392,6 +404,7 @@ export async function loadRunDetail(
     detail: event.detail,
     createdAt: event.createdAt,
   }));
+  const readers = agentModelUsage.filter((row) => row.used);
   const byTier: Record<string, number> = {};
   const cost = { micros: 0, tokensIn: 0, tokensOut: 0, byTier };
   for (const usage of agentModelUsage) {
@@ -513,7 +526,11 @@ export async function loadRunDetail(
             })),
           }
         : null,
-    coordinatorModel: header.coordinatorModel,
+    coordinatorModel: browserEvidence
+      ? readers.length === 1
+        ? readers[0]!.model
+        : null
+      : header.coordinatorModel,
     skillRevision: header.skillRevision,
     runtimeRevision: header.runtimeRevision,
     agentModelMs: agentModelUsage.reduce(

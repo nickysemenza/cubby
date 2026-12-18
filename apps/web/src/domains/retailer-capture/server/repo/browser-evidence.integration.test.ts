@@ -30,6 +30,7 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import {
+  aiUsage,
   email,
   expense,
   purchase,
@@ -108,6 +109,95 @@ describe("browser evidence acquisition", () => {
       send,
     };
   }
+
+  it("checks only the selected enrollment even with a manual lease waiting", async () => {
+    const { db, vendor, account, approval, send: dispatch } = await setup();
+    const midnight = at("2026-12-16T08:00:00Z");
+    const send = (request: BrowserEvidenceRequest) =>
+      dispatch(request, midnight);
+    const profile = {
+      vendorAccount: approval.vendorAccount,
+      accountIdentityDigest: await sha256Hex("studio buyer"),
+      history: {
+        origin: "https://www.ebay.com",
+        key: await sha256Hex("history"),
+      },
+    };
+    const request = {
+      action: "claim",
+      version,
+      checkHistory: profile,
+    } as const;
+    const manual = await send({ action: "approve", version, approval });
+    expect(manual).toMatchObject({ state: "waiting" });
+    expect(await send(request)).toMatchObject({ claim: null });
+    await insert(db, "purchase", {
+      displayLabel: "Synthetic supplies",
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SO-4567",
+    });
+    const first = await send(request);
+    expect(first).toMatchObject({
+      claim: {
+        automatic: true,
+        target: { ...profile, orderNumber: "SO-4567" },
+      },
+    });
+    if (
+      first.action !== "claim" ||
+      !first.claim ||
+      manual.action !== "approve" ||
+      !manual.run
+    )
+      throw new Error("Missing enrolled or manual Run");
+    const { run, lease } = first.claim;
+    expect(await send({ action: "check", version, run, lease })).toMatchObject({
+      accepted: true,
+    });
+    expect(
+      await send({
+        action: "report",
+        version,
+        run,
+        lease,
+        result: {
+          kind: "missing_order",
+          accountIdentityDigest: profile.accountIdentityDigest,
+          finalUrl: profile.history.origin + "/",
+          orderFound: false,
+          hasNextPage: true,
+          nextPage: 2,
+        },
+      }),
+    ).toMatchObject({ accepted: true });
+    for (const checkHistory of [
+      { ...profile, resume: manual.run },
+      {
+        ...profile,
+        resume: run,
+        history: { ...profile.history, key: await sha256Hex("changed") },
+      },
+      {
+        ...profile,
+        resume: run,
+        accountIdentityDigest: approval.accountIdentityDigest,
+      },
+    ]) {
+      expect(await send({ ...request, checkHistory })).toMatchObject({
+        claim: null,
+      });
+    }
+    expect(
+      await send({ ...request, checkHistory: { ...profile, resume: run } }),
+    ).toMatchObject({
+      claim: { run, target: { ...profile, page: 2 } },
+    });
+    expect(await send({ action: "claim", version })).toMatchObject({
+      claim: { target: { orderNumber } },
+    });
+  });
 
   it("follows only the next observed history page for a matching account, grant and origin", async () => {
     const { db, vendor, account, send, approval } =
@@ -1223,6 +1313,49 @@ describe("browser evidence acquisition", () => {
         state: "finished",
         result: { kind: "carrier_tracking", status: "delivered" },
       },
+    });
+    // An evidence Run has no durable coordinator. Its configured default
+    // must not appear as the model that read the parcel.
+    expect(await loadRunDetail(db, runCode)).toMatchObject({
+      coordinatorModel: null,
+      agentModelMs: 0,
+    });
+    const [saved] = await repositoryQueries(db)
+      .select({ id: run.id })
+      .from(run)
+      .where(eq(run.shortcode, runCode));
+    if (!saved) throw new Error("Missing evidence Run");
+    const usage = {
+      provider: "openai",
+      model: "synthetic-reader",
+      operation: "parcel-review",
+      runId: saved.id,
+      durationMs: 1250,
+      transport: "gateway",
+      feature: "parcel-review",
+    } as const;
+    await repositoryQueries(db)
+      .insert(aiUsage)
+      .values([
+        usage,
+        { ...usage, durationMs: 300 },
+        {
+          ...usage,
+          feature: "run-summary",
+          model: "synthetic-summary",
+          durationMs: 400,
+        },
+      ]);
+    expect(await loadRunDetail(db, runCode)).toMatchObject({
+      coordinatorModel: usage.model,
+      agentModelMs: 1550,
+    });
+    await repositoryQueries(db)
+      .insert(aiUsage)
+      .values({ ...usage, model: "synthetic-fallback" });
+    expect(await loadRunDetail(db, runCode)).toMatchObject({
+      coordinatorModel: null,
+      agentModelMs: 2800,
     });
     // A client able to verify canonical redirects can recover a failed
     // automatic attempt once, only for the same authorized browser.

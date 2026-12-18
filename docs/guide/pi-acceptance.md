@@ -108,6 +108,15 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Selected order history
+
+J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)
+exercise explicit pickup and continuation with a synthetic store. The
+[server tests](../../apps/web/src/domains/retailer-capture/server/repo/browser-evidence.integration.test.ts)
+keep an unrelated manual order pending and change the profile, address and
+Run independently. Installed-client parity and removal of the previous
+retailer routes remain open.
+
 The initial local checks below ran against the code in `b7ca7e3c4e`.
 
 Keep only synthetic details here. Keep private case identifiers, exact household measurements, approvals, logs and remaining waits in the private requirement-to-proof ledger. Use the same G and J identifiers in both. Git history preserves superseded results.

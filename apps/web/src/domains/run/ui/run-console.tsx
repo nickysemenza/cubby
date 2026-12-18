@@ -11,6 +11,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
+import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { FullRecordBridgeFooter } from "~/ui/domain/summary-blocks";
@@ -340,6 +341,25 @@ function RunOutcomesRail({
               <dt className="text-muted-foreground">Model</dt>
               <dd className="truncate font-mono text-2xs text-foreground">
                 {run.coordinatorModel}
+              </dd>
+            </>
+          ) : null}
+          {run.endedAt &&
+          Date.parse(run.endedAt) >= Date.parse(run.startedAt) ? (
+            <>
+              <dt className="text-muted-foreground">Elapsed</dt>
+              <dd className="text-foreground tabular-nums">
+                {formatDuration(
+                  Date.parse(run.endedAt) - Date.parse(run.startedAt),
+                )}
+              </dd>
+            </>
+          ) : null}
+          {run.agentModelMs > 0 ? (
+            <>
+              <dt className="text-muted-foreground">Model time</dt>
+              <dd className="text-foreground tabular-nums">
+                {formatDuration(run.agentModelMs)} across measured calls
               </dd>
             </>
           ) : null}

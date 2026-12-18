@@ -230,14 +230,16 @@ const runRecord = {
   actions: [],
 };
 
+let currentRun: RunDetail;
 beforeEach(() => {
+  currentRun = syntheticRun;
   harness = createBrowserTestHarness();
   operationCalls.length = 0;
   restoreDispatch = overrideOperationDispatch(async (operation, input) => {
     operationCalls.push({ operation, input });
     if (operation === "entity.detail" || operation.startsWith("entityDetail."))
       return { ok: true, data: runRecord };
-    if (operation === "run.work") return { ok: true, data: syntheticRun };
+    if (operation === "run.work") return { ok: true, data: currentRun };
     if (operation === "run.control")
       return { ok: true, data: { run: syntheticRun, successor: null } };
     if (operation === "run.aiUsage")
@@ -279,6 +281,31 @@ afterEach(() => {
 });
 
 describe("RunConsoleSummary (Orchard Console)", () => {
+  it("distinguishes elapsed time from measured calls on a completed Run", async () => {
+    currentRun = {
+      ...syntheticRun,
+      status: "completed",
+      endedAt: at(-169),
+      coordinatorModel: null,
+    };
+    render(
+      <RunConsoleSummary
+        entity="run"
+        record={runRecord}
+        layout="dossierBrief"
+        onOpenFullRecord={vi.fn()}
+        fullRecordLinks={[]}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    const details = within(
+      await screen.findByRole("region", { name: "Run context" }),
+    );
+    expect(details.getByText("11.0s")).toBeTruthy();
+    expect(details.getByText("4.2s across measured calls")).toBeTruthy();
+    expect(details.queryByText("Model")).toBeNull();
+  });
+
   it("renders sticky deck, 2-step armed control confirmation, timeline drawer, and outcomes rail", async () => {
     const onOpenFullRecord = vi.fn();
     render(
@@ -298,6 +325,9 @@ describe("RunConsoleSummary (Orchard Console)", () => {
     const deck = await screen.findByTestId("run-deck");
     expect(deck).toBeTruthy();
     expect(screen.getByText("Held")).toBeTruthy();
+    const details = within(screen.getByRole("region", { name: "Run context" }));
+    expect(details.getByText("4.2s across measured calls")).toBeTruthy();
+    expect(details.queryByText("Elapsed")).toBeNull();
 
     // 2-step armed command: clicking Stop run arms preflight without firing control yet
     const stopBtn = screen.getByRole("button", { name: "Stop run" });

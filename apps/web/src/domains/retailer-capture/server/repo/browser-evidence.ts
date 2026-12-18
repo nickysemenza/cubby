@@ -700,10 +700,16 @@ async function approveBrowserEvidence(
 async function evidenceDispatchId(
   lease: string,
   target?: BrowserEvidenceTarget,
+  selectedHistory = false,
 ) {
   const source =
     target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
-  const hash = await sha256Hex(JSON.stringify([lease, source ?? null]));
+  const hash = await sha256Hex(
+    JSON.stringify([
+      lease,
+      selectedHistory ? "selected-history" : (source ?? null),
+    ]),
+  );
   return [
     hash.slice(0, 8),
     hash.slice(8, 12),
@@ -720,6 +726,7 @@ async function claimBrowserEvidence(
   now: Date,
   parcelReview: boolean,
   parcelLinks = false,
+  selectedHistory = false,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -796,7 +803,11 @@ async function claimBrowserEvidence(
           leaseUntil: expiresAt,
           retryAfter: null,
         },
-        dispatchEventId: await evidenceDispatchId(lease, target),
+        dispatchEventId: await evidenceDispatchId(
+          lease,
+          target,
+          selectedHistory,
+        ),
         updatedAt: now,
       })
       .where(eq(run.id, row.id));
@@ -951,6 +962,36 @@ async function discoverEvidence(
   canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
+  if (request.checkHistory) {
+    // No fallback to a different profile, a manual lease or a carrier when
+    // this account is idle. Reuse the automatic source and grant checks.
+    const { resume, ...profile } = request.checkHistory;
+    const none = {
+      action: request.action,
+      version: request.version,
+      claim: null,
+    };
+    if (request.resumeParcel || request.pendingOnly) return none;
+    const scope = and(
+      owner,
+      grantScope,
+      sql`${run.input}->>'automatic' = 'true'`,
+      sql`${run.input}->'approval' @> ${JSON.stringify(profile)}::jsonb`,
+      resume ? eq(run.shortcode, resume) : undefined,
+    );
+    const claim = () =>
+      claimBrowserEvidence(tx, grant, scope, now, false, false, true);
+    const pending = await claim();
+    if (resume || pending.claim) return pending;
+    const [selected] = await orderDiscoveries(tx, grant.member, {
+      action: request.action,
+      version: request.version,
+      histories: [profile],
+    });
+    return selected && (await discoverOrders(selected, tx, grant, now))
+      ? claim()
+      : none;
+  }
   if (request.pendingOnly && request.resumeParcel)
     return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel) {
@@ -1303,7 +1344,6 @@ async function transition(
     }
 
     if (
-      (quiet && input.automatic) ||
       row.status !== "paused_offline" ||
       !row.dispatchEventId ||
       request.lease[14] !== "4" ||
@@ -1316,8 +1356,20 @@ async function transition(
     const legacy = row.dispatchEventId[14] === "4";
     if (legacy && row.dispatchEventId !== request.lease)
       return { action, version, accepted: false };
+    // Bind the member click to this lease only. The next background
+    // attempt on the same Run must still observe quiet hours.
+    const selectedHistory =
+      !legacy &&
+      input.automatic &&
+      input.approval.kind === "missing_order" &&
+      input.approval.history &&
+      (await evidenceDispatchId(request.lease, undefined, true)) ===
+        row.dispatchEventId;
+    if (quiet && input.automatic && !selectedHistory)
+      return { action, version, accepted: false };
     const sourceLease =
       !legacy &&
+      !selectedHistory &&
       (await evidenceDispatchId(request.lease)) !== row.dispatchEventId;
     if (sourceLease && input.approval.kind !== "carrier_tracking")
       return { action, version, accepted: false };
