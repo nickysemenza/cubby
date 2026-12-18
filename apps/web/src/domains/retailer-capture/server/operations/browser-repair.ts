@@ -1629,6 +1629,7 @@ async function loadAccountRepairContextBranch(
       vendorWebsite,
       savedOrderUrls,
       knownOrderIds: index.knownOrderIds,
+      ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,
       remainingPurchases: index.remainingPurchases,
       ...(input.focusOrderIds?.length

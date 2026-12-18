@@ -180,6 +180,20 @@ describe("repair evidence continuation", () => {
     );
     const first = await repairContextPage(input);
     expect(first.nextEvidence).toBeDefined();
+    // Identical matching rows cannot turn a filtered read into a full scan.
+    const filtered = {
+      ...input,
+      vendorAccount: {
+        ...input.vendorAccount,
+        filteredOrderNumbers: ["SYN-1234"],
+      },
+    };
+    const partial = await repairContextPage(filtered);
+    expect(partial.vendorAccount?.filteredOrderNumbers).toEqual(["SYN-1234"]);
+    expect(partial.nextEvidence).toBeDefined();
+    await expect(
+      repairContextPage(input, partial.nextEvidence),
+    ).rejects.toThrow("The evidence changed");
     const rows = [];
     const destinations = [];
     let page = first;

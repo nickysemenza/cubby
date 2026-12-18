@@ -467,6 +467,11 @@ const repairPurchaseSnapshot = z.object({
   catalogCandidates: z.array(repairCatalogCandidate),
 });
 
+const historyOrderNumbers = z
+  .array(z.string().trim().min(1).max(64))
+  .min(1)
+  .max(60);
+
 const purchaseRepairContextResult = z.object({
   targetKind: z.enum(["purchase", "vendor_account", "product"]),
   mode: purchaseRepairMode,
@@ -480,6 +485,7 @@ const purchaseRepairContextResult = z.object({
       vendorWebsite: z.string().nullable(),
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
+      filteredOrderNumbers: historyOrderNumbers.optional(),
       nextAfterPurchase: z.string().nullable().optional(),
       remainingPurchases: z.int().nonnegative().optional(),
       focusOrderIds: z.array(z.string()).optional(),
@@ -523,10 +529,7 @@ export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
   "For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Keep the same filter across cursors. While nextEvidence exists, repeat with evidenceCursor set to it. Combine by shortcode and append identifiers, items and events. Then pass vendorAccount.nextAfterPurchase as afterPurchase until null. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
 export const repairContextSelection = z.strictObject({
-  orderNumbers: z
-    .array(z.string().trim().min(1).max(64))
-    .min(1)
-    .max(60)
+  orderNumbers: historyOrderNumbers
     .optional()
     .describe(
       "Vendor Account only. Match one history page’s printed order numbers within the Run window. Keep this filter for all cursors. Omit it for the full account scan. No match does not prove absence.",

@@ -1,6 +1,7 @@
 import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { repairContextSelection } from "@cubby/schemas/purchase-agent-services";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { createModels } from "@earendil-works/pi-ai";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -1982,7 +1983,7 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
-  it("keeps each order's alternate destinations on its own account page", async () => {
+  async function paperAccount() {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -1994,6 +1995,102 @@ describe("non-agent host service authority", () => {
       vendorId: vendor.id,
       ledgerPartyId: party.id,
     });
+    return {
+      party,
+      vendor,
+      account,
+      start: async () => {
+        const invoke = memberClient();
+        const start = await withCfEnv(
+          {
+            ...env,
+            BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+              send: vi.fn(async () => {}),
+            }),
+          },
+          () =>
+            invoke("run", {
+              action: "start_repair",
+              input: {
+                vendorAccountShortcode: account.shortcode,
+                mode: "repair",
+              },
+            }),
+        );
+        const { runId } = z
+          .object({ runId: z.string() })
+          .parse(start.structuredContent);
+        return { invoke, runId };
+      },
+    };
+  }
+
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+    "matches printed orders beyond the first hundred without scanning the account",
+    async () => {
+      const { investigateFixture, preload } =
+        await import("tooling/ai/browser-investigation");
+      const { purchaseRepairContextMcpResult } =
+        await import("@cubby/schemas/purchase-agent-services");
+      const { vendor, account, start } = await paperAccount();
+      for (let i = 0; i < 126; i++) {
+        await insertWithShortcode(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+          date: i === 0 ? "2026-08-14" : i === 12 ? "2026-09-27" : "2026-10-01",
+          orderId: "PAPER-" + (3100 + i),
+        });
+      }
+      const { invoke, runId } = await start();
+      // Verify the fixture outside Pi. A model may start with the filter directly.
+      const load = async (selection: typeof repairContextSelection._input) => {
+        const response = await invoke("run_read", {
+          action: "repair_context",
+          input: { runId, ...selection },
+        });
+        return purchaseRepairContextMcpResult.parse(response.structuredContent);
+      };
+      const first = (await load({})).vendorAccount;
+      expect(first?.remainingPurchases).toBe(101);
+      expect(first?.knownOrderIds).not.toContain("PAPER-3100");
+      expect(first?.knownOrderIds).not.toContain("PAPER-3112");
+      const reads: unknown[] = [];
+      const { body, requests } = await investigateFixture(
+        "printed order lookup",
+        [],
+        "A store history page shows PAPER-3112, PAPER-3100-2 and PAPER-3100. What purchase dates are saved in this account for these printed numbers? Use only saved evidence. Return only JSON with dates mapping each printed number to its ISO date or null for no exact match, and fullScan indicating whether you reviewed the whole account.",
+        async (selection) => {
+          reads.push(selection);
+          return load(selection);
+        },
+        undefined,
+        undefined,
+        preload ? 2 : 1,
+      );
+      expect(reads.slice(0, -1)).toEqual(preload ? [{}] : []);
+      expect(reads.at(-1)).toEqual({
+        orderNumbers: expect.arrayContaining([
+          "PAPER-3112",
+          "PAPER-3100-2",
+          "PAPER-3100",
+        ]),
+      });
+      expect(requests).toEqual([]);
+      expect(JSON.parse(body)).toEqual({
+        dates: {
+          "PAPER-3112": "2026-09-27",
+          "PAPER-3100-2": null,
+          "PAPER-3100": "2026-08-14",
+        },
+        fullScan: false,
+      });
+    },
+    150000,
+  );
+
+  it("keeps each order's alternate destinations on its own account page", async () => {
+    const { party, vendor, account, start } = await paperAccount();
     const urls = new Map<string, string[]>();
     for (let i = 0; i < 7; i++) {
       const row = await insertWithShortcode(ctx.db, "purchase", {
@@ -2028,23 +2125,7 @@ describe("non-agent host service authority", () => {
           })),
         );
     }
-    const invoke = memberClient();
-    const start = await withCfEnv(
-      {
-        ...env,
-        BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
-          send: vi.fn(async () => {}),
-        }),
-      },
-      () =>
-        invoke("run", {
-          action: "start_repair",
-          input: { vendorAccountShortcode: account.shortcode, mode: "repair" },
-        }),
-    );
-    const { runId } = z
-      .object({ runId: z.string() })
-      .parse(start.structuredContent);
+    const { invoke, runId } = await start();
     const result = z.object({
       allowedOrigins: z.array(z.string()),
       vendorAccount: z.object({
@@ -2110,6 +2191,7 @@ describe("non-agent host service authority", () => {
     );
     expect((await selected(["PAPER-0-2"])).structuredContent).toMatchObject({
       vendorAccount: {
+        filteredOrderNumbers: ["PAPER-0-2"],
         purchases: [],
         savedOrderUrls: [],
         remainingPurchases: 0,

@@ -496,6 +496,7 @@ export async function startSubscriptionReplay({
         vars: { REPLAY_ORIGIN: `http://127.0.0.1:${address.port}` },
         secrets: { REPLAY_TOKEN: token },
       },
+      requestedModel: model,
       turns: () => turns,
       completed: () => completed,
       selections: () => selections,

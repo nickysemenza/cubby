@@ -374,6 +374,7 @@ export async function investigateFixture(
         JSON.stringify({
           kind: "browser-investigation",
           fixture: label,
+          requestedModel: replay.requestedModel,
           reads: reads.length,
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,

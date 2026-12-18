@@ -535,7 +535,8 @@ A hosted memory fix remains unproven.
 J1 · A shortened account page dropped secondary receipt URLs when the
 server rebuilt its index. In the PostgreSQL fixture, seven orders with
 long notes must return all 14 links exactly once. In a separate synthetic
-account, Terra followed the evidence cursor and then the purchase cursor.
+account, the adapter requested GPT-6.3 Astra. Pi followed the evidence
+cursor and then the purchase cursor.
 It returned all three saved paths in three reads and 14.4 seconds without
 opening a browser page. Earlier trials sent an invalid optional field in
 the test response. They provide no evidence about navigation.
@@ -545,8 +546,14 @@ second page took two sequential context reads. One filtered `repair_context`
 read now returns that order and excludes a requested number from outside
 the account. Test the same `orderNumbers` selection through Pi and keep
 it across both cursors. A filtered result does not establish absence or
-finish a full reconciliation. Hosted latency and model selection of the
-filter remain unmeasured.
+finish a full reconciliation. In a synthetic account with 126 orders, Pi
+selected all three printed numbers in one filtered read. It returned both
+dates, left a similar suffix unmatched and reported a partial scan. With
+GPT-6.3 Astra at low effort, the corrected pair took 7.81 seconds without
+preload and 7.47 seconds with it. Both used two model turns. Preload
+added an unfiltered read. An earlier control failed because the fixture
+rejected a valid first filtered read. The paired trial predates the
+filteredOrderNumbers response field. Hosted latency remains unmeasured.
 
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact
