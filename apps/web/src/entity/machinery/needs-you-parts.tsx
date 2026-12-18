@@ -34,11 +34,25 @@ export function comparedRefs(item: NeedsYouQuestionWire): NeedsYouEntityRef[] {
   return item.candidateRefs ?? [];
 }
 
-/** `vs` and up to three compared-record pills, then `+N more`. */
-export function ComparedRefs({ refs }: { refs: readonly NeedsYouEntityRef[] }) {
+/** `vs` and up to three compared-record pills, then `+N more` unless expanded. */
+export function ComparedRefs({
+  refs,
+  showAll = false,
+}: {
+  refs: readonly NeedsYouEntityRef[];
+  showAll?: boolean;
+}) {
   if (refs.length === 0) return null;
-  const shown = refs.slice(0, SHOWN_CANDIDATES);
-  const hidden = refs.length - shown.length;
+  const seen = new Set<string>();
+  const unique: NeedsYouEntityRef[] = [];
+  for (const ref of refs) {
+    const key = `${ref.entity}:${ref.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(ref);
+  }
+  const shown = showAll ? unique : unique.slice(0, SHOWN_CANDIDATES);
+  const hidden = unique.length - shown.length;
   return (
     <>
       <span aria-hidden="true" className="text-muted-foreground/80">

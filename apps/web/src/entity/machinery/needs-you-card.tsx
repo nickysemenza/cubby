@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
@@ -70,6 +71,7 @@ export function NeedsYouCard({
     ? entityIdentity[item.primaryRef.entity]
     : null;
 
+  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const showInlineCompare =
     !showClusterReview && sameCompareEntity(item) !== null;
 
@@ -105,7 +107,10 @@ export function NeedsYouCard({
                 id={item.primaryRef.id}
                 name={item.primaryRef.label ?? undefined}
               />
-              <ComparedRefs refs={comparedRefs(item)} />
+              <ComparedRefs
+                refs={comparedRefs(item)}
+                showAll={showAllCandidates}
+              />
               {item.clusterCount > 1 && showClusterReview ? (
                 <span>
                   and{" "}
@@ -157,7 +162,12 @@ export function NeedsYouCard({
         </div>
       </div>
       {showInlineCompare ? (
-        <DuplicateCompareTable item={item} showHeaders={false} />
+        <DuplicateCompareTable
+          item={item}
+          showHeaders={false}
+          showAllCandidates={showAllCandidates}
+          onShowAllCandidates={() => setShowAllCandidates(true)}
+        />
       ) : null}
     </Panel>
   );

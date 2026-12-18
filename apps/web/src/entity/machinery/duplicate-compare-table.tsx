@@ -453,6 +453,8 @@ export function DuplicateCompareTable({
   autoLoadLinked = false,
   trailingNote,
   showHeaders = true,
+  showAllCandidates: controlledShowAll,
+  onShowAllCandidates,
 }: {
   item: NeedsYouQuestionWire;
   /** Automatically fetch linked expenses & bank txns for Purchase pairs (true in DecisionSheet). */
@@ -461,8 +463,14 @@ export function DuplicateCompareTable({
   trailingNote?: string | null;
   /** Whether to render the shared Record-to-review / Compare-with header strip above the table. */
   showHeaders?: boolean;
+  /** Controlled expansion when the parent renders the candidate pills (`NeedsYouCard`). */
+  showAllCandidates?: boolean;
+  onShowAllCandidates?: () => void;
 }) {
-  const [showAllCandidates, setShowAllCandidates] = useState(false);
+  const [uncontrolledShowAll, setUncontrolledShowAll] = useState(false);
+  const showAllCandidates = controlledShowAll ?? uncontrolledShowAll;
+  const expandCandidates =
+    onShowAllCandidates ?? (() => setUncontrolledShowAll(true));
   const entity = sameCompareEntity(item);
   if (!entity) return null;
 
@@ -500,11 +508,7 @@ export function DuplicateCompareTable({
           ))}
           {hiddenCount > 0 ? (
             <div className="flex items-end">
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => setShowAllCandidates(true)}
-              >
+              <Button size="xs" variant="outline" onClick={expandCandidates}>
                 +{formatCount(hiddenCount)} more
               </Button>
             </div>
@@ -521,7 +525,7 @@ export function DuplicateCompareTable({
         refs={refs}
         autoLoadLinked={autoLoadLinked}
         hiddenCandidates={showHeaders ? 0 : hiddenCount}
-        onShowAllCandidates={() => setShowAllCandidates(true)}
+        onShowAllCandidates={expandCandidates}
       />
     </div>
   );

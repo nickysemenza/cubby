@@ -210,9 +210,12 @@ export function usePurchaseLinkedEvidence(
                 ? page.meta.totalCount > page.items.length
                 : page.items.length >= LINKED_PAGE_SIZE,
             );
+            const seen = new Set<string>();
             const items: LinkedExpenseRecord[] = [];
             for (const page of pages) {
               for (const item of page.items) {
+                if (seen.has(item.id)) continue;
+                seen.add(item.id);
                 items.push(item as unknown as LinkedExpenseRecord);
               }
             }
@@ -255,9 +258,12 @@ export function usePurchaseLinkedEvidence(
                 ? page.meta.totalCount > page.items.length
                 : page.items.length >= LINKED_PAGE_SIZE,
             );
+            const seen = new Set<string>();
             const items: FinancialTransactionCompareRecord[] = [];
             for (const page of pages) {
               for (const item of page.items) {
+                if (seen.has(item.id)) continue;
+                seen.add(item.id);
                 items.push(
                   item as unknown as FinancialTransactionCompareRecord,
                 );
