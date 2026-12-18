@@ -160,7 +160,7 @@ beforeEach(() => {
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "run.work") return { ok: true, data: detailRun };
     if (operation === "entity.detail" || operation.startsWith("entityDetail."))
-      return { ok: true, data: record };
+      return { ok: true, data: { ...record, actions: [] } };
     if (operation === "run.control") {
       controls.push(input);
       return { ok: true, data: { run: detailRun, successor: null } };
@@ -229,7 +229,9 @@ describe("Run health header", () => {
     expect(lanes).toHaveTextContent("Listing");
     expect(lanes).toHaveTextContent("10m 0s");
     expect(lanes).toHaveTextContent("held");
-    expect(lanes).toHaveTextContent("Held (Held for quiet hours)");
+    expect(lanes).toHaveTextContent(
+      "Held · Held for quiet hours · open · 20m 0s",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Debug/ }));
     const passes = await screen.findByRole("list", { name: "Passes" });
