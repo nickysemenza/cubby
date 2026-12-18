@@ -14,7 +14,11 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { shipmentDisplayName } from "~/domains/shipment/labels";
 import { shipmentObservationDaySql } from "~/domains/shipment/server/repo/delivery-state";
-import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
+import {
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+  shipmentMerchantCountSql,
+  shipmentSingleMerchantIdSql,
+} from "~/domains/shipment/server/repo/shipment-vendor";
 import { vendorLogoKeySql } from "~/domains/vendor/server/repo/vendor-logo";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
@@ -38,8 +42,6 @@ import {
   type ShipmentTimingExclusionReason,
 } from "./sources/shipment-timing";
 import { round2 } from "./types";
-
-const MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
 
 /**
  * Shape evaluated shipment timing facts into exact contributing rows,
@@ -128,7 +130,7 @@ export function buildPlotShipmentRowsOutput(
 
     const isMultiMerchant = fact.input.merchantCount > 1;
     const merchantName = isMultiMerchant
-      ? MULTIPLE_MERCHANTS_LABEL
+      ? SHIPMENT_MULTIPLE_MERCHANTS_LABEL
       : fact.input.merchantName;
     const merchantId = isMultiMerchant ? null : fact.input.merchantShortcode;
     const merchantLogoUrl = isMultiMerchant ? null : fact.input.merchantLogoUrl;
@@ -283,19 +285,7 @@ export async function queryShipmentTimingFacts(
         WHERE si."shipmentId" = ${shipment.id}
           AND p2.date IS NOT NULL
       )`,
-      merchantCount: includeDetails
-        ? sql<number>`(
-        SELECT count(DISTINCT merchants.id)::int FROM (
-        SELECT ${purchase.vendorId} AS id
-        UNION ALL
-        SELECT p2."vendorId"
-        FROM "ShipmentItem" si
-        JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
-        JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
-        WHERE si."shipmentId" = ${shipment.id}
-        ) merchants
-      )`
-        : sql<number>`0`,
+      merchantCount: includeDetails ? shipmentMerchantCountSql : sql<number>`0`,
     })
     .from(shipment)
     .leftJoin(
@@ -306,7 +296,7 @@ export async function queryShipmentTimingFacts(
       sellerVendor,
       includeDetails
         ? and(
-            eq(sellerVendor.id, shipmentSellerIdSql),
+            eq(sellerVendor.id, shipmentSingleMerchantIdSql),
             notDeleted(sellerVendor),
           )
         : sql`false`,
@@ -383,7 +373,7 @@ export async function queryShipmentTimingFacts(
   }
 
   return rows.map((r) => {
-    const merchantCount = Number(r.merchantCount) || (r.merchantCode ? 1 : 0);
+    const merchantCount = Number(r.merchantCount) || 0;
     return evaluateShipmentTiming({
       id: r.id,
       shortcode: r.shortcode,

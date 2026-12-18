@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { allEntities, entityManifest } from "@cubby/schemas/entity-manifest";
 import { and, sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
@@ -10,7 +11,13 @@ import { locationRepositoryReadSchema } from "~/entity/generated/entity-schema-b
 import { purchaseRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.purchase.gen";
 import { runRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.run.gen";
 import type { Database } from "~/server/db";
-import { inventoryEntry, location, purchase, run } from "~/server/db/schema";
+import {
+  inventoryEntry,
+  location,
+  purchase,
+  run,
+  shipment,
+} from "~/server/db/schema";
 import { renderWhereSql } from "~/server/testing/mock-db";
 
 import {
@@ -495,5 +502,37 @@ describe("group dimensions", () => {
         ListContext.empty,
       ),
     ).toThrow("does not support day buckets");
+  });
+
+  it("preserves declared groupSentinels on projectedRecord dimensions without affecting plain fields", () => {
+    const plain = groupSql(
+      "shipment",
+      { key: "vendorId" },
+      { vendorId: sql`vendor_key` },
+      shipment,
+      ListContext.empty,
+    );
+    expect(renderWhereSql(plain.key)).not.toContain("__projected_ref");
+    expect(renderWhereSql(plain.label!)).not.toContain("__projected_ref");
+
+    const withSentinel = groupSql(
+      "shipment",
+      { key: "vendorId" },
+      {
+        vendorId: {
+          sql: sql`vendor_key`,
+          groupSentinels: { __sentinel__: "Synthetic Sentinel" },
+        },
+      },
+      shipment,
+      ListContext.empty,
+    );
+    const dialect = new PgDialect();
+    const keyQuery = dialect.sqlToQuery(withSentinel.key);
+    const labelQuery = dialect.sqlToQuery(withSentinel.label!);
+    expect(keyQuery.sql).toContain("__projected_ref");
+    expect(keyQuery.params).toEqual(["__sentinel__", "__sentinel__"]);
+    expect(labelQuery.sql).toContain("__projected_ref");
+    expect(labelQuery.params).toEqual(["__sentinel__", "Synthetic Sentinel"]);
   });
 });

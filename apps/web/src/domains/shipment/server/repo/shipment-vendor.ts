@@ -288,6 +288,24 @@ export const shipmentHasMultipleMerchantsSql = sql<boolean>`(
   FROM (${shipmentMerchantEvidenceSql}) m
 )`;
 
+/** Distinct count of live merchant Vendors associated with a Shipment. */
+export const shipmentMerchantCountSql = sql<number>`(
+  SELECT count(*)::int
+  FROM (${shipmentMerchantEvidenceSql}) m
+)`;
+
+/**
+ * Nullable single-merchant Vendor UUID across direct and item Purchase evidence.
+ * Returns the live Vendor ID only when a Shipment resolves to exactly one merchant.
+ */
+export const shipmentSingleMerchantIdSql = sql<string | null>`(
+  SELECT CASE
+    WHEN count(*) = 1 THEN (array_agg(m.id))[1]
+    ELSE NULL::uuid
+  END
+  FROM (${shipmentMerchantEvidenceSql}) m
+)`;
+
 /**
  * Recompute and materialize `Shipment.resolvedSellerVendorId` for the given
  * Shipment IDs (or all live Shipments when `shipmentIds` is omitted).

@@ -1,75 +1,99 @@
-import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
 import {
   FILTER_ANY,
   FILTER_NONE,
   FILTER_NOT_PREFIX,
 } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { PlotDrillTarget } from "@cubby/schemas/plot";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { shipmentScaffold } from "~/domains/shipment/server/repo/entity-repository";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
-import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import { getDb } from "~/server/db/helpers/core";
-import { expense, shipmentItem } from "~/server/db/schema";
+import { insertAndReturn } from "~/server/db/helpers/crud";
+import {
+  email,
+  entityAttachment,
+  expense,
+  shipmentItem,
+  vendor,
+} from "~/server/db/schema";
 import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh";
+import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
-import { drillListFilters } from "../../ui/plot-format";
 import { executePlotQuery } from "../engine";
 import { OTHER_BUCKET } from "../fold";
+import { executePlotShipmentRows } from "../shipment-rows";
 
-describe("shipment.count vendor multiple-merchants grouping and drill", () => {
+describe("shipment.count vendor multiple-merchants grouping and timing parity", () => {
   const ctx = withTestDb();
 
-  async function readDrillShipmentIds(
-    drill: PlotDrillTarget | null | undefined,
-    range: { start: string; end: string },
-  ) {
-    expect(drill).toBeTruthy();
-    const listFilters = drillListFilters(drill!, range);
-    const byId = new Map(listFilters.map((f) => [f.id, f.value]));
-    const rawFilters = buildFiltersFromManifest(
-      generatedEntityFilterCodecs.shipment,
-      (columnId) => byId.get(columnId),
-    );
-    const parsed = parseEntityListInput("shipment", {
-      entity: "shipment",
-      filters: rawFilters,
-      pagination: { pageIndex: 0, pageSize: 50 },
-    });
-    return shipmentScaffold.read(ctx.db, {
-      filters: parsed.filters,
-      pagination: { pageIndex: 0, pageSize: 50 },
-      sorts: [],
-      readIntent: "page",
-    });
-  }
-
-  it("groups multi-merchant shipments distinctly across direct and item purchase evidence with additive counts and exact list drills", async () => {
+  it("reconciles live-vendor union across shipment.count, timing rows, and restored direct-seller list semantics", async () => {
     const carrier = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Carrier One",
     });
     const vendorAlpha = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Merchant Alpha",
+      orderEmailSenders: ["orders@synthetic-alpha.example"],
+      orderEmailSenderPolicies: {
+        "orders@synthetic-alpha.example": "confirmed",
+      },
     });
     const vendorBeta = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Merchant Beta",
     });
+    const betaLogoKey = "synthetic/vendor-beta-logo.png";
+    const betaLogoImage = await insertFieldsFixture(ctx.db, "image", {
+      key: betaLogoKey,
+      filename: "vendor-beta-logo.png",
+      contentType: "image/png",
+      size: 128,
+      status: "UPLOADED",
+    });
+    await insertAndReturn(ctx.db, entityAttachment, {
+      entityId: vendorBeta.id,
+      entityKind: "vendor",
+      imageId: betaLogoImage.id,
+      role: "logo",
+    });
     const vendorGamma = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Merchant Gamma",
     });
+    const vendorDeleted = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Deleted Merchant",
+    });
+    const purchaseDeletedVendor = await insertFieldsFixture(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: vendorDeleted.id,
+        date: "2026-04-02",
+      },
+    );
+    const expenseDeletedVendor = await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic Deleted Vendor Line",
+      lineKind: "principal",
+      costType: "materials",
+      date: "2026-04-02",
+      purchaseId: purchaseDeletedVendor.id,
+      cost: 500,
+    });
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ deletedAt: new Date("2026-04-03T00:00:00Z") })
+      .where(eq(vendor.id, vendorDeleted.id));
     const itemProduct = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic Parcel Item One",
     });
@@ -259,19 +283,99 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       "delivered",
       null,
     );
-    // S7: direct purchase Gamma + soft-deleted item expense Alpha -> Gamma
+    // S7: direct purchase Gamma + soft-deleted item expense Alpha + item with soft-deleted vendor -> Gamma
     const s7 = await recordShipment(
       "SYNTH-MV-07",
       "2026-04-11",
       "delivered",
       purchaseGamma.shortcode,
     );
+    await getDb(ctx.db)
+      .insert(shipmentItem)
+      .values([
+        {
+          shipmentId: s7.id,
+          productId: itemProduct.id,
+          expenseId: deletedExpenseAlpha.id,
+          quantity: 1,
+        },
+        {
+          shipmentId: s7.id,
+          productId: itemProductTwo.id,
+          expenseId: expenseDeletedVendor.id,
+          quantity: 1,
+        },
+      ]);
+    // S8: capture-inferred seller Alpha (no direct purchase) + item purchase Beta -> Multiple merchants
+    const captureParty = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Capture Member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const captureChecksum = "a".repeat(64);
+    await retainedMailFixture(ctx.db, {
+      ledgerPartyId: captureParty.id,
+      messageId: "synthetic-alpha-capture@example",
+      sender: "orders@synthetic-alpha.example",
+      subject: "Your synthetic order shipped",
+      checksum: captureChecksum,
+      bodyText: "Tracking SYNTH-MV-08 is on the way.",
+    });
+    const [captureEmail] = await getDb(ctx.db)
+      .select()
+      .from(email)
+      .where(eq(email.messageId, "synthetic-alpha-capture@example"));
+    const recordedS8 = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "email",
+          emailId: parseShortcodeFor("email", captureEmail!.shortcode),
+          checksum: captureChecksum,
+        },
+        purchaseId: null,
+        shipments: [
+          {
+            shipmentId: null,
+            sourceShipmentKey: "SYNTH-MV-08",
+            distinctPackageEvidence: null,
+            carrierId: carrier.shortcode,
+            carrierName: null,
+            trackingNumber: "SYNTH-MV-08",
+            extraTrackingNumbers: [],
+            purpose: "incoming",
+            observations: [
+              {
+                sourceEventKey: "scan",
+                kind: "delivered",
+                timeBasis: "stated_event",
+                time: { kind: "instant", value: "2026-04-12T18:00:00Z" },
+                rawStatus: "Synthetic scan",
+                location: null,
+                carrierId: carrier.shortcode,
+                carrierName: null,
+                trackingNumber: "SYNTH-MV-08",
+              },
+            ],
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    const s8Shortcode = recordedS8.shipmentIds[0]!;
+    const s8Resolved = await resolveLiveShortcodes(
+      ctx.db,
+      [s8Shortcode],
+      "shipment",
+    );
+    const s8 = { shortcode: s8Shortcode, id: s8Resolved.get(s8Shortcode)! };
     await getDb(ctx.db).insert(shipmentItem).values({
-      shipmentId: s7.id,
+      shipmentId: s8.id,
       productId: itemProduct.id,
-      expenseId: deletedExpenseAlpha.id,
+      expenseId: expenseBeta.id,
       quantity: 1,
     });
+
     // Prior-period multi-merchant shipment (March) for compare alignment
     const sPrior = await recordShipment(
       "SYNTH-MV-PRIOR",
@@ -286,7 +390,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       quantity: 1,
     });
 
-    const allShipments = [s1, s2, s3, s4, s5, s6, s7, sPrior];
+    const allShipments = [s1, s2, s3, s4, s5, s6, s7, s8, sPrior];
     await refreshDerivedForWrite(ctx.db, derivedComputes, [
       {
         table: "Shipment",
@@ -298,13 +402,12 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
 
     const dateFrom = "2026-04-01";
     const dateTo = "2026-04-30";
-    const range = { start: dateFrom, end: dateTo };
     const context = {
       db: ctx.db,
       actorContext: ctx.actor,
     } as AuthenticatedOperationContext;
 
-    // 1. Additive vendor breakdown with compare
+    // 1. Additive vendor breakdown with compare (including capture-inferred + item multi-merchant)
     const byVendor = await executePlotQuery(
       context,
       {
@@ -318,12 +421,12 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
     );
 
     const rollup = byVendor.series.find((s) => s.role === "rollup");
-    expect(rollup?.count).toBe(7);
+    expect(rollup?.count).toBe(8);
     expect(rollup?.compareTotal).toBe(1);
 
     const leafSeries = byVendor.series.filter((s) => s.role !== "rollup");
     // Each shipment is counted exactly once across all groups.
-    expect(leafSeries.reduce((sum, s) => sum + (s.count ?? 0), 0)).toBe(7);
+    expect(leafSeries.reduce((sum, s) => sum + (s.count ?? 0), 0)).toBe(8);
 
     const multiSeries = byVendor.series.find(
       (s) => s.breakdownKey === SHIPMENT_MULTIPLE_MERCHANTS_KEY,
@@ -331,9 +434,9 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
     expect(multiSeries).toMatchObject({
       role: "named",
       label: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
-      count: 2,
-      total: 2,
-      values: [2],
+      count: 3,
+      total: 3,
+      values: [3],
       compareTotal: 1,
       compareValues: [1],
       additive: true,
@@ -377,37 +480,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       values: [1],
     });
 
-    // Verify exact list drill for every group through the real filter codec + schema + scaffold.
-    const multiDrill = await readDrillShipmentIds(multiSeries?.drill, range);
-    expect(multiDrill.count).toBe(2);
-    expect(multiDrill.data.map((row) => row.id).sort()).toEqual(
-      [s3.shortcode, s4.shortcode].sort(),
-    );
-    for (const row of multiDrill.data) {
-      expect(row.vendorId).toBeNull();
-      expect(row.vendorName).toBe(SHIPMENT_MULTIPLE_MERCHANTS_LABEL);
-    }
-
-    const alphaDrill = await readDrillShipmentIds(alphaSeries?.drill, range);
-    expect(alphaDrill.data.map((row) => row.id).sort()).toEqual(
-      [s1.shortcode, s2.shortcode].sort(),
-    );
-
-    const betaDrill = await readDrillShipmentIds(betaSeries?.drill, range);
-    expect(betaDrill.data.map((row) => row.id)).toEqual([s5.shortcode]);
-
-    const gammaDrill = await readDrillShipmentIds(gammaSeries?.drill, range);
-    expect(gammaDrill.data.map((row) => row.id)).toEqual([s7.shortcode]);
-
-    const unresolvedDrill = await readDrillShipmentIds(
-      unresolvedSeries?.drill,
-      range,
-    );
-    expect(unresolvedDrill.count).toBe(1);
-    expect(unresolvedDrill.data.map((row) => row.id)).toEqual([s6.shortcode]);
-
-    // 2. When topN folds Multiple merchants into Other, Other's drill stays exact
-    //    and keeps unresolved separate.
+    // 2. When topN folds tail groups into Other, counts remain exact and additive.
     const topOne = await executePlotQuery(
       context,
       {
@@ -419,34 +492,17 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       },
       { loadCoachingOverview: vi.fn() },
     );
+    const keptTop = topOne.series.find((s) => s.role === "named");
     const otherSeries = topOne.series.find((s) => s.role === "other");
+    const topUnresolved = topOne.series.find((s) => s.role === "unresolved");
+    expect(keptTop?.breakdownKey).toBe(SHIPMENT_MULTIPLE_MERCHANTS_KEY);
+    expect(keptTop?.count).toBe(3);
     expect(otherSeries?.breakdownKey).toBe(OTHER_BUCKET);
     expect(otherSeries?.count).toBe(4);
-    const otherDrill = await readDrillShipmentIds(otherSeries?.drill, range);
-    expect(otherDrill.count).toBe(4);
-    // Kept top-1 is either Alpha (2) or Multiple merchants (2) depending on key sort tiebreak.
-    const keptTop = topOne.series.find((s) => s.role === "named");
-    const keptDrill = await readDrillShipmentIds(keptTop?.drill, range);
-    expect(keptDrill.count).toBe(2);
-    const unionTopOneIds = [
-      ...keptDrill.data.map((r) => r.id),
-      ...otherDrill.data.map((r) => r.id),
-      ...unresolvedDrill.data.map((r) => r.id),
-    ].sort();
-    expect(unionTopOneIds).toEqual(
-      [
-        s1.shortcode,
-        s2.shortcode,
-        s3.shortcode,
-        s4.shortcode,
-        s5.shortcode,
-        s6.shortcode,
-        s7.shortcode,
-      ].sort(),
-    );
+    expect(topUnresolved?.count).toBe(1);
 
     // 3. Multi-dimensional pivot: vendor -> shipmentStatus keeps Multiple merchants
-    //    additive and drills accurately to delivered multi-merchant shipments only.
+    //    additive across delivered (S3, S8) and in_transit (S4).
     const multiDim = await executePlotQuery(
       context,
       {
@@ -469,14 +525,135 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
         s.path[0]?.key === SHIPMENT_MULTIPLE_MERCHANTS_KEY &&
         s.path[1]?.key === "delivered",
     );
-    expect(multiDelivered?.count).toBe(1);
-    const multiDeliveredDrill = await readDrillShipmentIds(
-      multiDelivered?.drill,
-      range,
+    const multiInTransit = multiDim.series.find(
+      (s) =>
+        s.path?.length === 2 &&
+        s.path[0]?.key === SHIPMENT_MULTIPLE_MERCHANTS_KEY &&
+        s.path[1]?.key === "in_transit",
     );
-    expect(multiDeliveredDrill.count).toBe(1);
-    expect(multiDeliveredDrill.data.map((row) => row.id)).toEqual([
-      s3.shortcode,
-    ]);
+    expect(multiDelivered?.count).toBe(2);
+    expect(multiInTransit?.count).toBe(1);
+
+    // 4. General shipment list semantics (Blocker B): vendorId filters and reads
+    //    preserve the direct seller so multi-merchant shipments (S3, S8) are never hidden.
+    const alphaListFilters = parseEntityListInput("shipment", {
+      entity: "shipment",
+      filters: {
+        activityDateFrom: dateFrom,
+        activityDateTo: dateTo,
+        vendorId: [vendorAlpha.shortcode],
+      },
+      pagination: { pageIndex: 0, pageSize: 50 },
+    }).filters;
+    const alphaList = await shipmentScaffold.read(ctx.db, {
+      filters: alphaListFilters,
+      pagination: { pageIndex: 0, pageSize: 50 },
+      sorts: [],
+      readIntent: "page",
+    });
+    expect(alphaList.count).toBe(4);
+    expect(alphaList.data.map((row) => row.id).sort()).toEqual(
+      [s1.shortcode, s2.shortcode, s3.shortcode, s8.shortcode].sort(),
+    );
+    for (const row of alphaList.data) {
+      expect(row.vendorId).toBe(vendorAlpha.shortcode);
+      expect(row.vendorName).toBe("Synthetic Merchant Alpha");
+    }
+
+    // Standalone Shipments grouped list groups by direct seller without sentinel leakage.
+    const aprilFilters = parseEntityListInput("shipment", {
+      entity: "shipment",
+      filters: {
+        activityDateFrom: dateFrom,
+        activityDateTo: dateTo,
+      },
+      pagination: { pageIndex: 0, pageSize: 50 },
+    }).filters;
+
+    const standaloneGrouped = await shipmentScaffold.read(ctx.db, {
+      filters: withListGroupBy(aprilFilters, [{ key: "vendorId" }]),
+      pagination: { pageIndex: 0, pageSize: 50 },
+      sorts: [{ orderBy: "vendorId", direction: "asc" }],
+      readIntent: "page",
+    });
+
+    expect(standaloneGrouped.count).toBe(8);
+    expect(standaloneGrouped.membershipCount).toBe(8);
+    expect(
+      (standaloneGrouped.groups ?? []).reduce((sum, g) => sum + g.count, 0),
+    ).toBe(8);
+
+    const groupByKey = new Map(
+      (standaloneGrouped.groups ?? []).map((g) => [g.path[0], g]),
+    );
+    expect(groupByKey.has(SHIPMENT_MULTIPLE_MERCHANTS_KEY)).toBe(false);
+    expect(groupByKey.get(vendorAlpha.shortcode)).toMatchObject({
+      path: [vendorAlpha.shortcode],
+      label: "Synthetic Merchant Alpha",
+      count: 4,
+    });
+    expect(groupByKey.get(vendorGamma.shortcode)).toMatchObject({
+      path: [vendorGamma.shortcode],
+      label: "Synthetic Merchant Gamma",
+      count: 1,
+    });
+    expect(groupByKey.get(FILTER_NONE)).toMatchObject({
+      path: [FILTER_NONE],
+      label: "Unassigned",
+      count: 3,
+    });
+
+    // 5. Timing rows drill-through reuses the same live-vendor union, including
+    //    single item-only merchant label/ID/logo, capture-inferred + item multi-merchant,
+    //    and soft-deleted vendor/expense exclusion.
+    const timingRows = await executePlotShipmentRows(context, {
+      basis: "order",
+      dateFrom,
+      dateTo,
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "asc",
+      page: 1,
+      pageSize: 50,
+    });
+    expect(timingRows.totalCohort).toBe(6);
+    const timingById = new Map(timingRows.rows.map((r) => [r.shipmentId, r]));
+
+    expect(timingById.get(s1.shortcode)).toMatchObject({
+      merchantId: vendorAlpha.shortcode,
+      merchantName: "Synthetic Merchant Alpha",
+      merchantLogoUrl: null,
+      merchantCount: 1,
+    });
+    expect(timingById.get(s3.shortcode)).toMatchObject({
+      merchantId: null,
+      merchantName: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+      merchantLogoUrl: null,
+      merchantCount: 2,
+    });
+    expect(timingById.get(s5.shortcode)).toMatchObject({
+      merchantId: vendorBeta.shortcode,
+      merchantName: "Synthetic Merchant Beta",
+      merchantLogoUrl: getR2PublicUrl(betaLogoKey),
+      merchantCount: 1,
+    });
+    expect(timingById.get(s6.shortcode)).toMatchObject({
+      merchantId: null,
+      merchantName: null,
+      merchantLogoUrl: null,
+      merchantCount: 0,
+    });
+    expect(timingById.get(s7.shortcode)).toMatchObject({
+      merchantId: vendorGamma.shortcode,
+      merchantName: "Synthetic Merchant Gamma",
+      merchantLogoUrl: null,
+      merchantCount: 1,
+    });
+    expect(timingById.get(s8.shortcode)).toMatchObject({
+      merchantId: null,
+      merchantName: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+      merchantLogoUrl: null,
+      merchantCount: 2,
+    });
   });
 });

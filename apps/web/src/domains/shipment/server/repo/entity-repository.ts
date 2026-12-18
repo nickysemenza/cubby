@@ -19,11 +19,7 @@ import { loadShipmentDeliveryStates } from "~/domains/shipment/server/repo/deliv
 import { editShipmentReferences } from "~/domains/shipment/server/repo/evidence";
 import { shipmentSearch } from "~/domains/shipment/server/repo/search-read-shipment";
 import { updateShipmentRows } from "~/domains/shipment/server/repo/shipment-mutations";
-import {
-  shipmentMerchantGroupKeySql,
-  shipmentMerchantNameSql,
-  shipmentSingleMerchantShortcodeSql,
-} from "~/domains/shipment/server/repo/shipment-vendor";
+import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { loadEmailsByShipmentIds } from "~/domains/shop/server/repo/shop-order-emails";
 import {
   shipmentRepositoryReadSchema,
@@ -96,16 +92,21 @@ const loadShipmentDisplayNames = async (
   const shipmentIds = ids.map((id) => parseEntityId("shipment", id));
   const out = new Map<ShipmentId, string>();
   if (shipmentIds.length === 0) return out;
+  const seller = alias(vendor, "seller");
   const carrier = alias(vendor, "carrier");
   const rows = await unwrapDb(db)
     .select({
       id: shipment.id,
       name: shipment.name,
       trackingNumber: shipment.trackingNumber,
-      vendorName: shipmentMerchantNameSql,
+      vendorName: seller.name,
       carrierName: carrier.name,
     })
     .from(shipment)
+    .leftJoin(
+      seller,
+      and(eq(seller.id, shipmentSellerIdSql), notDeleted(seller)),
+    )
     .leftJoin(
       carrier,
       and(eq(carrier.id, shipment.carrierId), notDeleted(carrier)),
@@ -126,7 +127,11 @@ const loadShipmentDisplayNames = async (
   return out;
 };
 
-const shipmentVendorNameSql = shipmentMerchantNameSql;
+const shipmentSeller = related(
+  vendor,
+  (v) => sql`${v.id} = ${shipmentSellerIdSql}`,
+);
+const shipmentVendorNameSql = shipmentSeller.value<string>((v) => v.name);
 
 const shipmentCarrierNameSql = related(
   vendor,
@@ -159,12 +164,9 @@ const shipmentTitleSql = sql`COALESCE(
 
 export const shipmentScaffold = listScaffold("shipment", shipment, {
   readSchema: shipmentRepositoryReadSchema,
-  derived: { vendorId: shipmentMerchantGroupKeySql },
+  derived: { vendorId: shipmentSeller.value<string>((v) => v.shortcode) },
   read: {
-    columns: {
-      vendorId: shipmentSingleMerchantShortcodeSql,
-      vendorName: shipmentVendorNameSql,
-    },
+    columns: { vendorName: shipmentVendorNameSql },
     title: shipmentTitleSql,
     search: shipmentSearch,
     media: true,
