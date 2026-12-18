@@ -211,14 +211,11 @@ export function PlotLedger({
 
   const updateState = useCallback(
     (patch: Partial<PlotLedgerState>) => {
-      setInternalState((prev) => {
-        const base = mergeLedgerState(prev, controlledState);
-        const next: PlotLedgerState = { ...base, ...patch };
-        onStateChange?.(next);
-        return next;
-      });
+      const next = { ...current, ...patch };
+      setInternalState(next);
+      onStateChange?.(next);
     },
-    [controlledState, onStateChange],
+    [current, onStateChange],
   );
 
   const tree = useMemo(() => buildPlotLedgerTree(data), [data]);
@@ -228,9 +225,21 @@ export function PlotLedger({
     [data.buckets, current.sort, tree.roots],
   );
 
+  const allExpandableKeys = useMemo(
+    () => collectExpandableKeys(tree.roots),
+    [tree.roots],
+  );
+
   const expandedSet = useMemo(
-    () => new Set(current.expandedKeys),
-    [current.expandedKeys],
+    () =>
+      new Set(
+        current.expandedKeys.includes("*")
+          ? allExpandableKeys.filter(
+              (key) => !current.expandedKeys.includes(key),
+            )
+          : current.expandedKeys,
+      ),
+    [current.expandedKeys, allExpandableKeys],
   );
 
   const visibleRows = useMemo(
@@ -240,11 +249,6 @@ export function PlotLedger({
         search: current.search,
       }),
     [current.search, expandedSet, sortedRoots],
-  );
-
-  const allExpandableKeys = useMemo(
-    () => collectExpandableKeys(tree.roots),
-    [tree.roots],
   );
 
   const heatScales = useMemo<
@@ -288,8 +292,8 @@ export function PlotLedger({
   );
 
   const expandAll = useCallback(() => {
-    updateState({ expandedKeys: allExpandableKeys, page: 0 });
-  }, [allExpandableKeys, updateState]);
+    updateState({ expandedKeys: ["*"], page: 0 });
+  }, [updateState]);
 
   const collapseAll = useCallback(() => {
     updateState({ expandedKeys: [], page: 0 });

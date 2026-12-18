@@ -271,6 +271,50 @@ describe("ExploreWorkbench Market desk", () => {
     });
   });
 
+  it("protects referenced measures before removing a watchlist row", async () => {
+    const { wrapper: Wrapper } = setupHarness();
+    const initialSearch = {
+      v: 2,
+      desk: "pair" as const,
+      panels: JSON.stringify([
+        {
+          id: "p1",
+          layout: "lanes",
+          series: [
+            { metric: "shipment.count", seriesKey: "s0" },
+            { metric: "expense.spending_net", seriesKey: "s1" },
+          ],
+          formulas: [
+            {
+              id: "linked",
+              label: "Package total",
+              expression: { nodes: [{ op: "ref", requestId: "s0" }] },
+            },
+          ],
+        },
+        {
+          id: "p2",
+          layout: "lanes",
+          series: [{ metric: "expense.spending_net" }],
+        },
+      ]),
+    };
+    render(
+      <Wrapper>
+        <Harness initialSearch={initialSearch} />
+      </Wrapper>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Remove Shipments" }),
+    );
+    expect(
+      await screen.findByText(/Edit or remove .*Package total/),
+    ).toBeTruthy();
+    expect(
+      JSON.parse(screen.getByTestId("serialized-search").textContent ?? "{}"),
+    ).toEqual(initialSearch);
+  });
+
   it("supports swapping panels in pair layout and undoing the swap", async () => {
     const { wrapper: Wrapper } = setupHarness();
 

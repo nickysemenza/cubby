@@ -66,6 +66,7 @@ import {
   EXPLORE_GROUP_BY_LABELS,
   MAX_DIMENSIONS,
   MAX_SERIES,
+  assignStableSeriesKeys,
   buildExploreStarters,
   buildHighlightFromTarget,
   checkMeasureAddition,
@@ -220,6 +221,7 @@ export function ExploreWorkbench({
   const [highlight, setHighlight] = useState<ExploreHighlight | null>(null);
   const [undoStack, setUndoStack] = useState<ExploreSearch[]>([]);
   const [repairsDismissed, setRepairsDismissed] = useState(false);
+  const [editNotice, setEditNotice] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
   const [starterPickerOpen, setStarterPickerOpen] = useState(false);
   const [preBrush, setPreBrush] = useState<{
@@ -243,6 +245,7 @@ export function ExploreWorkbench({
       if (!options?.skipUndo) {
         setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STACK - 1)), search]);
       }
+      setEditNotice("");
       setRepairsDismissed(false);
       const serialized = serializeExploreState(next, presets);
       onSearchChange(serialized, { replace: options?.replace ?? false });
@@ -320,6 +323,7 @@ export function ExploreWorkbench({
           series: res.effectiveSeries,
           formulas: panel.formulas,
         }),
+        enabled: res.effectiveSeries.length > 0,
       };
     }),
   });
@@ -383,9 +387,11 @@ export function ExploreWorkbench({
     () => buildExploreStarters(presets, metricById),
     [metricById, presets],
   );
+  const primarySeriesRequest = activePanel.series[0];
+  const primarySeriesDesc =
+    primarySeriesRequest && metricById.get(primarySeriesRequest.metric);
   const activeDomain: PlotDomain | undefined =
-    activePreset?.domain ??
-    metricById.get(activePanel.series[0]!.metric)?.domain;
+    activePreset?.domain ?? primarySeriesDesc?.domain;
   const domainStarters = useMemo(
     () =>
       activeDomain
@@ -472,13 +478,33 @@ export function ExploreWorkbench({
     (nextSeries: PlotSeriesRequest[], nextGranularity?: PlotGranularity) => {
       evidence.close();
       setHighlight(null);
+      const retained = new Set(nextSeries.map((s) => s.seriesKey));
+      const removed = new Set(
+        activePanel.series
+          .map((s) => s.seriesKey)
+          .filter((k) => !retained.has(k)),
+      );
+      const dependent = activePanel.formulas?.find((f) =>
+        f.expression.nodes.some(
+          (n) => n.op === "ref" && removed.has(n.requestId),
+        ),
+      );
+      if (dependent) {
+        setEditNotice(
+          "Edit or remove “" +
+            dependent.label +
+            "” first. It uses this measure.",
+        );
+        return;
+      }
       const isSingle = deskState.panels.length === 1;
       updatePanelAt(
         activePanelIndex,
         (panel) => ({
           ...panel,
           presetId: undefined,
-          series: nextSeries,
+          series: assignStableSeriesKeys(nextSeries),
+          starterId: undefined,
           granularity: nextGranularity
             ? isSingle
               ? undefined
@@ -490,7 +516,13 @@ export function ExploreWorkbench({
           : undefined,
       );
     },
-    [activePanelIndex, deskState.panels.length, evidence, updatePanelAt],
+    [
+      activePanel,
+      activePanelIndex,
+      deskState.panels.length,
+      evidence,
+      updatePanelAt,
+    ],
   );
 
   const addMeasureInSeparatePanel = useCallback(
@@ -727,9 +759,6 @@ export function ExploreWorkbench({
     [commitState, dateFrom, dateTo, deskState],
   );
 
-  const primarySeriesRequest = activePanel.series[0]!;
-  const primarySeriesDesc = metricById.get(primarySeriesRequest.metric);
-
   const renderPanelCard = (panel: ExplorePanelState, index: number) => {
     const query = panelQueries[index]!;
     const res = panelResolutions[index]!;
@@ -882,6 +911,7 @@ export function ExploreWorkbench({
           isMulti && isActive ? "ring-1 ring-foreground-strong/25" : "",
         )}
       >
+        <PanelScope resolution={res} metrics={metricById} />
         {query.isLoading && !query.data ? (
           <Skeleton className="h-[360px] w-full rounded-sheet" />
         ) : query.error ? (
@@ -1050,17 +1080,19 @@ export function ExploreWorkbench({
                     : undefined
                 }
               />
-              <BreakdownPicker
-                request={primarySeriesRequest}
-                desc={primarySeriesDesc}
-                onChange={(nextDims) =>
-                  updateActiveSeries(
-                    activePanel.series.map((s, i) =>
-                      i === 0 ? withSeriesDimensions(s, nextDims) : s,
-                    ),
-                  )
-                }
-              />
+              {primarySeriesRequest && (
+                <BreakdownPicker
+                  request={primarySeriesRequest}
+                  desc={primarySeriesDesc}
+                  onChange={(nextDims) =>
+                    updateActiveSeries(
+                      activePanel.series.map((s, i) =>
+                        i === 0 ? withSeriesDimensions(s, nextDims) : s,
+                      ),
+                    )
+                  }
+                />
+              )}
               {slots?.formulaBuilder?.(formulaSlotCtx)}
               {slots?.eventBandsToggle?.(eventBandsSlotCtx) ?? (
                 <Button
@@ -1218,6 +1250,7 @@ export function ExploreWorkbench({
           </Row>
         </div>
 
+        <output className="text-sm text-warning-ink">{editNotice}</output>
         {/* Actionable URL repair notice */}
         {deskState.repairs.length > 0 && !repairsDismissed ? (
           <output className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-ink">
@@ -1529,12 +1562,18 @@ export function ExploreWorkbench({
                 (deskState.view === "pivot" && activePanelData ? (
                   <Suspense fallback={<Skeleton className="h-32" />}>
                     <ExactLedger
+                      key={activePanel.id}
+                      state={search.ledger}
+                      onStateChange={(ledger) =>
+                        onSearchChange({ ...search, ledger }, { replace: true })
+                      }
                       input={{
                         dateFrom: activeResolution.effectiveDateFrom,
                         dateTo: activeResolution.effectiveDateTo,
                         granularity: activeGranularity,
                         compare: activeCompare,
                         series: activeResolution.effectiveSeries,
+                        formulas: activePanel.formulas,
                         trimLeadingEmpty: isAllTime || undefined,
                       }}
                       data={activePanelData}
@@ -2053,10 +2092,14 @@ function MeasurePicker({
 }
 
 function ExactLedger({
+  state,
+  onStateChange,
   input,
   data,
   inspect,
 }: {
+  state: ExploreSearch["ledger"];
+  onStateChange: (next: NonNullable<ExploreSearch["ledger"]>) => void;
   input: PlotQueryInput;
   data: PlotQueryOutput;
   inspect: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
@@ -2073,7 +2116,14 @@ function ExactLedger({
   const rows = grouped ? exact.data : data;
   if (!rows) return <Skeleton className="h-32" />;
   return (
-    <PlotLedger data={rows} onInspect={(target) => inspect(target, rows)} />
+    <PlotLedger
+      state={state}
+      onStateChange={(next) =>
+        onStateChange({ ...next, expandedKeys: [...next.expandedKeys] })
+      }
+      data={rows}
+      onInspect={(target) => inspect(target, rows)}
+    />
   );
 }
 
@@ -2086,4 +2136,44 @@ function initialPanelDays(
   return panel.starterId
     ? PLOT_FORMULA_STARTER_BY_ID.get(panel.starterId)?.defaultDays
     : preset?.defaultDays;
+}
+
+function PanelScope({
+  resolution,
+  metrics,
+}: {
+  resolution: ReturnType<typeof evaluatePanelFilters>;
+  metrics: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+}) {
+  if (!resolution.effectiveSeries.length)
+    return (
+      <p role="alert">
+        No valid measures. Repair the link or choose a starter.
+      </p>
+    );
+  if (
+    !resolution.conflicts.length &&
+    !resolution.partiallyAppliedFilters.length
+  )
+    return null;
+  return (
+    <output className="block text-xs text-warning-ink">
+      {resolution.conflicts.map(({ filter, reason }) => (
+        <span className="block" key={filter.id}>
+          {filter.label} · {reason}
+        </span>
+      ))}
+      {resolution.seriesStatus
+        .filter(
+          (item) =>
+            item.unaffectedFilterIds.length || item.conflictingFilterIds.length,
+        )
+        .map((item) => (
+          <span className="block" key={item.seriesKey}>
+            {metrics.get(item.metric)?.label ?? item.metric} · Some report
+            filters do not apply
+          </span>
+        ))}
+    </output>
+  );
 }

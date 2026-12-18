@@ -48,6 +48,27 @@ export const plotRelationshipStateSchema = z.object({
  * can repair the URL cleanly.
  */
 export const exploreSearchSchema = z.object({
+  ledger: z
+    .object({
+      sort: z
+        .object({
+          column: z.union([
+            z.literal("label"),
+            z.literal("total"),
+            z.templateLiteral(["bucket:", z.string().max(64)]),
+          ]),
+          direction: z.enum(["asc", "desc"]),
+        })
+        .nullable(),
+      search: z.string().max(512),
+      heat: z.boolean(),
+      flipped: z.boolean(),
+      page: z.number().int().min(0).max(100000),
+      expandedKeys: z.array(z.string().max(1024)).max(256),
+      selectedKey: z.string().max(2048).nullable(),
+    })
+    .optional()
+    .catch(undefined),
   v: z.coerce.number().int().positive().optional().catch(undefined),
   preset: z.string().optional().catch(undefined),
   starter: z.string().optional().catch(undefined),

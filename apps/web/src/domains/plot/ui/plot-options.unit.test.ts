@@ -46,7 +46,7 @@ describe("plot-options safeguards", () => {
     const money = makeSeries({
       id: "money",
       requestId: "r0",
-      metric: "finance.spending",
+      metric: "expense.spending_net",
       label: "Groceries",
       unit: "currency_cents",
       breakdownKey: null,
@@ -78,7 +78,7 @@ describe("plot-options safeguards", () => {
     const purchases = makeSeries({
       id: "r0:purchases",
       requestId: "r0",
-      metric: "finance.spending",
+      metric: "expense.spending_net",
       label: "Purchases",
       unit: "currency_cents",
       breakdownKey: "purchases",
@@ -88,7 +88,7 @@ describe("plot-options safeguards", () => {
     const credits = makeSeries({
       id: "r0:credits",
       requestId: "r0",
-      metric: "finance.spending",
+      metric: "expense.spending_net",
       label: "Credits",
       unit: "currency_cents",
       breakdownKey: "credits",

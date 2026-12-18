@@ -306,9 +306,7 @@ export function buildAiPlotResult(params: {
 
   const formatCompareValues = (priorValues: readonly number[] | null) =>
     priorValues
-      ? pairCompareValues(priorValues, bucketCount).map((value) =>
-          formatMetricValue(metric, value),
-        )
+      ? pairCompareValues(formatValues(priorValues), bucketCount)
       : null;
 
   const rootCurrent = current.nodes.get(ROOT_PATH_ID)!;
