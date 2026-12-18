@@ -63,6 +63,34 @@ describe("Run telemetry clock", () => {
     });
   });
 
+  it("counts measured input when cache fields are absent", () => {
+    const timeline = [
+      {
+        atMs: 500,
+        calls: 1,
+        inputTokens: 80,
+        outputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        chargedCost: 0,
+        chargedUnpricedCount: 0,
+      },
+      {
+        atMs: 1_500,
+        calls: 1,
+        inputTokens: 10,
+        outputTokens: null,
+        cacheReadTokens: 10,
+        cacheWriteTokens: null,
+        chargedCost: 0,
+        chargedUnpricedCount: 0,
+      },
+    ];
+    const samples = telemetrySamples(clock, timeline, [], []);
+    expect(samples[1]).toMatchObject({ context: 80, cacheShare: 0 });
+    expect(samples[2]).toMatchObject({ context: 100, cacheShare: 0.1 });
+  });
+
   it("uses measured operation latency and leaves unfinished timings absent", () => {
     const operations = operationSamples([
       {

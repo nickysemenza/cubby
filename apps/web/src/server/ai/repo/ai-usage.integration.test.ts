@@ -221,18 +221,34 @@ describe("listAiUsageForRun", () => {
     expect((await listAiUsageForRun(ctx.db, child)).chargedCost).toBe(5);
   });
 
-  it("bounds timeline payloads without losing calls beyond the first page", async () => {
+  it("bounds the timeline and preserves token evidence in mixed buckets", async () => {
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const measured = {
+      inputTokens: 10,
+      outputTokens: 4,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 2,
+    };
+    const failed = { status: "failed" as const };
+    const evidence = [
+      measured,
+      {},
+      measured,
+      failed,
+      measured,
+      { inputTokens: 10, outputTokens: 4 },
+      failed,
+    ];
     await getDb(ctx.db)
       .insert(aiUsage)
       .values(
-        Array.from({ length: 257 }, (_, index) => ({
+        Array.from({ length: 259 }, (_, index) => ({
           runId,
           feature: "synthetic",
           provider: "test",
           model: "test-model",
           operation: "review",
-          inputTokens: 1,
+          ...(evidence[index] ?? measured),
           durationMs: 1,
           chargedCost: 1,
           createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)),
@@ -245,13 +261,27 @@ describe("listAiUsageForRun", () => {
       includeTimeline: true,
     });
     expect(timeline).toHaveLength(256);
-    expect(timeline?.[0]).toMatchObject({
-      atMs: Date.UTC(2026, 0, 1, 0, 1),
-      calls: 2,
-      inputTokens: 2,
-      chargedCost: 2,
-    });
-    expect(timeline?.reduce((sum, point) => sum + point.calls, 0)).toBe(257);
+    expect(timeline?.slice(0, 4)).toMatchObject([
+      {
+        atMs: Date.UTC(2026, 0, 1, 0, 1),
+        calls: 2,
+        inputTokens: null,
+        outputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        chargedCost: 2,
+      },
+      { calls: 2, ...measured },
+      { calls: 2, ...measured, inputTokens: 20, outputTokens: 8 },
+      {
+        calls: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    ]);
+    expect(timeline?.reduce((sum, point) => sum + point.calls, 0)).toBe(259);
   });
 
   // Usage can carry both run attribution and attempt lineage; OR membership

@@ -47,15 +47,13 @@ export function clockTimeAt(clock: RunClock, index: number) {
 type Increment = NonNullable<AiRunUsage["timeline"]>[number];
 
 function tokenTotals(increment: Increment) {
-  const { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens } =
-    increment;
+  const { inputTokens } = increment;
+  const cacheReadTokens = increment.cacheReadTokens ?? 0;
   const context =
-    inputTokens === null ||
-    cacheReadTokens === null ||
-    cacheWriteTokens === null
+    inputTokens === null
       ? null
-      : inputTokens + cacheReadTokens + cacheWriteTokens;
-  return { context, cacheReadTokens, outputTokens };
+      : inputTokens + cacheReadTokens + (increment.cacheWriteTokens ?? 0);
+  return { context, cacheReadTokens };
 }
 
 /** Align increments and operation completions at or before each clock tick. */
@@ -86,7 +84,7 @@ export function telemetrySamples(
       const totals = tokenTotals(item);
       contextComplete &&= totals.context !== null;
       context += totals.context ?? 0;
-      cacheReads += totals.cacheReadTokens ?? 0;
+      cacheReads += totals.cacheReadTokens;
       knownCost += item.chargedCost;
       unpriced += item.chargedUnpricedCount;
       calls += item.calls;

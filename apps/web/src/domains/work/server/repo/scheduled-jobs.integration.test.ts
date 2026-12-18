@@ -11,9 +11,16 @@ const ctx = withTestDb();
 it("uses recorded settled runs as the failure denominator and preserves missing durations", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const start = Date.parse("2026-03-04T12:00:00Z");
-  for (const [index, status] of (
-    ["completed", "dispatch_failed", "cancelled", "running"] as const
-  ).entries()) {
+  const runs = [
+    { status: "completed", ended: true },
+    { status: "dispatch_failed", ended: false },
+    { status: "needs_review", ended: true, failureCode: "step_failures" },
+    { status: "needs_review", ended: false, failureCode: "step_failures" },
+    { status: "needs_review", ended: true, failureCode: "execution_limit" },
+    { status: "cancelled", ended: true },
+    { status: "running", ended: false },
+  ] as const;
+  for (const [index, run] of runs.entries()) {
     await insertFieldsFixture(ctx.db, "run", {
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
@@ -24,13 +31,11 @@ it("uses recorded settled runs as the failure denominator and preserves missing 
       actorLedgerPartyKind: party.kind,
       trigger: "discovery",
       purpose: "mail_discovery",
-      status,
+      status: run.status,
+      failureCode: "failureCode" in run ? run.failureCode : null,
       createdAt: new Date(start + index * 60_000),
       startedAt: new Date(start + index * 60_000),
-      endedAt:
-        status === "completed" || status === "cancelled"
-          ? new Date(start + index * 60_000 + 500)
-          : null,
+      endedAt: run.ended ? new Date(start + index * 60_000 + 500) : null,
     });
   }
 
@@ -39,11 +44,12 @@ it("uses recorded settled runs as the failure denominator and preserves missing 
     result.jobs.find((job) => job.key === "mailbox-discovery")?.history,
   ).toEqual({
     basis: "run",
-    failed: 1,
-    settled: 2,
+    failed: 2,
+    settled: 3,
     samples: [
       { outcome: "done", durationMs: 500 },
       { outcome: "failed", durationMs: null },
+      { outcome: "failed", durationMs: 500 },
     ],
   });
 });

@@ -97,6 +97,7 @@ export async function readRunHealthRows(
     ), comparable AS (
       -- A step key is unique within a Run. Take a bounded history from
       -- the same actor, member, vendor and kind of work, never later Runs.
+      -- Routine is assigned when a Run finishes.
       SELECT prior.id
       FROM "Run" anchor JOIN "Run" prior ON prior.purpose = anchor.purpose
         AND prior."ledgerPartyId" IS NOT DISTINCT FROM anchor."ledgerPartyId"
@@ -104,7 +105,7 @@ export async function readRunHealthRows(
         AND prior."vendorId" IS NOT DISTINCT FROM anchor."vendorId"
         AND prior."vendorAccountId" IS NOT DISTINCT FROM anchor."vendorAccountId"
         AND prior."trigger" = anchor."trigger"
-        AND prior.routine = anchor.routine
+        AND (anchor."endedAt" IS NULL OR prior.routine = anchor.routine)
       WHERE anchor.id = ${id} AND ${notDeleted("anchor")} AND ${notDeleted("prior")}
         AND prior.status = ${runStatus.enum.completed}
         AND prior."endedAt" <= anchor."createdAt" AND prior.id <> anchor.id

@@ -299,7 +299,12 @@ function jobHistory(
     const samples: NonNullable<ScheduledJob["history"]>["samples"] = [];
     for (const run of runs) {
       if (run.failureCode === "user_cancelled") continue;
-      const outcome = runOutcome(run.status);
+      const outcome =
+        run.status === "needs_review" &&
+        run.endedAt !== null &&
+        run.failureCode === "step_failures"
+          ? "failed"
+          : runOutcome(run.status);
       if (outcome !== "done" && outcome !== "failed") continue;
       samples.push({ outcome, durationMs: run.durationMs });
       if (samples.length === 10) break;

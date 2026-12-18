@@ -555,6 +555,11 @@ export async function listAiUsageForRun(
     .from(aiUsage)
     .where(attributed)
     .as("calls");
+  // SUM ignores NULL, so one unmeasured call would otherwise disappear from a
+  // mixed bucket. A failed call with no usage contributes zero instead.
+  const timelineTokenSum = (tokens: AnyColumn | SQL) => sql<number | null>`
+    case when count(*) filter (where ${tokens} is null and not ${calls.failedWithoutUsage}) = 0
+      then sum(coalesce(${tokens}, 0))::int end`;
   const [totals, rows, coverage, tokensByModel, timeline] = await Promise.all([
     database
       .select({
@@ -631,10 +636,14 @@ export async function listAiUsageForRun(
           .select({
             atMs: sql<number>`floor(extract(epoch from max(${calls.at})) * 1000)::float8`,
             calls: sql<number>`count(*)::int`,
-            inputTokens: sql<number | null>`sum(${calls.input})::int`,
-            outputTokens: sql<number | null>`sum(${calls.output})::int`,
-            cacheReadTokens: sql<number | null>`sum(${calls.read})::int`,
-            cacheWriteTokens: sql<number | null>`sum(${calls.write})::int`,
+            inputTokens: timelineTokenSum(calls.input),
+            outputTokens: timelineTokenSum(calls.output),
+            cacheReadTokens: timelineTokenSum(
+              sql`case when ${calls.input} is not null then coalesce(${calls.read}, 0) else ${calls.read} end`,
+            ),
+            cacheWriteTokens: timelineTokenSum(
+              sql`case when ${calls.input} is not null then coalesce(${calls.write}, 0) else ${calls.write} end`,
+            ),
             chargedCost: sql<number>`coalesce(sum(${calls.charge}), 0)`,
             chargedUnpricedCount: sql<number>`count(*) filter (where ${calls.charge} is null and not ${calls.failedWithoutUsage})::int`,
           })

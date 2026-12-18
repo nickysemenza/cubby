@@ -311,6 +311,8 @@ export function RunPhaseWaterfall({
               const elapsed = lane.child
                 ? (last?.durationMs ?? null)
                 : lane.computeMs;
+              const repeatedOperation =
+                last?.kind === "operation" && lane.spans.length > 1;
               return (
                 <li
                   key={lane.phase}
@@ -402,10 +404,11 @@ export function RunPhaseWaterfall({
                       lane.openHold && waitUntil
                         ? `Held until ${clockTime(waitUntil)}`
                         : last
-                          ? spanLabel(last)
+                          ? `${repeatedOperation ? "Last started · " : ""}${spanLabel(last)}`
                           : undefined
                     }
                   >
+                    {repeatedOperation ? "Last " : ""}
                     {elapsed == null ? "—" : formatDuration(elapsed)}
                     {lane.holdMs
                       ? ` + ${formatDuration(lane.holdMs)} held`
