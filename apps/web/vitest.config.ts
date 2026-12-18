@@ -12,9 +12,10 @@ import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 // before any test imports. Tasks (root vite.config.ts) declare these inputs
 // as prerequisites. Vitest can evaluate this file more than once per run.
 try {
-  prepareWebArtifacts("CUBBY_VITEST_ENSURED");
-} catch {
-  // The child printed the cause. Knip would continue past a thrown error
+  await prepareWebArtifacts("CUBBY_VITEST_ENSURED");
+} catch (error) {
+  console.error(error);
+  // Knip would continue past a thrown error
   // and report importers of the missing output as unused.
   process.exit(1);
 }
@@ -81,14 +82,11 @@ const requiredCapabilityTests = [
   "src/domains/system/ui/ui-catalog/ui-catalog.preview.test.tsx",
 ];
 
+// Keep the MCP suite together so each new server test reuses the catalog.
 const mcpContractTests = [
-  "src/server/mcp/agent-manifest-tools.unit.test.ts",
-  "src/server/mcp/catalog-schema.unit.test.ts",
-  "src/server/mcp/mcp-output-uuid-boundary.unit.test.ts",
-  "src/server/mcp/mcp-protocol.unit.test.ts",
-  "src/server/mcp/mcp-response-policies.unit.test.ts",
-  "src/server/mcp/mcp-workflow-tools.unit.test.ts",
-  "src/server/mcp/tools/tool-json-schema.unit.test.ts",
+  "src/server/mcp/**/*.unit.test.ts",
+  "src/domains/purchase-agent/server/service/cubby-mcp.unit.test.ts",
+  "src/domains/purchase-import/server/operations/agent-services.unit.test.ts",
 ];
 const integrationTests = [
   "src/**/*.integration.test.ts",
@@ -190,12 +188,12 @@ export default defineConfig({
             // Sharing the module graph removes the dominant per-file startup cost.
             pool: "threads",
             isolate: false,
-            // Finish this project before the other Node projects: non-isolated
+            // Keep unit files together: non-isolated
             // workers only reuse their module graph within the same project.
             // Interleaving projects recycles workers and repeats web imports.
             // The override supports uncached tuning measurements.
             maxWorkers: nodeMaxWorkers,
-            sequence: { groupOrder: 0 },
+            sequence: { groupOrder: 1 },
           },
         },
         {
@@ -204,11 +202,8 @@ export default defineConfig({
             env: webTestEnv,
             include: mcpContractTests,
             pool: "threads",
-            // These files all import the complete MCP server. Running them in
-            // one dedicated non-isolated worker group avoids duplicating the
-            // ~1 GB server graph across workers or recycling the worker against
-            // isolated scripts/packages files. Explicit CLI `--maxWorkers` and
-            // `VITEST_MAX_WORKERS` still override `maxWorkers`.
+            // Start the single catalog worker first. Starting it while the
+            // larger unit pool is still shutting down raises peak memory.
             isolate: false,
             // The first test or hook in a worker pays the complete server
             // import and catalog build, which outlast the fast tiers' budget on
@@ -216,7 +211,7 @@ export default defineConfig({
             testTimeout: 30_000,
             hookTimeout: 30_000,
             maxWorkers: 1,
-            sequence: { groupOrder: 1 },
+            sequence: { groupOrder: 0 },
           },
         },
         {

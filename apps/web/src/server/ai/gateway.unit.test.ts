@@ -8,6 +8,7 @@ import {
   vi,
 } from "vite-plus/test";
 
+import * as config from "~/env";
 import { gatewayBaseURL } from "~/server/ai/gateway-request";
 import { setCfEnv, type getAiGateway } from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
@@ -268,16 +269,21 @@ describe("gatewayFetch transport selection", () => {
 // or entity id reaching the gateway (a spend-limit bucket per value, and past
 // five keys the gateway silently drops entries) instead of failing loudly.
 describe("gatewayFetch metadata contract", () => {
-  async function freshGateway(vars: Record<string, string>) {
-    for (const [key, value] of Object.entries(vars)) vi.stubEnv(key, value);
-    vi.resetModules();
+  async function freshGateway({
+    CI = "",
+    NODE_ENV,
+    E2E_AUTH_TEST_MODE = "false",
+  }: {
+    CI?: string;
+    NODE_ENV: typeof config.env.NODE_ENV;
+    E2E_AUTH_TEST_MODE?: typeof config.env.E2E_AUTH_TEST_MODE;
+  }) {
+    vi.stubEnv("CI", CI);
     const calls = physicalRequests(new Response("{}"));
-    const { gatewayFetch: send } = await import("./gateway");
-    // The reimported module graph has its own runtime environment.
-    const freshCfEnv = await import("~/server/cf-env");
-    freshCfEnv.setCfEnv(fromPartial<Env>(gatewayEgressEnv()));
+    const environment = { ...config.env, NODE_ENV, E2E_AUTH_TEST_MODE };
+    const stub = vi.spyOn(config, "env", "get").mockReturnValue(environment);
     try {
-      await send("openai", { metadata })(
+      await gatewayFetch("openai", { metadata })(
         `${gatewayBaseURL("openai")}/responses`,
         {
           method: "POST",
@@ -285,8 +291,7 @@ describe("gatewayFetch metadata contract", () => {
         },
       );
     } finally {
-      freshCfEnv.setCfEnv(undefined);
-      vi.resetModules();
+      stub.mockRestore();
     }
     return JSON.parse(calls[0]?.headers.get("cf-aig-metadata") ?? "{}");
   }

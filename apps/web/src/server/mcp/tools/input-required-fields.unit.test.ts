@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   MCP_TOOL_BINDINGS,
@@ -14,6 +14,10 @@ import { compiledMcpTools } from "./tool-registration";
 // `Object.getPrototypeOf`; a publication that converts nothing never calls it.
 const conversions = () => vi.spyOn(Object, "getPrototypeOf");
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe("compact MCP tool publication", () => {
   it("publishes every tool's description and envelope without converting a schema", () => {
     const tools = compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS);
@@ -28,7 +32,6 @@ describe("compact MCP tool publication", () => {
       });
     }
     expect(probe).not.toHaveBeenCalled();
-    probe.mockRestore();
   });
 
   it("names the same required fields as the converted input schema for every action", () => {
@@ -53,6 +56,5 @@ describe("compact MCP tool publication", () => {
     expect(withRequired).toBeGreaterThan(0);
     // The probe is live: converting the same actions trips it.
     expect(probe).toHaveBeenCalled();
-    probe.mockRestore();
   }, 120_000);
 });

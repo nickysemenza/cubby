@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+/** The summary window the Usage tab opens with; the route loader starts it. */
+export const AI_USAGE_DEFAULT_DAYS = 7;
+
 export const infraViewSchema = z.enum([
   "execution",
   "database",

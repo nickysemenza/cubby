@@ -1,11 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import {
   ROOT,
   cargoMetadata,
-  command,
   rustFingerprintForGraph,
 } from "./rust-fingerprint.ts";
 
@@ -59,14 +59,10 @@ function applyBuildSettings() {
 }
 
 /** Everything the WASM builds read outside the checkout; tools/ensure.ts keys each cached build with it. */
-export function wasmFingerprints(): Record<WasmArtifact, string> {
+export async function wasmFingerprints(): Promise<
+  Record<WasmArtifact, string>
+> {
   applyBuildSettings();
-  const tools = [command("wasm-pack", ["--version"])];
-  try {
-    tools.push(command("wasm-opt", ["--version"]));
-  } catch {
-    tools.push("wasm-pack-managed optimizer");
-  }
   // Cargo unifies shared dependency features. The standalone key parity test
   // flags when capture-web needs its own metadata resolution again.
   const features = [
@@ -76,15 +72,27 @@ export function wasmFingerprints(): Record<WasmArtifact, string> {
       ),
     ),
   ];
-  const graph = cargoMetadata(join(ROOT, "Cargo.toml"), features, true);
-  const rustcVersion = command("rustc", ["-vV"]);
+  // Start the independent version probes before resolving the Cargo graph.
+  const run = promisify(execFile);
+  const [pack, optimizer, rustc, graph] = await Promise.all([
+    run("wasm-pack", ["--version"], { cwd: ROOT }),
+    run("wasm-opt", ["--version"], { cwd: ROOT }).catch(() => undefined),
+    run("rustc", ["-vV"], { cwd: ROOT }),
+    Promise.resolve().then(() =>
+      cargoMetadata(join(ROOT, "Cargo.toml"), features, true),
+    ),
+  ]);
+  const tools = [
+    pack.stdout,
+    optimizer?.stdout ?? "wasm-pack-managed optimizer",
+  ];
   const fingerprint = (artifact: WasmArtifact) =>
     rustFingerprintForGraph(
       graph,
       selectBuilds(artifact).map(({ crate }) => crate),
       [...tools, artifact],
       ["CARGO_TARGET_DIR"],
-      rustcVersion,
+      rustc.stdout,
     );
   return {
     "capture-web": fingerprint("capture-web"),

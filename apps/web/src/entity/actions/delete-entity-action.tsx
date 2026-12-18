@@ -7,10 +7,8 @@ import { toast } from "sonner";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
 import type { EntityCommands } from "~/entity/editing/use-entity-commands";
 import { entities, entityLabel } from "~/entity/entities";
-import {
-  generatedBrowserCrudEntities,
-  type GeneratedBrowserCrudEntity,
-} from "~/entity/generated/entity-routes.gen";
+import type { StandardEntity } from "~/entity/entity-contracts";
+import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 
 import { defineEntityAction } from "./entity-action-definition";
@@ -23,7 +21,7 @@ import { useStagedDialogAction } from "./use-staged-dialog-action";
 
 /** The delete dialog depends on this small command surface, not the form kernel. */
 type DeleteEntityActionCommands = Pick<
-  EntityCommands<GeneratedBrowserCrudEntity>,
+  EntityCommands<StandardEntity>,
   "isPending" | "remove"
 >;
 
@@ -124,7 +122,7 @@ function useDeleteEntityAction(
   },
 ): EntityActionHandles {
   // SAFETY: this action definition is registered only for generated CRUD entities.
-  const generatedEntity = entity as GeneratedBrowserCrudEntity;
+  const generatedEntity = entity as StandardEntity;
   const generatedCommands = useEntityCommands(generatedEntity);
   const commands = commandOverride ?? generatedCommands;
   const navigate = useNavigate();

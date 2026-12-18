@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { InventoryInsights } from "~/domains/inventory/ui/inventory-insights";
+import { InventoryInsights } from "#web/route-page/inventory/ui/inventory-insights";
 import { Page } from "~/entity/page/page";
 import { pageTitle } from "~/lib/page-title";
 

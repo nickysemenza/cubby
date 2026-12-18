@@ -7,6 +7,10 @@
       "types": "./src/integrations/tanstack-query/browser-operation-dispatch.d.ts",
       "default": "./src/server/operation-runtime/browser-operation-dispatch.ts"
     },
+    "#web/route-page/*": {
+      "types": "./src/lib/generated/route-pages/*.gen.ts",
+      "default": "./src/domains/*.tsx"
+    },
     "#web/tooling/*": "./tooling/*",
     "#web/tests/*": "./tests/*",
     "#web/src/*": "./src/*"

@@ -13,8 +13,8 @@
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 
+import { ShortcodeNotFoundPage } from "#web/route-page/shell/ui/pages/shortcode-not-found-page";
 import { looksLikeShortcode } from "~/domains/shell/ui/pages/looks-like-shortcode";
-import { ShortcodeNotFoundPage } from "~/domains/shell/ui/pages/shortcode-not-found-page";
 import {
   entityDetailParams,
   entityIdentity,

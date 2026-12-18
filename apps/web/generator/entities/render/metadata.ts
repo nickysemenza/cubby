@@ -1472,13 +1472,6 @@ export const renderEntityMetadataArtifacts = (
         },
         { name: "generatedBrowserCrudEntities", value: browserCrudEntities },
       ],
-      exports: [
-        {
-          from: "../model/browser-definitions",
-          typeOnly: true,
-          names: ["GeneratedBrowserCrudEntity"],
-        },
-      ],
     }),
     artifact("apps/web/src/server/generated/entity-kernel-entities.gen.ts", {
       consts: [

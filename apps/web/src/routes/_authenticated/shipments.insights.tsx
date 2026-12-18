@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { ShipmentsInsights } from "~/domains/shipment/ui/shipments-insights";
+import { ShipmentsInsights } from "#web/route-page/shipment/ui/shipments-insights";
 import { Page } from "~/entity/page/page";
 import { pageTitle } from "~/lib/page-title";
 

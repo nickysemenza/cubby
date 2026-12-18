@@ -1,12 +1,12 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { MealsSuggestionsRoutePage } from "#web/route-page/meal/ui/pages/suggestions-page";
 import {
   mealSuggestionsSearchDefaults,
   mealSuggestionsSearchSchema,
 } from "~/domains/meal/ui/meal-search";
-import { MealsSuggestionsRoutePage } from "~/domains/meal/ui/pages/suggestions-page";
-import { makeableQueryOptions } from "~/domains/meal/ui/suggestions-page";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
+import { recipeAvailability } from "~/integrations/tanstack-query/generated/domains/recipeAvailability.gen";
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/meals/suggestions")({
@@ -17,7 +17,9 @@ export const Route = createFileRoute("/_authenticated/meals/suggestions")({
   // starts beside the recipes instead of after them.
   loader: ({ context }) => {
     void Promise.allSettled([
-      context.queryClient.prefetchQuery(makeableQueryOptions()),
+      context.queryClient.prefetchQuery(
+        recipeAvailability.getMakeable.queryOptions({}),
+      ),
       context.queryClient.prefetchQuery(entityMetadataQueryOptions("meal")),
     ]);
   },

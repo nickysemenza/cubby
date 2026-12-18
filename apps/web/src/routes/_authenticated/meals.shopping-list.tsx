@@ -1,11 +1,11 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { ShoppingListRoutePage } from "#web/route-page/meal/ui/pages/shopping-list-page";
 import {
   parseExcludedMeals,
   shoppingListSearchDefaults,
   shoppingListSearchSchema,
 } from "~/domains/meal/ui/meal-search";
-import { ShoppingListRoutePage } from "~/domains/meal/ui/pages/shopping-list-page";
 import { shoppingListRead } from "~/domains/meal/ui/use-shopping-list";
 import { pageTitle } from "~/lib/page-title";
 

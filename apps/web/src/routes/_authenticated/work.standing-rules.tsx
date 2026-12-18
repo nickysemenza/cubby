@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { StandingRulesPage } from "~/domains/work-queue/ui/pages/standing-rules-page";
+import { StandingRulesPage } from "#web/route-page/work-queue/ui/pages/standing-rules-page";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
 

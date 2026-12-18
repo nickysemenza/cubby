@@ -24,8 +24,12 @@ describe("Database runtime handle", () => {
   it("keeps existing handles usable across module reloads", async () => {
     const runtime = databaseRuntime();
     const database = createDatabase(() => runtime);
-    vi.resetModules();
-    const reloaded = await import("./database-runtime");
+    // A distinct Vite module URL reloads the registry without evicting the
+    // entire shared worker. Prove we actually received a second instance.
+    const reloaded = await vi.importActual<typeof import("./database-runtime")>(
+      "./database-runtime?reload",
+    );
+    expect(reloaded.createDatabase).not.toBe(createDatabase);
     const { repositoryQueries } = await import("./repository-access.boundary");
 
     expect(reloaded.resolveDatabaseRuntime(database).client).toBe(
@@ -33,6 +37,7 @@ describe("Database runtime handle", () => {
     );
     expect(repositoryQueries(database)).toBe(runtime.client);
     const next = reloaded.createDatabase(() => runtime);
+    expect(repositoryQueries(next)).toBe(runtime.client);
     expect(resolveDatabaseRuntime(next).client).toBe(runtime.client);
   });
 

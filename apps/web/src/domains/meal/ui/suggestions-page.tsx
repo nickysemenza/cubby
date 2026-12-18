@@ -34,15 +34,6 @@ function activeSuggestionFilter(filter: MealSuggestionFilter) {
   );
 }
 
-/**
- * The one ranked read every readiness filter draws from; the route loader
- * starts the same one. Filters narrow it locally (see `suggestionsAtCoverage`),
- * so switching them never re-scores the candidate pool.
- */
-export function makeableQueryOptions() {
-  return recipeAvailability.getMakeable.queryOptions({});
-}
-
 interface MealSuggestionsPageProps {
   filter: MealSuggestionFilter;
   onFilterChange: (filter: MealSuggestionFilter) => void;
@@ -78,7 +69,9 @@ export function MealSuggestionsPage({
 }
 
 function RecipeCoverageCards({ minCoverage }: { minCoverage: number }) {
-  const { data } = useSuspenseQuery(makeableQueryOptions());
+  const { data } = useSuspenseQuery(
+    recipeAvailability.getMakeable.queryOptions({}),
+  );
   const recipes = suggestionsAtCoverage(data.recipes, minCoverage);
   // A capped pool can hide matches, so the cap is stated with or without them.
   if (recipes.length === 0)

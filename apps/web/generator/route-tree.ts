@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Generator, getConfig } from "@tanstack/router-generator";
+import { parseSync } from "oxc-parser";
 import { serverRouteRelativePath } from "../src/lib/http/route-handler.ts";
 import { routeFileIgnorePattern } from "../tooling/web-paths.ts";
 
@@ -10,6 +11,71 @@ type ServerRouteEntry = {
   readonly routeId: string;
   readonly stubImportPath: string;
 };
+
+// Keep the router's module augmentation independent of page implementations.
+// Package imports still resolve to the original TSX at runtime. Only the leaf
+// checks below import both types, so edits cannot flow back into the router.
+function collectRoutePageImports(
+  file: string,
+  pages: Map<string, Set<string>>,
+) {
+  const prefix = "#web/route-page/";
+  const source = readFileSync(file, "utf8");
+  if (!source.includes(prefix)) return;
+  for (const { moduleRequest, entries } of parseSync(file, source).module
+    .staticImports) {
+    if (!moduleRequest.value.startsWith(prefix)) continue;
+    const target = moduleRequest.value.slice(prefix.length);
+    if (!/^[\w-]+\/ui\/(?:[\w-]+\/)*[\w-]+$/u.test(target) || !entries.length)
+      throw new Error(
+        `Expected a named page import from a domain UI module in ${file}`,
+      );
+    const names = pages.get(target) ?? new Set<string>();
+    for (const { importName, isType } of entries) {
+      if (isType || !importName.name || !/^[A-Z]\w*$/u.test(importName.name))
+        throw new Error(`Expected a named page component in ${file}`);
+      names.add(importName.name);
+    }
+    pages.set(target, names);
+  }
+}
+
+function routePageArtifacts(pages: Map<string, Set<string>>) {
+  const targets = [...pages.keys()].sort();
+  return [
+    ...targets.map((target) => ({
+      relativePath: `apps/web/src/lib/generated/route-pages/${target}.gen.ts`,
+      source:
+        generatedHeader +
+        [...pages.get(target)!]
+          .sort()
+          .map(
+            (name) =>
+              `export declare const ${name}: () => import("react").ReactNode;\n`,
+          )
+          .join(""),
+    })),
+    {
+      relativePath: "apps/web/src/lib/generated/route-page-checks.gen.ts",
+      source:
+        generatedHeader +
+        [
+          "type Check<Page, Implementation extends Page> = Implementation;",
+          "export type VerifiedRoutePageModules = {",
+          ...targets.flatMap((target) =>
+            [...pages.get(target)!]
+              .sort()
+              .map(
+                (name) =>
+                  `  "${target}.${name}": Check<typeof import("#web/route-page/${target}").${name}, typeof import("~/domains/${target}.tsx").${name}>;`,
+              ),
+          ),
+          "};",
+          "",
+        ].join("\n"),
+    },
+  ];
+}
 
 function renderServerRouteStubs(entries: readonly ServerRouteEntry[]): string {
   const tableEntries = entries.map(
@@ -107,16 +173,20 @@ declare module '@tanstack/react-start' {
   const crawling = await generator.getCrawlingResult();
   if (!crawling) throw new Error("Missing TanStack route discovery result");
   const serverRoutesById = new Map<string, ServerRouteEntry>();
+  const routePageExportsByTarget = new Map<string, Set<string>>();
   for (const node of crawling.acc.routeNodes) {
+    const normalizedFile = node.filePath.replace(/^\.?\//u, "");
+    if (!normalizedFile.includes("(generated)/")) {
+      const absoluteFile = resolve(webRoot, "src/routes", normalizedFile);
+      collectRoutePageImports(absoluteFile, routePageExportsByTarget);
+    }
     if (
       !node.createFileRouteProps?.has("server") ||
       typeof node.routePath !== "string"
     ) {
       continue;
     }
-    const stubImportPath = `~/routes/${node.filePath
-      .replace(/^\.?\//u, "")
-      .replace(/\.tsx?$/u, "")}`;
+    const stubImportPath = `~/routes/${normalizedFile.replace(/\.tsx?$/u, "")}`;
     serverRoutesById.set(node.routePath, {
       routeId: node.routePath,
       stubImportPath,
@@ -128,6 +198,7 @@ declare module '@tanstack/react-start' {
   return [
     { relativePath: "apps/web/src/routeTree.gen.ts", source: tree },
     { relativePath: "apps/web/src/lib/generated/router-paths.gen.ts", source },
+    ...routePageArtifacts(routePageExportsByTarget),
     {
       relativePath: "apps/web/src/server/http/routes/route-stubs.gen.ts",
       source: renderServerRouteStubs(serverRoutes),

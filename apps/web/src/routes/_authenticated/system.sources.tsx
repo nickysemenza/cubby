@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { SourcesPage } from "~/domains/system/ui/pages/sources-page";
+import { SourcesPage } from "#web/route-page/system/ui/pages/sources-page";
 import { sourcesOverviewQueryOptions } from "~/domains/system/ui/sources/sources-observability";
 import {
   resolveSourcesView,

@@ -2,14 +2,10 @@ import {
   processIdentity,
   processStatus,
 } from "../dev-services/process-identity.ts";
-import { createPostgresPool } from "../db/postgres-pool";
 import {
   devSessionSchema as sessionSchema,
   type DevSession as Session,
 } from "./state";
-import { localSimulatorServer } from "cubby/tooling/simulator-server";
-import { startPostgres } from "../dev-services/postgres.ts";
-import { migrateDev } from "../db/local-database.ts";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
@@ -21,7 +17,7 @@ import {
 } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { Cause, Effect, Exit } from "effect";
+import type { Effect as EffectNamespace } from "effect";
 import { pollUntil, retryWithBackoff } from "../../src/lib/retry.ts";
 import {
   groupIsAlive,
@@ -32,7 +28,6 @@ import {
 } from "cubby/tooling/run";
 
 import { z } from "zod";
-import { devFixturePackSchema } from "./fixtures.ts";
 import {
   devProcessEnvironment,
   resolveDevProfile,
@@ -85,8 +80,16 @@ function writeSession(profile: DevProfile, session: Session): void {
   });
   renameSync(`${destination}.tmp`, destination);
 }
-async function freePort(port: number, strict: boolean): Promise<number> {
+async function freePort(
+  port: number,
+  strict: boolean,
+  reserved?: number,
+): Promise<number> {
   for (let candidate = port; candidate <= 65535; candidate++) {
+    if (candidate === reserved) {
+      if (strict) throw new Error("Worker and inspector ports must differ");
+      continue;
+    }
     const available = (
       await Promise.all(
         ["127.0.0.1", "::1"].map(
@@ -116,48 +119,6 @@ function signalGroup(pid: number | undefined, signal: NodeJS.Signals): void {
     /* Already exited. */
   }
 }
-/**
- * A child leading its own process group, owned by the enclosing scope.
- * `exited` settles when the leader exits, even while a descendant holds its
- * output pipes; `closed` settles once that output has drained. Closing the
- * scope (success, failure or a SIGINT/SIGTERM interrupt) SIGTERMs the group,
- * leader gone or not, and SIGKILLs whatever remains after 3 s.
- */
-const ownedChild = (
-  command: string,
-  args: readonly string[],
-  options: SpawnToExitOptions,
-) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      let child!: ChildProcess;
-      const closed = spawnToExit(command, args, {
-        ...options,
-        detached: true,
-        onSpawn: (spawned) => {
-          child = spawned;
-          options.onSpawn?.(spawned);
-        },
-      });
-      // A failed spawn emits no "exit"; `closed` carries its rejection.
-      const exited = Promise.race([
-        closed,
-        new Promise<number>((resolve) =>
-          child.once("exit", (code, signal) =>
-            resolve(code ?? signalStatus(signal)),
-          ),
-        ),
-      ]);
-      return { pid: child.pid, exited, closed };
-    }),
-    ({ pid }) =>
-      Effect.promise(async () => {
-        if (!pid) return;
-        signalGroup(pid, "SIGTERM");
-        await untilGone(() => groupIsAlive(pid), 3_000);
-        signalGroup(pid, "SIGKILL");
-      }),
-  );
 function installEnvironment(profile: DevProfile): void {
   const safe = devProcessEnvironment(profile);
   for (const key of Object.keys(process.env))
@@ -213,24 +174,28 @@ const untilGone = (isAlive: () => boolean, timeoutMs: number) =>
   pollUntil(() => (isAlive() ? undefined : true), {
     label: "process exit",
     timeoutMs,
-    intervalMs: 100,
+    intervalMs: 25,
   }).catch(() => undefined);
 
-async function stop(profile: DevProfile): Promise<void> {
-  const session = readSession(profile);
+async function stop(profile: DevProfile, existing?: Session): Promise<void> {
+  const session = existing ?? readSession(profile);
   if (!session) return;
   const runtimeAlive = () =>
     !!session.runtimePid &&
     ownedProcessAlive(session.runtimePid, session.runtimeIdentity);
   // Verify both owners before signalling either or changing persistent state.
-  runtimeAlive();
-  if (alive(session)) process.kill(session.supervisorPid, "SIGTERM");
-  await untilGone(() => alive(session), 5000);
-  if (alive(session))
-    throw new Error(
-      "Development supervisor did not stop; persistent data retained",
-    );
-  if (runtimeAlive() && session.runtimePid) {
+  const supervisorRunning = alive(session);
+  let runtimeRunning = runtimeAlive();
+  if (supervisorRunning) {
+    process.kill(session.supervisorPid, "SIGTERM");
+    await untilGone(() => alive(session), 5000);
+    if (alive(session))
+      throw new Error(
+        "Development supervisor did not stop; persistent data retained",
+      );
+    runtimeRunning = runtimeAlive();
+  }
+  if (runtimeRunning && session.runtimePid) {
     process.kill(-session.runtimePid, "SIGTERM");
     await untilGone(runtimeAlive, 5000);
     if (runtimeAlive()) {
@@ -240,8 +205,10 @@ async function stop(profile: DevProfile): Promise<void> {
     if (runtimeAlive())
       throw new Error("Owned runtime did not stop; persistent data retained");
   }
-  session.readiness = "stopped";
-  writeSession(profile, session);
+  if (session.readiness !== "stopped") {
+    session.readiness = "stopped";
+    writeSession(profile, session);
+  }
 }
 const links = (profile: DevProfile) => ({
   origin: profile.origin,
@@ -274,20 +241,32 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     printLinks(previous, profile);
     return;
   }
-  if (previous) await stop(profile);
-  const port = await freePort(profile.port, !!process.env.PORT);
+  if (previous) await stop(profile, previous);
+  const [{ Cause, Effect, Exit }, { startPostgres }, port] = await Promise.all([
+    import("effect"),
+    import("../dev-services/postgres.ts"),
+    freePort(
+      profile.port,
+      !!process.env.PORT,
+      process.env.CUBBY_DEV_INSPECTOR_PORT ? profile.inspectorPort : undefined,
+    ),
+  ]);
   const inspectorPort = await freePort(
     profile.inspectorPort,
     !!process.env.CUBBY_DEV_INSPECTOR_PORT,
+    port,
   );
-  const selectedEnvironment = {
-    ...process.env,
-    PORT: String(port),
-    CUBBY_DEV_INSPECTOR_PORT: String(inspectorPort),
-  };
+  const selectedEnvironment = { ...process.env };
   for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "R2_PUBLIC_URL"])
     Reflect.deleteProperty(selectedEnvironment, key);
-  profile = resolveDevProfile(root, selectedEnvironment);
+  const profileForPorts = (port: number, inspectorPort: number) =>
+    resolveDevProfile(root, {
+      ...selectedEnvironment,
+      PORT: String(port),
+      CUBBY_DEV_INSPECTOR_PORT: String(inspectorPort),
+    });
+  if (port !== profile.port || inspectorPort !== profile.inspectorPort)
+    profile = profileForPorts(port, inspectorPort);
   mkdirSync(profile.stateDir, { recursive: true });
   const session: Session = {
     schemaVersion: 1,
@@ -304,9 +283,51 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     phases: {},
   };
   writeSession(profile, session);
+  /**
+   * A child leading its own process group, owned by the enclosing scope.
+   * `exited` settles when the leader exits, even while a descendant holds its
+   * output pipes; `closed` settles once that output has drained. Closing the
+   * scope (success, failure or a SIGINT/SIGTERM interrupt) SIGTERMs the group,
+   * leader gone or not, and SIGKILLs whatever remains after 3 s.
+   */
+  const ownedChild = (
+    command: string,
+    args: readonly string[],
+    options: SpawnToExitOptions,
+  ) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        let child!: ChildProcess;
+        const closed = spawnToExit(command, args, {
+          ...options,
+          detached: true,
+          onSpawn: (spawned) => {
+            child = spawned;
+            options.onSpawn?.(spawned);
+          },
+        });
+        // A failed spawn emits no "exit"; `closed` carries its rejection.
+        const exited = Promise.race([
+          closed,
+          new Promise<number>((resolve) =>
+            child.once("exit", (code, signal) =>
+              resolve(code ?? signalStatus(signal)),
+            ),
+          ),
+        ]);
+        return { pid: child.pid, exited, closed };
+      }),
+      ({ pid }) =>
+        Effect.promise(async () => {
+          if (!pid) return;
+          signalGroup(pid, "SIGTERM");
+          await untilGone(() => groupIsAlive(pid), 3_000);
+          signalGroup(pid, "SIGKILL");
+        }),
+    );
   const phase = <R>(
     name: string,
-    operation: Effect.Effect<unknown, never, R>,
+    operation: EffectNamespace.Effect<unknown, never, R>,
   ) =>
     Effect.gen(function* () {
       const started = performance.now();
@@ -381,7 +402,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
                 pollUntil(() => workerHealthy(profile), {
                   label: "Worker health",
                   timeoutMs: 180_000,
-                  intervalMs: 100,
+                  intervalMs: 25,
                   retryOnError: true,
                   signal,
                 }),
@@ -395,8 +416,12 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
               "readiness",
               Effect.promise((signal) =>
                 retryWithBackoff(() => readiness(session), {
-                  delayFor: ({ ok }, attempt) =>
-                    ok || attempt >= 9 ? null : 500,
+                  delayFor: ({ ok }, attempt) => {
+                    if (ok || attempt >= 13) return null;
+                    if (attempt === 0) return 50;
+                    if (attempt < 5) return 100;
+                    return 500;
+                  },
                   signal,
                 }),
               ),
@@ -443,6 +468,9 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
         ),
         (server) => Effect.promise(() => server.stop()),
       );
+      const { migrateDev } = yield* Effect.promise(
+        () => import("../db/local-database.ts"),
+      );
       yield* Effect.promise(() => migrateDev(server.url, profile));
     });
     // build-cf depends on the generated web artifacts, so a preview builds in
@@ -476,11 +504,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       const inspectorPort = yield* Effect.promise(() =>
         freePort(Math.max(profile.inspectorPort + 1, port + 1), false),
       );
-      selectedEnvironment.PORT = String(port);
-      selectedEnvironment.CUBBY_DEV_INSPECTOR_PORT = String(inspectorPort);
-      profile = resolveDevProfile(root, {
-        ...selectedEnvironment,
-      });
+      profile = profileForPorts(port, inspectorPort);
       Object.assign(session, links(profile), {
         runtimePid: undefined,
         runtimeIdentity: undefined,
@@ -539,6 +563,7 @@ async function diagnostics(
         checks.tools[tool] = false;
       }
     }
+    const { createPostgresPool } = await import("../db/postgres-pool");
     const pool = createPostgresPool({
       connectionString: profile.databaseUrl,
       connectionTimeoutMillis: 3_000,
@@ -607,6 +632,8 @@ async function main(): Promise<void> {
     return launchLocalDevSimulator(session.origin, args.slice(1));
   }
   if (command === "seed") {
+    const { devFixturePackSchema, seedDevDatabase } =
+      await import("./fixtures.ts");
     const pack = devFixturePackSchema.parse(args[1] ?? "core");
     if (pack === "core") return seedCore(session.origin);
     installEnvironment({
@@ -619,7 +646,6 @@ async function main(): Promise<void> {
         R2_PUBLIC_URL: session.origin,
       },
     });
-    const { seedDevDatabase } = await import("./fixtures.ts");
     return seedDevDatabase({
       databaseUrl: profile.databaseUrl,
       baseURL: session.origin,
@@ -650,6 +676,8 @@ async function launchLocalDevSimulator(
   origin: string,
   args: readonly string[] = [],
 ): Promise<void> {
+  const { localSimulatorServer } =
+    await import("cubby/tooling/simulator-server");
   const server = localSimulatorServer(origin);
   if (args.includes("--server"))
     throw new Error(
