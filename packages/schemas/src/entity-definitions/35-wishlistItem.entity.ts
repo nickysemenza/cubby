@@ -166,8 +166,8 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: {
           read: z.array(z.string()).default([]),
-          create: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
-          update: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+          create: z.array(z.string().trim().min(1).max(60)).optional(),
+          update: z.array(z.string().trim().min(1).max(60)).optional(),
         },
       },
       {

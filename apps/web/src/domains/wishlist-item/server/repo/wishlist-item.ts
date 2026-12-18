@@ -231,7 +231,8 @@ export const createWishlistItem = defineMutationWriter({
             isNull(wishlistItem.deletedAt),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (existing) {
         const mergedTags =
