@@ -33,7 +33,7 @@ type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 /** One visible table, as `browserClipInput.tables` takes it. */
 type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
-type BundleLink = { href: string; text?: string; navigation?: true };
+type BundleLink = { href: string; text?: string; product?: true };
 
 /** One order row the page printed, with the link and picture it carries. */
 type BundleLine = {
@@ -583,13 +583,17 @@ export function compactPageBundle(limits: {
    * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
    * separating distinct block/cell/link boundaries with a space.
    */
-  const walkText = (root: Element, allowCollapsed = false) => {
+  const walkText = (
+    root: Element,
+    allowCollapsed = false,
+    accept = readableElement,
+  ) => {
     let text = "";
     let lastBlock: Element | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent || !readableElement(parent, allowCollapsed)) continue;
+      if (!parent || !accept(parent, allowCollapsed)) continue;
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(BLOCK_SEPARATOR);
@@ -600,6 +604,32 @@ export function compactPageBundle(limits: {
     return text;
   };
 
+  const navigationVisible = (el: Element) =>
+    !el.closest(PRIVATE + ",[inert]") &&
+    typeof el.checkVisibility === "function" &&
+    el.checkVisibility({
+      opacityProperty: true,
+      visibilityProperty: true,
+    });
+  const focusedHeading = () => {
+    // Move the same bounded, filtered walk to a visible heading. Treat the
+    // hint literally. Ambiguous or missing headings keep the original view.
+    const hint = clean(limits.sectionHint).toLowerCase();
+    if (hint && mode === "evidence") {
+      const matches = [
+        ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
+      ].filter(
+        (el) =>
+          navigationVisible(el) &&
+          !el.closest(SITE_CHROME) &&
+          !el.closest(CART_SIDEBAR) &&
+          !isInSupportLinkCluster(el) &&
+          clean(walkText(el, false, navigationVisible)).toLowerCase() === hint,
+      );
+      if (matches.length === 1) return matches[0];
+    }
+    return undefined;
+  };
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -609,27 +639,8 @@ export function compactPageBundle(limits: {
       document.body ?? document.documentElement,
       NodeFilter.SHOW_TEXT,
     );
-    // Move the same bounded, filtered walk to a visible heading. Treat the
-    // hint literally. Ambiguous or missing headings keep the original view.
-    const hint = clean(limits.sectionHint).toLowerCase();
-    if (hint && mode === "evidence") {
-      const matches = [
-        ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),
-      ].filter(
-        (el) =>
-          visible(el) &&
-          !el.closest(SITE_CHROME) &&
-          !el.closest(CART_SIDEBAR) &&
-          !isInSupportLinkCluster(el) &&
-          clean(walkText(el)).toLowerCase() === hint,
-      );
-      if (
-        matches.length === 1 &&
-        matches[0] &&
-        walker.root.contains(matches[0])
-      )
-        walker.currentNode = matches[0];
-    }
+    if (sectionStart && walker.root.contains(sectionStart))
+      walker.currentNode = sectionStart;
     let lastParent: Element | null | undefined = undefined;
     let lastElement: Element | null = null;
     let lastAnchor: Element | null = null;
@@ -788,15 +799,31 @@ export function compactPageBundle(limits: {
     }
   };
 
-  const LINK_PATH_MATCH =
-    /\/(?:dp|gp\/product|product|products|p|item|items|ip|order|orders|order-details|receipt|receipts|invoice|invoices|recipe|recipes)\b/iu;
-  const RECEIPT_LINK_TEXT =
-    /\b(?:view|print|download|open)?\s*(?:receipt|invoice|order summary|packing slip)\b/iu;
-
-  // Only observed links can be followed. Keep navigation reachable even
-  // when a storefront renders a full product grid before its account menu.
-  const HISTORY_LABEL =
-    /^(?:(?:view|see|show) )?(?:(?:your|my|all|past|recent|earlier|older|more) )?(?:orders|purchases|(?:purchase|order) history|(?:order|purchase) details)$/iu;
+  // Pi chooses what to follow from visible labels. Only an explicit
+  // Product.url in the nearest item scope can also serve as listing evidence.
+  const productAnchor = (anchor: HTMLAnchorElement) => {
+    if (!anchor.matches('[itemprop~="url"]')) return false;
+    return !!anchor
+      .closest("[itemscope]")
+      ?.matches(
+        '[itemtype~="https://schema.org/Product"],[itemtype~="http://schema.org/Product"]',
+      );
+  };
+  // Reject opaque path segments before ranking, even on pagination links.
+  const linkPath = (url: URL) => {
+    let index = !url.search;
+    for (const segment of url.pathname.split("/")) {
+      const name = decodeStrict(segment)?.at(-1);
+      if (
+        name === undefined ||
+        !/^[\p{L}\p{N}_.-]*$/u.test(name) ||
+        secretValue(name)
+      )
+        return null;
+      if (!/^[\p{L}-]*$/u.test(name)) index = false;
+    }
+    return index ? "index" : "detail";
+  };
   const LINK_ACTION =
     /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay|save\s+changes|send|message|edit|update|write|review|reset)\b/iu;
   const inactiveLink = (anchor: HTMLAnchorElement) =>
@@ -804,19 +831,46 @@ export function compactPageBundle(limits: {
       '[inert],[aria-disabled="true"],[download],[role="button"],form',
     ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
   const readLinks = (): BundleLink[] => {
-    const navigation = new Map<string, BundleLink>();
+    // Interleave landmarks so a long department menu cannot consume the
+    // entire observation. Keep pagination independent of menu capacity.
+    const menus = new Map<Element, BundleLink[]>();
+    const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
     const here = safeUrl(location.href);
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
-      if (navigation.size >= 10 && pages.size >= 10 && links.size >= 50) break;
+      if (
+        sectionStart &&
+        !(
+          sectionStart.compareDocumentPosition(anchor) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        )
+      )
+        continue;
       const next =
         anchor.relList.contains("next") || anchor.relList.contains("prev");
-      const menu = anchor.closest("nav,[role=navigation]");
-      if (links.size >= 50 && !next && !menu && !anchor.search) continue;
-      if (!visible(anchor) || inactiveLink(anchor)) continue;
+      // Some storefronts render account shortcuts directly in the content.
+      // Give those plain index links one slot per round alongside menus.
+      const menu = anchor.closest(
+        "nav,[role=navigation],header,[role=banner],[role=menu],main,[role=main]",
+      );
+      const group = menu && menus.get(menu);
+      const room = menu && (group ? group.length < 10 : menus.size < 10);
+      if (
+        links.size >= 50 &&
+        !room &&
+        (pages.size >= 10 || (!next && !anchor.search))
+      )
+        continue;
+      if (
+        !navigationVisible(anchor) ||
+        inactiveLink(anchor) ||
+        anchor.closest("[onclick]") ||
+        LINK_ACTION.test(anchor.title)
+      )
+        continue;
       const rawHref = anchor.getAttribute("href");
       const href = safeUrl(rawHref);
       if (
@@ -828,36 +882,49 @@ export function compactPageBundle(limits: {
         continue;
       const parsed = new URL(href);
       if (parsed.origin !== location.origin || navigation.has(href)) continue;
-      const printed = clean(walkText(anchor));
+      const path = linkPath(parsed);
+      if (!path) continue;
+      const product = productAnchor(anchor);
+      const printed = clean(walkText(anchor, false, navigationVisible));
       if (LINK_ACTION.test(printed)) continue;
       const label = clean(anchor.getAttribute("aria-label"));
       const text = sliceSafe(
         printed && /\p{L}/u.test(printed) ? printed : label || printed,
         300,
       );
-      if (navigation.size < 10 && (next || HISTORY_LABEL.test(text)) && text) {
-        navigation.set(href, { href, text, navigation: true });
-        pages.delete(href);
+      if (
+        text &&
+        (next || parsed.searchParams.has("page")) &&
+        pages.size < 10
+      ) {
+        pages.set(href, { href, text });
+        navigation.add(href);
         links.delete(href);
-      } else if (pages.size < 10 && parsed.searchParams.has("page") && text) {
-        pages.set(href, { href, text, navigation: true });
+      } else if (menu && room && text && !product && path === "index") {
+        const entries = group ?? [];
+        entries.push({ href, text });
+        menus.set(menu, entries);
+        navigation.add(href);
         links.delete(href);
       } else if (
         !pages.has(href) &&
         links.size < 50 &&
         !links.has(href) &&
-        (LINK_PATH_MATCH.test(parsed.pathname) ||
-          (text &&
-            !anchor.closest(SITE_CHROME) &&
-            RECEIPT_LINK_TEXT.test(text)))
+        text &&
+        !anchor.closest(SITE_CHROME)
       ) {
-        links.set(href, { href, ...(text ? { text } : {}) });
+        links.set(href, { href, text, ...(product ? { product: true } : {}) });
       }
     }
-    return [...navigation.values(), ...pages.values(), ...links.values()].slice(
-      0,
-      50,
-    );
+    const menuLinks: BundleLink[] = [];
+    for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
+      for (const entries of menus.values()) {
+        const entry = entries[row];
+        if (entry) menuLinks.push(entry);
+        if (menuLinks.length === 10) break;
+      }
+    }
+    return [...menuLinks, ...pages.values(), ...links.values()].slice(0, 50);
   };
 
   const SVG_IMAGE_PATH = /\.svg$/iu;
@@ -3171,6 +3238,7 @@ export function compactPageBundle(limits: {
 
   const passiveContext = computePassiveContext();
   const readiness = computeReadiness();
+  const sectionStart = focusedHeading();
   const wantText =
     mode === "evidence" ||
     (mode === "context" &&
