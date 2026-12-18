@@ -1,11 +1,10 @@
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
-import type { PlotDrillFilter, PlotDrillTarget } from "@cubby/schemas/plot";
+import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot";
 import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import {
+  classifyShipmentActivity,
   reconcileShipmentTimeline,
   shipmentMilestones,
 } from "~/domains/shipment/server/repo/timeline";
@@ -19,21 +18,16 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { shipment, shipmentObservation, vendor } from "~/server/db/schema";
 
-import {
-  foldSeries,
-  ROLLUP_BUCKET,
-  type BucketedFactGroup,
-  type BucketedFacts,
-} from "../fold";
+import { ROLLUP_BUCKET } from "../fold";
 import { bucketKeyForDate, type TimeSpine } from "../spine";
 import {
   memoizePlotQuery,
   plotSeries,
   round2,
-  sumNumbers,
   type PlotSourceContext,
   type PlotSourceResult,
 } from "../types";
+import { runEntityPlotSource } from "./entity-measures";
 
 function percentile(values: readonly number[], p: number): number | null {
   if (values.length === 0) return null;
@@ -45,26 +39,6 @@ function percentile(values: readonly number[], p: number): number | null {
   const weight = pos - low;
   const interp = sorted[low]! * (1 - weight) + sorted[high]! * weight;
   return round2(interp);
-}
-
-const ISO_CIVIL_DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
-
-function observedCivilDay(event: ShipmentObservationInput): string | null {
-  if (event.timeBasis === "estimate") return null;
-  if (event.time.kind === "instant") {
-    const ms = Date.parse(event.time.value);
-    return Number.isFinite(ms) ? householdLocalDate(new Date(ms)) : null;
-  }
-  if (event.time.kind === "date") {
-    return ISO_CIVIL_DATE_RE.test(event.time.value)
-      ? event.time.value.slice(0, 10)
-      : null;
-  }
-  if (event.time.kind === "local") {
-    const match = ISO_CIVIL_DATE_RE.exec(event.time.value.trim());
-    return match?.[1] ?? null;
-  }
-  return null;
 }
 
 async function queryShipmentFacts(
@@ -85,14 +59,8 @@ async function queryShipmentFacts(
       createdAt: shipment.createdAt,
       carrierCode: carrierVendor.shortcode,
       carrierName: carrierVendor.name,
-      vendorCode: vendor.shortcode,
-      vendorName: vendor.name,
     })
     .from(shipment)
-    .leftJoin(
-      vendor,
-      and(eq(vendor.id, shipmentSellerIdSql), notDeleted(vendor)),
-    )
     .leftJoin(
       carrierVendor,
       and(eq(shipment.carrierId, carrierVendor.id), notDeleted(carrierVendor)),
@@ -148,13 +116,9 @@ async function queryShipmentFacts(
   }
 
   const facts: Array<{
-    activityDay: string;
     deliveredDay: string | null;
     carrierKey: string;
     carrierLabel: string;
-    status: string;
-    vendorKey: string;
-    vendorLabel: string;
     transitHours: number | null;
   }> = [];
 
@@ -167,36 +131,17 @@ async function queryShipmentFacts(
       ? householdLocalDate(new Date(milestones.deliveredAt))
       : null;
 
-    // Select the latest dated, non-estimated observation so future estimates
-    // and undated events never distort observed shipment activity dates.
-    let latestObservedDay: string | null = null;
-    let latestObservedKind: string | null = null;
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      const ev = timeline[i]?.event;
-      if (!ev) continue;
-      const day = observedCivilDay(ev);
-      if (day) {
-        latestObservedDay = day;
-        latestObservedKind = ev.kind;
-        break;
-      }
-    }
-    const activityDay =
-      deliveredDay ?? latestObservedDay ?? householdLocalDate(r.createdAt);
+    const { activityDate } = classifyShipmentActivity(
+      timeline,
+      r.createdAt,
+      milestones.deliveredAt,
+    );
+    if (activityDate < dateFrom || activityDate > dateTo) continue;
 
-    if (activityDay < dateFrom || activityDay > dateTo) continue;
-
-    const status = deliveredDay
-      ? "delivered"
-      : (latestObservedKind ?? timeline.at(-1)?.event.kind ?? "created");
     facts.push({
-      activityDay,
       deliveredDay,
       carrierKey: r.carrierCode ?? "__unknown_carrier__",
       carrierLabel: r.carrierName ?? "Unknown carrier",
-      status,
-      vendorKey: r.vendorCode ?? "__unknown_vendor__",
-      vendorLabel: r.vendorName ?? "No vendor",
       transitHours: milestones.transitHours,
     });
   }
@@ -206,87 +151,32 @@ async function queryShipmentFacts(
 
 type ShipmentFact = Awaited<ReturnType<typeof queryShipmentFacts>>[number];
 
-function shipmentDrill(
-  ctx: PlotSourceContext,
-  group?: { id: "carrierId" | "vendorId"; value: string },
-): PlotDrillTarget {
-  const carrier = ctx.request.filters?.carrier;
-  const filters: PlotDrillFilter[] = [];
-  if (carrier && group?.id !== "carrierId")
-    filters.push({ id: "carrierId", value: [carrier] });
-  if (group) filters.push({ id: group.id, value: [group.value] });
-  return {
-    entity: "shipment",
-    filters,
-    supportsPivot: true,
-    // Activity can come from creation, a verified delivery, or another event.
-    // The list's lastEventDate filter cannot represent that date consistently.
-    pivotGroupBy:
-      ctx.request.groupBy === "carrier"
-        ? "carrierId"
-        : ctx.request.groupBy === "vendor"
-          ? "vendorId"
-          : undefined,
-  };
-}
-
-function shipmentCounts(
-  ctx: PlotSourceContext,
-  facts: readonly ShipmentFact[],
-  spine: TimeSpine,
-): BucketedFacts {
-  const bucketTotals = Array<number>(spine.buckets.length).fill(0);
-  const groups = new Map<string, BucketedFactGroup>();
-  const groupBy = ctx.request.groupBy;
-  for (const fact of facts) {
-    const index = spine.indexByKey.get(
-      bucketKeyForDate(fact.activityDay, ctx.granularity),
-    );
-    if (index === undefined) continue;
-    bucketTotals[index]!++;
-    if (!groupBy) continue;
-
-    const key =
-      groupBy === "carrier"
-        ? fact.carrierKey
-        : groupBy === "vendor"
-          ? fact.vendorKey
-          : fact.status;
-    const unresolved =
-      key === "__unknown_carrier__" || key === "__unknown_vendor__";
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        key,
-        label:
-          groupBy === "carrier"
-            ? fact.carrierLabel
-            : groupBy === "vendor"
-              ? fact.vendorLabel
-              : fact.status.replaceAll("_", " "),
-        values: Array<number>(spine.buckets.length).fill(0),
-        count: 0,
-        resolution: unresolved ? "unresolved" : undefined,
-        drill:
-          groupBy === "shipmentStatus"
-            ? null
-            : shipmentDrill(ctx, {
-                id: groupBy === "carrier" ? "carrierId" : "vendorId",
-                value: unresolved ? FILTER_NONE : key,
-              }),
-      };
-      groups.set(key, group);
-    }
-    group.values[index]!++;
-  }
-  for (const group of groups.values()) group.count = sumNumbers(group.values);
-  return {
-    groups: [...groups.values()],
-    bucketTotals,
-    count: sumNumbers(bucketTotals),
-    drill: shipmentDrill(ctx),
-  };
-}
+const shipmentCount: CompiledEntityAnalyticsMeasure = {
+  id: "shipment.count",
+  entity: "shipment",
+  localId: "count",
+  label: "Shipments",
+  shortLabel: "Shipments",
+  domain: "shipments",
+  description: "Shipments by activity date.",
+  dateField: "activityDate",
+  dateKind: "date",
+  dateFilterId: "activityDate",
+  value: "count",
+  defaultChart: "stacked_bar",
+  countNoun: ["shipment", "shipments"],
+  dimensions: [
+    { groupBy: "carrier", field: "carrierId", filterId: "carrierId" },
+    { groupBy: "vendor", field: "vendorId", filterId: "vendorId" },
+    {
+      groupBy: "shipmentStatus",
+      field: "shipmentStatus",
+      filterId: "shipmentStatus",
+    },
+  ],
+  filters: [{ key: "carrier", filterId: "carrierId" }],
+  supportsCompare: true,
+};
 
 function shipmentTransit(
   ctx: PlotSourceContext,
@@ -335,7 +225,7 @@ function shipmentTransit(
   });
   const summary = plotSeries(ctx, {
     ...summarize(overall),
-    drill: shipmentDrill(ctx),
+    // No list predicate represents the verified acceptance-to-delivery sample.
   });
   if (!grouped) return [summary];
 
@@ -361,10 +251,6 @@ function shipmentTransit(
       breakdownLabel: carrier.label,
       rank: key === unknownKey ? 0 : rank,
       role: key === unknownKey ? "unresolved" : "named",
-      drill: shipmentDrill(ctx, {
-        id: "carrierId",
-        value: key === unknownKey ? FILTER_NONE : key,
-      }),
     }),
   );
   series.push({
@@ -381,6 +267,9 @@ function shipmentTransit(
 export async function runShipmentPlotSource(
   ctx: PlotSourceContext,
 ): Promise<PlotSourceResult> {
+  if (ctx.request.metric === "shipment.count")
+    return runEntityPlotSource(ctx, shipmentCount);
+
   const load = (spine: TimeSpine) => {
     const carrier = ctx.request.filters?.carrier;
     const { effectiveDateFrom: from, effectiveDateTo: to } = spine;
@@ -391,15 +280,5 @@ export async function runShipmentPlotSource(
     );
   };
   const facts = await load(ctx.spine);
-  if (ctx.request.metric !== "shipment.count") {
-    return { series: shipmentTransit(ctx, facts), warnings: [] };
-  }
-  const current = shipmentCounts(ctx, facts, ctx.spine);
-  const previous = ctx.compareSpine
-    ? shipmentCounts(ctx, await load(ctx.compareSpine), ctx.compareSpine)
-    : null;
-  return {
-    series: foldSeries(ctx, current, { previous, emitRollup: true }),
-    warnings: [],
-  };
+  return { series: shipmentTransit(ctx, facts), warnings: [] };
 }

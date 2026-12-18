@@ -105,6 +105,23 @@ export const plotSemanticToneSchema = z.enum([
 ]);
 export type PlotSemanticTone = z.infer<typeof plotSemanticToneSchema>;
 
+const entityDimensionKeys = [
+  "purpose",
+  "trigger",
+  "status",
+  "routine",
+  "ledgerPartyId",
+  "vendorId",
+  "classification",
+  "importOutcome",
+  "plantId",
+  "locationId",
+  "outcome",
+  "accountId",
+  "kind",
+  "proofTier",
+] as const;
+
 export const plotGroupBySchema = z.enum([
   "spendingCategory",
   "vendor",
@@ -118,6 +135,7 @@ export const plotGroupBySchema = z.enum([
   "aiModel",
   "aiProvider",
   "aiTransport",
+  ...entityDimensionKeys,
 ]);
 export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
 
@@ -131,6 +149,7 @@ export const plotFilterKeySchema = z.enum([
   "lineKind",
   "includeFuture",
   "member",
+  ...entityDimensionKeys,
 ]);
 export type PlotFilterKey = z.infer<typeof plotFilterKeySchema>;
 
@@ -144,7 +163,7 @@ export interface CompiledEntityAnalyticsMeasure {
   readonly description: string;
   readonly dateField: string;
   readonly dateKind: "date" | "timestamp";
-  readonly dateFilterId: string | null;
+  readonly dateFilterId: string;
   readonly value: "count";
   readonly defaultChart: PlotDefaultChart;
   readonly countNoun: readonly [string, string];

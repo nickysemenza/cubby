@@ -393,6 +393,13 @@ export default defineConfig({
                   "@hookform/resolvers/zod",
                   ...iconDependencies,
                   "@tanstack/react-virtual",
+                  "echarts/charts",
+                  "echarts/components",
+                  "echarts/core",
+                  "echarts/features",
+                  "echarts/renderers",
+                  "liveline",
+                  "react-activity-calendar",
                 ],
                 entries: [
                   join(import.meta.dirname, "src/**/*.preview.test.tsx"),

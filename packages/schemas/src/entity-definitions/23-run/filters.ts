@@ -106,6 +106,13 @@ export const runFilters = defineEntityFilters({
       deriveSchema: true,
     },
     {
+      columnId: "vendorId",
+      kind: "idMulti",
+      placeholder: "Filter by vendor...",
+      brandRef: { entity: "vendor" },
+      deriveSchema: true,
+    },
+    {
       columnId: "parentRunId",
       kind: "idMulti",
       placeholder: "Filter by parent Run...",

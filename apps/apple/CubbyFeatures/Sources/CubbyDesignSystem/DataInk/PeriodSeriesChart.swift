@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// One bucket of a time series, named by its own period so rows compare by date, never by index.
-package struct PeriodPoint: Identifiable, Hashable, Sendable {
+nonisolated package struct PeriodPoint: Identifiable, Hashable, Sendable {
     /// The bucket's stable key (`2026-11`), shared by every series with the same buckets.
     package let id: String
     /// The bucket in words ("Nov 2026").
@@ -23,7 +23,7 @@ package struct PeriodPoint: Identifiable, Hashable, Sendable {
 }
 
 /// A named horizontal reference (a period average, an estimate). Never an invented target.
-package struct PeriodReference: Hashable, Sendable {
+nonisolated package struct PeriodReference: Hashable, Sendable {
     package let label: String
     package let value: Double
     package let valueText: String
@@ -59,6 +59,42 @@ package enum PeriodSeries {
         points.split { $0.value == nil }.map(Array.init)
     }
 
+    /// One drawn stretch of a line: a run of observed buckets, or the dashed step into a bucket
+    /// that is still filling.
+    nonisolated package struct Segment: Identifiable, Hashable, Sendable {
+        package let id: String
+        package let points: [PeriodPoint]
+        package let isPartial: Bool
+
+        package nonisolated init(id: String, points: [PeriodPoint], isPartial: Bool) {
+            self.id = id
+            self.points = points
+            self.isPartial = isPartial
+        }
+    }
+
+    /// The line's stretches. With `partialLast`, the step from the last settled bucket into the
+    /// still-filling one splits off as its own dashed segment; a partial bucket after a gap keeps
+    /// only its dot.
+    package nonisolated static func segments(_ points: [PeriodPoint], partialLast: Bool) -> [Segment] {
+        var runs = runs(points)
+        guard partialLast, let lastID = points.last?.id, let tail = runs.last, tail.last?.id == lastID
+        else {
+            return runs.enumerated().map { Segment(id: "\($0.offset)", points: $0.element, isPartial: false) }
+        }
+        runs.removeLast()
+        var settled = runs.enumerated().map {
+            Segment(id: "\($0.offset)", points: $0.element, isPartial: false)
+        }
+        if tail.count > 1 {
+            settled.append(Segment(id: "\(runs.count)", points: Array(tail.dropLast()), isPartial: false))
+            settled.append(Segment(id: "partial", points: Array(tail.suffix(2)), isPartial: true))
+        } else {
+            settled.append(Segment(id: "partial", points: tail, isPartial: true))
+        }
+        return settled
+    }
+
     /// The mean of the observed buckets; nil with fewer than two, where it says nothing.
     package nonisolated static func average(_ points: [PeriodPoint]) -> Double? {
         let values = points.compactMap(\.value)
@@ -78,13 +114,18 @@ package struct PeriodSeriesChart: View {
     private let label: String
     private let reference: PeriodReference?
     private let height: CGFloat
+    private let tint: Color
+    private let isPartialLastBucket: Bool
     @Binding private var selection: MarkSelection
     @ScaledMetric(relativeTo: .caption) private var scale: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// `isPartialLastBucket` marks the newest bucket as still filling (this month so far): its
+    /// bar draws faded and the line into it dashes, the web's partial-bucket grammar.
     package init(
         points: [PeriodPoint], mark: Mark, label: String, selection: Binding<MarkSelection>,
-        reference: PeriodReference? = nil, height: CGFloat = 20
+        reference: PeriodReference? = nil, height: CGFloat = 20, tint: Color = CubbyTokens.interaction,
+        isPartialLastBucket: Bool = false
     ) {
         self.points = points
         self.mark = mark
@@ -92,6 +133,19 @@ package struct PeriodSeriesChart: View {
         _selection = selection
         self.reference = reference
         self.height = height
+        self.tint = tint
+        self.isPartialLastBucket = isPartialLastBucket
+    }
+
+    /// One `plot.query` lane in its own colour: totals as bars, observations as a line.
+    package init(
+        lane: PlotLane, selection: Binding<MarkSelection>, mark: Mark? = nil,
+        reference: PeriodReference? = nil, height: CGFloat = 20
+    ) {
+        self.init(
+            points: lane.points, mark: mark ?? (lane.additive ? .bar : .line), label: lane.label,
+            selection: selection, reference: reference, height: height, tint: lane.style.color,
+            isPartialLastBucket: lane.isPartialLast)
     }
 
     package var body: some View {
@@ -145,31 +199,37 @@ package struct PeriodSeriesChart: View {
                     x: .value("Period", point.id), yStart: .value("Zero", min(0, value)),
                     yEnd: .value("Value", max(0, value)), width: .ratio(0.72)
                 )
-                .foregroundStyle(value < 0 ? CubbyTokens.graphiteSecondary : CubbyTokens.interaction)
-                .opacity(opacity(point))
+                .foregroundStyle(value < 0 ? CubbyTokens.graphiteSecondary : tint)
+                .opacity(opacity(point) * (isPartial(point) ? 0.45 : 1))
             }
         }
     }
 
     private var line: some ChartContent {
-        ForEach(Array(PeriodSeries.runs(points).enumerated()), id: \.offset) { index, run in
-            ForEach(run) { point in
+        let segments = PeriodSeries.segments(points, partialLast: isPartialLastBucket)
+        return ForEach(segments) { segment in
+            ForEach(segment.points) { point in
                 LineMark(
                     x: .value("Period", point.id), y: .value("Value", point.value ?? 0),
-                    series: .value("Run", index)
+                    series: .value("Run", segment.id)
                 )
-                .foregroundStyle(CubbyTokens.interaction)
-                .lineStyle(StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                .foregroundStyle(tint)
+                .lineStyle(
+                    StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: segment.isPartial ? [3, 2.5] : []))
                 // A lone observation has no line, so every point keeps its own dot.
                 PointMark(x: .value("Period", point.id), y: .value("Value", point.value ?? 0))
                     .symbolSize(point.id == selection.active ? 44 : 10)
-                    .foregroundStyle(CubbyTokens.interaction)
+                    .foregroundStyle(tint)
             }
         }
     }
 
     private func opacity(_ point: PeriodPoint) -> Double {
         selection.active == nil || selection.active == point.id ? 1 : 0.4
+    }
+
+    private func isPartial(_ point: PeriodPoint) -> Bool {
+        isPartialLastBucket && point.id == points.last?.id
     }
 
     private var summary: String {

@@ -546,6 +546,13 @@ export const { definition, readSchemas } = defineEntityModel({
     },
     descriptors: [
       {
+        columnId: "sowedOn",
+        kind: "range",
+        stored: true,
+        deriveSchema: true,
+        placeholder: "Filter by sowing date...",
+      },
+      {
         columnId: "outcome",
         kind: "multiselect",
         deriveSchema: true,
@@ -848,6 +855,38 @@ export const { definition, readSchemas } = defineEntityModel({
         },
       ],
     },
+  },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Plantings",
+        shortLabel: "Plantings",
+        domain: "garden",
+        description: "Recorded plantings over time.",
+        dateField: "sowedOn",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["planting", "plantings"],
+        dimensions: [
+          { groupBy: "plantId", field: "plantId", filterId: "plantId" },
+          {
+            groupBy: "locationId",
+            field: "locationId",
+            filterId: "locationId",
+          },
+          { groupBy: "outcome", field: "outcome", filterId: "outcome" },
+          { groupBy: "status", field: "status", filterId: "status" },
+        ],
+        filters: [
+          { key: "plantId", filterId: "plantId" },
+          { key: "locationId", filterId: "locationId" },
+          { key: "outcome", filterId: "outcome" },
+          { key: "status", filterId: "status" },
+        ],
+        supportsCompare: true,
+      },
+    ],
   },
   extensions: {
     ports: {

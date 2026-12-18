@@ -1,0 +1,420 @@
+import type { AiRunUsage } from "@cubby/schemas/ai";
+import { useMemo } from "react";
+
+import { TelemetryKey } from "~/domains/system/ui/telemetry-period-chart";
+import {
+  orchardAxisStyle,
+  orchardBaseOption,
+  silentAxisTooltip,
+  splitPartialLineSeries,
+  useChartTokens,
+} from "~/lib/chart-theme";
+import { formatDuration } from "~/lib/format-duration";
+import {
+  formatAiCostSubtotal,
+  formatCompactCount,
+  formatCount,
+  formatPercent,
+} from "~/lib/number-format";
+import { EChart } from "~/ui/data-ink/echarts";
+import { LivelineCard } from "~/ui/data-ink/liveline-chart";
+import { Eyebrow } from "~/ui/primitives/eyebrow";
+
+import { RUN_CLOCK_GRID, type RunClock } from "./run-phase-waterfall";
+import {
+  CLOCK_STEPS,
+  type OperationSample,
+  type TelemetrySample,
+} from "./run-telemetry-series";
+
+export function DeckTelemetryReadings({
+  reading,
+  recorded,
+  atWindowEnd,
+}: {
+  reading?: TelemetrySample;
+  recorded?: AiRunUsage;
+  atWindowEnd: boolean;
+}) {
+  const cache = reading?.cacheShare;
+  return (
+    <dl
+      aria-live="polite"
+      className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs tabular-nums"
+    >
+      <div className="flex gap-1.5">
+        <dt className="text-muted-foreground">Ctx</dt>
+        <dd>
+          {reading?.context == null
+            ? "—"
+            : formatCompactCount(reading.context, 1)}
+        </dd>
+      </div>
+      <div className="flex gap-1.5">
+        <dt className="text-muted-foreground">AI cost</dt>
+        <dd>
+          {reading?.cost != null
+            ? formatAiCostSubtotal(
+                reading.cost,
+                reading.unpriced,
+                reading.calls,
+                recorded?.chargedComplete,
+              )
+            : atWindowEnd && recorded
+              ? formatAiCostSubtotal(
+                  recorded.chargedCost,
+                  recorded.chargedUnpricedCount,
+                  recorded.count,
+                  recorded.chargedComplete,
+                )
+              : "—"}
+          {cache != null ? ` · ${formatPercent(cache)} cache read` : ""}
+        </dd>
+      </div>
+      <div className="flex gap-1.5">
+        <dt className="text-muted-foreground">Tool latency · last</dt>
+        <dd>
+          {reading?.lastLatency == null
+            ? "—"
+            : formatDuration(reading.lastLatency)}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+export function RunTelemetryCharts({
+  live,
+  active,
+  clock,
+  samples,
+  operations,
+  selected,
+  locked,
+  onPreview,
+  onLock,
+  onClear,
+}: {
+  live: boolean;
+  active: boolean;
+  clock: RunClock;
+  samples: readonly TelemetrySample[];
+  operations: readonly OperationSample[];
+  selected: number | null;
+  locked: boolean;
+  onPreview: (index: number | null) => void;
+  onLock: (index: number) => void;
+  onClear: () => void;
+}) {
+  const tokens = useChartTokens();
+  const last = samples.at(-1);
+  const hasContext = samples.some(
+    (sample) => sample.calls > 0 && sample.context !== null,
+  );
+  const hasEvents = samples.some(
+    (sample) => sample.error || sample.rateLimited || sample.latency !== null,
+  );
+  const label = "Cumulative recorded context & public operation latency";
+  const option = useMemo(() => {
+    const axis = orchardAxisStyle(tokens);
+    const contextValues = samples.map(({ context }) =>
+      hasContext ? context : null,
+    );
+    return {
+      ...orchardBaseOption(tokens),
+      animation: false,
+      grid: { left: 0, right: 0, top: 10, bottom: 5 },
+      tooltip: {
+        ...silentAxisTooltip(tokens),
+        axisPointer: {
+          type: "line",
+          snap: true,
+          label: { show: false },
+          lineStyle: { color: tokens.destructive, width: 1 },
+        },
+      },
+      xAxis: {
+        type: "category",
+        boundaryGap: false,
+        data: samples.map((_, i) => String(i)),
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+      },
+      yAxis: [0, 1].map((_, i) => ({
+        ...axis,
+        type: "value",
+        min: 0,
+        axisLabel: { show: false },
+        splitLine: { show: i === 0, lineStyle: { color: tokens.border } },
+      })),
+      series: [
+        ...splitPartialLineSeries(contextValues, active ? CLOCK_STEPS : null, {
+          id: "context",
+          name: "Context tokens",
+          type: "line",
+          step: "end",
+          showSymbol: false,
+          areaStyle: { color: tokens.palette[0], opacity: 0.19 },
+          lineStyle: { color: tokens.palette[0], width: 1.5 },
+        }),
+        {
+          id: "latency",
+          name: "Max operation latency",
+          type: "bar",
+          yAxisIndex: 1,
+          barMaxWidth: 6,
+          data: samples.map(({ latency }) => latency),
+          itemStyle: { color: tokens.palette[5] },
+        },
+        ...(
+          [
+            { key: "error", color: tokens.destructive, symbol: "triangle" },
+            {
+              key: "rateLimited",
+              color: tokens.resolveColor("var(--warning-ink)"),
+              symbol: "diamond",
+            },
+          ] as const
+        ).map(({ key, color, symbol }) => ({
+          id: key,
+          name: key,
+          type: "line",
+          lineStyle: { opacity: 0 },
+          symbol,
+          symbolSize: 7,
+          showSymbol: true,
+          itemStyle: { color },
+          data: samples.map((sample) => (sample[key] ? 0 : null)),
+        })),
+      ],
+    };
+  }, [active, hasContext, samples, tokens]);
+  if (live && selected === null) {
+    const context = hasContext
+      ? samples.flatMap((sample) =>
+          sample.context === null
+            ? []
+            : [{ time: sample.atMs / 1_000, value: sample.context }],
+        )
+      : [];
+    const latency = operations.map(({ atMs, latencyMs }) => ({
+      time: atMs / 1_000,
+      value: latencyMs,
+    }));
+    const window = Math.max(10, (clock.end - clock.start) / 1_000);
+    return (
+      <section className="grid gap-2 border-t border-border pt-2">
+        <Eyebrow as="h3">Live telemetry</Eyebrow>
+        <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">
+              Cumulative recorded context
+            </p>
+            <LivelineCard
+              theme="dark"
+              height={84}
+              window={window}
+              data={context}
+              value={context.at(-1)?.value ?? 0}
+              ariaLabel="Live cumulative recorded context tokens"
+              emptyText="Awaiting token observations"
+              formatValue={(value) => formatCompactCount(value, 1)}
+            />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">
+              Public operation latency
+            </p>
+            <LivelineCard
+              theme="dark"
+              height={84}
+              window={window}
+              color="var(--chart-6)"
+              data={latency}
+              value={latency.at(-1)?.value ?? 0}
+              ariaLabel="Live public operation latency"
+              emptyText="Awaiting settled operations"
+              formatValue={formatDuration}
+            />
+          </div>
+        </div>
+      </section>
+    );
+  }
+  const index = selected ?? CLOCK_STEPS;
+  return (
+    <section
+      aria-label={label}
+      className="grid min-w-0 gap-2 border-t border-border pt-2"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <Eyebrow as="h3">{label}</Eyebrow>
+        <div className="flex flex-wrap gap-x-2 gap-y-1 text-2xs text-muted-foreground">
+          <TelemetryKey color="var(--chart-1)">Context tokens</TelemetryKey>
+          <TelemetryKey color="var(--chart-6)">
+            Max operation latency per tick
+          </TelemetryKey>
+          <TelemetryKey color="var(--warning-ink)">429</TelemetryKey>
+          <TelemetryKey color="var(--destructive)">Error</TelemetryKey>
+        </div>
+      </div>
+      {hasContext || hasEvents ? (
+        <div className={RUN_CLOCK_GRID}>
+          <div className="self-start text-right font-mono text-2xs text-muted-foreground tabular-nums">
+            {last?.context == null ? "—" : formatCompactCount(last.context, 1)}{" "}
+            tok
+          </div>
+          <div
+            className="relative h-24 min-w-0"
+            onPointerLeave={() => onPreview(null)}
+          >
+            <EChart
+              ariaLabel={label}
+              activeBucketIndex={selected}
+              cursorLocked={locked}
+              onBucketFocus={onPreview}
+              onBucketLeave={() => onPreview(null)}
+              interactive
+              onClick={({ dataIndex }) => onLock(dataIndex)}
+              option={option}
+            />
+          </div>
+          <div className="font-mono text-2xs text-muted-foreground tabular-nums">
+            {operations.length
+              ? formatDuration(
+                  Math.max(...operations.map((op) => op.latencyMs)),
+                )
+              : "—"}
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Awaiting recorded context or operation timings.
+        </p>
+      )}
+      <label className={RUN_CLOCK_GRID}>
+        <span className="self-center text-2xs font-medium text-muted-foreground">
+          Clock position
+        </span>
+        <input
+          type="range"
+          aria-label="Clock position"
+          min={0}
+          max={CLOCK_STEPS}
+          value={index}
+          aria-valuetext={formatDuration(
+            (samples[index]?.atMs ?? clock.end) - clock.start,
+          )}
+          onChange={(event) => onLock(event.currentTarget.valueAsNumber)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") onClear();
+            if (event.key === "Enter") {
+              event.preventDefault();
+              if (locked) onClear();
+              else onLock(index);
+            }
+          }}
+          className="min-h-6 w-full accent-destructive pointer-coarse:min-h-11"
+        />
+        <span className="self-center text-right font-mono text-2xs text-muted-foreground">
+          {formatDuration((samples[index]?.atMs ?? clock.end) - clock.start)}
+        </span>
+      </label>
+    </section>
+  );
+}
+
+export function RunModelBreakdown({
+  rows,
+}: {
+  rows: AiRunUsage["tokensByModel"];
+}) {
+  const tokens = useChartTokens();
+  const ranked = rows.toSorted(
+    (a, b) => b.chargedCost - a.chargedCost || b.inputTokens - a.inputTokens,
+  );
+  const shown = ranked.slice(0, 8);
+  const classes = [
+    { key: "inputTokens", label: "Input", color: "var(--chart-1)" },
+    { key: "cacheReadTokens", label: "Cache read", color: "var(--chart-6)" },
+    { key: "cacheWriteTokens", label: "Cache write", color: "var(--chart-7)" },
+    { key: "outputTokens", label: "Output", color: "var(--chart-3)" },
+  ] as const;
+  if (!shown.length) return null;
+  return (
+    <section className="grid min-w-0 gap-2">
+      <Eyebrow as="h3">Recorded tokens & charges</Eyebrow>
+      <div className="flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+        {classes.map(({ key, label, color }) => (
+          <TelemetryKey key={key} color={color}>
+            {label}
+          </TelemetryKey>
+        ))}
+      </div>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)] gap-2">
+        <ol className="min-w-0">
+          {shown.map((row) => (
+            <li
+              key={JSON.stringify([row.feature, row.provider, row.model])}
+              className="grid h-12 content-center gap-0.5"
+            >
+              <span
+                className="truncate text-xs font-medium"
+                title={`${row.provider} · ${row.model} · ${row.feature}`}
+              >
+                {row.model} · {row.feature}
+              </span>
+              <span className="truncate font-mono text-2xs tabular-nums">
+                {formatAiCostSubtotal(
+                  row.chargedCost,
+                  row.chargedUnpricedCount,
+                )}
+              </span>
+              <span className="sr-only">
+                {classes
+                  .map(({ key, label }) => `${label} ${formatCount(row[key])}`)
+                  .join(", ")}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <div
+          aria-hidden
+          className="min-w-0"
+          style={{ height: shown.length * 48 }}
+        >
+          <EChart
+            option={{
+              ...orchardBaseOption(tokens),
+              grid: { left: 0, right: 0, top: 0, bottom: 0 },
+              tooltip: { show: false },
+              xAxis: { type: "value", show: false },
+              yAxis: {
+                type: "category",
+                inverse: true,
+                show: false,
+                data: shown.map((_, i) => String(i)),
+              },
+              series: classes.map(({ key, label, color }) => ({
+                id: key,
+                name: label,
+                type: "bar",
+                stack: "tokens",
+                barMaxWidth: 10,
+                itemStyle: { color: tokens.resolveColor(color) },
+                data: shown.map((row) => row[key]),
+              })),
+            }}
+          />
+        </div>
+      </div>
+      {ranked.length > shown.length ? (
+        <p className="text-2xs text-muted-foreground">
+          {formatCount(shown.length)} of {formatCount(ranked.length)} model /
+          feature groups by known charge
+        </p>
+      ) : null}
+    </section>
+  );
+}

@@ -3,15 +3,20 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
+  crossesZero,
   formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
+  zeroLine,
 } from "~/lib/chart-theme";
 import type { SunroomPattern } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
+import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
+import { LiveReadout } from "~/ui/data-ink/live-readout";
+import { WaterfallChart } from "~/ui/data-ink/waterfall-chart";
 import { Button } from "~/ui/primitives/button";
 
 export interface MoneyMonth {
@@ -28,6 +33,8 @@ export interface MoneyMonth {
     open?: () => void;
   }[];
   evidence?: ReactNode;
+  /** The month's bridge from inflow to net, for the waterfall panel. */
+  bridge?: WaterfallStep[];
 }
 
 const amount = (value: number | null) =>
@@ -50,6 +57,7 @@ export function MoneyTimeline({
   const [segment, setSegment] = useState<EChartClickEvent>();
   const [rows, setRows] = useState(linked);
   const [range, setRange] = useState(0);
+  const [showBridge, setShowBridge] = useState(false);
   const rail = useRef<HTMLDivElement>(null);
   const visible = useMemo(
     () => (range ? months.slice(-range) : months),
@@ -102,6 +110,21 @@ export function MoneyTimeline({
         },
       })),
       series: [
+        // Cash flow is signed (credits and inflows plot below $0): a solid
+        // zero line always; history only when a month nets negative.
+        ...(projection || crossesZero(visible.map((m) => m.value))
+          ? [
+              {
+                id: "__zero__",
+                type: "line",
+                data: [],
+                silent: true,
+                xAxisIndex: 0,
+                yAxisIndex: 0,
+                markLine: zeroLine(tokens),
+              },
+            ]
+          : []),
         ...(projection ?? [
           {
             name: "Monthly net",
@@ -153,6 +176,7 @@ export function MoneyTimeline({
   );
   if (!current)
     return <p className="text-sm text-muted-foreground">No dated entries.</p>;
+
   function select(i: number) {
     const m = visible[i];
     if (m) {
@@ -210,11 +234,6 @@ export function MoneyTimeline({
         >
           Monthly rows
         </Button>
-        {locked && (
-          <Button size="sm" variant="outline" onClick={release}>
-            Release {monthLabel(current.month)}
-          </Button>
-        )}
         {locked &&
           segment &&
           onClick &&
@@ -226,6 +245,27 @@ export function MoneyTimeline({
             </Button>
           )}
       </div>
+      <TimelineReadout
+        visible={visible}
+        index={index}
+        locked={locked}
+        scrubbing={locked || preview !== undefined}
+        projection={Boolean(projection)}
+        onUnlock={release}
+        bridge={
+          visible.some((m) => (m.bridge?.length ?? 0) > 0) ? (
+            <Button
+              size="xs"
+              variant={showBridge ? "outline" : "ghost"}
+              aria-pressed={showBridge}
+              onClick={() => setShowBridge(!showBridge)}
+              className="font-sans"
+            >
+              Bridge
+            </Button>
+          ) : null
+        }
+      />
       <div className="grid min-w-0 gap-3 @min-[680px]:grid-cols-[minmax(0,1fr)_16rem]">
         <div className="relative min-w-0">
           <div
@@ -371,6 +411,16 @@ export function MoneyTimeline({
           {current.evidence}
         </div>
       </div>
+      {showBridge && current.bridge && current.bridge.length > 0 ? (
+        <div className="border-t border-border pt-2">
+          <WaterfallChart
+            steps={current.bridge}
+            title={`Cash flow bridge · ${monthLabel(current.month)}`}
+            ariaLabel={`Cash flow bridge for ${monthLabel(current.month)}`}
+            height={180}
+          />
+        </div>
+      ) : null}
       {rows && (
         <div className="border-t border-border text-xs">
           <div className="grid grid-cols-[1fr_1.25fr_1.25fr] px-2 py-1 text-right text-muted-foreground">
@@ -397,5 +447,69 @@ export function MoneyTimeline({
         </div>
       )}
     </section>
+  );
+}
+
+/** The live header: the window's total idle, the cursor month scrubbing. */
+function TimelineReadout({
+  visible,
+  index,
+  locked,
+  scrubbing,
+  projection,
+  onUnlock,
+  bridge,
+}: {
+  visible: MoneyMonth[];
+  index: number;
+  locked: boolean;
+  scrubbing: boolean;
+  projection: boolean;
+  onUnlock: () => void;
+  bridge: ReactNode;
+}) {
+  const current = visible[index];
+  if (!current) return null;
+  const previous = visible[index - 1];
+  const windowTotal = visible.reduce((sum, m) => sum + (m.value ?? 0), 0);
+  const change =
+    current.value !== null && previous?.value != null
+      ? current.value - previous.value
+      : null;
+  const idleNote = projection ? "projected outflow" : "net";
+  return (
+    <LiveReadout
+      className="py-1"
+      state={locked ? "locked" : scrubbing ? "scrub" : "idle"}
+      status={
+        scrubbing
+          ? (locked ? "Locked · " : "Scrub · ") + monthLabel(current.month)
+          : projection
+            ? `${visible.length} months`
+            : "Window"
+      }
+      value={amount(scrubbing ? current.value : windowTotal)}
+      delta={
+        !scrubbing
+          ? idleNote
+          : change !== null && previous
+            ? `${change > 0 ? "+" : change < 0 ? "−" : ""}${amount(Math.abs(change))} vs ${monthLabel(previous.month)}`
+            : undefined
+      }
+      deltaTone={
+        scrubbing && change
+          ? change > 0
+            ? "destructive"
+            : "positive"
+          : "muted"
+      }
+      context={
+        scrubbing
+          ? `running ${amount(current.running)}`
+          : "Hover, drag or use the slider to read a month"
+      }
+      onUnlock={onUnlock}
+      action={bridge}
+    />
   );
 }

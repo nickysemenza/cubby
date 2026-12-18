@@ -10,22 +10,31 @@ export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
 /** Suffixes PlotCanvas appends to derived ECharts series (compare, trend). */
 const AUX_SERIES_SUFFIX = /__(?:compare|trend)$/;
+/** The dashed tail `splitPartialLineSeries` draws into a partial bucket. */
+const PARTIAL_SUFFIX = /:partial$/;
 /** Synthetic overlay series drawn on breakdown charts. */
 export const PRIOR_TOTAL_SERIES_ID = "__prior_total__";
 export const NET_TOTAL_SERIES_ID = "__net_total__";
+/** Empty carriers for the zero line and the import horizon. */
+export const ZERO_SERIES_ID = "__zero__";
+export const HORIZON_SERIES_ID = "__horizon__";
 
-/** Strip the derived compare/trend suffix back to the plot series id. */
+/** Strip the derived compare/trend/partial suffix back to the plot series id. */
 export function baseSeriesId(seriesId: string | undefined): string | undefined {
-  return seriesId?.replace(AUX_SERIES_SUFFIX, "");
+  return seriesId?.replace(PARTIAL_SUFFIX, "").replace(AUX_SERIES_SUFFIX, "");
 }
 
 /** True for overlay lines that are not a clickable plot series. */
 export function isAuxSeriesId(seriesId: string | undefined): boolean {
   if (!seriesId) return false;
+  const id = seriesId.replace(PARTIAL_SUFFIX, "");
   return (
-    seriesId === PRIOR_TOTAL_SERIES_ID ||
-    seriesId === NET_TOTAL_SERIES_ID ||
-    AUX_SERIES_SUFFIX.test(seriesId)
+    id === PRIOR_TOTAL_SERIES_ID ||
+    id === NET_TOTAL_SERIES_ID ||
+    id === ZERO_SERIES_ID ||
+    id === HORIZON_SERIES_ID ||
+    id.startsWith("band:") ||
+    AUX_SERIES_SUFFIX.test(id)
   );
 }
 

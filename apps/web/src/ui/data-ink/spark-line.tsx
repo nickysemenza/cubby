@@ -1,3 +1,6 @@
+import { useChartTokens } from "~/lib/chart-theme";
+
+import { EChart } from "./echarts";
 import { seriesControls, type SeriesCursor } from "./series-cursor";
 
 /** Sparse observations use a shared calendar axis. The dashed line connects
@@ -11,7 +14,7 @@ export function SparkLine({
   describe,
   periods,
 }: {
-  points: readonly { date: string; x: number; y: number }[];
+  points: readonly { date: string; x: number; value: number }[];
   selection: SeriesCursor;
   positions: ReadonlyMap<string, number>;
   periods: readonly string[];
@@ -19,6 +22,8 @@ export function SparkLine({
   label: string;
   describe: (index: number) => string;
 }) {
+  const tokens = useChartTokens();
+  const cursorX = selection.cursor ? positions.get(date) : undefined;
   // Snap to an actual observation in the active row. Other rows share its
   // calendar position but never borrow a value from a different day.
   const nearest = (fraction: number) => {
@@ -41,46 +46,45 @@ export function SparkLine({
       })}
       className="flex h-6 w-11 shrink-0 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm text-chart-1 focus-visible:ring-2 focus-visible:ring-ring md:w-16 pointer-coarse:min-h-10"
     >
-      <svg
-        viewBox="0 0 100 24"
-        aria-hidden="true"
-        className="w-full overflow-visible"
-      >
-        {points.map((p, index) => {
-          const prev = points[index - 1];
-          return (
-            <g key={p.date}>
-              {prev ? (
-                <line
-                  x1={prev.x}
-                  y1={prev.y}
-                  x2={p.x}
-                  y2={p.y}
-                  stroke="currentColor"
-                  strokeWidth={1.5}
-                  strokeDasharray="3 2"
-                />
-              ) : null}
-              <circle
-                cx={p.x}
-                cy={p.y}
-                r={p.date === date ? 4 : 2.5}
-                fill="currentColor"
-              />
-            </g>
-          );
-        })}
-        {selection.cursor ? (
-          <line
-            x1={positions.get(date)}
-            x2={positions.get(date)}
-            y1="0"
-            y2="24"
-            stroke="currentColor"
-            strokeDasharray="2 2"
-          />
-        ) : null}
-      </svg>
+      <span className="pointer-events-none block h-6 w-full" aria-hidden="true">
+        <EChart
+          renderer="svg"
+          option={{
+            animation: false,
+            grid: { left: 4, right: 4, top: 4, bottom: 4 },
+            xAxis: { type: "value", min: 0, max: 100, show: false },
+            yAxis: { type: "value", scale: true, show: false },
+            series: [
+              {
+                type: "line",
+                silent: true,
+                symbol: "circle",
+                data: points.map((point) => ({
+                  value: [point.x, point.value],
+                  symbolSize: point.date === date ? 7 : 4,
+                })),
+                itemStyle: { color: tokens.palette[0] },
+                lineStyle: { type: "dashed", width: 1.5 },
+                markLine:
+                  cursorX === undefined
+                    ? undefined
+                    : {
+                        silent: true,
+                        symbol: "none",
+                        label: { show: false },
+                        lineStyle: {
+                          color: tokens.foregroundStrong,
+                          opacity: 0.4,
+                          type: "solid",
+                          width: 1,
+                        },
+                        data: [{ xAxis: cursorX }],
+                      },
+              },
+            ],
+          }}
+        />
+      </span>
     </button>
   );
 }

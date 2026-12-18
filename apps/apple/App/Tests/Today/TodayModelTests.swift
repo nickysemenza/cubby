@@ -169,7 +169,7 @@ struct TodayModelTests {
     func todayReadingOrderLeadsWithNeedsYou() {
         #expect(
             TodaySection.allCases == [
-                .needsYou, .tasks, .events, .meals, .nutrition, .browse, .changes, .views, .work,
+                .needsYou, .tasks, .events, .trends, .meals, .nutrition, .browse, .changes, .views, .work,
             ])
     }
 

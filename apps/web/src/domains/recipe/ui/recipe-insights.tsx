@@ -11,25 +11,31 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** How the household's recipes use their ingredients. */
+import { RecipeCoverage } from "./recipe-coverage";
+
+/** How complete the household's recipes are and how they use their
+ * ingredients. */
 export function RecipeInsights() {
   return (
-    <Grid cols="pair" gap="md">
-      <Section
-        headingAs="h2"
-        title="Ingredient co-occurrence"
-        caption="Ingredients that appear in the same recipes; larger nodes are used more."
-      >
-        <IngredientNetwork />
-      </Section>
-      <Section
-        headingAs="h2"
-        title="Ingredients by recipe"
-        caption="How many recipes use each ingredient, optionally within one cookbook."
-      >
-        <IngredientUsageSection />
-      </Section>
-    </Grid>
+    <Stack gap="md">
+      <RecipeCoverage />
+      <Grid cols="pair" gap="md">
+        <Section
+          headingAs="h2"
+          title="Ingredient co-occurrence"
+          caption="Ingredients that appear in the same recipes; larger nodes are used more."
+        >
+          <IngredientNetwork />
+        </Section>
+        <Section
+          headingAs="h2"
+          title="Ingredients by recipe"
+          caption="How many recipes use each ingredient, optionally within one cookbook."
+        >
+          <IngredientUsageSection />
+        </Section>
+      </Grid>
+    </Stack>
   );
 }
 

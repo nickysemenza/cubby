@@ -136,10 +136,16 @@ export async function readCohorts(db: Database) {
   const historicalTrend = await reportRows(
     db,
     shape.cohortTrend.element,
-    sql`SELECT "cohortDate", sum("openCount")::int AS "totalOpen", sum("satisfiedCount")::int AS "totalSatisfied",
- sum("exceptedCount")::int AS "totalExcepted" FROM "QualitySnapshotCohort"
- WHERE "cohortDate" BETWEEN (${day}::date - 29)::text AND (${day}::date - 1)::text
- GROUP BY 1 ORDER BY 1`,
+    sql`WITH by_entity AS (
+      SELECT "cohortDate", "entityType", sum("openCount")::int AS gaps,
+        sum("satisfiedCount")::int AS satisfied, sum("exceptedCount")::int AS exempt
+      FROM "QualitySnapshotCohort"
+      WHERE "cohortDate" BETWEEN (${day}::date - 29)::text AND (${day}::date - 1)::text
+      GROUP BY 1,2
+    )
+    SELECT "cohortDate",sum(gaps)::int AS "totalOpen",sum(satisfied)::int AS "totalSatisfied",
+      sum(exempt)::int AS "totalExcepted",jsonb_object_agg("entityType", gaps) AS "openByEntity"
+    FROM by_entity GROUP BY 1 ORDER BY 1`,
   );
   const cohortTrend = [
     ...historicalTrend,

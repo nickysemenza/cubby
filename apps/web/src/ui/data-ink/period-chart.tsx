@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+
+import { silentAxisTooltip, useChartTokens } from "~/lib/chart-theme";
 
 import { EChart, type EChartProps } from "./echarts";
 import { useSeriesCursor } from "./series-cursor";
@@ -9,14 +11,21 @@ export function PeriodChart({
   ariaLabel,
   periods,
   describe,
+  formatPeriod = (period) => period,
   source,
   initial,
 }: Pick<EChartProps, "option" | "ariaLabel"> & {
   periods: readonly string[];
   describe: (index: number, period: string) => string;
+  formatPeriod?: (period: string) => string;
   source?: (period: string, series?: string) => ReactNode;
   initial?: string;
 }) {
+  const tokens = useChartTokens();
+  const periodOption = useMemo(
+    () => ({ ...option, tooltip: silentAxisTooltip(tokens) }),
+    [option, tokens],
+  );
   const selection = useSeriesCursor((period) => periods.includes(period));
   const [mark, setMark] = useState<{ period: string; series?: string }>();
   const selected = selection.cursor
@@ -29,7 +38,7 @@ export function PeriodChart({
   const period = periods[index];
   if (period === undefined) return null;
   const locked = selection.cursor?.locked && selected >= 0;
-  const text = period + " · " + describe(index, period);
+  const text = formatPeriod(period) + " · " + describe(index, period);
   const toggle = (key: string) =>
     locked && period === key ? selection.clear() : selection.lock(key);
   return (
@@ -40,7 +49,10 @@ export function PeriodChart({
         onPointerCancel={selection.leave}
       >
         <EChart
-          option={option}
+          option={periodOption}
+          cursorLocked={locked}
+          activeBucketIndex={selected < 0 ? null : selected}
+          onBucketLeave={selection.leave}
           ariaLabel={ariaLabel}
           interactive
           onBucketFocus={(i) => {
@@ -73,6 +85,10 @@ export function PeriodChart({
             }
           }}
           onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              toggle(period);
+            }
             if (event.key === "Escape" && selection.cursor) {
               event.stopPropagation();
               selection.clear();

@@ -24,6 +24,8 @@ import {
   inArray,
   isNotNull,
   isNull,
+  gte,
+  lt,
   ne,
   type SQL,
   sql,
@@ -58,8 +60,10 @@ import {
   emailRepositoryReadSchema,
   emailSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.email.gen";
+import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
 import { senderAddress, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -561,24 +565,49 @@ const emailRead: ListReadOptions<EmailRow> = {
 };
 
 /** Use the report's sender/proof/accepted-evidence union, rather than the narrower related-Email scope. */
-const coverageScope = listPrepare(async (db) => {
+async function loadCoverageScope(
+  db: Database | DrizzleTransaction,
+  window?: { keys: readonly string[]; from: string; to: string },
+) {
+  const eligible = and(
+    notDeleted(emailTable),
+    window
+      ? gte(emailTable.receivedAt, householdDateTime(window.from))
+      : undefined,
+    window
+      ? lt(
+          emailTable.receivedAt,
+          householdDateTime(shiftPlainDate(window.to, 1)),
+        )
+      : undefined,
+  );
   const [identities, senders] = await Promise.all([
     unwrapDb(db)
       .select({
         id: vendor.id,
+        systemKey: vendor.systemKey,
         website: vendor.website,
         orderEmailSenders: vendor.orderEmailSenders,
       })
       .from(vendor)
-      .where(and(notDeleted(vendor), isNull(vendor.systemKey))),
+      .where(
+        and(
+          notDeleted(vendor),
+          window
+            ? sql`${vendor.shortcode} = ANY(${textArrayParam(window.keys)})`
+            : isNull(vendor.systemKey),
+        ),
+      ),
     unwrapDb(db)
       .selectDistinct({ sender: emailTable.sender })
       .from(emailTable)
-      .where(notDeleted(emailTable)),
+      .where(eligible),
   ]);
   const vendorsByTerm = new Map<string, Set<string>>();
   for (const identity of identities)
-    for (const term of vendorSearchTerms(identity)) {
+    for (const term of identity.systemKey === null
+      ? vendorSearchTerms(identity)
+      : []) {
       const ids = vendorsByTerm.get(term) ?? new Set<string>();
       ids.add(identity.id);
       vendorsByTerm.set(term, ids);
@@ -597,8 +626,26 @@ const coverageScope = listPrepare(async (db) => {
     { sender: "text", vendor: "uuid" },
     "candidates",
   );
-  return sql`SELECT candidates.sender, candidates.vendor FROM ${rows.from}`;
-});
+  return {
+    candidates: sql`SELECT candidates.sender, candidates.vendor FROM ${rows.from}`,
+    eligible,
+    requestedVendors: window ? identities.map(({ id }) => id) : undefined,
+  };
+}
+
+const coverageScope = listPrepare((db) => loadCoverageScope(db));
+
+/** Reuse the coverage population for independent Vendor sparklines. */
+export async function seedEmailCoverageWindow(
+  db: Database,
+  keys: readonly string[],
+  from: string,
+  to: string,
+) {
+  return [
+    [coverageScope, await loadCoverageScope(db, { keys, from, to })],
+  ] as const;
+}
 
 export const emailScaffold = listScaffold("email", emailTable, {
   readSchema: emailRepositoryReadSchema,
@@ -620,22 +667,22 @@ export const emailScaffold = listScaffold("email", emailTable, {
   rows: {
     scopeSubjects: scopeSubjectsRows,
     coverageCandidates: coverageScope.rows(
-      (candidates) => sql`
+      ({ candidates, eligible, requestedVendors }) => sql`
       WITH membership AS (
         SELECT ${emailTable.id} AS "owner", candidate.vendor FROM ${emailTable}
         JOIN (${candidates}) candidate(sender, vendor) ON candidate.sender = ${emailTable.sender}
-        WHERE ${notDeleted(emailTable)}
+        WHERE ${eligible}
         UNION
         SELECT ${emailTable.id}, ${orderMail.vendorId} FROM ${emailTable}
         JOIN ${orderMail} ON ${orderMail.id} = ${emailTable.orderMailId} AND ${orderMail.ledgerPartyId} = ${emailTable.ledgerPartyId}
-        WHERE ${notDeleted(emailTable)} AND ${orderMail.vendorId} IS NOT NULL
+        WHERE ${eligible} AND ${orderMail.vendorId} IS NOT NULL
         UNION
         SELECT ${emailTable.id}, p."vendorId" FROM ${emailTable}
         JOIN "EmailPurchaseLink" epl ON epl."emailId" = ${emailTable.id}
           AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
         JOIN "Purchase" p ON p.id = epl."purchaseId" AND ${notDeleted("p")}
         LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-        WHERE ${notDeleted(emailTable)}
+        WHERE ${eligible}
           AND (coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
             OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
       )
@@ -656,7 +703,7 @@ export const emailScaffold = listScaffold("email", emailTable, {
               OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") = ${emailTable.ledgerPartyId})
         ))
       ) stages(stage, included)
-      WHERE stages.included
+      WHERE stages.included ${requestedVendors ? sql`AND membership.vendor = ANY(${uuidArrayParam(requestedVendors)})` : sql``}
     `,
     ),
   },

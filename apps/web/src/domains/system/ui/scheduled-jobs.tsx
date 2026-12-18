@@ -19,6 +19,7 @@ import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
+import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -312,6 +313,42 @@ function ScheduleSummary({
 }
 
 /** One aligned, groupable RTable for every scheduled and recurring job. */
+function JobHistory({ job }: { job: ScheduledJob }) {
+  const history = job.history;
+  if (!history) return <span className="text-muted-foreground">—</span>;
+  const basis = history.basis === "scheduler" ? "Triggers" : "Runs";
+  const labels = history.samples.map((_, index) => String(index + 1));
+  return (
+    <div className="grid gap-0.5 py-0.5">
+      <span className="font-mono text-xs tabular-nums">
+        {basis} · {formatCount(history.failed)} / {formatCount(history.settled)}{" "}
+        failed
+      </span>
+      <EChartSparkBars
+        values={history.samples.map((sample) =>
+          sample.outcome === "failed" ? -1 : 1,
+        )}
+        periods={labels}
+        polarity="cashflow"
+        height={14}
+        label={`${job.label} outcomes, oldest first`}
+        describe={(index) => history.samples[index]?.outcome ?? ""}
+      />
+      <EChartSparkBars
+        values={history.samples.map((sample) => sample.durationMs)}
+        periods={labels}
+        label={`${job.label} · ${basis.toLowerCase()} oldest first`}
+        describe={(index) => {
+          const sample = history.samples[index];
+          return sample
+            ? `${sample.outcome} · ${sample.durationMs === null ? "Duration unavailable" : formatDuration(sample.durationMs)}`
+            : "";
+        }}
+      />
+    </div>
+  );
+}
+
 function ScheduledJobsTable({
   data,
   now,
@@ -445,6 +482,14 @@ function ScheduledJobsTable({
             size: 110,
             meta: attachCubbyColumnMeta<ScheduledJob>({ numeric: true }),
             cell: ({ row }) => at(row.original.nextRunAt, now),
+          }),
+        );
+        add(
+          jobHelper.display({
+            id: "history",
+            header: "Recent outcomes",
+            size: 155,
+            cell: ({ row }) => <JobHistory job={row.original} />,
           }),
         );
         add(

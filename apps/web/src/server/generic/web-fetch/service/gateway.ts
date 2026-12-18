@@ -576,6 +576,7 @@ async function runDirectTier(run: FetchRun): Promise<boolean> {
   const { request, result } = run;
   const direct = result.direct;
   direct.attempted = true;
+  const alreadyAborted = run.signal.aborted;
   const tierStarted = Date.now();
   let finalUrl = run.url;
   let bytes = 0;
@@ -615,13 +616,15 @@ async function runDirectTier(run: FetchRun): Promise<boolean> {
     direct.failureKind =
       escalate && isTimeoutMessage(message) ? "timeout" : "network_error";
   }
-  result.tiers.push({
-    tier: "direct_http",
-    status: direct.status,
-    bytes,
-    durationMs: Date.now() - tierStarted,
-    rejectReason: direct.failure,
-  });
+  // A pre-cancelled request can fail before the transport is called.
+  if (!alreadyAborted)
+    result.tiers.push({
+      tier: "direct_http",
+      status: direct.status,
+      bytes,
+      durationMs: Date.now() - tierStarted,
+      rejectReason: direct.failure,
+    });
   return escalate && run.tierChoice === "auto";
 }
 

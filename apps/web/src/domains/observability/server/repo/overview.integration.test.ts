@@ -5,8 +5,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import {
+  qualitySnapshotCohort,
+  googleCalendarSyncReceipt,
+  shopSyncWindowReceipt,
+} from "~/server/db/retained-tables";
 import { qualitySnapshot } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { loadPublishedQuality } from "~/server/generic/data-quality/repo/stored";
@@ -24,6 +30,32 @@ import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
   const ctx = withTestDb();
+
+  it("breaks historical gaps down by entity with measured zeros and no invented live history", async () => {
+    const cohortDate = shiftPlainDate(householdLocalDate(), -1);
+    const base = {
+      cohortDate,
+      ruleVersion: "fixture",
+      satisfiedCount: 1,
+      exceptedCount: 0,
+      unassessedCount: 0,
+    };
+    await getDb(ctx.db)
+      .insert(qualitySnapshotCohort)
+      .values([
+        { ...base, entityType: "product", checkKey: "a", openCount: 2 },
+        { ...base, entityType: "product", checkKey: "b", openCount: 3 },
+        { ...base, entityType: "recipe", checkKey: "a", openCount: 0 },
+      ]);
+    const { cohortTrend } = await readQualityOverview(ctx.db);
+    expect(cohortTrend[0]).toMatchObject({
+      cohortDate,
+      totalOpen: 5,
+      totalSatisfied: 3,
+      openByEntity: { product: 5, recipe: 0 },
+    });
+    expect(cohortTrend.at(-1)?.openByEntity).toBeUndefined();
+  });
 
   it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;
@@ -176,6 +208,33 @@ describe("observability overview", () => {
         startedAt: new Date(ended - seconds * 1000),
         endedAt: new Date(ended),
       });
+    const receiptAt = new Date(Date.now() - 86_400_000);
+    const receipt = {
+      ledgerPartyId: party.id,
+      mode: "incremental",
+      windowFrom: receiptAt,
+      windowTo: receiptAt,
+      nativeOrders: 0,
+      emailOrders: 0,
+      standaloneShipments: 0,
+      linkedPurchases: 0,
+      pagesFetched: 0,
+      upstream429Count: 2,
+      localDeferralCount: 3,
+      completedAt: receiptAt,
+    };
+    await getDb(ctx.db)
+      .insert(shopSyncWindowReceipt)
+      .values([
+        receipt,
+        { ...receipt, completedAt: new Date(Date.now() - 8 * 86_400_000) },
+      ]);
+    await getDb(ctx.db).insert(googleCalendarSyncReceipt).values({
+      trigger: "scheduled",
+      status: "error",
+      errorCode: "rate_limited",
+      createdAt: receiptAt,
+    });
     const data = await readSourcesOverview(ctx.db, {
       shopGate: async () => ({
         provider: "shop",
@@ -192,6 +251,34 @@ describe("observability overview", () => {
       parcelAccount: async () => {
         throw new Error("synthetic account object unavailable");
       },
+    });
+    const day = receiptAt.toISOString().slice(0, 10);
+    expect(
+      data.activityHistory?.reduce((sum, day) => sum + day.emailsAdded, 0),
+    ).toBe(1);
+    expect(data.activityHistory?.map((row) => row.day)).toEqual(
+      data.receiptHistory?.shop.map((row) => row.day),
+    );
+    expect(data.receiptHistory?.shop).toHaveLength(7);
+    expect(
+      data.receiptHistory?.shop.filter((bucket) => bucket.receipts > 0),
+    ).toEqual([
+      { day, receipts: 1, upstream429Count: 2, localDeferralCount: 3 },
+    ]);
+    expect(
+      data.receiptHistory?.["google-calendar"].find(
+        (bucket) => bucket.day === day,
+      ),
+    ).toEqual({
+      day,
+      receipts: 1,
+      upstream429Count: 1,
+      localDeferralCount: null,
+    });
+    expect(data.receiptHistory?.messages.at(-1)).toMatchObject({
+      receipts: 0,
+      upstream429Count: null,
+      localDeferralCount: null,
     });
     expect(data.parcelTimeline).toMatchObject({
       connectedMembers: 0,

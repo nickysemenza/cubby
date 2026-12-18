@@ -5,6 +5,8 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
+import { ChartSkeleton } from "./chart-skeleton";
+
 type RefreshState =
   | { refreshError?: never; onRetry?: never }
   | { refreshError: unknown; onRetry: () => void };
@@ -57,11 +59,9 @@ export function Visualization({
   children?: ReactNode;
 }) {
   const loading = (
-    <output
-      className="flex items-center justify-center py-6 text-xs text-muted-foreground"
-      style={{ minHeight: height }}
-    >
-      Loading visualization…
+    <output className="block" style={{ minHeight: height }}>
+      <ChartSkeleton height={height ?? 160} />
+      <span className="sr-only">Loading visualization…</span>
     </output>
   );
   const body = (

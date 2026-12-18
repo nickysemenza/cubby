@@ -10,7 +10,10 @@ import type { ExpenseFilters } from "@cubby/schemas/project";
 import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { executeExpenseDerivedBatch } from "~/domains/expense/server/repo/expense-derived-read";
+import {
+  executeExpenseDerivedBatch,
+  type ExpenseDerivedBatchRead,
+} from "~/domains/expense/server/repo/expense-derived-read";
 import { expenseAllocationScopeConditionSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import {
   prepareExpenseDerivedRead,
@@ -29,6 +32,7 @@ import {
   actualExpense,
   plannedExpense,
 } from "~/server/db/computed/expense-aggregate-sql";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -392,6 +396,206 @@ async function queryParentDrillExpenseData(params: {
   );
 }
 
+/** Direct child membership for a category breakdown scoped to a parent. */
+function categoryChildren(parentCode: string) {
+  return sql`(
+    WITH RECURSIVE children(id, parent_id, bucket, visited) AS (
+      SELECT c.id, c."parentId", ${DIRECT_PARENT_BUCKET}::text, ARRAY[c.id]
+      FROM ${spendingCategory} c
+      WHERE c.shortcode = ${parentCode} AND ${notDeleted("c")}
+      UNION ALL
+      SELECT c.id, c."parentId",
+        CASE WHEN children.bucket = ${DIRECT_PARENT_BUCKET} THEN c.shortcode ELSE children.bucket END,
+        children.visited || c.id
+      FROM ${spendingCategory} c
+      JOIN children ON children.id = c."parentId"
+      WHERE ${notDeleted("c")} AND NOT c.id = ANY(children.visited)
+    )
+    SELECT id, bucket FROM children
+  ) plot_category_children`;
+}
+
+function groupedExpenseShares(
+  db: Database,
+  prepared: ExpenseDerivedBatchRead,
+  groupBy: NonNullable<PlotSourceContext["request"]["groupBy"]>,
+  bucketExpr: SQL<string>,
+  where: SQL | undefined,
+  sparkline?: { keys: readonly string[]; categoryParent?: string },
+) {
+  const charge = alias(purchase, "plotCharge");
+  let keyExpr: SQL<string | null>;
+  let labelExpr: SQL<string | null>;
+
+  const categoryParent =
+    groupBy === "spendingCategory" ? sparkline?.categoryParent : undefined;
+  if (categoryParent) {
+    keyExpr = sql<
+      string | null
+    >`CASE WHEN allocation.basis = ${expenseLineKindSchema.enum.unclassified} THEN ${UNCLASSIFIED_BUCKET} ELSE plot_category_children.bucket END`;
+    labelExpr = sql<string | null>`null::text`;
+  } else if (groupBy === "spendingCategory") {
+    keyExpr = rootSpendingCategoryKeySql;
+    labelExpr = rootSpendingCategoryLabelSql;
+  } else if (groupBy === "vendor") {
+    keyExpr = sql<
+      string | null
+    >`coalesce(${vendor.shortcode}, ${UNATTRIBUTED_VENDOR_BUCKET})`;
+    labelExpr = sql<string | null>`coalesce(${vendor.name}, 'No vendor')`;
+  } else if (groupBy === "project") {
+    keyExpr = sql<
+      string | null
+    >`coalesce(${project.shortcode}, '__unattributed_project__')`;
+    labelExpr = sql<string | null>`coalesce(${project.name}, 'No project')`;
+  } else if (groupBy === "costType") {
+    keyExpr = sql<
+      string | null
+    >`coalesce(allocation."costType", ${"__unspecified__"})`;
+    labelExpr = sql<
+      string | null
+    >`coalesce(allocation."costType", ${"Unspecified"})`;
+  } else {
+    keyExpr = sql<string | null>`coalesce(allocation.trade, '__unallocated__')`;
+    labelExpr = sql<string | null>`coalesce(allocation.trade, 'Unallocated')`;
+  }
+
+  const base = getDb(db)
+    .select({
+      bucketDay: bucketExpr,
+      groupKey: keyExpr,
+      groupLabel: labelExpr,
+      ...centsAggFields(),
+    })
+    .from(expense)
+    .innerJoin(
+      prepared.allocations,
+      sql`allocation."expenseId" = ${expense.id}`,
+    )
+    .$dynamic();
+
+  const joined = categoryParent
+    ? base.leftJoin(
+        categoryChildren(categoryParent),
+        sql`plot_category_children.id = allocation."spendingCategoryId"`,
+      )
+    : groupBy === "spendingCategory"
+      ? base
+          .leftJoin(
+            rootSpendingCategoryJoins.roots.table,
+            rootSpendingCategoryJoins.roots.on,
+          )
+          .leftJoin(
+            rootSpendingCategoryJoins.root.table,
+            rootSpendingCategoryJoins.root.on,
+          )
+      : groupBy === "vendor"
+        ? base
+            .leftJoin(
+              charge,
+              and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
+            )
+            .leftJoin(
+              vendor,
+              and(eq(charge.vendorId, vendor.id), notDeleted(vendor)),
+            )
+        : groupBy === "project"
+          ? base.leftJoin(
+              project,
+              and(
+                sql`${project.id} = allocation."projectId"`,
+                notDeleted(project),
+              ),
+            )
+          : base;
+
+  return joined
+    .where(
+      and(
+        where,
+        isNotNull(expense.date),
+        sparkline
+          ? sql`${keyExpr} = ANY(${textArrayParam(sparkline.keys)})`
+          : undefined,
+      ),
+    )
+    .groupBy(sql`1, 2, 3`);
+}
+
+export async function readExpenseSparklineBuckets(
+  ctx: PlotSourceContext,
+  keys: readonly string[],
+) {
+  const { db } = ctx.operationContext;
+  const prepared = await prepareExpenseDerivedRead(
+    db,
+    buildExpenseFilters(ctx, ctx.dateFrom, ctx.dateTo),
+  );
+  const { where, scope } = prepared;
+  const scopeCond = scope
+    ? expenseAllocationScopeConditionSql("allocation", scope)
+    : undefined;
+  const bucketExpr = sql<string>`date_trunc(${ctx.granularity}::text, ${expense.date}::timestamp)::date::text`;
+  const { rows } = await executeExpenseDerivedBatch(db, prepared, (read) => ({
+    rows: groupedExpenseShares(
+      db,
+      read,
+      ctx.request.groupBy!,
+      bucketExpr,
+      and(where, scopeCond),
+      {
+        keys,
+        categoryParent: ctx.request.filters?.spendingCategoryParent,
+      },
+    ),
+  }));
+  return rows.flatMap((row) =>
+    row.groupKey === null || row.unpricedCount === row.count
+      ? []
+      : [
+          {
+            key: row.groupKey,
+            day: row.bucketDay,
+            value: metricValueFromRow(
+              ctx.request.metric as ExpenseMetricId,
+              row,
+            ),
+          },
+        ],
+  );
+}
+
+export async function readExactCategorySparklineBuckets(
+  ctx: PlotSourceContext,
+  keys: readonly string[],
+) {
+  // Match the category-spike population in the Finance anomalies report.
+  const category = sql`coalesce(${expense.spendingCategoryId}, ${purchase.spendingCategoryId})`;
+  const day = sql`coalesce(${expense.date}, ${purchase.date})`;
+  return getDb(ctx.operationContext.db)
+    .select({
+      key: spendingCategory.shortcode,
+      day: sql<string>`date_trunc(${ctx.granularity}::text, ${day}::timestamp)::date::text`,
+      value: sql<number>`sum(${expense.cost})`.mapWith(Number),
+    })
+    .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(expense.purchaseId, purchase.id), notDeleted(purchase)),
+    )
+    .innerJoin(spendingCategory, sql`${spendingCategory.id} = ${category}`)
+    .where(
+      and(
+        notDeleted(expense),
+        notDeleted(spendingCategory),
+        actualExpense(),
+        sql`${day} between ${ctx.dateFrom}::date and ${ctx.dateTo}::date`,
+        sql`${spendingCategory.shortcode} = ANY(${textArrayParam(keys)})`,
+      ),
+    )
+    .groupBy(sql`1, 2`)
+    .having(sql`count(${expense.cost}) > 0`);
+}
+
 async function queryPeriodExpenseData(
   db: Database,
   ctx: PlotSourceContext,
@@ -446,7 +650,6 @@ async function queryPeriodExpenseData(
   const bucketTotals = Array<number>(bucketCount).fill(0);
 
   // Standard (non-parent-drill) query: single batch read for totals + optional grouping.
-  const charge = alias(purchase, "plotCharge");
   let totalsRows: Array<PeriodTotals & { bucketDay: string }>;
   let overallRow: PeriodTotals[];
   let groupedRows: ShareRow[] = [];
@@ -507,91 +710,16 @@ async function queryPeriodExpenseData(
           )
           .where(and(where, scopeCond, isNotNull(expense.date)));
 
-        let keyExpr: SQL<string | null>;
-        let labelExpr: SQL<string | null>;
-
-        if (groupBy === "spendingCategory") {
-          keyExpr = rootSpendingCategoryKeySql;
-          labelExpr = rootSpendingCategoryLabelSql;
-        } else if (groupBy === "vendor") {
-          keyExpr = sql<
-            string | null
-          >`coalesce(${vendor.shortcode}, ${UNATTRIBUTED_VENDOR_BUCKET})`;
-          labelExpr = sql<string | null>`coalesce(${vendor.name}, 'No vendor')`;
-        } else if (groupBy === "project") {
-          keyExpr = sql<
-            string | null
-          >`coalesce(${project.shortcode}, '__unattributed_project__')`;
-          labelExpr = sql<
-            string | null
-          >`coalesce(${project.name}, 'No project')`;
-        } else if (groupBy === "costType") {
-          keyExpr = sql<
-            string | null
-          >`coalesce(allocation."costType", ${"__unspecified__"})`;
-          labelExpr = sql<
-            string | null
-          >`coalesce(allocation."costType", ${"Unspecified"})`;
-        } else {
-          keyExpr = sql<
-            string | null
-          >`coalesce(allocation.trade, '__unallocated__')`;
-          labelExpr = sql<
-            string | null
-          >`coalesce(allocation.trade, 'Unallocated')`;
-        }
-
-        const base = getDb(db)
-          .select({
-            bucketDay: bucketExpr,
-            groupKey: keyExpr,
-            groupLabel: labelExpr,
-            ...centsAggFields(),
-          })
-          .from(expense)
-          .innerJoin(
-            prepared.allocations,
-            sql`allocation."expenseId" = ${expense.id}`,
-          )
-          .$dynamic();
-
-        const joined =
-          groupBy === "spendingCategory"
-            ? base
-                .leftJoin(
-                  rootSpendingCategoryJoins.roots.table,
-                  rootSpendingCategoryJoins.roots.on,
-                )
-                .leftJoin(
-                  rootSpendingCategoryJoins.root.table,
-                  rootSpendingCategoryJoins.root.on,
-                )
-            : groupBy === "vendor"
-              ? base
-                  .leftJoin(
-                    charge,
-                    and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
-                  )
-                  .leftJoin(
-                    vendor,
-                    and(eq(charge.vendorId, vendor.id), notDeleted(vendor)),
-                  )
-              : groupBy === "project"
-                ? base.leftJoin(
-                    project,
-                    and(
-                      sql`${project.id} = allocation."projectId"`,
-                      notDeleted(project),
-                    ),
-                  )
-                : base;
-
         return {
           totalsRows: totalsQuery,
           overallRow: overallQuery,
-          groupedRows: joined
-            .where(and(where, scopeCond, isNotNull(expense.date)))
-            .groupBy(sql`1, 2, 3`),
+          groupedRows: groupedExpenseShares(
+            db,
+            prepared,
+            groupBy,
+            bucketExpr,
+            and(where, scopeCond),
+          ),
         };
       },
     );

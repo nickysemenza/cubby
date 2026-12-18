@@ -333,7 +333,7 @@ function errorText(run: RunDetail): string | null {
     run.dispatch.error ? `dispatch: ${run.dispatch.error}` : null,
     run.health.stallReason ? `stall: ${run.health.stallReason}` : null,
     ...run.health.debug.passes.flatMap((pass) =>
-      pass.lastError
+      "lastError" in pass && pass.lastError
         ? [`pass ${pass.name}:${pass.key}: ${pass.lastError}`]
         : [],
     ),

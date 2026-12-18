@@ -2,6 +2,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import {
+  classifyShipmentActivity,
   reconcileShipmentTimeline,
   shipmentEventSummary,
 } from "~/domains/shipment/server/repo/timeline";
@@ -20,6 +21,7 @@ const eventSummaryCompute: DerivedCompute = async (db, ids) => {
   const records = await unwrapDb(db)
     .select({
       id: shipment.id,
+      createdAt: shipment.createdAt,
       observationId: shipmentObservation.id,
       event: shipmentObservation.event,
     })
@@ -34,12 +36,18 @@ const eventSummaryCompute: DerivedCompute = async (db, ids) => {
     .where(and(notDeleted(shipment), inArray(shipment.id, shipmentIds)));
   const groups = new Map<
     string,
-    Parameters<typeof reconcileShipmentTimeline>[0][number][]
+    {
+      createdAt: Date;
+      observations: Parameters<typeof reconcileShipmentTimeline>[0][number][];
+    }
   >();
   for (const record of records) {
-    const group = groups.get(record.id) ?? [];
+    const group = groups.get(record.id) ?? {
+      createdAt: record.createdAt,
+      observations: [],
+    };
     if (record.observationId && record.event)
-      group.push({
+      group.observations.push({
         id: record.observationId,
         event: record.event,
         superseded: false,
@@ -47,8 +55,12 @@ const eventSummaryCompute: DerivedCompute = async (db, ids) => {
     groups.set(record.id, group);
   }
   const out = new Map<string, DerivedComputed>();
-  for (const [id, observations] of groups) {
-    const value = shipmentEventSummary(reconcileShipmentTimeline(observations));
+  for (const [id, { observations, createdAt }] of groups) {
+    const timeline = reconcileShipmentTimeline(observations);
+    const value = {
+      ...shipmentEventSummary(timeline),
+      ...classifyShipmentActivity(timeline, createdAt),
+    };
     out.set(id, { value, sort: null });
   }
   return out;

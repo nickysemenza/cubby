@@ -6,7 +6,8 @@ import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { PeriodBars } from "~/ui/data-ink/spark-bars";
+import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
+import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -24,6 +25,7 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { CohortBurnDown, cohortHistory } from "./cohort-burn-down";
 import { QualityComparison } from "./quality-comparison";
 import {
   CodeLink,
@@ -36,7 +38,9 @@ import {
   type QualityData,
 } from "./shared";
 
-type ScoreRow = QualityData["entityScorecard"][number];
+type ScoreRow = QualityData["entityScorecard"][number] & {
+  legacy?: { periods: string[]; values: (number | null)[] };
+};
 type Cohort = QualityData["cohortTrend"][number];
 type Leverage = QualityData["leverageRanking"][number];
 
@@ -158,10 +162,24 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
     scoreHelper.accessor("open", {
       id: "open",
       header: "Scored gaps",
-      size: 90,
+      size: 164,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
-      cell: ({ row }) => <Count value={row.original.open} tone="warning" />,
+      cell: ({ row: { original: item } }) => (
+        <div className="flex items-center justify-end gap-3">
+          {item.legacy && (
+            <EChartSparkLine
+              label={item.label + " open checks under legacy rules"}
+              values={item.legacy.values}
+              periods={item.legacy.periods}
+              formatValue={formatCount}
+              width={82}
+              height={22}
+            />
+          )}
+          <Count value={item.open} tone="warning" />
+        </div>
+      ),
     }),
   );
   add(
@@ -330,23 +348,6 @@ function BurnDownStrip({
           label: "Open checks",
           value: formatCount(last?.totalOpen ?? totals.open),
           tone: (last?.totalOpen ?? totals.open) > 0 ? "warning" : "positive",
-          spark:
-            ordered.length > 2 ? (
-              <PeriodBars
-                label="Open checks under legacy rules"
-                points={ordered
-                  .slice(0, -1)
-                  .map(({ cohortDate, totalOpen }) => ({
-                    period: cohortDate,
-                    value: totalOpen,
-                    description:
-                      day(cohortDate) +
-                      " · " +
-                      formatCount(totalOpen) +
-                      " open",
-                  }))}
-              />
-            ) : undefined,
           context:
             first && previous && delta !== null ? (
               <span className={MONO}>
@@ -470,23 +471,44 @@ function LeverageRanking({
 
 /** Every scored entity's checks, the daily open-check trend, and the highest-leverage fixes. */
 export function ScorecardPane({ data }: { data: QualityData }) {
+  const history = useMemo(
+    () => cohortHistory(data.cohortTrend),
+    [data.cohortTrend],
+  );
+  const rows = useMemo(
+    () =>
+      data.entityScorecard.map((row) => {
+        if (!history) return row;
+        const values = history.periods.map(
+          (day) =>
+            history.byDay.get(day)?.openByEntity?.[row.entityType] ?? null,
+        );
+        return values.filter((value) => value !== null).length < 2
+          ? row
+          : { ...row, legacy: { periods: history.periods, values } };
+      }),
+    [data.entityScorecard, history],
+  );
   return (
-    <Stack gap="lg">
-      <BurnDownStrip
-        cohorts={data.cohortTrend}
-        scorecard={data.entityScorecard}
-      />
-      <Section
-        headingAs="h2"
-        title="Entity scorecard"
-        count={data.entityScorecard.length}
-      >
-        <Scorecard rows={data.entityScorecard} />
-      </Section>
-      <LeverageRanking
-        rows={data.leverageRanking}
-        labelFor={entityLabels(data)}
-      />
-    </Stack>
+    <SeriesCursorProvider periods={history?.periods ?? []}>
+      <Stack gap="lg">
+        <BurnDownStrip
+          cohorts={data.cohortTrend}
+          scorecard={data.entityScorecard}
+        />
+        <CohortBurnDown history={history} />
+        <Section
+          headingAs="h2"
+          title="Entity scorecard"
+          count={data.entityScorecard.length}
+        >
+          <Scorecard rows={rows} />
+        </Section>
+        <LeverageRanking
+          rows={data.leverageRanking}
+          labelFor={entityLabels(data)}
+        />
+      </Stack>
+    </SeriesCursorProvider>
   );
 }

@@ -8,16 +8,16 @@ import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { aiFunding } from "~/integrations/tanstack-query/generated/domains/aiFunding.gen";
 import {
-  escapeTooltipHtml,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
-import { PeriodChart } from "~/ui/data-ink/period-chart";
+import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   createCubbyColumnCollection,
@@ -35,6 +35,12 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
+import {
+  TelemetryKey,
+  TelemetryPeriodChart,
+  telemetryDelta,
+} from "./telemetry-period-chart";
+
 export const executionMetricsQueryOptions = () =>
   ai.executionMetrics.queryOptions(undefined);
 
@@ -51,6 +57,7 @@ const sum = (values: readonly number[]) =>
 /** Pass page timings, slowest p95 first. */
 function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
   const rows = passes.toSorted((a, b) => b.durationMsP95 - a.durationMsP95);
+  const max = Math.max(1, ...rows.map((row) => row.durationMsP95));
   return (
     <Section headingAs="h3" compact title="Pass pages" count={rows.length}>
       <StaticTable
@@ -85,6 +92,20 @@ function PassTimings({ passes }: { passes: ExecutionMetrics["passes"] }) {
             headClassName: NUM_HEAD,
             cellClassName: NUM,
             cell: (row) => formatDuration(row.durationMsP95),
+          },
+          {
+            id: "spread",
+            header: "p50–p95 spread",
+            cell: (row) => (
+              <EChartRangePill
+                min={0}
+                max={max}
+                low={row.durationMsP50}
+                high={row.durationMsP95}
+                p50={row.durationMsP50}
+                label={`p50 ${formatDuration(row.durationMsP50)}, p95 ${formatDuration(row.durationMsP95)}`}
+              />
+            ),
           },
           {
             id: "errors",
@@ -198,6 +219,15 @@ function LaneContention({
   );
 }
 
+const wakeKinds = [
+  { key: "daytime", name: "Daytime", color: "var(--chart-1)" },
+  {
+    key: "quietInteractive",
+    name: "Quiet interactive",
+    color: "var(--chart-2)",
+  },
+  { key: "quietRoutine", name: "Quiet routine", color: "var(--destructive)" },
+] as const;
 type NeonBarDatum = {
   hour: string;
   label: string;
@@ -241,46 +271,9 @@ function NeonTimeline({
 
   const option = useMemo((): EChartsCoreOption => {
     const axis = orchardAxisStyle(tokens);
-    const daytimeColor = tokens.resolveColor("var(--chart-1)");
-    const quietInteractiveColor = tokens.resolveColor("var(--chart-2)");
-    const quietRoutineColor = tokens.resolveColor("var(--destructive)");
-
     return {
       ...orchardBaseOption(tokens),
       grid: { top: 8, right: 12, bottom: 28, left: 48 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const datum =
-            typeof first?.dataIndex === "number"
-              ? chartData[first.dataIndex]
-              : undefined;
-          if (!datum) return "";
-          const quiet = isQuietHour(datum.pacificHour);
-          return [
-            `<div style="font-weight:600;margin-bottom:3px;">${escapeTooltipHtml(datum.label)} PT${quiet ? " (quiet hours)" : ""}</div>`,
-            datum.daytime > 0
-              ? `<div>Daytime wakes: ${escapeTooltipHtml(formatCount(datum.daytime))}</div>`
-              : "",
-            datum.quietInteractive > 0
-              ? `<div>Quiet interactive: ${escapeTooltipHtml(formatCount(datum.quietInteractive))}</div>`
-              : "",
-            datum.quietRoutine > 0
-              ? `<div style="color:${quietRoutineColor};">Quiet routine: ${escapeTooltipHtml(formatCount(datum.quietRoutine))}</div>`
-              : "",
-            datum.maxAcquireMs > 0
-              ? `<div style="color:${tokens.mutedForeground};">Max acquire ${escapeTooltipHtml(formatDuration(datum.maxAcquireMs))}</div>`
-              : "",
-            datum.quietNoProgressClaims > 0
-              ? `<div style="color:${tokens.resolveColor("var(--warning-ink)")};">${escapeTooltipHtml(formatCount(datum.quietNoProgressClaims))} quiet no-progress claims</div>`
-              : "",
-          ].join("");
-        },
-      },
       xAxis: {
         type: "category",
         data: chartData.map((d) => d.label),
@@ -301,75 +294,75 @@ function NeonTimeline({
           formatter: (value: number) => formatCount(value),
         },
       },
-      series: [
-        {
-          name: "Daytime",
-          type: "bar",
-          stack: "wakes",
-          barMaxWidth: 24,
-          itemStyle: {
-            color: daytimeColor,
-            borderColor: tokens.card,
-            borderWidth: 1,
-          },
-          data: chartData.map((d) => d.daytime),
+      series: wakeKinds.map(({ name, key, color }) => ({
+        name,
+        type: "bar",
+        stack: "wakes",
+        barMaxWidth: 24,
+        itemStyle: {
+          color: tokens.resolveColor(color),
+          borderColor: tokens.card,
+          borderWidth: 1,
         },
-        {
-          name: "Quiet interactive",
-          type: "bar",
-          stack: "wakes",
-          barMaxWidth: 24,
-          itemStyle: {
-            color: quietInteractiveColor,
-            borderColor: tokens.card,
-            borderWidth: 1,
-          },
-          data: chartData.map((d) => d.quietInteractive),
-        },
-        {
-          name: "Quiet routine",
-          type: "bar",
-          stack: "wakes",
-          barMaxWidth: 24,
-          itemStyle: {
-            color: quietRoutineColor,
-            borderColor: tokens.card,
-            borderWidth: 1,
-          },
-          data: chartData.map((d) => d.quietRoutine),
-        },
-      ],
+        data: chartData.map((datum, index) =>
+          index === chartData.length - 1
+            ? {
+                value: datum[key],
+                itemStyle: {
+                  opacity: 0.48,
+                  borderColor: tokens.resolveColor(color),
+                  borderType: "dashed",
+                },
+              }
+            : datum[key],
+        ),
+      })),
     };
   }, [tokens, chartData]);
-
+  if (!chartData.length)
+    return (
+      <p className="text-sm text-muted-foreground">
+        No hourly database wake observations in the last 24 hours.
+      </p>
+    );
   return (
-    <Section
-      headingAs="h3"
-      compact
+    <TelemetryPeriodChart
       title="Neon wakes (24h, Pacific)"
-      caption="Daytime wakes vs. quiet-hours (23:00–07:00 PT) interactive and routine wakes."
-    >
-      <div className="h-56 w-full">
-        <PeriodChart
-          option={option}
-          periods={chartData.map((d) => d.hour)}
-          describe={(index) => {
-            const datum = chartData[index];
-            return datum
-              ? datum.label +
-                  " PT · " +
-                  datum.daytime +
-                  " daytime · " +
-                  datum.quietInteractive +
-                  " interactive · " +
-                  datum.quietRoutine +
-                  " routine"
-              : "No data";
-          }}
-          ariaLabel="Neon database wakes over the last 24 hours by Pacific hour"
-        />
-      </div>
-    </Section>
+      periods={chartData.map((d) => d.hour)}
+      partialIndexes={[chartData.length - 1]}
+      formatPeriod={(period) => `${formatInstant(period, "isoDateTime")} PT`}
+      caption="Quiet hours run from 23:00–07:00 PT."
+      option={option}
+      summary={formatCount(sum(timeline.map((d) => d.wakeCount))) + " wakes"}
+      delta={(index) =>
+        telemetryDelta(
+          timeline[index]?.wakeCount,
+          timeline[index - 1]?.wakeCount,
+          "wakes vs prior hour",
+        )
+      }
+      describe={(index) => {
+        const d = chartData[index]!;
+        return [
+          ...wakeKinds.map(
+            ({ key, name }) => formatCount(d[key]) + " " + name.toLowerCase(),
+          ),
+          d.maxAcquireMs > 0
+            ? "Max acquire " + formatDuration(d.maxAcquireMs)
+            : null,
+          d.quietNoProgressClaims > 0
+            ? formatCount(d.quietNoProgressClaims) + " quiet no-progress claims"
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      }}
+      legend={wakeKinds.map((k) => (
+        <TelemetryKey key={k.key} color={k.color}>
+          {k.name}
+        </TelemetryKey>
+      ))}
+    />
   );
 }
 

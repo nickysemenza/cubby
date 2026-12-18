@@ -36,6 +36,7 @@ import {
   readRecipeById,
   recipeScaffold,
 } from "~/domains/recipe/server/repo/crud";
+import { recipeInsights } from "~/domains/recipe/server/repo/insights";
 import {
   getAllTags,
   getIngredientCooccurrence,
@@ -361,6 +362,7 @@ export const recipeHandlers = implementOperationDomain(recipeContract, {
     if (!row) throw new Error("Saved variant result is missing");
     return row;
   },
+  insights: (context) => recipeInsights(context.db),
   getIngredientCooccurrence: (context, input) =>
     getIngredientCooccurrence(context.db, input?.minEdgeWeight ?? 2),
   getDependencyGraph: (context, input) =>

@@ -8,7 +8,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { RunDetail } from "~/domains/run/run.contract";
@@ -17,6 +24,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import { RunDiagnostics } from "./run-detail";
+import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { runHealthPollInterval } from "./run-polling";
 
 const NOW = Date.now();
@@ -155,12 +163,13 @@ let restore: () => void;
 const controls: unknown[] = [];
 
 beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
   harness = createBrowserTestHarness();
   controls.length = 0;
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "run.work") return { ok: true, data: detailRun };
-    if (operation.startsWith("entityDetail."))
-      return { ok: true, data: record };
+    if (operation === "entity.detail" || operation.startsWith("entityDetail."))
+      return { ok: true, data: { ...record, actions: [] } };
     if (operation === "run.control") {
       controls.push(input);
       return { ok: true, data: { run: detailRun, successor: null } };
@@ -172,6 +181,7 @@ beforeEach(() => {
 afterEach(() => {
   restore();
   harness.dispose();
+  vi.restoreAllMocks();
 });
 
 describe("Run health header", () => {
@@ -223,11 +233,15 @@ describe("Run health header", () => {
   it("draws holds apart from compute and opens the raw pass rows", async () => {
     render(<RunDiagnostics record={record} />, { wrapper: harness.wrapper });
     const waterfall = await screen.findByTestId("run-phase-waterfall");
-    const lanes = within(waterfall).getByRole("list", { name: "Run phases" });
+    const lanes = within(waterfall).getByRole("list", {
+      name: "Run phases, steps and public operations",
+    });
     expect(lanes).toHaveTextContent("Listing");
     expect(lanes).toHaveTextContent("10m 0s");
     expect(lanes).toHaveTextContent("held");
-    expect(lanes).toHaveTextContent("Held (Held for quiet hours)");
+    expect(lanes).toHaveTextContent(
+      "Held · Held for quiet hours · open · 20m 0s",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Debug/ }));
     const passes = await screen.findByRole("list", { name: "Passes" });
@@ -238,6 +252,39 @@ describe("Run health header", () => {
     expect(debug).toHaveTextContent("shop:LPY-2345");
     expect(debug).toHaveTextContent("Synthetic 429: slow down");
   });
+});
+
+it("labels the last started operation duration in a repeated lane", () => {
+  render(
+    <RunPhaseWaterfall
+      health={syntheticEndedRunHealth}
+      waitUntil={null}
+      now={NOW}
+      operations={[
+        {
+          operationId: "first",
+          kind: "fetch",
+          state: "completed",
+          startedAt: at(-20),
+          completedAt: at(-10),
+          error: null,
+        },
+        {
+          operationId: "second",
+          kind: "fetch",
+          state: "completed",
+          startedAt: at(-8),
+          completedAt: at(-6),
+          error: null,
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getByText("Last 2.0s")).toHaveAttribute(
+    "title",
+    "Last started · Public operation elapsed · 2.0s",
+  );
 });
 
 describe("runHealthPollInterval", () => {

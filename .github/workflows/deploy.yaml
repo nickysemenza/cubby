@@ -86,6 +86,12 @@ jobs:
         # Uses the same deploy:prebuilt script as a local `pnpm deploy:prod`.
         run: pnpm --filter @cubby/web run deploy:prebuilt
 
+      - name: Refresh outdated shipment summaries with the deployed Worker
+        if: steps.deploy_current.outputs.current == 'true'
+        env:
+          PRODUCTION_DIRECT_DATABASE_URL: ${{ secrets.PRODUCTION_DIRECT_DATABASE_URL }}
+        run: pnpm --filter @cubby/web db:migrate --target=production --after-deploy
+
   deploy-chrome-updater:
     name: Build macOS Chrome updater binary
     runs-on: macos-latest

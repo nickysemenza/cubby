@@ -6,16 +6,25 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo } from "react";
 
 import {
-  escapeTooltipHtml,
   orchardAxisStyle,
   orchardBaseOption,
-  tooltipSwatchHtml,
   useChartTokens,
+  zeroLine,
+  splitPartialLineSeries,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { formatAiCost } from "~/lib/number-format";
+import {
+  formatAiCost,
+  formatAiCostSubtotal,
+  formatPercent,
+} from "~/lib/number-format";
+import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
+import {
+  SeriesCursorProvider,
+  useSeriesCursor,
+} from "~/ui/data-ink/series-cursor";
 import { Visualization } from "~/ui/data-ink/visualization";
 import { Picker } from "~/ui/forms/picker";
 import { BreakdownIcon } from "~/ui/icons/breakdown.gen";
@@ -146,6 +155,101 @@ function chartData(
   };
 }
 
+type UsageDay = {
+  cost: number;
+  missing: number;
+  calls: number;
+  cacheRead: number;
+  input: number;
+};
+
+function usageWindow(
+  rows: readonly AiUsageSummaryRow[],
+  measure: UsageChartMeasure,
+) {
+  const result = new Map<string, UsageDay>();
+  for (const row of rows) {
+    const current = result.get(row.day) ?? {
+      cost: 0,
+      missing: 0,
+      calls: 0,
+      cacheRead: 0,
+      input: 0,
+    };
+    current.cost += measure === "charged" ? row.chargedCost : row.standardCost;
+    current.missing +=
+      measure === "charged"
+        ? row.chargedUnpricedCount
+        : row.standardUnpricedCount;
+    current.calls += row.count;
+    current.cacheRead += row.cacheReadTokens;
+    current.input +=
+      row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens;
+    result.set(row.day, current);
+  }
+  return result;
+}
+
+function UsageReadout({
+  periods,
+  byDay,
+  today,
+  measure,
+}: {
+  periods: string[];
+  byDay: Map<string, UsageDay>;
+  today: string;
+  measure: UsageChartMeasure;
+}) {
+  const { cursor } = useSeriesCursor((day) => periods.includes(day));
+  const day = cursor?.period;
+  const active = day ? byDay.get(day) : undefined;
+  const prior = day ? byDay.get(shiftPlainDate(day, -1)) : undefined;
+  const total = [...byDay.values()].reduce(
+    (sum, value) => ({
+      cost: sum.cost + value.cost,
+      missing: sum.missing + value.missing,
+      calls: sum.calls + value.calls,
+    }),
+    { cost: 0, missing: 0, calls: 0 },
+  );
+  const value = day ? (active ?? { cost: 0, missing: 0, calls: 0 }) : total;
+  const delta =
+    active &&
+    prior &&
+    prior.cost > 0 &&
+    active.missing === 0 &&
+    prior.missing === 0
+      ? (active.cost - prior.cost) / prior.cost
+      : null;
+  return (
+    <LiveReadout
+      title={measure === "charged" ? "Charged AI cost" : "Standard AI cost"}
+      size="compact"
+      state={cursor ? (cursor.locked ? "locked" : "scrub") : "idle"}
+      value={formatAiCostSubtotal(value.cost, value.missing, value.calls)}
+      delta={
+        delta === null
+          ? undefined
+          : `${delta > 0 ? "+" : ""}${formatPercent(delta)} vs prior day`
+      }
+      context={
+        day
+          ? [
+              formatCalendarDay(day, "dateShort"),
+              day === today ? "partial" : null,
+              active && active.input > 0
+                ? `${formatPercent(active.cacheRead / active.input)} cache read share`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : "Window total"
+      }
+    />
+  );
+}
+
 export function AiUsageChartPlaceholder() {
   return (
     <div aria-hidden className="flex flex-col gap-3">
@@ -182,6 +286,19 @@ export function AiUsageChart({
     () => chartData(rows, days, dimension, measure),
     [rows, days, dimension, measure],
   );
+  const today = householdLocalDate();
+  const periods = useMemo(() => data.map((datum) => datum.day), [data]);
+  const byDay = useMemo(() => usageWindow(rows, measure), [rows, measure]);
+  const cacheShares = useMemo(
+    () =>
+      periods.map((day) => {
+        const row = byDay.get(day);
+        return row && row.input > 0 ? (100 * row.cacheRead) / row.input : null;
+      }),
+    [periods, byDay],
+  );
+  const hasCache = cacheShares.some((share) => share !== null);
+  const partialIndex = periods.indexOf(today);
   const selectable = measure === "charged";
   const select = (key: string) => {
     if (!selectable || key === OTHER) return;
@@ -209,43 +326,7 @@ export function AiUsageChart({
 
     return {
       ...orchardBaseOption(tokens),
-      grid: { top: 10, right: 16, bottom: 32, left: 64 },
-      tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
-        trigger: "axis",
-        axisPointer: { type: "shadow" },
-        formatter: (params: unknown) => {
-          const items = Array.isArray(params) ? params : [params];
-          const first = items[0] as { dataIndex?: number } | undefined;
-          const datum =
-            typeof first?.dataIndex === "number"
-              ? data[first.dataIndex]
-              : undefined;
-          if (!datum) return "";
-          const total = keys.reduce(
-            (sum, key) => sum + Number(datum[key] ?? 0),
-            0,
-          );
-          const lines = items
-            .map((raw) => {
-              const item = raw as {
-                seriesId?: string;
-                value?: number;
-                color?: string;
-              };
-              const val = Number(item.value ?? 0);
-              if (!val) return "";
-              const key = item.seriesId ?? "";
-              return `<div style="display:flex;align-items:center;gap:8px;margin-top:2px;">${tooltipSwatchHtml(String(item.color ?? tokens.palette[0]))}<span>${escapeTooltipHtml(label(key))}</span><strong style="margin-left:auto;padding-left:10px;font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatAiCost(val))}</strong></div>`;
-            })
-            .filter(Boolean);
-          return [
-            `<div style="font-weight:600;margin-bottom:3px;">${escapeTooltipHtml(datum.day)}</div>`,
-            ...lines,
-            `<div style="margin-top:4px;padding-top:3px;border-top:1px solid ${tokens.border};color:${tokens.mutedForeground};font-size:11px;">Day total <strong style="font-family:var(--font-mono);font-weight:400;font-variant-numeric:tabular-nums;">${escapeTooltipHtml(formatAiCost(total))}</strong></div>`,
-          ].join("");
-        },
-      },
+      grid: { top: 10, right: hasCache ? 48 : 16, bottom: 32, left: 64 },
       xAxis: {
         type: "category",
         data: data.map((datum) => datum.day),
@@ -258,35 +339,84 @@ export function AiUsageChart({
           formatter: (value: string) => formatCalendarDay(value, "dateShort"),
         },
       },
-      yAxis: {
-        type: "value",
-        splitNumber: 5,
-        ...axis,
-        axisLabel: {
-          ...axis.axisLabel,
-          formatter: (value: number) => formatAiCost(value),
-        },
-      },
-      series: keys.map((key) => {
-        const cssColor = colors[key] ?? "var(--chart-neutral)";
-        return {
-          id: key,
-          name: label(key),
-          type: "bar",
-          stack: "ai-usage",
-          barMaxWidth: 28,
-          itemStyle: {
-            color: tokens.resolveColor(cssColor),
-            opacity: dimmed(key) ? 0.25 : 1,
-            borderColor: tokens.card,
-            borderWidth: 1,
-            borderRadius: 1,
+      yAxis: [
+        {
+          type: "value",
+          splitNumber: 5,
+          ...axis,
+          axisLabel: {
+            ...axis.axisLabel,
+            formatter: (value: number) => formatAiCost(value),
           },
-          data: data.map((datum) => Number(datum[key] ?? 0)),
-        };
-      }),
+        },
+        ...(hasCache
+          ? [
+              {
+                ...axis,
+                type: "value",
+                min: 0,
+                max: 100,
+                splitNumber: 4,
+                splitLine: { show: false },
+                axisLabel: { ...axis.axisLabel, formatter: "{value}%" },
+              },
+            ]
+          : []),
+      ],
+      series: [
+        ...keys.map((key, seriesIndex) => {
+          const cssColor = colors[key] ?? "var(--chart-neutral)";
+          return {
+            id: key,
+            name: label(key),
+            type: "bar",
+            stack: "ai-usage",
+            barMaxWidth: 28,
+            itemStyle: {
+              color: tokens.resolveColor(cssColor),
+              opacity: dimmed(key) ? 0.25 : 1,
+              borderColor: tokens.card,
+              borderWidth: 1,
+              borderRadius: 1,
+            },
+            markLine: seriesIndex === 0 ? zeroLine(tokens) : undefined,
+            data: data.map((datum, index) => {
+              const value = Number(datum[key] ?? 0);
+              return index === partialIndex
+                ? {
+                    value,
+                    itemStyle: {
+                      opacity: dimmed(key) ? 0.2 : 0.5,
+                      borderType: "dashed",
+                    },
+                  }
+                : value;
+            }),
+          };
+        }),
+        ...(hasCache
+          ? splitPartialLineSeries(cacheShares, partialIndex, {
+              id: "cache-read-share",
+              name: "Cache read share",
+              type: "line",
+              yAxisIndex: 1,
+              showSymbol: false,
+              lineStyle: { color: tokens.palette[5], width: 1.5 },
+            })
+          : []),
+      ],
     };
-  }, [tokens, data, keys, colors, dimmed, label]);
+  }, [
+    tokens,
+    data,
+    keys,
+    colors,
+    dimmed,
+    label,
+    hasCache,
+    cacheShares,
+    partialIndex,
+  ]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -325,103 +455,119 @@ export function AiUsageChart({
           </Row>
         ) : null}
       </Row>
-      {keys.length === 0 ? (
-        <Visualization
-          state={{ status: "empty" }}
-          height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
-          icon={BreakdownIcon}
-          message={
-            measure === "charged"
-              ? "No charged cost in this window."
-              : "No priced comparison in this window."
-          }
+      <SeriesCursorProvider periods={periods}>
+        <UsageReadout
+          periods={periods}
+          byDay={byDay}
+          today={today}
+          measure={measure}
         />
-      ) : (
-        <>
-          <div style={{ height: CHART_HEIGHT }}>
-            <PeriodChart
-              option={option}
-              periods={data.map((datum) => datum.day)}
-              describe={(index) => {
-                const datum = data[index];
-                return datum
-                  ? formatAiCost(
-                      keys.reduce(
-                        (sum, key) => sum + Number(datum[key] ?? 0),
-                        0,
-                      ),
-                    ) +
-                      " " +
-                      measure
-                  : "No data";
-              }}
-              source={(_, series) =>
-                selectable &&
-                series &&
-                series !== OTHER &&
-                keys.includes(series) ? (
-                  <button
-                    type="button"
-                    className="text-link hover:underline pointer-coarse:min-h-11"
-                    onClick={() => select(series)}
-                  >
-                    {selection?.dimension === dimension &&
-                    selection.value === series
-                      ? "Clear"
-                      : "Filter"}{" "}
-                    {label(series)}
-                  </button>
-                ) : null
-              }
-              ariaLabel={`Daily ${measure} AI cost${
-                selectable
-                  ? ` by ${usageChartDimensions[dimension].toLowerCase()}`
-                  : ""
-              }`}
-            />
-          </div>
-          <ul
-            className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
-            style={{ minHeight: LEGEND_HEIGHT }}
-          >
-            {keys.map((key) => {
-              const swatch = (
-                <span
-                  aria-hidden
-                  className="size-2.5 shrink-0 rounded-[2px]"
-                  style={{ background: colors[key] }}
-                />
-              );
-              return (
-                <li key={key}>
-                  {selectable && key !== OTHER ? (
+        {keys.length === 0 && !hasCache ? (
+          <Visualization
+            state={{ status: "empty" }}
+            height={CHART_HEIGHT + LEGEND_GAP + LEGEND_HEIGHT}
+            icon={BreakdownIcon}
+            message={
+              measure === "charged"
+                ? "No charged cost in this window."
+                : "No priced comparison in this window."
+            }
+          />
+        ) : (
+          <>
+            <div style={{ height: CHART_HEIGHT }}>
+              <PeriodChart
+                option={option}
+                periods={periods}
+                describe={(index, day) => {
+                  const row = byDay.get(day);
+                  const share = cacheShares[index];
+                  return [
+                    row
+                      ? formatAiCostSubtotal(row.cost, row.missing, row.calls)
+                      : formatAiCost(0),
+                    share == null
+                      ? null
+                      : `${formatPercent(share / 100)} cache read share`,
+                    index === partialIndex ? "partial" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                }}
+                source={(_, series) =>
+                  selectable &&
+                  series &&
+                  series !== OTHER &&
+                  keys.includes(series) ? (
                     <button
                       type="button"
-                      aria-pressed={
-                        selection?.dimension === dimension &&
-                        selection.value === key
-                      }
-                      onClick={() => select(key)}
-                      className={cn(
-                        "inline-flex items-center gap-1.5 rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                        dimmed(key) && "text-muted-foreground",
-                      )}
+                      className="text-link hover:underline pointer-coarse:min-h-11"
+                      onClick={() => select(series)}
                     >
-                      {swatch}
-                      {label(key)}
+                      {selection?.dimension === dimension &&
+                      selection.value === series
+                        ? "Clear"
+                        : "Filter"}{" "}
+                      {label(series)}
                     </button>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5">
-                      {swatch}
-                      {label(key)}
-                    </span>
-                  )}
+                  ) : null
+                }
+                ariaLabel={`Daily ${measure} AI cost${
+                  selectable
+                    ? ` by ${usageChartDimensions[dimension].toLowerCase()}`
+                    : ""
+                }`}
+              />
+            </div>
+            <ul
+              className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
+              style={{ minHeight: LEGEND_HEIGHT }}
+            >
+              {hasCache ? (
+                <li className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className="h-px w-3 bg-chart-6" />
+                  Cache read share
                 </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
+              ) : null}
+              {keys.map((key) => {
+                const swatch = (
+                  <span
+                    aria-hidden
+                    className="size-2.5 shrink-0 rounded-[2px]"
+                    style={{ background: colors[key] }}
+                  />
+                );
+                return (
+                  <li key={key}>
+                    {selectable && key !== OTHER ? (
+                      <button
+                        type="button"
+                        aria-pressed={
+                          selection?.dimension === dimension &&
+                          selection.value === key
+                        }
+                        onClick={() => select(key)}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                          dimmed(key) && "text-muted-foreground",
+                        )}
+                      >
+                        {swatch}
+                        {label(key)}
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5">
+                        {swatch}
+                        {label(key)}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
+      </SeriesCursorProvider>
     </div>
   );
 }

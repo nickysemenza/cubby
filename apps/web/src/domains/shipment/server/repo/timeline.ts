@@ -195,6 +195,36 @@ export function reconcileShipmentTimeline(
   );
 }
 
+/** Classify the reconciled evidence once for time buckets, list filters and pivots. */
+export function classifyShipmentActivity(
+  timeline: ReturnType<typeof reconcileShipmentTimeline>,
+  createdAt: Date,
+  verifiedDelivery = shipmentMilestones(
+    timeline.map(({ event }) => event),
+    null,
+  ).deliveredAt,
+) {
+  if (verifiedDelivery) {
+    return {
+      shipmentStatus: "delivered" as const,
+      activityDate: householdLocalDate(new Date(verifiedDelivery)),
+    };
+  }
+  const observed = timeline.findLast(({ event }) => {
+    const key = timelineSortKey(event);
+    return key.dated && !key.estimate;
+  });
+  return {
+    shipmentStatus:
+      observed?.event.kind ??
+      timeline.at(-1)?.event.kind ??
+      ("created" as const),
+    activityDate: observed
+      ? timelineSortKey(observed.event).day
+      : householdLocalDate(createdAt),
+  };
+}
+
 /** Summary endpoints preserve date precision; capture/observation times never fill gaps. */
 export function shipmentEventSummary(
   timeline: ReturnType<typeof reconcileShipmentTimeline>,

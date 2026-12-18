@@ -352,6 +352,7 @@ export type AiUsageEntry = z.infer<typeof aiUsageEntrySchema>;
 
 /** `run.aiUsage` — one Run's AI calls, newest first, cursor-paginated. */
 export const aiRunUsageInput = z.object({
+  includeTimeline: z.boolean().optional(),
   runId: runShortcode,
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).default(25),
@@ -384,9 +385,28 @@ export const aiRunUsageOut = z.object({
       costEvidence: true,
     }),
   ),
+  /** Chronological increments across the entire Run, independent of record pagination.
+   * Each sample ends at its last recorded call. */
+  timeline: z
+    .array(
+      z.object({
+        atMs: z.number(),
+        calls: z.number().int().positive(),
+        inputTokens: z.number().int().nullable(),
+        outputTokens: z.number().int().nullable(),
+        cacheReadTokens: z.number().int().nullable(),
+        cacheWriteTokens: z.number().int().nullable(),
+        chargedCost: aiCostSummaryFields.chargedCost,
+        chargedUnpricedCount: aiCostSummaryFields.chargedUnpricedCount,
+      }),
+    )
+    .max(256)
+    .optional(),
   /** Token totals over every call in the run, per feature and model. */
   tokensByModel: z.array(
     z.object({
+      chargedCost: aiCostSummaryFields.chargedCost,
+      chargedUnpricedCount: aiCostSummaryFields.chargedUnpricedCount,
       feature: z.string(),
       provider: z.string(),
       model: z.string(),
@@ -892,6 +912,20 @@ const dbMetricsQuantilesSchema = z.object({
   refusalCount: z.number().nonnegative().optional(),
   acquireCountP95: z.number().nonnegative().optional(),
   queryMaxDurationMsP95: z.number().nonnegative().optional(),
+});
+
+/** Hourly, sample-weighted metrics from invocations that recorded DB telemetry. */
+export const dbMetricsBucketSchema = z.object({
+  bucketStart: z.iso.datetime(),
+  invocations: z.number().int().nonnegative(),
+  durationMsP50: z.number().nonnegative(),
+  durationMsP95: z.number().nonnegative(),
+  durationMsP99: z.number().nonnegative(),
+  queryActiveWallMsP50: z.number().nonnegative(),
+  queryActiveWallMsP95: z.number().nonnegative(),
+  queryActiveWallMsP99: z.number().nonnegative(),
+  errorCount: z.number().int().nonnegative(),
+  rateLimitedCount: z.number().int().nonnegative(),
 });
 
 export const dbMetricsReleaseRowSchema = dbMetricsQuantilesSchema.extend({

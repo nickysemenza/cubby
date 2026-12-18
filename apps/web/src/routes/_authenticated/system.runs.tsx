@@ -1,5 +1,6 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { systemRunsOverride } from "~/domains/run/ui/run-list-telemetry";
 import { entityListLoader } from "~/entity/entity-list-ssr";
 import { search as runSearch } from "~/entity/generated/entity-search.run.gen";
 import { ensureEntityMetadata } from "~/entity/metadata";
@@ -8,7 +9,7 @@ import { pageTitle } from "~/lib/page-title";
 
 // Bound to a const, not inlined into the options object: the router plugin's
 // splitter re-parses an inlined call expression with a JSX-less babel config.
-const RunsPage = listPage({ entity: "run" });
+const RunsPage = listPage({ entity: "run", override: systemRunsOverride });
 const loadRuns = entityListLoader("run");
 
 /** The Runs list inside System; a Run's record stays at `/runs/$shortcode`. */

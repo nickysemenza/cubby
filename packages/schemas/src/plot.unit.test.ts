@@ -15,13 +15,17 @@ describe("plot schema & compiled entity analytics measures", () => {
     expect(PLOT_METRIC_BY_ID.size).toBe(enumIds.length);
   });
 
-  it("compiles all 5 entity-declared analytics measures into PLOT_METRICS with source=entity", () => {
+  it("compiles all entity-declared analytics measures into PLOT_METRICS with source=entity", () => {
     const entityIds = ENTITY_ANALYTICS_MEASURES.map((m) => m.id).sort();
     expect(entityIds).toEqual([
+      "email.count",
+      "financialTransaction.count",
       "gardenEntry.count",
       "inventory.received",
       "meal.count",
+      "planting.count",
       "purchase.count",
+      "run.count",
       "task.completed",
     ]);
 

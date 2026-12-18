@@ -1,5 +1,5 @@
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import type { RunProgressEvent } from "@cubby/schemas/run-fields";
+import { runStatus, type RunProgressEvent } from "@cubby/schemas/run-fields";
 import {
   runHealth,
   type RunHealth,
@@ -8,8 +8,10 @@ import {
 import { runStepState } from "@cubby/schemas/run-step";
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 
 import { isoText } from "~/domains/run/server/repo/run-timing";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -32,7 +34,8 @@ export const runWaitSql = (id: SQL) => sql`
       OR (s.state = ${runStepState.enum.waiting} AND s."pausedUntil" > now()))
   ORDER BY s."pausedUntil" NULLS LAST, s.position LIMIT 1`;
 
-type PassDebug = RunHealth["debug"]["passes"][number];
+type PassObservation = RunHealth["debug"]["passes"][number];
+type PassDebug = Exclude<PassObservation, { source: "step" }>;
 type WorkOperation = {
   kind: string;
   state: string;
@@ -40,22 +43,98 @@ type WorkOperation = {
   completedAt: Date | null;
 };
 
+type StepDurationSample = {
+  key: string;
+  label: string;
+  at: string;
+  ms: number;
+};
+
+export function summarizeStepDurations(
+  samples: readonly StepDurationSample[],
+): Extract<PassObservation, { source: "step" }>[] {
+  const groups = groupBy(samples, ({ key }) => key);
+  return Object.entries(groups).map(([key, entries]) => {
+    const ordered = entries.toSorted((a, b) => a.at.localeCompare(b.at));
+    const last = ordered.at(-1)!;
+    const sorted = ordered.map(({ ms }) => ms).sort((a, b) => a - b);
+    const midpoint = (sorted.length - 1) / 2;
+    return {
+      key,
+      source: "step",
+      label: last.label,
+      durationHistory: ordered.map(({ at, ms }) => ({ at, ms })),
+      lastDurationMs: last.ms,
+      p50DurationMs:
+        (sorted[Math.floor(midpoint)]! + sorted[Math.ceil(midpoint)]!) / 2,
+      sampleCount: ordered.length,
+    };
+  });
+}
+
+type RunHealthRows = {
+  passes: PassObservation[];
+  waitingOn: RunWaitingOn | null;
+  stallReason: string | null;
+};
+
 export async function readRunHealthRows(
   db: RepositoryQueryInput,
   runId: string,
   _now: Date,
-) {
+): Promise<RunHealthRows> {
+  const id = sql`${runId}::uuid`;
   const facts = await repositoryQueries(db).execute<{
     waitingOn: RunWaitingOn | null;
-  }>(
-    sql`SELECT (SELECT row_to_json(w) FROM (${runWaitSql(sql`${runId}::uuid`)}) w) AS "waitingOn"`,
-  );
-  const passes: PassDebug[] = [];
-  const stallReason: string | null = null;
+    steps: StepDurationSample[] | null;
+  }>(sql`
+    WITH measured AS (
+      SELECT key, label, "startedAt", "endedAt"
+      FROM "RunStep"
+      WHERE "runId" = ${id} AND "endedAt" >= "startedAt"
+      ORDER BY "endedAt" DESC, position DESC
+      LIMIT 100
+    ), comparable AS (
+      -- A step key is unique within a Run. Take a bounded history from
+      -- the same actor, member, vendor and kind of work, never later Runs.
+      -- Routine is assigned when a Run finishes.
+      SELECT prior.id
+      FROM "Run" anchor JOIN "Run" prior ON prior.purpose = anchor.purpose
+        AND prior."ledgerPartyId" IS NOT DISTINCT FROM anchor."ledgerPartyId"
+        AND prior."actorUserId" = anchor."actorUserId"
+        AND prior."vendorId" IS NOT DISTINCT FROM anchor."vendorId"
+        AND prior."vendorAccountId" IS NOT DISTINCT FROM anchor."vendorAccountId"
+        AND prior."trigger" = anchor."trigger"
+        AND (anchor."endedAt" IS NULL OR prior.routine = anchor.routine)
+      WHERE anchor.id = ${id} AND ${notDeleted("anchor")} AND ${notDeleted("prior")}
+        AND prior.status = ${runStatus.enum.completed}
+        AND prior."endedAt" <= anchor."createdAt" AND prior.id <> anchor.id
+        AND EXISTS (SELECT FROM measured)
+      ORDER BY prior."endedAt" DESC NULLS LAST, prior.id
+      LIMIT 11
+    ), timings AS (
+      SELECT * FROM measured
+      UNION ALL
+      SELECT m.key, m.label, s."startedAt", s."endedAt"
+      FROM comparable c JOIN "RunStep" s ON s."runId" = c.id
+      JOIN measured m ON m.key = s.key
+      WHERE s."endedAt" >= s."startedAt" AND s."endedAt" < m."endedAt"
+    )
+    SELECT
+      (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn",
+      (SELECT json_agg(sample ORDER BY sample.at) FROM (
+        SELECT s.key, s.label, ${isoText(sql`s."endedAt"`)} AS at,
+          EXTRACT(epoch FROM s."endedAt" - s."startedAt") * 1000 AS ms
+        FROM timings s
+      ) sample) AS steps
+  `);
+  const row = facts.rows[0];
   return {
-    passes,
-    waitingOn: facts.rows[0]?.waitingOn ?? null,
-    stallReason,
+    // The Pass ledger was retired. Step timestamps measure elapsed step time,
+    // including any pauses, and carry no lease or queue timing semantics.
+    passes: summarizeStepDurations(row?.steps ?? []),
+    waitingOn: row?.waitingOn ?? null,
+    stallReason: null,
   };
 }
 
@@ -94,7 +173,8 @@ export function buildRunHealth(
 ): RunHealth {
   const { passes } = rows;
   const active = passes.filter(
-    (p) => p.stage !== "ended" && p.stage !== "done",
+    (p): p is PassDebug =>
+      !("source" in p) && p.stage !== "ended" && p.stage !== "done",
   );
   const actualLease = runLease(active, input.now);
   const funding =
@@ -125,7 +205,6 @@ export function buildRunHealth(
   const phases = runPhases(
     input.progress,
     input.endedAt,
-    passes,
     verdict,
     phaseWaitCause.safeParse(waitingOn?.cause).data ?? null,
   );
@@ -239,7 +318,6 @@ function runLease(active: PassDebug[], now: Date) {
 function runPhases(
   progress: RunProgressEvent[],
   endedAtDate: Date | null,
-  passes: PassDebug[],
   verdict: RunHealth["verdict"],
   waitCause: PassDebug["waitCause"],
 ) {
@@ -258,17 +336,6 @@ function runPhases(
       waitCause: endedAt ? null : waitCause,
     };
   });
-  for (const pass of passes)
-    for (const sample of pass.durationHistory)
-      phases.push({
-        phase: pass.name,
-        label: pass.name,
-        startedAt: new Date(Date.parse(sample.at) - sample.ms).toISOString(),
-        endedAt: sample.at,
-        durationMs: sample.ms,
-        state: "ended",
-        waitCause: null,
-      });
   phases.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
   return phases;
 }

@@ -19,6 +19,7 @@ import {
   useSeriesCursor,
   type SeriesCursor,
 } from "~/ui/data-ink/series-cursor";
+import { EChartRangePill } from "~/ui/data-ink/spark-echarts";
 import { SparkLine } from "~/ui/data-ink/spark-line";
 import { SearchField } from "~/ui/forms/search-field";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -68,15 +69,53 @@ function pricePoints(
       lines: entries,
     };
   });
-  const min = Math.min(...points.map((p) => p.price));
-  const max = Math.max(...points.map((p) => p.price));
-  return {
-    periods,
-    points: points.map((p) => ({
-      ...p,
-      y: max === min ? 12 : 21 - (18 * (p.price - min)) / (max - min),
-    })),
-  };
+  return { periods, points, prices: points.map((point) => point.price) };
+}
+
+/** Min, median and max of the per-day paid prices. Needs three receipt
+ * days so the median is not just one of the ends. */
+function paidPriceRange(prices: readonly number[]) {
+  if (prices.length < 3) return null;
+  const sorted = [...prices].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  const p50 =
+    sorted.length % 2 === 1
+      ? sorted[mid]!
+      : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  return { min: sorted[0]!, max: sorted.at(-1)!, p50 };
+}
+
+function PaidPriceRange({
+  prices,
+  value,
+}: {
+  prices: readonly number[];
+  value: number | null;
+}) {
+  const range = useMemo(() => paidPriceRange(prices), [prices]);
+  if (!range) return null;
+  return (
+    <EChartRangePill
+      min={range.min}
+      max={range.max}
+      p50={range.p50}
+      value={value}
+      width={56}
+      height={16}
+      className="hidden sm:block"
+      label={
+        (value === null ? "" : formatUnitPrice(value) + ", ") +
+        "paid " +
+        formatUnitPrice(range.min) +
+        "–" +
+        formatUnitPrice(range.max) +
+        " across " +
+        prices.length +
+        " receipt days, median " +
+        formatUnitPrice(range.p50)
+      }
+    />
+  );
 }
 
 type ProductRow = EntityFieldEnvelopeRead<"product", "list">;
@@ -139,7 +178,11 @@ export function PaidPriceCell({ id }: { id: string }) {
     <div className="flex items-center justify-end gap-2 font-mono text-xs tabular-nums">
       {points.length > 1 ? (
         <SparkLine
-          points={points}
+          points={points.map(({ date, x, price }) => ({
+            date,
+            x,
+            value: price,
+          }))}
           selection={selection}
           positions={positions}
           date={date}
@@ -148,6 +191,7 @@ export function PaidPriceCell({ id }: { id: string }) {
           periods={periods}
         />
       ) : null}
+      <PaidPriceRange prices={series.prices} value={day?.price ?? null} />
       {!day ? (
         <span className="inline-flex items-center gap-1.5 text-muted-foreground">
           <span aria-hidden="true">—</span>

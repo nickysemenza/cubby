@@ -18,9 +18,68 @@ import {
   sqlStringLiteral,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
+import { readDbMetrics } from "./db-metrics";
 import { readExecutionMetrics } from "./execution-metrics";
 
 describe("Analytics Engine telemetry", () => {
+  it("reads hourly DB quantiles independently of the route table", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, init) => {
+        const query = String(init?.body);
+        if (!query.includes("GROUP BY bucketStart"))
+          return Response.json({ data: [] });
+        expect(query).toContain(
+          "quantileExactWeighted(0.99)(double3, _sample_interval)",
+        );
+        expect(query).toContain("IF(double10 = 429, _sample_interval, 0)");
+        expect(query).toContain("LIMIT 25");
+        return Response.json({
+          data: [
+            {
+              bucketStart: "2026-03-04 11:00:00",
+              invocations: "18",
+              durationMsP50: "30",
+              durationMsP95: "80",
+              durationMsP99: "125",
+              queryActiveWallMsP50: "20",
+              queryActiveWallMsP95: "40",
+              queryActiveWallMsP99: "65",
+              errorCount: "2",
+              rateLimitedCount: "1",
+            },
+          ],
+        });
+      });
+    try {
+      const now = new Date("2026-03-04T12:00:00Z");
+      const env = fromPartial<Env>({ AI_GATEWAY_API_KEY: "synthetic-token" });
+      expect(await withCfEnv(env, () => readDbMetrics(now))).toMatchObject({
+        windowStart: "2026-03-03T12:00:00.000Z",
+        windowEnd: "2026-03-04T12:00:00.000Z",
+        rows: [],
+        buckets: [
+          {
+            bucketStart: "2026-03-04T11:00:00.000Z",
+            invocations: 18,
+            durationMsP99: 125,
+            queryActiveWallMsP99: 65,
+            errorCount: 2,
+            rateLimitedCount: 1,
+          },
+        ],
+      });
+      expect(
+        await withCfEnv(fromPartial<Env>({}), () => readDbMetrics(now)),
+      ).toMatchObject({
+        rows: null,
+        buckets: null,
+      });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("writes one payload-free point per execution and isolates writer failures", () => {
     const writer = { writeDataPoint: vi.fn() };
     recordPassPageMetric(

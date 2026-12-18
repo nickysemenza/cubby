@@ -125,6 +125,20 @@ export const inventoryContract = defineContract(
       input: inventoryFindDuplicatesInput,
       output: inventoryDuplicateUniqueProductsOut,
     }),
+    insights: query({
+      exposure: "view",
+      input: z.object({}),
+      output: z.array(
+        z.object({
+          month: z.string(),
+          entries: z.number(),
+          valuation: z.number().nullable(),
+          unvalued: z.number(),
+          lastUnit: z.number(),
+        }),
+      ),
+      cache: { tags: [["inventory"]] },
+    }),
     locationSnapshot: query({
       native: true,
       exposure: "view",

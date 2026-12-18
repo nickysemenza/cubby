@@ -1,27 +1,40 @@
+import { auditChannelSchema } from "@cubby/schemas/context";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party-fields";
 import {
   sourcesOverviewData,
   type SourcesOverview,
 } from "@cubby/schemas/observability";
 import { PARCEL_CAP_WARNING_AT } from "@cubby/schemas/parcel";
-import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import {
+  providerGateProvider,
+  type ProviderGateState,
+} from "@cubby/schemas/provider-gate";
+import { and, desc, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 
-import { googleCalendarErrorMessage } from "~/domains/calendar/server/repo/google-calendar-client";
+import {
+  googleCalendarErrorMessage,
+  type GoogleCalendarErrorCode,
+} from "~/domains/calendar/server/repo/google-calendar-client";
 import { readMessageIntakeTimeline } from "~/domains/message-intake/server/repo/receipt-queries";
 import { hasGoogleCalendarReadonlyScope } from "~/lib/google-auth";
 import type { Database } from "~/server/db/database";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   account,
+  auditLog,
+  email as mail,
+  image,
   googleCalendarSource,
   googleCalendarSync,
   googleCalendarSyncReceipt,
   ledgerParty,
+  messageIntakeReceipt,
   parcelSyncReceipt,
   run,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
+import { transactionImport } from "~/server/generated/entity-table-definitions.gen";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 
 import {
@@ -300,6 +313,117 @@ async function googleCalendarTimeline(db: Database) {
   });
 }
 
+type SourceReceiptHistory = NonNullable<
+  NonNullable<SourcesOverview["data"]>["receiptHistory"]
+>;
+type SourceReceiptDay = SourceReceiptHistory["shop"][number];
+const DAY_MS = 86_400_000;
+
+async function readSourceHistory(db: Database, now = new Date()) {
+  const end = now.toISOString();
+  const today = Date.parse(`${end.slice(0, 10)}T00:00:00Z`);
+  const firstDay = today - 6 * DAY_MS;
+  const start = new Date(firstDay).toISOString();
+  const day = (at: SQL) => sql`to_char(${at} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
+  const inWindow = (at: SQL) =>
+    sql`${at} >= ${start}::timestamptz AND ${at} < ${end}::timestamptz`;
+  const shopAt = sql`${shopSyncWindowReceipt.completedAt}`;
+  const parcelAt = sql`${parcelSyncReceipt.completedAt}`;
+  const calendarAt = sql`${googleCalendarSyncReceipt.createdAt}`;
+  const messageAt = sql`${messageIntakeReceipt.createdAt}`;
+  const rateLimited: GoogleCalendarErrorCode = "rate_limited";
+  const { rows } = await repositoryQueries(db).execute<
+    SourceReceiptDay & { source: keyof SourceReceiptHistory }
+  >(sql`
+    SELECT ${providerGateProvider.enum.shop}::text AS source, ${day(shopAt)} AS day, count(*)::int AS receipts,
+      sum(${shopSyncWindowReceipt.upstream429Count})::int AS "upstream429Count",
+      sum(${shopSyncWindowReceipt.localDeferralCount})::int AS "localDeferralCount"
+    FROM ${shopSyncWindowReceipt}
+    INNER JOIN ${ledgerParty} ON ${ledgerParty.id} = ${shopSyncWindowReceipt.ledgerPartyId}
+    WHERE ${inWindow(shopAt)} GROUP BY day
+    UNION ALL
+    SELECT ${providerGateProvider.enum.parcel}::text, ${day(parcelAt)} AS day, count(*)::int,
+      sum(${parcelSyncReceipt.upstream429Count})::int, sum(${parcelSyncReceipt.localDeferralCount})::int
+    FROM ${parcelSyncReceipt}
+    INNER JOIN ${ledgerParty} ON ${ledgerParty.id} = ${parcelSyncReceipt.ledgerPartyId}
+    WHERE ${inWindow(parcelAt)} GROUP BY day
+    UNION ALL
+    SELECT 'google-calendar', ${day(calendarAt)} AS day, count(*)::int,
+      (count(*) FILTER (WHERE ${googleCalendarSyncReceipt.errorCode} = ${rateLimited}))::int, NULL::int
+    FROM ${googleCalendarSyncReceipt}
+    WHERE ${inWindow(calendarAt)} GROUP BY day
+    UNION ALL
+    SELECT 'messages', ${day(messageAt)} AS day, count(*)::int, NULL::int, NULL::int
+    FROM ${messageIntakeReceipt}
+    WHERE ${inWindow(messageAt)} GROUP BY day
+  `);
+
+  const counts = new Map(
+    rows.map(({ source, ...bucket }) => [`${source}/${bucket.day}`, bucket]),
+  );
+  const series = (
+    source: keyof SourceReceiptHistory,
+    has429: boolean,
+    hasDeferrals: boolean,
+  ) =>
+    Array.from({ length: 7 }, (_, index): SourceReceiptDay => {
+      const date = new Date(firstDay + index * DAY_MS)
+        .toISOString()
+        .slice(0, 10);
+      return (
+        counts.get(`${source}/${date}`) ?? {
+          day: date,
+          receipts: 0,
+          upstream429Count: has429 ? 0 : null,
+          localDeferralCount: hasDeferrals ? 0 : null,
+        }
+      );
+    });
+  // These timestamps are stored as UTC without time zone. Keep the
+  // indexed column bare in each range predicate.
+  const active = (at: SQL) =>
+    sql`${at} >= ${start}::timestamp AND ${at} < ${end}::timestamp`;
+  const { rows: activity } = await repositoryQueries(db).execute<
+    NonNullable<NonNullable<SourcesOverview["data"]>["activityHistory"]>[number]
+  >(sql`
+    SELECT to_char(at, 'YYYY-MM-DD') AS day,
+      count(*) FILTER (WHERE kind = 'emailsAdded')::int AS "emailsAdded",
+      count(*) FILTER (WHERE kind = 'bankImports')::int AS "bankImports",
+      count(*) FILTER (WHERE kind = 'photosLastEmbedded')::int AS "photosLastEmbedded",
+      count(*) FILTER (WHERE kind = 'calDavWrites')::int AS "calDavWrites"
+    FROM (
+      SELECT ${mail.createdAt} AS at, 'emailsAdded' AS kind FROM ${mail}
+      WHERE ${notDeleted(mail)} AND ${active(sql`${mail.createdAt}`)}
+      UNION ALL
+      SELECT ${transactionImport.createdAt}, 'bankImports' FROM ${transactionImport}
+      WHERE ${notDeleted(transactionImport)} AND ${active(sql`${transactionImport.createdAt}`)}
+      UNION ALL
+      SELECT ${image.photoEmbeddedAt}, 'photosLastEmbedded' FROM ${image}
+      WHERE ${notDeleted(image)} AND ${active(sql`${image.photoEmbeddedAt}`)}
+      UNION ALL
+      SELECT ${auditLog.createdAt}, 'calDavWrites' FROM ${auditLog}
+      WHERE ${auditLog.channel} = ${auditChannelSchema.enum.caldav} AND ${active(sql`${auditLog.createdAt}`)}
+    ) events GROUP BY day
+  `);
+  const receiptHistory = {
+    shop: series("shop", true, true),
+    parcel: series("parcel", true, true),
+    "google-calendar": series("google-calendar", true, false),
+    messages: series("messages", false, false),
+  };
+  const activityHistory = receiptHistory.shop.map(
+    ({ day }) =>
+      activity.find((row) => row.day === day) ?? {
+        day,
+        emailsAdded: 0,
+        bankImports: 0,
+        photosLastEmbedded: 0,
+        calDavWrites: 0,
+      },
+  );
+  return { receiptHistory, activityHistory };
+}
+
 export type SourcesOverviewPorts = {
   shopGate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>;
   parcelAccount: (id: string) => Promise<ParcelAccountSnapshot | null>;
@@ -327,6 +451,7 @@ export async function readSourcesOverview(
   const orderRecoveryInbox = await readRecovery(db);
   const bankBalanceSheet = await readBankBalanceSheet(db);
   const attachmentSearch = await readAttachmentSearch(db);
+  const history = await readSourceHistory(db);
   const providerGates = await providerGatesPromise;
   return {
     ...email,
@@ -336,6 +461,7 @@ export async function readSourcesOverview(
     parcelTimeline: parcel,
     googleCalendarTimeline: googleCalendar,
     messageIntakeTimeline,
+    ...history,
     providerGates,
     purchaseConvergence,
     orderRecoveryInbox,

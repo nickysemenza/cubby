@@ -1,4 +1,5 @@
 import {
+  dbMetricsBucketSchema,
   dbMetricsReleaseRowSchema,
   dbMetricsRowSchema,
 } from "@cubby/schemas/ai";
@@ -6,7 +7,9 @@ import { z } from "zod";
 
 import {
   analyticsCountSchema,
+  parseAnalyticsTimestamp,
   queryAnalyticsEngineSql,
+  sqlDateTimeLiteral,
   TELEMETRY_DATASET,
   TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
@@ -41,6 +44,28 @@ const releaseMetricRow = dbMetricsReleaseRowSchema.extend({
   ...quantileFields,
 });
 
+const bucketMetricRow = dbMetricsBucketSchema.extend({
+  bucketStart: z.string().transform((value, ctx) => {
+    try {
+      return parseAnalyticsTimestamp(value).toISOString();
+    } catch {
+      ctx.addIssue({ code: "custom", message: "Invalid DB metrics hour" });
+      return z.NEVER;
+    }
+  }),
+  invocations: analyticsCountSchema,
+  durationMsP50: analyticsCountSchema,
+  durationMsP95: analyticsCountSchema,
+  durationMsP99: analyticsCountSchema,
+  queryActiveWallMsP50: analyticsCountSchema,
+  queryActiveWallMsP95: analyticsCountSchema,
+  queryActiveWallMsP99: analyticsCountSchema,
+  errorCount: analyticsCountSchema,
+  rateLimitedCount: analyticsCountSchema,
+});
+
+const ERROR_COUNT_SELECT = `SUM(IF(blob3 = 'error' OR (double10 >= 500 AND double10 != 503), _sample_interval, 0)) AS errorCount`;
+
 const QUANTILE_SELECT = `
       SUM(_sample_interval) AS invocations,
       quantileExactWeighted(0.50)(double1, _sample_interval) AS durationMsP50,
@@ -53,7 +78,7 @@ const QUANTILE_SELECT = `
       quantileExactWeighted(0.95)(double6, _sample_interval) AS acquireActiveWallMsP95,
       quantileExactWeighted(0.50)(double8, _sample_interval) AS clientQueueActiveWallMsP50,
       quantileExactWeighted(0.95)(double8, _sample_interval) AS clientQueueActiveWallMsP95,
-      SUM(IF(blob3 = 'error' OR (double10 >= 500 AND double10 != 503), _sample_interval, 0)) AS errorCount,
+      ${ERROR_COUNT_SELECT},
       SUM(IF(double10 = 429 OR double10 = 503, _sample_interval, 0)) AS refusalCount,
       quantileExactWeighted(0.95)(double5, _sample_interval) AS acquireCountP95,
       quantileExactWeighted(0.95)(double4, _sample_interval) AS queryMaxDurationMsP95`;
@@ -64,8 +89,10 @@ export async function readDbMetrics(now = new Date()) {
   const observedAt = now.toISOString();
   const windowEnd = observedAt;
   const windowStart = new Date(now.getTime() - DAY_MS).toISOString();
-  const where = `WHERE index1 = '${TELEMETRY_EVENT_INDEX.dbOp}' AND timestamp >= NOW() - INTERVAL '1' DAY`;
-  const [workloads, releaseRows] = await Promise.all([
+  const where = `WHERE index1 = '${TELEMETRY_EVENT_INDEX.dbOp}'
+    AND timestamp >= ${sqlDateTimeLiteral(new Date(windowStart))}
+    AND timestamp < ${sqlDateTimeLiteral(now)}`;
+  const [workloads, releaseRows, buckets] = await Promise.all([
     queryAnalyticsEngineSql(
       `
       SELECT blob1 AS route, blob2 AS workload,
@@ -89,11 +116,31 @@ export async function readDbMetrics(now = new Date()) {
       LIMIT 250`,
       releaseMetricRow,
     ).catch(() => null),
+    queryAnalyticsEngineSql(
+      `
+      SELECT toStartOfInterval(timestamp, INTERVAL '1' HOUR) AS bucketStart,
+        SUM(_sample_interval) AS invocations,
+        quantileExactWeighted(0.50)(double1, _sample_interval) AS durationMsP50,
+        quantileExactWeighted(0.95)(double1, _sample_interval) AS durationMsP95,
+        quantileExactWeighted(0.99)(double1, _sample_interval) AS durationMsP99,
+        quantileExactWeighted(0.50)(double3, _sample_interval) AS queryActiveWallMsP50,
+        quantileExactWeighted(0.95)(double3, _sample_interval) AS queryActiveWallMsP95,
+        quantileExactWeighted(0.99)(double3, _sample_interval) AS queryActiveWallMsP99,
+        ${ERROR_COUNT_SELECT},
+        SUM(IF(double10 = 429, _sample_interval, 0)) AS rateLimitedCount
+      FROM ${TELEMETRY_DATASET}
+      ${where}
+      GROUP BY bucketStart
+      ORDER BY bucketStart
+      LIMIT 25`,
+      bucketMetricRow,
+    ).catch(() => null),
   ]);
 
   if (!workloads) {
     return {
       rows: null,
+      buckets,
       releasesAvailable: false,
       observedAt,
       windowStart,
@@ -128,5 +175,12 @@ export async function readDbMetrics(now = new Date()) {
       releases,
     };
   });
-  return { rows, releasesAvailable, observedAt, windowStart, windowEnd };
+  return {
+    rows,
+    buckets,
+    releasesAvailable,
+    observedAt,
+    windowStart,
+    windowEnd,
+  };
 }

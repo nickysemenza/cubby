@@ -144,6 +144,24 @@ describe("cookie jar", () => {
 });
 
 describe("semantic escalation", () => {
+  it("records pre-cancelled requests without an upstream tier", async () => {
+    const { egress, recorded } = egressMock();
+    const fetcher = vi.fn(async () => html(READABLE_HTML));
+    await fetchWebResource(
+      {
+        url: "https://shop.example.test/kettle",
+        caller: "product_enrichment",
+        useBrowser: false,
+        signal: AbortSignal.abort(),
+      },
+      { fetcher, egress, browser: null },
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ httpStatus: null, tiers: [] });
+  });
+
   it.each([
     "challenge",
     "iframe",

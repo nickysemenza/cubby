@@ -36,9 +36,10 @@ import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { image } from "~/integrations/tanstack-query/generated/domains/image.gen";
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatPercent } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
+import { EChartBulletBar } from "~/ui/data-ink/spark-echarts";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { Image } from "~/ui/domain/image";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
@@ -692,6 +693,14 @@ function ProjectCard({
           )}
         </FieldValueMark>
       </Row>
+      {rollup && estimate != null && estimate > 0 && (
+        <BudgetBullet
+          actual={rollup.subtree.actualSpent}
+          committed={rollup.subtree.committedSpent}
+          budget={estimate}
+          subtree={rollup.subtree.projectCount > 0}
+        />
+      )}
       {tasks && tasks.taskCount > 0 && (
         <div
           className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
@@ -717,6 +726,50 @@ function ProjectCard({
         </div>
       )}
     </Panel>
+  );
+}
+
+/** Money out against the entered budget: settled actual, hatched committed
+ * (future-dated planned spend) and the budget tick. Credits are left out, as
+ * on the spend badge. */
+function BudgetBullet({
+  actual,
+  committed,
+  budget,
+  subtree,
+}: {
+  actual: number;
+  committed: number;
+  budget: number;
+  subtree: boolean;
+}) {
+  const scope = subtree ? ", sub-projects included" : "";
+  const label =
+    `${formatCurrency(actual)} spent` +
+    (committed > 0 ? `, ${formatCurrency(committed)} committed` : "") +
+    ` of a ${formatCurrency(budget)} budget${scope}`;
+  return (
+    <div
+      className="mt-2 flex items-center gap-2 text-xs text-muted-foreground"
+      title={label}
+    >
+      <EChartBulletBar
+        actual={actual}
+        committed={committed > 0 ? committed : null}
+        target={budget}
+        max={Math.max(budget, actual + committed)}
+        width="100%"
+        height={14}
+        label={label}
+        className="min-w-0 flex-1"
+      />
+      <span className="shrink-0 font-mono tabular-nums">
+        {formatPercent((actual + committed) / budget, {
+          maximumFractionDigits: 0,
+        })}{" "}
+        <span className="font-sans">of budget</span>
+      </span>
+    </div>
   );
 }
 

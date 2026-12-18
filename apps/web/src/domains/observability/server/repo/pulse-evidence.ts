@@ -53,6 +53,7 @@ const facts = z.object({
   paidAiWeekCents: z.int(),
   activeRuns: z.int(),
   stalledRuns: z.int(),
+  runsByHour: z.array(z.int()).length(24),
   pausedWorkCount: z.int(),
   photo: z.string().nullable(),
 });
@@ -85,6 +86,7 @@ export async function pulseFacts(
 ) {
   const billing = aiCostEvidenceSchema.shape.billingReason.enum;
   const memberRun = sql`("ledgerPartyId" IS NULL OR "ledgerPartyId"=${member}::uuid)`;
+  const until = sql`${now.toISOString()}::timestamptz AT TIME ZONE 'UTC'`;
   const [row, blockedProviders] = await Promise.all([
     reportRow(
       db,
@@ -94,8 +96,15 @@ export async function pulseFacts(
       SELECT ${runStalledSql({ now, hasStuckAsk: sql<boolean>`false`, hasActiveNonStuckAsk: sql<boolean>`false` })} AS stalled
       FROM "Run"
       WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running} AND ${memberRun}
+      ), hourly AS (
+        SELECT floor(extract(epoch FROM ((${until}) - "createdAt")) / 3600)::int AS age, count(*)::int AS volume
+        FROM "Run" r WHERE ${notDeleted("r")} AND "retiredAt" IS NULL AND ${memberRun}
+          AND "createdAt" > (${until}) - interval '24 hours' AND "createdAt" <= (${until})
+        GROUP BY 1
       )
-      SELECT (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
+      SELECT (SELECT json_agg(coalesce(volume,0) ORDER BY age DESC)
+        FROM generate_series(0,23) AS slots(age) LEFT JOIN hourly USING(age)) AS "runsByHour",
+        (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
       (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
       (SELECT ${isoText(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
       (SELECT round(100*coalesce(sum("chargedCost"::numeric),0))::float8 FROM "AiUsage"

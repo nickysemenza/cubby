@@ -1612,6 +1612,42 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Runs",
+        shortLabel: "Runs",
+        domain: "system",
+        description: "Recorded runs over time.",
+        dateField: "createdAt",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["run", "runs"],
+        dimensions: [
+          { groupBy: "purpose", field: "purpose", filterId: "purpose" },
+          { groupBy: "trigger", field: "trigger", filterId: "trigger" },
+          { groupBy: "status", field: "status", filterId: "status" },
+          { groupBy: "routine", field: "routine", filterId: "routine" },
+          {
+            groupBy: "ledgerPartyId",
+            field: "ledgerPartyId",
+            filterId: "ledgerPartyId",
+          },
+          { groupBy: "vendorId", field: "vendorId", filterId: "vendorId" },
+        ],
+        filters: [
+          { key: "purpose", filterId: "purpose" },
+          { key: "trigger", filterId: "trigger" },
+          { key: "status", filterId: "status" },
+          { key: "routine", filterId: "routine" },
+          { key: "ledgerPartyId", filterId: "ledgerPartyId" },
+          { key: "vendorId", filterId: "vendorId" },
+        ],
+        supportsCompare: true,
+      },
+    ],
+  },
   extensions: {
     ports: {
       reports: true,

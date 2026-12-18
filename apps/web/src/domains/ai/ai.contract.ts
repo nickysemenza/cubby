@@ -17,6 +17,7 @@ import {
   fieldSuggestionsInput,
   fieldSuggestionsOut,
   decisionCatalogOut,
+  dbMetricsBucketSchema,
   dbMetricsRowSchema,
   executionMetrics,
   locationDescriptionSchema,
@@ -146,6 +147,8 @@ export const aiContract = defineContract(
       input: zod.undefined(),
       output: zod.object({
         rows: zod.array(dbMetricsRowSchema).nullable(),
+        /** Sparse UTC hours. Null when the hourly query is unavailable. */
+        buckets: zod.array(dbMetricsBucketSchema).nullable(),
         releasesAvailable: zod.boolean().optional(),
         observedAt: zod.iso.datetime().optional(),
         windowStart: zod.iso.datetime().optional(),

@@ -569,7 +569,11 @@ export const runHandlers = implementOperationDomain(runContract, {
     listAiUsageForRun(
       context.db,
       await resolveOrThrow(context.db, "run", input.runId),
-      { cursor: input.cursor, limit: input.limit },
+      {
+        cursor: input.cursor,
+        limit: input.limit,
+        includeTimeline: input.includeTimeline,
+      },
     ),
   reportDeviceWork: async (context, input) => {
     await memberParty(context);

@@ -2,6 +2,7 @@ import type { ShipmentObservationInput } from "@cubby/schemas/shipment-evidence"
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  classifyShipmentActivity,
   reconcileShipmentTimeline,
   shipmentEventSummary,
   shipmentMilestones,
@@ -285,5 +286,64 @@ describe("shipment evidence reconciliation", () => {
     expect(result.conflicts).toContain(
       "Sources report different delivery times.",
     );
+  });
+});
+
+describe("shipment activity", () => {
+  const createdAt = new Date("2026-06-02T03:00:00Z");
+  const classify = (...events: ShipmentObservationInput[]) =>
+    classifyShipmentActivity(
+      reconcileShipmentTimeline(
+        events.map((event, index) => ({
+          id: String(index),
+          event,
+          superseded: false,
+        })),
+      ),
+      createdAt,
+    );
+
+  it("prefers verified delivery over subsequent observations", () => {
+    expect(
+      classify(
+        event("delivered", "2026-06-04T03:00:00Z"),
+        event("returned", "2026-06-05T20:00:00Z"),
+      ),
+    ).toEqual({ shipmentStatus: "delivered", activityDate: "2026-06-03" });
+  });
+
+  it("uses the latest dated non-estimate in the source's local day", () => {
+    expect(
+      classify(
+        {
+          ...event("in_transit", ""),
+          time: { kind: "local", value: "2026-06-03T18:00", timezone: null },
+        },
+        {
+          ...event("delivered", "2026-06-09T14:00:00Z"),
+          timeBasis: "estimate",
+        },
+        { ...event("unknown", ""), time: { kind: "unknown" } },
+      ),
+    ).toEqual({ shipmentStatus: "in_transit", activityDate: "2026-06-03" });
+  });
+
+  it("gets status from undated or forecast-only evidence", () => {
+    expect(
+      classify({
+        ...event("delivered", "2026-06-09T14:00:00Z"),
+        timeBasis: "estimate",
+      }),
+    ).toEqual({ shipmentStatus: "delivered", activityDate: "2026-06-01" });
+    expect(
+      classify({ ...event("exception", ""), time: { kind: "unknown" } }),
+    ).toEqual({ shipmentStatus: "exception", activityDate: "2026-06-01" });
+  });
+
+  it("uses the household-local creation day when evidence is absent", () => {
+    expect(classify()).toEqual({
+      shipmentStatus: "created",
+      activityDate: "2026-06-01",
+    });
   });
 });

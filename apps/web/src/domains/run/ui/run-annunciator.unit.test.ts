@@ -86,6 +86,34 @@ describe("buildAnnunciatorTiles", () => {
     );
   });
 
+  it("distinguishes a timed step from a successful or retriable pass", () => {
+    const result = buildAnnunciatorTiles({
+      run: makeRun({
+        debug: {
+          passes: [
+            {
+              source: "step",
+              key: "collect",
+              label: "Collect",
+              durationHistory: [{ at: at(-1), ms: 12 }],
+              sampleCount: 1,
+              lastDurationMs: 12,
+              p50DurationMs: 12,
+            },
+          ],
+        },
+      }),
+      messages: [],
+      now: NOW,
+    });
+    expect(result.tiles.find((tile) => tile.id === "passes")).toMatchObject({
+      label: "Steps",
+      value: "1 timed",
+      severity: "quiet",
+    });
+    expect(result.firstOutId).toBeNull();
+  });
+
   it("assigns ISA-18.2 first-out priority to a closed external gate over downstream lease/heartbeat faults", () => {
     const result = buildAnnunciatorTiles({
       run: makeRun({

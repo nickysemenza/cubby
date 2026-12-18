@@ -33,9 +33,13 @@ it("retains resolved attention evidence and holds arrivals until acknowledged", 
     await userEvent.click(
       await screen.findByRole("row", { name: /Waiting for evidence/ }),
     );
-    expect(
-      await screen.findByRole("complementary", { name: "Run target evidence" }),
-    ).toBeVisible();
+    await expect
+      .element(
+        await screen.findByRole("complementary", {
+          name: "Run target evidence",
+        }),
+      )
+      .toBeVisible();
     const resolved = {
       ...target,
       state: "completed",

@@ -36,6 +36,7 @@ import {
   reconcileLocationSession,
 } from "~/domains/inventory/server/repo/bulk";
 import { getInventoryByLocationIds } from "~/domains/inventory/server/repo/crud";
+import { inventoryInsights } from "~/domains/inventory/server/repo/insights";
 import {
   setInventoryOwnership,
   confirmInventoryOwnership,
@@ -560,6 +561,7 @@ export const inventoryHandlers = implementOperationDomain(inventoryContract, {
     resolveScanStraysService(context.db, input, context.actorContext),
   findDuplicates: (context, input) =>
     findInventoryDuplicates(context.db, input),
+  insights: (context) => inventoryInsights(context.db),
   locationSnapshot: async (context, input) =>
     readPublicInventoryItems(
       context.db,

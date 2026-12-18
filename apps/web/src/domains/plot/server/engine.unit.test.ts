@@ -11,6 +11,7 @@ import { createDatabase } from "~/server/db/database-runtime";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import { executePlotQuery, trimLeadingEmptyBuckets } from "./engine";
+import { executePlotSparklines, summarizeSparkline } from "./sparklines";
 
 function makeBucket(month: string): PlotQueryOutput["buckets"][number] {
   return {
@@ -345,7 +346,7 @@ it("normalizes mixed health units before choosing a daily source or averaging re
   expect(energy.byDay.get("2026-01-05")).toBeCloseTo(120);
 });
 
-it("shares shipment observations and rolls up percentiles over all eligible shipments", async () => {
+it("shares transit observations and rolls up percentiles over all eligible shipments", async () => {
   const created = "2026-01-05T08:00:00Z";
   const observation = (kind: ShipmentObservationInput["kind"], value: string) =>
     ({
@@ -392,7 +393,6 @@ it("shares shipment observations and rolls up percentiles over all eligible ship
       granularity: "month",
       compare: "none",
       series: [
-        { metric: "shipment.count", groupBy: "carrier" },
         { metric: "shipment.transit_p50_hours", groupBy: "carrier" },
         { metric: "shipment.transit_p90_hours", groupBy: "carrier" },
       ],
@@ -402,7 +402,6 @@ it("shares shipment observations and rolls up percentiles over all eligible ship
   expect(queries).toHaveLength(2);
   const rollups = result.series.filter(({ role }) => role === "rollup");
   expect(rollups).toMatchObject([
-    { additive: true, values: [2], total: 2, count: 2 },
     {
       additive: false,
       values: [20],
@@ -419,8 +418,99 @@ it("shares shipment observations and rolls up percentiles over all eligible ship
     },
   ]);
   const unresolved = result.series.filter(({ role }) => role === "unresolved");
-  expect(unresolved.map(({ total }) => total)).toEqual([1, 30, 30]);
-  expect(unresolved[0]?.drill?.filters).toEqual([
-    { id: "carrierId", value: [FILTER_NONE] },
-  ]);
+  expect(unresolved.map(({ total }) => total)).toEqual([30, 30]);
+  expect(result.series.every((series) => !series.drill)).toBe(true);
+});
+
+it("resolves visible Vendors in bulk and reads the same number of grouped queries for any page size", async () => {
+  const code = "VEN-2345";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const { db, queries } = captureSql((statement) => {
+    if (statement.includes('from "Vendor"')) return [[id, code]];
+    return [
+      [
+        {
+          ids: [],
+          count: 3,
+          membershipCount: 3,
+          memberships: [],
+          groups: ["2026-01-01", "2026-03-01"].map((day, index) => ({
+            key: JSON.stringify([code, day]),
+            path: [code, day],
+            label: day,
+            count: index + 1,
+            parentCount: 3,
+            fraction: (index + 1) / 3,
+            overlapping: false,
+            metrics: {},
+          })),
+          margins: [],
+          metrics: {},
+        },
+      ],
+    ];
+  });
+  const context = {
+    db,
+    actorContext: { channel: "mcp" },
+  } as AuthenticatedOperationContext;
+  const input = {
+    metric: "purchase.count" as const,
+    dimension: "vendor" as const,
+    dateFrom: "2026-01-01",
+    dateTo: "2026-03-31",
+    granularity: "month" as const,
+  };
+  const first = await executePlotSparklines(context, { ...input, ids: [code] });
+  expect(queries).toHaveLength(2);
+  const second = await executePlotSparklines(context, {
+    ...input,
+    ids: [
+      id,
+      code,
+      "VEN-6789",
+      "PRD-2345",
+      ...Array.from(
+        { length: 46 },
+        (_, index) =>
+          `VEN-2A${String.fromCharCode(65 + Math.floor(index / 7))}${2 + (index % 7)}`,
+      ),
+    ],
+  });
+  expect(queries).toHaveLength(4);
+  expect(queries[2]?.text).toContain('"Vendor"."deletedAt"');
+  expect(queries[3]?.text).toContain('from "Purchase"');
+  expect(queries[3]?.text).toMatch(/= ANY\(/u);
+  expect(second.seriesById).toEqual({
+    [id]: first.seriesById[code],
+    [code]: {
+      values: [1, null, 2],
+      total: 3,
+      min: 1,
+      p50: 1.5,
+      max: 2,
+      latest: 2,
+      priorPeriodDeltaPct: null,
+    },
+  });
+});
+
+it("preserves observed zero and reports missing summaries and undefined deltas", () => {
+  expect(summarizeSparkline([null, 4, 0])).toEqual({
+    values: [null, 4, 0],
+    total: 4,
+    min: 0,
+    p50: 2,
+    max: 4,
+    latest: 0,
+    priorPeriodDeltaPct: -100,
+  });
+  expect(summarizeSparkline([null, null])).toMatchObject({
+    min: null,
+    p50: null,
+    max: null,
+    latest: null,
+    priorPeriodDeltaPct: null,
+  });
+  expect(summarizeSparkline([0, 4]).priorPeriodDeltaPct).toBeNull();
 });

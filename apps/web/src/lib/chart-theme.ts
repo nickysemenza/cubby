@@ -1,6 +1,7 @@
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 
+import { ColorSchemeOverrideContext } from "~/lib/hooks/use-appearance";
 import { formatCompactCurrency } from "~/lib/number-format";
 
 /**
@@ -80,14 +81,21 @@ const CHART_SEQ_VARS = [
   "var(--chart-seq-5)",
 ] as const;
 
-let probeEl: HTMLSpanElement | null = null;
+type ChartScheme = "light" | "dark" | null;
+const probes = new Map<ChartScheme, HTMLSpanElement>();
 let probeCanvasCtx: CanvasRenderingContext2D | null | undefined;
 
-function getProbeElement(): HTMLSpanElement | null {
+function getProbeElement(scheme: ChartScheme): HTMLSpanElement | null {
   if (typeof document === "undefined") return null;
-  if (!probeEl || !probeEl.isConnected) {
+  let probeEl = probes.get(scheme);
+  if (!probeEl?.isConnected) {
     probeEl = document.createElement("span");
+    probes.set(scheme, probeEl);
+    if (scheme) probeEl.dataset.theme = scheme;
     probeEl.setAttribute("aria-hidden", "true");
+    // Even the 0.01ms reduced-motion rule makes consecutive computed reads
+    // return the previous color when a browser has not painted between them.
+    probeEl.style.setProperty("transition-property", "none", "important");
     probeEl.style.position = "fixed";
     probeEl.style.visibility = "hidden";
     probeEl.style.pointerEvents = "none";
@@ -124,12 +132,12 @@ const SRGB_RE =
  * `color-mix(...)`) into concrete `rgb(...)` / `rgba(...)` that ECharts's
  * Canvas2D & zrender color parser always understands.
  */
-function resolveColorUncached(cssColor: string): string {
+function resolveColorUncached(cssColor: string, scheme: ChartScheme): string {
   const trimmed = cssColor.trim();
   if (!trimmed || trimmed === "transparent") return "transparent";
   if (SRGB_RE.test(trimmed)) return trimmed;
 
-  const el = getProbeElement();
+  const el = getProbeElement(scheme);
   if (el && typeof window !== "undefined") {
     el.style.color = "";
     el.style.color = trimmed;
@@ -168,12 +176,12 @@ function readFontToken(varName: string, fallback: string): string {
   return value || fallback;
 }
 
-function resolveChartTokens(epoch = 0): ChartTokens {
+function resolveChartTokens(epoch: number, scheme: ChartScheme): ChartTokens {
   const cache = new Map<string, string>();
   const resolveColor = (cssColor: string): string => {
     const cached = cache.get(cssColor);
     if (cached !== undefined) return cached;
-    const resolved = resolveColorUncached(cssColor);
+    const resolved = resolveColorUncached(cssColor, scheme);
     cache.set(cssColor, resolved);
     return resolved;
   };
@@ -203,31 +211,74 @@ function resolveChartTokens(epoch = 0): ChartTokens {
   };
 }
 
-/**
- * Subscribe to Orchard theme / appearance changes (`data-theme`, `class`, and
- * `prefers-color-scheme`) and return resolved sRGB tokens for ECharts options.
- */
-export function useChartTokens(): ChartTokens {
-  const [epoch, setEpoch] = useState(0);
+// One appearance observer and one resolved token set shared by every chart:
+// a table of 50 micro-charts resolves colors once, not 50 times.
+let appearanceVersion = 0;
+// A dark cockpit or split catalog pane may differ from the page theme.
+const sharedTokens = new Map<ChartScheme, ChartTokens>();
+const appearanceListeners = new Set<() => void>();
+let stopAppearanceWatch: (() => void) | null = null;
 
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof document === "undefined")
-      return;
-    const bump = () => setEpoch((n) => n + 1);
-    const observer = new MutationObserver(bump);
+function bumpAppearance() {
+  appearanceVersion += 1;
+  sharedTokens.clear();
+  for (const listener of appearanceListeners) listener();
+}
+
+function subscribeAppearance(listener: () => void) {
+  appearanceListeners.add(listener);
+  if (
+    !stopAppearanceWatch &&
+    typeof window !== "undefined" &&
+    typeof document !== "undefined"
+  ) {
+    const observer = new MutationObserver(bumpAppearance);
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme", "class", "style"],
     });
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-    media?.addEventListener?.("change", bump);
-    return () => {
+    media?.addEventListener?.("change", bumpAppearance);
+    stopAppearanceWatch = () => {
       observer.disconnect();
-      media?.removeEventListener?.("change", bump);
+      media?.removeEventListener?.("change", bumpAppearance);
     };
-  }, []);
+  }
+  return () => {
+    appearanceListeners.delete(listener);
+    if (appearanceListeners.size === 0 && stopAppearanceWatch) {
+      stopAppearanceWatch();
+      stopAppearanceWatch = null;
+      // Changes while nobody listens are not observed; resolve afresh next time.
+      sharedTokens.clear();
+    }
+  };
+}
 
-  return useMemo(() => resolveChartTokens(epoch), [epoch]);
+function getAppearanceVersion() {
+  return appearanceVersion;
+}
+
+function tokensForVersion(version: number, scheme: ChartScheme): ChartTokens {
+  const cached = sharedTokens.get(scheme);
+  if (cached?.epoch === version) return cached;
+  const resolved = resolveChartTokens(version, scheme);
+  sharedTokens.set(scheme, resolved);
+  return resolved;
+}
+
+/**
+ * Subscribe to Orchard theme / appearance changes (`data-theme`, `class`, and
+ * `prefers-color-scheme`) and return resolved sRGB tokens for ECharts options.
+ */
+export function useChartTokens(): ChartTokens {
+  const version = useSyncExternalStore(
+    subscribeAppearance,
+    getAppearanceVersion,
+    getAppearanceVersion,
+  );
+  const scheme = useContext(ColorSchemeOverrideContext);
+  return useMemo(() => tokensForVersion(version, scheme), [version, scheme]);
 }
 
 /**
@@ -420,4 +471,320 @@ export function tooltipSwatchHtml(
     return `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;flex-shrink:0;background-color:var(--card);background-image:radial-gradient(${safeColor} 1px,transparent 1.4px);background-size:4px 4px;box-shadow:inset 0 0 0 1px ${safeColor};"></span>`;
   }
   return `<span style="display:inline-block;width:10px;height:10px;border-radius:3px;flex-shrink:0;background:${safeColor};"></span>`;
+}
+
+// ---------------------------------------------------------------------------
+// Orchard precision helpers. Pure ECharts option fragments grounded in
+// `ChartTokens`; charts compose them instead of restating chrome inline.
+// ---------------------------------------------------------------------------
+
+/** True when finite values sit on both sides of zero (or touch it from below). */
+export function crossesZero(values: Iterable<number | null | undefined>) {
+  let negative = false;
+  let positive = false;
+  for (const value of values) {
+    if (value == null || !Number.isFinite(value)) continue;
+    if (value < 0) negative = true;
+    else if (value > 0) positive = true;
+    if (negative && positive) return true;
+  }
+  return negative;
+}
+
+/**
+ * A solid 1px `markLine` at y = 0 in `--hairline-strong`. Apply it whenever a
+ * chart's range crosses zero, and always on signed or cash-flow charts.
+ */
+export function zeroLine(tokens: ChartTokens) {
+  return {
+    silent: true,
+    symbol: "none",
+    label: { show: false },
+    lineStyle: {
+      color: tokens.resolveColor("var(--hairline-strong)"),
+      width: 1,
+      type: "solid" as const,
+    },
+    emphasis: { disabled: true },
+    data: [{ yAxis: 0 }],
+  };
+}
+
+/**
+ * A percentile or normal-range envelope (p50–p90, 30-day normal, p50–p95
+ * latency, prior-year range) drawn as an invisible base plus a filled span.
+ * A bucket missing either edge is a gap, never a zero-height band.
+ */
+export function bandSeries({
+  name,
+  low,
+  high,
+  color,
+  tokens,
+  stackId,
+}: {
+  name: string;
+  low: readonly (number | null)[];
+  high: readonly (number | null)[];
+  color: string;
+  tokens: ChartTokens;
+  /** Unique per band on the chart; defaults to the name. */
+  stackId?: string;
+}) {
+  const stack = `band:${stackId ?? name}`;
+  const resolved = tokens.resolveColor(color);
+  const base = low.map((value, index) => {
+    const top = high[index];
+    return value == null || top == null ? null : Math.min(value, top);
+  });
+  const span = low.map((value, index) => {
+    const top = high[index];
+    return value == null || top == null ? null : Math.abs(top - value);
+  });
+  const common = {
+    type: "line" as const,
+    stack,
+    stackStrategy: "all" as const,
+    symbol: "none",
+    silent: true,
+    connectNulls: false,
+    emphasis: { disabled: true },
+    tooltip: { show: false },
+  };
+  return [
+    {
+      ...common,
+      id: `${stack}:base`,
+      name: `${name} (low)`,
+      data: base,
+      lineStyle: { opacity: 0 },
+      areaStyle: { opacity: 0 },
+    },
+    {
+      ...common,
+      id: `${stack}:span`,
+      name,
+      data: span,
+      lineStyle: { color: resolved, width: 1, opacity: 0.45 },
+      areaStyle: { color: resolved, opacity: 0.16 },
+    },
+  ];
+}
+
+// ECharts 6.1 applies decal visuals to series data only. MarkArea needs
+// an image pattern as its color. Reuse the series hatch pitch and rotation.
+function horizonFill(tokens: ChartTokens) {
+  const color = tokens.mutedForeground;
+  if (typeof document === "undefined" || !getProbeCanvasCtx()) return color;
+  const hatch = echartsDecal("hatch", color, tokens);
+  const [ink = 2, gap = 3] = hatch.dashArrayY;
+  const image = document.createElement("canvas");
+  image.width = image.height = ink + gap;
+  const context = image.getContext("2d");
+  if (!context) return color;
+  context.fillStyle = hatch.color;
+  context.fillRect(0, 0, image.width, ink);
+  return { image, repeat: "repeat" as const, rotation: hatch.rotation };
+}
+
+/**
+ * The hatched horizon past the last imported day: a decal `markArea` from the
+ * boundary bucket to the axis end plus a dashed boundary `markLine` with a mono
+ * label such as "Imported Dec 15". Spread the result into any one series.
+ */
+export function importHorizonMarkArea({
+  boundaryKey,
+  label,
+  tokens,
+}: {
+  boundaryKey: string;
+  label: string;
+  tokens: ChartTokens;
+}) {
+  const muted = tokens.mutedForeground;
+  return {
+    markArea: {
+      silent: true,
+      itemStyle: {
+        color: horizonFill(tokens),
+        borderWidth: 0,
+        opacity: 0.35,
+      },
+      emphasis: { disabled: true },
+      // Extend to the plot edge even if only the final bucket is stale.
+      data: [[{ xAxis: boundaryKey }, { xAxis: Infinity }]],
+    },
+    markLine: {
+      silent: true,
+      symbol: "none",
+      lineStyle: { color: muted, width: 1, type: [2, 2] as [number, number] },
+      label: {
+        show: true,
+        position: "insideEndTop" as const,
+        formatter: label,
+        color: muted,
+        fontFamily: tokens.fontMono,
+        fontSize: 9,
+      },
+      emphasis: { disabled: true },
+      data: [{ xAxis: boundaryKey }],
+    },
+  };
+}
+
+/**
+ * Crisp solid crosshair at 40% `--foreground-strong` with mono value pills on
+ * the axes. Use as `axisPointer` on the tooltip or on an axis.
+ */
+export function orchardAxisPointer(tokens: ChartTokens) {
+  return {
+    type: "line" as const,
+    snap: true,
+    lineStyle: {
+      color: tokens.foregroundStrong,
+      opacity: 0.4,
+      width: 1,
+      type: "solid" as const,
+    },
+    label: {
+      show: true,
+      backgroundColor: tokens.card,
+      borderColor: tokens.border,
+      borderWidth: 1,
+      borderRadius: 3,
+      padding: [2, 5] as [number, number],
+      color: tokens.foreground,
+      fontFamily: tokens.fontMono,
+      fontSize: 10,
+      shadowBlur: 0,
+    },
+  };
+}
+
+/**
+ * A time-series tooltip that keeps the axis pointer and `showTip` sync alive
+ * but never draws a floating box: the chart's live header readout states the
+ * value. Item charts (donut, Sankey, treemap, scatter) keep
+ * `orchardTooltipOption`.
+ */
+export function silentAxisTooltip(tokens: ChartTokens) {
+  return {
+    trigger: "axis" as const,
+    showContent: false,
+    axisPointer: orchardAxisPointer(tokens),
+  };
+}
+
+/** A right-edge pill naming the latest value of a primary or rolling line. */
+export function endValueLabel(
+  tokens: ChartTokens,
+  formatter: (value: number) => string,
+  color?: string,
+) {
+  const fill = color ? tokens.resolveColor(color) : tokens.foregroundStrong;
+  return {
+    show: true,
+    distance: 6,
+    formatter: (params: { value?: unknown }) => {
+      const raw = Array.isArray(params.value)
+        ? params.value[params.value.length - 1]
+        : params.value;
+      return typeof raw === "number" && Number.isFinite(raw)
+        ? formatter(raw)
+        : "";
+    },
+    backgroundColor: fill,
+    color: tokens.card,
+    borderRadius: 3,
+    padding: [2, 5] as [number, number],
+    fontFamily: tokens.fontMono,
+    fontSize: 10,
+  };
+}
+
+/** The dash a partial bucket's line segment draws with. */
+export const PARTIAL_LINE_DASH: [number, number] = [3, 2.5];
+
+/**
+ * Split a line so the segment into a partial (in-progress) bucket and beyond
+ * draws dashed while settled segments stay solid. Returns the settled series
+ * and, when a partial bucket exists, its dashed continuation (id suffixed
+ * `:partial`). A `partialIndex` of 0 dashes the whole line.
+ */
+export function splitPartialLineSeries<S extends Record<string, unknown>>(
+  values: readonly (number | null)[],
+  partialIndex: number | null | undefined,
+  baseSeries: S & { id?: string; lineStyle?: Record<string, unknown> },
+) {
+  if (
+    partialIndex == null ||
+    !Number.isInteger(partialIndex) ||
+    partialIndex < 0 ||
+    partialIndex >= values.length
+  ) {
+    return [{ ...baseSeries, data: [...values] }];
+  }
+  const settled = values.map((value, index) =>
+    index < partialIndex ? value : null,
+  );
+  const partial = values.map((value, index) =>
+    index >= partialIndex - 1 ? value : null,
+  );
+  const id = baseSeries.id ?? "line";
+  const series = [
+    {
+      ...baseSeries,
+      id: `${id}:partial`,
+      data: partial,
+      connectNulls: false,
+      lineStyle: { ...baseSeries.lineStyle, type: PARTIAL_LINE_DASH },
+      areaStyle: undefined,
+      endLabel: baseSeries.endLabel,
+    },
+  ];
+  if (partialIndex === 0) return series;
+  return [
+    {
+      ...baseSeries,
+      id,
+      data: settled,
+      connectNulls: false,
+      endLabel: undefined,
+    },
+    ...series,
+  ];
+}
+
+export interface TooltipRow {
+  label: string;
+  value: string;
+  color?: string;
+  pattern?: SunroomPattern;
+  /** A quiet trailing note such as a share or count. */
+  detail?: string;
+}
+
+/**
+ * The one HTML formatter for item charts (donut, Sankey, treemap, scatter):
+ * an optional title then swatch, label, and mono value per row. Every string
+ * is escaped; time-series charts use the live readout instead.
+ */
+export function tooltipRowsHtml(
+  title: string | null,
+  rows: readonly TooltipRow[],
+  tokens: ChartTokens,
+): string {
+  const head = title
+    ? `<div style="font-weight:600;margin-bottom:4px;color:${escapeTooltipHtml(tokens.foreground)}">${escapeTooltipHtml(title)}</div>`
+    : "";
+  const body = rows
+    .map((row) => {
+      const swatch = row.color ? tooltipSwatchHtml(row.color, row.pattern) : "";
+      const detail = row.detail
+        ? `<span style="color:${escapeTooltipHtml(tokens.mutedForeground)}">${escapeTooltipHtml(row.detail)}</span>`
+        : "";
+      return `<div style="display:flex;align-items:center;gap:6px;line-height:1.5">${swatch}<span style="flex:1">${escapeTooltipHtml(row.label)}</span><span style="font-family:${escapeTooltipHtml(tokens.fontMono)};font-variant-numeric:tabular-nums">${escapeTooltipHtml(row.value)}</span>${detail}</div>`;
+    })
+    .join("");
+  return head + body;
 }

@@ -84,7 +84,35 @@ const googleCalendarTimeline = z.object({
   lastSuccessAt: z.iso.datetime().nullable(),
   recentReceipts: z.array(googleCalendarTimelineReceipt),
 });
+const sourceReceiptDay = z.object({
+  day: z.iso.date(),
+  receipts: count,
+  /** Rate limits or deferrals carried by the receipts. Null if the source does not record the metric. */
+  upstream429Count: count.nullable(),
+  localDeferralCount: count.nullable(),
+});
 export const sourcesOverviewData = z.object({
+  /** Seven UTC days, including the current partial day. Only receipt-backed source rows are present. */
+  receiptHistory: z
+    .object({
+      shop: z.array(sourceReceiptDay),
+      parcel: z.array(sourceReceiptDay),
+      "google-calendar": z.array(sourceReceiptDay),
+      messages: z.array(sourceReceiptDay),
+    })
+    .optional(),
+  /** Current records grouped by UTC activity day. These are not sync attempts. */
+  activityHistory: z
+    .array(
+      z.object({
+        day: z.iso.date(),
+        emailsAdded: count,
+        bankImports: count,
+        photosLastEmbedded: count,
+        calDavWrites: count,
+      }),
+    )
+    .optional(),
   globalEmailFunnel: funnel.extend({
     bodyDropped: count,
     previewSkipped: count,
@@ -266,6 +294,8 @@ export const qualityOverviewData = z.object({
   cohortTrend: z.array(
     z.object({
       cohortDate: z.iso.date(),
+      /** Only retained legacy cohorts, excluding the live scoring rules. */
+      openByEntity: z.record(z.string(), count).optional(),
       totalOpen: count,
       totalSatisfied: count,
       totalExcepted: count,
@@ -412,6 +442,8 @@ const pulseSummary = z.object({
 export const healthDigestData = pulseSummary.extend({
   activeRuns: count,
   stalledRuns: count,
+  /** Complete trailing hours, oldest first. Absent on older night snapshots. */
+  runsByHour: z.array(count).length(24).optional(),
 });
 export const healthDigest = z.object({
   meta,

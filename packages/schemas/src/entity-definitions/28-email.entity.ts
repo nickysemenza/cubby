@@ -1546,6 +1546,46 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
   },
+  analytics: {
+    measures: [
+      {
+        id: "count",
+        label: "Emails",
+        shortLabel: "Emails",
+        domain: "system",
+        description: "Recorded emails over time.",
+        dateField: "receivedAt",
+        value: "count",
+        defaultChart: "bar",
+        countNoun: ["email", "emails"],
+        dimensions: [
+          {
+            groupBy: "classification",
+            field: "classification",
+            filterId: "classification",
+          },
+          { groupBy: "status", field: "status", filterId: "status" },
+          {
+            groupBy: "importOutcome",
+            field: "importOutcome",
+            filterId: "importOutcome",
+          },
+          {
+            groupBy: "ledgerPartyId",
+            field: "ledgerPartyId",
+            filterId: "ledgerPartyId",
+          },
+        ],
+        filters: [
+          { key: "classification", filterId: "classification" },
+          { key: "status", filterId: "status" },
+          { key: "importOutcome", filterId: "importOutcome" },
+          { key: "ledgerPartyId", filterId: "ledgerPartyId" },
+        ],
+        supportsCompare: true,
+      },
+    ],
+  },
   extensions: {
     ports: {
       reports: true,

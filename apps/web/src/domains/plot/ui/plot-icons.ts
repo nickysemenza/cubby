@@ -8,6 +8,7 @@ import { CaloriesIcon } from "~/ui/icons/calories.gen";
 import { CarbsIcon } from "~/ui/icons/carbs.gen";
 import { CoachingIcon } from "~/ui/icons/coaching.gen";
 import { CookIcon } from "~/ui/icons/cook.gen";
+import { EmailIcon } from "~/ui/icons/email.gen";
 import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
 import { ExerciseIcon } from "~/ui/icons/exercise.gen";
 import { FatIcon } from "~/ui/icons/fat.gen";
@@ -85,6 +86,10 @@ export const PLOT_METRIC_ICONS: Record<PlotMetricId, Icon> = {
   "task.completed": TaskIcon,
   "gardenEntry.count": GardenEntryIcon,
   "inventory.received": InventoryIcon,
+  "financialTransaction.count": FinanceIcon,
+  "planting.count": GardenIcon,
+  "run.count": SystemIcon,
+  "email.count": EmailIcon,
   // System / AI
   "ai.charged_cost": AiIcon,
   "ai.standard_cost": AiIcon,

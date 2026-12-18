@@ -1,6 +1,7 @@
 import {
   PLOT_PRESETS,
   plotSeriesRequestSchema,
+  type PlotBucket,
   type PlotCompareMode,
   type PlotDomain,
   type PlotGranularity,
@@ -101,6 +102,20 @@ const GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
   aiModel: "Model",
   aiProvider: "Provider",
   aiTransport: "Transport",
+  purpose: "Purpose",
+  trigger: "Trigger",
+  status: "Status",
+  routine: "Routine",
+  ledgerPartyId: "Member",
+  vendorId: "Vendor",
+  classification: "Classification",
+  importOutcome: "Import outcome",
+  plantId: "Plant",
+  locationId: "Location",
+  outcome: "Outcome",
+  accountId: "Account",
+  kind: "Kind",
+  proofTier: "Proof",
 };
 
 const DEFAULT_SERIES: PlotSeriesRequest[] = [
@@ -174,6 +189,25 @@ export function ExploreWorkbench({
     fallbackDays: activePreset?.defaultDays,
   });
   const { isAllTime, dateFrom, dateTo } = analyticsWindow;
+  // The URL window before the first brush drag, for the one-click reset.
+  const [preBrush, setPreBrush] = useState<{
+    from?: string;
+    to?: string;
+  } | null>(null);
+  const brushWindow = (start: PlotBucket, end: PlotBucket) => {
+    const from = start.start < dateFrom ? dateFrom : start.start;
+    const to = end.end > dateTo ? dateTo : end.end;
+    if (from === dateFrom && to === dateTo) return;
+    evidence.close();
+    setPreBrush((saved) => saved ?? { from: search.from, to: search.to });
+    onSearchChange({ ...search, from, to });
+  };
+  const resetWindow = () => {
+    if (!preBrush) return;
+    evidence.close();
+    onSearchChange({ ...search, from: preBrush.from, to: preBrush.to });
+    setPreBrush(null);
+  };
 
   const granularity: PlotGranularity =
     search.granularity ?? activePreset?.granularity ?? "month";
@@ -429,9 +463,27 @@ export function ExploreWorkbench({
                 ))}
               </Row>
             ) : null}
+            <Row gap="xs" align="center" className="flex-wrap">
+              <span className="text-xs text-muted-foreground">
+                Drag across the chart to zoom the window.
+              </span>
+              {preBrush ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={resetWindow}
+                  className="font-sans"
+                >
+                  <CloseIcon aria-hidden="true" className="size-3" />
+                  Reset window
+                </Button>
+              ) : null}
+            </Row>
             <PlotCanvas
               data={plotQuery.data}
               layout={layout}
+              onBrushRange={brushWindow}
               trendline={trendline}
               onTrendlineChange={(next) =>
                 onSearchChange({ ...search, trendline: next })

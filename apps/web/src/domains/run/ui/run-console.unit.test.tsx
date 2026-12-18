@@ -378,11 +378,14 @@ describe("RunTelemetryDeck (Full Record)", () => {
     // External gate is rate_limited -> should own the single 1st (first-out) badge
     expect(screen.getAllByText("1st")).toHaveLength(1);
 
-    // Clock Lock toggles aria-pressed
+    // Active Runs start live. Clock Lock opens historical scrubbing.
     const clockLock = screen.getByRole("button", { name: /Clock Lock/ });
-    expect(clockLock.getAttribute("aria-pressed")).toBe("true");
+    expect(clockLock).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(clockLock);
-    expect(clockLock.getAttribute("aria-pressed")).toBe("false");
+    expect(clockLock).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("slider", { name: "Clock position" })).toBeTruthy();
+    fireEvent.click(clockLock);
+    expect(clockLock).toHaveAttribute("aria-pressed", "false");
 
     // Fallback record body remains mounted for #hash deep links & E2E helpers
     expect(screen.getByText("Fallback declared fields")).toBeTruthy();

@@ -191,17 +191,97 @@ describe("listAiUsageForRun", () => {
           provider: "test",
           model: "test-model",
           operation: "review",
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)),
+          inputTokens: 10 + index,
           chargedCost: index + 1,
           standardCost: index + 2,
           status: index === 1 ? ("failed" as const) : ("succeeded" as const),
           durationMs: 1,
         })),
       );
-    const result = await listAiUsageForRun(ctx.db, root, { limit: 1 });
+    const result = await listAiUsageForRun(ctx.db, root, {
+      limit: 1,
+      includeTimeline: true,
+    });
+    expect(result.timeline).toMatchObject(
+      [0, 1, 2].map((index) => ({
+        atMs: Date.UTC(2026, 0, 1, 0, index),
+        calls: 1,
+        inputTokens: 10 + index,
+        outputTokens: null,
+        chargedCost: index + 1,
+      })),
+    );
+    expect(result.tokensByModel).toMatchObject([
+      { chargedCost: 6, chargedUnpricedCount: 0 },
+    ]);
     expect(result.chargedCost).toBe(6);
     expect(result.count).toBe(3);
     expect(result.records).toHaveLength(1);
     expect((await listAiUsageForRun(ctx.db, child)).chargedCost).toBe(5);
+  });
+
+  it("bounds the timeline and preserves token evidence in mixed buckets", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const measured = {
+      inputTokens: 10,
+      outputTokens: 4,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 2,
+    };
+    const failed = { status: "failed" as const };
+    const evidence = [
+      measured,
+      {},
+      measured,
+      failed,
+      measured,
+      { inputTokens: 10, outputTokens: 4 },
+      failed,
+    ];
+    await getDb(ctx.db)
+      .insert(aiUsage)
+      .values(
+        Array.from({ length: 259 }, (_, index) => ({
+          runId,
+          feature: "synthetic",
+          provider: "test",
+          model: "test-model",
+          operation: "review",
+          ...(evidence[index] ?? measured),
+          durationMs: 1,
+          chargedCost: 1,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)),
+        })),
+      );
+    const page = await listAiUsageForRun(ctx.db, runId, { limit: 1 });
+    expect(page.timeline).toBeUndefined();
+    const { timeline } = await listAiUsageForRun(ctx.db, runId, {
+      limit: 1,
+      includeTimeline: true,
+    });
+    expect(timeline).toHaveLength(256);
+    expect(timeline?.slice(0, 4)).toMatchObject([
+      {
+        atMs: Date.UTC(2026, 0, 1, 0, 1),
+        calls: 2,
+        inputTokens: null,
+        outputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        chargedCost: 2,
+      },
+      { calls: 2, ...measured },
+      { calls: 2, ...measured, inputTokens: 20, outputTokens: 8 },
+      {
+        calls: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    ]);
+    expect(timeline?.reduce((sum, point) => sum + point.calls, 0)).toBe(259);
   });
 
   // Usage can carry both run attribution and attempt lineage; OR membership
@@ -411,8 +491,16 @@ describe("AiUsage transport", () => {
     expect(summaryCost).toMatchObject({ cache: 0, chatgpt: 0 });
     expect(summaryCost.gateway).toBe(0);
 
-    const run = await listAiUsageForRun(ctx.db, runId);
+    const run = await listAiUsageForRun(ctx.db, runId, {
+      includeTimeline: true,
+    });
     expect(run.chargedUnpricedCount).toBe(3);
+    expect(run.timeline?.map((point) => point.chargedUnpricedCount)).toEqual([
+      1, 1, 1,
+    ]);
+    expect(
+      run.tokensByModel.reduce((n, model) => n + model.chargedUnpricedCount, 0),
+    ).toBe(3);
     expect(
       Object.fromEntries(
         run.records.map((row) => [row.transport, row.chargedCost]),

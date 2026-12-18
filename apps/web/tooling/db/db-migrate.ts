@@ -14,6 +14,7 @@ import { migrate } from "drizzle-orm/pg-core/async";
 import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
+import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
@@ -633,9 +634,33 @@ function resolveTargetUrl(target: string | undefined): string {
   );
 }
 
+// Migrations run while the previous Worker can still consume sweeps. Request
+// this refresh only after the new shipment projection has been deployed.
+// Repeated deployments become no-ops as soon as historical rows have caught up.
+export async function refreshShipmentActivity(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  await db.execute(sql`
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    SELECT 'sweep:shipment.eventSummary', '00000000-0000-0000-0000-000000000000'::uuid,
+      ${derivedWriteOpSchema.enum.sweep}, clock_timestamp() - interval '15 minutes'
+    WHERE EXISTS (
+      SELECT 1 FROM "Shipment" p
+      LEFT JOIN "ShipmentReadSnapshot" s ON p.id = s."entityId"
+      WHERE p."deletedAt" IS NULL AND (s."eventSummary"->>'activityDate' IS NULL
+        OR s."eventSummary"->>'shipmentStatus' IS NULL)
+    )
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = EXCLUDED.op, version = DEFAULT, "dirtyAt" = EXCLUDED."dirtyAt"`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
-    options: { target: { type: "string" }, through: { type: "string" } },
+    options: {
+      target: { type: "string" },
+      through: { type: "string" },
+      "after-deploy": { type: "boolean" },
+    },
   });
   const pool = createPostgresPool({
     connectionString: resolveTargetUrl(values.target),
@@ -648,6 +673,12 @@ async function main(): Promise<void> {
     ),
   );
   try {
+    if (values["after-deploy"]) {
+      await refreshShipmentActivity(
+        drizzle({ client: pool, paramsInErrors: true }),
+      );
+      return;
+    }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
       through: values.through,
     });

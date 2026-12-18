@@ -31,12 +31,16 @@ export const Route = createFileRoute("/_authenticated/system/sources")({
   },
   loaderDeps: ({ search }) => ({ view: resolveSourcesView(search) }),
   loader: ({ context, deps }) => {
-    void context.queryClient.prefetchQuery(sourcesOverviewQueryOptions());
+    const overview = context.queryClient.prefetchQuery(
+      sourcesOverviewQueryOptions(),
+    );
     if (deps.view === "mail") {
       void context.queryClient.prefetchQuery(
         purchaseImport.mailCoverage.queryOptions({}),
       );
     }
+    // Keep the request database alive for the retained snapshot read on SSR.
+    if (import.meta.env.SSR) return overview;
   },
   head: () => ({ meta: [{ title: pageTitle("Sources") }] }),
   component: SourcesPage,

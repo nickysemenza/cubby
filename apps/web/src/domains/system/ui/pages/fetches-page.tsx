@@ -43,6 +43,8 @@ import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
 import { Toolbar } from "~/ui/surfaces/toolbar";
 
+import { FetchTelemetry } from "./fetch-telemetry";
+
 const OUTCOME_TONE: Record<WebFetchAttempt["outcome"], BadgeVariant> = {
   ok: "positive",
   no_match: "slate",
@@ -657,6 +659,9 @@ export function FetchesContent() {
         </Panel>
       ) : null}
       {summary.data ? <SummaryStrip summary={summary.data} /> : null}
+      {summary.data?.available ? (
+        <FetchTelemetry summary={summary.data} />
+      ) : null}
       <TestUrlBar onDone={refresh} />
       <Section
         id="fetch-log"

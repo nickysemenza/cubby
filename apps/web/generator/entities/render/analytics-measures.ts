@@ -1,5 +1,8 @@
 import { tsModule } from "../../artifacts.ts";
-import { EntityDeclarationError } from "../declaration-types.ts";
+import {
+  dateRangeBounds,
+  EntityDeclarationError,
+} from "../declaration-types.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
 
 interface CompiledEntityAnalyticsMeasure {
@@ -12,7 +15,7 @@ interface CompiledEntityAnalyticsMeasure {
   readonly description: string;
   readonly dateField: string;
   readonly dateKind: "date" | "timestamp";
-  readonly dateFilterId: string | null;
+  readonly dateFilterId: string;
   readonly value: "count";
   readonly defaultChart: string;
   readonly countNoun: readonly [string, string];
@@ -38,9 +41,9 @@ const compileEntityAnalyticsMeasures = (
     const measures = entity.analytics.measures;
     if (measures.length === 0) continue;
 
-    if (entity.table === null) {
+    if (entity.table === null || !entity.ports.repository || !entity.contract) {
       throw new EntityDeclarationError(
-        `${entity.key}.analytics.measures requires a table-backed entity.`,
+        `${entity.key}.analytics.measures requires a table-backed kernel repository.`,
       );
     }
 
@@ -77,8 +80,11 @@ const compileEntityAnalyticsMeasures = (
       }
 
       const dateFilter = filterByColumnId.get(measure.dateField);
-      const dateFilterId =
-        dateFilter && dateFilter.kind === "range" ? dateFilter.columnId : null;
+      if (!dateFilter || !dateRangeBounds(dateFilter)) {
+        throw new EntityDeclarationError(
+          `${where}.dateField "${measure.dateField}" must have a compiled date-range filter.`,
+        );
+      }
 
       const seenGroupBys = new Set<string>();
       const dimensions = measure.dimensions.map((dim) => {
@@ -90,15 +96,25 @@ const compileEntityAnalyticsMeasures = (
         seenGroupBys.add(dim.groupBy);
 
         const groupChoice = groupingByKey.get(dim.field);
-        if (!groupChoice || groupChoice.value === null) {
+        if (
+          !groupChoice ||
+          groupChoice.value === null ||
+          groupChoice.multiple
+        ) {
           throw new EntityDeclarationError(
             `${where}.dimensions[${dim.groupBy}].field "${dim.field}" must be a compiled grouping choice on ${entity.key}.`,
           );
         }
 
-        if (!filterByColumnId.has(dim.filterId)) {
+        const filter = filterByColumnId.get(dim.filterId);
+        if (
+          !filter ||
+          filter.wire.kind !== "param" ||
+          !["multiselect", "idMulti", "boolean"].includes(filter.kind) ||
+          groupChoice.filter?.columnId !== filter.columnId
+        ) {
           throw new EntityDeclarationError(
-            `${where}.dimensions[${dim.groupBy}].filterId "${dim.filterId}" must name a declared filter descriptor on ${entity.key}.`,
+            `${where}.dimensions[${dim.groupBy}].filterId "${dim.filterId}" must accept the compiled grouping key.`,
           );
         }
 
@@ -118,7 +134,12 @@ const compileEntityAnalyticsMeasures = (
         }
         seenFilterKeys.add(binding.key);
 
-        if (!filterByColumnId.has(binding.filterId)) {
+        const filter = filterByColumnId.get(binding.filterId);
+        if (
+          !filter ||
+          filter.wire.kind !== "param" ||
+          !["multiselect", "idMulti", "boolean"].includes(filter.kind)
+        ) {
           throw new EntityDeclarationError(
             `${where}.filters[${binding.key}].filterId "${binding.filterId}" must name a declared filter descriptor on ${entity.key}.`,
           );
@@ -140,7 +161,7 @@ const compileEntityAnalyticsMeasures = (
         description: measure.description,
         dateField: measure.dateField,
         dateKind: dateGroup.dateKind,
-        dateFilterId,
+        dateFilterId: dateFilter.columnId,
         value: measure.value,
         defaultChart: measure.defaultChart,
         countNoun: measure.countNoun,

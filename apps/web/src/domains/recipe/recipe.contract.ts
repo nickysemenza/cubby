@@ -294,6 +294,23 @@ export const recipeContract = defineContract(
       // The source recipe's own page lists its variants.
       invalidates: ["recipe"],
     }),
+    insights: query({
+      exposure: "view",
+      input: z.object({}),
+      output: z.object({
+        months: z.array(
+          z.object({
+            month: z.string(),
+            recipes: z.number(),
+            withCalories: z.number(),
+            withServingCost: z.number(),
+            medianServingCost: z.number().nullable(),
+          }),
+        ),
+        medianServingCost: z.number().nullable(),
+      }),
+      cache: { tags: [["recipe"]] },
+    }),
     getIngredientCooccurrence: query({
       input: recipeCooccurrenceInput,
       output: ingredientCooccurrenceSchema,

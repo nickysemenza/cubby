@@ -8,6 +8,7 @@ import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
 import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { ChartRows } from "~/ui/data-ink/chart-card";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -250,6 +251,34 @@ function HouseholdContributionLedgerReport({
             },
           ]}
         />
+        {data.parties.some((row) => Math.round(row.position * 100) !== 0) ? (
+          <figure className="m-0 mt-3 border border-border py-1">
+            <figcaption className="px-2.5 pt-1.5 text-xs text-muted-foreground">
+              Position: right of zero paid more than consumed, left of zero
+              consumed more than paid.
+            </figcaption>
+            <ChartRows
+              label="Net position by party"
+              polarity="cashflow"
+              formatValue={(value) =>
+                formatCurrency(value, 2, { fixedCents: true })
+              }
+              total={data.checks.positionNet}
+              totalLabel="Net of all positions"
+              rows={[...data.parties]
+                .sort((a, b) => b.position - a.position)
+                .map((row) => ({
+                  key: row.party.id,
+                  label: row.party.name,
+                  value: row.position,
+                  color:
+                    row.position < 0
+                      ? "var(--chart-negative)"
+                      : "var(--chart-positive)",
+                }))}
+            />
+          </figure>
+        ) : null}
       </Section>
 
       <Section

@@ -4,8 +4,8 @@ import Foundation
 import SwiftUI
 
 /// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`, `StockBurnBar`,
-/// `SegmentedScoreBar`, `AllocationBar`, `PeriodSeriesChart`, `MonogramTile`, `DateDisplay`, `Thumb`,
-/// `WrappingFactsLayout`).
+/// `SegmentedScoreBar`, `AllocationBar`, `PeriodSeriesChart`, `PlotSeriesStyle`, `PlotChart`,
+/// `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
 enum KitchenSinkDataInkSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -85,8 +85,24 @@ enum KitchenSinkDataInkSection {
             title: "PeriodSeriesChart & PeriodReadout",
             files: ["DataInk/PeriodSeriesChart.swift"],
             summary:
-                "Signed bars or an observed line over named periods; gaps break the line, a lock keeps the reading."
+                "Signed bars or an observed line over named periods in any tint; gaps break the line, a still-filling bucket fades or dashes, a lock keeps the reading."
         ) { PeriodSeriesChartSpecimen(config: $0) },
+        .rendered(
+            "plotSeriesStyle",
+            layer: .dataInk,
+            title: "PlotSeriesStyle & PlotSwatch",
+            files: ["DataInk/PlotSeriesStyle.swift"],
+            summary:
+                "The web's plot series palette case for case: roles (gap hatched, remainder, rollup), semantic and sleep tones, then the eight-colour rank ramp."
+        ) { PlotSeriesStyleSpecimen(config: $0) },
+        .rendered(
+            "plotChart",
+            layer: .dataInk,
+            title: "PlotChart & PlotLegend",
+            files: ["DataInk/PlotChart.swift", "DataInk/PlotAdapter.swift"],
+            summary:
+                "Multi-series plot.query lanes as bars, stacks, lines, areas or an additive donut, read by bucket through markReading with a ranked legend."
+        ) { PlotChartSpecimen(config: $0) },
     ]
 }
 
@@ -488,6 +504,123 @@ private struct PeriodSeriesChartSpecimen: View {
                 points: observed, mark: .line, label: "Example price", selection: $selection, height: 40)
             PeriodReadout(
                 points: observed, selection: selection, resting: "The line breaks where data is missing")
+            PeriodSeriesChart(
+                points: spend, mark: .bar, label: "Example month so far", selection: $selection, height: 40,
+                tint: CubbyTokens.categoryRamp[1], isPartialLastBucket: true)
+            PeriodSeriesChart(
+                points: observed, mark: .line, label: "Example partial line", selection: $selection,
+                height: 40,
+                tint: CubbyTokens.categoryRamp[5], isPartialLastBucket: true)
+            PeriodReadout(
+                points: observed, selection: selection,
+                resting: "Tinted; the newest bucket is still filling, so it fades or dashes")
         }
+    }
+}
+
+private struct PlotSeriesStyleSpecimen: View {
+    let config: KitchenSinkConfig
+
+    private var rows: [(String, PlotSeriesStyle)] {
+        var rows: [(String, PlotSeriesStyle)] = [
+            ("Unresolved", .resolve(role: .unresolved, rank: 0, tone: nil)),
+            ("Other", .resolve(role: .other, rank: 0, tone: nil)),
+            ("Rollup", .resolve(role: .rollup, rank: 0, tone: nil)),
+        ]
+        rows += PlotSemanticTone.allCases.map { tone in
+            ("Tone \(tone.rawValue)", .resolve(role: .named, rank: 0, tone: tone))
+        }
+        rows += (0..<(config.worstCase ? 12 : 8)).map { rank in
+            ("Rank \(rank)", .resolve(role: .named, rank: rank, tone: nil))
+        }
+        return rows
+    }
+
+    var body: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], spacing: CubbyTokens.Space.sm
+        ) {
+            ForEach(rows, id: \.0) { name, style in
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    PlotSwatch(style: style)
+                    RoundedRectangle(cornerRadius: 2).fill(style.color.opacity(style.markOpacity))
+                        .frame(width: 28, height: 10)
+                    Text(name).font(.caption.monospaced()).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+}
+
+private struct PlotChartSpecimen: View {
+    let config: KitchenSinkConfig
+    @State private var mode = PlotChartMode.stackedBar
+    @State private var selection = MarkSelection()
+
+    /// Synthetic categories over six months, the last still filling; worst case adds a negative
+    /// refund month, a hatched unclassified lane and long names.
+    private var frame: PlotFrame {
+        let months = ["Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let buckets = months.enumerated().map { index, month in
+            PlotSpecimenBucket.make(key: "m\(index)", label: month, partial: index == months.count - 1)
+        }
+        func lane(
+            _ id: String, _ label: String, rank: Int, role: PlotSeriesRole = .named, _ values: [Double?]
+        )
+            -> PlotLane
+        {
+            let points = PlotAdapter.points(buckets, values: values, unit: .currencyCents)
+            return PlotLane(
+                id: id, label: label, metric: .expenseSpendingNet, role: role,
+                style: .resolve(role: role, rank: rank, tone: nil), unit: .currencyCents, additive: true,
+                aggregation: .sum, points: points,
+                comparePoints: points.map { point in
+                    PeriodPoint(
+                        id: point.id, label: point.label, value: point.value.map { $0 * 0.9 }, valueText: "")
+                },
+                total: values.compactMap { $0 }.reduce(0, +),
+                countNoun: PlotCountNoun(singular: "expense", plural: "expenses"), isPartialLast: true)
+        }
+        var lanes = [
+            lane(
+                "a", config.pick("Groceries", "Groceries, household staples and bulk pantry"), rank: 0,
+                [42_000, 39_500, 44_100, 41_000, 47_800, 18_200]),
+            lane(
+                "b", "Dining", rank: 1, [12_000, 15_500, 9_800, config.pick(13_000, -4_000), 16_400, 6_100]),
+            lane("c", "Transit", rank: 2, [8_000, 7_500, 8_200, 7_900, 8_100, 3_300]),
+            lane("o", "Other", rank: 3, role: .other, [5_000, 6_200, 4_900, 5_500, 6_000, 2_100]),
+        ]
+        if config.worstCase {
+            lanes.append(
+                lane("u", "Unclassified", rank: 4, role: .unresolved, [900, nil, 1_400, 600, 2_200, 300]))
+        }
+        return PlotFrame(dateFrom: "2026-07-01", dateTo: "2026-12-17", buckets: buckets, lanes: lanes)
+    }
+
+    var body: some View {
+        let frame = frame
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            ChoiceStrip(
+                "Mode", selection: $mode,
+                options: [
+                    (.stackedBar, "Stacked"), (.bar, "Bars"), (.line, "Lines"), (.area, "Area"),
+                    (.donut, "Donut"),
+                ])
+            PlotChart(frame: frame, mode: mode, title: "Example spending by category", selection: $selection)
+            PlotLegend(frame: frame, mode: mode, selection: $selection) { _, _ in EmptyView() }
+        }
+        .onChange(of: mode) { selection.release() }
+    }
+}
+
+/// A synthetic `PlotBucket`: the generated model only decodes, so the specimen builds one from JSON.
+private enum PlotSpecimenBucket {
+    static func make(key: String, label: String, partial: Bool) -> PlotBucket {
+        let json = """
+            {"key":"\(key)","label":"\(label)","start":"2026-01-01","end":"2026-01-31","isPartial":\(partial)}
+            """
+        // The literal above always decodes; a failure is a generator change this specimen must follow.
+        return try! JSONDecoder().decode(PlotBucket.self, from: Data(json.utf8))
     }
 }

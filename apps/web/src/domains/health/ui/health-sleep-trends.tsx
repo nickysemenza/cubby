@@ -1,7 +1,13 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import type { PlotGranularity, PlotSeriesRequest } from "@cubby/schemas/plot";
+import type {
+  PlotBucket,
+  PlotGranularity,
+  PlotSeriesOut,
+  PlotSeriesRequest,
+  PlotUnit,
+} from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import {
   AnalyticsRangeControls,
@@ -18,6 +24,8 @@ import { formatSeriesSampleCount } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
+import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
+import { EChartRangePill, EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
@@ -27,6 +35,74 @@ import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { personalNormal, weekVsMonth } from "./health-normals";
+
+function signed(delta: number, unit: PlotUnit): string {
+  const text = formatPlotValue(Math.abs(delta), unit, true);
+  return (delta > 0 ? "+" : delta < 0 ? "−" : "±") + text;
+}
+
+/** A KPI tile's trend: the window's readings, synced to the page cursor. */
+function VitalSpark({
+  series,
+  buckets,
+  normal,
+}: {
+  series: PlotSeriesOut | undefined;
+  buckets: readonly PlotBucket[];
+  /** Draw the 30-day personal normal pill under the spark (vitals). */
+  normal?: boolean;
+}): ReactNode {
+  if (!series || !series.values.some((v) => v != null)) return null;
+  const periods = buckets.map((b) => b.key);
+  const range = normal ? personalNormal(series.values, buckets) : null;
+  const format = (v: number) => formatPlotValue(v, series.unit);
+  return (
+    <span className="flex flex-col items-start gap-1">
+      <EChartSparkLine
+        values={series.values}
+        periods={periods}
+        partialLast={buckets.at(-1)?.isPartial}
+        width={64}
+        height={20}
+        label={`${series.label} by ${buckets.length > 1 ? "period" : "day"}`}
+        describe={(i) =>
+          (buckets[i]?.label ?? "") +
+          ", " +
+          (series.values[i] == null ? "no reading" : format(series.values[i]))
+        }
+        formatValue={format}
+      />
+      {range ? (
+        <EChartRangePill
+          min={range.min}
+          max={range.max}
+          low={range.low}
+          high={range.high}
+          p50={range.p50}
+          value={range.latest}
+          width={64}
+          height={14}
+          label={`Latest ${format(range.latest)}; last 30 days' middle half ${format(range.low)}–${format(range.high)}, median ${format(range.p50)}`}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+/** "7d 7h 34m · +18m vs 30d" from daily readings, or the fallback context. */
+function weekContext(
+  series: PlotSeriesOut | undefined,
+  buckets: readonly PlotBucket[],
+  granularity: PlotGranularity,
+  fallback: string,
+): string {
+  if (!series || granularity !== "day") return fallback;
+  const change = weekVsMonth(series.values, buckets);
+  if (!change) return fallback;
+  return `7d ${formatPlotValue(change.week, series.unit, true)} · ${signed(change.delta, series.unit)} vs 30d`;
+}
 
 /** Nightly bars up to a quarter; weekly averages beyond. */
 function healthGranularity(spanDays: number): PlotGranularity {
@@ -48,7 +124,6 @@ export function HealthSleepTrends({
     granularityFor: healthGranularity,
   });
   const { dateFrom, dateTo, isAllTime, granularity } = analyticsWindow;
-  const syncGroupId = useId();
 
   const member = hideMemberPicker ? externalMember : internalMember;
   const status = useQuery({
@@ -119,42 +194,76 @@ export function HealthSleepTrends({
     };
   }, [lanesQuery.data]);
 
-  const kpiItems: KeyNumber[] = useMemo(
-    () => [
+  const laneBuckets = lanesQuery.data?.buckets;
+  const kpiItems: KeyNumber[] = useMemo(() => {
+    const buckets = laneBuckets ?? [];
+    return [
       {
         id: "avg-sleep",
         label: "Avg sleep",
         icon: SleepIcon,
         value: formatPlotValue(sleepDurationSeries?.total, "hours"),
-        context: `${formatSeriesSampleCount(
-          sleepDurationSeries ?? { countNoun: ["night", "nights"] },
-          sleepDurationSeries?.count ?? 0,
-        )} recorded`,
+        spark: <VitalSpark series={sleepDurationSeries} buckets={buckets} />,
+        context: weekContext(
+          sleepDurationSeries,
+          buckets,
+          granularity,
+          `${formatSeriesSampleCount(
+            sleepDurationSeries ?? { countNoun: ["night", "nights"] },
+            sleepDurationSeries?.count ?? 0,
+          )} recorded`,
+        ),
       },
       {
         id: "avg-steps",
         label: "Avg steps",
         icon: StepsIcon,
         value: formatPlotValue(stepsSeries?.total, "steps", true),
-        context: "Highest single source/day",
+        spark: <VitalSpark series={stepsSeries} buckets={buckets} />,
+        context: weekContext(
+          stepsSeries,
+          buckets,
+          granularity,
+          "Highest single source/day",
+        ),
       },
       {
         id: "resting-hr",
         label: "Resting HR",
         icon: HeartRateIcon,
         value: formatPlotValue(rhrSeries?.total, "bpm"),
-        context: "Daily mean",
+        spark: <VitalSpark series={rhrSeries} buckets={buckets} normal />,
+        context: weekContext(rhrSeries, buckets, granularity, "Daily mean"),
       },
       {
         id: "hrv",
         label: "HRV (SDNN)",
         icon: HeartRateVariabilityIcon,
         value: formatPlotValue(hrvSeries?.total, "ms"),
-        context: "Daily mean",
+        spark: <VitalSpark series={hrvSeries} buckets={buckets} normal />,
+        context: weekContext(hrvSeries, buckets, granularity, "Daily mean"),
       },
-    ],
-    [hrvSeries, rhrSeries, sleepDurationSeries, stepsSeries],
-  );
+    ];
+  }, [
+    granularity,
+    hrvSeries,
+    laneBuckets,
+    rhrSeries,
+    sleepDurationSeries,
+    stepsSeries,
+  ]);
+
+  // One cursor across the KPI sparks, the sleep stages and the wellness
+  // lanes: every period either response draws, in date order.
+  const sleepBuckets = sleepStagesQuery.data?.buckets;
+  const periods = useMemo(() => {
+    const keys = new Map<string, string>();
+    for (const b of [...(sleepBuckets ?? []), ...(laneBuckets ?? [])])
+      keys.set(b.key, b.start);
+    return [...keys.entries()]
+      .sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([key]) => key);
+  }, [laneBuckets, sleepBuckets]);
 
   // Explore opens on the same health lanes, member, and window shown here.
   const exploreSearch = useMemo(
@@ -178,90 +287,93 @@ export function HealthSleepTrends({
       : null;
 
   return (
-    <Stack gap="md">
-      <AnalyticsToolbar exploreSearch={exploreSearch}>
-        {!hideMemberPicker && (status.data?.members.length ?? 0) > 1 ? (
-          <Picker
-            mode="segmented"
-            compact
-            label="Member"
-            value={member ?? status.data?.member ?? ""}
-            onValueChange={(val) =>
-              val && setInternalMember(val as LedgerPartyShortcode)
+    <SeriesCursorProvider periods={periods}>
+      <Stack gap="md">
+        <AnalyticsToolbar exploreSearch={exploreSearch}>
+          {!hideMemberPicker && (status.data?.members.length ?? 0) > 1 ? (
+            <Picker
+              mode="segmented"
+              compact
+              label="Member"
+              value={member ?? status.data?.member ?? ""}
+              onValueChange={(val) =>
+                val && setInternalMember(val as LedgerPartyShortcode)
+              }
+              options={(status.data?.members ?? []).map((item) => ({
+                value: item.id,
+                label: item.name,
+              }))}
+            />
+          ) : null}
+
+          <AnalyticsRangeControls
+            analyticsWindow={analyticsWindow}
+            label="Health window"
+          />
+        </AnalyticsToolbar>
+
+        <KeyNumbers
+          layout="strip"
+          label="Health summary"
+          loadingCount={
+            lanesQuery.isLoading && !lanesQuery.data ? 4 : undefined
+          }
+          items={kpiItems}
+        />
+
+        {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
+        {sleepStagesQuery.error ? (
+          <QueryErrorSheet label="sleep data" error={sleepStagesQuery.error} />
+        ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
+          <Skeleton className="rounded-card h-[320px] w-full" />
+        ) : sleepStagesQuery.data ? (
+          <PlotCanvas
+            data={sleepStagesQuery.data}
+            layout="breakdown"
+            title="Sleep duration & stages"
+            subtitle={
+              granularity === "week"
+                ? "Weekly average stages · awake time shown below zero"
+                : "Nightly stages · awake time shown below zero"
             }
-            options={(status.data?.members ?? []).map((item) => ({
-              value: item.id,
-              label: item.name,
-            }))}
+            height={300}
+            negativeKeys={["awake"]}
+            averageLine={sleepAverageLine}
+            yAxisInterval={2}
+            emptyMessage="No sleep recordings in this window"
+            emptyDescription="Sleep stages sync automatically from Apple Health. Missing nights stay blank."
+            footer={
+              <Disclosure
+                summary="How nights are counted"
+                className="text-xs text-muted-foreground"
+              >
+                <p className="mt-1.5">
+                  Nights are grouped by wake date (18:00–18:00 local window).
+                  Overlapping device intervals are unioned so dual trackers
+                  never double-count; missing nights stay blank rather than
+                  zero.
+                </p>
+              </Disclosure>
+            }
+            csvFilename={`cubby-sleep-stages-${dateFrom}-${dateTo}.csv`}
           />
         ) : null}
 
-        <AnalyticsRangeControls
-          analyticsWindow={analyticsWindow}
-          label="Health window"
-        />
-      </AnalyticsToolbar>
-
-      <KeyNumbers
-        layout="strip"
-        label="Health summary"
-        loadingCount={lanesQuery.isLoading && !lanesQuery.data ? 4 : undefined}
-        items={kpiItems}
-      />
-
-      {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
-      {sleepStagesQuery.error ? (
-        <QueryErrorSheet label="sleep data" error={sleepStagesQuery.error} />
-      ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
-        <Skeleton className="rounded-card h-[320px] w-full" />
-      ) : sleepStagesQuery.data ? (
-        <PlotCanvas
-          data={sleepStagesQuery.data}
-          layout="breakdown"
-          title="Sleep duration & stages"
-          subtitle={
-            granularity === "week"
-              ? "Weekly average stages · awake time shown below zero"
-              : "Nightly stages · awake time shown below zero"
-          }
-          height={300}
-          negativeKeys={["awake"]}
-          averageLine={sleepAverageLine}
-          yAxisInterval={2}
-          connectGroup={syncGroupId}
-          emptyMessage="No sleep recordings in this window"
-          emptyDescription="Sleep stages sync automatically from Apple Health. Missing nights stay blank."
-          footer={
-            <Disclosure
-              summary="How nights are counted"
-              className="text-xs text-muted-foreground"
-            >
-              <p className="mt-1.5">
-                Nights are grouped by wake date (18:00–18:00 local window).
-                Overlapping device intervals are unioned so dual trackers never
-                double-count; missing nights stay blank rather than zero.
-              </p>
-            </Disclosure>
-          }
-          csvFilename={`cubby-sleep-stages-${dateFrom}-${dateTo}.csv`}
-        />
-      ) : null}
-
-      {/* Synced wellness lanes (Steps, Resting HR, HRV — no duplicate sleep lane) */}
-      {lanesQuery.error && !sleepStagesQuery.error ? (
-        <QueryErrorSheet label="wellness trends" error={lanesQuery.error} />
-      ) : lanesQuery.isLoading && !nonSleepLanesData ? (
-        <Skeleton className="rounded-card h-[380px] w-full" />
-      ) : nonSleepLanesData ? (
-        <PlotCanvas
-          data={nonSleepLanesData}
-          layout="lanes"
-          title="Synced wellness lanes"
-          subtitle="Hover any day to inspect steps, resting heart rate, and HRV alongside sleep"
-          connectGroup={syncGroupId}
-          csvFilename={`cubby-health-lanes-${dateFrom}-${dateTo}.csv`}
-        />
-      ) : null}
-    </Stack>
+        {/* Synced wellness lanes (Steps, Resting HR, HRV — no duplicate sleep lane) */}
+        {lanesQuery.error && !sleepStagesQuery.error ? (
+          <QueryErrorSheet label="wellness trends" error={lanesQuery.error} />
+        ) : lanesQuery.isLoading && !nonSleepLanesData ? (
+          <Skeleton className="rounded-card h-[380px] w-full" />
+        ) : nonSleepLanesData ? (
+          <PlotCanvas
+            data={nonSleepLanesData}
+            layout="lanes"
+            title="Synced wellness lanes"
+            subtitle="Hover, drag or arrow through any day to read steps, resting heart rate, and HRV alongside sleep"
+            csvFilename={`cubby-health-lanes-${dateFrom}-${dateTo}.csv`}
+          />
+        ) : null}
+      </Stack>
+    </SeriesCursorProvider>
   );
 }

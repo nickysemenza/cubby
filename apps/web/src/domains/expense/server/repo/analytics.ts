@@ -72,11 +72,31 @@ const chargeJoin = alias(purchase, "chargeJoin");
 export async function expenseMonthlySummary(
   db: Database,
   filters: ExpenseFilters,
+  { daily = false }: { daily?: boolean } = {},
 ): Promise<ExpenseMonthlySummaryOut> {
   const read = await prepareExpenseDerivedRead(db, filters);
   const { where: whereClause } = read;
   const aggregate = read.aggregate;
   const datedWhereClause = and(whereClause, isNotNull(expense.date));
+  if (daily) {
+    // ROLLUP keeps monthly totals in the ledger's exact allocation arithmetic.
+    // The subtotal sorts before its days. Null-dated expenses are excluded above.
+    const rows = await read
+      .select({
+        month: MONTH_BUCKET,
+        date: sql<string | null>`${expense.date}::text`,
+        ...aggregate,
+      })
+      .where(datedWhereClause)
+      .groupBy(MONTH_BUCKET, sql`rollup(${expense.date})`)
+      .orderBy(MONTH_BUCKET, sql`${expense.date} nulls first`);
+    const months: ExpenseMonthlySummaryOut = [];
+    for (const { month, date, ...totals } of rows) {
+      if (date === null) months.push({ month, ...totals, daily: [] });
+      else months.at(-1)?.daily?.push({ date, ...totals });
+    }
+    return months;
+  }
   return await read
     .select({ month: MONTH_BUCKET, ...aggregate })
     .where(datedWhereClause)

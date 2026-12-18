@@ -1,4 +1,7 @@
-import type { dbMetricsRowSchema } from "@cubby/schemas/ai";
+import type {
+  dbMetricsBucketSchema,
+  dbMetricsRowSchema,
+} from "@cubby/schemas/ai";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import type { z } from "zod";
@@ -25,6 +28,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Section } from "~/ui/surfaces/section";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { DbLatencyChart } from "./db-latency-chart";
 
 type DbMetricRow = z.infer<typeof dbMetricsRowSchema>;
 
@@ -561,6 +566,7 @@ function DbMetricsTable({
 
 type LastGoodMetrics = {
   rows: readonly DbMetricRow[];
+  buckets?: readonly z.infer<typeof dbMetricsBucketSchema>[] | null;
   releasesAvailable: boolean;
   observedAt?: string;
   windowStart?: string;
@@ -581,6 +587,7 @@ export function DbMetrics({
     if (metrics.data?.rows) {
       setLastGood({
         rows: metrics.data.rows,
+        buckets: metrics.data.buckets,
         releasesAvailable: metrics.data.releasesAvailable ?? true,
         observedAt: metrics.data.observedAt,
         windowStart: metrics.data.windowStart,
@@ -592,6 +599,7 @@ export function DbMetrics({
   const currentSnapshot: LastGoodMetrics | null = metrics.data?.rows
     ? {
         rows: metrics.data.rows,
+        buckets: metrics.data.buckets,
         releasesAvailable: metrics.data.releasesAvailable ?? true,
         observedAt: metrics.data.observedAt,
         windowStart: metrics.data.windowStart,
@@ -602,6 +610,14 @@ export function DbMetrics({
   const refreshDegraded =
     currentSnapshot !== null &&
     (metrics.isError || (metrics.data !== undefined && !metrics.data.rows));
+  const hourlySnapshot = currentSnapshot ?? metrics.data;
+  const latencyChart = hourlySnapshot ? (
+    <DbLatencyChart
+      buckets={hourlySnapshot.buckets}
+      windowStart={hourlySnapshot.windowStart}
+      windowEnd={hourlySnapshot.windowEnd}
+    />
+  ) : null;
   const windowLabel =
     currentSnapshot?.windowStart && currentSnapshot?.windowEnd
       ? `Window ${formatInstant(currentSnapshot.windowStart, "dateShortTime")} → ${formatInstant(currentSnapshot.windowEnd, "dateShortTime")} PT`
@@ -635,13 +651,12 @@ export function DbMetrics({
             onRetry={() => void metrics.refetch()}
           />
         ) : !currentSnapshot ? (
-          <p className="text-sm text-muted-foreground">
-            Analytics Engine is unavailable.
-          </p>
-        ) : !currentSnapshot.rows.length ? (
-          <p className="text-sm text-muted-foreground">
-            No database operations recorded in the last 24 hours.
-          </p>
+          <Stack gap="xs">
+            <p className="text-sm text-muted-foreground">
+              Database route metrics are unavailable.
+            </p>
+            {latencyChart}
+          </Stack>
         ) : (
           <Stack gap="xs">
             {refreshDegraded ? (
@@ -668,13 +683,20 @@ export function DbMetrics({
                 route metrics remain current.
               </p>
             ) : null}
-            <DbMetricsTable
-              rows={currentSnapshot.rows}
-              observedAt={currentSnapshot.observedAt}
-              releasesAvailable={currentSnapshot.releasesAvailable}
-              selectedOp={selectedOp}
-              onSelectOp={onSelectOp}
-            />
+            {latencyChart}
+            {currentSnapshot.rows.length ? (
+              <DbMetricsTable
+                rows={currentSnapshot.rows}
+                observedAt={currentSnapshot.observedAt}
+                releasesAvailable={currentSnapshot.releasesAvailable}
+                selectedOp={selectedOp}
+                onSelectOp={onSelectOp}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No database route metrics recorded in this window.
+              </p>
+            )}
           </Stack>
         )}
       </Section>
