@@ -341,6 +341,79 @@ describe("NeedsYouCard bands", () => {
       screen.queryByTestId("needs-you-suggested-drop"),
     ).not.toBeInTheDocument();
   });
+
+  it("exposes all candidate groups and Keep all distinct actions on grouped duplicate-settlement cards", () => {
+    const onAnswer = vi.fn();
+    const grouped: NeedsYouQuestionWire = needsYouQuestionWireSchema.parse({
+      ...base,
+      clusterKey:
+        "settlement:order-duplicates:00000000-0000-4000-8000-000000000001",
+      clusterCount: 1,
+      kind: "duplicate_or_conflict",
+      prompt: "Synthetic order has competing candidate bank lumps.",
+      primaryRef: { entity: "purchase", id: "PUR-AA22", label: "Order" },
+      secondaryRef: null,
+      candidateRefs: [
+        { entity: "purchase", id: "PUR-BB22", label: "Lump A" },
+        { entity: "purchase", id: "PUR-BB23", label: "Lump B" },
+      ],
+      actions: [
+        {
+          id: "receipt",
+          kind: "upload_evidence",
+          label: "Retrieve final receipt",
+          standing: false,
+        },
+        {
+          id: "reconcile:a",
+          kind: "merge_same",
+          label: "Reconcile with PUR-BB22",
+          standing: false,
+        },
+        {
+          id: "reconcile:b",
+          kind: "merge_same",
+          label: "Reconcile with PUR-BB23",
+          standing: false,
+        },
+        {
+          id: "distinct:a",
+          kind: "keep_distinct",
+          label: "Keep PUR-BB22 distinct",
+          standing: false,
+        },
+        {
+          id: "distinct:all",
+          kind: "keep_distinct",
+          label: "Keep all distinct",
+          standing: false,
+        },
+      ],
+    });
+
+    render(
+      <NeedsYouCard item={grouped} showClusterReview onAnswer={onAnswer} />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Retrieve final receipt" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: /Reconcile with/u }),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", { name: /Keep .* distinct/u }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Keep all distinct" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep all distinct" }));
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "distinct:all" }),
+    );
+  });
 });
 
 describe("inlineActions", () => {

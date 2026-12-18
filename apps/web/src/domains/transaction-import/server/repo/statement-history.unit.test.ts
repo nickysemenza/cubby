@@ -2,6 +2,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ReconcileBankTransactionResult } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
+import { promotableStatementOwner } from "~/domains/transaction-import/server/repo/source-observation-state";
 import {
   applyHistoryHeads,
   emptyBookingTally,
@@ -341,5 +342,24 @@ describe("reevaluateAssumedBooking", () => {
         sourceCategory: "Transfer",
       }),
     ).toEqual({ action: "keep" });
+  });
+});
+
+describe("promotableStatementOwner", () => {
+  const dialect = new PgDialect();
+
+  it("matches open, ready booked occurrences with a posted head for effective-movement verification", () => {
+    const query = dialect.sqlToQuery(promotableStatementOwner);
+    expect(query.sql).toContain('o."acceptedTransactionId" IS NOT NULL');
+    expect(query.sql).toContain('r."providerStatus" = $3');
+    expect(query.sql).toContain('FROM "FinancialTransaction" ft');
+    expect(query.sql).toContain("ft.status IN (");
+    expect(query.sql).toContain("'expected'");
+    expect(query.sql).toContain("'observed'");
+    expect(query.sql).toContain("'pending'");
+    expect(query.sql).not.toContain(
+      'ft."amountMinor" = -r."providerAmountMinor"',
+    );
+    expect(query.params).toEqual(["open", "ready", "posted"]);
   });
 });

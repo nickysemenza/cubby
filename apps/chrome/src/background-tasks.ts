@@ -67,6 +67,7 @@ import {
 import {
   displayDomain,
   hostOf,
+  orderLinkDomain,
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
@@ -1010,8 +1011,9 @@ async function openGuardedBackgroundTab(options: {
 async function readReadyBundle(
   tabId: number,
   maxExtraWaitMs = 6_000,
-  sectionHint?: string | null,
-  documentId?: string,
+  sectionHint: string | null,
+  documentId: string | undefined,
+  orderLinkDomain?: string,
 ): Promise<PageBundle | null> {
   const startedAt = Date.now();
   let bundle = await readBundle(
@@ -1019,6 +1021,7 @@ async function readReadyBundle(
     "evidence",
     sectionHint,
     documentId,
+    orderLinkDomain,
   ).catch(() => null);
   if (!bundle) return null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1048,6 +1051,7 @@ async function readReadyBundle(
       "evidence",
       sectionHint,
       documentId,
+      orderLinkDomain,
     ).catch(() => null);
     if (!next) break;
     bundle = next;
@@ -1531,8 +1535,9 @@ function canonicalAgentHref(
   rawHref: string,
   pageUrl: string,
   extraDenied: readonly string[],
+  orderId?: string,
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied, "observed"))
+  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied, "observed", orderId))
     return null;
   return verifiedPageUrl(rawHref);
 }
@@ -1556,6 +1561,9 @@ export function agentLinksFromBundle(
       link.href,
       bundle.pageUrl,
       extraDenied,
+      bundle.orderRows.find(
+        (row) => !row.conflictingDetail && row.detailUrl === link.href,
+      )?.orderId,
     );
     if (!cleanHref || seen.has(cleanHref)) continue;
     seen.add(cleanHref);
@@ -1722,7 +1730,12 @@ function pairVisibleOrderLinks(
   const candidates: { orderId: string; cleanHref: string }[] = [];
   const orderIdsByHref = new Map<string, Set<string>>();
   for (const row of inspection.visibleOrders) {
-    const cleanHref = canonicalAgentHref(row.detailUrl, pageUrl, extraDenied);
+    const cleanHref = canonicalAgentHref(
+      row.detailUrl,
+      pageUrl,
+      extraDenied,
+      row.orderId,
+    );
     if (!cleanHref || isDenied(cleanHref, postState)) continue;
     const orderId = row.orderId;
     const normKey = orderKey(orderId);
@@ -1906,6 +1919,7 @@ async function observeAgentPage(
       BROWSER_TARGET === "safari" ? 3_500 : 5_000,
       command.kind === "reread" ? command.sectionHint : null,
       guarded.documentId ?? observed?.documentId,
+      orderLinkDomain(command.url),
     );
     if (!bundle) {
       return await reportAgentCommandResult(
@@ -3078,7 +3092,7 @@ function evidencePoll(
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requested?: Extract<WorkerRequest, { type: "check-now" }>,
-  poll: "normal" | "continuation" = "normal",
+  poll: "normal" | "interactive" | "continuation" = "normal",
 ): Promise<number> {
   const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
   if (history && resumeParcel) return 0;
@@ -3097,9 +3111,12 @@ export async function runAgentCommands(
   if (!grantId || (requestedGrant && requestedGrant !== grantId)) return 0;
 
   const lastKey = "lastTracking:" + grantId;
-  const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
   const discoveryDue =
-    requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
+    poll === "normal" &&
+    (requestedGrant === grantId ||
+      Date.now() -
+        Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0) >=
+        15 * 60_000);
   let pendingHistory = false;
   let reported = 0;
   let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
@@ -3277,12 +3294,14 @@ let burstUntil = 0;
  * the MV3 worker suspends).
  */
 export function wakeAgentCommandsBurst(durationMs = 90_000) {
-  scheduleAgentBurst(durationMs, "normal");
+  // A Pi wake needs only commands. Leave account and parcel discovery to
+  // normal polls so slow site permission checks cannot delay the first read.
+  scheduleAgentBurst(durationMs, "interactive");
 }
 
 function scheduleAgentBurst(
   durationMs: number,
-  poll: "normal" | "continuation",
+  poll: "interactive" | "continuation",
 ) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {

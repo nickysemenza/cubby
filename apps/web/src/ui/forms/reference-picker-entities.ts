@@ -6,10 +6,13 @@ import type { PickerEntity } from "./combobox-types";
  * module: entity display reads it without importing the picker search stack.
  */
 const referencePickerEntities = new Set<PickerEntity>([
+  "artist",
   "cookbook",
   "device",
   "ingredient",
   "location",
+  "outing",
+  "place",
   "product",
   "productCategory",
   "spendingCategory",

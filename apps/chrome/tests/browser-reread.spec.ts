@@ -1,7 +1,7 @@
 import { connect, fireAlarm, launch } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
-import { compactPageBundle } from "../src/compact-bundle.ts";
+import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 
 test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
   page,
@@ -675,4 +675,419 @@ test("local diagnostics explain excluded navigation without exposing destination
     unranked: 1,
     selected: 1,
   });
+});
+
+test("local diagnostics count exact printed order references without restoring rejected links", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <p>Order #SYN-1001</p><p>Order #SYN-1002</p>
+    <a href="/orders/SYN-1001">View details</a>
+    <a href="https://detail.fixture.test/detail?id=SYN-1002">Other host</a>
+    <a href="/detail?private=SYN-1002">Private query</a>
+    <a href="/orders/SYN-1002" onclick="return false">Scripted</a>
+    <a href="https://other.test/orders/SYN-1002-3">Different order</a>
+    <a href="https://other.test/orders/SYN-1002" hidden>Hidden</a>
+    </main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/history");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(debug.links).toEqual(ordinary.links);
+  expect(ordinary).not.toHaveProperty("navigationDiagnostics");
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({ scope: 1 });
+  expect(debug.navigationDiagnostics?.orderReferences).toEqual({
+    printed: 2,
+    selected: 1,
+    otherOrigin: 1,
+    changedQuery: 1,
+    excluded: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
+    /SYN|fixture|private/u,
+  );
+});
+
+test("a commanded read pairs sibling order details while refusing untrusted and unscoped siblings", async () => {
+  const harness = await launch("consented");
+  const { context, mock } = harness;
+  const host = "www.store.example";
+  const url = `https://${host}/history`;
+  const firstDetail =
+    "https://orders.store.example/ord/show?orderId=SYN-1001&purchaseOrderId=123-456";
+  const secondDetail =
+    "https://orders.store.example/ord/show?orderId=SYN-1002&purchaseOrderId=789-012";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title><main>
+      <h1>Order history</h1><p>Orders placed</p>
+      <article>Order #SYN-1001 <a href="${firstDetail.replace("&", "&amp;")}">View order details</a></article>
+      <article>Order #SYN-1002 <a href="${secondDetail.replace("&", "&amp;")}">View order details</a></article>
+      <article>Order #SYN-1003 <a href="https://orders.other.example/ord/show?orderId=SYN-1003&amp;purchaseOrderId=345-678">View order details</a></article>
+      <article>Order #SYN-1004 <a href="https://orders.store.example/ord/show?orderId=SYN-9999&amp;purchaseOrderId=456-789">View order details</a></article>
+      <article>Order #SYN-1005 <a href="https://orders.store.example/ord/show?orderId=SYN-1005&amp;purchaseOrderId=567-890" onclick="return false">View order details</a></article>
+      <article>Order #SYN-1006 <a href="https://orders.store.example/ord/show?orderId=SYN-1006&amp;purchaseOrderId=678-901&amp;token=private">View order details</a></article>
+      <article>Order #SYN-1007 <a href="https://orders.store.example/ord/show?orderId=SYN-1007&amp;orderId=SYN-1008">View order details</a></article>
+      <a href="https://orders.store.example/orders">All orders</a>
+    </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.links.map((link) => link.href)).toEqual([
+      firstDetail,
+      secondDetail,
+    ]);
+    expect(result.observation.visibleOrders).toEqual([
+      { orderId: "SYN-1001", linkRef: "l1" },
+      { orderId: "SYN-1002", linkRef: "l2" },
+    ]);
+
+    const tab = await context.newPage();
+    await tab.goto(url);
+    const unscoped = await tab.evaluate(compactPageBundle, {
+      text: 4000,
+      recipeHtml: 0,
+      mode: "evidence" as const,
+      jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+    });
+    expect(unscoped.links).toEqual([]);
+    expect(unscoped.orderRows).toEqual([]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("repeated identical attributes do not delay a ready page or fake hydration", async ({
+  page,
+}) => {
+  await page.setContent(
+    '<main class="ready">' + "Synthetic details ".repeat(10) + "</main>",
+  );
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    setInterval(() => main.setAttribute("class", "ready"), 20);
+  });
+  const options = { quietMs: 120, maxWaitMs: 900 };
+  expect(await page.evaluate(waitForStableDom, options)).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: false,
+  });
+  expect(
+    await page.evaluate(waitForStableDom, {
+      ...options,
+      waitForMutation: true,
+    }),
+  ).toMatchObject({
+    settled: false,
+    ready: true,
+    mutated: false,
+  });
+});
+
+test("a labelled overlay pairs the order link with visible text only", async ({
+  page,
+}) => {
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><article><h2 id="product">Synthetic kettle</h2>
+      <p>Order number: SYN-1001</p>
+      <a style="display:block;height:30px" aria-labelledby="product" href="https://order.store.example/ord/show?orderId=SYN-1001&amp;purchaseOrderId=123-456"></a></article>
+      <article><h2 hidden id="private">Secret</h2>
+      <p>Order number: SYN-1002</p>
+      <a style="display:block;height:30px" aria-labelledby="private" href="https://order.store.example/ord/show?orderId=SYN-1002"></a></article>
+      <article><p id="action">Cancel order</p><p>Order number: SYN-1003</p>
+      <a style="display:block;height:30px" aria-labelledby="action" href="https://order.store.example/ord/show?orderId=SYN-1003"></a></article></main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const bundle = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.links.map((link) => link.text)).toEqual(["Synthetic kettle"]);
+  expect(bundle.navigationDiagnostics?.orderReferences?.selected).toBe(1);
+});
+
+test("a crowded authorized history keeps all 25 paired sibling details alongside menu and pagination", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "www.store.example";
+  const url = `https://${host}/history`;
+  const menuHrefs = Array.from(
+    "abcdefghij",
+    (key) => `https://${host}/department/${key}`,
+  );
+  const pageHrefs = Array.from(
+    { length: 10 },
+    (_, i) => `https://${host}/history?page=${i + 2}`,
+  );
+  const orders = Array.from({ length: 25 }, (_, i) => {
+    const orderId = `SYN-${1001 + i}`;
+    const purchaseOrderId = `${200 + i}-${500 + i}`;
+    return {
+      orderId,
+      href: `https://orders.store.example/ord/show?orderId=${orderId}&purchaseOrderId=${purchaseOrderId}`,
+    };
+  });
+  const unrelatedLinks = Array.from(
+    { length: 15 },
+    (_, i) => `<a href="/catalog/item-${i + 1}">Featured item ${i + 1}</a>`,
+  ).join("");
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title>
+      <nav aria-label="Departments">${menuHrefs
+        .map(
+          (href, i) =>
+            `<a href="${new URL(href).pathname}">Category ${i + 1}</a>`,
+        )
+        .join("")}</nav>
+      <main>
+        <h1>Order history</h1>
+        <p>Orders placed</p>
+        <section aria-label="Featured">${unrelatedLinks}</section>
+        ${orders
+          .map(
+            ({ orderId, href }) =>
+              `<article>Order #${orderId} <a href="${href.replace("&", "&amp;")}">View order details</a></article>`,
+          )
+          .join("")}
+      </main>
+      <nav aria-label="Pages">${pageHrefs
+        .map(
+          (href, i) =>
+            `<a href="${new URL(href).pathname}${new URL(href).search}"${i === 0 ? ' rel="next"' : ""}>Page ${i + 2}</a>`,
+        )
+        .join("")}</nav>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const links = result.observation.links;
+    const hrefs = links.map((link) => link.href);
+    const refByHref = new Map(links.map((link) => [link.href, link.ref]));
+
+    expect(links.length).toBeLessThanOrEqual(40);
+    expect(hrefs).toEqual(
+      expect.arrayContaining(orders.map((order) => order.href)),
+    );
+    expect(result.observation.visibleOrders).toEqual(
+      orders.map(({ orderId, href }) => ({
+        orderId,
+        linkRef: refByHref.get(href),
+      })),
+    );
+    expect(
+      hrefs.filter((href) => menuHrefs.includes(href)).length,
+    ).toBeGreaterThan(0);
+    expect(hrefs).toContain(pageHrefs[0]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("diagnostics separate unmatched sibling links without disclosing order IDs", async ({
+  page,
+}) => {
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <article>Order #SYN-1001 <a href="https://order.store.example/show?id=SYN-1001">Details</a></article>
+    <article>Order #SYN-1002 <a href="https://order.store.example/show?orderId=SYN-1003">Details</a></article>
+    <article>Order #SYN-1003 <a href="https://order.store.example/show?orderId=SYN-1003">Track parcel</a></article>
+    <p>Order #SYN-1004</p><a href="https://order.store.example/show?orderId=SYN-1004">Details</a>
+    </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({
+    query: 1,
+    mismatch: 1,
+    action: 1,
+    noLabel: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
+    /SYN|store|show/u,
+  );
+  expect(debug.links).toEqual([]);
+  expect(ordinary.links).toEqual(debug.links);
+  expect(ordinary.orderRows).toEqual([]);
+  expect(ordinary.navigationDiagnostics).toBeUndefined();
+});
+
+test("deep order cards require one visible printed number before the list boundary", async ({
+  page,
+}) => {
+  const link = (id: string) =>
+    `<a href="https://orders.store.example/ord/show?orderId=${id}&amp;purchaseOrderId=123-456">Details</a>`;
+  const nested = (id: string) =>
+    "<div>".repeat(14) + link(id) + "</div>".repeat(14);
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+   <article><p>Order number: SYN-1001</p>${nested("SYN-1001")}</article>
+   <article><p>Order number: SYN-1002</p><p>Order number: SYN-1003</p>${nested("SYN-1002")}</article>
+   <article><p data-private>Order number: SYN-1004</p>${nested("SYN-1004")}</article>
+   <article><p>Order number: SYN-1005</p>${nested("SYN-1006")}</article>
+   <p>Order number: SYN-1007</p>${nested("SYN-1007")}
+  </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const result = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(result.orderRows.map((row) => row.orderId)).toEqual(["SYN-1001"]);
+  expect(result.links.map((link) => link.href)).toEqual([
+    result.orderRows[0]?.detailUrl,
+  ]);
+  expect(result.navigationDiagnostics?.unpaired).toMatchObject({
+    multipleIds: 1,
+    noLabel: 1,
+  });
+});
+
+test("order card spacing distinguishes layout cells from inline number fragments", async ({
+  page,
+}) => {
+  const card = (display: string, id: string) =>
+    `<article><div style="display:${display}"><span>Total $12.34</span><span>Order number: SYN-<b>${id}</b></span></div><a href="https://orders.store.example/ord/show?orderId=SYN-${id}">Details</a></article>`;
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>${card("flex", "1011")}${card("grid", "1012")}${card("inline", "1013")}</main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const result = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(result.orderRows.map((row) => row.orderId)).toEqual([
+    "SYN-1011",
+    "SYN-1012",
+  ]);
+});
+
+test("order cards respect block labels and diagnose unpaired numbers without exposing them", async ({
+  page,
+}) => {
+  const link = (id: string, extra = "") =>
+    `<a href="https://orders.store.example/ord/show?orderId=${id}${extra}">Details</a>`;
+  await page.route("https://www.store.example/orders", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+      <article><span>Total $12.34</span><span style="display:block">Order number: SYN-<b>1014</b></span>${link("SYN-1014")}</article>
+      <article><span style="display:inline-block">Total $12.34</span><span>Order number: SYN-1015</span>${link("SYN-1015")}</article>
+      <article><span>Total $12.34</span><span>Order number: SYN-1016</span>${link("SYN-1016")}</article>
+      <article>SYN-1017 ${link("SYN-1017")}</article>
+      <article>${link("SYN-1018", "&amp;purchaseOrderId=SYN-1019")}</article>
+      <article>Order number: SYN-1016</article>
+      <article>Order number: SYN-1017</article>
+      <article>Order number: SYN-1019</article>
+      <article>Delivered #SYN-1020 ${link("SYN-1020")}</article>
+      <article>Order number: SYN-1020</article>
+      </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/orders");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(ordinary.orderRows.map((row) => row.orderId)).toEqual([
+    "SYN-1014",
+    "SYN-1015",
+  ]);
+  expect(debug.orderRows).toEqual(ordinary.orderRows);
+  expect(debug.links).toEqual(ordinary.links);
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({
+    joinedLabel: 1,
+    numberWithoutLabel: 1,
+    alternateReference: 1,
+    hashOnly: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toContain("SYN-");
 });

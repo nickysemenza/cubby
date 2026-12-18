@@ -360,6 +360,7 @@ export function filterWindowDedupCandidates<
  */
 export function planAcceptedTransactionRefresh(input: {
   acceptedTx: {
+    amount: bigint;
     kind: FinancialTransactionKind;
     proofTier: FinancialTransactionProofTier;
     status: FinancialTransactionStatus;
@@ -375,6 +376,7 @@ export function planAcceptedTransactionRefresh(input: {
     merchant: string | null;
     sourceCategory: string | null;
   };
+  effectiveAmount: bigint;
   observationDescription: string;
   dateKind: StatementDateKind;
   decisions: readonly BankDecisionRecord[];
@@ -390,21 +392,30 @@ export function planAcceptedTransactionRefresh(input: {
     sourceCategory: string | null;
   };
   promotedToPosted: boolean;
+  amountMismatch: boolean;
 } {
-  const { acceptedTx, record, observationDescription, dateKind, decisions } =
-    input;
-  const nextStatus = promoteBankStatus(
-    acceptedTx.status,
-    record.providerStatus,
-  );
-  const nextPostedDate = resolveBankPostedDate({
-    currentStatus: acceptedTx.status,
-    incomingStatus: record.providerStatus,
-    currentPostedDate: acceptedTx.postedDate,
-    incomingPostedDate: dateKind === "posted" ? record.statementDate : null,
-  });
+  const {
+    acceptedTx,
+    record,
+    effectiveAmount,
+    observationDescription,
+    dateKind,
+    decisions,
+  } = input;
+  const amountMismatch = effectiveAmount !== acceptedTx.amount;
+  const nextStatus = amountMismatch
+    ? acceptedTx.status
+    : promoteBankStatus(acceptedTx.status, record.providerStatus);
+  const nextPostedDate = amountMismatch
+    ? acceptedTx.postedDate
+    : resolveBankPostedDate({
+        currentStatus: acceptedTx.status,
+        incomingStatus: record.providerStatus,
+        currentPostedDate: acceptedTx.postedDate,
+        incomingPostedDate: dateKind === "posted" ? record.statementDate : null,
+      });
   const nextTransactionDate =
-    dateKind === "transaction"
+    !amountMismatch && dateKind === "transaction"
       ? record.statementDate
       : acceptedTx.transactionDate;
   const kindDecision = latestDecision(decisions, "assignment", "kind");
@@ -433,7 +444,11 @@ export function planAcceptedTransactionRefresh(input: {
       sourceCategory:
         acceptedTx.sourceCategory ?? record.sourceCategory ?? null,
     },
-    promotedToPosted: acceptedTx.status !== "posted" && nextStatus === "posted",
+    promotedToPosted:
+      !amountMismatch &&
+      acceptedTx.status !== "posted" &&
+      nextStatus === "posted",
+    amountMismatch,
   };
 }
 

@@ -611,9 +611,9 @@ mod tests {
             2.0,
             None,
         );
-        assert!(matches!(
+        std::assert_matches!(
             scaled,
             MeasureEstimateRecord::Complete { lower, upper: None, .. } if (lower - 200.0).abs() < 1e-9
-        ));
+        );
     }
 }

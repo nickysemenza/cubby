@@ -1,4 +1,8 @@
 import {
+  MARKETPLACE_DOMAINS,
+  SHARED_COMMERCE_PLATFORM_DOMAINS,
+} from "@cubby/schemas/values/browser-domains";
+import {
   decodedForms,
   unsafeLinkWord,
 } from "@cubby/schemas/values/safe-page-url";
@@ -197,6 +201,18 @@ function sameStore(left: string, right: string): boolean {
   return a !== null && a === storeSite(right);
 }
 
+/** A platform hosting unrelated shops cannot stand in for a store.
+ * Marketplace order history can belong to the platform itself. */
+export function orderLinkDomain(page: string): string | undefined {
+  const domain = displayDomain(page);
+  if (SHARED_COMMERCE_PLATFORM_DOMAINS.some((host) => host === domain))
+    return undefined;
+  return storeSite(domain) ||
+    MARKETPLACE_DOMAINS.some((host) => host === domain)
+    ? domain
+    : undefined;
+}
+
 /** Query keys that carry a session, signature or contact detail. */
 const SECRET_QUERY_KEY =
   /^(?:token|sig|signature|auth|key|secret|password|session|email|code)$|token|signature|secret|password|session/iu;
@@ -204,7 +220,7 @@ const EMAIL = /[^\s@/?&=]+@[^\s@/?&=]+\.[a-z]{2,}/iu;
 
 /**
  * Whether `rawUrl` is a safe order detail link to open from the order list
- * at `listUrl`: HTTPS in the store scope (exact origin for observed links),
+ * at `listUrl`: HTTPS in the store scope (exact origin for ordinary observed links),
  * with no credentials or denied URLs. Check the path, query keys and
  * values for actions, sign-in, secrets and email addresses. Decode up to
  * twice and reject malformed or still-encoded escapes.
@@ -214,10 +230,17 @@ export function safeOrderDetailUrl(
   listUrl: string,
   extraDenied: readonly string[] = [],
   scope: "store" | "observed" = "store",
+  printedOrderId?: string,
 ): boolean {
   if (!URL.canParse(rawUrl) || !URL.canParse(listUrl)) return false;
   const url = new URL(rawUrl);
   const list = new URL(listUrl);
+  const domain = orderLinkDomain(listUrl);
+  const pairedDetail =
+    printedOrderId &&
+    domain &&
+    url.hostname.endsWith("." + domain) &&
+    url.searchParams.get("orderId") === printedOrderId;
   if (
     url.protocol !== "https:" ||
     list.protocol !== "https:" ||
@@ -225,10 +248,10 @@ export function safeOrderDetailUrl(
     url.password ||
     url.port ||
     isDeniedUrl(url.href, extraDenied) ||
-    // The reader selects exact-origin anchors. A marketplace root has no
-    // tenant scope and must never grant access to sibling storefronts.
+    // Only a paired order reference from a commanded read may cross hosts.
+    // This never extends the store scope for unattended checks.
     (scope === "observed"
-      ? url.origin !== list.origin ||
+      ? (url.origin !== list.origin && !pairedDetail) ||
         (storeSite(url.hostname) === null &&
           !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
       : !sameStore(url.hostname, list.hostname))

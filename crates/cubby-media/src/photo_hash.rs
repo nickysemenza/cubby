@@ -39,32 +39,30 @@ static COSINE_TABLE: LazyLock<[[f64; SAMPLE_SIZE]; DCT_SIZE]> = LazyLock::new(||
 /// (`4096` bytes, already composited over white by the caller).
 /// Returns `None` if `rgba.len() != 32 * 32 * 4`.
 pub fn perceptual_hash_rgba32(rgba: &[u8]) -> Option<u64> {
-    if rgba.len() != SAMPLE_SIZE * SAMPLE_SIZE * 4 {
+    let (pixels, rem) = rgba.as_chunks::<4>();
+    if !rem.is_empty() {
         return None;
     }
+    let pixels: &[[u8; 4]; SAMPLE_SIZE * SAMPLE_SIZE] = pixels.as_array()?;
     let cos = &*COSINE_TABLE;
 
     let mut gray = [0.0_f64; SAMPLE_SIZE * SAMPLE_SIZE];
-    for (idx, cell) in gray.iter_mut().enumerate() {
-        let px = idx * 4;
-        *cell = 0.299 * f64::from(rgba[px])
-            + 0.587 * f64::from(rgba[px + 1])
-            + 0.114 * f64::from(rgba[px + 2]);
+    for (cell, &[r, g, b, _]) in gray.iter_mut().zip(pixels) {
+        *cell = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
     }
 
     // Preserve the exact rev-1 4-loop summation order (`gray * cos[u][x] * cos[v][y]`)
     // so near-zero coefficients on flat/step/symmetric images hash bit-for-bit identically.
+    let (gray_rows, _) = gray.as_chunks::<SAMPLE_SIZE>();
     let mut coefficients = [0.0_f64; DCT_SIZE * DCT_SIZE];
     for v in 0..DCT_SIZE {
         let cos_v = &cos[v];
         for u in 0..DCT_SIZE {
             let cos_u = &cos[u];
             let mut sum = 0.0_f64;
-            for y in 0..SAMPLE_SIZE {
-                let row = &gray[y * SAMPLE_SIZE..(y + 1) * SAMPLE_SIZE];
-                let cv = cos_v[y];
-                for x in 0..SAMPLE_SIZE {
-                    sum += row[x] * cos_u[x] * cv;
+            for (row, &cv) in gray_rows.iter().zip(cos_v) {
+                for (&px, &cu) in row.iter().zip(cos_u) {
+                    sum += px * cu * cv;
                 }
             }
             coefficients[v * DCT_SIZE + u] = sum;

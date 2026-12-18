@@ -116,7 +116,30 @@ type BundleReadiness = {
 export type BundleReadMode = "probe" | "context" | "evidence";
 
 /** Local inspection only. Never retain discarded URLs or labels. */
+type OrderReferenceCounts = {
+  printed: number;
+  selected: number;
+  otherOrigin: number;
+  changedQuery: number;
+  excluded: number;
+};
+type PairingStop =
+  | "scope"
+  | "query"
+  | "interaction"
+  | "unsafe"
+  | "action"
+  | "noLabel"
+  | "joinedLabel"
+  | "numberWithoutLabel"
+  | "alternateReference"
+  | "hashOnly"
+  | "multipleIds"
+  | "mismatch"
+  | "unselectedRow";
 export type NavigationDiagnostics = {
+  unpaired?: Partial<Record<PairingStop, number>>;
+  orderReferences?: OrderReferenceCounts;
   anchors: number;
   hidden: number;
   action: number;
@@ -184,6 +207,8 @@ export type PageBundle = {
 
 export function compactPageBundle(limits: {
   diagnostics?: boolean;
+  /** Normalized host of a leased read. Absent for passive captures. */
+  orderLinkDomain?: string;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -260,6 +285,13 @@ export function compactPageBundle(limits: {
           "id",
           "v",
         ]);
+        if (
+          limits.orderLinkDomain &&
+          url.searchParams.size === 2 &&
+          url.searchParams.has("orderId") &&
+          url.searchParams.has("purchaseOrderId")
+        )
+          ALLOWLIST.add("purchaseOrderId");
         const kept = new URLSearchParams();
         const rawQuery = url.search.startsWith("?") ? url.search.slice(1) : "";
         if (rawQuery) {
@@ -618,6 +650,27 @@ export function compactPageBundle(limits: {
       display === "table-row"
     );
   };
+  // Adjacent cells can print a price immediately before an order label.
+  // Separate the cells, keeping inline fragments within a cell together.
+  const separateCells = (
+    previous: Element | null,
+    parent: Element,
+    chunk: string,
+  ) => {
+    if (!previous || previous === parent) return false;
+    let common: Element | null = parent;
+    while (common && !common.contains(previous)) common = common.parentElement;
+    if (isSeparatedContainer(common)) return true;
+    // A styled span can start a new line. Only add this boundary before
+    // a label, never inside a number where it could admit a shorter ID.
+    return (
+      previous.parentElement === parent.parentElement &&
+      /^\s*(?:order|confirmation)\b/iu.test(chunk) &&
+      [previous, parent].some((el) =>
+        /^(?:inline-)?(?:block|flex|grid)$/u.test(getComputedStyle(el).display),
+      )
+    );
+  };
   const walkText = (
     root: Element,
     allowCollapsed = false,
@@ -636,6 +689,8 @@ export function compactPageBundle(limits: {
       if (
         text &&
         (block !== lastBlock ||
+          (accept === navigationVisible &&
+            separateCells(previous, parent, chunk)) ||
           (root.matches("a") &&
             previous !== parent &&
             (isSeparatedContainer(block) ||
@@ -892,6 +947,67 @@ export function compactPageBundle(limits: {
         selected: 0,
       }
     : undefined;
+  // Diagnostics only. Compare the final compact text with the original
+  // destinations in this document. Never return a rejected link or its ID.
+  const dispositions = counts
+    ? new Map<Element, Exclude<keyof OrderReferenceCounts, "printed">>()
+    : undefined;
+  const pairingStops = counts ? new WeakMap<Element, PairingStop>() : undefined;
+  const countOrderReferences = (text: string) => {
+    if (!counts || !dispositions) return;
+    const ids = new Set(labeledOrderIds(text).map((id) => id.toUpperCase()));
+    if (!ids.size) return;
+    const refs = {
+      printed: ids.size,
+      selected: 0,
+      otherOrigin: 0,
+      changedQuery: 0,
+      excluded: 0,
+    };
+    for (const [anchor, reason] of dispositions) {
+      const raw = anchor.getAttribute("href");
+      if (!raw || raw.length > 2000) continue;
+      const url = URL.parse(raw, document.baseURI);
+      if (url?.protocol !== "https:" || url.username || url.password) continue;
+      const matches = (value: string) => ids.has(value.toUpperCase());
+      if (
+        url.pathname.split("/").some(matches) ||
+        [...url.searchParams.values()].some(matches)
+      ) {
+        refs[reason]++;
+        const primary = url.searchParams.get("orderId");
+        const stop = pairingStops?.get(anchor);
+        if (stop && reason === "otherOrigin") {
+          counts.unpaired ??= {};
+          const unpaired = counts.unpaired;
+          const alternate = url.searchParams.get("purchaseOrderId");
+          const reasonKey =
+            stop === "noLabel" &&
+            primary &&
+            !matches(primary) &&
+            alternate &&
+            matches(alternate)
+              ? "alternateReference"
+              : stop;
+          unpaired[reasonKey] = (unpaired[reasonKey] ?? 0) + 1;
+        }
+      }
+    }
+    counts.orderReferences = refs;
+  };
+  // An overlay anchor can take its accessible name from a visible heading
+  // beside it. Resolve the complete label before checking for action words.
+  const referencedLabel = (anchor: HTMLAnchorElement) => {
+    const ids = anchor.getAttribute("aria-labelledby")?.trim();
+    if (!ids) return "";
+    const parts = [];
+    for (const id of ids.split(/\s+/u)) {
+      const node = document.getElementById(id);
+      if (!node || !navigationVisible(node)) return "";
+      parts.push(walkText(node, false, navigationVisible));
+    }
+    return clean(parts.join(" "));
+  };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -899,8 +1015,18 @@ export function compactPageBundle(limits: {
     const menus = new Map<Element, BundleLink[]>();
     const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
+    const details = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
     const here = safeUrl(location.href);
+    const atCapacity = (
+      anchor: HTMLAnchorElement,
+      room: boolean,
+      next: boolean,
+    ) =>
+      links.size >= 50 &&
+      !room &&
+      (pages.size >= 10 || (!next && !anchor.search)) &&
+      !pairedDetails.has(anchor.href);
     const navigationCandidate = (anchor: HTMLAnchorElement) => {
       if (!navigationVisible(anchor)) return "hidden";
       if (
@@ -913,15 +1039,19 @@ export function compactPageBundle(limits: {
       const href = safeUrl(rawHref);
       if (!href || href.length > 2000) return "unsafeUrl";
       const parsed = new URL(href);
-      if (parsed.origin !== location.origin) return "otherOrigin";
+      if (parsed.origin !== location.origin && !pairedDetails.has(href))
+        return "otherOrigin";
       if (lostNonTrackingQueryParam(rawHref, href)) return "changedQuery";
       if (href === here) return "currentPage";
       if (navigation.has(href)) return "unranked";
       const path = linkPath(parsed);
       if (!path) return "unsafeUrl";
       const printed = clean(walkText(anchor, false, navigationVisible));
-      if (LINK_ACTION.test(printed)) return "action";
-      return { href, parsed, path, printed };
+      const referenced =
+        parsed.origin === location.origin ? "" : referencedLabel(anchor);
+      if (LINK_ACTION.test(printed) || LINK_ACTION.test(referenced))
+        return "action";
+      return { href, parsed, path, printed: printed || referenced };
     };
 
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
@@ -945,13 +1075,19 @@ export function compactPageBundle(limits: {
       );
       const group = menu && menus.get(menu);
       const room = menu && (group ? group.length < 10 : menus.size < 10);
-      if (
-        links.size >= 50 &&
-        !room &&
-        (pages.size >= 10 || (!next && !anchor.search))
-      )
+      if (atCapacity(anchor, Boolean(room), next)) {
+        if (dispositions && navigationVisible(anchor))
+          dispositions.set(anchor, "excluded");
         continue;
+      }
       const candidate = navigationCandidate(anchor);
+      if (dispositions && candidate !== "hidden")
+        dispositions.set(
+          anchor,
+          candidate === "otherOrigin" || candidate === "changedQuery"
+            ? candidate
+            : "excluded",
+        );
       if (typeof candidate === "string") {
         if (counts && candidate !== "unranked") counts[candidate]++;
         continue;
@@ -965,6 +1101,13 @@ export function compactPageBundle(limits: {
       );
       const link: BundleLink = { href, text };
       sources.set(link, anchor);
+      if (pairedDetails.has(href) && text && !anchor.closest(SITE_CHROME)) {
+        if (product && parsed.origin === location.origin) link.product = true;
+        details.set(href, link);
+        links.delete(href);
+        navigation.add(href);
+        continue;
+      }
 
       if (
         text &&
@@ -991,19 +1134,43 @@ export function compactPageBundle(limits: {
         links.set(href, link);
       }
     }
-    const menuLinks: BundleLink[] = [];
-    for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
-      for (const entries of menus.values()) {
-        const entry = entries[row];
-        if (entry) menuLinks.push(entry);
-        if (menuLinks.length === 10) break;
+    const rankNavigation = () => {
+      const menuLinks: BundleLink[] = [];
+      for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
+        for (const entries of menus.values()) {
+          const entry = entries[row];
+          if (entry) menuLinks.push(entry);
+          if (menuLinks.length === 10) break;
+        }
       }
+      // The command sends only the first 40 links. Keep a path out of
+      // each landmark and a page continuation before the order rows.
+      // Additional menu entries and page numbers can follow those rows.
+      const pagination = [...pages.values()];
+      const navigationLinks = [...menuLinks, ...pagination];
+      const continuation =
+        pagination.find((link) =>
+          sources.get(link)?.matches('[rel~="next"]'),
+        ) ?? pagination[0];
+      const priority = new Set(menuLinks.slice(0, menus.size));
+      if (continuation) priority.add(continuation);
+      return [
+        ...(details.size
+          ? [
+              ...priority,
+              ...details.values(),
+              ...navigationLinks.filter((link) => !priority.has(link)),
+            ]
+          : navigationLinks),
+        ...links.values(),
+      ].slice(0, 50);
+    };
+    const ranked = rankNavigation();
+    for (const link of ranked) {
+      const anchor = sources.get(link)!;
+      selectedAnchors.set(anchor, link);
+      dispositions?.set(anchor, "selected");
     }
-    const ranked = [...menuLinks, ...pages.values(), ...links.values()].slice(
-      0,
-      50,
-    );
-    for (const link of ranked) selectedAnchors.set(sources.get(link)!, link);
     if (counts) {
       counts.selected = ranked.length;
       counts.unranked =
@@ -2510,7 +2677,8 @@ export function compactPageBundle(limits: {
 
   /**
    * Same-row (order number, detail link) pairs on an order list. A link
-   * counts only when it is an HTTPS same-origin `<a href>` the row itself
+   * counts only when it is an HTTPS anchor (same origin or an exact
+   * order match on a commanded subdomain) the row itself
    * carries, is not an action (Buy again, Track, Cancel, Return, Invoice
    * PDF), and its row names exactly one order; a row naming two, or holding
    * two candidate links, is skipped. No URL is ever built from a number.
@@ -2664,51 +2832,118 @@ export function compactPageBundle(limits: {
     return [...pairs.values()].slice(0, 100);
   };
 
+  const siblingOrderStop = (
+    anchor: HTMLAnchorElement,
+    url: URL,
+  ): PairingStop | null => {
+    const domain = limits.orderLinkDomain;
+    if (
+      !domain ||
+      location.hostname.replace(/^www\./u, "") !== domain ||
+      !url.hostname.endsWith("." + domain) ||
+      url.port
+    )
+      return "scope";
+    const params = url.searchParams;
+    if (
+      params.getAll("orderId").length !== 1 ||
+      params.size !== (params.has("purchaseOrderId") ? 2 : 1) ||
+      safeUrl(url.href) !== url.href
+    )
+      return "query";
+    if (
+      !navigationVisible(anchor) ||
+      inactiveLink(anchor) ||
+      anchor.closest("[onclick]")
+    )
+      return "interaction";
+    return null;
+  };
+
+  const orderLinkCandidate = (anchor: HTMLAnchorElement, here: string) => {
+    if (!visible(anchor)) return null;
+    let url: URL;
+    try {
+      url = new URL(anchor.getAttribute("href") ?? "", location.href);
+    } catch {
+      return null;
+    }
+    url.hash = "";
+    const sibling = url.origin !== location.origin;
+    if (sibling) {
+      const stop = siblingOrderStop(anchor, url);
+      if (stop) {
+        pairingStops?.set(anchor, stop);
+        return null;
+      }
+      pairingStops?.set(anchor, "unsafe");
+    }
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.pathname === "/" ||
+      /\.pdf$/iu.test(url.pathname) ||
+      url.origin + url.pathname + url.search === here ||
+      url.href.length > 2_000 ||
+      !readOnlyLink(url)
+    )
+      return null;
+    const label = clean(
+      [
+        walkText(anchor),
+        anchor.getAttribute("aria-label") ?? "",
+        anchor.getAttribute("title") ?? "",
+      ].join(" "),
+    );
+    if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) {
+      if (sibling) pairingStops?.set(anchor, "action");
+      return null;
+    }
+    if (sibling) pairingStops?.set(anchor, "noLabel");
+    return { url, sibling, label };
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
+    // Exact cross-host references can sit under several layout wrappers.
+    // Stop at the page boundary or the first ID-bearing ancestor. Read
+    // shared ancestors only once and never use hidden or private labels.
+    const siblingText = new WeakMap<Element, string>();
+    const visibleRowText = (element: Element) => {
+      const saved = siblingText.get(element);
+      if (saved !== undefined) return saved;
+      const text = clean(walkText(element, false, navigationVisible));
+      siblingText.set(element, text);
+      return text;
+    };
     const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
     ].slice(0, 2_000)) {
-      if (!visible(anchor)) continue;
-      let url: URL;
-      try {
-        url = new URL(anchor.getAttribute("href") ?? "", location.href);
-      } catch {
-        continue;
-      }
-      url.hash = "";
-      if (
-        url.protocol !== "https:" ||
-        url.origin !== location.origin ||
-        url.username ||
-        url.password ||
-        url.pathname === "/" ||
-        /\.pdf$/iu.test(url.pathname) ||
-        url.origin + url.pathname + url.search === here ||
-        url.href.length > 2_000 ||
-        !readOnlyLink(url)
-      )
-        continue;
-      const label = clean(
-        [
-          walkText(anchor),
-          anchor.getAttribute("aria-label") ?? "",
-          anchor.getAttribute("title") ?? "",
-        ].join(" "),
-      );
-      if (ACTION_LINK.test(label) || ACTION_LINK.test(url.pathname)) continue;
+      const candidate = orderLinkCandidate(anchor, here);
+      if (!candidate) continue;
+      const { url, sibling, label } = candidate;
       const isDetailPath = isOrderDetailUrl(url);
-      const pathId = onListPath ? detailPathOrderId(url) : null;
+      const pathId = onListPath && !sibling ? detailPathOrderId(url) : null;
       let matched = false;
       let row: Element | null = anchor;
-      for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
-        if (row === document.body || row.matches("main, html, body")) {
+      const depthLimit = sibling ? Infinity : 9;
+      for (
+        let depth = 0;
+        row && depth < depthLimit;
+        depth++, row = row.parentElement
+      ) {
+        if (
+          row.matches(
+            sibling ? "main, [role=main], html, body" : "main, html, body",
+          )
+        ) {
           break;
         }
-        const rowText = elementText(row);
+        const rowText = sibling ? visibleRowText(row) : elementText(row);
         const labeled = labeledOrderIds(rowText);
         const ids =
           labeled.length > 0
@@ -2716,12 +2951,34 @@ export function compactPageBundle(limits: {
             : onListPath || isDetailPath
               ? cardOrderIds(rowText, url)
               : [];
-        if (!ids.length) continue;
+        if (!ids.length) {
+          if (sibling && pairingStops) {
+            const target = url.searchParams.get("orderId");
+            if (target && rowText.includes(target)) {
+              pairingStops.set(
+                anchor,
+                /\w(?:order|confirmation)\b/iu.test(rowText)
+                  ? "joinedLabel"
+                  : "numberWithoutLabel",
+              );
+            }
+          }
+          continue;
+        }
         if (ids.length > 1) {
+          if (sibling) pairingStops?.set(anchor, "multipleIds");
           ambiguous.add(row);
           break;
         }
         const orderId = ids[0]!;
+        if (
+          sibling &&
+          (!labeled.length || url.searchParams.get("orderId") !== orderId)
+        ) {
+          pairingStops?.set(anchor, labeled.length ? "mismatch" : "hashOnly");
+          break;
+        }
+        if (sibling) pairingStops?.set(anchor, "unselectedRow");
         const entry = byRow.get(row) ?? { orderId, links: [] };
         if (!entry.links.some((link) => link.href === url.href))
           entry.links.push({
@@ -3063,6 +3320,11 @@ export function compactPageBundle(limits: {
   const lines = ordersPossible ? readLines() : [];
   const orderLines = orderCandidates ? readOrderLines(orderCandidates) : [];
   const orderRows = ordersPossible ? readOrderRows() : [];
+  const pairedDetails = new Set(
+    orderRows
+      .filter((row) => !row.conflictingDetail)
+      .map((row) => row.detailUrl),
+  );
   const queryOrderIds = readQueryOrderIds();
 
   // Extract structured offer price for shopping memory price-delta checks.
@@ -3355,6 +3617,7 @@ export function compactPageBundle(limits: {
 
   const links = mode === "evidence" ? readLinks() : [];
   const compactText = wantText ? readText() : "";
+  if (counts) countOrderReferences(compactText);
   for (const link of links) {
     if (
       link.textOffset !== undefined &&
@@ -3547,7 +3810,19 @@ export function waitForStableDom(options: {
 
     const initialSig = currentSignature();
     const observer = new MutationObserver((records) => {
-      if (records.length === 0) return;
+      // Some pages keep writing the current class or style. An identical
+      // write neither hydrates the page nor restarts its quiet period.
+      if (
+        records.every(
+          (record) =>
+            record.type === "attributes" &&
+            record.target instanceof Element &&
+            record.attributeName !== null &&
+            record.target.getAttribute(record.attributeName) ===
+              record.oldValue,
+        )
+      )
+        return;
       const nowSig = currentSignature();
       if (nowSig !== initialSig) mutated = true;
       if (primaryStats().ready) {
@@ -3565,6 +3840,7 @@ export function waitForStableDom(options: {
         subtree: true,
         characterData: true,
         attributes: true,
+        attributeOldValue: true,
         attributeFilter: [
           "hidden",
           "style",

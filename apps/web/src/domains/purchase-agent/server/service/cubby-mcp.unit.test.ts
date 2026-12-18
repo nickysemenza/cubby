@@ -1405,6 +1405,183 @@ it("replays a cached browser read from its authorized receipt without a second v
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
 });
 
+it("retains verified links and disambiguating context in compact browser previews", async () => {
+  const url = "https://shop.example/orders";
+  const viewOrderUrl = "https://shop.example/orders/syn-1001";
+  const firstDetailsUrl = "https://shop.example/orders/syn-1002";
+  const secondDetailsUrl = "https://shop.example/orders/syn-1003";
+  const prefix = "Order SYN-1001 ";
+  const viewOrderOffset = prefix.length;
+  const beforeFirstDetails = `${prefix}View order\n---\nOrder SYN-1002 `;
+  const firstDetailsOffset = beforeFirstDetails.length;
+  const beforeSecondDetails = `${beforeFirstDetails}Details\n---\nOrder SYN-1003 `;
+  const secondDetailsOffset = beforeSecondDetails.length;
+  const text = `${beforeSecondDetails}Details\n${"Synthetic order row filler. ".repeat(320)}`;
+  const observation = {
+    url,
+    finalUrl: url,
+    origin: new URL(url).origin,
+    title: "Order history",
+    kind: "order_list" as const,
+    headings: ["Recent orders"],
+    text,
+    images: [
+      {
+        ref: "i1",
+        src: "https://shop.example/images/syn-kettle.jpg",
+        alt: "Synthetic kettle",
+        width: 600,
+        height: 600,
+        stagedMediaKey: "IMG-AAAA",
+      },
+    ],
+    links: [
+      {
+        ref: "l1",
+        kind: "other" as const,
+        label: "View order",
+        textOffset: viewOrderOffset,
+        href: viewOrderUrl,
+      },
+      {
+        ref: "l2",
+        kind: "order" as const,
+        label: "Details",
+        textOffset: firstDetailsOffset,
+        href: firstDetailsUrl,
+      },
+      {
+        ref: "l3",
+        kind: "order" as const,
+        label: "Details",
+        textOffset: secondDetailsOffset,
+        href: secondDetailsUrl,
+      },
+    ],
+    visibleOrders: [
+      { orderId: "SYN-1001", linkRef: "l1" },
+      { orderId: "SYN-1003", linkRef: "l3" },
+    ],
+    tables: [],
+    identifiers: {},
+    challenge: { detected: false },
+    truncated: true,
+    observedAt: new Date().toISOString(),
+  };
+  expect(
+    new TextEncoder().encode(JSON.stringify(observation)).byteLength,
+  ).toBeGreaterThan(8000);
+
+  const readCommandId = crypto.randomUUID();
+  const followCommandId = crypto.randomUUID();
+  const enqueueBrowserCommand = vi
+    .fn()
+    .mockResolvedValueOnce({
+      status: "already_completed",
+      commandId: readCommandId,
+      observation,
+    })
+    .mockResolvedValueOnce({
+      status: "queued",
+      commandId: followCommandId,
+      url: viewOrderUrl,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      hasConnectedBrowser: true,
+    });
+  const tools = browserRepairExtension({
+    services: () => fromPartial({ enqueueBrowserCommand }),
+    generationFor: async () => "synthetic-generation",
+    loadContext: vi.fn(),
+  }).tools;
+  const browserRead = tools?.find((t) => t.name === "browser_read");
+  const browserFollow = tools?.find((t) => t.name === "browser_follow");
+  if (!browserRead || !browserFollow) throw Error("Missing browser tools");
+
+  const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
+  const makeApi = (taskId: string) => {
+    const values = new Map<string, unknown>();
+    return fromPartial<ToolExecutionApi>({
+      taskId,
+      memo: vi.fn(async (name: string, ...args: unknown[]) => {
+        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+        return values.get(name);
+      }),
+      commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+        write({ doc: async () => doc }),
+      ),
+      snapshot: vi.fn(async () => doc),
+      details: vi.fn(),
+      now: () => Date.now(),
+    });
+  };
+
+  const readResult = await browserRead.execute(
+    { url, compact: true, reason: "Inspect order history" },
+    makeApi("read-orders"),
+    BACKGROUND_CONTEXT,
+  );
+  if (!("output" in readResult)) throw Error("Expected completed browser_read");
+  const block = readResult.output?.[0];
+  if (block?.type !== "text") throw Error("Expected text preview");
+  expect(new TextEncoder().encode(block.text).byteLength).toBeLessThanOrEqual(
+    8000,
+  );
+  const preview = JSON.parse(block.text) as {
+    visibleOrders?: Array<{ orderId: string; linkRef: string }>;
+    pageRef: string;
+    truncated: boolean;
+    images: Array<{ ref: string; stagedMediaKey: string | null }>;
+    links: Array<{ ref: string; label: string; precedingText?: string }>;
+  };
+  expect(preview.visibleOrders).toEqual([
+    { orderId: "SYN-1001", linkRef: "l1" },
+    { orderId: "SYN-1003", linkRef: "l3" },
+  ]);
+  expect(preview).toMatchObject({
+    pageRef: "p1",
+    truncated: true,
+    images: [
+      expect.objectContaining({ ref: "i1", stagedMediaKey: "IMG-AAAA" }),
+    ],
+    links: [
+      expect.objectContaining({ ref: "l1", label: "View order" }),
+      expect.objectContaining({
+        ref: "l2",
+        label: "Details",
+        precedingText: "Order SYN-1002",
+      }),
+      expect.objectContaining({
+        ref: "l3",
+        label: "Details",
+        precedingText: "Order SYN-1003",
+      }),
+    ],
+  });
+  expect(preview.links[0]).not.toHaveProperty("precedingText");
+
+  const viewOrderLink = preview.links.find(
+    (link) => link.label === "View order",
+  );
+  if (!viewOrderLink) throw Error("Expected View order link in preview");
+  const followResult = await browserFollow.execute(
+    {
+      pageRef: preview.pageRef,
+      linkRef: viewOrderLink.ref,
+      reason: "Open order page",
+    },
+    makeApi("follow-order"),
+    BACKGROUND_CONTEXT,
+  );
+  expect(followResult).toMatchObject({ kind: "sleep" });
+  expect(enqueueBrowserCommand).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: "follow",
+      url: viewOrderUrl,
+      generation: "synthetic-generation",
+    }),
+  );
+});
+
 it("advances across saved cover listings only between distinct browser tasks", async () => {
   const first = "https://shop.example/items/blue";
   const second = "https://shop.example/items/red";

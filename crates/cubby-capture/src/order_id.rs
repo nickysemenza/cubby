@@ -19,12 +19,10 @@ lazy_regex!(LONG_DIGITS, r"^[0-9]{20,}$");
 /// compare equal while `SYN-1001` and `SYN1001` (or a split shipment's `-2`)
 /// stay different orders.
 pub fn normalize_order_key(raw: &str) -> String {
-    let trimmed = js::trim(raw);
-    let unhashed = match trimmed.strip_prefix('#') {
-        Some(rest) => rest.trim_start_matches(js::is_space),
-        None => trimmed,
-    };
-    unhashed.to_uppercase()
+    js::trim(raw)
+        .trim_prefix('#')
+        .trim_start_matches(js::is_space)
+        .to_uppercase()
 }
 
 /// Whether `value` can be an order number rather than a word, a UPS tracking

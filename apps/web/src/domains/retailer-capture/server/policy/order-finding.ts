@@ -14,6 +14,40 @@ const structuredOrder = z.object({
   orderDate: z.string(),
 });
 
+const months = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+// Preserve the seller's calendar day. Never infer locale from a numeric date.
+function printedOrderDate(line: string, next?: string) {
+  const label =
+    /^\s*(?:order date|ordered on|order placed(?: on)?)\s*:?(?:\s+(.+))?$/iu.exec(
+      line.trim(),
+    );
+  if (!label) return;
+  const value = (label[1] ?? next ?? "").trim();
+  const match = /^([a-z]+)\s+(\d{1,2}),\s+(\d{4})$/iu.exec(value);
+  if (!match) return /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value : undefined;
+  const month = months.indexOf(match[1]!.toLowerCase()) + 1;
+  if (!month) return;
+  return [
+    match[3],
+    String(month).padStart(2, "0"),
+    match[2]!.padStart(2, "0"),
+  ].join("-");
+}
+
 function documentOrder(page: BrowserCommandObservation) {
   const summary = page.jsonLdSummary;
   let jsonLd: unknown[] = [];
@@ -32,16 +66,27 @@ function documentOrder(page: BrowserCommandObservation) {
       return null;
     }
   }
+  const body = page.text.split("\n");
   const lines = [
     ...page.headings,
-    ...page.text.split("\n"),
+    ...body,
     ...page.tables.flatMap((table) => table.rows.map((row) => row.join(" "))),
   ];
+  // Preserve the original lines for conflict detection. A standalone order
+  // label can identify exactly one whole token on the next body line.
+  const splitNumbers = body.flatMap((line, index) => {
+    const token = body[index + 1]?.trim();
+    return /^order\s*(?:#|number:?)$/iu.test(line.trim()) &&
+      token &&
+      /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/iu.test(token)
+      ? [line + " " + token]
+      : [];
+  });
   const proof = captureWasm.inspect_page_bundle({
     pageUrl: page.finalUrl,
     title: page.title,
     kind: page.kind,
-    lines,
+    lines: [...lines, ...splitNumbers],
     jsonLd,
   });
   const dates = new Set<string>();
@@ -61,12 +106,17 @@ function documentOrder(page: BrowserCommandObservation) {
     )
       dates.add(value.slice(0, 10));
   }
-  for (const line of lines) {
-    const date =
-      /^\s*(?:order date|ordered on|order placed(?: on)?)\s*:?\s+(\d{4}-\d{2}-\d{2})\s*$/iu.exec(
-        line,
-      )?.[1];
-    if (date) dates.add(date);
+  // Only adjacent body lines can form a pair. Never join distinct headings,
+  // table rows or the boundary between a heading and the body.
+  for (const [index, line] of lines.entries()) {
+    const next =
+      index >= page.headings.length
+        ? body[index - page.headings.length + 1]
+        : undefined;
+    const date = printedOrderDate(line, next);
+    if (!date) continue;
+    // Keep malformed dates as conflicts only when a date is claimed.
+    dates.add(date);
   }
   return {
     key:
@@ -119,7 +169,9 @@ export function supportsOrderFinding(
     if (key !== expected) return false;
     if (
       finding.orderDate &&
-      (dates.size !== 1 || !dates.has(finding.orderDate))
+      (!z.iso.date().safeParse(finding.orderDate).success ||
+        dates.size !== 1 ||
+        !dates.has(finding.orderDate))
     )
       return false;
     if (proof !== "complete_detail" || !page.truncated) detail = true;

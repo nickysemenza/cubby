@@ -1521,6 +1521,7 @@ export class PurchaseImportRunAgent
         thinkingLevel: manifest.effort,
         instructions: workflowForRun(identity.purpose, identity.runId, {
           escalation: escalation.active,
+          includedOnly: this.readState(STATE_KEYS.includedOnly) === "1",
           publicProductResearch:
             this.readState(STATE_KEYS.publicProductResearch) === "1",
           readCode: Boolean(this.agentEnv.readCodeSandbox),

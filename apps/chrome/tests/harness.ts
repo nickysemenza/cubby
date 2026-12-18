@@ -133,13 +133,14 @@ export async function launch(
         worker,
         `
         chrome.runtime.connectNative = () => {
+          globalThis.probeConnections = (globalThis.probeConnections ?? 0) + 1;
           let respond;
           return {
-            onDisconnect: {addListener() {}},
+            onDisconnect: {addListener(fn) { globalThis.disconnectProbe = fn; }},
             onMessage: {addListener(receive) {
-              globalThis.inspectChecks = () => new Promise(resolve => {
+              globalThis.nativeCommand = (command) => new Promise(resolve => {
                 respond = resolve;
-                receive({id: "local", command: "inspectChecks"});
+                receive({id: "local", command});
               });
             }},
             postMessage(message) { respond(message); }

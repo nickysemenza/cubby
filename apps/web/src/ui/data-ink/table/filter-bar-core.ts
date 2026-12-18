@@ -12,7 +12,7 @@ import type { ReactNode } from "react";
 
 import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
 import type { PickerRecordSource } from "~/ui/forms/combobox-types";
-import type { PickerOption } from "~/ui/forms/picker-option";
+import type { PickerOption } from "~/ui/forms/picker-option-types";
 
 type FilterOption = PickerOption;
 

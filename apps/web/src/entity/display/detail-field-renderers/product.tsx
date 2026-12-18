@@ -2,7 +2,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 
 import {
   EntityRefLink,
-  EntityFilterLink,
   EntityRouteLink,
 } from "~/entity/components/entity-ref-link";
 import { ProductExternalIds } from "~/entity/components/product-external-ids";
@@ -10,13 +9,13 @@ import {
   ProductGtin,
   productGtinLabel,
 } from "~/entity/components/product-gtin";
+import { TagPills } from "~/entity/components/tag-pills";
 import { ProductCostValue } from "~/entity/display/product-cost-value";
 import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { CategoryLabel } from "~/entity/presentation/category-label";
-import { Badge } from "~/ui/primitives/badge";
 import { Row } from "~/ui/surfaces/row";
 
 import type { EntityDetailFieldRenderers } from "./index";
@@ -111,20 +110,7 @@ export const productDetailFields = {
       filterAction: null,
       value:
         tags.length > 0 ? (
-          <Row gap="xs" wrap justify="end">
-            {tags.map((tag) => (
-              <EntityFilterLink
-                key={tag}
-                to="/products"
-                search={{ tags: tag }}
-                label={`Show all products tagged ${tag}`}
-                display="value"
-                className="no-underline"
-              >
-                <Badge variant="outline">{tag}</Badge>
-              </EntityFilterLink>
-            ))}
-          </Row>
+          <TagPills tags={tags} entity="product" surface="detail" />
         ) : undefined,
     };
   },

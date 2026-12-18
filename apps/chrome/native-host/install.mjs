@@ -4,7 +4,7 @@
  * macOS or Linux for one unpacked or store Chrome extension ID.
  *
  * Writes a tiny launcher script under `~/.cache/cubby-capture/run-host.sh`
- * that invokes `process.execPath` explicitly so Chrome's launchd environment
+ * that invokes Node by absolute path so Chrome's launchd environment
  * on macOS (which lacks Homebrew/nvm on `PATH`) always finds Node.
  *
  * Usage:
@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import {
   copyFileSync,
   readFileSync,
+  realpathSync,
   accessSync,
   chmodSync,
   constants,
@@ -81,9 +82,26 @@ const installedHost = join(cacheDir, "host.mjs");
 if (!customHostPath && hostPath !== installedHost)
   copyFileSync(hostPath, installedHost);
 const launcherPath = join(cacheDir, "run-host.sh");
+// Homebrew removes the old Cellar directory on upgrade. Follow the stable
+// formula link only if it resolves to the exact Node running this installer.
+function launcherNode() {
+  const node = process.execPath;
+  const match = node.match(
+    /^(.+)\/Cellar\/(node(?:@\d+)?)\/[^/]+\/bin\/node$/u,
+  );
+  if (!match) return node;
+  const stable = join(match[1], "opt", match[2], "bin", "node");
+  try {
+    if (realpathSync(stable) === node) return stable;
+  } catch {
+    // An unlinked formula has no usable alias.
+  }
+  return node;
+}
+
 const launcher = [
   "#!/bin/sh",
-  `exec ${shellQuote(process.execPath)} ${shellQuote(customHostPath ? hostPath : installedHost)} "$@"`,
+  `exec ${shellQuote(launcherNode())} ${shellQuote(customHostPath ? hostPath : installedHost)} "$@"`,
   "",
 ].join("\n");
 writeFileSync(launcherPath, launcher, { encoding: "utf8", mode: 0o755 });

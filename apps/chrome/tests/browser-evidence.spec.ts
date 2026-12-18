@@ -300,6 +300,119 @@ test("scheduled update activates after its own evidence poll drains", async () =
   }
 });
 
+for (const replaced of [false, true]) {
+  test(
+    replaced
+      ? "deferred staged update drops the retry when staging changes"
+      : "deferred staged update activates after the Run finishes without another download",
+    async () => {
+      const harness = await launch("consented", {
+        updater: true,
+        nativeProbe: true,
+      });
+      try {
+        harness.mock.setConfig((config) => {
+          config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        });
+        const options = await connect(harness);
+        await options.close();
+        await harness.worker.evaluate(async (changed) => {
+          await chrome.alarms.clear("cubby-tasks");
+          await chrome.storage.session.set({
+            activeRuns: [
+              {
+                runShortcode: "RUN-AAAA",
+                runUrl: "https://cubby.example/runs/RUN-AAAA",
+                targetLabel: "Synthetic active run",
+                startedAt: Date.now(),
+              },
+            ],
+          });
+          const calls: Array<{ host: string; cmd: string }> = [];
+          (
+            globalThis as typeof globalThis & {
+              __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
+            }
+          ).__updaterNativeCalls = calls;
+          Object.defineProperty(chrome.runtime, "sendNativeMessage", {
+            configurable: true,
+            value: (
+              host: string,
+              request: { cmd: string },
+              done: (value: unknown) => void,
+            ) => {
+              calls.push({ host, cmd: request.cmd });
+              if (request.cmd === "check" || request.cmd === "status") {
+                done({
+                  ok: true,
+                  stagedVersion:
+                    changed && request.cmd === "status"
+                      ? "99.0.0.2"
+                      : "99.0.0.1",
+                });
+              } else {
+                done({ ok: false });
+              }
+            },
+          });
+        }, replaced);
+
+        const nativeCalls = () =>
+          harness.worker.evaluate(
+            () =>
+              (
+                globalThis as typeof globalThis & {
+                  __updaterNativeCalls?: Array<{ host: string; cmd: string }>;
+                }
+              ).__updaterNativeCalls ?? [],
+          );
+
+        await fireAlarm(harness, "cubby-config");
+        await expect
+          .poll(async () => (await nativeCalls()).map((call) => call.cmd))
+          .toContain("check");
+        await expect
+          .poll(() => nativeProbe(harness))
+          .toMatchObject({
+            data: {
+              deferredUpdate: {
+                version: "99.0.0.1",
+                reason: "Waiting for active work to finish.",
+              },
+            },
+          });
+
+        const busyCalls = await nativeCalls();
+        const busyCmds = busyCalls.map((call) => call.cmd);
+        expect(busyCmds).not.toContain("activate");
+        expect(busyCmds.filter((cmd) => cmd === "check")).toHaveLength(1);
+
+        await harness.worker.evaluate(async () => {
+          await chrome.storage.session.remove([
+            "activeRuns",
+            "activeRun",
+            "selectedRunShortcode",
+          ]);
+        });
+
+        await fireAlarm(harness, "cubby-tasks");
+        await expect
+          .poll(() => nativeProbe(harness))
+          .not.toHaveProperty("data.deferredUpdate");
+        const calls = await nativeCalls();
+        expect(
+          calls.every((call) => call.host === "com.cubby.capture.updater"),
+        ).toBe(true);
+        expect(calls.map((call) => call.cmd)).toEqual(
+          replaced ? ["check", "status"] : ["check", "status", "activate"],
+        );
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
+}
+
 test("defers updater activation during an evidence poll and observation", async () => {
   const harness = await launch("consented", { updater: true });
   let releasePoll!: () => void;
@@ -1897,12 +2010,124 @@ test("human verification never grants Capture access or follows lookalikes", () 
     expect(verificationDestination(source, url, [])).toBe(false);
 });
 
-const inspectChecks = (harness: Awaited<ReturnType<typeof launch>>) =>
-  harness.worker.evaluate(() =>
-    (
-      globalThis as unknown as { inspectChecks(): Promise<unknown> }
-    ).inspectChecks(),
+const nativeProbe = (
+  harness: Awaited<ReturnType<typeof launch>>,
+  command = "inspectChecks",
+) =>
+  harness.worker.evaluate(
+    (name) =>
+      (
+        globalThis as unknown as {
+          nativeCommand(command: string): Promise<unknown>;
+        }
+      ).nativeCommand(name),
+    command,
   );
+
+test("interactive command wake leaves due parcel discovery to the alarm", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    harness.mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const page = await connect(harness);
+    const polls = () => harness.mock.callsTo("commands/next");
+    await expect.poll(() => polls().length).toBeGreaterThan(0);
+    await page.close();
+    await harness.worker.evaluate(
+      (id) => chrome.storage.local.set({ [`parcelReview:${id}`]: ["usps"] }),
+      harness.mock.config.grant.id,
+    );
+    const before = polls().length;
+    expect(await nativeProbe(harness, "wakeAgentCommands")).toMatchObject({
+      ok: true,
+      data: { polling: true },
+    });
+    await expect.poll(() => polls().length).toBeGreaterThanOrEqual(before + 2);
+    expect(
+      polls()
+        .slice(before, before + 2)
+        .map((call) => call.body),
+    ).toEqual([{}, {}]);
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => polls().at(-1)?.body)
+      .toMatchObject({
+        evidence: { action: "claim", carriers: ["usps"] },
+      });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a local wake restores missing alarms without resetting a healthy schedule", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    await connect(harness);
+    await harness.worker.evaluate(async () => {
+      await chrome.alarms.clear("cubby-tasks");
+      await chrome.alarms.clear("cubby-config");
+    });
+    expect(await nativeProbe(harness)).toMatchObject({
+      data: { alarms: { tasks: null, config: null } },
+    });
+    const alarms = () =>
+      harness.worker.evaluate(() =>
+        Promise.all([
+          chrome.alarms.get("cubby-tasks"),
+          chrome.alarms.get("cubby-config"),
+        ]),
+      );
+    expect(await nativeProbe(harness, "wakeAgentCommands")).toMatchObject({
+      ok: true,
+    });
+    await expect.poll(alarms).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "cubby-tasks", periodInMinutes: 1 }),
+        expect.objectContaining({
+          name: "cubby-config",
+          periodInMinutes: 15,
+        }),
+      ]),
+    );
+    const scheduled = await alarms();
+    expect(await nativeProbe(harness, "wakeAgentCommands")).toMatchObject({
+      ok: true,
+    });
+    expect(await nativeProbe(harness)).toMatchObject({
+      data: {
+        alarms: { tasks: expect.any(Number), config: expect.any(Number) },
+      },
+    });
+    expect(await alarms()).toEqual(expect.arrayContaining(scheduled));
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("the config alarm reconnects a disconnected local host once", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    await connect(harness);
+    const connections = () =>
+      harness.worker.evaluate(
+        () =>
+          (globalThis as typeof globalThis & { probeConnections: number })
+            .probeConnections,
+      );
+    await expect.poll(connections).toBe(1);
+    await harness.worker.evaluate(() => {
+      (
+        globalThis as typeof globalThis & { disconnectProbe: () => void }
+      ).disconnectProbe();
+    });
+    await fireAlarm(harness, "cubby-config");
+    await expect.poll(connections, { timeout: 3000 }).toBe(2);
+    expect(await nativeProbe(harness)).toMatchObject({ ok: true });
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 test("local check diagnostics explain the current grant without leaking parcel details", async () => {
   const harness = await launch("consented", { nativeProbe: true });
@@ -1926,11 +2151,12 @@ test("local check diagnostics explain the current grant without leaking parcel d
         "evidencePause:other:https://www.fedex.com": true,
       }),
     );
-    const result = await inspectChecks(harness);
+    const result = await nativeProbe(harness);
     expect(result).toEqual({
       id: "local",
       ok: true,
       data: {
+        alarms: { tasks: expect.any(Number), config: expect.any(Number) },
         browserPaused: false,
         quietHours: expect.any(Boolean),
         orders: [
@@ -1957,7 +2183,7 @@ test("local check diagnostics explain the current grant without leaking parcel d
         "parcelChecksPaused:00000000-0000-4000-8000-000000000001": true,
       }),
     );
-    expect(await inspectChecks(harness)).toMatchObject({
+    expect(await nativeProbe(harness)).toMatchObject({
       data: {
         sites: expect.arrayContaining([
           { origin: "https://www.ups.com", status: "package_paused" },
@@ -1981,7 +2207,7 @@ test("local check diagnostics distinguish missing site access from a denied site
         "parcelReview:00000000-0000-4000-8000-000000000001": ["ups", "fedex"],
       }),
     );
-    expect(await inspectChecks(harness)).toMatchObject({
+    expect(await nativeProbe(harness)).toMatchObject({
       data: {
         sites: expect.arrayContaining([
           { origin: "https://www.ups.com", status: "denied" },
@@ -1997,7 +2223,7 @@ test("local check diagnostics distinguish missing site access from a denied site
         connection: { ...connection, signedOut: true },
       });
     });
-    expect(await inspectChecks(harness)).toEqual({
+    expect(await nativeProbe(harness)).toEqual({
       id: "local",
       ok: false,
       error: "No active browser connection.",

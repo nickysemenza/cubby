@@ -183,6 +183,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      # Reuse the same content-verified capture-web WASM artifact as required PR CI.
+      VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
+      VP_REMOTE_CACHE: read
     concurrency:
       group: deploy-chrome-extension
       cancel-in-progress: false
@@ -285,7 +289,7 @@ jobs:
         with:
           wasm: "toolchain"
           ignore-scripts: "true"
-          workspace-filter: "@cubby/chrome..."
+          workspace-filter: "cubby @cubby/chrome..."
 
       - name: Build, package, and publish Chrome extension release
         if: steps.plan.outputs.publish == 'true'
@@ -295,7 +299,7 @@ jobs:
           CUBBY_CAPTURE_VERSION: ${{ steps.plan.outputs.version }}
           CUBBY_CAPTURE_UPDATER: "1"
         run: |
-          node tools/ensure.ts capture-web --build
+          pnpm exec vp run capture-web
           pkg_json="$(node apps/chrome/scripts/package.ts --release --json)"
           zip_path="$(echo "$pkg_json" | jq -r '.zip')"
           asset_name="$(echo "$pkg_json" | jq -r '.assetName')"

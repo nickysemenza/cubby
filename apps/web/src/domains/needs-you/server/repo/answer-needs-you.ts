@@ -28,7 +28,11 @@ import {
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
-import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  applyGroupedDuplicateSettlementReconcile,
+  openGroupedDuplicateSettlementReview,
+  reconcilePurchaseOrder,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
@@ -36,6 +40,7 @@ import {
   recordStandingRuleHit,
   saveMemberStandingRule,
 } from "~/domains/standing-rules/server/repo/standing-rules";
+import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -92,6 +97,9 @@ const pairPayloadSchema = z.object({
   transactionId: z.string().min(1).optional(),
   /** Multi-candidate `keep_distinct`: every candidate id kept apart. */
   candidateIds: z.array(z.string().min(1)).optional(),
+  /** Grouped duplicate-settlement candidate key and digest. */
+  candidateKey: z.string().min(1).optional(),
+  reviewDigest: z.string().min(1).optional(),
 });
 
 /**
@@ -547,6 +555,14 @@ async function applyKeepDistinctAction(
   } else if (
     row.primaryEntity === "purchase" &&
     secondaryEntity === "purchase" &&
+    typeof row.metadata?.duplicateSettlementReviewKey === "string"
+  ) {
+    // Re-evaluate remaining grouped candidates after per-group rejection so
+    // unaffected competing groups stay reviewable while rejected ones drop out.
+    await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
+  } else if (
+    row.primaryEntity === "purchase" &&
+    secondaryEntity === "purchase" &&
     parsed.observationId
   ) {
     await reconcilePurchaseOrder(
@@ -638,6 +654,28 @@ async function supersedeConflictingLinks(
     }
   }
 }
+async function maybeApplyGroupedDuplicateSettlementAction(
+  tx: Database,
+  actor: ActorContext,
+  question: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<string | null> {
+  if (
+    question.primaryEntity !== "purchase" ||
+    typeof question.metadata?.duplicateSettlementReviewKey !== "string"
+  ) {
+    return null;
+  }
+  const parsed = pairPayloadSchema.parse(action.payload);
+  if (!parsed.candidateKey) return null;
+  const reconciled = await applyGroupedDuplicateSettlementReconcile(tx, actor, {
+    orderPurchaseId: question.primaryEntityId,
+    candidateKey: parsed.candidateKey,
+    expectedReviewDigest: question.metadata.duplicateSettlementReviewKey,
+  });
+  return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -1063,6 +1101,34 @@ async function applyUploadEvidenceAction(
   actor: ActorContext,
   row: NeedsYouQuestionRow,
 ): Promise<string> {
+  if (
+    row.primaryEntity === "purchase" &&
+    typeof row.metadata?.duplicateSettlementReviewKey === "string"
+  ) {
+    const created = await createTask(
+      tx,
+      {
+        name: `Retrieve final receipt for ${row.primaryShortcode}`,
+        status: "not_started",
+        trade: "other",
+        due: null,
+        parentTaskId: null,
+        projectId: null,
+        sortOrder: 0,
+        subjectProductId: null,
+      },
+      actor,
+    );
+    await logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: row.primaryEntityId,
+      action: "update",
+      changes: {
+        receiptFollowUpTask: { from: null, to: created.output.id },
+      },
+    });
+    return `Created task ${created.output.id} to retrieve final receipt for ${row.primaryShortcode}.`;
+  }
   const recordIds = await uploadEvidenceRecordIds(tx, row);
   if (!recordIds.length)
     return `Noted the evidence for ${row.primaryShortcode}.`;
@@ -1153,6 +1219,32 @@ export async function answerNeedsYouQuestion(
       }
 
       if (
+        (action.kind === "merge_same" ||
+          action.kind === "keep_distinct" ||
+          action.kind === "upload_evidence") &&
+        row.primaryEntity === "purchase" &&
+        typeof row.metadata?.duplicateSettlementReviewKey === "string"
+      ) {
+        const expectedDigest = row.metadata.duplicateSettlementReviewKey;
+        const current = await openGroupedDuplicateSettlementReview(
+          tx,
+          row.primaryEntityId,
+          { probe: true },
+        );
+        if (
+          current.kind !== "review_opened" ||
+          current.reviewDigest !== expectedDigest
+        ) {
+          const error = createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The duplicate-settlement candidates changed. Refresh before answering.",
+          );
+          await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
+          return { error };
+        }
+      }
+
+      if (
         (action.kind === "merge_same" || action.kind === "keep_distinct") &&
         row.primaryEntity === "financialTransaction" &&
         row.metadata?.settlementReviewKey
@@ -1194,6 +1286,14 @@ export async function answerNeedsYouQuestion(
           notice = await applySetPurchaserAction(tx, actor, row, action);
           break;
         case "merge_same":
+          notice =
+            (await maybeApplyGroupedDuplicateSettlementAction(
+              tx,
+              actor,
+              row,
+              action,
+            )) ?? (await applyPairAction(tx, actor, row, action));
+          break;
         case "keep_distinct":
           notice = await applyPairAction(tx, actor, row, action);
           break;

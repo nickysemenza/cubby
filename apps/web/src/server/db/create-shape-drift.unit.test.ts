@@ -111,6 +111,13 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
   planting: {
     season: "stored as the sowedOn + finishedOn column pair",
   },
+  artist: {
+    spotifyArtistId:
+      "writes EntityExternalId (source='spotify', kind='spotify_artist_id')",
+    musicbrainzMbid:
+      "writes EntityExternalId (source='musicbrainz', kind='musicbrainz_mbid')",
+    memberArtistIds: "writes EntityLink rows (kind='artistMember')",
+  },
 };
 
 /**

@@ -64,9 +64,6 @@ const browser =
   definesPreview || definesProject("capability")
     ? await browserPlugins()
     : undefined;
-const reactPlugin = definesProject("ui")
-  ? (await import("@vitejs/plugin-react")).default
-  : undefined;
 
 // One required owner per migrated capability; other previews remain opt-in.
 const requiredCapabilityTests = [
@@ -148,7 +145,7 @@ export default defineConfig({
   },
   resolve: { tsconfigPaths: true },
   test: {
-    // Reuse source/config-keyed transforms across focused runs; assertions still execute.
+    // Reuse source/config-keyed transforms across projects and focused runs; assertions still execute.
     fsModuleCache: true,
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
@@ -215,7 +212,7 @@ export default defineConfig({
           },
         },
         {
-          plugins: reactPlugin ? [reactPlugin()] : [],
+          oxc: { jsx: { runtime: "automatic" } },
           test: {
             name: "ui",
             env: webTestEnv,
@@ -330,7 +327,7 @@ export default defineConfig({
                     isolate: false,
                     // Cap both Chromium browser projects to one worker so preview
                     // runs do not launch `availableParallelism() - 1` headless
-                    // browsers at once.
+                    // browsers at once or oversubscribe 4-vCPU CI alongside workers.
                     maxWorkers: 1,
                     sequence: { groupOrder: name === "capability" ? 4 : 6 },
                   },
@@ -371,6 +368,8 @@ export default defineConfig({
               "**/*.live-eval.test.ts",
             ],
             pool: "forks",
+            isolate: false,
+            unstubEnvs: true,
             testTimeout: 30_000,
             // Projects in a shared sequence group use the same worker cap.
             maxWorkers: nodeMaxWorkers,
@@ -384,6 +383,8 @@ export default defineConfig({
             name: "packages",
             root: join(import.meta.dirname, "../.."),
             include: ["packages/*/src/**/*.test.ts"],
+            pool: "threads",
+            isolate: false,
             maxWorkers: nodeMaxWorkers,
             sequence: { groupOrder: 2 },
           },
@@ -405,7 +406,7 @@ export default defineConfig({
             hookTimeout: 30_000,
             fileParallelism: false,
             // One reused workerd runner measured 9s against 21s with a fresh
-            // runner per file; the suite passes under shuffled file orders.
+            // runner per file and avoids oversubscribing 4-vCPU CI alongside capability.
             isolate: false,
             retry: serviceRetry,
             sequence: { groupOrder: 4 },

@@ -174,7 +174,6 @@ describe("settlement allocations — write path", () => {
           {
             purchaseId: purchases[0]!.output.id,
             amount: -16.76,
-            confirmsMerchant: false,
           },
         ],
       }),

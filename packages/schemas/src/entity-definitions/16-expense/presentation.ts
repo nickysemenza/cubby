@@ -76,6 +76,7 @@ export const expensePresentation = defineEntityPresentation({
           "name",
           "projectId",
           "productId",
+          "outingId",
         ],
       },
       {

@@ -126,14 +126,14 @@ pub struct WIngredient {
 impl WIngredient {
     /// Surface name of the primary parsed item (or `""` if empty).
     pub fn primary_name(&self) -> &str {
-        self.items.first().map_or("", |item| item.name.as_str())
+        self.items.first().map_or_default(|item| item.name.as_str())
     }
 
     /// Canonical normalized lookup noun of the primary parsed item (or `""` if empty).
     pub fn primary_canonical_name(&self) -> &str {
         self.items
             .first()
-            .map_or("", |item| item.canonical_name.as_str())
+            .map_or_default(|item| item.canonical_name.as_str())
     }
 
     /// Reconstruct the upstream `Ingredient` for drift comparison and formatting.
@@ -807,17 +807,11 @@ pub fn is_pipe_table_metadata(value: &str) -> bool {
         if bytes[i..].starts_with(b"baker")
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
         {
-            let mut rest = &lower[i + 5..];
             // Optional apostrophe (`'`, `’`, `` ` ``) and optional `s`.
-            if let Some(ch) = rest.chars().next()
-                && matches!(ch, '\'' | '\u{2019}' | '`')
-            {
-                rest = &rest[ch.len_utf8()..];
-            }
-            if let Some(after_s) = rest.strip_prefix('s') {
-                rest = after_s;
-            }
-            let rest = rest.trim_start();
+            let rest = lower[i + 5..]
+                .trim_prefix(['\'', '\u{2019}', '`'])
+                .trim_prefix('s')
+                .trim_start();
             if rest.starts_with('%') || rest.starts_with("percent") {
                 return true;
             }

@@ -312,6 +312,22 @@ export const MCP_TOOL_DESCRIPTIONS = {
     description:
       "Preview and apply reviewed spending-classification changes atomically.",
   },
+  outing_read: {
+    description:
+      "Read Outing expense links, Place subtree outing roll-ups, and Artist lineup/hierarchy/merch activity.",
+  },
+  outing: {
+    description:
+      "Manage Outing sets, per-member outing/set attendance and ratings, linked ticket expenses, and Product-to-Artist links.",
+  },
+  ranking_read: {
+    description:
+      "Read pairwise ranking leaderboards, next recommended matchups, comparison history, head-to-head insights, and equal-weight household consensus.",
+  },
+  ranking: {
+    description:
+      "Record or void pairwise ranking comparisons for attended outing sets and eaten recipes.",
+  },
 } as const;
 
 const photoProposalSummary = z.object({

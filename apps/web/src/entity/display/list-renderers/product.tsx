@@ -1,10 +1,8 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { TagPills } from "~/entity/components/tag-pills";
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
-import { ChipCluster } from "~/ui/domain/chip-cluster";
-import { Badge } from "~/ui/primitives/badge";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { ListRenderer } from "../list-renderer-types";
@@ -49,28 +47,7 @@ const tagLinks: ListRenderer<"product"> = (helper) =>
           cell: (info) => {
             const tags = info.getValue();
             if (!tags.length) return <NoneValue />;
-            return (
-              <ChipCluster
-                lines={1}
-                limit={2}
-                // `stopPropagation`: rows carry the preview onRowClick and
-                // TanStack's Link preventDefaults without stopping propagation,
-                // so the chip would also open the sheet.
-                items={tags.map((tag) => ({
-                  key: tag,
-                  label: tag,
-                  node: (
-                    <Link
-                      to="/products"
-                      search={{ tags: tag }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <Badge variant="outline">{tag}</Badge>
-                    </Link>
-                  ),
-                }))}
-              />
-            );
+            return <TagPills tags={tags} entity="product" surface="list" />;
           },
         },
       ),

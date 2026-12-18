@@ -694,6 +694,16 @@ describe("MCP catalog schemas", () => {
       "shipments.reassign.sourcePackageId",
       // A Changes by Cubby row names the field's opaque Answer handle.
       "field_authority.apply.suggestionId",
+      // OutingSet and RankingComparison child rows have no shortcodes; these
+      // mutations and matchmaking selectors take their row UUIDs (or Recipe
+      // shortcodes for `recipes` scope rankings).
+      "outing.delete_set.setId",
+      "outing.upsert_set.set.id",
+      "outing.upsert_set_attendance.setAttendance.outingSetId",
+      "ranking.record_comparison.targetAId",
+      "ranking.record_comparison.targetBId",
+      "ranking.undo_comparison.comparisonId",
+      "ranking_read.next_match.focusTargetIds",
     ]);
     const freeTextIds = new Set([
       "orderId",
@@ -701,6 +711,8 @@ describe("MCP catalog schemas", () => {
       "expectedExternalId",
       "externalAccountId",
       "providerId",
+      // Spotify's external catalog identifier for an Artist (never a Cubby shortcode).
+      "spotifyArtistId",
       // Opaque upstream account/transaction keys are source evidence, never
       // Cubby FinancialAccount/FinancialTransaction ids or shortcodes.
       "providerTransactionId",

@@ -7,7 +7,7 @@ import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useEffect } from "react";
 
 import type { PickerRecordSource } from "~/ui/forms/combobox-types";
-import type { PickerOption } from "~/ui/forms/picker-option";
+import type { PickerOption } from "~/ui/forms/picker-option-types";
 
 import type { ColumnKind } from "./column-kind-widths";
 import type { CubbyDefaultTableLayout } from "./column-layout";

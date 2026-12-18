@@ -351,48 +351,6 @@ function summarizeObservationForModel(
   obs: BrowserCommandObservation,
   compact = false,
 ): JsonValue {
-  if (compact) {
-    // Return the whole observation when it already fits. Marking a complete
-    // short listing truncated makes Pi ask for evidence it has already seen.
-    const encoder = new TextEncoder();
-    const full = summarizeObservationForModel(pageRef, obs);
-    if (encoder.encode(JSON.stringify(full)).byteLength <= PAGE_PREVIEW_BYTES)
-      return full;
-    const preview = {
-      pageRef,
-      url: obs.finalUrl,
-      kind: obs.kind,
-      challenge: obs.challenge,
-      title: obs.title,
-      truncated: true,
-      ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
-      images: obs.images
-        .filter((image) => image.stagedMediaKey)
-        .map(({ ref, stagedMediaKey }) => ({
-          ref,
-          stagedMediaKey: stagedMediaKey ?? null,
-        })),
-    };
-    const listing = {
-      ...preview,
-      identifiers: obs.identifiers,
-      text: obs.text.slice(0, 1200),
-    };
-    for (const candidate of [listing, preview]) {
-      if (
-        encoder.encode(JSON.stringify(candidate)).byteLength <=
-        PAGE_PREVIEW_BYTES
-      )
-        return candidate;
-    }
-    return {
-      pageRef,
-      kind: obs.kind,
-      challenge: { detected: obs.challenge.detected },
-      truncated: true,
-    };
-  }
-
   // Repeated labels need their printed context. Never infer a position
   // from link order or use the excerpt as authority to follow a URL.
   const labels = new Set<string>();
@@ -416,7 +374,7 @@ function summarizeObservationForModel(
       ?.trim();
     return before ? { precedingText: before } : undefined;
   };
-  return {
+  const full = {
     pageRef,
     url: obs.finalUrl,
     title: obs.title,
@@ -444,6 +402,82 @@ function summarizeObservationForModel(
     ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
     text: obs.text,
     truncated: obs.truncated,
+  };
+  if (!compact) return full;
+
+  // Return the whole observation when it already fits. Marking a complete
+  // short listing truncated makes Pi ask for evidence it has already seen.
+  const encoder = new TextEncoder();
+  const bytes = (value: unknown) =>
+    encoder.encode(JSON.stringify(value)).byteLength;
+
+  if (bytes(full) <= PAGE_PREVIEW_BYTES) return full;
+  const preview = {
+    pageRef,
+    url: obs.finalUrl,
+    kind: obs.kind,
+    challenge: obs.challenge,
+    title: obs.title,
+    truncated: true,
+    ...(obs.incomplete ? { incomplete: obs.incomplete } : {}),
+    images: obs.images
+      .filter((image) => image.stagedMediaKey)
+      .map(({ ref, stagedMediaKey }) => ({
+        ref,
+        stagedMediaKey: stagedMediaKey ?? null,
+      })),
+  };
+  const listing = {
+    ...preview,
+    identifiers: obs.identifiers,
+    text: obs.text.slice(0, 1200),
+  };
+  for (const candidate of [listing, preview]) {
+    if (bytes(candidate) > PAGE_PREVIEW_BYTES) continue;
+    if (!full.links.length || obs.challenge.detected) return candidate;
+    // Keep the existing evidence first. A follow only needs the reference.
+    // Reserve the largest possible omission count and never clip a label.
+    const links: JsonValue[] = [];
+    const visibleOrders: JsonValue[] = [];
+    let remaining =
+      PAGE_PREVIEW_BYTES -
+      bytes({ ...candidate, links, omittedLinks: full.links.length });
+    if (remaining < 0) return candidate;
+    for (const { ref, label, kind, precedingText } of full.links) {
+      const link = {
+        ref,
+        label,
+        kind,
+        ...(precedingText ? { precedingText } : {}),
+      };
+      // Keep each printed order with its verified reference. Never attribute
+      // an order by label or leave a pointer to a link outside this preview.
+      const rows =
+        obs.visibleOrders?.filter((row) => row.linkRef === ref) ?? [];
+      let size = bytes(link) + (links.length ? 1 : 0);
+      if (rows.length) {
+        size += visibleOrders.length
+          ? bytes(rows) - 1 // replace the brackets with a comma
+          : bytes({ visibleOrders: rows }) - 1;
+      }
+      if (size > remaining) break;
+      links.push(link);
+      visibleOrders.push(...rows);
+      remaining -= size;
+    }
+    const omittedLinks = full.links.length - links.length;
+    return {
+      ...candidate,
+      links,
+      ...(visibleOrders.length ? { visibleOrders } : {}),
+      ...(omittedLinks ? { omittedLinks } : {}),
+    };
+  }
+  return {
+    pageRef,
+    kind: obs.kind,
+    challenge: { detected: obs.challenge.detected },
+    truncated: true,
   };
 }
 
@@ -1262,7 +1296,7 @@ export function browserRepairExtension(input: {
       defineTool({
         name: "browser_read",
         description:
-          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. For full text, tables, identifiers, verified links and staged images, pass one url. Use browser_follow for links discovered on a page.",
+          "Read an approved HTTPS page through connected Chrome. When both order and listing pages are needed, send all known approved URLs together in urls for compact previews. Use browser_follow with pageRef and links[].ref from a preview. Pass one url for full text, tables or omitted links.",
         parameters: readSchema,
         // Each child is bounded above. Allow room for the complete group and
         // wrapper so a full response cannot lose the final page to truncation.

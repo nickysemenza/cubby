@@ -23,12 +23,12 @@ import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
-import { PRODUCT_IDENTITY_REVIEW_REASON } from "~/domains/product/server/repo/resolve-names";
+import { PRODUCT_IDENTITY_REVIEW_REASON } from "~/domains/product/server/repo/identity-review-reason";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { runContract } from "~/domains/run/run.contract";
 import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
-import { findingHasExpired } from "~/domains/run/server/repo/import-review-read";
-import { runHasCapability } from "~/domains/run/server/repo/purpose-policy";
+import { findingHasExpired } from "~/domains/run/server/repo/import-review-expiry";
+import { runHasCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import type { getRunLiveProgress } from "~/domains/run/server/repo/run-progress";
 import type { RunStepRead } from "~/domains/run/server/repo/run-step";
 import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";

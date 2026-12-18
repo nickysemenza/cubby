@@ -405,6 +405,8 @@ pub fn calculate_food_amount(input: WFoodAmountInput) -> Result<WFoodAmountResul
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::{
         WFoodInput, WFoodServing, WNutrientPer100, WPendingReason, WProductInput, WUnitMapping,
@@ -674,13 +676,13 @@ mod tests {
             Some((0.0, Some(6.0))),
             1.0,
         );
-        assert!(matches!(
+        assert_matches!(
             result.batch_share,
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::YieldMissing,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
@@ -771,7 +773,7 @@ mod tests {
             None,
             1.0,
         );
-        assert!(matches!(
+        assert_matches!(
             result.batch_share,
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::YieldMissing,
@@ -780,7 +782,7 @@ mod tests {
                 reason: WUnavailableReason::NoData,
                 ..
             }
-        ));
+        );
     }
 
     #[test]
@@ -826,12 +828,12 @@ mod tests {
             None,
             1.0,
         );
-        assert!(matches!(
+        assert_matches!(
             result.totals.cost,
             WMeasureEstimate::Pending {
                 reason: WPendingReason::TotalsStale
             }
-        ));
+        );
     }
 
     #[test]
@@ -870,14 +872,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result.grams, Some(230.0));
-        match result.totals.cost {
-            WMeasureEstimate::Complete { lower, .. } => assert!((lower - 0.50).abs() < 1e-3),
-            other => panic!("expected complete cost, got {other:?}"),
-        }
-        match &result.totals.nutrition[0].estimate {
-            WMeasureEstimate::Complete { lower, .. } => assert!((lower - 358.0).abs() < 0.5),
-            other => panic!("expected complete kcal, got {other:?}"),
-        }
+        assert_matches!(
+            result.totals.cost,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 0.50).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.totals.nutrition[0].estimate,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 358.0).abs() < 0.5
+        );
     }
 
     #[test]
@@ -891,18 +893,16 @@ mod tests {
             None,
             20.0,
         );
-        match one_recipe.batch_share {
-            WMeasureEstimate::Complete { lower, .. } => {
-                assert!((lower - 0.05).abs() < 1e-6, "expected 1/20, got {lower}")
-            }
-            other => panic!("expected complete batch_share, got {other:?}"),
-        }
-        match one_recipe.totals.cost {
-            WMeasureEstimate::Complete { lower, .. } => {
-                assert!((lower - 1.0).abs() < 1e-3, "expected $1.00, got {lower}")
-            }
-            other => panic!("expected complete cost, got {other:?}"),
-        }
+        assert_matches!(
+            one_recipe.batch_share,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 0.05).abs() < 1e-6,
+            "expected 1/20"
+        );
+        assert_matches!(
+            one_recipe.totals.cost,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 1.0).abs() < 1e-3,
+            "expected $1.00"
+        );
 
         let one_batch = recipe_food(
             Some(amount(1.0, "batch")),
@@ -913,17 +913,15 @@ mod tests {
             None,
             20.0,
         );
-        match one_batch.batch_share {
-            WMeasureEstimate::Complete { lower, .. } => {
-                assert!((lower - 1.0).abs() < 1e-6, "expected 1.0, got {lower}")
-            }
-            other => panic!("expected complete batch_share, got {other:?}"),
-        }
-        match one_batch.totals.cost {
-            WMeasureEstimate::Complete { lower, .. } => {
-                assert!((lower - 20.0).abs() < 1e-3, "expected $20.00, got {lower}")
-            }
-            other => panic!("expected complete cost, got {other:?}"),
-        }
+        assert_matches!(
+            one_batch.batch_share,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 1.0).abs() < 1e-6,
+            "expected 1.0"
+        );
+        assert_matches!(
+            one_batch.totals.cost,
+            WMeasureEstimate::Complete { lower, .. } if (lower - 20.0).abs() < 1e-3,
+            "expected $20.00"
+        );
     }
 }

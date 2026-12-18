@@ -485,9 +485,10 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
-  // Unsettled itemized order Purchases sitting beside a nearby bank-booked lump
-  // duplicate (e.g., an estimated grocery confirmation whose final receipt
-  // posted at a slightly different total and booked as a separate lump).
+  // Unsettled or partially settled itemized order Purchases sitting beside one
+  // or more candidate bank-booked lump Purchases (including signed USD deltas,
+  // bounded multi-lump subsets, compact-name/cross-Vendor candidates, and
+  // delayed forward-window charges). Never treats candidate[0] as proof.
   unsettledOrdersWithBankDuplicates: detector(
     "fast",
     "coverage",
@@ -495,11 +496,76 @@ export const rawProblemDetectors = {
       vendorId: vendorShortcode,
       vendorName: z.string().min(1),
       orderPurchaseId: purchaseShortcode,
-      bankPurchaseId: purchaseShortcode,
       orderDate: z.string().min(1),
-      bankDate: z.string().min(1),
       orderTotalMinor: z.number().int(),
-      bankTotalMinor: z.number().int(),
+      settledMinor: z.number().int(),
+      remainingCapacityMinor: z.number().int(),
+      isPartiallySettled: z.boolean(),
+      reviewDigest: z.string().min(1),
+      candidates: z.array(
+        z.object({
+          candidateKey: z.string().min(1),
+          bankPurchaseIds: z.array(purchaseShortcode).min(1),
+          lumps: z
+            .array(
+              z.object({
+                purchaseId: purchaseShortcode,
+                vendorId: vendorShortcode,
+                vendorName: z.string().min(1),
+                date: z.string().min(1),
+                amountMinor: z.number().int(),
+                dayOffsetFromOrder: z.number().int(),
+              }),
+            )
+            .min(1),
+          bankTotalMinor: z.number().int(),
+          signedDeltaMinor: z.number().int(),
+          vendorRelation: z.enum([
+            "same_vendor",
+            "compact_name_collision",
+            "cross_vendor",
+          ]),
+          isMultiLump: z.boolean(),
+          isDelayed: z.boolean(),
+          evidenceReasons: z
+            .array(
+              z.enum([
+                "same_vendor",
+                "compact_name_collision",
+                "cross_vendor",
+                "exact_amount",
+                "amount_delta",
+                "multi_lump_subset",
+                "partially_settled_order",
+                "delayed_settlement",
+              ]),
+            )
+            .min(1),
+          requiresNonConfirmingMerchant: z.boolean(),
+        }),
+      ),
+      competingCandidateCount: z.number().int().nonnegative(),
+      subsetSearchOverflow: z.boolean(),
+      ambiguityReasons: z.array(
+        z.enum([
+          "multiple_candidates",
+          "subset_search_overflow",
+          "amount_delta",
+          "cross_vendor_candidate",
+          "compact_name_collision",
+          "delayed_settlement",
+          "multi_lump_subset",
+        ]),
+      ),
+      recommendedActions: z
+        .array(
+          z.enum([
+            "retrieve_final_receipt",
+            "reconcile_with_evidence",
+            "keep_distinct",
+          ]),
+        )
+        .min(1),
       description: z.string().min(1),
     }),
   ),
@@ -538,6 +604,24 @@ export const rawProblemDetectors = {
       expenseIds: z.array(expenseShortcode),
       netCents: z.number().int(),
       netQuantity: z.number(),
+      description: z.string().min(1),
+    }),
+  ),
+  // Active Purchases sitting beside current whole-order cancellation evidence
+  // that has not been applied and not dismissed or resolved in DecisionCurrentState.
+  unappliedOrderCancellation: detector(
+    "fast",
+    "defect",
+    z.object({
+      purchaseId: purchaseShortcode,
+      vendorId: vendorShortcode,
+      vendorName: z.string().min(1),
+      orderId: z.string().nullable(),
+      statedTotalMinor: z.number().int().nullable(),
+      netVendorCents: z.number().int(),
+      evidenceKind: z.enum(["observation", "email_link"]),
+      emailId: shortcodeSchema("email").nullable(),
+      observationId: z.string().nullable(),
       description: z.string().min(1),
     }),
   ),
@@ -765,6 +849,7 @@ export const PROBLEM_DECISION = {
   unsettledOrdersWithBankDuplicates: null,
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
+  unappliedOrderCancellation: null,
   cookbookSourceCoverageGaps: null,
   ingredientsWithPartialCoverage: null,
   productsWithIslandedMappings: null,

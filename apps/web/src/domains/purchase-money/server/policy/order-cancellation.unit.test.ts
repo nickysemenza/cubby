@@ -158,6 +158,24 @@ describe("order cancellation retraction hold precedence", () => {
     expect(hold.cause).toBe("purchaseEvent.order.cancellation-settled");
   });
 
+  it("holds for refund accounting when linked refund history exists without a refund observation", () => {
+    const preCheck = evaluateOrderCancellationPreChecks({
+      ...makeBaseInput(),
+      hasRefundHistory: true,
+    });
+    expect(preCheck).toEqual({
+      kind: "hold",
+      hold: {
+        gapKind: "decision",
+        reason:
+          "refund accounting for the cancelled order's recorded settlement",
+        cause: "purchaseEvent.order.cancellation-settled",
+        actor: "member",
+        workClass: "member_hold",
+      },
+    });
+  });
+
   it("ignores the current observation and prior cancelled observations when checking active priors", () => {
     const plan = planOrderCancellation(
       makeBaseInput({

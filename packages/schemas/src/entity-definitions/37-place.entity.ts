@@ -1,0 +1,511 @@
+import { z } from "zod";
+import { placeShortcode } from "../identifier-fields.js";
+import {
+  PLACE_KIND_LABELS,
+  placeKindSchema,
+  placeKindValues,
+} from "../outing-fields.js";
+import { defineEntity, defineEntityModel } from "./definition.js";
+import { fkEdge } from "./edges";
+import {
+  aliasList,
+  defaultVal,
+  entitySelect,
+  hiddenField,
+  readField,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
+
+const optionalText = z.string().trim().min(1).nullable();
+
+const placeAncestorOut = z.object({
+  id: placeShortcode,
+  name: z.string(),
+  kind: placeKindSchema,
+});
+
+const { definition, readSchemas } = defineEntityModel({
+  key: "place",
+  edges: [
+    fkEdge({
+      column: "Place.parentPlaceId",
+      from: "place",
+      to: "place",
+      toEnd: {
+        role: "hierarchy",
+        label: "child places",
+        description:
+          "Sub-venues or nested spaces inside this place (for example, a warehouse inside a pier complex).",
+      },
+      order: 0,
+      onDelete: {
+        code: "block-live-child-places",
+        effect: "block",
+        description:
+          "A place with live child places cannot be deleted — reparent or delete the children first.",
+      },
+      onMerge: {
+        code: "repoint-child-places",
+        effect: "repoint",
+        description:
+          "Child places of the absorbed place are reparented to the survivor after cycle validation.",
+        handler: {
+          module: "~/domains/place/server/repo/place",
+          export: "placeMergeEdgeHandlers",
+          member: "repointChildPlaces",
+        },
+      },
+    }),
+    fkEdge({
+      column: "Outing.placeId",
+      from: "outing",
+      to: "place",
+      toEnd: {
+        role: "history",
+        label: "outings",
+        description: "Outings that took place at this venue or grounds.",
+      },
+      order: 1,
+      onDelete: {
+        code: "block-live-outings",
+        effect: "block",
+        description:
+          "A place referenced by live outings cannot be deleted — reassign or merge the place first.",
+      },
+      onMerge: {
+        code: "repoint-outings",
+        effect: "repoint",
+        description:
+          "Outings at the absorbed place follow the surviving place.",
+        handler: {
+          module: "~/domains/place/server/repo/place",
+          export: "placeMergeEdgeHandlers",
+          member: "repointOutings",
+        },
+      },
+    }),
+    fkEdge({
+      column: "OutingSet.placeOverrideId",
+      from: "row:OutingSet",
+      to: "place",
+      ownership: { kind: "column", column: "OutingSet.outingId" },
+      toEnd: {
+        role: "history",
+        label: "outing set overrides",
+        description:
+          "Individual sets whose venue overrode the parent outing's default place.",
+      },
+      order: 2,
+      onDelete: {
+        code: "block-live-set-overrides",
+        effect: "block",
+        description:
+          "A place referenced by live set venue overrides cannot be deleted.",
+      },
+      onMerge: {
+        code: "repoint-set-overrides",
+        effect: "repoint",
+        description:
+          "Set venue overrides move onto the surviving place (clearing the override when it now matches the parent outing's place).",
+        handler: {
+          module: "~/domains/place/server/repo/place",
+          export: "placeMergeEdgeHandlers",
+          member: "repointSetOverrides",
+        },
+      },
+    }),
+  ],
+  names: { singular: "Place", plural: "Places" },
+  route: {
+    basePath: "places",
+  },
+  table: "Place",
+  identifiers: { brand: "PlaceId", shortcode: "PLC-" },
+  presentation: {
+    titleField: "name",
+    domain: "plan",
+    description:
+      "Venues, festival grounds, theaters, and nested rooms where outings happen.",
+    emptyState: {
+      title: "No places yet",
+      description:
+        "Add venues, festival grounds, and theaters to organize outings by location.",
+      actionLabel: "New Place",
+    },
+    detail: {
+      summary: [
+        {
+          kind: "fields",
+          id: "kind",
+          title: "Kind",
+          fields: ["kind"],
+        },
+        {
+          kind: "fields",
+          id: "locality",
+          title: "Location",
+          fields: ["effectiveLocality"],
+        },
+        {
+          kind: "records",
+          id: "parent",
+          title: "Inside",
+          viewKey: "relation:parent",
+        },
+        {
+          kind: "fields",
+          id: "outings",
+          title: "Outings",
+          fields: ["outingCount"],
+        },
+      ],
+      sections: [
+        {
+          kind: "fields",
+          id: "overview",
+          title: "Record",
+          fields: [
+            "name",
+            "kind",
+            "parentPlaceId",
+            "city",
+            "region",
+            "country",
+            "effectiveLocality",
+            "address",
+            "latitude",
+            "longitude",
+            "aliases",
+            "notes",
+          ],
+        },
+        {
+          kind: "slot",
+          id: "place-outings",
+          title: "Outings & Sub-places",
+        },
+        {
+          kind: "fields",
+          id: "timestamps",
+          title: "History",
+          fields: ["outingCount", "createdAt", "updatedAt"],
+        },
+      ],
+    },
+    list: {
+      rail: [{ field: "outingCount" }],
+    },
+    edit: {
+      sections: [
+        {
+          id: "identity",
+          title: "Identity",
+          fields: ["name", "kind", "parentPlaceId", "aliases"],
+        },
+        {
+          id: "geography",
+          title: "Location",
+          fields: [
+            "city",
+            "region",
+            "country",
+            "address",
+            "latitude",
+            "longitude",
+          ],
+        },
+        {
+          id: "details",
+          title: "Details",
+          fields: ["notes"],
+        },
+      ],
+    },
+  },
+  model: {
+    fields: [
+      {
+        key: "name",
+        column: true,
+        kind: "text",
+        control: { kind: "text" },
+        display: {
+          columnGroup: "Identity",
+          priority: "essential",
+          mobile: { slot: "title", priority: 1 },
+        },
+        validation: requiredVal(z.string().trim().min(1).max(200)),
+      },
+      {
+        key: "kind",
+        column: { defaultValue: "venue" },
+        kind: "enum",
+        control: {
+          kind: "select",
+          options: placeKindValues.map((value) => ({
+            value,
+            label: PLACE_KIND_LABELS[value],
+          })),
+        },
+        display: {
+          columnGroup: "Identity",
+          optionRole: "category",
+          optionColor: "domain-plan",
+          optionGlyph: "place",
+          width: "sm",
+          mobile: { slot: "meta", priority: 10 },
+        },
+        validation: defaultVal(placeKindSchema, "venue"),
+      },
+      {
+        key: "parentPlaceId",
+        column: true,
+        kind: "identifier",
+        nullable: true,
+        reference: { entity: "place" },
+        control: entitySelect(),
+        display: {
+          columnGroup: "Hierarchy",
+          labelPath: "parentPlaceName",
+          listHidden: true,
+        },
+        validation: defaultVal(placeShortcode.nullable(), null),
+      },
+      readField("parentPlaceName", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Parent place" }],
+        },
+      }),
+      {
+        key: "city",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: { kind: "text", width: "half" },
+        display: {
+          columnGroup: "Location",
+          listHidden: true,
+        },
+        validation: defaultVal(optionalText, null),
+      },
+      {
+        key: "region",
+        column: true,
+        kind: "text",
+        nullable: true,
+        label: "State / Region",
+        control: { kind: "text", width: "half" },
+        display: {
+          columnGroup: "Location",
+          listHidden: true,
+        },
+        validation: defaultVal(optionalText, null),
+      },
+      {
+        key: "country",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: { kind: "text", width: "half" },
+        display: {
+          columnGroup: "Location",
+          listHidden: true,
+        },
+        validation: defaultVal(optionalText, null),
+      },
+      readField("effectiveCity", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Place hierarchy city inheritance" }],
+        },
+        display: { list: false, detail: false },
+      }),
+      readField("effectiveRegion", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Place hierarchy region inheritance" }],
+        },
+        display: { list: false, detail: false },
+      }),
+      readField("effectiveCountry", "text", z.string().nullable(), {
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Place hierarchy country inheritance" }],
+        },
+        display: { list: false, detail: false },
+      }),
+      readField("effectiveLocality", "text", z.string().nullable(), {
+        nullable: true,
+        label: "Locality",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Place hierarchy locality" }],
+        },
+        display: {
+          columnGroup: "Location",
+          mobile: { slot: "subtitle", priority: 10 },
+        },
+      }),
+      {
+        key: "address",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: { kind: "text" },
+        display: {
+          columnGroup: "Location",
+          list: false,
+        },
+        validation: defaultVal(optionalText, null),
+      },
+      {
+        key: "latitude",
+        column: { specialized: "double-precision" },
+        kind: "number",
+        nullable: true,
+        control: { kind: "number", width: "half" },
+        display: {
+          columnGroup: "Location",
+          list: false,
+        },
+        validation: defaultVal(z.number().min(-90).max(90).nullable(), null),
+      },
+      {
+        key: "longitude",
+        column: { specialized: "double-precision" },
+        kind: "number",
+        nullable: true,
+        control: { kind: "number", width: "half" },
+        display: {
+          columnGroup: "Location",
+          list: false,
+        },
+        validation: defaultVal(z.number().min(-180).max(180).nullable(), null),
+      },
+      {
+        key: "aliases",
+        column: {
+          defaultValue: "'{}'::text[]",
+          specialized: "text-array",
+        },
+        kind: "text-array",
+        collection: { key: "value" },
+        control: { kind: "specialized", renderer: "tag-list" },
+        display: {
+          columnGroup: "Identity",
+          format: "join",
+          listHidden: true,
+        },
+        validation: {
+          read: z.array(z.string()).default([]),
+          create: aliasList.default([]),
+          update: aliasList.optional(),
+        },
+      },
+      {
+        key: "notes",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: { kind: "textarea" },
+        display: {
+          columnGroup: "Details",
+          list: false,
+        },
+        validation: defaultVal(optionalText, null),
+      },
+      hiddenField("ancestors", "json", z.array(placeAncestorOut)),
+      readField("outingCount", "number", z.number().int().min(0), {
+        label: "Outings",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Outings at this place" }],
+        },
+        display: {
+          columnGroup: "Activity",
+          format: "count",
+          width: "xs",
+          mobile: { slot: "meta", priority: 20 },
+        },
+      }),
+      ...recordBaseFields(placeShortcode),
+    ],
+    derived: {
+      outingCount: { type: "number" },
+    },
+    sort: {
+      fields: ["name", "kind", "outingCount", "createdAt", "updatedAt"],
+    },
+    intents: {
+      fields: {
+        full: [
+          "name",
+          "kind",
+          "parentPlaceId",
+          "city",
+          "region",
+          "country",
+          "address",
+          "latitude",
+          "longitude",
+          "aliases",
+          "notes",
+        ],
+      },
+      create: ["full"],
+      update: ["full"],
+    },
+  },
+  storage: {
+    indexes: [{ on: ["name"] }, { on: ["parentPlaceId"] }],
+  },
+  filters: {
+    audit: true,
+    descriptors: [
+      {
+        columnId: "kind",
+        kind: "multiselect",
+        placeholder: "Filter by kind...",
+        deriveSchema: true,
+      },
+    ],
+  },
+  search: false,
+  capabilities: {
+    images: { storage: false },
+    delete: { mode: "soft", bulk: true },
+    merge: true,
+    dataQuality: {
+      listHidden: true,
+      displayImage: false,
+      checks: [
+        {
+          id: "place_locality",
+          facet: "identity",
+          label: "Locality",
+          placement: { field: "effectiveLocality" },
+          satisfiedLabel: "Place has locality",
+          message:
+            "Place has no city, region, or country (direct or inherited).",
+        },
+      ],
+    },
+  },
+  extensions: {
+    ports: {
+      repository: "~/domains/place/server/repo/place",
+    },
+  },
+});
+
+export default defineEntity(
+  definition,
+  (r) => [r.field("parentPlaceId").named("parent", "Parent place")],
+  readSchemas,
+);

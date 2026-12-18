@@ -55,22 +55,36 @@ function callHost(cmd: NativeCmd): Promise<UpdaterStatus | null> {
   });
 }
 
+export function hasBlockingUpdateView(
+  views: readonly chrome.runtime.ExtensionContext[],
+  sender?: chrome.runtime.MessageSender,
+): boolean {
+  if (!views.length) return false;
+  if (views.length > 1) return true;
+  const view = views[0]!;
+  if (sender?.documentId) return view.documentId !== sender.documentId;
+
+  // A toolbar click can arrive without a document ID. Only the sole
+  // popup with the exact sender URL can stand in for that missing ID.
+  // The standalone settings tab shares the URL and must never qualify.
+  return (
+    !sender?.url ||
+    !!sender.tab ||
+    view.contextType !== "POPUP" ||
+    view.documentUrl !== sender.url
+  );
+}
+
 async function hasOpenExtensionUi(
-  excludeDocumentId?: string | null,
+  sender?: chrome.runtime.MessageSender,
 ): Promise<boolean> {
-  const getContexts = (
-    chrome.runtime as unknown as {
-      getContexts?: (filter: {
-        contextTypes: string[];
-      }) => Promise<Array<{ documentId?: string }>>;
-    }
-  ).getContexts;
-  if (typeof getContexts !== "function") return false;
-  const contexts = await getContexts({
-    contextTypes: ["POPUP", "SIDE_PANEL"],
-  }).catch(() => []);
-  if (!excludeDocumentId) return contexts.length > 0;
-  return contexts.some((ctx) => ctx.documentId !== excludeDocumentId);
+  if (!chrome.runtime.getContexts) return false;
+  const contexts = await chrome.runtime
+    .getContexts({
+      contextTypes: ["POPUP", "SIDE_PANEL"],
+    })
+    .catch(() => null);
+  return contexts === null || hasBlockingUpdateView(contexts, sender);
 }
 
 async function hasActiveRun(): Promise<boolean> {
@@ -93,12 +107,11 @@ export function getUpdaterStatus(): Promise<UpdaterStatus | null> {
 export async function tryActivateStagedUpdate(
   isBusy: () => boolean,
   options: {
-    initiatorDocumentId?: string | null;
+    sender?: chrome.runtime.MessageSender;
     resetToRelease?: boolean;
   } = {},
 ): Promise<{ ok: boolean; deferred?: boolean; message?: string }> {
   if (!UPDATER_ENABLED) return { ok: false, message: "Updater disabled." };
-  const initiatorDocumentId = options.initiatorDocumentId ?? null;
   const resetToRelease = Boolean(options.resetToRelease);
 
   return navigator.locks.request(
@@ -119,7 +132,7 @@ export async function tryActivateStagedUpdate(
           message: "Waiting for active work to finish.",
         };
       }
-      if (await hasOpenExtensionUi(initiatorDocumentId)) {
+      if (await hasOpenExtensionUi(options.sender)) {
         return {
           ok: false,
           deferred: true,
@@ -150,6 +163,51 @@ export async function tryActivateStagedUpdate(
   );
 }
 
+// Persist only a deferred automatic attempt across service-worker eviction.
+// A popup's manual check never opts a different build into this retry.
+const retryKey = "deferredCaptureUpdate";
+export async function deferredUpdate(): Promise<{
+  version: string;
+  reason: string;
+} | null> {
+  if (!UPDATER_ENABLED) return null;
+  const entry = (await chrome.storage.session.get(retryKey))[retryKey];
+  return entry &&
+    typeof entry === "object" &&
+    "version" in entry &&
+    "reason" in entry &&
+    typeof entry.version === "string" &&
+    typeof entry.reason === "string"
+    ? { version: entry.version, reason: entry.reason }
+    : null;
+}
+
+async function activateAutomatic(version: string, isBusy: () => boolean) {
+  const result = await tryActivateStagedUpdate(isBusy);
+  if (result.deferred) {
+    await chrome.storage.session.set({
+      [retryKey]: { version, reason: result.message ?? "Busy." },
+    });
+  } else {
+    await chrome.storage.session.remove(retryKey);
+  }
+}
+
+export async function retryDeferredUpdate(isBusy: () => boolean) {
+  const pending = await deferredUpdate();
+  if (!pending || isUpdateActivating() || isBusy()) return;
+  const current = await getUpdaterStatus();
+  if (!current?.ok) return;
+  if (
+    current.stagedVersion !== pending.version ||
+    current.runningVersion === pending.version
+  ) {
+    await chrome.storage.session.remove(retryKey);
+    return;
+  }
+  await activateAutomatic(pending.version, isBusy);
+}
+
 /** Checks for a newer release, stages it, and activates immediately if idle. */
 export async function checkAndMaybeActivateUpdate(
   isBusy: () => boolean,
@@ -163,7 +221,7 @@ export async function checkAndMaybeActivateUpdate(
     checked.stagedVersion &&
     checked.stagedVersion !== checked.runningVersion
   ) {
-    await tryActivateStagedUpdate(isBusy);
+    await activateAutomatic(checked.stagedVersion, isBusy);
   }
   return checked;
 }

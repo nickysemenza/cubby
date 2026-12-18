@@ -158,6 +158,20 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
   },
 });
 
+const normalizeTags = (tags: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+};
+
 const wishlistItemCrud = createEntityCrud({
   table: wishlistItem,
   entity: "wishlistItem",
@@ -167,7 +181,11 @@ const wishlistItemCrud = createEntityCrud({
     data: Awaited<
       ReturnType<typeof ENTITY_STORED_WRITES.wishlistItem.update>
     >["data"],
-  ) => buildPartialUpdateValues(data),
+  ) =>
+    buildPartialUpdateValues({
+      ...data,
+      ...(data.tags !== undefined ? { tags: normalizeTags(data.tags) } : {}),
+    }),
 });
 
 export const readWishlistItemById = wishlistItemCrud.getByID;
@@ -196,9 +214,15 @@ export const createWishlistItem = defineMutationWriter({
 
       const normalizedNote =
         data.note !== undefined ? data.note?.trim() || null : undefined;
+      const normalizedTags =
+        data.tags !== undefined ? normalizeTags(data.tags) : undefined;
 
       const [existing] = await tx
-        .select({ id: wishlistItem.id, note: wishlistItem.note })
+        .select({
+          id: wishlistItem.id,
+          note: wishlistItem.note,
+          tags: wishlistItem.tags,
+        })
         .from(wishlistItem)
         .where(
           and(
@@ -207,19 +231,42 @@ export const createWishlistItem = defineMutationWriter({
             isNull(wishlistItem.deletedAt),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (existing) {
-        if (normalizedNote !== undefined && normalizedNote !== existing.note) {
+        const mergedTags =
+          normalizedTags !== undefined
+            ? normalizeTags([...existing.tags, ...normalizedTags])
+            : undefined;
+        const tagsChanged =
+          mergedTags !== undefined &&
+          (mergedTags.length !== existing.tags.length ||
+            mergedTags.some((tag, i) => tag !== existing.tags[i]));
+        const noteChanged =
+          normalizedNote !== undefined && normalizedNote !== existing.note;
+
+        if (noteChanged || tagsChanged) {
           await tx
             .update(wishlistItem)
-            .set({ note: normalizedNote, updatedAt: new Date() })
+            .set({
+              ...(noteChanged ? { note: normalizedNote } : {}),
+              ...(tagsChanged ? { tags: mergedTags } : {}),
+              updatedAt: new Date(),
+            })
             .where(eq(wishlistItem.id, existing.id));
           await logAuditEntry(tx, actor, {
             entityKind: "wishlistItem",
             entityId: existing.id,
             action: "update",
-            changes: { note: { from: existing.note, to: normalizedNote } },
+            changes: {
+              ...(noteChanged
+                ? { note: { from: existing.note, to: normalizedNote } }
+                : {}),
+              ...(tagsChanged
+                ? { tags: { from: existing.tags, to: mergedTags } }
+                : {}),
+            },
           });
         }
         return parseEntityId("wishlistItem", existing.id);
@@ -228,6 +275,7 @@ export const createWishlistItem = defineMutationWriter({
       const row = await insertWithShortcode(tx, "wishlistItem", {
         productId,
         ledgerPartyId,
+        tags: normalizedTags ?? [],
         note: normalizedNote ?? null,
         boughtAt: data.boughtAt ?? null,
       });

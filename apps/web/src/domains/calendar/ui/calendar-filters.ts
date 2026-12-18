@@ -1,29 +1,50 @@
 import {
+  calendarSourceEntity,
   type CalendarFiltersInput,
   type CalendarRangeInput,
   type CalendarMemberFilterValue,
   type CalendarSourceKind,
+  type EntityCalendarSourceKind,
   calendarMemberFilterValue,
 } from "@cubby/schemas/calendar";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
 import type { QueryClient } from "@tanstack/react-query";
 
+import { getEntityFilterCores } from "~/entity/filter-specs-core";
 import {
   buildFiltersFromManifest,
   compileFilterCodec,
   filterGetterFromSearch,
+  type FilterSpecCore,
 } from "~/entity/filters";
+import { entityMetadata } from "~/entity/metadata";
 
 import {
-  calendarEntityFilterSpecs,
   calendarFilterKey,
-} from "./calendar-filter-specs";
-import {
   calendarKinds,
   entityCalendarKinds,
   calendarKindsFilterCore,
   calendarMembersFilterCore,
 } from "./calendar-search";
+
+function calendarEntityFilterCores(
+  queryClient: QueryClient,
+  kind: EntityCalendarSourceKind,
+): readonly FilterSpecCore[] {
+  const entity = calendarSourceEntity(kind);
+  const primary = entityMetadata(queryClient, entity).summary.primarySearch;
+  return [
+    ...(primary
+      ? [
+          {
+            columnId: primary.key,
+            kind: "text" as const,
+          },
+        ]
+      : []),
+    ...getEntityFilterCores(queryClient, entity),
+  ];
+}
 
 export type CalendarFilters = CalendarFiltersInput &
   Pick<
@@ -46,7 +67,7 @@ export function buildCalendarFilters(
     entityCalendarKinds.flatMap((kind) => {
       if (!keys.some((key) => key.startsWith(calendarFilterKey(kind, ""))))
         return [];
-      const specs = calendarEntityFilterSpecs(queryClient, kind);
+      const specs = calendarEntityFilterCores(queryClient, kind);
       const sourceSearch = Object.fromEntries(
         compileFilterCodec(specs).keys.map((key) => [
           key,

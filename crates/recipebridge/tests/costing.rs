@@ -5,7 +5,7 @@
 
 // Integration tests are a separate crate, so lib.rs's `cfg_attr(test, …)` allow
 // doesn't reach here — test assertions legitimately unwrap/expect.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use std::assert_matches;
 
 use recipebridge::{
     ComponentSource, WAmount, WCostingIngredient, WCostingInput, WCostingRecipe, WCostingRow,
@@ -137,6 +137,7 @@ fn cost(
     cost_with(rows, ingredients, sub_recipes, false)
 }
 
+#[cfg(test)]
 fn cost_with(
     rows: Vec<WCostingRow>,
     ingredients: Vec<WCostingIngredient>,
@@ -168,10 +169,10 @@ fn nutrient(r: &WRecipeCosting, code: &str) -> f64 {
     r.nutrients
         .iter()
         .find(|n| n.code == code)
-        .map(|n| n.value)
-        .unwrap_or(0.0)
+        .map_or_default(|n| n.value)
 }
 
+#[cfg(test)]
 fn nutrient_estimate<'a>(r: &'a WRecipeCosting, code: &str) -> &'a WMeasureEstimate {
     &r.estimates
         .nutrition
@@ -188,13 +189,14 @@ fn assert_close(actual: f64, expected: f64, tol: f64, what: &str) {
     );
 }
 
-/// Assert a `WMeasureResult` is `Ok` and within `tol` of `expected`. Collapses
-/// the repeated `match { Ok(m) => assert_close(...), Err(e) => panic!(...) }`.
+/// Assert a `WMeasureResult` is `Ok` and within `tol` of `expected`.
+#[cfg(test)]
 fn assert_measure_close(result: &WMeasureResult, expected: f64, tol: f64, what: &str) {
-    match result {
-        WMeasureResult::Ok(m) => assert_close(m.value, expected, tol, what),
-        WMeasureResult::Err(e) => panic!("expected {what} ok, got {e:?}"),
-    }
+    assert_matches!(
+        result,
+        WMeasureResult::Ok(m) if (m.value - expected).abs() < tol,
+        "{what}: expected ~{expected}"
+    );
 }
 
 // ─── Shared ingredients (the TS describe-block fixtures) ────────────────────
@@ -963,6 +965,7 @@ fn scalar_price_wins_when_cheaper_than_the_stored_money_edge() {
 }
 
 /// These cases enter money paths at grams and leave at the normalized cent.
+#[cfg(test)]
 fn assert_money_path(result: &WRecipeCosting, grams: f64) {
     let path = result.rows[0]
         .paths
@@ -1573,12 +1576,10 @@ fn keeps_exact_error_strings() {
     assert!(err_of(&no_amounts.price).contains("has no amounts"));
     assert!(err_of(&no_mappings.price).to_lowercase().contains("money"));
     assert!(err_of(&no_mappings.gram).to_lowercase().contains("weight"));
-    match &no_mappings.nutrients {
-        WNutrientsResult::Err(e) => {
-            assert!(e.error.to_lowercase().contains("nutrient"));
-        }
-        WNutrientsResult::Ok(_) => panic!("expected nutrients err"),
-    }
+    assert_matches!(
+        &no_mappings.nutrients,
+        WNutrientsResult::Err(e) if e.error.to_lowercase().contains("nutrient")
+    );
     // missingByType (names only) is unchanged for existing consumers.
     assert_eq!(r.missing_by_type.price, vec!["flour", "mystery"]);
 }
@@ -1760,6 +1761,7 @@ fn nutrient_upper(r: &WRecipeCosting, code: &str) -> Option<f64> {
         .and_then(|n| n.upper_value)
 }
 
+#[cfg(test)]
 fn nutrient_coverage(r: &WRecipeCosting, code: &str) -> u32 {
     r.nutrient_coverage
         .iter()
@@ -1849,12 +1851,11 @@ fn partial_sub_recipe_nutrient_coverage_propagates_to_parent() {
         }
         estimate => panic!("expected partial protein estimate, got {estimate:?}"),
     }
-    match &r.rows[0].nutrition[0].estimate {
-        WMeasureEstimate::Partial { lower, .. } => {
-            assert_close(*lower, 5.0, 1e-9, "row protein subtotal");
-        }
-        estimate => panic!("expected partial row protein estimate, got {estimate:?}"),
-    }
+    assert_matches!(
+        &r.rows[0].nutrition[0].estimate,
+        WMeasureEstimate::Partial { lower, .. } if (*lower - 5.0).abs() < 1e-9,
+        "row protein subtotal"
+    );
 }
 
 #[test]
@@ -2013,14 +2014,14 @@ fn legitimately_zero_sub_recipe_totals_are_reported_not_missing() {
         r.missing_by_type.nutrients.is_empty(),
         "0 kcal is a value, not a gap"
     );
-    assert!(matches!(
+    assert_matches!(
         &r.estimates.cost,
         WMeasureEstimate::Complete { lower, .. } if *lower == 0.0
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         nutrient_estimate(&r, "208"),
         WMeasureEstimate::Complete { lower, .. } if *lower == 0.0
-    ));
+    );
 }
 
 /// A zero WEIGHT total is the one that must not become an edge. Nothing weighs

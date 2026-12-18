@@ -116,6 +116,7 @@ import {
   meal,
   mealRecipe,
   mealRecipePortion,
+  rankingComparison,
   recipe,
   recipeSection,
   recipeSectionIngredient,
@@ -1775,6 +1776,18 @@ export const removeRecipeGrandchildren = async (
       and(
         inArray(mealRecipePortion.mealRecipeId, occurrences),
         notDeleted(mealRecipePortion),
+      ),
+    );
+  await tx
+    .update(rankingComparison)
+    .set({ voidedAt: now, updatedAt: now })
+    .where(
+      and(
+        isNull(rankingComparison.voidedAt),
+        or(
+          inArray(rankingComparison.recipeAId, ids),
+          inArray(rankingComparison.recipeBId, ids),
+        ),
       ),
     );
 };

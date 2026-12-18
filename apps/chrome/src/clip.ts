@@ -79,6 +79,8 @@ export type ClipTargets = {
   wishlistPartyId?: string;
   /** Optional wishlist note recorded alongside `wishlistPartyId`. */
   wishlistNote?: string;
+  /** Optional wishlist tags recorded alongside `wishlistPartyId`. */
+  wishlistTags?: string[];
   /** Explicit create-only intent ("Save as new" on a fuzzy match). */
   forceCreate?: boolean;
   /** The member's variant or note, sent ahead of the page text. */
@@ -156,6 +158,7 @@ export async function readBundle(
   modeOrLight: boolean | BundleReadMode | "diagnostics" = "evidence",
   sectionHint?: string | null,
   documentId?: string,
+  orderLinkDomain?: string,
 ): Promise<PageBundle | null> {
   const mode: BundleReadMode =
     typeof modeOrLight === "boolean"
@@ -178,6 +181,7 @@ export async function readBundle(
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...(orderLinkDomain && { orderLinkDomain }),
             ...(modeOrLight === "diagnostics" && { diagnostics: true }),
             ...(sectionHint ? { sectionHint } : {}),
             mode,
@@ -242,6 +246,9 @@ function targetFields(targets: ClipTargets) {
       ? { wishlistPartyId: targets.wishlistPartyId }
       : {}),
     ...(targets.wishlistNote ? { wishlistNote: targets.wishlistNote } : {}),
+    ...(targets.wishlistTags?.length
+      ? { wishlistTags: targets.wishlistTags }
+      : {}),
     ...(targets.forceCreate ? { forceCreate: true } : {}),
   };
 }

@@ -78,6 +78,8 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
   )`,
   "EntityLink[productComponent].to": (t) =>
     noLiveProductLink(t, "productComponent"),
+  "EntityLink[productArtist].from": (t) =>
+    noLiveProductLink(t, "productArtist", "fromEntityId"),
   "Device.productId": (t) => sql`NOT EXISTS (
     SELECT 1 FROM "Device" dq_orphan_device
     WHERE dq_orphan_device."productId" = ${t.id}

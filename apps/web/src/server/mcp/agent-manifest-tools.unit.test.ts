@@ -1,3 +1,7 @@
+import {
+  mailDismissalCategory,
+  mailResolveInput,
+} from "@cubby/schemas/mailbox-research";
 import { describe, expect, it } from "vite-plus/test";
 
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
@@ -48,10 +52,11 @@ describe("household action catalog", () => {
       member.tools.map(entry),
     );
   });
-  it("offers the unresolved Email write on the scoped writer without needing describe", () => {
+  it("offers the unresolved and non-actionable dismissal shapes on the scoped writer without needing describe", () => {
     const catalog = purchaseAgentToolCatalog("mail_import");
     const writer = catalog.find((tool) => tool.name === "purchase_import");
     const reader = catalog.find((tool) => tool.name === "purchase_import_read");
+    const guidance = writer?.description.split("\n\n")[0] ?? "";
     expect(writer?.description).toContain(
       "mcp__cubby__purchase_import, action mail_resolve",
     );
@@ -60,9 +65,45 @@ describe("household action catalog", () => {
     );
     expect(writer?.description).toContain("identity_ambiguity");
     expect(writer?.description).toContain("waitingOn");
+    expect(writer?.description).toContain(
+      "{kind:'dismissed_non_actionable', category, reason}",
+    );
+    expect(writer?.description).toContain(
+      mailDismissalCategory.options.join(", "),
+    );
+    expect(writer?.description).toContain(
+      "Never dismiss orders, payments, shipments, cancellations, returns, refunds or ambiguous evidence.",
+    );
     expect(writer?.description).not.toMatch(
       /source_held|transient_failure|member_decision|attempt_limit/,
     );
+    expect(guidance).not.toMatch(/\bunrelated\b/i);
+    for (const category of mailDismissalCategory.options) {
+      expect(
+        mailResolveInput.safeParse({
+          mailboxId: "synthetic@example.invalid",
+          messageId: "msg-synthetic-1",
+          checksum: "a".repeat(64),
+          disposition: {
+            kind: "dismissed_non_actionable",
+            category,
+            reason: "Synthetic non-actionable notice.",
+          },
+        }).success,
+      ).toBe(true);
+    }
+    expect(writer?.inputSchema).toMatchObject({
+      properties: {
+        action: {
+          enum: expect.arrayContaining([
+            "prepare",
+            "commit",
+            "mail_resolve",
+            "describe",
+          ]),
+        },
+      },
+    });
     expect(reader?.inputSchema).toMatchObject({
       properties: {
         action: { enum: expect.not.arrayContaining(["mail_resolve"]) },

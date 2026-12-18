@@ -291,6 +291,8 @@ export const expenseScaffold = listScaffold("expense", expense, {
             projectName: true,
             productId: true,
             productName: true,
+            outingId: true,
+            outingName: true,
             purchaseId: true,
             vendorId: true,
             beneficiaries: true,
@@ -423,6 +425,7 @@ const loadExpenseJoinedRows = async (
           with: {
             project: declared.project,
             product: declared.product,
+            outing: declared.outing,
             purchase: declared.purchase,
             attributions: declared.attributions,
             sourceClaims: declared.sourceClaims,
@@ -439,6 +442,7 @@ const loadExpenseJoinedRows = async (
           cost: nullableMinorToMoney(row.cost),
           project: row.project ?? null,
           product: row.product ?? null,
+          outing: row.outing ?? null,
           purchase: row.purchase ?? null,
         },
       ] as const;

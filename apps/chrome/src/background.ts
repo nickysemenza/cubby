@@ -72,7 +72,12 @@ import {
   sendHeartbeat,
   syncConfig,
 } from "./config-sync.ts";
-import { hostOf, isDeniedUrl, safeOrderDetailUrl } from "./deny-list.ts";
+import {
+  hostOf,
+  isDeniedUrl,
+  safeOrderDetailUrl,
+  orderLinkDomain,
+} from "./deny-list.ts";
 import {
   inspectBundle,
   receiptFingerprint,
@@ -108,6 +113,8 @@ import {
 } from "./state.ts";
 import {
   checkAndMaybeActivateUpdate,
+  deferredUpdate,
+  retryDeferredUpdate,
   getUpdaterStatus,
   isUpdateActivating,
   tryActivateStagedUpdate,
@@ -198,14 +205,19 @@ async function reinjectBridgeIntoCubbyTabs() {
   }
 }
 
-async function startup() {
-  await runnerReady;
-  setupContextMenus();
-  await reinjectBridgeIntoCubbyTabs();
+// A worker can restart without an install or browser startup event. Missing
+// alarms must recover even if a tab stalls during bridge injection.
+async function ensureCaptureAlarms() {
   if (!(await chrome.alarms.get(CONFIG_ALARM)))
     await chrome.alarms.create(CONFIG_ALARM, { periodInMinutes: 15 });
   if (!(await chrome.alarms.get(TASKS_ALARM)))
     await chrome.alarms.create(TASKS_ALARM, { periodInMinutes: 1 });
+}
+
+async function startup() {
+  await runnerReady;
+  setupContextMenus();
+  await reinjectBridgeIntoCubbyTabs();
   const state = await readState();
   if (!isQuietHoursNow(state.config?.config.quietHours))
     await refreshConfig({ waitForCommands: UPDATER_ENABLED });
@@ -241,6 +253,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 // Every worker start, not only install and browser start.
 const runnerReady = prepareStorage().then(recoverInterruptedWork);
+void ensureCaptureAlarms().catch(() => {});
 
 // The default toolbar badge survives closing Capture. A tab's own saved or
 // suggested item takes priority until the tab clears its badge.
@@ -293,16 +306,29 @@ void runnerReady
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
     const state = await readState();
+    if (alarm.name === CONFIG_ALARM) {
+      // A host update can interrupt the port without restarting this worker.
+      await runnerReady;
+      connectNativeHost();
+    }
     // Honor Cubby's server-defined quiet hours on background alarm ticks so
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
-      await refreshConfig({ waitForCommands: UPDATER_ENABLED });
-      await checkAndMaybeActivateUpdate(isUpdaterBusy);
+      // A failed server refresh must not suppress local updater recovery.
+      try {
+        await refreshConfig({ waitForCommands: UPDATER_ENABLED });
+      } finally {
+        await checkAndMaybeActivateUpdate(isUpdaterBusy);
+      }
     }
     if (alarm.name === TASKS_ALARM) {
       await runnerReady;
-      await runAgentCommands();
+      try {
+        await runAgentCommands();
+      } finally {
+        await retryDeferredUpdate(isUpdaterBusy);
+      }
     }
   })().catch(() => {});
 });
@@ -839,7 +865,15 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
-  const bundle = await readBundle(tabId, "diagnostics").catch(() => null);
+  // Project the same visible references as a command on this page. Local
+  // diagnostics have no lease and cannot follow any of them.
+  const bundle = await readBundle(
+    tabId,
+    "diagnostics",
+    null,
+    undefined,
+    orderLinkDomain(tab.url),
+  ).catch(() => null);
   if (!bundle) return null;
   const inspection = await inspectBundle(bundle);
   const evidenceAccess = await inspectEvidenceAccess(
@@ -1029,6 +1063,11 @@ async function inspectChecks(
   };
   if (!connection || connection.refusedAt || connection.signedOut || !grantId)
     return disconnected;
+  const [update, tasksAlarm, configAlarm] = await Promise.all([
+    deferredUpdate(),
+    chrome.alarms.get(TASKS_ALARM),
+    chrome.alarms.get(CONFIG_ALARM),
+  ]);
   const { sites } = await carrierEligibility(grantId, state);
   const orders = await Promise.all(
     (await orderEnrollments(grantId)).map(async (entry) => ({
@@ -1048,6 +1087,11 @@ async function inspectChecks(
   return {
     ok: true,
     data: {
+      ...(update ? { deferredUpdate: update } : {}),
+      alarms: {
+        tasks: tasksAlarm?.scheduledTime ?? null,
+        config: configAlarm?.scheduledTime ?? null,
+      },
       browserPaused: current.paused,
       quietHours: isQuietHoursNow(current.config?.config.quietHours),
       orders,
@@ -1141,6 +1185,7 @@ async function handleBridgeCommand(
       const denied = await originMismatchError(senderOrigin);
       if (denied) return denied;
       wakeAgentCommandsBurst(90_000);
+      await ensureCaptureAlarms().catch(() => {});
       return { ok: true, data: { polling: true } };
     }
 
@@ -1925,11 +1970,11 @@ async function handle(
       });
     case "updater-activate":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        initiatorDocumentId: sender?.documentId ?? null,
+        sender,
       });
     case "updater-reset-release":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        initiatorDocumentId: sender?.documentId ?? null,
+        sender,
         resetToRelease: true,
       });
   }

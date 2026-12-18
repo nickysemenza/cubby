@@ -526,7 +526,7 @@ impl<'a> Expander<'a> {
     fn batch_for(
         &self,
         recipe: &WNeedsRecipe,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         taint: &mut bool,
         path_prefix: &str,
         decisions: &WRecipeDecisions,
@@ -535,14 +535,18 @@ impl<'a> Expander<'a> {
         if !scoped && let Some(hit) = self.batches.borrow().get(&recipe.id).cloned() {
             return hit;
         }
-        let mut path = visited.clone();
-        path.insert(recipe.id.clone());
+        let inserted = visited.insert(recipe.id.clone());
+        let mut visited = std::mem::DropGuard::new(visited, |v| {
+            if inserted {
+                v.remove(&recipe.id);
+            }
+        });
         let mut sub_taint = false;
         let expansion = if scoped {
-            self.expand_batch(recipe, &path, &mut sub_taint, path_prefix, decisions)
+            self.expand_batch(recipe, &mut visited, &mut sub_taint, path_prefix, decisions)
         } else {
             let empty = WRecipeDecisions::new();
-            self.expand_batch(recipe, &path, &mut sub_taint, "", &empty)
+            self.expand_batch(recipe, &mut visited, &mut sub_taint, "", &empty)
         };
         if sub_taint {
             *taint = true;
@@ -557,7 +561,7 @@ impl<'a> Expander<'a> {
     fn expand_batch(
         &self,
         recipe: &WNeedsRecipe,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         taint: &mut bool,
         path_prefix: &str,
         decisions: &WRecipeDecisions,
@@ -886,8 +890,8 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
         }
 
         let mut taint = false;
-        let expansion =
-            expander.batch_for(recipe, &HashSet::new(), &mut taint, "", &line.decisions);
+        let mut visited = HashSet::new();
+        let expansion = expander.batch_for(recipe, &mut visited, &mut taint, "", &line.decisions);
 
         for need in expansion.needs {
             needs.push(WExpandedNeed {

@@ -58,7 +58,9 @@ export function NeedsYouCard({
   const shown =
     item.clusterCount > 1 && showClusterReview
       ? inlineActions(item).slice(0, 2)
-      : orderedActions(item).slice(0, 3);
+      : item.kind === "duplicate_or_conflict" || !showClusterReview
+        ? orderedActions(item)
+        : orderedActions(item).slice(0, 3);
   const emphasized = (action: NeedsYouActionWire, index: number) =>
     suggestedId ? action.id === suggestedId : (primary || alert) && index === 0;
   const domain = domainForEntity(item.primaryRef.entity);

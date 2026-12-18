@@ -285,11 +285,11 @@ async function emailPurchase(
         },
       ])
     : null;
+  // A single nearby purchase can belong to a different order. Without a
+  // total, leave the lead open for an alias, linked Email or shipment.
   if (
     !alias &&
-    (!vendorId ||
-      !row.placedAt ||
-      (row.total !== null && row.currency !== "USD"))
+    (!vendorId || !row.placedAt || row.total === null || row.currency !== "USD")
   )
     return null;
   const day = row.placedAt && householdLocalDate(row.placedAt);
@@ -326,9 +326,7 @@ async function emailPurchase(
                 mode: "requireKnownOwner",
               }),
               sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
-              row.total === null
-                ? undefined
-                : eq(purchase.statedTotal, row.total),
+              eq(purchase.statedTotal, row.total!),
             ),
       ),
     )

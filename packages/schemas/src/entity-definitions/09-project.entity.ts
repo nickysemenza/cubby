@@ -353,6 +353,24 @@ const { definition, readSchemas } = defineEntityModel({
           "Outside identifiers (such as a Drive folder) are soft-deleted with the record, releasing them to be recorded again.",
       },
     }),
+    fkEdge({
+      column: "Outing.projectId",
+      from: "outing",
+      to: "project",
+      toEnd: {
+        role: "reference",
+        label: "outings",
+        description:
+          "Outings linked to this trip or household project for shared context.",
+      },
+      order: 6,
+      onDelete: {
+        code: "clear-outing-project",
+        effect: "detach",
+        description:
+          "Deleting a project detaches its linked outings rather than deleting them.",
+      },
+    }),
   ],
 
   names: { singular: "Project", plural: "Projects" },

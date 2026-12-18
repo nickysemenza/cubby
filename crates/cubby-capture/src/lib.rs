@@ -16,8 +16,6 @@
 //! JavaScript's ASCII `\d`/`\w`/`\b`, its whitespace set, its UTF-16 string
 //! lengths and its `JSON.stringify` number format (see [`js`]).
 
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-
 pub mod classify;
 pub mod fingerprint;
 pub mod js;
