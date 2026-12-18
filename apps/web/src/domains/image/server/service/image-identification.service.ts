@@ -113,9 +113,16 @@ export async function identifyOriginalImage(
     !getImages()
   )
     throw new Error("format_unsupported: AVIF has no verified JPEG rendition");
-  const original = await readImageIdentificationRendition(
-    getR2PublicUrl(normalizedRendition?.key ?? source.key),
-  );
+  // `cubby/analysis-inputs/` objects expire via R2 lifecycle; fall back to the
+  // original source via `env.IMAGES` if a cached AVIF rendition is gone.
+  const original = normalizedRendition
+    ? await readImageIdentificationRendition(
+        getR2PublicUrl(normalizedRendition.key),
+      ).catch((error) => {
+        if (!getImages()) throw error;
+        return readImageIdentificationRendition(getR2PublicUrl(source.key));
+      })
+    : await readImageIdentificationRendition(getR2PublicUrl(source.key));
   await uploadToS3({
     key,
     body: Buffer.from(original.bytes),
