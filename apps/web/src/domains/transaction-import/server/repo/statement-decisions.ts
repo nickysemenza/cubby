@@ -170,11 +170,7 @@ export function purchaseOutcomeGaps(
     ) {
       return [`Cannot bind to the selected Purchase (${outcome.reason}).`];
     }
-    if (
-      options?.explicitPurchaseId === null &&
-      outcome.reason !== "already_allocated" &&
-      outcome.reason !== "already_booked"
-    ) {
+    if (options?.explicitPurchaseId === null) {
       return [
         outcome.reason === "unresolved_vendor"
           ? "Cannot create a standalone Purchase: the vendor could not be resolved. Provide a live vendorId or matching reviewedVendorName."
@@ -607,9 +603,10 @@ export async function decideStatement(
           : source.amount;
     if (source && fields.includes("status")) {
       const currentStatus = target?.status ?? source.status;
-      const incomingStatus = attachedExisting
-        ? (observation.providerStatus ?? source.status)
-        : source.status;
+      const incomingStatus =
+        attachedExisting || id === targetId
+          ? (observation.providerStatus ?? source.status)
+          : source.status;
       const nextStatus = promoteBankStatus(currentStatus, incomingStatus);
       if (nextStatus !== currentStatus) values.status = nextStatus;
     }

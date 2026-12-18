@@ -1945,7 +1945,7 @@ async function reconcileExplicitPurchaseTarget(
         entry.transactionId !== ft.id &&
         !entry.deleted &&
         !entry.accountDeleted &&
-        !["void", "expected"].includes(entry.status) &&
+        entry.status !== "void" &&
         !entry.ledgerTransferId &&
         entry.kind !== "income" &&
         !reimbursements.has(entry.transactionCode),
@@ -1954,6 +1954,7 @@ async function reconcileExplicitPurchaseTarget(
       sameSign(entry.amountMinor),
     );
     if (
+      liveOtherSettlements.some((entry) => entry.status === "expected") ||
       otherSettlements.some(
         (entry) =>
           !["purchase", "fee", "refund"].includes(entry.kind) ||
@@ -2899,6 +2900,16 @@ async function checkExistingBankAllocation(
         actualMinor: sumMinor(existingAllocs.map((a) => a.amountMinor)),
       };
     }
+    if (bookingDecisions.purchaseChoice?.kind === "none") {
+      return {
+        kind: "conservation_mismatch",
+        reason:
+          "This transaction already settles an existing Purchase. Review that allocation before creating a standalone Purchase.",
+        transactionId: ft.id,
+        expectedMinor: ft.amount,
+        actualMinor: sumMinor(existingAllocs.map((a) => a.amountMinor)),
+      };
+    }
     if (bookingDecisions.purchaseChoice?.kind === "set") {
       if (!explicitTargetPurchaseId) {
         return {
@@ -2933,6 +2944,16 @@ async function checkExistingBankAllocation(
   }
 
   if (existingBookedExpenses.length > 0) {
+    if (bookingDecisions.purchaseChoice?.kind === "none") {
+      return {
+        kind: "conservation_mismatch",
+        reason:
+          "This transaction already has booked Expenses on an existing Purchase.",
+        transactionId: ft.id,
+        expectedMinor: ft.amount,
+        actualMinor: null,
+      };
+    }
     if (
       bookingDecisions.purchaseChoice?.kind === "set" &&
       (!explicitTargetPurchaseId ||
