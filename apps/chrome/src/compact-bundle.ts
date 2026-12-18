@@ -646,6 +646,14 @@ export function compactPageBundle(limits: {
       display === "table-row"
     );
   };
+  // Adjacent cells can print a price immediately before an order label.
+  // Separate the cells, keeping inline fragments within a cell together.
+  const separateCells = (previous: Element | null, parent: Element) => {
+    if (!previous || previous === parent) return false;
+    let common: Element | null = parent;
+    while (common && !common.contains(previous)) common = common.parentElement;
+    return isSeparatedContainer(common);
+  };
   const walkText = (
     root: Element,
     allowCollapsed = false,
@@ -664,6 +672,7 @@ export function compactPageBundle(limits: {
       if (
         text &&
         (block !== lastBlock ||
+          (accept === navigationVisible && separateCells(previous, parent)) ||
           (root.matches("a") &&
             previous !== parent &&
             (isSeparatedContainer(block) ||
