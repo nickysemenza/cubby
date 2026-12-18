@@ -331,10 +331,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
           throw new Error(`${command} ${args[0]} exited ${status}`);
       }),
     );
-  const build = step("pnpm", ["--dir", profile.webRoot, "run", "build:cf"], {
-    CUBBY_DEV_PREVIEW_BUILD: "true",
-    CUBBY_VITE_ENSURED: "1",
-  });
   /** One runtime launch through its exit; true when a startup port collision needs another. */
   const launch = (attempt: number) =>
     Effect.scoped(
@@ -456,7 +452,17 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
         { concurrency: "unbounded" },
       ),
     );
-    if (preview) yield* phase("build", build);
+    // The build-cf task restores an unchanged build from this checkout's task
+    // cache. Its output holds no port, origin or credential (bindings resolve
+    // from the runtime environment), so it stays local and serves any port,
+    // collision retries included.
+    if (preview)
+      yield* phase(
+        "build",
+        step("vp", ["run", "--remote-cache", "off", "build-cf"], {
+          CUBBY_DEV_PREVIEW_BUILD: "true",
+        }),
+      );
     for (let attempt = 0; yield* launch(attempt); attempt++) {
       const port = yield* Effect.promise(() =>
         freePort(profile.port + 1, false),
@@ -477,8 +483,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       console.log(
         `[dev] Runtime port collision; relaunch ${attempt + 1}/3 on ${profile.origin}, inspector ${profile.inspectorPort}`,
       );
-      // Preview consumes immutable Build Output; rebuild only if a retry changes bindings.
-      if (preview) yield* build;
     }
   });
   // Interrupting the run closes every scope, which stops each owned child.

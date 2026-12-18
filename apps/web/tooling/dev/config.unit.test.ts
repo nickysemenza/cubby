@@ -3,8 +3,8 @@ import { expect, it } from "vite-plus/test";
 import { resolveDevProfile } from "../dev-services/dev-profile";
 import { localWorker } from "./config";
 
-// A preview retry must rebuild the current origin and keep local bindings isolated.
-it("derives retry bindings from the selected ports without retaining production targets", () => {
+// A preview build serves every port and keeps local bindings isolated.
+it("declares port-free local bindings without retaining production targets", () => {
   const production = defineWorker({
     name: "synthetic-api",
     compatibilityDate: "2026-09-19",
@@ -25,13 +25,16 @@ it("derives retry bindings from the selected ports without retaining production 
   });
   const profile = resolveDevProfile("/tmp/cubby-preview", { PORT: "3007" });
   const worker = localWorker(production, profile);
+  expect(
+    localWorker(
+      production,
+      resolveDevProfile("/tmp/cubby-preview", { PORT: "3008" }),
+    ),
+  ).toEqual(worker);
   const runtimeBindings = new Map(Object.entries(worker.env));
-  expect(runtimeBindings.get("APP_ORIGIN")).toEqual(
-    bindings.text("http://localhost:3007"),
-  );
-  expect(runtimeBindings.get("BETTER_AUTH_URL")).toEqual(
-    bindings.text("http://localhost:3007"),
-  );
+  // The runtime reads each value from devProcessEnvironment.
+  for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "BETTER_AUTH_SECRET"])
+    expect(runtimeBindings.get(key)).toEqual(bindings.secret());
   expect(worker.env.HYPERDRIVE.dev?.connectionString).toBe(profile.databaseUrl);
   expect(runtimeBindings.get("STORE")).toMatchObject({
     worker: worker.name,

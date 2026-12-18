@@ -257,5 +257,7 @@ export function devProcessEnvironment(profile: DevProfile): NodeJS.ProcessEnv {
       profile.databaseUrl,
     CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED:
       profile.databaseUrl,
+    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_BACKGROUND:
+      profile.databaseUrl,
   };
 }
