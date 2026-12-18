@@ -5,9 +5,9 @@ import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
+  financialTransactionKind,
   financialTransactionStatus,
   ORDER_BANK_MATCH_WINDOW_DAYS,
-  purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import {
   parseEntityId,
@@ -466,6 +466,27 @@ type ResolvedDuplicateConfig = {
   maxCandidatesPerOrder: number;
 };
 
+function bankWindow(
+  order: DuplicateSettlementOrderInput,
+  standardWindowDays: number,
+  delayedForwardWindowDays: number,
+) {
+  const capacity = order.orderTotalMinor - order.settledMinor;
+  // All donors are positive. No single or subset can use a larger donor,
+  // including the widest tolerance across vendor relations.
+  return {
+    earliest: shiftPlainDate(order.date, -standardWindowDays),
+    latest: shiftPlainDate(order.date, delayedForwardWindowDays),
+    purchaser: order.effectivePurchaserId,
+    ceiling:
+      capacity +
+      Math.max(
+        sameVendorToleranceMinor(capacity),
+        crossVendorToleranceMinor(capacity, false),
+      ),
+  };
+}
+
 function collectEligibleLumpsForOrder(
   order: DuplicateSettlementOrderInput,
   bankLumps: readonly DuplicateSettlementBankLumpInput[],
@@ -475,7 +496,18 @@ function collectEligibleLumpsForOrder(
   config: ResolvedDuplicateConfig,
 ): EligibleLump[] {
   const eligible: EligibleLump[] = [];
+  const window = bankWindow(
+    order,
+    config.standardWindowDays,
+    config.delayedForwardWindowDays,
+  );
   for (const lump of bankLumps) {
+    if (
+      lump.date < window.earliest ||
+      lump.date > window.latest ||
+      lump.bankTotalMinor > window.ceiling
+    )
+      continue;
     if (lump.id === order.id || lump.bankTotalMinor <= 0) continue;
     if (
       order.effectivePurchaserId !== null &&
@@ -1681,13 +1713,16 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
     ...new Set(orders.map((order) => `vendor:${order.vendorId}`)),
   ];
   const decisionSubjects = [...orderSubjects, ...orderVendorSubjects];
-  const settlementKindsSql = sql.raw(
-    purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
+  const windows = orders.map((order) =>
+    bankWindow(order, standardWindowDays, delayedForwardWindowDays),
   );
 
   const [lumpHeaderResult, distinctResult] = await Promise.all([
     getDb(db).execute<CandidateLumpHeaderRow>(sql`
-      WITH accepted_purchase_ids AS MATERIALIZED (
+      WITH bank_windows AS MATERIALIZED (
+        SELECT * FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
+          AS w(earliest date, latest date, purchaser uuid, ceiling numeric)
+      ), accepted_purchase_ids AS MATERIALIZED (
         SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
         FROM "SourceOrderObservation" o
         LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
@@ -1730,7 +1765,13 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
             ON ft.id = fta."transactionId"
            AND ${notDeleted("ft")}
            AND ft.status = ${financialTransactionStatus.enum.posted}
-           AND ft.kind IN (${settlementKindsSql})
+           AND ft.kind = ${financialTransactionKind.enum.purchase}
+           AND ft."ledgerTransferId" IS NULL
+           AND ft."amountMinor" = fta."amountMinor"
+          JOIN bank_windows w ON p.date BETWEEN w.earliest AND w.latest
+            AND (w.purchaser IS NULL OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
+              OR w.purchaser = coalesce(p."purchaserOverrideId", va."ledgerPartyId"))
+            AND fta."amountMinor" BETWEEN 1 AND w.ceiling
           WHERE fta."purchaseId" = p.id
             AND ${notDeleted("fta")}
         )
@@ -1748,11 +1789,19 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
     `),
   ]);
 
-  const bankLumps = await loadEligibleBankLumps(
-    db,
-    lumpHeaderResult.rows,
-    hooks,
-  );
+  // Limit intermediate expense and transaction rows in memory. Group only
+  // after collecting every batch so competing charges remain visible.
+  const bankLumps: DuplicateSettlementBankLumpInput[] = [];
+  const batchSize = 512;
+  for (let i = 0; i < lumpHeaderResult.rows.length; i += batchSize) {
+    bankLumps.push(
+      ...(await loadEligibleBankLumps(
+        db,
+        lumpHeaderResult.rows.slice(i, i + batchSize),
+        hooks,
+      )),
+    );
+  }
   if (bankLumps.length === 0) return [];
 
   const {
