@@ -50,6 +50,12 @@ export type Detected = {
 export type DebugSnapshot = {
   navigationDiagnostics?: NavigationDiagnostics;
   evidenceAccess?: string;
+  accountSignals?: {
+    selfLink: boolean;
+    accountId: boolean;
+    person: boolean;
+    identifier: boolean;
+  };
   accountProof?:
     | "missing"
     | "invalid_or_conflicting"

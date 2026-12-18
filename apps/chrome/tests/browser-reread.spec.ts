@@ -357,49 +357,58 @@ test("a large menu cannot crowd out another landmark or a page continuation", as
   expect(links?.length).toBeLessThanOrEqual(20);
 });
 
-test("a printed order cannot restore a scripted link after navigation checks", async () => {
-  const harness = await launch("consented");
-  const { mock } = harness;
-  const url = "https://books.example.com/orders";
-  try {
-    mock.setConfig((config) => {
-      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
-    });
-    await harness.serve(
-      url,
-      `<title>Order history</title><main>
+for (const host of ["books.example.com", "www.shop.app"])
+  test(
+    "a printed order cannot restore a scripted link after navigation checks on " +
+      host,
+    async () => {
+      const harness = await launch("consented");
+      const { mock } = harness;
+      const url = "https://" + host + "/orders";
+      try {
+        mock.setConfig((config) => {
+          config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        });
+        await harness.serve(
+          url,
+          `<title>Order history</title><main>
       <h1>Order history</h1><p>Orders placed</p>
       <article>Order #SYN-1001 <a href="/orders/SYN-1001">View order details</a></article>
       <article>Order #SYN-1002 <a href="/orders/SYN-1002" onclick="return false">View order details</a></article>
+      <a href="https://tenant.shop.app/orders/OTHER">Other store</a>
+      <a href="/orders/SYN-1001/delete">View details</a>
+      <a href="/orders/SYN-1001?token=private">View details</a>
     </main>`,
-    );
-    mock.commands.push({
-      id: crypto.randomUUID(),
-      claimToken: crypto.randomUUID(),
-      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
-      kind: "read",
-      url,
-      expectedHost: "books.example.com",
-      sectionHint: null,
-      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
-    });
-    await connect(harness);
-    await expect.poll(() => mock.results.length).toBe(1);
-    const result = mock.results[0];
-    if (result?.outcome !== "completed") throw new Error("Missing history");
-    expect(result.observation.links.map((link) => link.href)).toEqual([
-      url + "/SYN-1001",
-    ]);
-    expect(result.observation.links[0]?.textOffset).toBe(
-      result.observation.text.indexOf("View order details"),
-    );
-    expect(result.observation.visibleOrders).toEqual([
-      { orderId: "SYN-1001", linkRef: "l1" },
-    ]);
-  } finally {
-    await harness.cleanup();
-  }
-});
+        );
+        mock.commands.push({
+          id: crypto.randomUUID(),
+          claimToken: crypto.randomUUID(),
+          runShortcode:
+            "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+          kind: "read",
+          url,
+          expectedHost: host,
+          sectionHint: null,
+          claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+        });
+        await connect(harness);
+        await expect.poll(() => mock.results.length).toBe(1);
+        const result = mock.results[0];
+        if (result?.outcome !== "completed") throw new Error("Missing history");
+        expect(result.observation.links.map((link) => link.href)).toEqual([
+          url + "/SYN-1001",
+        ]);
+        expect(result.observation.links[0]?.textOffset).toBe(
+          result.observation.text.indexOf("View order details"),
+        );
+        expect(result.observation.visibleOrders).toEqual([
+          { orderId: "SYN-1001", linkRef: "l1" },
+        ]);
+      } finally {
+        await harness.cleanup();
+      }
+    },
+  );
 
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
   const harness = await launch("consented");

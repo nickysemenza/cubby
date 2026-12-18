@@ -1528,7 +1528,8 @@ function canonicalAgentHref(
   pageUrl: string,
   extraDenied: readonly string[],
 ) {
-  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied)) return null;
+  if (!safeOrderDetailUrl(rawHref, pageUrl, extraDenied, "observed"))
+    return null;
   return verifiedPageUrl(rawHref);
 }
 

@@ -104,6 +104,27 @@ test("passive capture decides on fresh config, and re-checks the whole policy af
   }
 });
 
+test("observed marketplace links stay on the exact origin without granting store scope", () => {
+  const list = "https://www.shop.app/history";
+  const detail = "https://www.shop.app/orders/SYN-1";
+  expect(safeOrderDetailUrl(detail, list)).toBe(false);
+  expect(safeOrderDetailUrl(detail, list, [], "observed")).toBe(true);
+  expect(safeOrderDetailUrl(detail, list, ["shop.app"], "observed")).toBe(
+    false,
+  );
+  for (const url of [
+    "https://shop.app/orders/SYN-1",
+    "https://merchant.shop.app/orders/SYN-1",
+    "https://www.shop.app:8443/orders/SYN-1",
+    "https://member@www.shop.app/orders/SYN-1",
+    detail + "?token=SYN",
+    detail + "%252Fcancel",
+  ])
+    expect(safeOrderDetailUrl(url, list, [], "observed"), url).toBe(false);
+  const storage = "https://s3.example.com/orders";
+  expect(safeOrderDetailUrl(storage, storage, [], "observed")).toBe(false);
+});
+
 test("order-list detail links that act, sign in, carry secrets or leave the store are never safe", async () => {
   const list = `${ACCOUNT}/orders`;
   for (const unsafe of [
