@@ -7,7 +7,6 @@ import {
   plotQueryInputSchema,
   plotQueryOutputSchema,
   type PlotCompareMode,
-  type PlotFilterKey,
   type PlotGranularity,
   type PlotGroupBy,
   type PlotQueryInput,
@@ -92,7 +91,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
   context: AuthenticatedOperationContext;
   loadCoachingOverview: (
     actor: AuthenticatedOperationContext["actorContext"],
-    input: { memberId?: string; asOfDate: string; rangeDays: number },
+    input: { memberId?: string; asOfDate?: string; rangeDays: number },
   ) => Promise<CoachingOverviewOut>;
 } {
   const healthAuthorized = options.healthAuthorized ?? true;
@@ -272,7 +271,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
               "obs-1-notice",
               "shp-1",
               makeSyntheticObservation(
-                "shipment_created",
+                "vendor_shipped",
                 "2026-01-08T18:00:00Z",
               ),
             ],
@@ -293,7 +292,7 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
               "obs-2-notice",
               "shp-2",
               makeSyntheticObservation(
-                "shipment_created",
+                "vendor_shipped",
                 "2026-01-08T18:00:00Z",
               ),
             ],
@@ -1062,9 +1061,7 @@ describe("Catalog programmatic matrix (metric × interval × comparison × dimen
             metric: "ai.charged_cost",
             filters: {
               carrier: testShortcode("vendor", "c1"),
-            } as Partial<
-              Record<PlotFilterKey, unknown>
-            > as PlotSeriesRequest["filters"],
+            },
           },
         ],
       },

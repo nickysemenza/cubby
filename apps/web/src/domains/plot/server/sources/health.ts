@@ -206,6 +206,12 @@ export async function runHealthPlotSource(
               QUANTITY_TYPES[metric as QuantityMetric],
               spine.effectiveDateFrom,
               spine.effectiveDateTo,
+              (load) =>
+                memoizePlotQuery(
+                  ctx,
+                  JSON.stringify(["quantity-stream", member.id, metric]),
+                  load,
+                ),
             )
           ).byDay;
     return bucketDaily(days, spine, ctx.granularity, "avg");

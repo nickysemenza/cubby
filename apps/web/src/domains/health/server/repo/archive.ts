@@ -88,6 +88,10 @@ export async function requireHealthAccess(
 ) {
   const owner = await currentMemberLedgerParty(db, actor);
   if (!owner || (purpose === "history" && owner.id !== memberId)) denied();
+  assertHealthReader(actor);
+}
+
+function assertHealthReader(actor: ActorContext) {
   if (direct(actor)) return;
   if (
     (actor.channel === "mcp" || actor.channel === "api") &&
@@ -117,10 +121,10 @@ export async function archiveMember(
         ),
       );
     if (!target) denied();
-    await requireHealthAccess(db, actor, target.id, "read");
+    assertHealthReader(actor);
     return { id: target.id, shortcode: member, owner: false };
   }
-  await requireHealthAccess(db, actor, owner.id, "read");
+  assertHealthReader(actor);
   return { id: owner.id, shortcode: owner.shortcode, owner: true };
 }
 
@@ -1309,13 +1313,18 @@ export async function readDailyHealthQuantity(
   type: string,
   dateFrom: string,
   dateTo: string,
+  resolveStream: (
+    load: () => ReturnType<typeof lookupStreamRollupState>,
+  ) => ReturnType<typeof lookupStreamRollupState> = (load) => load(),
 ) {
   const name = type.startsWith(QUANTITY_PREFIX)
     ? type.slice(QUANTITY_PREFIX.length)
     : type;
   const sum = cumulative.test(name);
   const normalizer = quantityNormalizer(name);
-  const found = await lookupStreamRollupState(db, memberId, type);
+  const found = await resolveStream(() =>
+    lookupStreamRollupState(db, memberId, type),
+  );
   if (!found)
     return { byDay: new Map<string, number>(), unit: null, cumulative: sum };
 
