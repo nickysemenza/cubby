@@ -16,6 +16,7 @@ import {
 import type { McpEntityExecutor } from "./kernel-actions";
 import {
   bindMemberPiPrincipal,
+  gateMemberPiCall,
   type MemberPiBinding,
   memberPiBindingOf,
 } from "./member-pi-gate";
@@ -283,5 +284,43 @@ describe("member Pi gate in the MCP adapter", () => {
         binding,
       ),
     ).toThrow(/delegation/u);
+  });
+
+  it("enforces live leases and denies broad activity reads on activity_read.record_checks", async () => {
+    const stillLeased = vi
+      .fn<MemberPiBinding["stillLeased"]>()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const { binding } = fakeBinding({ stillLeased });
+    const recordChecksCall = (id: string) => ({
+      name: "activity_read.record_checks",
+      kind: "query" as const,
+      declared: undefined,
+      openWorld: false,
+      destructive: false,
+      args: { id },
+    });
+
+    await expect(
+      gateMemberPiCall(binding, recordChecksCall("TSK-2ABC")),
+    ).resolves.toEqual({ kind: "run" });
+    await expect(
+      gateMemberPiCall(binding, recordChecksCall("TSK-2ABC")),
+    ).rejects.toThrow(/no longer open/u);
+    await expect(
+      gateMemberPiCall(binding, recordChecksCall("TSK-9ZZZ")),
+    ).rejects.toThrow(/Select this record/u);
+    await expect(
+      gateMemberPiCall(binding, {
+        name: "activity_read.causes",
+        kind: "query",
+        declared: undefined,
+        openWorld: false,
+        destructive: false,
+        args: {},
+      }),
+    ).rejects.toThrow(/untrusted text/u);
+    expect(stillLeased).toHaveBeenCalledTimes(2);
+    expect(binding.stage).not.toHaveBeenCalled();
   });
 });

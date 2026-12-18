@@ -8,6 +8,8 @@ import {
   workCauseQueueInput,
   workCauseQueueOutput,
   workQueueRecordInput,
+  workRecordChecksInput,
+  workRecordChecksOutput,
 } from "@cubby/schemas/work-queue";
 import {
   workDiagnostics,
@@ -62,6 +64,14 @@ export const workQueueContract = defineContract(
         limit: true,
       }),
       output: workCauseQueueOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
+    }),
+    recordChecks: query({
+      exposure: "capability",
+      description:
+        "Read open Work check keys, counts, coverage and Cubby link for one record in the authenticated member's scope. Returns canonical keys and counts only, without record names, free-form text, unrelated ids or raw URLs.",
+      input: workRecordChecksInput,
+      output: workRecordChecksOutput,
       cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
     }),
     standingRules: query({

@@ -66,10 +66,15 @@ const record = (value: unknown): Record<string, unknown> | null =>
 const text = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
+const TRACE_READ = "entity_graph_read.trace";
+const RECORD_CHECKS_READ = "activity_read.record_checks";
+
 /** Whether a read returns text from outside the household. */
 function untrustedRead(facts: MemberPiCallFacts): boolean {
-  if (facts.name === "entity_graph_read.trace")
+  if (facts.name === TRACE_READ)
     return facts.openWorld || facts.args.referencesOnly !== true;
+  if (facts.name === RECORD_CHECKS_READ)
+    return facts.openWorld || typeof facts.args.id !== "string";
   if (facts.openWorld || facts.name !== MCP_PI_POLICY.directRead) return true;
   const { entity, fields } = facts.args;
   return (
@@ -167,7 +172,8 @@ export function classifyMemberPiCall(
   if (facts.kind === "query") {
     if (
       (facts.name === MCP_PI_POLICY.directRead ||
-        facts.name === "entity_graph_read.trace") &&
+        facts.name === TRACE_READ ||
+        facts.name === RECORD_CHECKS_READ) &&
       (typeof facts.args.id !== "string" || !session.leased.has(facts.args.id))
     )
       return decide(

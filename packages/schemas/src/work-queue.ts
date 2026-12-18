@@ -397,6 +397,51 @@ export const workQueueRecordInput = z.object({
   id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
 });
 
+const canonicalWorkKey = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u);
+const cubbyRecordPath = z.string().regex(/^\/(?!\/)[^\s?#]+$/u);
+
+/** Scoped open Work check read for one record; no names, free-form text, unrelated ids or raw URLs. */
+export const workRecordChecksInput = z.strictObject({
+  id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
+});
+
+export const workRecordChecksOutput = z.strictObject({
+  entity: z.enum(shortcodeEntities),
+  id: anyShortcodeSchema(nonEmptyTuple([...shortcodeEntities])),
+  href: cubbyRecordPath.nullable(),
+  checks: z.array(canonicalWorkKey),
+  counts: z.strictObject({
+    checks: count,
+    rows: count,
+    byExecutor: z.strictObject({
+      automatic: count,
+      agent: count,
+      human: count,
+      external: count,
+    }),
+  }),
+  coverage: z.strictObject({
+    complete: z.boolean(),
+    incompleteProjectCount: count,
+    incompleteDiagnosticSources: z.array(
+      z.strictObject({
+        key: canonicalWorkKey,
+        state: z.enum(["stale", "unavailable"]),
+        pending: z.boolean(),
+      }),
+    ),
+    incompleteSources: z.array(
+      z.strictObject({
+        source: canonicalWorkKey,
+        count: count.nullable(),
+      }),
+    ),
+  }),
+});
+export type WorkRecordChecksOutput = z.infer<typeof workRecordChecksOutput>;
+
 const workCauseReadStatus = z.object({
   partialReason: z.enum(["time_budget", "incomplete_sources"]).optional(),
   coverage: workInputCoverage,
