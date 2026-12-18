@@ -243,3 +243,20 @@ Native replay cases 1 and 3 each contain three Emails. The first requires preser
 | Also show the resolution fields | Terra |                      9.43 s |          18.58 s |                 8 |
 
 Both final runs passed the checks for all six originals. The ambiguous batch used zero schema lookups on both models. Terra skipped four additional reads that Luna made. The final two batches cost an estimated $0.1067 on Terra and $0.0141 on Luna at standard rates. Each row represents one trial. On a separate Luna receipt retest the indexed order took one call and the cited order two, including a failed extraction followed by recovery. Both saved the correct identity.
+
+### Scoped tool discovery · J1 and J2
+
+The Mail coordinator saw member actions it could never call. Restricting discovery to the Run's actions reduced the first request, but Luna still asked the read tool for writer schemas. Naming the owner of each action and showing a schema-checked package example removed those errors in one trial.
+
+| Luna on two synthetic three-Email batches | First input tokens, ambiguity / parcel | Rejected calls | Ambiguity | Parcel  |
+| ----------------------------------------- | -------------------------------------- | -------------- | --------- | ------- |
+| Earlier release                           | 29,335 / 29,354                        | 0              | 15.86 s   | 20.67 s |
+| Scope action lists and descriptions       | 25,189 / 25,214                        | 1              | 25.24 s   | 30.82 s |
+| Also defer secondary tools                | 22,720 / 22,728                        | 3              | 27.64 s   | 22.52 s |
+| Also show action owners and a package     | 23,003 / 23,030                        | 0              | 24.23 s   | 18.00 s |
+
+Each trial matched both semantic outcomes. Only the parcel case matched exact wording. The earlier release predates the MCP upgrade. One trial per build cannot establish a speedup. Settlement excludes startup.
+
+A separate ambiguity run took 22.61 seconds. Before resolving the first Email, Luna read the other two. Before resolving the third, it read the first two. Synthetic replay now records fixture positions, offsets and attachment flags so we can distinguish sibling reads from page turns without retaining message IDs.
+
+In a follow-up experiment, we exposed the checksum of each readable sibling and instructed Luna to reuse complete, matching reads. It still read both siblings before every resolution. Both semantic outcomes passed with zero rejected calls. Settlement took 24.78 and 25.86 seconds. We dropped the extra metadata. Test providing a shared batch of evidence once, measuring how often Pi needs another read while still verifying each original independently.
