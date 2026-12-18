@@ -440,6 +440,8 @@ const pulseSummary = z.object({
 export const healthDigestData = pulseSummary.extend({
   activeRuns: count,
   stalledRuns: count,
+  /** Complete trailing hours, oldest first. Absent on older night snapshots. */
+  runsByHour: z.array(count).length(24).optional(),
 });
 export const healthDigest = z.object({
   meta,

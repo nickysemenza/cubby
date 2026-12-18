@@ -27,7 +27,11 @@ import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 
 const day = 86_400_000;
 const retained = householdPulseData.extend(
-  healthDigestData.pick({ activeRuns: true, stalledRuns: true }).shape,
+  healthDigestData.pick({
+    activeRuns: true,
+    stalledRuns: true,
+    runsByHour: true,
+  }).shape,
 );
 type Pulse = z.infer<typeof retained>;
 type Heartbeat = Pulse["sourceHeartbeats"][number];
@@ -202,6 +206,7 @@ export async function readHouseholdPulse(
           retryingCount: facts.retryingCount,
           activeRuns: facts.activeRuns,
           stalledRuns: facts.stalledRuns,
+          runsByHour: facts.runsByHour,
           paidAiWeekCents: facts.paidAiWeekCents,
           handledDigest: { sinceAt: member.since, windowDays: 7, items },
           arriving,

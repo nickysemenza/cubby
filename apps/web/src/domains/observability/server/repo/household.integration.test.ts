@@ -36,7 +36,20 @@ it("serves this member's retained daytime pulse through a forced night refresh a
   vi.setSystemTime(new Date("2026-08-12T20:00:00Z"));
   const database = vi.fn(() => ctx.db);
   const inspect = vi.fn(async () => null);
+  for (const hours of [0, 1, 23, 24]) {
+    await insertFieldsFixture(ctx.db, "run", {
+      purpose: "derived_refresh",
+      trigger: "scheduled",
+      actorName: "Sample",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "sample@example.test",
+      createdAt: new Date(Date.now() - hours * 3600000),
+      status: "completed",
+      routine: true,
+    });
+  }
   const day = await readHouseholdPulse(ctx.actor.userId, database, inspect);
+  expect(day.data?.runsByHour).toEqual([1, ...Array<number>(21).fill(0), 1, 1]);
   expect(day.data?.sourceHeartbeats.map((h) => h.key)).toEqual([
     "gmail",
     "shop",
