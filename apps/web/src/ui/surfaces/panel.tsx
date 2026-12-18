@@ -115,6 +115,8 @@ export function Panel({
         className: cn(
           "min-w-0",
           TONE_CLASS[tone],
+          render != null &&
+            "transition-[box-shadow,background-color] duration-(--brand-motion-fast) ease-cozy hover:shadow-[inset_0_0_0_1px_var(--brand-ink-edge-strong)]",
           // record-card's padding is unlayered CSS, so flush must outrank it.
           flush || media != null
             ? cn("overflow-hidden", tone === "record" && "p-0!")

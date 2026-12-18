@@ -1,24 +1,26 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { Toggle as TogglePrimitive } from "@base-ui/react/toggle"
-import { ToggleGroup as ToggleGroupPrimitive } from "@base-ui/react/toggle-group"
-import { type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { Toggle as TogglePrimitive } from "@base-ui/react/toggle";
+import { ToggleGroup as ToggleGroupPrimitive } from "@base-ui/react/toggle-group";
+import { type VariantProps } from "class-variance-authority";
+import { cn } from "cn";
+import * as React from "react";
 
-import { toggleVariants } from "~/ui/primitives/toggle"
+import { toggleVariants } from "~/ui/primitives/toggle";
 
 const ToggleGroupContext = React.createContext<
   VariantProps<typeof toggleVariants> & {
-    spacing?: number
-    orientation?: "horizontal" | "vertical"
+    spacing?: number;
+    orientation?: "horizontal" | "vertical";
+    hasIndicator?: boolean;
   }
 >({
   size: "default",
   variant: "default",
   spacing: 0,
   orientation: "horizontal",
-})
+  hasIndicator: false,
+});
 
 function ToggleGroup({
   className,
@@ -30,15 +32,76 @@ function ToggleGroup({
   ...props
 }: ToggleGroupPrimitive.Props &
   VariantProps<typeof toggleVariants> & {
-    spacing?: number
-    orientation?: "horizontal" | "vertical"
+    spacing?: number;
+    orientation?: "horizontal" | "vertical";
   }) {
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const pillHorizontal = variant === "pill" && orientation === "horizontal";
+  const [indicator, setIndicator] = React.useState<{
+    left: number;
+    width: number;
+    animate: boolean;
+  } | null>(null);
+  const hasMeasuredRef = React.useRef(false);
+
+  const valueKey = Array.isArray(props.value)
+    ? props.value.join("\0")
+    : Array.isArray(props.defaultValue)
+      ? props.defaultValue.join("\0")
+      : "";
+
+  React.useLayoutEffect(() => {
+    if (!pillHorizontal) {
+      setIndicator(null);
+      hasMeasuredRef.current = false;
+      return;
+    }
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = () => {
+      const activeItems = root.querySelectorAll<HTMLElement>(
+        '[data-slot="toggle-group-item"][aria-pressed="true"], [data-slot="toggle-group-item"][data-pressed]',
+      );
+      if (activeItems.length !== 1) {
+        setIndicator(null);
+        return;
+      }
+      const active = activeItems[0];
+      if (!active || active.offsetWidth <= 0) {
+        setIndicator(null);
+        return;
+      }
+      const animate = hasMeasuredRef.current;
+      hasMeasuredRef.current = true;
+      setIndicator((prev) =>
+        prev &&
+        prev.left === active.offsetLeft &&
+        prev.width === active.offsetWidth
+          ? prev
+          : { left: active.offsetLeft, width: active.offsetWidth, animate },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [pillHorizontal, valueKey, children]);
+
   const contextValue = React.useMemo(
-    () => ({ variant, size, spacing, orientation }),
-    [variant, size, spacing, orientation],
+    () => ({
+      variant,
+      size,
+      spacing,
+      orientation,
+      hasIndicator: pillHorizontal && indicator !== null,
+    }),
+    [variant, size, spacing, orientation, pillHorizontal, indicator],
   );
+
   return (
     <ToggleGroupPrimitive
+      ref={rootRef}
       data-slot="toggle-group"
       data-variant={variant}
       data-size={size}
@@ -46,16 +109,31 @@ function ToggleGroup({
       data-orientation={orientation}
       style={{ "--gap": spacing } as React.CSSProperties}
       className={cn(
-        "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-[spacing=0]:rounded-control data-[spacing=0]:data-[variant=outline]:border data-[spacing=0]:data-[variant=outline]:border-border data-[variant=pill]:gap-0.5 data-[variant=pill]:rounded-full data-[variant=pill]:bg-fill-2 data-[variant=pill]:p-0.5 data-vertical:flex-col data-vertical:items-stretch",
+        "group/toggle-group relative flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-[spacing=0]:rounded-control data-[spacing=0]:data-[variant=outline]:border data-[spacing=0]:data-[variant=outline]:border-border data-[variant=pill]:gap-0.5 data-[variant=pill]:rounded-full data-[variant=pill]:bg-fill-2 data-[variant=pill]:p-0.5 data-vertical:flex-col data-vertical:items-stretch",
         className,
       )}
       {...props}
     >
+      {pillHorizontal && indicator ? (
+        <span
+          aria-hidden="true"
+          data-slot="toggle-group-indicator"
+          className={cn(
+            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 rounded-full bg-sheet shadow-xs",
+            indicator.animate &&
+              "transition-[transform,width] duration-(--brand-motion-standard) ease-cozy",
+          )}
+          style={{
+            width: indicator.width,
+            transform: `translate3d(${indicator.left}px, 0, 0)`,
+          }}
+        />
+      ) : null}
       <ToggleGroupContext.Provider value={contextValue}>
         {children}
       </ToggleGroupContext.Provider>
     </ToggleGroupPrimitive>
-  )
+  );
 }
 
 function ToggleGroupItem({
@@ -65,7 +143,7 @@ function ToggleGroupItem({
   size = "default",
   ...props
 }: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
-  const context = React.useContext(ToggleGroupContext)
+  const context = React.useContext(ToggleGroupContext);
 
   return (
     <TogglePrimitive
@@ -78,14 +156,16 @@ function ToggleGroupItem({
           variant: context.variant || variant,
           size: context.size || size,
         }),
-        "shrink-0 focus:z-10 focus-visible:z-10 group-data-[variant=pill]/toggle-group:h-[calc(var(--control-height-sm)-4px)] group-data-[variant=pill]/toggle-group:rounded-full group-data-[variant=pill]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:not-group-data-[variant=pill]/toggle-group:rounded-none group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-l-control group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-r-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-t-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-b-control group-data-[spacing=0]/toggle-group:data-[variant=outline]:border-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t-0",
-        className
+        "relative z-10 shrink-0 focus:z-20 focus-visible:z-20 group-data-[variant=pill]/toggle-group:h-[calc(var(--control-height-sm)-4px)] group-data-[variant=pill]/toggle-group:rounded-full group-data-[variant=pill]/toggle-group:px-2.5 group-data-[spacing=0]/toggle-group:not-group-data-[variant=pill]/toggle-group:rounded-none group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-l-control group-data-horizontal/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-r-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:first:rounded-t-control group-data-vertical/toggle-group:data-[spacing=0]:not-group-data-[variant=pill]/toggle-group:last:rounded-b-control group-data-[spacing=0]/toggle-group:data-[variant=outline]:border-0 group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:border-l group-data-horizontal/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-l-0 group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:border-t group-data-vertical/toggle-group:data-[spacing=0]:data-[variant=outline]:first:border-t-0",
+        context.hasIndicator &&
+          "aria-pressed:bg-transparent aria-pressed:shadow-none data-[state=on]:bg-transparent data-[state=on]:shadow-none",
+        className,
       )}
       {...props}
     >
       {children}
     </TogglePrimitive>
-  )
+  );
 }
 
-export { ToggleGroup, ToggleGroupItem }
+export { ToggleGroup, ToggleGroupItem };

@@ -28,14 +28,15 @@ const tabsListVariants = cva(
     variants: {
       variant: {
         default: "bg-fill-2",
+        pill: "rounded-full bg-fill-2",
         line: "gap-1 border-b border-border bg-transparent",
       },
     },
     defaultVariants: {
       variant: "default",
     },
-  }
-)
+  },
+);
 
 function TabsList({
   className,
@@ -50,12 +51,21 @@ function TabsList({
       className={cn(tabsListVariants({ variant }), "relative", className)}
       {...props}
     >
+      {variant !== "line" && (
+        <TabsPrimitive.Indicator
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 w-(--active-tab-width) translate-x-(--active-tab-left) bg-sheet shadow-[var(--shadow-sheet)] transition-[translate,width] duration-(--brand-motion-standard) ease-cozy group-data-vertical/tabs:hidden",
+            variant === "pill" ? "rounded-full" : "rounded-inner-control",
+          )}
+        />
+      )}
       {children}
       {variant === "line" && (
         <TabsPrimitive.Indicator className="absolute bottom-0 left-0 h-0.5 w-(--active-tab-width) translate-x-(--active-tab-left) rounded-full bg-primary transition-[translate,width] duration-(--brand-motion-standard) ease-move group-data-vertical/tabs:hidden" />
       )}
     </TabsPrimitive.List>
-  )
+  );
 }
 
 /**
@@ -75,10 +85,11 @@ function TabsTrigger({
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
       className={cn(
-        "relative inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-inner-control border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-0 outline-none md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "relative z-10 inline-flex h-[calc(100%-1px)] min-h-11 min-w-11 flex-1 items-center justify-center gap-1.5 rounded-inner-control border border-transparent px-2.5 py-1 text-sm font-medium whitespace-nowrap text-foreground-secondary transition-colors duration-(--brand-motion-fast) ease-cozy outline-none md:min-h-0 md:min-w-0 group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-[calc(--spacing(1.25))] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+        "group-data-[variant=pill]/tabs-list:rounded-full",
         "group-data-[variant=line]/tabs-list:rounded-none group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:border-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent group-data-[variant=line]/tabs-list:data-active:shadow-none",
-        "data-active:bg-sheet data-active:text-foreground-strong data-active:shadow-[var(--shadow-sheet)]",
-        className
+        "data-active:text-foreground-strong group-data-vertical/tabs:data-active:bg-sheet group-data-vertical/tabs:data-active:shadow-[var(--shadow-sheet)]",
+        className,
       )}
       {...props}
     >
