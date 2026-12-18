@@ -201,6 +201,7 @@ import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
 import {
+  scopeObservationLinks,
   accountHistoryPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
@@ -459,7 +460,7 @@ async function maybeInsertSeedObservationInTx(args: {
     targetGrantId: args.targetGrantId ?? null,
     claimedByGrantId: args.targetGrantId ?? null,
     observation: {
-      ...seeded,
+      ...scopeObservationLinks(seeded, args.allowedOrigins, args.settings),
       url: seedUrl.toString(),
       finalUrl: seedUrl.toString(),
       origin: seedUrl.origin,

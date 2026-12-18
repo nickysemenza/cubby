@@ -2589,7 +2589,22 @@ describe("non-agent host service authority", () => {
       headings: [],
       tables: [],
       identifiers: {},
-      links: [],
+      links: [
+        {
+          ref: "safe",
+          label: "Details",
+          href: "https://SHOP.EXAMPLE.COM/lamp/featured",
+          kind: "other" as const,
+        },
+        {
+          ref: "outside",
+          label: "Other",
+          href: "https://other.example.com/receipt",
+          kind: "other" as const,
+        },
+      ],
+      visibleOrders: [{ orderId: "TEST-1", linkRef: "outside" }],
+
       images: [],
       observedAt: new Date().toISOString(),
       challenge: { detected: false },
@@ -2630,6 +2645,16 @@ describe("non-agent host service authority", () => {
     const seeds = await commands();
     expect(seeds).toHaveLength(1);
     const seed = seeds[0]!;
+    const safeLinks = [{ ...observation.links[0], href: url + "/featured" }];
+    expect(seed.observation).toMatchObject({
+      links: safeLinks,
+      visibleOrders: [],
+    });
+    // Prior releases retained unfiltered seed links.
+    await db
+      .update(browserAgentCommand)
+      .set({ observation })
+      .where(eq(browserAgentCommand.id, seed.id));
     const host = runServicesFor(env, testExecutionCtx, runId);
     const invoke = runMcpClient(
       () => host,
@@ -2648,7 +2673,7 @@ describe("non-agent host service authority", () => {
       (await context({ includeInitialPage: true })).initialPage,
     ).toMatchObject({
       evidenceRef: await sha256CanonicalJson(["browserAgentCommand", seed.id]),
-      observation: { text: "Original" },
+      observation: { text: "Original", links: safeLinks, visibleOrders: [] },
     });
     const memberResult = await memberClient()("run_read", {
       action: "repair_context",
@@ -2662,7 +2687,7 @@ describe("non-agent host service authority", () => {
       readInitialBrowserPage(ctx.db, runId, seed.generation, url);
     expect(await initial()).toMatchObject({
       evidenceRef: await sha256CanonicalJson(["browserAgentCommand", seed.id]),
-      observation: { text: "Original" },
+      observation: { text: "Original", links: safeLinks, visibleOrders: [] },
     });
     expect(
       await readInitialBrowserPage(ctx.db, runId, crypto.randomUUID(), url),
@@ -2795,7 +2820,21 @@ describe("non-agent host service authority", () => {
       status: "queued",
     });
     // A newer pending command blocks reuse of the earlier full-page read.
-    expect(await read()).toMatchObject({ status: "queued" });
+    const pending = await read();
+    expect(pending).toMatchObject({ status: "queued" });
+    expect(
+      await enqueueBrowserCommand(ctx.db, runId, {
+        kind: "follow",
+        preferStart: true,
+        url,
+        generation: seed.generation,
+        commandId: crypto.randomUUID(),
+        piTaskId: crypto.randomUUID(),
+      }),
+    ).toMatchObject({
+      status: "queued",
+      commandId: "commandId" in pending ? pending.commandId : undefined,
+    });
     const receive = () =>
       readBrowserCommand(ctx.db, runId, { commandId: fresh.commandId });
     expect(await receive()).toMatchObject({

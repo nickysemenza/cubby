@@ -175,7 +175,7 @@ it.each(["browser_follow", "browser_read"])(
     const registry = createRegistry();
     let generation = "first";
     const reads: string[] = [];
-    const enqueue = vi.fn(async () => ({
+    const enqueue = vi.fn(async (_command: { preferStart?: true }) => ({
       status: "refused",
       reason: "Unavailable",
     }));
@@ -307,6 +307,9 @@ it.each(["browser_follow", "browser_read"])(
       );
       expect(seen[0]).toContain("private fixture marker");
       expect(seen[1]).toContain("private fixture marker");
+      expect(enqueue.mock.calls[0]?.[0].preferStart).toBe(
+        tool === "browser_read" ? true : undefined,
+      );
       const state = projectBrowserLiveState(
         await pi.snapshot(BrowserInvestigationDoc, root.id, context),
       );

@@ -164,7 +164,8 @@ export async function readEvidenceDocument(
         url.search ||
         url.hash ||
         !path ||
-        !/^\/[a-zA-Z0-9_/-]{1,200}$/u.test(path) ||
+        path.length > 201 ||
+        !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+$/u.test(path) ||
         path === actual.pathname.replace(/\/$/u, "")
       )
         return;
@@ -204,6 +205,9 @@ export async function readEvidenceDocument(
         (marker &&
           (!(marker instanceof HTMLElement) ||
             marker.closest("[itemscope]") !== item ||
+            link.contains(marker) ||
+            marker.closest("a[href]") ||
+            marker.querySelector("a[href]") ||
             marker.closest(hidden) ||
             !show(marker) ||
             !printedTextVisible(marker)))
@@ -266,21 +270,13 @@ export async function readEvidenceDocument(
             unclaimed.add(accountPath(link.href) ?? "");
           continue;
         }
-        const url = URL.parse(link.href);
+        const path = accountPath(link.href);
         const id = nav.getAttribute("data-account-id");
-        const path = url?.pathname.replace(/\/$/u, "");
         if (
-          !url ||
           !path ||
-          url.origin !== expected.origin ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
           !id ||
           !/^[a-zA-Z0-9_-]{4,100}$/u.test(id) ||
-          !/^\/[a-zA-Z0-9_/-]+$/u.test(path) ||
-          path.split("/").at(-1) !== id
+          !path.endsWith("/" + id)
         )
           return;
         paths.add(path);

@@ -634,6 +634,9 @@ async function executeParkedBrowserCommand(args: {
     generation,
     piTaskId: String(api.taskId),
     kind: memo.kind ?? args.kind,
+    ...(memo.kind === "follow" && args.kind === "read"
+      ? { preferStart: true as const }
+      : {}),
     url: args.url,
     ...(args.sectionHint ? { sectionHint: args.sectionHint } : {}),
   });

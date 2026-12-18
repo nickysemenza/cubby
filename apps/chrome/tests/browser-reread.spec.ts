@@ -543,8 +543,8 @@ test("identical visible links keep the correct position after navigation reorder
     route.fulfill({
       contentType: "text/html",
       body: `<main>
-    <article><h2>Record Alpha</h2><span data-private>private</span> Paid   🟦 <a href="/docs/81"><span>View</span> details</a></article>
-    <article><h2>Record Beta</h2><a onclick="return false" href="/invalid">View details</a> <a href="/docs/92">View details</a></article>
+    <article><h2>Record Alpha</h2><span data-private>private</span> Paid   🟦 <a href="/docs/81"><span style="opacity:0">Hidden</span><span>View</span> details</a></article>
+    <article><h2>Record Beta</h2><a onclick="return false" href="/invalid">View details</a> <a href="/docs/92" style="display:inline-flex"><span>View</span><span>details</span></a></article>
     <nav><a href="/index">Index</a></nav></main>`,
     }),
   );

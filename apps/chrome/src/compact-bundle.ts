@@ -588,6 +588,17 @@ export function compactPageBundle(limits: {
    * continuity (`Order #SYN-12<span>34</span>` stays `Order #SYN-1234`) while
    * separating distinct block/cell/link boundaries with a space.
    */
+  const isSeparatedContainer = (el: Element | null): boolean => {
+    if (!el || typeof getComputedStyle !== "function") return false;
+    const display = getComputedStyle(el).display;
+    return (
+      display === "flex" ||
+      display === "inline-flex" ||
+      display === "grid" ||
+      display === "inline-grid" ||
+      display === "table-row"
+    );
+  };
   const walkText = (
     root: Element,
     allowCollapsed = false,
@@ -595,6 +606,7 @@ export function compactPageBundle(limits: {
   ) => {
     let text = "";
     let lastBlock: Element | null = null;
+    let previous: Element | null = null;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -602,7 +614,16 @@ export function compactPageBundle(limits: {
       const chunk = node.textContent ?? "";
       if (!chunk) continue;
       const block = parent.closest(BLOCK_SEPARATOR);
-      if (text && block !== lastBlock) text += " ";
+      if (
+        text &&
+        (block !== lastBlock ||
+          (root.matches("a") &&
+            previous !== parent &&
+            (isSeparatedContainer(block) ||
+              isSeparatedContainer(parent.parentElement))))
+      )
+        text += " ";
+      previous = parent;
       text += chunk;
       lastBlock = block;
     }
@@ -654,17 +675,6 @@ export function compactPageBundle(limits: {
     let lastAnchor: Element | null = null;
     let lastSection: Element | null | undefined = undefined;
     let current = "";
-    const isSeparatedContainer = (el: Element | null): boolean => {
-      if (!el || typeof getComputedStyle !== "function") return false;
-      const display = getComputedStyle(el).display;
-      return (
-        display === "flex" ||
-        display === "inline-flex" ||
-        display === "grid" ||
-        display === "inline-grid" ||
-        display === "table-row"
-      );
-    };
     const flush = () => {
       const line = clean(current);
       if (line && length < limits.text) {
@@ -695,6 +705,7 @@ export function compactPageBundle(limits: {
       );
       const section = parent.closest("main, section, article, aside");
       const anchor = parent.closest("a");
+      if (anchor && mode === "evidence" && !navigationVisible(parent)) continue;
       if (block !== lastParent || section !== lastSection) {
         flush();
         if (

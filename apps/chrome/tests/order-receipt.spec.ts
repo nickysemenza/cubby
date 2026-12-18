@@ -657,6 +657,23 @@ for (const [scenario, markup] of [
     "shared session path",
     '<nav><div itemscope itemtype="https://schema.org/Person" itemid="/account"><a rel="me" href="/account">Profil</a></div></nav>',
   ],
+  ["single-segment self link", person("account").replaceAll("/members/", "/")],
+  [
+    "single-segment labelled menu",
+    labelled("account").replaceAll("/members/", "/"),
+  ],
+  [
+    "identifier borrowed from link",
+    person()
+      .replace("customer-42</span><a", "<a")
+      .replace("Profil</a>", "customer-42</a></span>"),
+  ],
+  [
+    "identifier inside link",
+    person()
+      .replace(/<span.*?<\/span>/u, "")
+      .replace("Profil", '<span itemprop="identifier">customer-42</span>'),
+  ],
   ["missing separate account ID", person().replace(/<span.*?<\/span>/u, "")],
   [
     "conflicting account ID",

@@ -282,6 +282,7 @@ export const enqueueBrowserCommandInput = z.object({
   generation: z.string().min(1),
   piTaskId: z.string().min(1).max(256),
   kind: browserCommandKind,
+  preferStart: z.literal(true).optional(),
   url: z.string().url().max(2_048),
   sectionHint: z.string().max(200).optional(),
 });
