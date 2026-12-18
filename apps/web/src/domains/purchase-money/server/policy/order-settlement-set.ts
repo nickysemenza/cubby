@@ -205,13 +205,35 @@ const GENERIC_PAYMENT_LABEL_RE =
   /^(?:visa|mastercard|amex|american[\s-]+express|discover|card|credit[\s-]+card|debit[\s-]+card|card[\s-]+on[\s-]+file|one[\s-]+time(?:\s+payment)?|auto[\s-]?pay|recurring(?:\s+payment)?|payment|charge|card[\s-]+payment|card[\s-]+charge|apple[\s-]+pay|google[\s-]+pay|paypal|gift[\s-]+card|stored[\s-]+value)(?:[\s:#/-]*(?:ending(?:\s+in)?\s*)?\d{1,4})?(?:[\s:#/-]*\d+)?$/iu;
 const GENERIC_CODE_PREFIX_RE =
   /^(?:visa|mastercard|mc|amex|discover|card|credit|debit|payment|pay|charge|chg|fee|autopay|auto|recurring|split|installment|inst|ending|last|acct|account|apple|google|paypal|venmo|zelle|ach|wire|check|cash|gift)$/iu;
+const PAYMENT_QUALIFIER_RE =
+  /(?<![a-z0-9])(?:(?:american[\s-]+express|credit[\s-]+card|debit[\s-]+card|gift[\s-]+card|stored[\s-]+value|card[\s-]+on[\s-]+file|apple[\s-]+pay|google[\s-]+pay|visa|mastercard|mc|amex|discover|card|acct|account|payment|pay|charge|chg|autopay|auto[\s-]?pay|recurring|paypal|venmo|zelle|ach|wire|check|cash)(?:[\s\-_#:•·*/.]*(?:(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?|no\.?|num(?:ber)?|id)[\s\-_#:•·*/.]*)?(?:(?:x{2,}|[*•·]+)[\s\-_#:•·*/.]*)?\d+)|(?:ending(?:\s+in)?|last[\s-]*4(?:\s+digits)?)[\s\-_#:•·*/.]*(?:(?:x{2,}|[*•·]+)[\s\-_#:•·*/.]*)?\d+|(?:x{2,}|[*•·]{2,}|[*•·])[\s\-_#:•·*/.]*\d{3,4})(?![a-z0-9])/giu;
 const UNIT_KEYWORD_ID_RE =
-  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b(?:\s*(?:(?:#[\s:]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#]+))|[\s:#]+)((?=[a-z0-9-]*\d)[a-z0-9]+(?:-[a-z0-9]+)*)\b/giu;
+  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.-]+))|[\s:#_-]+)((?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*)\b/giu;
 const PREFIXED_UNIT_CODE_RE =
   /(?<![a-z0-9_-])([a-z]{2,}(?:[-_][a-z0-9]+)*[-_][a-z0-9]*\d[a-z0-9]*|[a-z]{2,}\d{3,}[a-z0-9]*)(?![a-z0-9_-])/giu;
 const HASH_UNIT_ID_RE =
-  /(?:([a-z]+)[\s:]+)?#((?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{2,})(?![a-z0-9-])/giu;
+  /(?:([a-z]+)[\s:_-]*)?#((?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,})(?![a-z0-9_-])/giu;
 const LONG_NUMERIC_ID_RE = /(?<![a-z0-9_#-])(\d{6,})(?![a-z0-9_#-])/gu;
+const LEADING_UNIT_PREFIX_RE =
+  /^(?:e-?ticket|ticket|tkt|invoice|inv|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt|number|num|no|id)(?:[\s\-_#:.]+|(?=\d))/iu;
+
+function canonicalizeUnitIdentifier(raw: string): string | null {
+  let value = raw
+    .trim()
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/giu, "")
+    .toLowerCase();
+  if (!value) return null;
+
+  for (;;) {
+    const stripped = value.replace(LEADING_UNIT_PREFIX_RE, "");
+    if (stripped === value) break;
+    value = stripped.replace(/^[^a-z0-9]+/iu, "");
+  }
+
+  const canonical = value.replace(/[\s\-_#:/.]+/gu, "");
+  if (!canonical || !/\d/u.test(canonical)) return null;
+  return canonical;
+}
 
 export function extractNormalizedUnitIdentifiers(
   value: string | null | undefined,
@@ -220,17 +242,16 @@ export function extractNormalizedUnitIdentifiers(
   if (!trimmed) return [];
   if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return [];
 
+  const sanitized = trimmed.replace(PAYMENT_QUALIFIER_RE, " ").trim();
+  if (!sanitized || GENERIC_PAYMENT_LABEL_RE.test(sanitized)) return [];
+
   const identifiers = new Set<string>();
   const addNormalized = (raw: string) => {
-    const normalized = raw
-      .trim()
-      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/giu, "")
-      .toLowerCase();
-    if (!normalized || !/\d/u.test(normalized)) return;
-    identifiers.add(normalized);
+    const canonical = canonicalizeUnitIdentifier(raw);
+    if (canonical) identifiers.add(canonical);
   };
 
-  for (const match of trimmed.matchAll(UNIT_KEYWORD_ID_RE)) {
+  for (const match of sanitized.matchAll(UNIT_KEYWORD_ID_RE)) {
     const token = match[1];
     if (!token) continue;
     const prefix = token.split(/[-_]/u)[0] ?? "";
@@ -238,7 +259,7 @@ export function extractNormalizedUnitIdentifiers(
     addNormalized(token);
   }
 
-  for (const match of trimmed.matchAll(PREFIXED_UNIT_CODE_RE)) {
+  for (const match of sanitized.matchAll(PREFIXED_UNIT_CODE_RE)) {
     const token = match[1];
     if (!token) continue;
     const prefix = /^([a-z]+)/iu.exec(token)?.[1] ?? "";
@@ -246,7 +267,7 @@ export function extractNormalizedUnitIdentifiers(
     addNormalized(token);
   }
 
-  for (const match of trimmed.matchAll(HASH_UNIT_ID_RE)) {
+  for (const match of sanitized.matchAll(HASH_UNIT_ID_RE)) {
     const precedingWord = match[1] ?? "";
     const token = match[2];
     if (!token) continue;
@@ -254,7 +275,7 @@ export function extractNormalizedUnitIdentifiers(
     addNormalized(token);
   }
 
-  for (const match of trimmed.matchAll(LONG_NUMERIC_ID_RE)) {
+  for (const match of sanitized.matchAll(LONG_NUMERIC_ID_RE)) {
     const token = match[1];
     if (token) addNormalized(token);
   }

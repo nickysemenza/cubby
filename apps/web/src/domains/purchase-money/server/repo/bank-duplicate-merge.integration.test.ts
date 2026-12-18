@@ -6533,4 +6533,448 @@ describe("multi-charge settlement set convergence", () => {
     expect(undone.replayed).toBe(false);
     expect(undone.restoredLumpPurchaseIds).toHaveLength(2);
   });
+
+  it("refuses bank-triggered retry of a cancelled $60 order when an unlinked 60+40 revision observation exists (zero mutations)", async () => {
+    const h = await setupMultiChargeHarness();
+
+    // Case (a): Both $60 and $40 charges posted, bank-triggered reconciliation runs on the $60 charge
+    // while the $60+$40 revision observation is still unlinked -> must propagate conservation_mismatch
+    // with zero mutations instead of falling through to single-leg restoration.
+    const orderIdBoth = "SYN-BANK-CANCEL-RETRY-1";
+    const initialObs = await h.insertOrderObs(orderIdBoth, {
+      orderId: orderIdBoth,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    const booked = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: initialObs.id },
+      { actor: ctx.actor },
+    );
+    expect(booked.kind).toBe("created_from_order");
+    if (booked.kind !== "created_from_order") {
+      throw new Error("Expected created_from_order for cancelled $60 setup");
+    }
+    const cancelledPurchaseId = parseEntityId("purchase", booked.purchaseId);
+
+    const cancelObs = await h.insertOrderObs(orderIdBoth, {
+      orderId: orderIdBoth,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "cancelled",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: cancelObs.id },
+      { actor: ctx.actor },
+    );
+
+    const revTx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-bank-retry-bad-60",
+    });
+    const revTx40 = await h.seedVerifiedCharge({
+      amountMinor: 4_000n,
+      providerId: "prov-bank-retry-bad-40",
+    });
+
+    const revisedObs = await h.insertOrderObs(orderIdBoth, {
+      orderId: orderIdBoth,
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Original $60 leg", amount: 60, lineKind: "principal" },
+        { title: "Added $40 leg", amount: 40, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Leg 1",
+        },
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+          description: "Leg 2",
+        },
+      ],
+    });
+
+    const bankTriggered = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: revTx60.id },
+      { actor: ctx.actor },
+    );
+    expect(bankTriggered).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "cancelled_order_reinstatement_mismatch",
+      purchaseId: cancelledPurchaseId,
+      observationId: revisedObs.id,
+      expectedMinor: 6_000n,
+      actualMinor: 10_000n,
+    });
+
+    const [purchaseAfter] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, cancelledPurchaseId));
+    expect(purchaseAfter?.lifecycleDisposition).toBe("cancelled");
+    expect(purchaseAfter?.statedTotal).toBe(0n);
+
+    const expensesAfter = await h.db
+      .select()
+      .from(expense)
+      .where(
+        and(eq(expense.purchaseId, cancelledPurchaseId), notDeleted(expense)),
+      );
+    expect(expensesAfter).toHaveLength(2);
+    expect(expensesAfter.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
+      0n,
+    );
+
+    const allocsAfter = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            revTx60.id,
+            revTx40.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(allocsAfter).toHaveLength(0);
+
+    const [revisedObsAfter] = await h.db
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, revisedObs.id));
+    expect(revisedObsAfter?.purchaseId).toBeNull();
+
+    const allPurchases = await h.db
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(notDeleted(purchase));
+    expect(allPurchases).toHaveLength(1);
+
+    // Case (b): Even when ONLY the $60 charge has posted (the $40 leg is still missing)
+    // and the unlinked 60+40 revision observation exists on a cancelled $60 order,
+    // bank-triggered reconciliation of the $60 charge MUST NOT fall through to restore
+    // or allocate against the cancelled purchase.
+    const orderIdSingle = "SYN-BANK-CANCEL-RETRY-2";
+    const singleOrderDate = "2026-06-15";
+    const initialObs2 = await h.insertOrderObs(orderIdSingle, {
+      orderId: orderIdSingle,
+      merchant,
+      orderedAt: singleOrderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    const booked2 = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: initialObs2.id },
+      { actor: ctx.actor },
+    );
+    expect(booked2.kind).toBe("created_from_order");
+    if (booked2.kind !== "created_from_order") {
+      throw new Error(
+        "Expected created_from_order for second cancelled $60 setup",
+      );
+    }
+    const cancelledPurchaseId2 = parseEntityId("purchase", booked2.purchaseId);
+
+    const cancelObs2 = await h.insertOrderObs(orderIdSingle, {
+      orderId: orderIdSingle,
+      merchant,
+      orderedAt: singleOrderDate,
+      currency: "USD",
+      printedGrandTotal: 60,
+      sourceEvent: "cancelled",
+      lines: [{ title: "Original $60 leg", amount: 60, lineKind: "principal" }],
+      payments: [],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: cancelObs2.id },
+      { actor: ctx.actor },
+    );
+
+    const singleTx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-bank-retry-single-60",
+      date: "2026-06-16",
+    });
+
+    await h.insertOrderObs(orderIdSingle, {
+      orderId: orderIdSingle,
+      merchant,
+      orderedAt: singleOrderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Original $60 leg", amount: 60, lineKind: "principal" },
+        { title: "Added $40 leg", amount: 40, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: "2026-06-16T12:00:00.000Z",
+          description: "Leg 1",
+        },
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: "2026-06-16T12:00:00.000Z",
+          description: "Leg 2",
+        },
+      ],
+    });
+
+    const singleTriggered = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: singleTx60.id },
+      { actor: ctx.actor },
+    );
+    expect(singleTriggered.kind).toBe("conservation_mismatch");
+
+    const [purchase2After] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, cancelledPurchaseId2));
+    expect(purchase2After?.lifecycleDisposition).toBe("cancelled");
+    expect(purchase2After?.statedTotal).toBe(0n);
+
+    const singleAllocsAfter = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, singleTx60.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(singleAllocsAfter).toHaveLength(0);
+  });
+
+  it("rolls back sibling vendor, account, and purchaser ownership changes when cancelled-order reinstatement refuses with conservation_mismatch", async () => {
+    const h = await setupMultiChargeHarness();
+    const orderId = "SYN-SIBLING-CANCEL-MISMATCH-1";
+
+    const parentVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Marketplace",
+      website: "https://amazon.com",
+    });
+    const moreSpecificVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Grocer",
+      website: "https://wholefoodsmarket.com",
+    });
+    const parentAccount = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: parentVendor.id,
+      ledgerPartyId: h.member.id,
+    });
+
+    // Seed a cancelled $60 Purchase owned via parentAccount on parentVendor
+    // (purchaserOverrideId is null so sibling convergence would rewrite vendorId,
+    // clear vendorAccountId, and pin purchaserOverrideId before reinstatement validation).
+    const [cancelledPurchase] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: parentVendor.id,
+          vendorAccountId: parentAccount.id,
+          purchaserOverrideId: null,
+          orderId,
+          date: orderDate,
+          statedTotal: 0n,
+          lifecycleDisposition: "cancelled",
+        },
+      ],
+    );
+    const cancelledPurchaseId = cancelledPurchase!.id;
+    const [origExpense] = await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: cancelledPurchaseId,
+        name: "Original $60 grocery bag",
+        cost: 6_000n,
+        date: orderDate,
+        costType: "materials",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: cancelledPurchaseId,
+        name: "Original $60 grocery bag — cancelled",
+        cost: -6_000n,
+        date: orderDate,
+        costType: "materials",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+        offsetsExpenseId: origExpense!.id,
+      },
+    ]);
+
+    const tx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-sibling-cancel-60",
+      merchantText: moreSpecificVendor.name,
+    });
+    const tx40 = await h.seedVerifiedCharge({
+      amountMinor: 4_000n,
+      providerId: "prov-sibling-cancel-40",
+      merchantText: moreSpecificVendor.name,
+    });
+
+    const obsId = randomUUID();
+    const checksum = randomUUID().replace(/-/g, "").repeat(2);
+    const obsBase = {
+      id: obsId,
+      vendorId: moreSpecificVendor.id,
+      orderKey: `order:${moreSpecificVendor.id}:${orderId}`,
+      purchaseId: null,
+      sourceKind: "mail_message" as const,
+      sourceExternalKey: `gmail:synthetic:${obsId}`,
+      sourceClaimId: null,
+      ledgerPartyId: h.member.id,
+      extraction: {
+        status: "ready" as const,
+        candidate: {
+          orderId,
+          merchant: moreSpecificVendor.name,
+          orderedAt: orderDate,
+          currency: "USD",
+          printedGrandTotal: 100,
+          sourceEvent: "confirmation" as const,
+          lines: [
+            {
+              title: "Original $60 grocery bag",
+              amount: 60,
+              lineKind: "principal" as const,
+            },
+            {
+              title: "Added $40 pantry box",
+              amount: 40,
+              lineKind: "principal" as const,
+            },
+          ],
+          payments: [
+            {
+              amount: 60,
+              tender: "card" as const,
+              cardLastFour: "4242",
+              chargedAt: `${orderDate}T12:00:00.000Z`,
+              description: "Leg 1",
+            },
+            {
+              amount: 40,
+              tender: "card" as const,
+              cardLastFour: "4242",
+              chargedAt: `${orderDate}T12:00:00.000Z`,
+              description: "Leg 2",
+            },
+          ],
+        },
+      },
+    };
+    await h.db.insert(sourceOrderObservation).values({
+      ...obsBase,
+      checksum,
+      contentFingerprint: checksum,
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${obsId}`,
+        ...orderObservationFactKeys(obsBase),
+      ],
+    });
+
+    const auditCountBefore = (
+      await h.db
+        .select({ id: auditLog.id })
+        .from(auditLog)
+        .where(eq(auditLog.entityId, cancelledPurchaseId))
+    ).length;
+
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obsId },
+      { actor: ctx.actor },
+    );
+    expect(outcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "cancelled_order_reinstatement_mismatch",
+      purchaseId: cancelledPurchaseId,
+      observationId: obsId,
+      expectedMinor: 6_000n,
+      actualMinor: 10_000n,
+    });
+
+    // Savepoint MUST have rolled back sibling vendor, account, and purchaser ownership changes.
+    const [afterPurchase] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, cancelledPurchaseId));
+    expect(afterPurchase?.vendorId).toBe(parentVendor.id);
+    expect(afterPurchase?.vendorAccountId).toBe(parentAccount.id);
+    expect(afterPurchase?.purchaserOverrideId).toBeNull();
+    expect(afterPurchase?.lifecycleDisposition).toBe("cancelled");
+    expect(afterPurchase?.statedTotal).toBe(0n);
+
+    const auditCountAfter = (
+      await h.db
+        .select({ id: auditLog.id })
+        .from(auditLog)
+        .where(eq(auditLog.entityId, cancelledPurchaseId))
+    ).length;
+    expect(auditCountAfter).toBe(auditCountBefore);
+
+    const [obsAfter] = await h.db
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, obsId));
+    expect(obsAfter?.purchaseId).toBeNull();
+
+    const allocsAfter = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            tx60.id,
+            tx40.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(allocsAfter).toHaveLength(0);
+  });
 });

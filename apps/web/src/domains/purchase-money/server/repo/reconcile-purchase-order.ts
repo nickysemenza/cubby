@@ -1637,7 +1637,22 @@ async function tryReconcileUnlinkedObservationForBankTx(
         ),
       )
       .limit(1);
-    if (!nowAllocated) continue;
+    if (!nowAllocated) {
+      const isPendingSettlementSetHold =
+        obsOutcome.kind === "conflict" &&
+        (obsOutcome.gaps?.some(
+          (gap) => gap.cause === "purchaseEvent.payment.settlement-set-hold",
+        ) ??
+          false);
+      if (
+        obsOutcome.kind === "conservation_mismatch" ||
+        obsOutcome.kind === "ambiguous" ||
+        (obsOutcome.kind === "conflict" && !isPendingSettlementSetHold)
+      ) {
+        return obsOutcome;
+      }
+      continue;
+    }
     if (obsOutcome.kind === "merged_duplicate") {
       return obsOutcome;
     }
@@ -2971,6 +2986,104 @@ async function bankTxConfirmsPurchaseMerchant(
   );
 }
 
+async function loadPurchaseAndOrderObservations(
+  tx: Database,
+  purchaseId: PurchaseId,
+  purchaseRow: typeof purchase.$inferSelect | null,
+): Promise<Array<typeof sourceOrderObservation.$inferSelect>> {
+  const linkedObs = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.purchaseId, purchaseId));
+  const orderToken = purchaseRow?.orderId
+    ? normalizeOrderKey(purchaseRow.orderId)
+    : null;
+  if (!purchaseRow || !orderToken) return linkedObs;
+  const siblingVendorIds = await loadSiblingVendorIds(tx, purchaseRow.vendorId);
+  const vendorIds = [purchaseRow.vendorId, ...siblingVendorIds];
+  const orderKeys = vendorIds.flatMap((vendorId) => [
+    `order:vendor:${vendorId}:${orderToken}`,
+    `order-identity:${vendorId}:${orderToken}`,
+  ]);
+  const named = await orderObservationsNaming(tx, orderKeys);
+  const byId = new Map<string, typeof sourceOrderObservation.$inferSelect>(
+    linkedObs.map((obs) => [obs.id, obs]),
+  );
+  for (const { observation } of named) {
+    if (
+      observation.purchaseId !== null &&
+      observation.purchaseId !== purchaseId
+    ) {
+      continue;
+    }
+    byId.set(observation.id, observation);
+  }
+  return [...byId.values()];
+}
+
+async function findBlockingCancelledRestorationObservation(
+  tx: Database,
+  row: typeof purchase.$inferSelect,
+  ft: typeof financialTransaction.$inferSelect,
+): Promise<ReconcilePurchaseOrderResult | null> {
+  const orderObs = await loadPurchaseAndOrderObservations(tx, row.id, row);
+  for (const obs of orderObs) {
+    if (isBrowserReviewHeld(obs.extraction)) {
+      return { kind: "noop", reason: "awaiting_restoration_proof" };
+    }
+    if (obs.extraction.status !== "ready") continue;
+    const candidate = obs.extraction.candidate;
+    if (
+      !candidate ||
+      candidate.sourceEvent === "cancelled" ||
+      candidate.sourceEvent === "refunded"
+    ) {
+      continue;
+    }
+    const paymentSum = sumMinor(
+      candidate.payments.map((payment) => moneyToMinor(payment.amount)),
+    );
+    const obsTotalMinor = orderBookingInput(obs, {
+      purchaseDate: row.date,
+      receivedAt: null,
+    }).totalMinor;
+    if (candidate.payments.length >= 2) {
+      if (paymentSum > 0n && paymentSum !== ft.amount) {
+        return {
+          kind: "conservation_mismatch",
+          reason: "cancelled_order_reinstatement_mismatch",
+          purchaseId: row.id,
+          transactionId: ft.id,
+          observationId: obs.id,
+          expectedMinor: ft.amount,
+          actualMinor: paymentSum,
+        };
+      }
+      return { kind: "noop", reason: "awaiting_restoration_proof" };
+    }
+    if (obs.purchaseId === null) {
+      const conflictingMinor =
+        paymentSum > 0n && paymentSum !== ft.amount
+          ? paymentSum
+          : obsTotalMinor !== null && obsTotalMinor !== ft.amount
+            ? obsTotalMinor
+            : null;
+      if (conflictingMinor !== null) {
+        return {
+          kind: "conservation_mismatch",
+          reason: "cancelled_order_reinstatement_mismatch",
+          purchaseId: row.id,
+          transactionId: ft.id,
+          observationId: obs.id,
+          expectedMinor: ft.amount,
+          actualMinor: conflictingMinor,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
   tx: Database,
   input: {
@@ -2998,12 +3111,14 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
   } = input;
   if (ft.amount <= 0n) return null;
   const targetId = parseEntityId("purchase", target.id);
+  const targetRow = candidateRows.find((r) => r.id === target.id) ?? null;
   const hasExistingSameDirectionAlloc =
     target.previouslySettledSameDirectionMinor > 0n;
-  const targetObs = await repositoryQueries(tx)
-    .select()
-    .from(sourceOrderObservation)
-    .where(eq(sourceOrderObservation.purchaseId, targetId));
+  const targetObs = await loadPurchaseAndOrderObservations(
+    tx,
+    targetId,
+    targetRow,
+  );
   const hasMultiLegObs = targetObs.some(
     (obs) =>
       !isBrowserReviewHeld(obs.extraction) &&
@@ -3019,6 +3134,14 @@ async function tryRouteUniqueBankMatchThroughMultiLegPlanner(
       kind: "noop",
       reason: "unsupported_multi_leg_transaction_kind",
     };
+  }
+  if (targetRow?.lifecycleDisposition === "cancelled") {
+    const blocked = await findBlockingCancelledRestorationObservation(
+      tx,
+      targetRow,
+      ft,
+    );
+    if (blocked) return blocked;
   }
   const multiLegOutcome = await tryConvergeUnallocatedBankTxForMultiLegOrder(
     tx,
@@ -3278,6 +3401,9 @@ async function reconcileBankTransactionTarget(
         ft.status !== "posted"
       )
         return { kind: "noop", reason: "awaiting_restoration_proof" };
+      const blockedRestoration =
+        await findBlockingCancelledRestorationObservation(tx, row, ft);
+      if (blockedRestoration) return blockedRestoration;
       const restoreResult = await restoreCancelledPurchaseIfBankProven(
         tx,
         row,
@@ -13665,10 +13791,10 @@ async function tryReconcileMultiChargeOrderSettlementSet(
   });
 }
 
-class SiblingConflictRollback extends Error {
+class SiblingRefusalRollback extends Error {
   readonly outcome: ReconcilePurchaseOrderResult;
   constructor(outcome: ReconcilePurchaseOrderResult) {
-    super("sibling_conflict_rollback");
+    super("sibling_refusal_rollback");
     this.outcome = outcome;
   }
 }
@@ -13682,12 +13808,16 @@ async function runWithSiblingRollback(
   try {
     return await withTransactionDatabase(tx, async (savepoint) => {
       const outcome = await run(savepoint);
-      if (outcome.kind === "conflict")
-        throw new SiblingConflictRollback(outcome);
+      if (
+        outcome.kind === "conflict" ||
+        outcome.kind === "conservation_mismatch" ||
+        outcome.kind === "ambiguous"
+      )
+        throw new SiblingRefusalRollback(outcome);
       return outcome;
     });
   } catch (error) {
-    if (error instanceof SiblingConflictRollback) return error.outcome;
+    if (error instanceof SiblingRefusalRollback) return error.outcome;
     throw error;
   }
 }
