@@ -68,15 +68,7 @@ function pricePoints(
       lines: entries,
     };
   });
-  const min = Math.min(...points.map((p) => p.price));
-  const max = Math.max(...points.map((p) => p.price));
-  return {
-    periods,
-    points: points.map((p) => ({
-      ...p,
-      y: max === min ? 12 : 21 - (18 * (p.price - min)) / (max - min),
-    })),
-  };
+  return { periods, points };
 }
 
 type ProductRow = EntityFieldEnvelopeRead<"product", "list">;
@@ -139,7 +131,11 @@ export function PaidPriceCell({ id }: { id: string }) {
     <div className="flex items-center justify-end gap-2 font-mono text-xs tabular-nums">
       {points.length > 1 ? (
         <SparkLine
-          points={points}
+          points={points.map(({ date, x, price }) => ({
+            date,
+            x,
+            value: price,
+          }))}
           selection={selection}
           positions={positions}
           date={date}

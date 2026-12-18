@@ -4,7 +4,6 @@ import { ActivityCalendar, type Activity } from "react-activity-calendar";
 
 import "react-activity-calendar/tooltips.css";
 
-import { useChartTokens } from "~/lib/chart-theme";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
@@ -48,9 +47,8 @@ export interface ActivityCalendarCardProps {
 /**
  * GitHub-style calendar heatmap in the Orchard sheet (daily spend, meal
  * logging coverage, Runs per day). Levels use `--secondary` for empty days and
- * the `--chart-seq-1..5` ramp. The calendar draws only after hydration
- * (resolved colors differ from the server's), behind a box of its own size;
- * the Rows flip lists every active day as the accessible, clickable twin.
+ * the `--chart-seq-1..5` ramp. CSS variables keep server and client fills identical.
+ * Only the floating tooltip layer needs a browser.
  */
 export function ActivityCalendarCard({
   days,
@@ -68,17 +66,13 @@ export function ActivityCalendarCard({
   footer,
   className,
 }: ActivityCalendarCardProps) {
-  const tokens = useChartTokens();
   const scheme = useColorScheme();
   const hydrated = useHydrated();
   const data = useMemo(
     () => activityLevels(days, { from, to, maxLevel: MAX_LEVEL }),
     [days, from, to],
   );
-  const colors = useMemo(
-    () => LEVEL_VARS.map((cssVar) => tokens.resolveColor(cssVar)),
-    [tokens],
-  );
+  const colors = [...LEVEL_VARS];
   const describe =
     describeDay ??
     ((day: ActivityDay) => day.date + " · " + formatCount(day.count));
@@ -112,7 +106,7 @@ export function ActivityCalendarCard({
         )}
         style={{ minHeight: height }}
       >
-        {hydrated && data.length > 0 ? (
+        {data.length > 0 ? (
           <ActivityCalendar
             data={data}
             maxLevel={MAX_LEVEL}
@@ -124,12 +118,16 @@ export function ActivityCalendarCard({
             fontSize={11}
             showTotalCount={false}
             labels={{ legend: { less: "Less", more: "More" } }}
-            tooltips={{
-              activity: {
-                text: (activity: Activity) => describe(activity),
-                withArrow: false,
-              },
-            }}
+            tooltips={
+              hydrated
+                ? {
+                    activity: {
+                      text: (activity: Activity) => describe(activity),
+                      withArrow: false,
+                    },
+                  }
+                : undefined
+            }
             renderBlock={
               onSelectDay
                 ? (block, activity) =>

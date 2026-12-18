@@ -17,6 +17,7 @@ import {
   computeDualCost,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
+import { ActivityCalendarCard } from "~/ui/data-ink/activity-calendar-card";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
 import {
@@ -48,6 +49,7 @@ import {
   RankedBarBreakdown,
   SpendTrend,
 } from "~/ui/data-ink/kit";
+import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { MiddleTruncate } from "~/ui/data-ink/middle-truncate";
 import { NetworkChart } from "~/ui/data-ink/network-chart";
@@ -60,8 +62,15 @@ import {
 } from "~/ui/data-ink/quantity-display";
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
 import { useSeriesCursor } from "~/ui/data-ink/series-cursor";
+import { SlopeChart } from "~/ui/data-ink/slope-chart";
 import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
 import { PeriodBars, SparkBars } from "~/ui/data-ink/spark-bars";
+import {
+  EChartRangePill,
+  EChartBulletBar,
+  EChartSparkLine,
+  EChartSparkBars,
+} from "~/ui/data-ink/spark-echarts";
 import { SparkLine } from "~/ui/data-ink/spark-line";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
@@ -117,6 +126,7 @@ import {
 import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { WaterfallChart } from "~/ui/data-ink/waterfall-chart";
 import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
@@ -990,7 +1000,7 @@ function SparkBarsSpecimen() {
         points={samples.map(({ date, x, count }) => ({
           date,
           x,
-          y: 24 - 3 * count,
+          value: count,
         }))}
       />
       <span className="tabular-nums">{describe(periods.indexOf(date))}</span>
@@ -1005,7 +1015,91 @@ function SparkBarsSpecimen() {
       <SparkBars values={[3, 5, 2, 8, 6, 9, 4]} />
       <SparkBars values={[2, 2, 2, 2]} />
       <SparkBars values={[]} />
+      <EChartSparkLine
+        label="Six months of orders"
+        values={[2, 5, 3, 6, 4, 8]}
+        partialLast
+      />
+      <EChartSparkBars
+        label="Weekly orders"
+        values={[2, 5, 3, 6, 4, 8]}
+        partialLast
+        p50={4.5}
+      />
+      <EChartBulletBar
+        actual={56}
+        committed={12}
+        target={85}
+        max={100}
+        label="56 settled, 12 committed, target 85"
+      />
+      <EChartRangePill
+        min={0}
+        max={90}
+        low={24}
+        high={60}
+        p50={40}
+        value={52}
+        label="52, usual range 24 to 60"
+      />
     </Demo>
+  );
+}
+
+function ComparisonSpecimen() {
+  return (
+    <div className="grid gap-4">
+      <WaterfallChart
+        ariaLabel="Monthly cash flow"
+        steps={[
+          { key: "income", label: "Income", value: 4600 },
+          { key: "housing", label: "Housing", value: -1900 },
+          { key: "food", label: "Food", value: -560 },
+          { key: "net", label: "Net", value: 0, total: true },
+        ]}
+      />
+      <SlopeChart
+        ariaLabel="Category changes"
+        priorLabel="Prior"
+        currentLabel="Current"
+        items={[
+          { key: "food", label: "Food", prior: 460, current: 560 },
+          { key: "travel", label: "Travel", prior: 780, current: 310 },
+          { key: "garden", label: "Garden", prior: 120, current: 230 },
+        ]}
+      />
+    </div>
+  );
+}
+
+function ActivityCalendarSpecimen() {
+  return (
+    <ActivityCalendarCard
+      title="Meals logged"
+      rowsLabel="Daily meals"
+      days={Array.from({ length: 84 }, (_, i) => ({
+        date: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
+        count: (i * 7 + (i % 3)) % 5,
+      }))}
+    />
+  );
+}
+
+function LivelineSpecimen() {
+  const [data] = useState(() => {
+    const now = Math.floor(Date.now() / 1000);
+    return Array.from({ length: 60 }, (_, i) => ({
+      time: now - 59 + i,
+      value: 120 + Math.round(30 * Math.sin(i / 3) + i),
+    }));
+  });
+  return (
+    <LivelineCard
+      paused
+      ariaLabel="Tool latency in milliseconds, paused sample"
+      data={data}
+      value={data.at(-1)?.value ?? 0}
+    />
   );
 }
 
@@ -1546,6 +1640,9 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "chart-card": ChartCardSpecimen,
   "chart-kit": ChartKitSpecimen,
   echarts: EChartSpecimen,
+  "chart-comparisons": ComparisonSpecimen,
+  "activity-calendar-card": ActivityCalendarSpecimen,
+  "liveline-chart": LivelineSpecimen,
   "chart-tooltip": ChartTooltipSpecimen,
   visualization: VisualizationSpecimen,
   "spark-bars": SparkBarsSpecimen,

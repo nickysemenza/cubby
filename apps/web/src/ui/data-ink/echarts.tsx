@@ -10,7 +10,7 @@ import type { EChartClickEvent, EChartProps } from "./echarts-client";
 export type { EChartClickEvent, EChartProps, EChartsCoreOption };
 
 function MicroBox() {
-  return <div style={{ width: "100%", height: "100%" }} />;
+  return <span style={{ display: "block", width: "100%", height: "100%" }} />;
 }
 
 /**
@@ -32,8 +32,15 @@ const LazyMicroEChart = browserOnlyLazy<ComponentProps<typeof EChartClient>>(
 export function EChart(props: EChartProps) {
   const Chart = props.renderer === "svg" ? LazyMicroEChart : LazyEChart;
   return (
-    <div style={{ width: "100%", height: "100%", overflowX: "clip" }}>
+    <span
+      style={{
+        display: "block",
+        width: "100%",
+        height: "100%",
+        overflowX: "clip",
+      }}
+    >
       <Chart {...props} />
-    </div>
+    </span>
   );
 }

@@ -35,6 +35,8 @@ import type {
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 
+import { useChartTokens, type ChartTokens } from "~/lib/chart-theme";
+
 import { BucketSync, brushRange, normalizeBucket } from "./echarts-sync";
 
 echarts.use([
@@ -118,6 +120,7 @@ const BRUSH_CURSOR = {
 
 function withMotionAndBrush(
   option: EChartsCoreOption,
+  tokens: ChartTokens,
   { reducedMotion, brush }: { reducedMotion: boolean; brush: boolean },
 ): EChartsCoreOption {
   let next = option;
@@ -157,8 +160,10 @@ function withMotionAndBrush(
         outOfBrush: { colorAlpha: 1 },
         brushStyle: {
           borderWidth: 1,
-          color: "rgba(120, 120, 120, 0.12)",
-          borderColor: "rgba(120, 120, 120, 0.6)",
+          color: tokens.resolveColor(
+            "color-mix(in srgb, var(--chart-1) 12%, transparent)",
+          ),
+          borderColor: tokens.palette[0],
         },
       },
     };
@@ -181,7 +186,8 @@ export default function EChartClient({
   onBrushRange,
   interactive,
 }: EChartProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const tokens = useChartTokens();
+  const containerRef = useRef<HTMLSpanElement>(null);
   const instanceRef = useRef<EChartsType | null>(null);
   const previousOption = useRef<EChartsCoreOption | null>(null);
   const focusRef = useRef(onBucketFocus);
@@ -292,7 +298,7 @@ export default function EChartClient({
       (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ??
         false);
     chart.setOption(
-      withMotionAndBrush(option, { reducedMotion, brush: brushSelect }),
+      withMotionAndBrush(option, tokens, { reducedMotion, brush: brushSelect }),
       { notMerge: true, lazyUpdate: true },
     );
     // A fresh option drops the previous tip; the sync effect re-applies it.
@@ -318,6 +324,7 @@ export default function EChartClient({
     if (
       !el ||
       !previous ||
+      renderer === "svg" ||
       previous.series === option.series ||
       reducedMotion ||
       !el.animate
@@ -328,7 +335,7 @@ export default function EChartClient({
       easing: "ease-out",
     });
     return () => transition.cancel();
-  }, [option, brushSelect, renderer, sync]);
+  }, [option, brushSelect, renderer, sync, tokens]);
 
   // Follow the React-owned cursor. Declared after the option effect so a new
   // option is applied before the tip is restored on it; a lazily applied
@@ -352,15 +359,16 @@ export default function EChartClient({
       apply();
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeBucketIndex, option, renderer, sync]);
+  }, [activeBucketIndex, option, renderer, sync, tokens, brushSelect]);
 
   return (
-    <div
+    <span
       ref={containerRef}
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}
       className={className}
       style={{
+        display: "block",
         width: "100%",
         height: "100%",
         cursor: interactive ? "pointer" : undefined,

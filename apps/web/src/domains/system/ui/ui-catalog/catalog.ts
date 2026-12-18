@@ -327,15 +327,36 @@ const SPECIMEN_SPECS = {
           "ui/data-ink/echarts.tsx",
           "ui/data-ink/echarts-client.tsx",
           "ui/data-ink/period-chart.tsx",
+          "ui/data-ink/chart-skeleton.tsx",
         ],
       },
     ],
+    [
+      "chart-comparisons",
+      "Waterfall and slope charts",
+      {
+        files: [
+          "ui/data-ink/waterfall-chart.tsx",
+          "ui/data-ink/slope-chart.tsx",
+          "ui/data-ink/scrub-range.tsx",
+          "ui/data-ink/live-readout.tsx",
+        ],
+      },
+    ],
+    "activity-calendar-card",
+    ["liveline-chart", "Live telemetry"],
     "chart-tooltip",
     ["visualization", "Visualization states"],
     [
       "spark-bars",
       "Period bars and sparklines",
-      { files: ["ui/data-ink/spark-bars.tsx", "ui/data-ink/spark-line.tsx"] },
+      {
+        files: [
+          "ui/data-ink/spark-bars.tsx",
+          "ui/data-ink/spark-line.tsx",
+          "ui/data-ink/spark-echarts.tsx",
+        ],
+      },
     ],
     "meter-bar",
     "nutrition-bars",
