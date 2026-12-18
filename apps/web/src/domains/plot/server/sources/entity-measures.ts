@@ -46,7 +46,7 @@ import {
 
 type Dimension = CompiledEntityAnalyticsMeasure["dimensions"][number];
 
-export interface EntityPlotSegmentFilterContext {
+interface EntityPlotSegmentFilterContext {
   readonly segment: EntityPivotPathDrillSegment;
   /** Current-period sibling keys under the same parent prefix. */
   readonly siblingKeys: readonly string[];

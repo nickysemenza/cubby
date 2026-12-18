@@ -83,7 +83,7 @@ const CONTINUOUS_GAP_BRIDGE_METRICS: ReadonlySet<PlotMetricId> = new Set([
   "health.body_fat",
 ]);
 
-export function isContinuousGapBridgeMetric(metric: PlotMetricId): boolean {
+function isContinuousGapBridgeMetric(metric: PlotMetricId): boolean {
   return CONTINUOUS_GAP_BRIDGE_METRICS.has(metric);
 }
 

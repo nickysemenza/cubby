@@ -151,7 +151,7 @@ const DESK_LAYOUT_OPTIONS: ReadonlyArray<{
   { value: "main-2", label: "Main + 2" },
 ];
 
-export interface ExploreSearchChangeOptions {
+interface ExploreSearchChangeOptions {
   replace?: boolean;
 }
 

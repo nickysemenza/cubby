@@ -16,7 +16,7 @@ import {
 } from "./plot-trendline";
 
 /** Per-series display overrides; omitted fields inherit the panel setting. */
-export const seriesDisplayEntrySchema = z.object({
+const seriesDisplayEntrySchema = z.object({
   trendline: plotTrendlineModeSchema.optional(),
   gapMode: plotGapModeSchema.optional(),
   scaleMode: plotScaleModeSchema.optional(),
@@ -141,7 +141,7 @@ export function resetSeriesDisplayEntry(
   return next;
 }
 
-export function seriesHasCompareBaseline(
+function seriesHasCompareBaseline(
   series: Pick<PlotSeriesOut, "compareValues">,
 ): boolean {
   return Boolean(

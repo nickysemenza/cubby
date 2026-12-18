@@ -53,7 +53,7 @@ const EXPENSE_DIMENSIONS = new Set<string>([
   "trade",
 ]);
 
-export type HealthPlotMetricId = Extract<PlotMetricId, `health.${string}`>;
+type HealthPlotMetricId = Extract<PlotMetricId, `health.${string}`>;
 export type CoachingPlotMetricId = Extract<PlotMetricId, `coaching.${string}`>;
 
 const HEALTH_METRIC_TO_HK_TYPE: Record<HealthPlotMetricId, string> = {
@@ -360,13 +360,13 @@ function isExpensePlotDimension(
   return EXPENSE_DIMENSIONS.has(dimension);
 }
 
-export function isHealthPlotMetric(
+function isHealthPlotMetric(
   metric: PlotMetricId,
 ): metric is HealthPlotMetricId {
   return Object.hasOwn(HEALTH_METRIC_TO_HK_TYPE, metric);
 }
 
-export function isCoachingPlotMetric(
+function isCoachingPlotMetric(
   metric: PlotMetricId,
 ): metric is CoachingPlotMetricId {
   return COACHING_METRIC_IDS.has(metric);

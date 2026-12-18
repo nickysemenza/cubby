@@ -22,7 +22,7 @@ import { plotSeries, type PlotSourceContext } from "./types";
 const MAX_EXPENSE_PIVOT_CELLS = 100_000;
 const MAX_EXPENSE_PIVOT_OTHER_LOOKUPS = 10_000;
 export const MAX_EXPENSE_PIVOT_SQL_ROWS = 50_000;
-export const MAX_EXPENSE_PIVOT_INPUT_GROUPS = 20_000;
+const MAX_EXPENSE_PIVOT_INPUT_GROUPS = 20_000;
 export const EXACT_PIVOT_TOP_N = 10_000;
 
 export interface ExpensePivotBounds {

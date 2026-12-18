@@ -108,7 +108,7 @@ export interface AnalyzeRelationshipInput {
  * True when a bucket is incomplete: either marked `isPartial` (in-progress
  * period) or clipped by the query's historical `dateFrom`/`dateTo` bounds.
  */
-export function isPlotBucketPartial(
+function isPlotBucketPartial(
   bucket: PlotBucket,
   window?: { dateFrom?: string; dateTo?: string },
 ): boolean {

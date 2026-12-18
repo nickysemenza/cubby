@@ -4,7 +4,7 @@ import { z } from "zod";
 const plotFacetDimensionSchema =
   plotSeriesRequestSchema.shape.dimensions.unwrap().element;
 
-export const plotFacetDisplayModeSchema = z.enum([
+const plotFacetDisplayModeSchema = z.enum([
   "overlay",
   "separate",
   "volume",

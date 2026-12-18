@@ -34,7 +34,7 @@ import { buildTrendlineSeries, type PlotTrendlineMode } from "./plot-trendline";
 import { resolveSeriesDisplay, type SeriesDisplay } from "./series-display";
 
 export const FACET_OTHER_KEY = "__other__";
-export const FACET_UNSPLIT_REMAINDER_KEY = "__unsplit_remainder__";
+const FACET_UNSPLIT_REMAINDER_KEY = "__unsplit_remainder__";
 
 /** Maximum synchronized small-multiple panes drawn before prompting the ledger. */
 export const MAX_FACET_PANES = 6;
@@ -48,7 +48,7 @@ export const FACET_DISPLAY_LABELS: Record<PlotFacetDisplayMode, string> = {
   share: "Share",
 };
 
-export type FacetCategoryKind = "named" | "other" | "missing";
+type FacetCategoryKind = "named" | "other" | "missing";
 
 export interface FacetRoles {
   color: PlotGroupBy;
@@ -56,14 +56,14 @@ export interface FacetRoles {
   choice: PlotGroupBy | null;
 }
 
-export interface FacetChoiceOption {
+interface FacetChoiceOption {
   key: string;
   label: string;
   kind: FacetCategoryKind;
   seriesCount: number;
 }
 
-export interface FacetColorCategory {
+interface FacetColorCategory {
   /** Stable cross-pane color key (`<dimension>:<key>`). */
   colorKey: string;
   key: string;
@@ -87,7 +87,7 @@ export interface FacetPane {
   colorKeys: readonly string[];
 }
 
-export interface FacetDensityCue {
+interface FacetDensityCue {
   isCapped: boolean;
   shownPaneCount: number;
   totalPaneCount: number;
@@ -102,7 +102,7 @@ export interface FacetDensityCue {
   message: string | null;
 }
 
-export type FacetSharedYScaleStatus =
+type FacetSharedYScaleStatus =
   | "shared"
   | "percent"
   | "local_focus"
@@ -110,7 +110,7 @@ export type FacetSharedYScaleStatus =
   | "single_axis"
   | "empty";
 
-export interface FacetSharedYScale {
+interface FacetSharedYScale {
   status: FacetSharedYScaleStatus;
   /** Shared Y-axis bounds to apply across panes/lanes, or `null` when local handling is required. */
   extent: PlotSharedYExtent | null;
@@ -118,7 +118,7 @@ export interface FacetSharedYScale {
   reason: string | null;
 }
 
-export interface FacetPlan {
+interface FacetPlan {
   eligible: true;
   dimensions: readonly PlotGroupBy[];
   roles: FacetRoles;
@@ -137,7 +137,7 @@ export interface FacetPlan {
   originalSeriesById: ReadonlyMap<string, PlotSeriesOut>;
 }
 
-export interface FacetIneligiblePlan {
+interface FacetIneligiblePlan {
   eligible: false;
   reason: string;
 }
@@ -551,7 +551,7 @@ function computeLogSharedExtent(
   return { min, max, yAxisType: "log" };
 }
 
-export interface ResolveFacetSharedYScaleInput {
+interface ResolveFacetSharedYScaleInput {
   panes: readonly FacetPane[];
   displayMode: PlotFacetDisplayMode;
   negativeKeys?: ReadonlySet<string>;
@@ -577,7 +577,7 @@ export interface ResolveFacetSharedYScaleInput {
  * - `focus` / `log` exceptions: returns `extent: null` with a plain-language
  *   reason when local per-pane or per-lane handling is required.
  */
-export function resolveFacetSharedYScale(
+function resolveFacetSharedYScale(
   input: ResolveFacetSharedYScaleInput,
 ): FacetSharedYScale {
   const { panes, displayMode } = input;

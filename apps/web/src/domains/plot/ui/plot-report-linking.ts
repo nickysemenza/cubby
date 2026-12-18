@@ -31,12 +31,12 @@ export interface ReportDateBasisInfo {
   label: string;
 }
 
-export interface ReportUnaffectedFilter {
+interface ReportUnaffectedFilter {
   filter: ExploreReportFilter;
   reason: string;
 }
 
-export interface ReportFilterConflict {
+interface ReportFilterConflict {
   filter: ExploreReportFilter;
   reason: string;
 }
@@ -54,7 +54,7 @@ export interface ReportFilterResolution {
   dateBasisLabel: string;
 }
 
-export interface ReportHighlightEvidenceItem {
+interface ReportHighlightEvidenceItem {
   key: string;
   entity?: Entity;
   id?: string;

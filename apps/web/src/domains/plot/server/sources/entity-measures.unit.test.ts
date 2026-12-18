@@ -220,12 +220,12 @@ describe("entity-measures dimensions[] execution", () => {
       total: 2,
       drill: {
         entity: "shipment",
-        pivotGroupBy: "vendorId",
+        pivotGroupBy: "merchantGroupId",
         dateFilterId: "activityDate",
         filters: [
           { id: "carrierId", value: ["VND-CAR1"] },
           { id: "shipmentStatus", value: ["delivered"] },
-          { id: "vendorId", value: ["VND-SHP1"] },
+          { id: "merchantGroupId", value: ["VND-SHP1"] },
         ],
       },
     });
@@ -244,7 +244,7 @@ describe("entity-measures dimensions[] execution", () => {
         filters: [
           { id: "carrierId", value: [FILTER_NONE] },
           { id: "shipmentStatus", value: ["delivered"] },
-          { id: "vendorId", value: [FILTER_NONE] },
+          { id: "merchantGroupId", value: [FILTER_NONE] },
         ],
       },
     });

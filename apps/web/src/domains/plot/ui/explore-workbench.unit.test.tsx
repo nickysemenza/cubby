@@ -144,7 +144,7 @@ describe("ExploreWorkbench Market desk", () => {
     disposeHarness = null;
   });
 
-  function setupHarness() {
+  function setupHarness(queries: PlotQueryInput[] = []) {
     const harness = createBrowserTestHarness();
     disposeHarness = harness.dispose;
     restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
@@ -159,6 +159,7 @@ describe("ExploreWorkbench Market desk", () => {
         };
       }
       if (operationId === "plot.query") {
+        queries.push(input as PlotQueryInput);
         return {
           ok: true,
           data: buildSyntheticQueryOutput(input as PlotQueryInput),
@@ -168,6 +169,41 @@ describe("ExploreWorkbench Market desk", () => {
     });
     return harness;
   }
+
+  it("never queries a broader population before catalog resolution and drops stale evidence after reset", async () => {
+    const queries: PlotQueryInput[] = [];
+    const { wrapper: Wrapper } = setupHarness(queries);
+    const carrier = testShortcode("vendor", "parcel");
+    render(
+      <Wrapper>
+        <Harness
+          initialSearch={{
+            v: 2,
+            preset: "shipments-carrier-volume",
+            filters: JSON.stringify([
+              { id: "parcel", k: "carrier", v: carrier, l: "Carrier Alpha" },
+            ]),
+          }}
+        />
+      </Wrapper>,
+    );
+    const selection = await screen.findByText(
+      "Select Parcel Alpha",
+      {},
+      { timeout: 10000 },
+    );
+    expect(queries.length).toBeGreaterThan(0);
+    expect(
+      queries.every((q) => q.series[0]?.filters?.carrier === carrier),
+    ).toBe(true);
+    fireEvent.click(selection);
+    expect(await screen.findByText("Highlighted")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => expect(screen.queryByText("Highlighted")).toBeNull());
+    await waitFor(() =>
+      expect(queries.at(-1)?.series[0]?.filters?.carrier).toBeUndefined(),
+    );
+  });
 
   it("renders watchlist with units/aggregation, supports highlight-first then Filter report, and Escape clears highlight only", async () => {
     const { wrapper: Wrapper } = setupHarness();

@@ -521,7 +521,7 @@ export interface HighlightFilterPreviewContext {
   dateTo?: string;
 }
 
-export interface HighlightFilterPanelPreview {
+interface HighlightFilterPanelPreview {
   panelId: string;
   status: "applied" | "partial" | "conflict" | "unaffected";
   /** Series keys in this panel that the candidate filter will narrow. */
