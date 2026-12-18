@@ -2100,7 +2100,7 @@ function computeWorthIt(args: {
       const costInfo = args.dataset.ticketCosts.get(`${o.id}:${partyId}`);
 
       const ticketCostCents = costInfo?.effectiveTicketPriceCents ?? null;
-      const ticketPriceSource: "expense" | "historical" | "none" =
+      const ticketPriceSource: "expense" | "none" =
         ticketCostCents !== null ? "expense" : "none";
 
       const attendedSetCount = outingSets.filter((s) =>
@@ -2120,7 +2120,6 @@ function computeWorthIt(args: {
         rating: att?.rating ?? null,
         ticketCostCents,
         ticketPriceSource,
-        hasDualTicketPrice: false,
         attendedSetCount,
         totalOutingSetCount: outingSets.length,
         attendanceIncomplete,
@@ -2152,7 +2151,6 @@ function computeWorthIt(args: {
     filters: {
       tier: input.tier ?? null,
       festivalsOnly: Boolean(input.festivalsOnly),
-      includeHistoricalTicketFallback: input.includeHistoricalTicketFallback,
     },
     summary: {
       outingsCount: rows.length,
@@ -2161,9 +2159,6 @@ function computeWorthIt(args: {
       missingRatingCount: rows.filter((r) => r.rating === null).length,
       incompleteAttendanceCount: rows.filter((r) => r.attendanceIncomplete)
         .length,
-      historicalFallbackCount: rows.filter(
-        (r) => r.ticketPriceSource === "historical",
-      ).length,
       medianTicketCostCents: medianInt(ticketCosts),
       medianCostPerSetCents: medianInt(perSetCosts),
       averageRating: meanOf(ratings),

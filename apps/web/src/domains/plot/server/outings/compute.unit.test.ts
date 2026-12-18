@@ -865,10 +865,8 @@ describe("computePlotOutings", () => {
     );
     expect(clubRow?.ticketCostCents).toBeNull();
     expect(clubRow?.ticketPriceSource).toBe("none");
-    expect(clubRow?.hasDualTicketPrice).toBe(false);
     expect(clubRow?.attendanceIncomplete).toBe(true);
     expect(clubRow?.costPerAttendedSetCents).toBeNull();
-    expect(worthIt.summary.historicalFallbackCount).toBe(0);
     expect(worthIt.summary.missingPriceCount).toBe(1);
   });
 
@@ -1243,7 +1241,6 @@ describe("computePlotOutings", () => {
         dateTo: "2025-12-31",
         report: "worth_it",
         member: testShortcode("ledgerParty", "PTY-ALEX"),
-        includeHistoricalTicketFallback: false,
       }),
     ).worthIt!;
     const netFest = netWorthIt.rows.find(
