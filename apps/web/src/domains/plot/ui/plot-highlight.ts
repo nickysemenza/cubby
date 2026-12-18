@@ -3,11 +3,18 @@ import type {
   PlotGroupBy,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 
 import type { EChartHighlightTarget } from "~/ui/data-ink/echarts-client";
 
-import { metricDateBasis, type ExploreHighlight } from "./explore-state";
+import {
+  areRequestFiltersEquivalent,
+  findSeriesRequestForOutput,
+  getSeriesDimensions,
+  metricDateBasis,
+  type ExploreHighlight,
+} from "./explore-state";
 import { formatPlotValue } from "./plot-format";
 import type { EffectivePlotLayout } from "./plot-layout";
 import type { BreakdownDisplayMode } from "./plot-options";
@@ -109,8 +116,12 @@ function matchSeriesDimension(
   target: PlotSeriesOut,
   highlight: ExploreHighlight,
   sourcePath: readonly CanonicalPathStep[],
+  context: {
+    isSamePanel: boolean;
+    targetRequest?: PlotSeriesRequest;
+  },
 ): DimensionMatchResult {
-  // Exact same query result series (e.g. source panel itself), including Other.
+  // Exact same query result series reference (e.g. source panel itself), including Other & ungrouped.
   if (target === highlight.series) {
     return { matched: true, conflicts: false };
   }
@@ -149,17 +160,41 @@ function matchSeriesDimension(
     return { matched: true, conflicts: false };
   }
 
-  // Ungrouped series matching the same ungrouped metric across panels.
-  if (
+  // Ungrouped requests: use exact reference identity in the same panel, and fail
+  // closed cross-panel unless both sides prove equivalent effective request scopes.
+  const bothUngrouped =
     sourcePath.length === 0 &&
     targetPath.length === 0 &&
     target.breakdownKey === null &&
     highlight.series.breakdownKey === null &&
     target.role !== "unresolved" &&
-    highlight.series.role !== "unresolved" &&
-    target.metric === highlight.series.metric
-  ) {
-    return { matched: true, conflicts: false };
+    highlight.series.role !== "unresolved";
+
+  if (bothUngrouped) {
+    if (context.isSamePanel) {
+      return { matched: false, conflicts: true };
+    }
+
+    const hasProvenEquivalentScope =
+      highlight.sourceScope !== undefined &&
+      highlight.sourceScope.requestId === highlight.series.requestId &&
+      highlight.sourceScope.metric === highlight.series.metric &&
+      context.targetRequest !== undefined &&
+      context.targetRequest.metric === target.metric &&
+      getSeriesDimensions(context.targetRequest).length === 0 &&
+      areRequestFiltersEquivalent(
+        highlight.sourceScope.filters,
+        context.targetRequest.filters,
+      );
+
+    if (!hasProvenEquivalentScope) {
+      return { matched: false, conflicts: true };
+    }
+
+    if (target.metric === highlight.series.metric) {
+      return { matched: true, conflicts: false };
+    }
+    return { matched: false, conflicts: false };
   }
 
   return { matched: false, conflicts: false };
@@ -252,10 +287,18 @@ export function resolvePlotHighlight(opts: {
   negativeKeys?: ReadonlySet<string>;
   /** Optional predicate for whether a series is drawn as bars (overlay/lanes). */
   isBarSeries?: (series: PlotSeriesOut) => boolean;
+  /** Optional panel ID of the target chart so same-panel identity is explicit. */
+  panelId?: string;
+  /** Optional effective requests for the target chart (from `evaluatePanelFilters`). */
+  requests?: readonly PlotSeriesRequest[];
 }): PlotHighlightResolution {
   const { highlight, data, plotted, layout, breakdownMode } = opts;
   if (!highlight || plotted.length === 0) return EMPTY_RESOLUTION;
 
+  const isSamePanel =
+    (opts.panelId !== undefined && opts.panelId === highlight.sourcePanelId) ||
+    data.series.includes(highlight.series) ||
+    plotted.includes(highlight.series);
   const sourcePath = extractHighlightPath(highlight);
   const timeAxis = layout !== "donut" && layout !== "scatter";
   const compatibleBucketIdx = timeAxis
@@ -268,7 +311,11 @@ export function resolvePlotHighlight(opts: {
   let anySeriesMatched = false;
 
   for (const s of plotted) {
-    const dim = matchSeriesDimension(s, highlight, sourcePath);
+    const targetRequest = findSeriesRequestForOutput(opts.requests, s);
+    const dim = matchSeriesDimension(s, highlight, sourcePath, {
+      isSamePanel,
+      targetRequest,
+    });
     if (dim.conflicts) continue;
 
     const sameDateBasis = metricDateBasis(s.metric) === highlight.dateBasis;

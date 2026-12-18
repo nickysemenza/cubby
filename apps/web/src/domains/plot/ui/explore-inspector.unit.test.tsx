@@ -5,15 +5,20 @@ import type {
   PlotMetricId,
   PlotQueryOutput,
 } from "@cubby/schemas/plot";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   ExploreInspector,
   resolveHighlightSampleText,
   resolveInspectorCrossPanelMatches,
+  resolveRequestExclusions,
 } from "./explore-inspector";
-import type { ExploreHighlight, ExplorePanelState } from "./explore-state";
+import {
+  buildHighlightFromTarget,
+  type ExploreHighlight,
+  type ExplorePanelState,
+} from "./explore-state";
 import {
   data as makePlotData,
   series as makeSeries,
@@ -427,6 +432,251 @@ describe("resolveInspectorCrossPanelMatches", () => {
     });
     expect(spanMismatch).toEqual([]);
   });
+
+  it("never sums overlapping additive populations from distinct requests, while preserving disjoint slice sums", () => {
+    const sourceFood = makeSeries({
+      id: "src:food",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [10000, 12000, 8000],
+      total: 30000,
+    });
+    // Panel 2 has two overlapping requests (net + gross spend) both matching Food.
+    const overlapNet = makeSeries({
+      id: "s0:food",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net · Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [10000, 12000, 8000],
+      total: 30000,
+    });
+    const overlapGross = makeSeries({
+      id: "s1:food",
+      requestId: "s1",
+      metric: "expense.spending_gross",
+      label: "Gross · Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [11000, 13000, 8000],
+      total: 32000,
+    });
+    // Panel 3 has one single additive request split into two disjoint vendor slices under Food.
+    const disjointA = makeSeries({
+      id: "s0:food:v1",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Food · Vendor One",
+      breakdownKey: "CAT-FOOD|VND-1",
+      breakdownLabel: "Vendor One",
+      path: [
+        { dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" },
+        { dimension: "vendor", key: "VND-1", label: "Vendor One" },
+      ],
+      values: [4000, 5000, 3000],
+      total: 12000,
+    });
+    const disjointB = makeSeries({
+      id: "s0:food:v2",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Food · Vendor Two",
+      breakdownKey: "CAT-FOOD|VND-2",
+      breakdownLabel: "Vendor Two",
+      path: [
+        { dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" },
+        { dimension: "vendor", key: "VND-2", label: "Vendor Two" },
+      ],
+      values: [6000, 7000, 5000],
+      total: 18000,
+    });
+
+    const p1 = makePanel("p1", "expense.spending_net");
+    const p2 = makePanel("p2", "expense.spending_net", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "expense.spending_net",
+          groupBy: "spendingCategory",
+        },
+        {
+          seriesKey: "s1",
+          metric: "expense.spending_gross",
+          groupBy: "spendingCategory",
+        },
+      ],
+    });
+    const p3 = makePanel("p3", "expense.spending_net", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "expense.spending_net",
+          dimensions: ["spendingCategory", "vendor"],
+        },
+      ],
+    });
+
+    const matches = resolveInspectorCrossPanelMatches({
+      highlight: {
+        sourcePanelId: "p1",
+        dimension: "spendingCategory",
+        key: "CAT-FOOD",
+        series: sourceFood,
+        label: "Food",
+        bucketIndex: null,
+        bucket: null,
+        value: 30000,
+        dateBasis: "expense",
+      },
+      panels: [p1, p2, p3],
+      dataByPanelId: new Map<string, PlotQueryOutput>([
+        ["p1", makePlotData([sourceFood])],
+        ["p2", makePlotData([overlapNet, overlapGross])],
+        ["p3", makePlotData([disjointA, disjointB])],
+      ]),
+      presets: [],
+      metricById,
+    });
+
+    const p2Match = matches.find((m) => m.panelId === "p2");
+    const p3Match = matches.find((m) => m.panelId === "p3");
+    // Overlapping net + gross requests must NEVER be summed ($620); show count instead.
+    expect(p2Match?.valueText).toBe("2 matching series");
+    // Disjoint slices within a single additive request may be summed ($120 + $180 = $300).
+    expect(p3Match?.valueText).toBe("$300");
+  });
+
+  it("matches ungrouped cross-panel requests only when effective scopes are proven equivalent", () => {
+    const srcSeries = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net spend (Vendor One)",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [5000, 6000, 7000],
+      total: 18000,
+    });
+    const sameScopeSeries = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net spend (Vendor One)",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [5000, 6000, 7000],
+      total: 18000,
+    });
+    const diffScopeSeries = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net spend (Vendor Two)",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [9000, 9000, 9000],
+      total: 27000,
+    });
+
+    const p1 = makePanel("p1", "expense.spending_net", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+      ],
+    });
+    const p2 = makePanel("p2", "expense.spending_net", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+      ],
+    });
+    const p3 = makePanel("p3", "expense.spending_net", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-2" as never },
+        },
+      ],
+    });
+
+    const highlight = buildHighlightFromTarget(
+      "p1",
+      p1,
+      {
+        series: srcSeries,
+        bucket: null,
+        bucketIndex: null,
+        value: 18000,
+      },
+      metricById,
+      { effectiveSeries: p1.series },
+    );
+
+    const matches = resolveInspectorCrossPanelMatches({
+      highlight,
+      panels: [p1, p2, p3],
+      dataByPanelId: new Map<string, PlotQueryOutput>([
+        ["p1", makePlotData([srcSeries])],
+        ["p2", makePlotData([sameScopeSeries])],
+        ["p3", makePlotData([diffScopeSeries])],
+      ]),
+      presets: [],
+      metricById,
+      filters: [],
+      dateFrom: "2030-01-01",
+      dateTo: "2030-03-31",
+    });
+
+    expect(matches.map((m) => m.panelId)).toEqual(["p2"]);
+    expect(matches[0]?.valueText).toBe("$180");
+  });
+});
+
+describe("resolveRequestExclusions", () => {
+  it("resolves exclusions strictly by requestId and prefers rollup when present", () => {
+    const req0Series = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "shipment.order_to_delivery_p50_days",
+      meta: { exclusions: [{ reason: "missing_order_date", count: 2 }] },
+    });
+    const req1Rollup = makeSeries({
+      id: "s1:rollup",
+      requestId: "s1",
+      role: "rollup",
+      metric: "shipment.order_to_delivery_p50_days",
+      meta: { exclusions: [{ reason: "missing_delivery_date", count: 7 }] },
+    });
+    const req1Slice = makeSeries({
+      id: "s1:car-a",
+      requestId: "s1",
+      metric: "shipment.order_to_delivery_p50_days",
+      meta: { exclusions: [{ reason: "missing_delivery_date", count: 3 }] },
+    });
+
+    const allSeries = [req0Series, req1Slice, req1Rollup];
+    expect(resolveRequestExclusions(allSeries, "s0")).toEqual([
+      { reason: "missing_order_date", count: 2 },
+    ]);
+    expect(resolveRequestExclusions(allSeries, "s1")).toEqual([
+      { reason: "missing_delivery_date", count: 7 },
+    ]);
+    expect(resolveRequestExclusions(allSeries, "s2")).toEqual([]);
+  });
 });
 
 describe("ExploreInspector UI", () => {
@@ -741,5 +991,119 @@ describe("ExploreInspector UI", () => {
     expect(
       screen.getByText(/does not overlap the active date range/i),
     ).toBeTruthy();
+  });
+
+  it("highlights only the selected ungrouped row and resolves How calculated exclusions by requestId", () => {
+    const seriesA = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "shipment.order_to_delivery_p50_days",
+      label: "Order to delivery (Carrier A)",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [3.1, 3.4, 3.2],
+      total: 3.2,
+      meta: {
+        exclusions: [{ reason: "missing_order_date", count: 2 }],
+      },
+    });
+    const seriesB = makeSeries({
+      id: "s1:all",
+      requestId: "s1",
+      metric: "shipment.order_to_delivery_p50_days",
+      label: "Order to delivery (Carrier B)",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [5.0, 5.2, 5.1],
+      total: 5.1,
+      meta: {
+        exclusions: [{ reason: "missing_delivery_date", count: 9 }],
+      },
+    });
+    const plotData = makePlotData([seriesA, seriesB]);
+    const panel = makePanel("p1", "shipment.order_to_delivery_p50_days", {
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "shipment.order_to_delivery_p50_days",
+          filters: { carrier: "CAR-A" as never },
+        },
+        {
+          seriesKey: "s1",
+          metric: "shipment.order_to_delivery_p50_days",
+          filters: { carrier: "CAR-B" as never },
+        },
+      ],
+    });
+    const highlight: ExploreHighlight = {
+      sourcePanelId: "p1",
+      sourceRequestId: "s0",
+      sourceScope: {
+        requestId: "s0",
+        metric: "shipment.order_to_delivery_p50_days",
+        filters: { carrier: "CAR-A" as never },
+      },
+      series: seriesA,
+      label: "Order to delivery (Carrier A)",
+      bucketIndex: null,
+      bucket: null,
+      value: 3.2,
+      dateBasis: "shipment_delivery",
+    };
+
+    const { container } = render(
+      <ExploreInspector
+        view="rows"
+        onViewChange={vi.fn()}
+        panels={[panel]}
+        activePanel={panel}
+        dataByPanelId={new Map([["p1", plotData]])}
+        dateFrom="2030-01-01"
+        dateTo="2030-03-31"
+        granularity="month"
+        presets={[]}
+        metricById={
+          new Map([
+            [
+              "shipment.order_to_delivery_p50_days",
+              makeMetricDescriptor(
+                "shipment.order_to_delivery_p50_days",
+                "Order to delivery",
+              ),
+            ],
+          ])
+        }
+        highlight={highlight}
+        filterPreview={{
+          filter: null,
+          matchingPanelIds: [],
+          unaffectedPanelIds: [],
+          reason: "Single panel",
+        }}
+        filters={[]}
+        onApplyHighlightFilter={vi.fn()}
+        onClearHighlight={vi.fn()}
+        onInspectHighlight={vi.fn()}
+        onSelectSeriesRow={vi.fn()}
+        onInspectTarget={vi.fn()}
+      />,
+    );
+
+    // Only the selected row (Carrier A) gets highlighted in Rows, never Carrier B.
+    const rowItems = Array.from(container.querySelectorAll("ul > li"));
+    expect(rowItems).toHaveLength(2);
+    expect(rowItems[0]!.className).toContain("bg-well/70");
+    expect(rowItems[1]!.className).not.toContain("bg-well/70");
+
+    // Open "How calculated" and verify each request shows its own exclusions by requestId.
+    fireEvent.click(screen.getByRole("button", { name: /How calculated/i }));
+    expect(screen.getByText("missing_order_date (2)")).toBeTruthy();
+    expect(screen.getByText("missing_delivery_date (9)")).toBeTruthy();
   });
 });

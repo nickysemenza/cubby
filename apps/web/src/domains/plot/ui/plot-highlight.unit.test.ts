@@ -2,6 +2,7 @@ import type {
   PlotBucket,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -568,5 +569,196 @@ describe("resolvePlotHighlight", () => {
     )[0]!;
     expect(laneFirstSeries.emphasis).toMatchObject({ focus: "self" });
     expect(laneFirstSeries.blur).toBeDefined();
+  });
+
+  it("matches only the source reference for ungrouped requests in the same panel", () => {
+    const reqA: PlotSeriesRequest = {
+      seriesKey: "s0",
+      metric: "expense.spending_net",
+      filters: { vendor: "VND-1" as never },
+    };
+    const reqB: PlotSeriesRequest = {
+      seriesKey: "s1",
+      metric: "expense.spending_net",
+      filters: { vendor: "VND-2" as never },
+    };
+    const seriesA = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net spend (Vendor One)",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [1000, 2000, 3000],
+      total: 6000,
+    });
+    const seriesB = makeSeries({
+      id: "s1:all",
+      requestId: "s1",
+      metric: "expense.spending_net",
+      label: "Net spend (Vendor Two)",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [4000, 5000, 6000],
+      total: 15000,
+    });
+    const panelData = makePlotData([seriesA, seriesB]);
+
+    const res = resolvePlotHighlight({
+      highlight: makeHighlight({
+        sourcePanelId: "p1",
+        sourceRequestId: "s0",
+        sourceScope: {
+          requestId: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+        series: seriesA,
+        bucket: panelData.buckets[1],
+        bucketIndex: 1,
+        dateBasis: "expense",
+      }),
+      data: panelData,
+      plotted: [seriesA, seriesB],
+      layout: "overlay",
+      breakdownMode: "amount",
+      panelId: "p1",
+      requests: [reqA, reqB],
+    });
+
+    expect(res.hasMatch).toBe(true);
+    expect([...res.matchedSeriesIds]).toEqual(["s0:all"]);
+    expect(res.matchedBucketIndex).toBe(1);
+    expect(res.targets).toEqual([{ seriesId: "s0:all", dataIndex: 1 }]);
+  });
+
+  it("fails closed cross-panel on ungrouped requests unless both sides prove equivalent scopes", () => {
+    const sourceSeries = makeSeries({
+      id: "s0:all",
+      requestId: "s0",
+      metric: "expense.spending_net",
+      label: "Net spend",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [1000, 2000, 3000],
+      total: 6000,
+    });
+    const targetSeries = makeSeries({
+      id: "t0:all",
+      requestId: "t0",
+      metric: "expense.spending_net",
+      label: "Net spend",
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [1000, 2000, 3000],
+      total: 6000,
+    });
+    const targetData = makePlotData([targetSeries]);
+    const targetReqSameScope: PlotSeriesRequest = {
+      seriesKey: "t0",
+      metric: "expense.spending_net",
+      filters: { vendorId: "VND-1" as never },
+    };
+    const targetReqDiffScope: PlotSeriesRequest = {
+      seriesKey: "t0",
+      metric: "expense.spending_net",
+      filters: { vendor: "VND-2" as never },
+    };
+
+    // Unproven sourceScope fails closed even when target requests are supplied.
+    const unprovenSource = resolvePlotHighlight({
+      highlight: makeHighlight({
+        sourcePanelId: "p1",
+        series: sourceSeries,
+        bucket: targetData.buckets[1],
+        bucketIndex: 1,
+        dateBasis: "expense",
+      }),
+      data: targetData,
+      plotted: [targetSeries],
+      layout: "overlay",
+      breakdownMode: "amount",
+      panelId: "p2",
+      requests: [targetReqSameScope],
+    });
+    expect(unprovenSource.hasMatch).toBe(false);
+    expect(unprovenSource.targets).toEqual([]);
+
+    // Unproven target requests fail closed even when sourceScope is supplied.
+    const unprovenTarget = resolvePlotHighlight({
+      highlight: makeHighlight({
+        sourcePanelId: "p1",
+        sourceRequestId: "s0",
+        sourceScope: {
+          requestId: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+        series: sourceSeries,
+        bucket: targetData.buckets[1],
+        bucketIndex: 1,
+        dateBasis: "expense",
+      }),
+      data: targetData,
+      plotted: [targetSeries],
+      layout: "overlay",
+      breakdownMode: "amount",
+      panelId: "p2",
+    });
+    expect(unprovenTarget.hasMatch).toBe(false);
+    expect(unprovenTarget.targets).toEqual([]);
+
+    // Different effective filters fail closed (no series or bucket match).
+    const differentScope = resolvePlotHighlight({
+      highlight: makeHighlight({
+        sourcePanelId: "p1",
+        sourceRequestId: "s0",
+        sourceScope: {
+          requestId: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+        series: sourceSeries,
+        bucket: targetData.buckets[1],
+        bucketIndex: 1,
+        dateBasis: "expense",
+      }),
+      data: targetData,
+      plotted: [targetSeries],
+      layout: "overlay",
+      breakdownMode: "amount",
+      panelId: "p2",
+      requests: [targetReqDiffScope],
+    });
+    expect(differentScope.hasMatch).toBe(false);
+    expect(differentScope.targets).toEqual([]);
+
+    // Proven equivalent scopes (including vendor <-> vendorId alias) match cleanly.
+    const equivalentScope = resolvePlotHighlight({
+      highlight: makeHighlight({
+        sourcePanelId: "p1",
+        sourceRequestId: "s0",
+        sourceScope: {
+          requestId: "s0",
+          metric: "expense.spending_net",
+          filters: { vendor: "VND-1" as never },
+        },
+        series: sourceSeries,
+        bucket: targetData.buckets[1],
+        bucketIndex: 1,
+        dateBasis: "expense",
+      }),
+      data: targetData,
+      plotted: [targetSeries],
+      layout: "overlay",
+      breakdownMode: "amount",
+      panelId: "p2",
+      requests: [targetReqSameScope],
+    });
+    expect(equivalentScope.hasMatch).toBe(true);
+    expect([...equivalentScope.matchedSeriesIds]).toEqual(["t0:all"]);
+    expect(equivalentScope.targets).toEqual([
+      { seriesId: "t0:all", dataIndex: 1 },
+    ]);
   });
 });

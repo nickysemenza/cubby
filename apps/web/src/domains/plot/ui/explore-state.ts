@@ -114,9 +114,25 @@ export const EXPLORE_DATE_BASIS_LABELS: Record<ExploreDateBasis, string> = {
   entity_record: "Record date",
 };
 
+/** Proven effective request identity and filter scope for a highlighted series. */
+export interface ExploreHighlightRequestScope {
+  requestId: string;
+  metric: PlotMetricId;
+  /** Effective filters on the originating request (`{}` when explicitly unfiltered). */
+  filters: NonNullable<PlotSeriesRequest["filters"]>;
+}
+
 /** Transient selection highlighted across compatible panels before explicit Filter report. */
 export interface ExploreHighlight {
   sourcePanelId: string;
+  /** Effective request ID (`seriesKey` or positional `s0`, `s1`, ...) of the highlighted series. */
+  sourceRequestId?: string;
+  /**
+   * Proven effective request scope (requestId + metric + resolved filters from
+   * `evaluatePanelFilters`). Omitted when unknown so cross-panel ungrouped
+   * matching fails closed.
+   */
+  sourceScope?: ExploreHighlightRequestScope;
   dimension?: PlotGroupBy;
   key?: string;
   label: string;
@@ -125,6 +141,56 @@ export interface ExploreHighlight {
   series: PlotSeriesOut;
   value: number | null;
   dateBasis: ExploreDateBasis;
+}
+
+/** Find the originating `PlotSeriesRequest` matching an output series's `requestId`. */
+export function findSeriesRequestForOutput(
+  requests: readonly PlotSeriesRequest[] | undefined,
+  series: Pick<PlotSeriesOut, "requestId">,
+): PlotSeriesRequest | undefined {
+  if (!requests || requests.length === 0) return undefined;
+  return requests.find(
+    (req, index) => (req.seriesKey ?? `s${index}`) === series.requestId,
+  );
+}
+
+function normalizeRequestFilterEntries(
+  filters: PlotSeriesRequest["filters"] | undefined,
+): Array<[string, string]> {
+  if (!filters) return [];
+  const entries: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(filters)) {
+    if (value === undefined || value === null || value === "") continue;
+    const canonicalKey =
+      key === "vendorId" ? "vendor" : key === "member" ? "ledgerPartyId" : key;
+    const normalizedValue = Array.isArray(value)
+      ? JSON.stringify(value.map(String).sort())
+      : String(value);
+    entries.push([canonicalKey, normalizedValue]);
+  }
+  entries.sort(([k1, v1], [k2, v2]) =>
+    k1 === k2 ? v1.localeCompare(v2) : k1.localeCompare(k2),
+  );
+  return entries;
+}
+
+/**
+ * Compare two effective `PlotSeriesRequest["filters"]` objects for canonical
+ * scope equivalence (ignoring undefined/empty entries and normalizing aliases).
+ */
+export function areRequestFiltersEquivalent(
+  a: PlotSeriesRequest["filters"] | undefined,
+  b: PlotSeriesRequest["filters"] | undefined,
+): boolean {
+  const normA = normalizeRequestFilterEntries(a);
+  const normB = normalizeRequestFilterEntries(b);
+  if (normA.length !== normB.length) return false;
+  for (let i = 0; i < normA.length; i++) {
+    if (normA[i]![0] !== normB[i]![0] || normA[i]![1] !== normB[i]![1]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface ExploreStarterItem {
@@ -732,16 +798,38 @@ export function buildHighlightFromTarget(
     value: number | null;
   },
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  options?: {
+    /** Effective requests from `evaluatePanelFilters(panel, ...).effectiveSeries`. */
+    effectiveSeries?: readonly PlotSeriesRequest[];
+  },
 ): ExploreHighlight {
   const pathLast =
     target.series.path && target.series.path.length > 0
       ? target.series.path[target.series.path.length - 1]
       : undefined;
 
-  const matchingReq = panel.series.find(
-    (s) => s.metric === target.series.metric,
+  const effectiveReq = findSeriesRequestForOutput(
+    options?.effectiveSeries,
+    target.series,
   );
+  const panelReq = findSeriesRequestForOutput(panel.series, target.series);
+  const uniqueMetricFallback = (() => {
+    const byMetric = (options?.effectiveSeries ?? panel.series).filter(
+      (s) => s.metric === target.series.metric,
+    );
+    return byMetric.length === 1 ? byMetric[0] : undefined;
+  })();
+  const matchingReq = effectiveReq ?? panelReq ?? uniqueMetricFallback;
   const reqDims = matchingReq ? getSeriesDimensions(matchingReq) : [];
+
+  const sourceScope: ExploreHighlightRequestScope | undefined =
+    effectiveReq && effectiveReq.metric === target.series.metric
+      ? {
+          requestId: target.series.requestId,
+          metric: target.series.metric,
+          filters: effectiveReq.filters ? { ...effectiveReq.filters } : {},
+        }
+      : undefined;
 
   const dimension = pathLast?.dimension ?? reqDims[0];
   const key = pathLast?.key ?? target.series.breakdownKey ?? undefined;
@@ -753,6 +841,8 @@ export function buildHighlightFromTarget(
 
   return {
     sourcePanelId,
+    sourceRequestId: target.series.requestId,
+    ...(sourceScope ? { sourceScope } : {}),
     dimension,
     key,
     label,

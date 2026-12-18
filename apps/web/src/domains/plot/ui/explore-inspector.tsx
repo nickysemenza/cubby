@@ -5,6 +5,7 @@ import type {
   PlotPreset,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { cn } from "cn";
 import { type ReactNode, useState } from "react";
@@ -27,6 +28,7 @@ import {
   EXPLORE_AGGREGATION_LABELS,
   EXPLORE_DATE_BASIS_LABELS,
   EXPLORE_GRANULARITY_LABELS,
+  evaluatePanelFilters,
   formatMetricMeta,
   metricDateBasis,
   panelDisplayTitle,
@@ -70,8 +72,93 @@ function sumFiniteValues(
 }
 
 /**
+ * Return true only when multiple matched series are provably disjoint sibling
+ * breakdown slices from the exact same additive `sum` request. Never allow
+ * summing across different requests (which may overlap in metric or filter scope)
+ * or across ungrouped / mixed-depth series.
+ */
+function areDisjointAdditiveMatches(
+  matches: readonly { series: PlotSeriesOut }[],
+): boolean {
+  if (matches.length < 2) return false;
+  const first = matches[0]!.series;
+  if (!first.additive || first.aggregation !== "sum") return false;
+
+  const seenSliceKeys = new Set<string>();
+  let expectedDimSig: string | null = null;
+
+  for (const { series } of matches) {
+    if (
+      series.requestId !== first.requestId ||
+      series.metric !== first.metric ||
+      series.unit !== first.unit ||
+      !series.additive ||
+      series.aggregation !== "sum" ||
+      series.role === "rollup"
+    ) {
+      return false;
+    }
+
+    let dimSig: string;
+    let sliceKey: string;
+    if (series.path && series.path.length > 0) {
+      dimSig = series.path.map((step) => step.dimension).join("\0");
+      sliceKey = series.path
+        .map((step) => `${step.dimension}=${step.key}`)
+        .join("\0");
+    } else if (series.breakdownKey !== null) {
+      dimSig = "__breakdown__";
+      sliceKey = series.breakdownKey;
+    } else {
+      return false;
+    }
+
+    if (expectedDimSig === null) {
+      expectedDimSig = dimSig;
+    } else if (dimSig !== expectedDimSig) {
+      return false;
+    }
+
+    if (seenSliceKeys.has(sliceKey)) return false;
+    seenSliceKeys.add(sliceKey);
+  }
+
+  return true;
+}
+
+/**
+ * Resolve exclusions strictly by `requestId` (`req.seriesKey ?? "s" + index`).
+ * Prefers the request's rollup series when present; otherwise merges exclusions
+ * across disjoint slices belonging to that exact request. Never falls back to
+ * another request that happens to share the same metric.
+ */
+export function resolveRequestExclusions(
+  series: readonly PlotSeriesOut[] | undefined,
+  requestId: string,
+): NonNullable<NonNullable<PlotSeriesOut["meta"]>["exclusions"]> {
+  if (!series || series.length === 0) return [];
+  const matching = series.filter((s) => s.requestId === requestId);
+  if (matching.length === 0) return [];
+
+  const rollup = matching.find((s) => s.role === "rollup");
+  if (rollup) return rollup.meta?.exclusions ?? [];
+
+  if (matching.length === 1) {
+    return matching[0]!.meta?.exclusions ?? [];
+  }
+
+  const byReason = new Map<string, number>();
+  for (const s of matching) {
+    for (const ex of s.meta?.exclusions ?? []) {
+      byReason.set(ex.reason, (byReason.get(ex.reason) ?? 0) + ex.count);
+    }
+  }
+  return [...byReason.entries()].map(([reason, count]) => ({ reason, count }));
+}
+
+/**
  * Resolve compatible linked-panel observations for the active highlight using
- * `resolvePlotHighlight` so date-basis, bucket-span, dimension-path, and
+ * `resolvePlotHighlight` so date-basis, bucket-span, dimension-path, scope, and
  * `Other` isolation rules stay identical to the charts.
  */
 export function resolveInspectorCrossPanelMatches(opts: {
@@ -80,8 +167,22 @@ export function resolveInspectorCrossPanelMatches(opts: {
   dataByPanelId: ReadonlyMap<string, PlotQueryOutput | undefined>;
   presets: readonly PlotPreset[];
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+  filters?: readonly ExploreReportFilter[];
+  dateFrom?: string;
+  dateTo?: string;
+  effectiveSeriesByPanelId?: ReadonlyMap<string, readonly PlotSeriesRequest[]>;
 }): CrossPanelHighlightMatch[] {
-  const { highlight, panels, dataByPanelId, presets, metricById } = opts;
+  const {
+    highlight,
+    panels,
+    dataByPanelId,
+    presets,
+    metricById,
+    filters,
+    dateFrom,
+    dateTo,
+    effectiveSeriesByPanelId,
+  } = opts;
   if (!highlight) return [];
 
   const results: CrossPanelHighlightMatch[] = [];
@@ -93,6 +194,13 @@ export function resolveInspectorCrossPanelMatches(opts: {
     const { plotted, rollups } = splitRollupSeries(panelData.series);
     if (plotted.length === 0) continue;
 
+    const panelRequests =
+      effectiveSeriesByPanelId?.get(panel.id) ??
+      (filters && dateFrom && dateTo
+        ? evaluatePanelFilters(panel, filters, dateFrom, dateTo, metricById)
+            .effectiveSeries
+        : undefined);
+
     const effectiveLayout = resolveEffectiveLayout(panel.layout, plotted);
     const resolution = resolvePlotHighlight({
       highlight,
@@ -100,6 +208,8 @@ export function resolveInspectorCrossPanelMatches(opts: {
       plotted,
       layout: effectiveLayout,
       breakdownMode: "amount",
+      panelId: panel.id,
+      requests: panelRequests,
     });
     if (!resolution.hasMatch || resolution.matches.length === 0) continue;
 
@@ -136,12 +246,7 @@ export function resolveInspectorCrossPanelMatches(opts: {
     }
 
     const firstUnit = resolution.matches[0]!.series.unit;
-    const summable = resolution.matches.every(
-      (m) =>
-        m.series.unit === firstUnit &&
-        m.series.additive &&
-        m.series.aggregation === "sum",
-    );
+    const summable = areDisjointAdditiveMatches(resolution.matches);
     const allHaveBucket = resolution.matches.every(
       (m) => m.bucketIndex !== null,
     );
@@ -341,6 +446,8 @@ export interface ExploreInspectorProps {
   highlight: ExploreHighlight | null;
   filterPreview: HighlightFilterPreview;
   filters: readonly ExploreReportFilter[];
+  /** Optional precomputed effective series requests per panel (from `evaluatePanelFilters`). */
+  effectiveSeriesByPanelId?: ReadonlyMap<string, readonly PlotSeriesRequest[]>;
   onApplyHighlightFilter: () => void;
   onClearHighlight: () => void;
   onInspectHighlight: () => void;
@@ -371,6 +478,8 @@ export function ExploreInspector({
   metricById,
   highlight,
   filterPreview,
+  filters,
+  effectiveSeriesByPanelId,
   onApplyHighlightFilter,
   onClearHighlight,
   onInspectHighlight,
@@ -380,6 +489,20 @@ export function ExploreInspector({
 }: ExploreInspectorProps) {
   const tokens = useChartTokens();
   const [showHowCalculated, setShowHowCalculated] = useState(false);
+
+  const resolvedEffectiveSeriesByPanelId =
+    effectiveSeriesByPanelId ??
+    new Map(
+      panels.map((panel) => [
+        panel.id,
+        evaluatePanelFilters(panel, filters, dateFrom, dateTo, metricById)
+          .effectiveSeries,
+      ]),
+    );
+  const activeEffectiveSeries =
+    resolvedEffectiveSeriesByPanelId.get(activePanel.id) ??
+    evaluatePanelFilters(activePanel, filters, dateFrom, dateTo, metricById)
+      .effectiveSeries;
 
   const activeData = dataByPanelId.get(activePanel.id);
   const activeSeries = (activeData?.series ?? []).filter(
@@ -394,6 +517,8 @@ export function ExploreInspector({
           plotted: activeSeries,
           layout: resolveEffectiveLayout(activePanel.layout, activeSeries),
           breakdownMode: activePanel.breakdown ?? "amount",
+          panelId: activePanel.id,
+          requests: activeEffectiveSeries,
         })
           .matches.filter(
             (match) =>
@@ -411,6 +536,7 @@ export function ExploreInspector({
     dataByPanelId,
     presets,
     metricById,
+    effectiveSeriesByPanelId: resolvedEffectiveSeriesByPanelId,
   });
 
   const highlightMetric = highlight
@@ -641,16 +767,17 @@ export function ExploreInspector({
       {showHowCalculated ? (
         <div className="border-b border-border bg-canvas/50 px-3 py-2.5 text-xs">
           <Stack gap="xs">
-            {activePanel.series.map((req) => {
+            {activePanel.series.map((req, index) => {
               const desc = metricById.get(req.metric);
               if (!desc) return null;
-              const matchedOut = activeData?.series.find(
-                (s) => s.metric === req.metric,
+              const requestId = req.seriesKey ?? `s${index}`;
+              const exclusions = resolveRequestExclusions(
+                activeData?.series,
+                requestId,
               );
-              const exclusions = matchedOut?.meta?.exclusions ?? [];
               return (
                 <div
-                  key={req.seriesKey ?? req.metric}
+                  key={requestId}
                   className="flex flex-col gap-0.5 border-b border-hairline pb-2 last:border-b-0 last:pb-0"
                 >
                   <div className="flex flex-wrap items-center gap-2">
