@@ -210,7 +210,8 @@ struct TodayView: View {
     @State private var highlights = WorkHighlightsModel()
     @State private var browseCounts = BrowseCountsModel()
     @State private var needsYou: TodayNeedsYouModel?
-    /// The host `today`, `nutrition` and `needsYou` were built for.
+    @State private var trends: TodayTrendsModel?
+    /// The host `today`, `nutrition`, `needsYou` and `trends` were built for.
     @State private var loadedHost: String?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
@@ -230,6 +231,7 @@ struct TodayView: View {
                         async let countsRefresh: Void = browseCounts.load(
                             client: model.client, host: model.host, force: true)
                         async let needsYouRefresh: Void? = needsYou?.refresh()
+                        async let trendsRefresh: Void? = trends?.refresh(reloadCatalog: true)
                         if let nutrition {
                             async let todayRefresh: Void = today.refresh()
                             async let nutritionRefresh: Void = nutrition.refresh()
@@ -237,7 +239,7 @@ struct TodayView: View {
                         } else {
                             await today.refresh()
                         }
-                        _ = await (changesRefresh, countsRefresh, needsYouRefresh)
+                        _ = await (changesRefresh, countsRefresh, needsYouRefresh, trendsRefresh)
                     },
                     tasksError: today.tasksError, mealsError: today.mealsError,
                     eventsError: today.eventsError,
@@ -253,6 +255,7 @@ struct TodayView: View {
                     highlights: highlights,
                     browseCounts: browseCounts,
                     needsYou: needsYou,
+                    trends: trends,
                     onCreate: { creation = $0 }
                 )
             } else {
@@ -321,6 +324,7 @@ struct TodayView: View {
                 today = nil
                 nutrition = nil
                 needsYou = nil
+                trends = nil
                 loadedHost = model.host
             }
             await synchronizeDay(forceRefresh: hostChanged)
@@ -385,6 +389,7 @@ struct TodayView: View {
         if dayChanged { householdDay = currentDay }
 
         if needsYou == nil { needsYou = TodayNeedsYouModel(client: model.client) }
+        if trends == nil { trends = TodayTrendsModel(client: model.client) }
         if today == nil {
             let today = TodayModel(client: model.client)
             // A briefing command (a task's Done) can settle a Needs you row.
@@ -406,7 +411,9 @@ struct TodayView: View {
         async let todayRefresh: Void = today.refresh()
         async let nutritionRefresh: Void = nutrition.refresh()
         async let needsYouRefresh: Void? = needsYou?.refresh()
-        _ = await (todayRefresh, nutritionRefresh, needsYouRefresh)
+        // A forced refresh (launch, a new host, returning to the app) re-reads Health access.
+        async let trendsRefresh: Void? = trends?.refresh(reloadCatalog: forceRefresh)
+        _ = await (todayRefresh, nutritionRefresh, needsYouRefresh, trendsRefresh)
     }
 }
 
@@ -435,6 +442,8 @@ struct TodayContent: View {
     var highlights: WorkHighlightsModel?
     var browseCounts: BrowseCountsModel?
     var needsYou: TodayNeedsYouModel?
+    /// The last 30 days' trend strip; nil (previews) leaves it out.
+    var trends: TodayTrendsModel?
     /// Runs a Needs you row's write; nil (previews) draws those controls inert.
     /// Opens the toolbar's own editors from an empty section; nil (previews) hides those rows.
     var onCreate: ((TodayCreation) -> Void)?
@@ -509,6 +518,9 @@ struct TodayContent: View {
                         TodayNeedsYouRows(model: needsYou, style: .cards)
                     }
                     eventsSection
+                    if let trends {
+                        TodayGroup(section: .trends) { TodayTrendRows(model: trends) }
+                    }
                     TodayGroup(section: .meals) { mealContent }
                     TodayGroup(section: .nutrition) { nutritionContent }
                     if !browseEntities.isEmpty {
@@ -813,6 +825,9 @@ struct TodayContent: View {
         private var macRightColumn: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                 eventsSection
+                if let trends {
+                    MacTodayGroup(title: TodaySection.trends.rawValue) { TodayTrendRows(model: trends) }
+                }
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
                 MacTodayGroup(title: "Recent changes") { recentChanges }

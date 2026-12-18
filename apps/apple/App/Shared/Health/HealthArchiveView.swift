@@ -17,6 +17,7 @@ struct HealthArchiveView: View {
     @State private var confirmDisconnect = false
     @State private var busy = false
     @State private var liveProgress: HealthLiveSyncProgress?
+    @State private var sleepStages = HealthSleepStagesModel()
     #if os(iOS)
         @State private var liveSnapshot: HealthSyncSnapshot?
     #endif
@@ -64,6 +65,11 @@ struct HealthArchiveView: View {
             refreshFailed = false
             await refresh(silent: false)
         }
+        // Its own task: the chart's catalog and query never hold up the archive status.
+        .task(id: member) {
+            sleepStages.reset()
+            await sleepStages.load(member: member, client: model.client)
+        }
         #if os(iOS)
             .task {
                 await observeLocalSync()
@@ -84,7 +90,9 @@ struct HealthArchiveView: View {
             }
         }
         .refreshable {
+            async let stages: Void = sleepStages.load(member: member, client: model.client)
             await refresh(silent: false)
+            await stages
         }
         .confirmationDialog("Disconnect and keep saved history?", isPresented: $confirmDisconnect) {
             Button("Disconnect") { Task { await disconnect(erase: false) } }
@@ -122,6 +130,7 @@ struct HealthArchiveView: View {
             }
 
             overviewSection(status: status, summary: summary)
+            HealthSleepStagesSection(member: member, model: sleepStages)
             measurementsSection(status: status)
 
             if status.owner && (status.connected || !status.coverage.isEmpty) {

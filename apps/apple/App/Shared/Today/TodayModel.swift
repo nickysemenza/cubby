@@ -4,13 +4,14 @@ import CubbyKit
 import Foundation
 import Observation
 
-/// The phone and readable-width Today reading order: Needs you, tasks, meals, nutrition, views,
-/// then Work (All work and Problems). The audit feed stays in Work › All changes there; only the
-/// Mac dashboard shows recent changes inline.
+/// The phone and readable-width Today reading order: Needs you, tasks, the day's schedule, the
+/// last 30 days' trends, meals, nutrition, views, then Work (All work and Problems). The audit feed
+/// stays in Work › All changes there; only the Mac dashboard shows recent changes inline.
 enum TodaySection: String, CaseIterable, Identifiable {
     case needsYou = "Needs you"
     case tasks = "Next up"
     case events = "Today’s schedule"
+    case trends = "Last 30 days"
     case meals = "Tonight’s meals"
     case nutrition = "Nutrition today"
     case browse = "Browse records"

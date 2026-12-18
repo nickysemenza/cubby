@@ -96,9 +96,10 @@ package enum MarkGeometry {
 }
 
 /// The one interaction every readable mark shares. Pointer previews and leaving restores; a tap or
-/// click locks; a horizontal drag reads without stopping a vertical scroll; arrows, Home and End
-/// step, Return locks, Escape releases (and otherwise stays free to close the surface). The whole
-/// chart is one focus and VoiceOver stop that adjusts through its marks.
+/// click locks; a horizontal drag reads without stopping a vertical scroll (on iPhone and iPad each
+/// mark it crosses ticks a selection haptic, which a hovering pointer never does); arrows, Home and
+/// End step, Return locks, Escape releases (and otherwise stays free to close the surface). The
+/// whole chart is one focus and VoiceOver stop that adjusts through its marks.
 private struct MarkReading: ViewModifier {
     @Binding var selection: MarkSelection
     let ids: [String]
@@ -125,6 +126,11 @@ private struct MarkReading: ViewModifier {
                 }
             )
             .simultaneousGesture(drag)
+            #if os(iOS)
+                .sensoryFeedback(.selection, trigger: selection.preview) { _, next in
+                    MarkScrub.ticks(dragging: dragIsHorizontal == true, to: next)
+                }
+            #endif
             .focusable()
             .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .return, .escape]) { press in
                 handle(press.key)
@@ -179,6 +185,15 @@ private struct MarkReading: ViewModifier {
         default: return .ignored
         }
         return .handled
+    }
+}
+
+/// When reading a mark earns a haptic tick.
+package enum MarkScrub {
+    /// Only a finger dragging across marks ticks, and only onto a mark: hover, a lock, and lifting
+    /// the finger (which clears the preview) stay silent.
+    package nonisolated static func ticks(dragging: Bool, to next: String?) -> Bool {
+        dragging && next != nil
     }
 }
 

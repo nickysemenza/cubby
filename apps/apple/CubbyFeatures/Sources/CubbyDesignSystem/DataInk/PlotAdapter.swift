@@ -1,0 +1,404 @@
+import CubbyKitCore
+import Foundation
+
+/// One series of a `plot.query` answer, ready to draw: its buckets as `PeriodPoint`s in its own
+/// unit, its style, and where its records live.
+nonisolated package struct PlotLane: Identifiable, Hashable, Sendable {
+    package let id: String
+    package let label: String
+    package let metric: PlotMetricId
+    package let role: PlotSeriesRole
+    package let style: PlotSeriesStyle
+    package let unit: PlotUnit
+    package let additive: Bool
+    package let points: [PeriodPoint]
+    /// The same buckets one comparison period earlier, when the query asked for one.
+    package let comparePoints: [PeriodPoint]?
+    package let total: Double?
+    package let compareTotal: Double?
+    /// Records behind the whole window, when the server counted them.
+    package let count: Int?
+    package let countNoun: PlotCountNoun
+    package let drill: PlotDrillTarget?
+    /// The last bucket is still filling (this month so far).
+    package let isPartialLast: Bool
+
+    package nonisolated init(
+        id: String, label: String, metric: PlotMetricId, role: PlotSeriesRole, style: PlotSeriesStyle,
+        unit: PlotUnit, additive: Bool, points: [PeriodPoint], comparePoints: [PeriodPoint]? = nil,
+        total: Double? = nil, compareTotal: Double? = nil, count: Int? = nil,
+        countNoun: PlotCountNoun, drill: PlotDrillTarget? = nil, isPartialLast: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.metric = metric
+        self.role = role
+        self.style = style
+        self.unit = unit
+        self.additive = additive
+        self.points = points
+        self.comparePoints = comparePoints
+        self.total = total
+        self.compareTotal = compareTotal
+        self.count = count
+        self.countNoun = countNoun
+        self.drill = drill
+        self.isPartialLast = isPartialLast
+    }
+
+    /// The window's figure: the total of an additive series, else the mean of observed buckets.
+    package nonisolated var figure: Double? {
+        additive ? total ?? points.compactMap(\.value).reduce(0, +) : PeriodSeries.mean(points)
+    }
+
+    /// The comparison period's figure on the same rule, when there is one.
+    package nonisolated var compareFigure: Double? {
+        guard let comparePoints else { return nil }
+        return additive
+            ? compareTotal ?? comparePoints.compactMap(\.value).reduce(0, +)
+            : PeriodSeries.mean(comparePoints)
+    }
+
+    package nonisolated var figureText: String { PlotAdapter.format(figure, unit: unit) }
+}
+
+/// `["expense", "expenses"]`.
+nonisolated package struct PlotCountNoun: Hashable, Sendable {
+    package let singular: String
+    package let plural: String
+
+    package nonisolated init(singular: String, plural: String) {
+        self.singular = singular
+        self.plural = plural
+    }
+
+    package nonisolated func callAsFunction(_ count: Int) -> String { count == 1 ? singular : plural }
+}
+
+/// A whole `plot.query` answer: one bucket spine shared by every lane.
+nonisolated package struct PlotFrame: Hashable, Sendable {
+    package let dateFrom: String
+    package let dateTo: String
+    package let buckets: [PlotBucket]
+    package let lanes: [PlotLane]
+    package let warnings: [String]
+
+    package nonisolated init(
+        dateFrom: String, dateTo: String, buckets: [PlotBucket], lanes: [PlotLane], warnings: [String] = []
+    ) {
+        self.dateFrom = dateFrom
+        self.dateTo = dateTo
+        self.buckets = buckets
+        self.lanes = lanes
+        self.warnings = warnings
+    }
+
+    package nonisolated var bucketIDs: [String] { buckets.map(\.key) }
+
+    package nonisolated func bucket(_ key: String?) -> PlotBucket? {
+        guard let key else { return nil }
+        return buckets.first { $0.key == key }
+    }
+
+    /// The bucket's own words, with "so far" while it is still filling.
+    package nonisolated func label(_ bucket: PlotBucket) -> String {
+        bucket.isPartial ? "\(bucket.label) · so far" : bucket.label
+    }
+
+    /// Lanes a stack or donut adds up; a rollup is drawn over its parts, never inside them.
+    package nonisolated var parts: [PlotLane] { lanes.filter { $0.role != .rollup } }
+
+    /// The window in words: its total (or the lone lane's figure) and its change against the
+    /// comparison period.
+    package nonisolated var summary: String {
+        let parts = parts
+        guard let unit = parts.first?.unit else { return "No data" }
+        let additive = parts.allSatisfy(\.additive)
+        let figure: Double? =
+            parts.count == 1 ? parts[0].figure : additive ? parts.compactMap(\.figure).reduce(0, +) : nil
+        guard let figure else { return "\(parts.count) series" }
+        let compare: Double? =
+            parts.count == 1
+            ? parts[0].compareFigure
+            : parts.allSatisfy({ $0.compareFigure != nil })
+                ? parts.compactMap(\.compareFigure).reduce(0, +) : nil
+        let delta = PlotAdapter.delta(figure, from: compare, unit: unit).map { " · \($0)" } ?? ""
+        let prefix = additive && parts.count > 1 ? "Total " : ""
+        return "\(prefix)\(PlotAdapter.format(figure, unit: unit))\(delta)"
+    }
+
+    /// A lone lane's change at one bucket against the same bucket of the comparison period.
+    package nonisolated func compareDelta(at key: String) -> String? {
+        guard parts.count == 1, let lane = parts.first,
+            let current = lane.points.first(where: { $0.id == key })?.value,
+            let previous = lane.comparePoints?.first(where: { $0.id == key })?.value
+        else { return nil }
+        return PlotAdapter.delta(current, from: previous, unit: lane.unit)
+    }
+
+    /// The sum of every part at one bucket, nil when no part observed anything.
+    package nonisolated func partsTotal(at key: String) -> Double? {
+        let values = parts.compactMap { lane in lane.points.first { $0.id == key }?.value }
+        return values.isEmpty ? nil : values.reduce(0, +)
+    }
+}
+
+nonisolated package enum PlotAdapter {
+    /// The longest window the server accepts (`plot.query`: twenty years of days).
+    package nonisolated static let maxSpanDays = 7_305
+
+    package nonisolated static func frame(_ output: PlotQueryOutput) -> PlotFrame {
+        let partial = output.buckets.last?.isPartial == true
+        let lanes = output.series.map { series in
+            let noun = PlotCountNoun(singular: series.countNoun.element1, plural: series.countNoun.element2)
+            return PlotLane(
+                id: series.id,
+                label: series.label,
+                metric: series.metric,
+                role: series.role,
+                style: .resolve(role: series.role, rank: series.rank, tone: series.semanticTone),
+                unit: series.unit,
+                additive: series.additive,
+                points: points(output.buckets, values: series.values, unit: series.unit),
+                comparePoints: series.compareValues.map {
+                    points(output.buckets, values: $0, unit: series.unit)
+                },
+                total: series.total,
+                compareTotal: series.compareTotal,
+                count: series.count,
+                countNoun: noun,
+                drill: series.drill,
+                isPartialLast: partial
+            )
+        }
+        return PlotFrame(
+            dateFrom: output.dateFrom, dateTo: output.dateTo, buckets: output.buckets, lanes: lanes,
+            warnings: output.warnings)
+    }
+
+    /// Bucket values named by bucket key; a missing trailing value reads as a gap.
+    package nonisolated static func points(_ buckets: [PlotBucket], values: [Double?], unit: PlotUnit)
+        -> [PeriodPoint]
+    {
+        buckets.enumerated().map { index, bucket in
+            let value = index < values.count ? values[index] : nil
+            return PeriodPoint(
+                id: bucket.key, label: bucket.label, value: value, valueText: format(value, unit: unit))
+        }
+    }
+
+    // MARK: Values
+
+    /// A value in its canonical unit, as web `formatPlotValue` prints it.
+    package nonisolated static func format(_ value: Double?, unit: PlotUnit) -> String {
+        guard let value, value.isFinite else { return "—" }
+        switch unit {
+        case .currencyCents: return ValueFormat.currency(value / 100)
+        case .usd:
+            return abs(value) > 0 && abs(value) < 0.01
+                ? ValueFormat.currency(value, minFractionDigits: 4, maxFractionDigits: 4)
+                : ValueFormat.currency(value)
+        case .count: return ValueFormat.count(value.rounded())
+        case .steps: return "\(ValueFormat.count(value.rounded())) steps"
+        case .hours: return hoursMinutes(value)
+        case .minutes: return abs(value) >= 60 ? hoursMinutes(value / 60) : "\(ValueFormat.count(value))m"
+        case .kcal: return "\(ValueFormat.count(value.rounded())) kcal"
+        case .pounds: return "\(ValueFormat.count(value, maxFractionDigits: 1)) lb"
+        case .kilograms: return "\(ValueFormat.count(value, maxFractionDigits: 1)) kg"
+        case .grams: return "\(ValueFormat.count(value)) g"
+        case .bpm: return "\(ValueFormat.count(value)) bpm"
+        case .ms: return "\(ValueFormat.count(value)) ms"
+        case .percent: return "\(ValueFormat.count(value, maxFractionDigits: 1))%"
+        case .unrecognized: return ValueFormat.count(value, maxFractionDigits: 2)
+        }
+    }
+
+    /// `6h 43m`, `43m`, `7h`; negative durations keep a true minus.
+    package nonisolated static func hoursMinutes(_ hours: Double) -> String {
+        let sign = hours < 0 ? "−" : ""
+        let minutes = Int((abs(hours) * 60).rounded())
+        let (h, m) = (minutes / 60, minutes % 60)
+        if h == 0 { return "\(sign)\(m)m" }
+        if m == 0 { return "\(sign)\(h)h" }
+        return "\(sign)\(h)h \(m)m"
+    }
+
+    /// `+$12 · +4.2%` against the earlier figure; nil when either side is missing.
+    package nonisolated static func delta(_ current: Double?, from previous: Double?, unit: PlotUnit)
+        -> String?
+    {
+        guard let current, let previous, current.isFinite, previous.isFinite else { return nil }
+        let diff = current - previous
+        let sign = diff > 0 ? "+" : diff < 0 ? "−" : ""
+        let amount = "\(sign)\(format(abs(diff), unit: unit))"
+        guard previous != 0 else { return amount }
+        let percent = (diff / abs(previous) * 1000).rounded() / 10
+        let percentText =
+            "\(percent > 0 ? "+" : percent < 0 ? "−" : "")\(ValueFormat.count(abs(percent), maxFractionDigits: 1))%"
+        return "\(amount) · \(percentText)"
+    }
+
+    /// The drill's words: "Show 3 shipments" when the value is itself a record count, else the
+    /// plural noun alone (a sum of money does not say how many records it spans).
+    package nonisolated static func drillTitle(_ lane: PlotLane, count: Int?) -> String {
+        guard let count else { return "Show \(lane.countNoun.plural)" }
+        return "Show \(ValueFormat.count(Double(count))) \(lane.countNoun(count))"
+    }
+
+    /// The record count behind one bucket of a count series, or the window's own count.
+    package nonisolated static func drillCount(_ lane: PlotLane, bucket: PlotBucket?) -> Int? {
+        guard let bucket else { return lane.count }
+        guard lane.unit == .count, let value = lane.points.first(where: { $0.id == bucket.key })?.value
+        else { return nil }
+        return Int(value.rounded())
+    }
+
+    /// `34%` of the lanes' positive window total.
+    package nonisolated static func share(_ lane: PlotLane, of lanes: [PlotLane]) -> String {
+        let total = lanes.compactMap(\.figure).filter { $0 > 0 }.reduce(0, +)
+        guard total > 0, let figure = lane.figure else { return "" }
+        return "\(ValueFormat.count(figure / total * 100))%"
+    }
+
+    /// Named lanes by size, then the folded remainder and the unexplained gap, then any rollup.
+    package nonisolated static func ranked(_ lanes: [PlotLane]) -> [PlotLane] {
+        func tier(_ lane: PlotLane) -> Int {
+            switch lane.role {
+            case .other: 1
+            case .unresolved: 2
+            case .rollup: 3
+            case .named, .unrecognized: 0
+            }
+        }
+        return lanes.enumerated().sorted { lhs, rhs in
+            let (a, b) = (lhs.element, rhs.element)
+            if tier(a) != tier(b) { return tier(a) < tier(b) }
+            let (x, y) = (abs(a.figure ?? 0), abs(b.figure ?? 0))
+            return x != y ? x > y : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    // MARK: Windows
+
+    /// A window of `days` civil days ending on `today` (inclusive), clamped to the server's span.
+    package nonisolated static func window(endingOn today: String, days: Int) -> (from: String, to: String)? {
+        guard let end = civil(today) else { return nil }
+        let span = min(max(days, 1), maxSpanDays)
+        guard let start = calendar.date(byAdding: .day, value: -(span - 1), to: end) else { return nil }
+        return (civilString(start), today)
+    }
+
+    /// The calendar months ending with `today`'s, from the first of the earliest month.
+    package nonisolated static func monthWindow(endingOn today: String, months: Int) -> (
+        from: String, to: String
+    )? {
+        guard let end = civil(today) else { return nil }
+        let parts = calendar.dateComponents([.year, .month], from: end)
+        guard let first = calendar.date(from: parts),
+            let start = calendar.date(byAdding: .month, value: -(max(months, 1) - 1), to: first)
+        else { return nil }
+        return clamp(from: civilString(start), to: today)
+    }
+
+    /// Orders a reversed window and trims one longer than the server accepts from its start.
+    package nonisolated static func clamp(from: String, to: String) -> (from: String, to: String)? {
+        guard var start = civil(from), var end = civil(to) else { return nil }
+        if start > end { swap(&start, &end) }
+        let days = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
+        if days > maxSpanDays, let trimmed = calendar.date(byAdding: .day, value: -(maxSpanDays - 1), to: end)
+        {
+            start = trimmed
+        }
+        return (civilString(start), civilString(end))
+    }
+
+    private nonisolated static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    private nonisolated static func civil(_ value: String) -> Date? {
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, value.count == 10 else { return nil }
+        let components = DateComponents(year: parts[0], month: parts[1], day: parts[2])
+        guard let date = calendar.date(from: components),
+            calendar.dateComponents([.year, .month, .day], from: date) == components
+        else { return nil }
+        return date
+    }
+
+    private nonisolated static func civilString(_ date: Date) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let year = parts.year ?? 0
+        let month = parts.month ?? 1
+        let day = parts.day ?? 1
+        return "\(year)-\(month < 10 ? "0" : "")\(month)-\(day < 10 ? "0" : "")\(day)"
+    }
+}
+
+/// Where a chart's records open: an entity list under the drill's own filters, narrowed to the
+/// read bucket's dates when the drill names its date filter.
+nonisolated package struct PlotDrillDestination: Hashable, Sendable {
+    package let entity: EntityKey
+    package let filters: EntityFilterState
+    /// The web can pivot this list by `pivotGroupBy`; native opens the plain list.
+    package let supportsPivot: Bool
+    package let pivotGroupBy: String?
+
+    package nonisolated init(
+        entity: EntityKey, filters: EntityFilterState, supportsPivot: Bool, pivotGroupBy: String?
+    ) {
+        self.entity = entity
+        self.filters = filters
+        self.supportsPivot = supportsPivot
+        self.pivotGroupBy = pivotGroupBy
+    }
+}
+
+nonisolated package enum PlotDrillMapper {
+    /// The records behind `start...end` (a locked bucket, or the whole window). Nil when a filter
+    /// has no declared list filter: a list that silently drops one would show more records than
+    /// the chart counted.
+    package nonisolated static func destination(
+        _ drill: PlotDrillTarget, start: String? = nil, end: String? = nil
+    ) -> PlotDrillDestination? {
+        let descriptor = EntityCatalog[drill.entity]
+        var filters = EntityFilterState()
+        for filter in drill.filters where filter.id != drill.dateFilterId {
+            guard case .param(let name)? = descriptor.filter(filter.id)?.wire,
+                let values = values(filter.value)
+            else { return nil }
+            filters.set(values, for: name)
+        }
+        if let dateFilterId = drill.dateFilterId, let start, let end {
+            guard case .range(let from, let to, _)? = descriptor.filter(dateFilterId)?.wire else {
+                return nil
+            }
+            filters.set([start], for: from)
+            filters.set([end], for: to)
+        }
+        return PlotDrillDestination(
+            entity: drill.entity, filters: filters, supportsPivot: drill.supportsPivot,
+            pivotGroupBy: drill.pivotGroupBy)
+    }
+
+    /// A drill value as list values: a boolean reads `true`/`false`.
+    package nonisolated static func values(_ value: PlotDrillTargetFiltersItemValue) -> [String]? {
+        switch value {
+        case .value1(let text): [text]
+        case .value2(let texts): texts
+        case .value3(let flag): [flag ? "true" : "false"]
+        case .unrecognized: nil
+        }
+    }
+}
+
+extension PeriodSeries {
+    /// The mean of the observed buckets, nil with none.
+    package nonisolated static func mean(_ points: [PeriodPoint]) -> Double? {
+        let values = points.compactMap(\.value)
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
+    }
+}
