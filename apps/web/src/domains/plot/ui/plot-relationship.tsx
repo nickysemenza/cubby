@@ -83,6 +83,7 @@ export interface PlotRelationshipState {
 }
 
 export interface PlotRelationshipContext {
+  onChooseMember?: (member: string, requestIds: readonly string[]) => void;
   /** Optional display label for the resolved joint member (or default signed-in member). */
   memberLabel?: string;
   /** Optional display labels keyed by `LedgerPartyShortcode` for member-scoped series requests. */
@@ -1308,7 +1309,6 @@ export function PlotRelationshipView({
       : null;
   const canShowFit = scope.ok && analysis.ols !== null;
   const dateBasis = scope.dateBasisLabel;
-
   const handleScatterClick = (event: EChartClickEvent) => {
     const datum =
       typeof event.data === "object" && event.data !== null
@@ -1426,6 +1426,13 @@ export function PlotRelationshipView({
         className="flex-wrap gap-2 border-y border-border/70 py-1.5 text-xs"
       >
         <Row gap="xs" align="center" className="flex-wrap">
+          <SleepAlignment
+            x={xSeries}
+            y={ySeries}
+            granularity={data.granularity}
+            lag={lag}
+            onChange={(lag) => updateState({ lag })}
+          />
           <span className="text-muted-foreground">Lag:</span>
           <Button
             type="button"
@@ -1467,7 +1474,14 @@ export function PlotRelationshipView({
 
         <Row gap="xs" align="center" className="flex-wrap">
           <span className="text-muted-foreground">
-            {scope.memberLabel} · {dateBasis}
+            <PairMember
+              x={xSeries}
+              y={ySeries}
+              context={context}
+              label={scope.memberLabel}
+              valid={scope.ok}
+            />{" "}
+            · {dateBasis}
           </span>
           {hasPartialBuckets ? (
             <Button
@@ -1646,5 +1660,83 @@ export function PlotRelationshipView({
         </>
       )}
     </Stack>
+  );
+}
+
+function SleepAlignment({
+  x,
+  y,
+  granularity,
+  lag,
+  onChange,
+}: {
+  x: PlotSeriesOut;
+  y: PlotSeriesOut;
+  granularity: PlotQueryOutput["granularity"];
+  lag: number;
+  onChange: (lag: number) => void;
+}) {
+  const sleepOnX = x.metric === "health.sleep_duration";
+  const sleepOnY = y.metric === "health.sleep_duration";
+  const bedtimeLag = sleepOnX ? -1 : 1;
+  return (
+    granularity === "day" &&
+    sleepOnX !== sleepOnY && (
+      <Picker
+        mode="choose"
+        label="Align sleep by"
+        value={lag === 0 ? "wake" : lag === bedtimeLag ? "prior" : "custom"}
+        options={[
+          { value: "wake", label: "Wake date" },
+          { value: "prior", label: "Day before waking" },
+          ...(lag === 0 || lag === bedtimeLag
+            ? []
+            : [{ value: "custom", label: "Custom lag" }]),
+        ]}
+        onValueChange={(value) => {
+          if (value === "wake" || value === "prior")
+            onChange(value === "wake" ? 0 : bedtimeLag);
+        }}
+      />
+    )
+  );
+}
+function PairMember({
+  x,
+  y,
+  context,
+  label,
+  valid,
+}: {
+  x: PlotSeriesOut;
+  y: PlotSeriesOut;
+  context?: PlotRelationshipContext;
+  label: string;
+  valid: boolean;
+}) {
+  const memberSeries = [x, y].filter((item) =>
+    isMemberScopedMetric(item.metric),
+  );
+  const members = Object.entries(context?.memberLabels ?? {});
+  return context?.onChooseMember &&
+    members.length > 0 &&
+    memberSeries.length > 0 ? (
+    <Picker
+      mode="choose"
+      label="Pair member"
+      options={members.map(([value, label]) => ({ value, label }))}
+      value={
+        valid ? (resolveSeriesMember(memberSeries[0]!, context).id ?? "") : ""
+      }
+      onValueChange={(value) => {
+        if (value)
+          context.onChooseMember?.(
+            value,
+            memberSeries.map((item) => item.requestId),
+          );
+      }}
+    />
+  ) : (
+    label
   );
 }

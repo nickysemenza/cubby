@@ -30,6 +30,7 @@ import {
   useState,
 } from "react";
 
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { copyText } from "~/lib/clipboard";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
@@ -211,6 +212,11 @@ function ResolvedWorkbench({
     [metrics, presets, search, catalog.healthAuthorized],
   );
 
+  const { memberStatus, members, memberLabels } = useRelationshipMembers(
+    catalog,
+    deskState,
+    metricById,
+  );
   const resolvedActivePanelId = deskState.activePanelId;
   const setActivePanelId = (activePanelId: string) => {
     if (activePanelId !== deskState.activePanelId)
@@ -925,6 +931,32 @@ function ResolvedWorkbench({
             updatePanelAt(index, (p) => ({ ...p, gapMode })),
           seriesDisplay: panel.seriesDisplay,
           relationshipContext: {
+            defaultMember: memberStatus.data?.member,
+            memberLabels,
+            onChooseMember: deskState.filters.some(
+              (f) =>
+                f.filterKey === "member" || f.filterKey === "ledgerPartyId",
+            )
+              ? undefined
+              : (value, requestIds) => {
+                  const member = members?.find(
+                    (candidate) => candidate.id === value,
+                  );
+                  if (!member) return;
+                  updatePanelAt(index, (p) => ({
+                    ...p,
+                    presetId: undefined,
+                    starterId: undefined,
+                    series: p.series.map((req, i) =>
+                      requestIds.includes(req.seriesKey ?? "s" + i)
+                        ? {
+                            ...req,
+                            filters: { ...req.filters, member: member.id },
+                          }
+                        : req,
+                    ),
+                  }));
+                },
             requests: panelResolutions[index]!.effectiveSeries,
           },
           relationship: panel.relationship,
@@ -2272,4 +2304,32 @@ function PanelScope({
         ))}
     </output>
   );
+}
+
+function useRelationshipMembers(
+  catalog: PlotCatalogOutput,
+  deskState: ExploreDeskState,
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+) {
+  const memberStatus = useQuery({
+    ...health.status.queryOptions({}),
+    enabled:
+      catalog.healthAuthorized &&
+      deskState.panels.some(
+        (panel) =>
+          panel.layout === "scatter" &&
+          panel.series.some((req) =>
+            metricById.get(req.metric)?.supportedFilters.includes("member"),
+          ),
+      ),
+  });
+  const members = memberStatus.data?.members;
+  const memberLabels = useMemo(
+    () =>
+      Object.fromEntries(
+        (members ?? []).map((member) => [member.id, member.name]),
+      ),
+    [members],
+  );
+  return { memberStatus, members, memberLabels };
 }
