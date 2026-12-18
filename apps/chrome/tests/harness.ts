@@ -138,9 +138,9 @@ export async function launch(
           return {
             onDisconnect: {addListener(fn) { globalThis.disconnectProbe = fn; }},
             onMessage: {addListener(receive) {
-              globalThis.inspectChecks = () => new Promise(resolve => {
+              globalThis.nativeCommand = (command) => new Promise(resolve => {
                 respond = resolve;
-                receive({id: "local", command: "inspectChecks"});
+                receive({id: "local", command});
               });
             }},
             postMessage(message) { respond(message); }
