@@ -282,15 +282,27 @@ export function planOrderCancellationPostChecks<
     { alreadyCancelled, lifecycleOnly },
   );
 
+  // The writer can reverse quantity only on a principal line with a Product.
+  // Refuse a new reversal that would discard evidence needed to verify replay.
+  const losesProduct =
+    !alreadyCancelled &&
+    input.existingExpenses.some(
+      (line) =>
+        (line.lineKind !== "principal" && line.productId !== null) ||
+        (line.productId === null && (line.productQuantity ?? 0) !== 0),
+    );
   if (
+    losesProduct ||
     invalidOffsets ||
     input.hasShipments ||
     input.existingExpenses.some((e) => !reversibleLine(e)) ||
     blockingMemberDecision
   ) {
-    const reason = invalidOffsets
-      ? "the cancellation does not have a complete set of verified reversals"
-      : "the merchant cancelled this order, and its booking carries member decisions";
+    const reason = losesProduct
+      ? "the cancellation cannot preserve the product and quantity on each reversal"
+      : invalidOffsets
+        ? "the cancellation does not have a complete set of verified reversals"
+        : "the merchant cancelled this order, and its booking carries member decisions";
     return {
       kind: "hold",
       hold: {

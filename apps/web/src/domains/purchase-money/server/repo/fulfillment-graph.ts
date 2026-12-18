@@ -667,12 +667,12 @@ async function resolveCarrierOnlyPurchase(
       )
     GROUP BY p.id
     ), matches AS (
-    SELECT "purchaseId", false AS outgoing, compatible FROM receipts
+    SELECT "purchaseId", false AS outgoing, compatible, true AS current_evidence FROM receipts
     ${
       input.checkoutId
         ? sql`
       UNION ALL
-      SELECT p.id, false, true
+      SELECT p.id, false, true, true
       FROM "ShopOrder" so
       JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
@@ -700,10 +700,6 @@ async function resolveCarrierOnlyPurchase(
           SELECT 1 FROM receipts r WHERE r."purchaseId" = p.id
             AND r.matched = (SELECT count(*) FROM candidates)
         ))
-        -- A replaced label cannot prove direction. Keep it in the candidate
-        -- set so its removal alone never awards a reused number to a rival.
-        AND ${currentOrderObservationSql(sql`('purchaseEvent:order:vendor:' || p."vendorId" || ':' ||
-          coalesce("SourceOrderObservation"."orderScopeKey", ${normalizedOrderIdSql(sql`p."orderId"`)}))`)}
         AND ${!input.requiredEmailId && !input.checkoutId}::boolean
         AND NOT EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = ${"shipment:" + input.shipmentId}
           AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purpose')
@@ -715,7 +711,11 @@ async function resolveCarrierOnlyPurchase(
             WHERE event->>'kind' = ${shipmentEventKind.enum.label_created}
               AND shipment_tracking_key(event->>'trackingNumber') = ${number}
               AND lower(trim(event->>'carrierName')) = lower(trim(parcel->>'carrierName'))
-          ), false)
+          ), false),
+        -- Keep superseded labels as rival purchases, without letting them
+        -- prove direction or veto current evidence on the same purchase.
+        ${currentOrderObservationSql(sql`('purchaseEvent:order:vendor:' || p."vendorId" || ':' ||
+          coalesce("SourceOrderObservation"."orderScopeKey", ${normalizedOrderIdSql(sql`p."orderId"`)}))`)}
       FROM "SourceOrderObservation"
       CROSS JOIN LATERAL jsonb_array_elements("SourceOrderObservation".extraction#>'{candidate,shipments}') parcel
       JOIN "Purchase" p ON p.id = "SourceOrderObservation"."purchaseId" AND p."vendorId" = "SourceOrderObservation"."vendorId" AND ${notDeleted("p")}
@@ -745,7 +745,8 @@ async function resolveCarrierOnlyPurchase(
         : sql.empty()
     }
     )
-    SELECT "purchaseId", bool_or(outgoing) AS outgoing, bool_and(compatible) AS compatible
+    SELECT "purchaseId", bool_or(outgoing) FILTER (WHERE current_evidence) AS outgoing,
+      coalesce(bool_and(compatible) FILTER (WHERE current_evidence), false) AS compatible
     FROM matches GROUP BY "purchaseId"
     LIMIT 2
   `);

@@ -318,6 +318,7 @@ describe("order cancellation retraction hold precedence", () => {
         ],
       },
     ],
+    ["no expenses", { existingExpenses: [] }],
     [
       "incomplete cancellation offsets",
       {
@@ -614,8 +615,8 @@ describe("idempotent cancellation mutation & signed offset planning", () => {
       date: "2026-04-01",
       cost: 215n,
       lineKind: "tax",
-      productId: PRODUCT_A,
-      productQuantity: 1,
+      productId: null,
+      productQuantity: null,
     });
     const zeroCostTracked = makeExpense({
       id: "exp-promo-qty",
@@ -715,36 +716,32 @@ describe("idempotent cancellation mutation & signed offset planning", () => {
       },
     ]);
 
-    // Round-trip reversibility invariant for standard tax lines (without stray productId).
-    const standardLines = [
-      principal,
-      makeExpense({
-        id: "exp-tax-clean",
-        name: "Sales Tax",
-        cost: 215n,
-        lineKind: "tax",
-        productId: null,
-        productQuantity: null,
-      }),
-      zeroCostTracked,
-      zeroEffect,
-    ];
-    const generated = planCancellationOffsets(standardLines, "2026-04-03").map(
-      (offset, idx) => ({
-        ...offset.source,
-        id: `offset-${idx}`,
-        name: offset.name,
-        offsetsExpenseId: offset.offsetsExpenseId,
-        cost: offset.cost,
-        date: offset.date,
-        productId: offset.productId,
-        productQuantity: offset.productQuantity,
-      }),
-    );
+    const standardLines = [principal, tax, zeroCostTracked, zeroEffect];
+    const generated = plan.offsetLines.map(({ source, ...offset }, idx) => ({
+      ...source,
+      ...offset,
+      id: `offset-${idx}`,
+    }));
     expect(
       hasCompleteCancellationOffsets([...standardLines, ...generated]),
     ).toBe(true);
   });
+
+  it.each([
+    { lineKind: "tax", productId: PRODUCT_A, productQuantity: 1 },
+    { lineKind: "principal", productId: null, productQuantity: 2 },
+  ])(
+    "holds an unverifiable $lineKind reversal before changing the header",
+    (line) => {
+      const hold = expectHold(
+        planOrderCancellation(
+          makeBaseInput({ existingExpenses: [makeExpense(line)] }),
+        ),
+      );
+      expect(hold.cause).toBe("purchaseEvent.order.cancellation-hold");
+      expect(hold.reason).toContain("product and quantity");
+    },
+  );
 
   it("truncates offset names at 200 characters and falls back to the line date when bookingDate is null", () => {
     const longName = "A".repeat(210);
