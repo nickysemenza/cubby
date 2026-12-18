@@ -38,10 +38,11 @@ export const shipmentCarrierWorkSource = recordWorkSource({
   inputLabel: "Active shipments with unknown carrier",
   reason:
     "Verify the carrier against the existing tracking evidence so the parcel can be tracked.",
-  read: () => ({
+  read: ({ visiblePurchase }) => ({
     from: shipment,
     eligible: and(
       notDeleted(shipment),
+      visiblePurchase?.includes(sql`${shipment.purchaseId}`),
       eq(shipment.purpose, shipmentPurpose.enum.incoming),
       isNotNull(shipment.trackingNumber),
       isNull(shipment.carrierId),
@@ -95,11 +96,12 @@ export const shippedProductPhotoSource = recordWorkSource({
   executor: "external",
   inputLabel: "Recently shipped products missing photos",
   reason: "Find a photo of the exact product and variant.",
-  read: () => ({
+  read: ({ visiblePurchase }) => ({
     from: sql`${product} JOIN (
       SELECT ${shipmentItem.productId} as item_id, max(${shipmentDay}) as day
       FROM ${shipment} JOIN ${shipmentItem} ON ${shipmentItem.shipmentId}=${shipment.id}
-      WHERE ${recentIncoming()} GROUP BY ${shipmentItem.productId}
+      WHERE ${and(recentIncoming(), visiblePurchase?.includes(sql`${shipment.purchaseId}`))}
+      GROUP BY ${shipmentItem.productId}
     ) shipped ON shipped.item_id=${product.id}`,
     eligible: and(
       notDeleted(product),

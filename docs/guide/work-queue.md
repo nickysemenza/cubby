@@ -114,6 +114,10 @@ Work groups the remaining checks by record for investigation. Seeing a gap
 grants no new permission to edit that record. For example, a missing vendor
 account can appear in Work while the evidence still leaves two accounts possible.
 
+Work checks purchase access before counting missing carriers or grouping
+shipped products for photos. If two parcels contain the same product, each
+member sees the latest date among the parcels they can access.
+
 An incoming parcel linked to a live purchase needs its own item evidence.
 Work flags a parcel with no recorded items even when a sibling parcel has them.
 A valid item link establishes that item's presence. It cannot prove the whole

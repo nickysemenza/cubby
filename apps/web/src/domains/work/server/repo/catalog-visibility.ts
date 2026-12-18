@@ -15,6 +15,10 @@ export function scopeCatalog(source: WorkSource): WorkSource {
     (source.entity !== "product" && source.entity !== "vendor")
   )
     return source;
+  return scopePurchaseEvidence(source);
+}
+
+export function scopePurchaseEvidence(source: WorkSource): WorkSource {
   return {
     ...source,
     candidates: async (db, scope) => {
