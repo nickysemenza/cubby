@@ -80,11 +80,6 @@ export interface EChartProps {
   /** `canvas` (default) for full-size charts; `svg` for frameless micro-charts
    * so table rows never allocate Canvas backing stores. Fixed per mount. */
   renderer?: "canvas" | "svg";
-  /**
-   * @deprecated Ignored. Charts no longer use `echarts.connect`; wrap them in
-   * a `SeriesCursorProvider` and pass `activeBucketIndex` instead.
-   */
-  group?: string;
   /** Invoked when a chart mark (bar, slice, node, link, point) is clicked. */
   onClick?: (event: EChartClickEvent) => void;
   /** Category under the pointer, including buckets without a visible mark. */
