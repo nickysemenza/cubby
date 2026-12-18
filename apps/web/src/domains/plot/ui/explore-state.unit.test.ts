@@ -1002,14 +1002,52 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(reparsed.filters).toEqual(longFilters);
     expect(reparsed.report).toEqual(longState.report);
 
-    // Truncated link never throws and reports repair notices
-    const truncated = parseExploreQueryString(
+    // Truncated link fails closed, never throws, and stays empty across edits
+    const truncatedPanels = parseExploreQueryString(
       built.queryString.slice(0, 420),
       PLOT_PRESETS,
       PLOT_METRICS,
     );
-    expect(truncated.panels.length).toBeGreaterThan(0);
-    expect(truncated.repairs.length).toBeGreaterThan(0);
+    expect(truncatedPanels.panels).toHaveLength(3);
+    expect(truncatedPanels.panels.every((p) => p.series.length === 0)).toBe(
+      true,
+    );
+    expect(truncatedPanels.overlays).toEqual([]);
+    expect(truncatedPanels.report).toBeUndefined();
+    expect(truncatedPanels.repairs.map((r) => r.code)).toEqual(
+      expect.arrayContaining(["malformed_panels_json", "blocked_report"]),
+    );
+    const reserializedTruncated = buildExploreLink(
+      { ...truncatedPanels, view: "rows", activePanelId: "p2" },
+      PLOT_PRESETS,
+    );
+    const reparsedTruncated = parseExploreQueryString(
+      reserializedTruncated.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsedTruncated.panels).toHaveLength(3);
+    expect(reparsedTruncated.panels.every((p) => p.series.length === 0)).toBe(
+      true,
+    );
+
+    // Truncation inside filters after complete panels also fails closed
+    const filtersIdx = built.queryString.indexOf("&filters=");
+    expect(filtersIdx).toBeGreaterThan(0);
+    const truncatedFilters = parseExploreQueryString(
+      built.queryString.slice(0, filtersIdx + 36),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(truncatedFilters.panels).toHaveLength(3);
+    expect(truncatedFilters.panels.every((p) => p.series.length === 0)).toBe(
+      true,
+    );
+    expect(truncatedFilters.overlays).toEqual([]);
+    expect(truncatedFilters.report).toBeUndefined();
+    expect(truncatedFilters.repairs.map((r) => r.code)).toEqual(
+      expect.arrayContaining(["malformed_filters_json", "blocked_report"]),
+    );
   });
 
   it("encodes only starter overrides, preserves grouped filters on starter copies, and repairs duplicate panel IDs & bad relationship axes", () => {
@@ -1635,5 +1673,277 @@ describe("scope after unrelated desk edits", () => {
         breakdown: "percent",
       });
     }
+  });
+
+  it.each([
+    {
+      name: "truncated series JSON with preset",
+      raw: {
+        preset: "finance-spending-by-category",
+        series: '[{"metric":"shipment.count","filters":{"carrier":"vnd_trunc',
+      },
+      expectedCode: "malformed_series_json",
+    },
+    {
+      name: "empty series param",
+      raw: { preset: "shipments-carrier-volume", series: "" },
+      expectedCode: "malformed_series_json",
+    },
+    {
+      name: "non-array series JSON",
+      raw: { starter: "shipping-carrier-volume", series: '{"metric":"x"}' },
+      expectedCode: "invalid_series_param",
+    },
+    {
+      name: "non-string raw series from router parser",
+      raw: { preset: "shipments-carrier-volume", series: 123 },
+      expectedCode: "invalid_series_param",
+    },
+    {
+      name: "truncated panels JSON in pair desk",
+      raw: {
+        v: 2,
+        desk: "pair",
+        panels: '[{"id":"p1","series":[{"metric":"shipment.count"',
+      },
+      expectedCode: "malformed_panels_json",
+    },
+    {
+      name: "empty panels param",
+      raw: { v: 2, desk: "focus", panels: "" },
+      expectedCode: "malformed_panels_json",
+    },
+    {
+      name: "schema-invalid panels payload",
+      raw: {
+        v: 2,
+        desk: "pair",
+        panels: JSON.stringify([{ id: "p1", series: "not-an-array" }]),
+      },
+      expectedCode: "invalid_panels_param",
+    },
+    {
+      name: "empty panels array payload",
+      raw: { v: 2, desk: "focus", panels: "[]" },
+      expectedCode: "invalid_panels_param",
+    },
+    {
+      name: "non-string raw panels from router parser",
+      raw: { v: 2, desk: "pair", panels: { bad: true } },
+      expectedCode: "invalid_panels_param",
+    },
+    {
+      name: "empty filters param",
+      raw: { preset: "shipments-carrier-volume", filters: "" },
+      expectedCode: "malformed_filters_json",
+    },
+    {
+      name: "non-string raw filters from router parser",
+      raw: { preset: "shipments-carrier-volume", filters: null },
+      expectedCode: "invalid_filters_param",
+    },
+  ])(
+    "fails closed for $name across edits, layout resizes, re-serialization, and history",
+    ({ raw, expectedCode }) => {
+      const shippingRows = JSON.stringify({
+        metric: "shipment.count",
+        from: "2026-01-01",
+        to: "2026-03-31",
+      });
+      const validated = exploreSearchSchema.parse({
+        ...raw,
+        overlays: "outings",
+        report: JSON.stringify({
+          id: "entertainment_spending",
+          spendingDateBasis: "purchase",
+        }),
+        shippingRows,
+      });
+      const blocked = parseExploreSearch(validated, PLOT_PRESETS, PLOT_METRICS);
+
+      expect(blocked.panels.length).toBeGreaterThan(0);
+      expect(
+        blocked.panels.every(
+          (p) =>
+            p.series.length === 0 &&
+            p.formulas === undefined &&
+            p.presetId === undefined &&
+            p.starterId === undefined,
+        ),
+      ).toBe(true);
+      expect(blocked.overlays).toEqual([]);
+      expect(blocked.report).toBeUndefined();
+      expect(blocked.shippingRows).toBeUndefined();
+      expect(blocked.repairs.map((r) => r.code)).toEqual(
+        expect.arrayContaining([expectedCode, "blocked_report"]),
+      );
+
+      // Simulate unrelated edits + layout resize + re-serialization + forward/back navigation
+      const editedPair: ExploreDeskState = {
+        ...blocked,
+        deskLayout: "pair",
+        panels: resizeDeskPanels(blocked.panels, "pair", PLOT_PRESETS),
+        view: "pivot",
+        from: "2026-02-01",
+        to: "2026-04-30",
+      };
+      const pairLink = buildExploreLink(editedPair, PLOT_PRESETS);
+      const reparsedPair = parseExploreQueryString(
+        pairLink.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(reparsedPair.panels).toHaveLength(2);
+      expect(reparsedPair.panels.every((p) => p.series.length === 0)).toBe(
+        true,
+      );
+
+      const editedFocus: ExploreDeskState = {
+        ...reparsedPair,
+        deskLayout: "focus",
+        panels: resizeDeskPanels(reparsedPair.panels, "focus", PLOT_PRESETS),
+        view: "rows",
+      };
+      const focusLink = buildExploreLink(editedFocus, PLOT_PRESETS);
+      const reparsedFocus = parseExploreQueryString(
+        focusLink.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(reparsedFocus.panels).toHaveLength(1);
+      expect(reparsedFocus.panels[0]!.series).toEqual([]);
+
+      // History back to original malformed search still fails closed
+      const backState = parseExploreSearch(
+        validated,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(backState.panels.every((p) => p.series.length === 0)).toBe(true);
+      expect(backState.repairs.map((r) => r.code)).toContain("blocked_report");
+    },
+  );
+
+  it("preserves legacy valid series arrays and absent-param defaults", () => {
+    const absent = parseExploreSearch(
+      exploreSearchSchema.parse({}),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(absent.repairs).toEqual([]);
+    expect(absent.panels[0]!.series.length).toBeGreaterThan(0);
+
+    // Router-parsed valid series array still succeeds cleanly
+    const arrayFromRouter = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: [{ metric: "shipment.count", groupBy: "carrier" }],
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(arrayFromRouter.repairs).toEqual([]);
+    expect(arrayFromRouter.panels[0]!.series).toEqual([
+      { seriesKey: "s0", metric: "shipment.count", groupBy: "carrier" },
+    ]);
+  });
+
+  it("preserves top-level shippingRows across parsing and serialization in legacy, starter, and multi-panel layouts", () => {
+    const shippingRows = JSON.stringify({
+      metric: "shipment.order_to_delivery_p50_days",
+      from: "2026-01-01",
+      to: "2026-03-31",
+      carrier: testShortcode("vendor", "carrier"),
+    });
+
+    // 1. Legacy v1 preset focus layout
+    const legacyState = parseExploreSearch(
+      exploreSearchSchema.parse({
+        preset: "shipments-carrier-volume",
+        from: "2026-01-01",
+        to: "2026-03-31",
+        shippingRows,
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(legacyState.repairs).toEqual([]);
+    expect(legacyState.shippingRows).toBe(shippingRows);
+    const legacyBuilt = buildExploreLink(legacyState, PLOT_PRESETS);
+    expect(legacyBuilt.search.v).toBeUndefined();
+    expect(legacyBuilt.search.preset).toBe("shipments-carrier-volume");
+    expect(legacyBuilt.search.shippingRows).toBe(shippingRows);
+    expect(
+      parseExploreQueryString(
+        legacyBuilt.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      ).shippingRows,
+    ).toBe(shippingRows);
+
+    // 2. Starter / formula focus layout
+    const starter = SHIPPED_PLOT_STARTERS.find(
+      (s) => s.id === "shipping-transit-spread",
+    )!;
+    const starterState: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [panelFromStarter("p1", starter)],
+      activePanelId: "p1",
+      granularity: starter.granularity,
+      compare: starter.compare,
+      filters: [],
+      view: "chart",
+      overlays: [],
+      shippingRows,
+      repairs: [],
+    };
+    const starterBuilt = buildExploreLink(starterState, PLOT_PRESETS);
+    expect(starterBuilt.search.starter).toBe(starter.id);
+    expect(starterBuilt.search.shippingRows).toBe(shippingRows);
+    expect(
+      parseExploreQueryString(
+        starterBuilt.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      ).shippingRows,
+    ).toBe(shippingRows);
+
+    // 3. Multi-panel pair & main-2 layouts
+    for (const deskLayout of ["pair", "main-2"] as const) {
+      const multiState: ExploreDeskState = {
+        ...legacyState,
+        deskLayout,
+        panels: resizeDeskPanels(legacyState.panels, deskLayout, PLOT_PRESETS),
+        shippingRows,
+      };
+      const multiBuilt = buildExploreLink(multiState, PLOT_PRESETS);
+      expect(multiBuilt.search.v).toBe(2);
+      expect(multiBuilt.search.desk).toBe(deskLayout);
+      expect(multiBuilt.search.shippingRows).toBe(shippingRows);
+      const multiReparsed = parseExploreQueryString(
+        multiBuilt.queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(multiReparsed.repairs).toEqual([]);
+      expect(multiReparsed.shippingRows).toBe(shippingRows);
+    }
+
+    // 4. Router-parsed object shippingRows coerces back to JSON string; absent stays omitted
+    const parsedFromObj = parseExploreSearch(
+      exploreSearchSchema.parse({
+        preset: "shipments-carrier-volume",
+        shippingRows: JSON.parse(shippingRows),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(parsedFromObj.shippingRows).toBe(shippingRows);
+    expect(
+      serializeExploreState(
+        { ...legacyState, shippingRows: undefined },
+        PLOT_PRESETS,
+      ).shippingRows,
+    ).toBeUndefined();
   });
 });

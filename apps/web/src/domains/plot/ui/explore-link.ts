@@ -130,6 +130,7 @@ export interface ExploreDeskState {
   view: ExploreInspectorView;
   overlays: string[];
   report?: PlotReportState;
+  shippingRows?: string;
   repairs: ExploreRepairNotice[];
 }
 
@@ -324,10 +325,22 @@ export function resizeDeskPanels(
     return panels.slice(0, targetCount);
   }
   const next = [...panels];
+  const preserveBlockedEmpty =
+    panels.length > 0 &&
+    panels.every((p) => p.series.length === 0 && !p.presetId && !p.starterId);
   while (next.length < targetCount) {
     const usedIds = new Set(next.map((p) => p.id));
     const nextId =
       PANEL_IDS.find((id) => !usedIds.has(id)) ?? `p${next.length + 1}`;
+    if (preserveBlockedEmpty) {
+      next.push({
+        id: nextId,
+        series: [],
+        layout: "auto",
+        trendline: "none",
+      });
+      continue;
+    }
     const preset = complementaryPreset(
       next.map((p) => p.presetId),
       presets,
@@ -1068,6 +1081,11 @@ function resolveAuthorizedStarter(
   return starter;
 }
 
+type ParsedPanelsResult =
+  | { status: "absent"; panels: [] }
+  | { status: "ok"; panels: ExplorePanelState[] }
+  | { status: "rejected"; panels: [] };
+
 function parsePanelsParam(
   rawPanels: string | undefined,
   presets: readonly PlotPreset[],
@@ -1075,22 +1093,28 @@ function parsePanelsParam(
   starters: ReadonlyMap<string, PlotFormulaStarter>,
   options: ParseExploreSearchOptions | undefined,
   repairs: ExploreRepairNotice[],
-): ExplorePanelState[] {
-  if (!rawPanels) return [];
+): ParsedPanelsResult {
+  if (rawPanels === undefined) return { status: "absent", panels: [] };
+  if (rawPanels.trim() === "") {
+    repairs.push({
+      code: "malformed_panels_json",
+      message: "Ignored malformed panel parameter in link.",
+    });
+    return { status: "rejected", panels: [] };
+  }
   try {
     const rawJson: unknown = JSON.parse(rawPanels);
     const arr = z.array(serializedPanelSchema).min(1).max(3).safeParse(rawJson);
     if (!arr.success) {
       repairs.push({
         code: "invalid_panels_param",
-        message:
-          "Could not read saved panel layout from link; restored default panel.",
+        message: "Could not read saved panel layout from link; report paused.",
       });
-      return [];
+      return { status: "rejected", panels: [] };
     }
 
     const usedIds = new Set<string>();
-    return arr.data.map((rawPanel, idx) => {
+    const panels = arr.data.map((rawPanel, idx) => {
       const matchedStarter = resolveAuthorizedStarter(
         rawPanel.starterId,
         starters,
@@ -1124,12 +1148,12 @@ function parsePanelsParam(
       } = repairSeriesList(rawSeriesInput, metricById, repairs, options);
 
       const fallbackPreset = matchedPreset ?? presets[0];
-      // Do not fall back to unrestricted preset/default series when all series
-      // were rejected due to invalid linked filters.
+      // Do not fall back to unrestricted preset/default series when `series`
+      // was explicitly supplied or rejected due to invalid linked filters.
       const series =
         repairedSeries.length > 0
           ? repairedSeries
-          : droppedInvalidFilterCount > 0 || rawPanel.series?.length === 0
+          : rawPanel.series !== undefined || droppedInvalidFilterCount > 0
             ? []
             : assignStableSeriesKeys(
                 fallbackPreset?.series.map(cloneSeriesRequest) ??
@@ -1182,8 +1206,12 @@ function parsePanelsParam(
         ledger: rawPanel.ledger,
         breakdown: rawPanel.breakdown,
         ...(rawPanel.title ? { title: rawPanel.title } : {}),
-        ...(matchedPreset ? { presetId: matchedPreset.id } : {}),
-        ...(matchedStarter ? { starterId: matchedStarter.id } : {}),
+        ...(matchedPreset && series.length > 0
+          ? { presetId: matchedPreset.id }
+          : {}),
+        ...(matchedStarter && series.length > 0
+          ? { starterId: matchedStarter.id }
+          : {}),
         series,
         ...(formulas ? { formulas } : {}),
         ...(rawPanel.granularity ? { granularity: rawPanel.granularity } : {}),
@@ -1195,14 +1223,31 @@ function parsePanelsParam(
         ...(relationship ? { relationship } : {}),
       };
     });
+    return { status: "ok", panels };
   } catch {
     // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
     repairs.push({
       code: "malformed_panels_json",
       message: "Ignored malformed panel parameter in link.",
     });
-    return [];
+    return { status: "rejected", panels: [] };
   }
+}
+
+interface LegacySeriesParseResult extends RepairSeriesResult {
+  status: "absent" | "ok" | "rejected";
+}
+
+function emptyLegacySeriesResult(
+  status: LegacySeriesParseResult["status"],
+): LegacySeriesParseResult {
+  return {
+    status,
+    series: [],
+    droppedRequestIds: new Set(),
+    unauthorizedRequestIds: new Set(),
+    droppedInvalidFilterCount: 0,
+  };
 }
 
 function parseLegacySeriesParam(
@@ -1210,42 +1255,37 @@ function parseLegacySeriesParam(
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
   options: ParseExploreSearchOptions | undefined,
   repairs: ExploreRepairNotice[],
-): RepairSeriesResult {
-  if (!rawSeriesParam) {
-    return {
-      series: [],
-      droppedRequestIds: new Set(),
-      unauthorizedRequestIds: new Set(),
-      droppedInvalidFilterCount: 0,
-    };
+): LegacySeriesParseResult {
+  if (rawSeriesParam === undefined) {
+    return emptyLegacySeriesResult("absent");
+  }
+  if (rawSeriesParam.trim() === "") {
+    repairs.push({
+      code: "malformed_series_json",
+      message: "Ignored malformed series parameter in link.",
+    });
+    return emptyLegacySeriesResult("rejected");
   }
   try {
     const rawSeries: unknown = JSON.parse(rawSeriesParam);
     if (Array.isArray(rawSeries)) {
-      return repairSeriesList(rawSeries, metricById, repairs, options);
+      return {
+        status: "ok",
+        ...repairSeriesList(rawSeries, metricById, repairs, options),
+      };
     }
     repairs.push({
       code: "invalid_series_param",
       message: "Ignored invalid series parameter in link.",
     });
-    return {
-      series: [],
-      droppedRequestIds: new Set(),
-      unauthorizedRequestIds: new Set(),
-      droppedInvalidFilterCount: 0,
-    };
+    return emptyLegacySeriesResult("rejected");
   } catch {
     // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
     repairs.push({
       code: "malformed_series_json",
       message: "Ignored malformed series parameter in link.",
     });
-    return {
-      series: [],
-      droppedRequestIds: new Set(),
-      unauthorizedRequestIds: new Set(),
-      droppedInvalidFilterCount: 0,
-    };
+    return emptyLegacySeriesResult("rejected");
   }
 }
 
@@ -1260,11 +1300,24 @@ function validFilterValue(key: string, value: string) {
     Object.hasOwn(result.data.filters, key)
   );
 }
+
+interface ParsedFiltersResult {
+  status: "absent" | "ok" | "rejected";
+  filters: ExploreReportFilter[];
+}
+
 function parseFiltersParam(
   rawFilters: string | undefined,
   repairs: ExploreRepairNotice[],
-): ExploreReportFilter[] {
-  if (!rawFilters) return [];
+): ParsedFiltersResult {
+  if (rawFilters === undefined) return { status: "absent", filters: [] };
+  if (rawFilters.trim() === "") {
+    repairs.push({
+      code: "malformed_filters_json",
+      message: "Ignored malformed report filters in link.",
+    });
+    return { status: "rejected", filters: [] };
+  }
   try {
     const rawJson: unknown = JSON.parse(rawFilters);
     const parsed = z.array(serializedFilterSchema).max(12).safeParse(rawJson);
@@ -1273,9 +1326,10 @@ function parseFiltersParam(
         code: "invalid_filters_param",
         message: "Ignored unrecognized report filters in link.",
       });
-      return [];
+      return { status: "rejected", filters: [] };
     }
     const filters: ExploreReportFilter[] = [];
+    let hadInvalid = false;
     for (const item of parsed.data) {
       if (
         item.d &&
@@ -1283,6 +1337,7 @@ function parseFiltersParam(
           !isValidPlainDate(item.d.to) ||
           item.d.from > item.d.to)
       ) {
+        hadInvalid = true;
         repairs.push({
           code: "invalid_filter_date",
           message: "Removed a report date filter with an invalid date.",
@@ -1293,6 +1348,7 @@ function parseFiltersParam(
         (!item.k && !item.d) ||
         (item.k && (!item.v || !validFilterValue(item.k, item.v)))
       ) {
+        hadInvalid = true;
         repairs.push({
           code: "invalid_filters_param",
           message:
@@ -1308,14 +1364,14 @@ function parseFiltersParam(
         dateSpan: item.d,
       });
     }
-    return filters;
+    return { status: hadInvalid ? "rejected" : "ok", filters };
   } catch {
     // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
     repairs.push({
       code: "malformed_filters_json",
       message: "Ignored malformed report filters in link.",
     });
-    return [];
+    return { status: "rejected", filters: [] };
   }
 }
 
@@ -1359,7 +1415,10 @@ function decodeSinglePanelStarterContext(
   matchedStarter?: PlotFormulaStarter;
   decodedFormulas?: readonly PlotFormulaRequest[];
 } {
-  if (search.panels || (!search.starter && !search.formula && !search.fv)) {
+  if (
+    search.panels !== undefined ||
+    (!search.starter && !search.formula && !search.fv)
+  ) {
     return {};
   }
 
@@ -1424,7 +1483,9 @@ function resolveSinglePanelPreset(
     }
     return found;
   }
-  return !search.series && !search.panels ? presets[0] : undefined;
+  return search.series === undefined && search.panels === undefined
+    ? presets[0]
+    : undefined;
 }
 
 function buildSinglePanelFromSearch(params: {
@@ -1438,7 +1499,7 @@ function buildSinglePanelFromSearch(params: {
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
   options?: ParseExploreSearchOptions;
   repairs: ExploreRepairNotice[];
-}): ExplorePanelState {
+}): { panel: ExplorePanelState; seriesRejected: boolean } {
   const {
     search,
     matchedStarter,
@@ -1458,18 +1519,17 @@ function buildSinglePanelFromSearch(params: {
     options,
     repairs,
   );
+  const seriesRejected = parsedSeriesRes.status === "rejected";
   let primarySeries: PlotSeriesRequest[];
   let droppedRequestIds = parsedSeriesRes.droppedRequestIds;
   let unauthorizedRequestIds = parsedSeriesRes.unauthorizedRequestIds;
 
-  if (parsedSeriesRes.series.length > 0) {
-    primarySeries = parsedSeriesRes.series;
-  } else if (
-    parsedSeriesRes.droppedInvalidFilterCount > 0 ||
-    search.series?.trim() === "[]"
-  ) {
-    // Honor filtered intent: do not fall back to an unrestricted preset/starter/default.
+  if (parsedSeriesRes.status === "rejected") {
     primarySeries = [];
+  } else if (parsedSeriesRes.status === "ok") {
+    // Explicit `series` param present: honor surviving series or fail closed to []
+    // rather than restoring an unrestricted preset, starter, or default.
+    primarySeries = parsedSeriesRes.series;
   } else if (matchedStarter) {
     const starterSeriesRes = repairSeriesList(
       starterSeriesToRequests(matchedStarter.series),
@@ -1525,23 +1585,26 @@ function buildSinglePanelFromSearch(params: {
   const relationship = parseRelationshipParam(search.rel, repairs);
 
   return {
-    id: PANEL_IDS[0],
-    ...(matchedStarter
-      ? { starterId: matchedStarter.id }
-      : !search.series && matchedPreset
-        ? { presetId: matchedPreset.id }
-        : {}),
-    series: primarySeries,
-    seriesDisplay: search.seriesDisplay,
-    facets: search.facets,
-    ledger: search.ledger,
-    breakdown: search.breakdown,
-    ...(formulas ? { formulas } : {}),
-    layout: baseLayout,
-    trendline: baseTrendline,
-    ...(scaleMode ? { scaleMode } : {}),
-    ...(gapMode ? { gapMode } : {}),
-    ...(relationship ? { relationship } : {}),
+    seriesRejected,
+    panel: {
+      id: PANEL_IDS[0],
+      ...(matchedStarter && primarySeries.length > 0
+        ? { starterId: matchedStarter.id }
+        : search.series === undefined && matchedPreset
+          ? { presetId: matchedPreset.id }
+          : {}),
+      series: primarySeries,
+      seriesDisplay: search.seriesDisplay,
+      facets: search.facets,
+      ledger: search.ledger,
+      breakdown: search.breakdown,
+      ...(formulas ? { formulas } : {}),
+      layout: baseLayout,
+      trendline: baseTrendline,
+      ...(scaleMode ? { scaleMode } : {}),
+      ...(gapMode ? { gapMode } : {}),
+      ...(relationship ? { relationship } : {}),
+    },
   };
 }
 
@@ -1639,7 +1702,7 @@ export function parseExploreSearch(
   const baseTrendline: PlotTrendlineMode =
     search.trendline ?? defaultTrendlineForLayout(baseLayout);
 
-  let panels = parsePanelsParam(
+  const panelsRes = parsePanelsParam(
     search.panels,
     presets,
     metricById,
@@ -1647,21 +1710,32 @@ export function parseExploreSearch(
     options,
     repairs,
   );
-  if (panels.length === 0) {
+  let panels: ExplorePanelState[] = panelsRes.panels;
+  let seriesRejected = false;
+  if (panelsRes.status === "rejected") {
     panels = [
-      buildSinglePanelFromSearch({
-        search,
-        matchedStarter,
-        matchedPreset,
-        decodedFormulas,
-        baseLayout,
-        baseTrendline,
-        presets,
-        metricById,
-        options,
-        repairs,
-      }),
+      {
+        id: PANEL_IDS[0],
+        series: [],
+        layout: baseLayout,
+        trendline: baseTrendline,
+      },
     ];
+  } else if (panels.length === 0) {
+    const single = buildSinglePanelFromSearch({
+      search,
+      matchedStarter,
+      matchedPreset,
+      decodedFormulas,
+      baseLayout,
+      baseTrendline,
+      presets,
+      metricById,
+      options,
+      repairs,
+    });
+    panels = [single.panel];
+    seriesRejected = single.seriesRejected;
   }
 
   panels = repairPanelGranularities(
@@ -1672,9 +1746,12 @@ export function parseExploreSearch(
   );
 
   const activePanelId = resolveActivePanelId(search.active, panels, repairs);
-  const beforeFilters = repairs.length;
-  const filters = parseFiltersParam(search.filters, repairs);
-  const blocked = repairs.length > beforeFilters;
+  const filtersRes = parseFiltersParam(search.filters, repairs);
+  const filters = filtersRes.filters;
+  const blocked =
+    panelsRes.status === "rejected" ||
+    seriesRejected ||
+    filtersRes.status === "rejected";
   if (blocked) {
     panels = panels.map((p) => ({
       ...p,
@@ -1685,7 +1762,10 @@ export function parseExploreSearch(
     }));
     repairs.push({
       code: "blocked_report",
-      message: "Report paused. Repair the filters or choose a starter.",
+      message:
+        filtersRes.status === "rejected"
+          ? "Report paused. Repair the filters or choose a starter."
+          : "Report paused. Repair the link or choose a starter.",
     });
   }
   const overlays = parseOverlaysParam(
@@ -1715,6 +1795,9 @@ export function parseExploreSearch(
     view: search.view ?? "chart",
     overlays: blocked ? [] : overlays,
     ...(!blocked && report !== undefined ? { report } : {}),
+    ...(!blocked && search.shippingRows
+      ? { shippingRows: search.shippingRows }
+      : {}),
     repairs,
   };
 }
@@ -1820,6 +1903,7 @@ function serializeMultiPanelExploreState(
     view: state.view !== "chart" ? state.view : undefined,
     overlays: state.overlays.length > 0 ? state.overlays.join(",") : undefined,
     report: serializedReport,
+    shippingRows: state.shippingRows || undefined,
   };
 }
 
@@ -1943,6 +2027,7 @@ export function serializeExploreState(
       view: hasCustomView ? state.view : undefined,
       overlays: hasOverlays ? state.overlays.join(",") : undefined,
       report: serializedReport,
+      shippingRows: state.shippingRows || undefined,
     };
   }
 
@@ -1989,6 +2074,7 @@ export function serializeExploreState(
     view: hasCustomView ? state.view : undefined,
     overlays: hasOverlays ? state.overlays.join(",") : undefined,
     report: serializedReport,
+    shippingRows: state.shippingRows || undefined,
   };
 }
 

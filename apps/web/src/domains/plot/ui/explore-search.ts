@@ -35,6 +35,18 @@ export const plotRelationshipStateSchema = z.object({
   view: plotRelationshipViewModeSchema.optional(),
 });
 
+const jsonParamSchema = z
+  .preprocess((value) => {
+    if (value === undefined) return undefined;
+    if (typeof value === "string") return value;
+    try {
+      return JSON.stringify(value) ?? "";
+    } catch {
+      return "";
+    }
+  }, z.string())
+  .optional();
+
 /**
  * Versioned URL search schema for `/explore`.
  *
@@ -42,9 +54,9 @@ export const plotRelationshipStateSchema = z.object({
  * `granularity`, `compare`, `layout`, `trendline`, `series`), starter/formula
  * parameters (`starter`, `formula`, `fv`), panel display options (`scale`,
  * `gap`, `rel`), and v2 multi-panel Market desk state (`v`, `desk`, `active`,
- * `panels`, `filters`, `view`, `overlays`, `report`). Malformed enum values
- * fall back safely instead of throwing on route entry so `parseExploreSearch`
- * can repair the URL cleanly.
+ * `panels`, `filters`, `view`, `overlays`, `report`, `shippingRows`). Malformed
+ * enum values fall back safely instead of throwing on route entry so
+ * `parseExploreSearch` can repair or fail closed cleanly.
  */
 export const exploreSearchSchema = z.object({
   seriesDisplay: seriesDisplaySchema.optional().catch(undefined),
@@ -88,15 +100,16 @@ export const exploreSearchSchema = z.object({
   scale: plotScaleModeSchema.optional().catch(undefined),
   gap: plotGapModeSchema.optional().catch(undefined),
   rel: z.string().optional().catch(undefined),
-  series: z.string().optional().catch(undefined),
+  series: jsonParamSchema,
   formula: z.string().optional().catch(undefined),
   fv: z.string().optional().catch(undefined),
   desk: exploreDeskLayoutSchema.optional().catch(undefined),
   active: z.string().optional().catch(undefined),
-  panels: z.string().optional().catch(undefined),
-  filters: z.string().optional().catch(undefined),
+  panels: jsonParamSchema,
+  filters: jsonParamSchema,
   view: exploreInspectorViewSchema.optional().catch(undefined),
   overlays: z.string().optional().catch(undefined),
   report: z.string().optional().catch(undefined),
+  shippingRows: jsonParamSchema,
 });
 export type ExploreSearch = z.infer<typeof exploreSearchSchema>;
