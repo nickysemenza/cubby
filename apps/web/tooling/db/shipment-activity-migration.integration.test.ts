@@ -27,7 +27,7 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
     "utf8",
   );
   await db.execute(sql.raw(migration));
-  const queued = await db.execute(
+  const queued = await db.execute<{ compute: string; op: string }>(
     sql`select compute,op from "DerivedDirtyTarget" where compute='sweep:shipment.eventSummary'`,
   );
   expect(queued.rows).toEqual([
@@ -39,7 +39,7 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
     "shipment.eventSummary",
     null,
   );
-  const { rows } = await db.execute(
+  const { rows } = await db.execute<{ eventSummary: unknown }>(
     sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${parcel.id}`,
   );
   expect(rows[0]?.eventSummary).toMatchObject({
