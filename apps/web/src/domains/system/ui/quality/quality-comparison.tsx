@@ -32,6 +32,16 @@ const states = {
   not_applicable: "Not applicable",
 };
 
+function comparisonLabel(row: Row) {
+  if (!row.computedAt) return "Not assessed";
+  if (row.score === null) {
+    if (row.unassessed) return "Incomplete assessment";
+    return row.exempt ? "All exempt" : "No applicable checks";
+  }
+  const score = `${row.score}/100 · ${row.passed} of ${row.passed + row.missing}`;
+  return row.unassessed ? `Partial · ${score}` : score;
+}
+
 /** One published record's checks as the shared per-check bar. */
 function comparisonSegments(entity: ScoredEntity, row: Row): ScoreSegment[] {
   return dataChecksByEntity[entity].options.flatMap((key): ScoreSegment[] => {
@@ -125,13 +135,7 @@ export function QualityComparison({
                       label="Completeness"
                       field="dataQuality"
                       surface="list"
-                      trigger={
-                        row.score === null
-                          ? row.exempt
-                            ? "All exempt"
-                            : "Not assessed"
-                          : `${row.score}/100 · ${row.passed} of ${row.passed + row.missing}`
-                      }
+                      trigger={comparisonLabel(row)}
                     />
                     <SegmentedScoreBar
                       variant="mini"

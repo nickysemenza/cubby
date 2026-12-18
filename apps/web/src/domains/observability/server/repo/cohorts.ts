@@ -19,7 +19,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
-import { heldHistoryChecks } from "~/server/generic/data-quality/repo/stored-sql";
+import { heldHistoryStatesSql } from "~/server/generic/data-quality/repo/stored-sql";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
@@ -79,7 +79,7 @@ export async function readCohorts(db: Database) {
      (SELECT m FROM waits_map) -> q."entityId"::text AS waits,
      CASE
        WHEN q.kind = ${"email"} AND ((SELECT m FROM held_map) ? q."entityId"::text)
-         THEN q.checks - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]}
+         THEN q.checks || ${heldHistoryStatesSql}
        ELSE q.checks
      END AS checks,
      count(*) AS copies
@@ -92,16 +92,20 @@ export async function readCohorts(db: Database) {
    SELECT q.kind, sum(q.copies)::int AS published,
      sum(q.copies*f.satisfied)::int AS satisfied, sum(q.copies*f.open)::int AS open,
      sum(q.copies*f.excepted)::int AS excepted, sum(q.copies*f.waiting)::int AS waiting,
+     sum(q.copies*f.not_applicable)::int AS not_applicable,
      sum(q.copies*f.assessed_checks)::int AS assessed_checks,
      sum(q.copies*f.research_gaps)::int AS research_gaps,
      sum(q.copies*f.diagnostics)::int AS diagnostics,
-     sum(q.copies) FILTER (WHERE f.assessed_checks>0 AND f.open=0 AND f.diagnostics=0)::int AS complete
+     sum(q.copies) FILTER (WHERE f.assessed_checks > 0
+       AND f.assessed_checks + f.not_applicable = s."checkCount"
+       AND f.open = 0 AND f.diagnostics = 0)::int AS complete
    FROM patterns q JOIN specs s ON s.kind=q.kind
    CROSS JOIN LATERAL (
      SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
        count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND c.key=ANY(s.keys)) AS open,
        count(*) FILTER (WHERE c.val = ${state.waived} AND NOT coalesce(q.waits ? c.key, false) AND c.key=ANY(s.keys)) AS excepted,
        count(*) FILTER (WHERE c.val = ${state.waived} AND coalesce(q.waits ? c.key, false) AND c.key=ANY(s.keys)) AS waiting,
+       count(*) FILTER (WHERE c.val = ${state.not_applicable} AND c.key=ANY(s.keys)) AS not_applicable,
        count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
        count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND NOT c.key=ANY(s.keys)) AS diagnostics,
        count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
@@ -113,7 +117,8 @@ export async function readCohorts(db: Database) {
  SELECT s.kind AS "entityType", s.label, coalesce(records.n, 0)::int AS "totalRecords",
    coalesce(a.open, 0)::int AS open, coalesce(a.satisfied, 0)::int AS satisfied,
    coalesce(a.excepted, 0)::int AS excepted,
-   greatest(0, coalesce(records.n, 0) * s."checkCount" - coalesce(a.assessed_checks, 0))::int AS unassessed,
+   coalesce(a.not_applicable, 0)::int AS "notApplicable",
+   greatest(0, coalesce(records.n, 0) * s."checkCount" - coalesce(a.assessed_checks, 0) - coalesce(a.not_applicable, 0))::int AS unassessed,
    coalesce(a.complete,0)::int AS "completeRecords",
    greatest(0,coalesce(records.n,0)-coalesce(a.published,0))::int AS "unavailableRecords",
    jsonb_build_object(
