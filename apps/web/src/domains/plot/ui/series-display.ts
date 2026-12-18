@@ -159,7 +159,12 @@ export function seriesHasCompareBaseline(
 export function resolveSeriesDisplay(opts: {
   series: Pick<
     PlotSeriesOut,
-    "requestId" | "metric" | "missingPolicy" | "additive" | "compareValues"
+    | "requestId"
+    | "metric"
+    | "missingPolicy"
+    | "aggregation"
+    | "additive"
+    | "compareValues"
   >;
   display: SeriesDisplay | undefined;
   panel: PanelDisplayDefaults;

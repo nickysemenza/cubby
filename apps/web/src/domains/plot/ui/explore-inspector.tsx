@@ -696,6 +696,7 @@ export function ExploreInspector({
             pivotSlot
           ) : (
             <PivotFallbackSummary
+              selectedRows={selectedRows}
               series={activeSeries}
               data={activeData}
               tokens={tokens}
@@ -916,12 +917,14 @@ function RowsLedger({
 }
 
 function PivotFallbackSummary({
+  selectedRows,
   series,
   data,
   tokens,
   onSelectRow,
   onInspectTarget,
 }: {
+  selectedRows: ReadonlySet<PlotSeriesOut>;
   series: readonly PlotSeriesOut[];
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
@@ -935,6 +938,7 @@ function PivotFallbackSummary({
         or inspect its underlying records.
       </p>
       <RowsLedger
+        selectedRows={selectedRows}
         series={series}
         data={data}
         tokens={tokens}

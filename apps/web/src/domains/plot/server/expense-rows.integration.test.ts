@@ -949,6 +949,9 @@ describe("executePlotExpenseRows", () => {
         readExpenseSparklineBuckets(
           {
             operationContext: context,
+            compare: "none",
+            seriesIndex: 0,
+            queryCache: new Map(),
             requestId: "s0",
             request: {
               metric: "expense.spending_net",
@@ -968,6 +971,9 @@ describe("executePlotExpenseRows", () => {
         readExpenseSparklineBuckets(
           {
             operationContext: context,
+            compare: "none",
+            seriesIndex: 0,
+            queryCache: new Map(),
             requestId: "s0",
             request: {
               metric: "expense.spending_net",

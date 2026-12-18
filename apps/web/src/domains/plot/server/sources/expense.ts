@@ -80,7 +80,7 @@ export type ResolvedExpenseCategoryScope =
   | { kind: "none" }
   | {
       kind: "category";
-      shortcode: string;
+      shortcode: NonNullable<ExpensePlotFilterInput["spendingCategory"]>;
       /**
        * True when `spendingCategory` narrowed strictly inside `spendingCategoryParent`,
        * false when `spendingCategoryParent` itself is the effective scope (or when only

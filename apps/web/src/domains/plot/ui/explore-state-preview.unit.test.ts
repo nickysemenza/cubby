@@ -23,6 +23,7 @@ function syntheticSeriesOut(
     unit: "currency_cents",
     aggregation: "sum",
     additive: true,
+    missingPolicy: "zero",
     values: [1000, 2000],
     compareValues: null,
     total: 3000,

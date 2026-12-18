@@ -12,6 +12,7 @@ import { parseExploreSearch } from "~/domains/plot/ui/explore-link";
 import { exploreSearchSchema } from "~/domains/plot/ui/explore-search";
 
 import {
+  type CarrierTimingStats,
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
   buildShippingExploreSearch,
@@ -695,21 +696,24 @@ describe("shipment-timing-model", () => {
     };
 
     // Timing retains C2..C8 and folds C1 into Other.
-    const timingByCarrier = new Map([
-      ...carriers.slice(1).map((key, idx) => [
-        key,
-        {
-          key,
-          label: `Carrier ${idx + 2}`,
-          role: "named" as const,
-          p50: 3 + idx,
-          p90: 6 + idx,
-          sampleCount: 15 - idx,
-          cohortCount: 16 - idx,
-          coverageShare: (15 - idx) / (16 - idx),
-          exclusions: [],
-        },
-      ]),
+    const timingByCarrier = new Map<string, CarrierTimingStats>([
+      ...carriers.slice(1).map(
+        (key, idx) =>
+          [
+            key,
+            {
+              key,
+              label: `Carrier ${idx + 2}`,
+              role: "named" as const,
+              p50: 3 + idx,
+              p90: 6 + idx,
+              sampleCount: 15 - idx,
+              cohortCount: 16 - idx,
+              coverageShare: (15 - idx) / (16 - idx),
+              exclusions: [],
+            },
+          ] as const,
+      ),
       [
         OTHER_CARRIER_KEY,
         {

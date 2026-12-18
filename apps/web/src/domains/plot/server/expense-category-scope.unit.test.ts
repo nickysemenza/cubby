@@ -1,34 +1,37 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveDrillFiltersForCategoryScope } from "./expense-pivot";
 import { buildExpensePlotFilters } from "./sources/expense";
 
+const parent = testShortcode("spendingCategory", "parent");
+const child = testShortcode("spendingCategory", "child");
 describe("expense parent + child category scope resolution", () => {
   it("uses resolved category scope in buildExpensePlotFilters and prefers child in synchronous fallback", () => {
     const both = {
-      spendingCategoryParent: "CAT-PRNT" as never,
-      spendingCategory: "CAT-CHLD" as never,
+      spendingCategoryParent: parent,
+      spendingCategory: child,
     };
 
     expect(
       buildExpensePlotFilters(both, "2026-01-01", "2026-01-31", {
         kind: "category",
-        shortcode: "CAT-CHLD",
+        shortcode: child,
         narrowedFromParent: true,
       }),
     ).toMatchObject({
-      spendingCategoryId: "CAT-CHLD",
+      spendingCategoryId: child,
       includeSubSpendingCategories: true,
     });
 
     expect(
       buildExpensePlotFilters(both, "2026-01-01", "2026-01-31", {
         kind: "category",
-        shortcode: "CAT-PRNT",
+        shortcode: parent,
         narrowedFromParent: false,
       }),
     ).toMatchObject({
-      spendingCategoryId: "CAT-PRNT",
+      spendingCategoryId: parent,
       includeSubSpendingCategories: true,
     });
 
@@ -42,36 +45,36 @@ describe("expense parent + child category scope resolution", () => {
     expect(
       buildExpensePlotFilters(both, "2026-01-01", "2026-01-31"),
     ).toMatchObject({
-      spendingCategoryId: "CAT-CHLD",
+      spendingCategoryId: child,
       includeSubSpendingCategories: true,
     });
   });
 
   it("normalizes drill filters for narrowed child, ancestor, and disjoint scopes", () => {
     const both = {
-      spendingCategoryParent: "CAT-PRNT" as never,
-      spendingCategory: "CAT-CHLD" as never,
+      spendingCategoryParent: parent,
+      spendingCategory: child,
     };
 
     expect(
       resolveDrillFiltersForCategoryScope(both, {
         kind: "category",
-        shortcode: "CAT-CHLD",
+        shortcode: child,
         narrowedFromParent: true,
       }),
     ).toEqual({
       spendingCategoryParent: undefined,
-      spendingCategory: "CAT-CHLD",
+      spendingCategory: child,
     });
 
     expect(
       resolveDrillFiltersForCategoryScope(both, {
         kind: "category",
-        shortcode: "CAT-PRNT",
+        shortcode: parent,
         narrowedFromParent: false,
       }),
     ).toEqual({
-      spendingCategoryParent: "CAT-PRNT",
+      spendingCategoryParent: parent,
       spendingCategory: undefined,
     });
 
