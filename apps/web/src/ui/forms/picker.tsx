@@ -2075,10 +2075,10 @@ function SegmentedPicker<TId extends string>({
       aria-invalid={ariaInvalid || undefined}
       className={cn(
         "w-fit",
-        ariaInvalid && "rounded-control ring-1 ring-destructive",
+        ariaInvalid && "rounded-full ring-1 ring-destructive",
         className,
       )}
-      variant="outline"
+      variant="pill"
       size="sm"
       value={value ? [value.id] : []}
       disabled={disabled}

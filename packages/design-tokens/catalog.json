@@ -62,7 +62,7 @@
     },
     {
       "id": "attention",
-      "label": "Attention = Citron",
+      "label": "Attention = Persimmon",
       "rule": "Needs You badges and live counts only.",
       "names": ["signal", "signal-ink"]
     },
@@ -109,7 +109,7 @@
     {
       "id": "categories",
       "label": "Categories",
-      "rule": "Chart series and category tints, in order.",
+      "rule": "Text-safe category inks and tints (4.5:1 AA).",
       "names": [
         "category-1",
         "category-2",
@@ -120,38 +120,51 @@
         "category-7",
         "category-8"
       ]
+    },
+    {
+      "id": "series",
+      "label": "Data-ink series",
+      "rule": "Rich Orchard graphical fills for bars, donuts, waffles, and dots (3:1 non-text AA).",
+      "names": [
+        "series-1",
+        "series-2",
+        "series-3",
+        "series-4",
+        "series-5",
+        "series-6"
+      ]
     }
   ],
   "radii": [
     {
       "name": "tray",
       "token": "radius-tray",
-      "value": "10px",
-      "px": 10
+      "value": "14px",
+      "px": 14
     },
     {
       "name": "sheet",
       "token": "radius-sheet",
-      "value": "10px",
-      "px": 10
+      "value": "14px",
+      "px": 14
     },
     {
       "name": "well",
       "token": "radius-well",
-      "value": "6px",
-      "px": 6
+      "value": "8px",
+      "px": 8
     },
     {
       "name": "control",
       "token": "radius-control",
-      "value": "6px",
-      "px": 6
+      "value": "8px",
+      "px": 8
     },
     {
       "name": "panel",
       "token": "radius-panel",
-      "value": "10px",
-      "px": 10
+      "value": "14px",
+      "px": 14
     },
     {
       "name": "chip",

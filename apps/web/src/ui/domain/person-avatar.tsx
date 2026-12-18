@@ -4,16 +4,16 @@ import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-/** Literal classes so Tailwind emits every category surface. */
+/** Rich Orchard radial gradient orbs so avatars carry tactile color without harsh borders. */
 const AVATAR_TONES = [
-  "bg-category-1",
-  "bg-category-2",
-  "bg-category-3",
-  "bg-category-4",
-  "bg-category-5",
-  "bg-category-6",
-  "bg-category-7",
-  "bg-category-8",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-1)_68%,white),var(--brand-series-1)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-2)_68%,white),var(--brand-series-2)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-3)_68%,white),var(--brand-series-3)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-4)_68%,white),var(--brand-series-4)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-5)_68%,white),var(--brand-series-5)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-6)_68%,white),var(--brand-series-6)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-domain-pantry)_68%,white),var(--brand-domain-pantry)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-slate)_68%,white),var(--brand-slate)_76%)] text-primary-foreground",
 ] as const;
 
 /**
@@ -98,7 +98,7 @@ export function PersonAvatar({
         aria-hidden
         data-person-avatar={avatarToneIndex(id) + 1}
         className={cn(
-          "rounded-full leading-none font-semibold tracking-tight text-primary-foreground",
+          "rounded-full leading-none font-semibold tracking-tight shadow-sheet",
           PERSON_AVATAR_TEXT[size],
           AVATAR_TONES[avatarToneIndex(id)],
         )}
