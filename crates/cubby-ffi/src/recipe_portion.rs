@@ -46,7 +46,7 @@ pub fn recipe_portion_factor(
     let yields: Vec<WAmount> = yields.into_iter().map(Into::into).collect();
     let (primary, equivalents) = yields
         .split_first()
-        .map_or((None, &[][..]), |(first, rest)| (Some(first), rest));
+        .map_or_default(|(first, rest)| (Some(first), rest));
     let (lower, upper) = recipebridge::recipe_factor(
         &amount.into(),
         &yield_basis,

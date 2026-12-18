@@ -436,8 +436,9 @@ mod tests {
     #[test]
     fn progressive_jpeg_near_pixel_ceiling_is_refused_before_decoding() {
         let bytes = include_bytes!("../fixtures/progressive-large-synthetic.jpg");
-        assert!(
-            matches!(prepare_model_image(bytes, true), Err(reason) if reason.contains("JPEG working"))
+        std::assert_matches!(
+            prepare_model_image(bytes, true),
+            Err(reason) if reason.contains("JPEG working")
         );
     }
 

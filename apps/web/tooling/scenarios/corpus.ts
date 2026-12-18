@@ -1267,16 +1267,19 @@ async function seedConnectedHousehold(
   await create("wishlistItem", {
     productId: clothing[0]!.id,
     ledgerPartyId: memberCode,
+    tags: ["outerwear", "fall"],
     note: "Medium, olive colorway for fall.",
   });
   await create("wishlistItem", {
     productId: clothing[1]!.id,
     ledgerPartyId: otherMemberCode,
+    tags: ["outerwear", "gift"],
     note: "Birthday idea — check waterproof lining.",
   });
   await create("wishlistItem", {
     productId: clothing[2]!.id,
     ledgerPartyId: memberCode,
+    tags: ["sale"],
     note: "Picked up during the weekend sale.",
     boughtAt: householdDateTime(day(-5), 14 * 60),
   });

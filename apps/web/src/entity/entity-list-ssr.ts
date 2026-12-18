@@ -18,7 +18,7 @@ import {
 } from "./entity-list/list-read-demand";
 import type { ListSearch } from "./entity-list/list-slot-types";
 import { resolveListView } from "./entity-list/resolve-list-view";
-import { getEntityFilters } from "./filter-specs";
+import { getEntityFilterCores } from "./filter-specs-core";
 import {
   decodeFilters,
   encodeFilters,
@@ -59,7 +59,7 @@ function resolveOpeningSearchAndFilterIds(
   if (initial.length === 0) {
     if (!hasSearchEntries) return { openingSearch: search, filterIds: [] };
     const decoded = decodeFilters(
-      getEntityFilters(queryClient, entity),
+      getEntityFilterCores(queryClient, entity),
       search,
     );
     return {
@@ -67,7 +67,7 @@ function resolveOpeningSearchAndFilterIds(
       filterIds: decoded.map(({ id }) => id),
     };
   }
-  const specs = getEntityFilters(queryClient, entity);
+  const specs = getEntityFilterCores(queryClient, entity);
   const decoded = hasSearchEntries ? decodeFilters(specs, search) : [];
   if (resolveOpeningFilters(decoded, search, initial) !== initial) {
     return {

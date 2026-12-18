@@ -18,8 +18,14 @@ export async function browserPlugins() {
     plugins: () => [react(), tailwindcss()],
     provider: playwright,
     // Prebundle the same glyphs as the generator without rereading its output.
-    iconDependencies: Object.values(icons.ICONS).flatMap((spec: IconSpec) =>
-      spec.phosphor ? [`@phosphor-icons/react/dist/csr/${spec.phosphor}`] : [],
-    ),
+    iconDependencies: [
+      ...new Set(
+        Object.values(icons.ICONS).flatMap((spec: IconSpec) =>
+          spec.phosphor
+            ? [`@phosphor-icons/react/dist/csr/${spec.phosphor}`]
+            : [],
+        ),
+      ),
+    ],
   };
 }

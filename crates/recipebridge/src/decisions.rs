@@ -590,7 +590,6 @@ pub fn resolve_recipe_decisions(
     let mut sub_recipe_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut visited = std::collections::HashSet::new();
 
-    #[allow(clippy::too_many_arguments)]
     fn walk(
         recipe_id: &str,
         prefix: &str,
@@ -606,6 +605,9 @@ pub fn resolve_recipe_decisions(
         if !visited.insert(recipe_id.to_owned()) {
             return;
         }
+        let mut visited = std::mem::DropGuard::new(visited, |v| {
+            v.remove(recipe_id);
+        });
         for line in &recipe.lines {
             let line_path = if prefix.is_empty() {
                 line.id.clone()
@@ -662,13 +664,12 @@ pub fn resolve_recipe_decisions(
                     &line_path,
                     recipes,
                     decisions,
-                    visited,
+                    &mut visited,
                     entries,
                     sub_recipe_paths,
                 );
             }
         }
-        visited.remove(recipe_id);
     }
 
     walk(

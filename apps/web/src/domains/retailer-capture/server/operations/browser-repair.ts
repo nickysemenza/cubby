@@ -76,11 +76,6 @@ import {
   type ShipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
 import {
-  FAST_VISION_DECISION_MODEL,
-  VISION_DECISION_MODEL,
-  type SupportedDecisionModel,
-} from "@cubby/schemas/values/ai/models";
-import {
   isDeniedBrowserHost,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
@@ -232,6 +227,7 @@ import {
 } from "./browser-command-lifecycle";
 import type { ActiveGrant } from "./capture-endpoint";
 import { findProductMatch } from "./context-lookup";
+import { coverChoice, coverChoices } from "./cover-choice";
 
 export {
   enqueueBrowserCommand,
@@ -1953,13 +1949,6 @@ export async function loadSavedOrderContext(
 
 // ---- Clef visual verification for staged cover images --------------------
 
-const STAGED_IMAGE_VERDICTS = [
-  "product_photo",
-  "wrong_product",
-  "logo_or_banner",
-  "unusable",
-] as const;
-
 const CLEF_MAX_BYTES = 4 * 1024 * 1024;
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -2000,7 +1989,7 @@ async function classifyStagedImageWithClef(options: {
     subject: `Expected product: ${options.expectedProduct}`,
     rules:
       "Classify the attached image for use as a catalog cover photo for the expected product. Choose `product_photo` ONLY when the image clearly depicts the expected product itself. Choose `wrong_product` if it shows a different product. Choose `logo_or_banner` if it is a store logo, icon, promo graphic, shipping badge, or UI banner. Choose `unusable` if it is blurry, blank, placeholder, error graphic, or text-only.",
-    choices: STAGED_IMAGE_VERDICTS,
+    choices: coverChoices,
   };
   const images = [
     { content_type: clefMime, base64: bytesToBase64(options.bytes) },
@@ -2013,50 +2002,16 @@ async function classifyStagedImageWithClef(options: {
     beforePaidRequest: () =>
       assertCoordinatorSend(options.db, options.runId, "paid"),
   };
-  const models: readonly SupportedDecisionModel[] = [
-    FAST_VISION_DECISION_MODEL,
-    VISION_DECISION_MODEL,
-  ];
-
-  for (const model of models) {
-    try {
-      const result = await runDecisionChoice({
-        feature: BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
-        ...prompt,
-        images,
-        decisionModel: model,
-        usage,
-      });
-      const verdict =
-        result.selectedIndex !== null
-          ? (STAGED_IMAGE_VERDICTS[result.selectedIndex] ?? "unusable")
-          : "unusable";
-      const confidence =
-        result.selectedIndex !== null ? result.probability : null;
-      if (
-        model === FAST_VISION_DECISION_MODEL &&
-        confidence !== null &&
-        confidence < 0.65
-      ) {
-        continue;
-      }
-      return {
-        stagedMediaKey: options.stagedMediaKey,
-        verdict,
-        confidence,
-        model,
-      };
-    } catch {
-      // SILENT: fall through to full Clef if clef-flash fails transiently.
-    }
-  }
-
-  return {
-    stagedMediaKey: options.stagedMediaKey,
-    verdict: "unusable",
-    confidence: null,
-    model: VISION_DECISION_MODEL,
-  };
+  const choice = await coverChoice((model) =>
+    runDecisionChoice({
+      feature: BROWSER_STAGED_IMAGE_VERIFY_FEATURE,
+      ...prompt,
+      images,
+      decisionModel: model,
+      usage,
+    }),
+  );
+  return { stagedMediaKey: options.stagedMediaKey, ...choice };
 }
 
 async function classifyStagedImageCached(args: {
@@ -4719,7 +4674,7 @@ async function validateMissingOrderFindings(
     ) {
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        `Finding ${finding.id} must match the observed order ID and detail URL. A date requires a labeled ISO order date on that detail page.`,
+        `Finding ${finding.id} must match the observed order ID and detail URL. If you include a date, match the labeled order date on that detail page (ISO or full English month) or its Order JSON-LD.`,
       );
     }
   }

@@ -490,6 +490,14 @@ export async function readOrderSettlement(
             ),
           ]).size
         : 0;
+    const waitingForEvidence =
+      !saved &&
+      !needsDecision &&
+      relatedOutcomes.some(
+        (row) =>
+          row.status === "waiting" &&
+          row.gaps.some((gap) => gap.kind === "evidence"),
+      );
     return {
       stableOrderId: prepared.stableOrderId,
       outcome: acceptedReplay
@@ -502,7 +510,9 @@ export async function readOrderSettlement(
                 !changedSubjects.has(key)
               ? "replayed"
               : "updated"
-          : "conflict",
+          : waitingForEvidence
+            ? "waiting"
+            : "conflict",
       purchaseId: saved?.shortcode ?? null,
       findingCount: gapCount,
     };

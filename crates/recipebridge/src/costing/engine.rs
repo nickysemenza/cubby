@@ -1577,7 +1577,7 @@ impl<'a> Engine<'a> {
     fn own_trio(
         &self,
         p: &Planned<'_, 'a>,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         taint: &mut bool,
         decisions: &WRecipeDecisions,
     ) -> TrioWithMissing {
@@ -1700,7 +1700,7 @@ impl<'a> Engine<'a> {
         &self,
         sub_id: &str,
         allow_batch_without_yield: bool,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         taint: &mut bool,
         line_path: &str,
         decisions: &WRecipeDecisions,
@@ -1729,11 +1729,19 @@ impl<'a> Engine<'a> {
         let totals = match cached {
             Some(t) => t,
             None => {
-                let mut v = visited.clone();
-                v.insert(sub_id.to_string());
+                visited.insert(sub_id.to_string());
+                let mut visited = std::mem::DropGuard::new(visited, |v| {
+                    v.remove(sub_id);
+                });
                 let mut sub_taint = false;
-                let out =
-                    self.cost_recipe_inner(sub, &v, false, &mut sub_taint, line_path, decisions);
+                let out = self.cost_recipe_inner(
+                    sub,
+                    &mut visited,
+                    false,
+                    &mut sub_taint,
+                    line_path,
+                    decisions,
+                );
                 let price_has_known = matches!(
                     out.estimates.cost,
                     WMeasureEstimate::Complete { .. } | WMeasureEstimate::Partial { .. }
@@ -1787,8 +1795,7 @@ impl<'a> Engine<'a> {
                     .map(|n| {
                         let mut alternatives = coverage
                             .get(n.code.as_str())
-                            .map(|coverage| coverage.alternatives())
-                            .unwrap_or_default();
+                            .map_or_default(|coverage| coverage.alternatives());
                         alternatives.mean =
                             contributed_mean(n.value, n.upper_value, alternatives.mean);
                         NutrientVal {
@@ -1917,7 +1924,7 @@ impl<'a> Engine<'a> {
         &self,
         p: &Planned<'_, 'a>,
         basis_grams: f64,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         taint: &mut bool,
         decisions: &WRecipeDecisions,
     ) -> (Trio, Option<Trio>, WRowMissing, HashSet<String>) {
@@ -1997,18 +2004,13 @@ impl<'a> Engine<'a> {
                 })
             }),
             unresolved_alternatives: nutrition_source
-                .map(|trio| trio.unresolved_alternatives.clone())
-                .unwrap_or_default(),
+                .map_or_default(|trio| trio.unresolved_alternatives.clone()),
             energy_density: nutrition_source.and_then(|trio| trio.energy_density),
-            supplements: nutrition_source
-                .map(|trio| trio.supplements.clone())
-                .unwrap_or_default(),
+            supplements: nutrition_source.map_or_default(|trio| trio.supplements.clone()),
             inferred_nutrient_codes: nutrition_source
-                .map(|trio| trio.inferred_nutrient_codes.clone())
-                .unwrap_or_default(),
+                .map_or_default(|trio| trio.inferred_nutrient_codes.clone()),
             opted_out_nutrient_codes: nutrition_source
-                .map(|trio| trio.opted_out_nutrient_codes.clone())
-                .unwrap_or_default(),
+                .map_or_default(|trio| trio.opted_out_nutrient_codes.clone()),
             price: amount_for(plan.cost, |t| &t.price),
             gram: amount_for(plan.weight, |t| &t.gram),
             nutrients: nutrients_for(plan.nutrients),
@@ -2018,11 +2020,10 @@ impl<'a> Engine<'a> {
             trio.opted_out_nutrient_codes
                 .extend(self.line_ctx(p).opted_out_nutrient_codes.iter().cloned());
         }
-        let own_missing = own.as_ref().map(|o| o.missing).unwrap_or_default();
+        let own_missing = own.as_ref().map_or_default(|o| o.missing);
         let own_missing_nutrient_codes = own
             .as_ref()
-            .map(|o| o.missing_nutrient_codes.clone())
-            .unwrap_or_default();
+            .map_or_default(|o| o.missing_nutrient_codes.clone());
         let uses_own = |source: ComponentSource| {
             matches!(
                 source,
@@ -2059,8 +2060,8 @@ impl<'a> Engine<'a> {
         decisions: &WRecipeDecisions,
     ) -> WRecipeCosting {
         let mut taint = false;
-        let visited = HashSet::from([recipe.id.clone()]);
-        self.cost_recipe_inner(recipe, &visited, explain, &mut taint, "", decisions)
+        let mut visited = HashSet::from([recipe.id.clone()]);
+        self.cost_recipe_inner(recipe, &mut visited, explain, &mut taint, "", decisions)
     }
 
     /// `cost_recipe` with cycle-taint propagation (`taint` flips to true when
@@ -2068,7 +2069,7 @@ impl<'a> Engine<'a> {
     fn cost_recipe_inner(
         &self,
         recipe: &WCostingRecipe,
-        visited: &HashSet<String>,
+        visited: &mut HashSet<String>,
         explain: bool,
         taint: &mut bool,
         path_prefix: &str,
@@ -2498,6 +2499,8 @@ pub(crate) fn resolve_mapped_food(
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
     use crate::WCostingIngredient;
 
@@ -2789,8 +2792,7 @@ mod tests {
             .nutrients
             .iter()
             .find(|n| n.code == "208")
-            .map(|n| n.value)
-            .unwrap_or(0.0);
+            .map_or_default(|n| n.value);
         assert!(
             (kcal - 44.0).abs() < 1e-3,
             "110 g @ 40 kcal/100 g = 44 kcal, got {kcal}"
@@ -2973,13 +2975,13 @@ mod tests {
         let gram_res = engine.cost_recipe(engine.recipe("parent-gram").unwrap(), false);
         assert_eq!(gram_res.price, 0.0);
         assert!(gram_res.nutrients.is_empty());
-        assert!(matches!(
+        assert_matches!(
             gram_res.estimates.cost,
             WMeasureEstimate::Unavailable {
                 reason: WUnavailableReason::YieldMissing,
                 ..
             }
-        ));
+        );
         assert_eq!(gram_res.rows[0].warnings.len(), 1);
         assert_eq!(
             gram_res.rows[0].warnings[0].code,
@@ -3025,10 +3027,10 @@ mod tests {
         let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
         // Oil basis is 400 g (chicken section), not 700 g (whole recipe): 400 * 0.15 = 60 g.
         assert_eq!(result.rows[1].basis_grams, Some(400.0));
-        match &result.rows[1].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 60.0).abs() < 1e-3),
-            other => panic!("expected oil grams ok, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[1].gram,
+            WMeasureResult::Ok(m) if (m.value - 60.0).abs() < 1e-3
+        );
     }
 
     #[test]
@@ -3139,42 +3141,40 @@ mod tests {
         let result = engine.cost_recipe(engine.recipe("root").unwrap(), true);
 
         // Row 0: 230 g cooked at 2.3x -> 100 g dry -> $0.50, 358 kcal, 230 g cooked weight, no mismatch warning
-        match &result.rows[0].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 230.0).abs() < 1e-3),
-            other => panic!("expected cooked grams ok, got {other:?}"),
-        }
-        match &result.rows[0].price {
-            WMeasureResult::Ok(m) => assert!((m.value - 0.50).abs() < 1e-3),
-            other => panic!("expected source price ok, got {other:?}"),
-        }
-        match &result.rows[0].nutrients {
-            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 358.0).abs() < 0.5),
-            other => panic!("expected conserved kcal ok, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[0].gram,
+            WMeasureResult::Ok(m) if (m.value - 230.0).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.rows[0].price,
+            WMeasureResult::Ok(m) if (m.value - 0.50).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.rows[0].nutrients,
+            WNutrientsResult::Ok(n) if (n.entries[0].value - 358.0).abs() < 0.5
+        );
         assert!(result.rows[0].warnings.is_empty());
         assert!(result.rows[0].paths.is_some());
 
         // Row 1: 1 cup on cooked-rice-no-cup MUST NOT borrow dry-rice's 200 g/cup density.
-        assert!(matches!(result.rows[1].gram, WMeasureResult::Err(_)));
-        assert!(matches!(result.rows[1].price, WMeasureResult::Err(_)));
-        assert!(matches!(result.rows[1].nutrients, WNutrientsResult::Err(_)));
+        assert_matches!(&result.rows[1].gram, WMeasureResult::Err(_));
+        assert_matches!(&result.rows[1].price, WMeasureResult::Err(_));
+        assert_matches!(&result.rows[1].nutrients, WNutrientsResult::Err(_));
 
         // Row 2: 1 cup on cooked-rice-with-cup uses 158 g cooked / 2.3 = 68.6957 g dry.
         let expected_raw_g = 158.0 / 2.3;
-        match &result.rows[2].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 158.0).abs() < 1e-2),
-            other => panic!("expected cooked cup grams ok, got {other:?}"),
-        }
-        match &result.rows[2].price {
-            WMeasureResult::Ok(m) => assert!((m.value - expected_raw_g * 0.005).abs() < 1e-3),
-            other => panic!("expected cooked cup price ok, got {other:?}"),
-        }
-        match &result.rows[2].nutrients {
-            WNutrientsResult::Ok(n) => {
-                assert!((n.entries[0].value - expected_raw_g * 3.58).abs() < 0.5)
-            }
-            other => panic!("expected cooked cup kcal ok, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[2].gram,
+            WMeasureResult::Ok(m) if (m.value - 158.0).abs() < 1e-2
+        );
+        assert_matches!(
+            &result.rows[2].price,
+            WMeasureResult::Ok(m) if (m.value - expected_raw_g * 0.005).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.rows[2].nutrients,
+            WNutrientsResult::Ok(n) if (n.entries[0].value - expected_raw_g * 3.58).abs() < 0.5
+        );
     }
 
     #[test]
@@ -3234,15 +3234,15 @@ mod tests {
         let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
 
         // 30 g cooked bacon / 0.30 = 100 g raw bacon -> $8 * (100 / 454) = $1.762
-        match &result.rows[0].price {
-            WMeasureResult::Ok(m) => assert!((m.value - (8.0 * 100.0 / 454.0)).abs() < 1e-2),
-            other => panic!("expected raw bacon cost ok, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[0].price,
+            WMeasureResult::Ok(m) if (m.value - (8.0 * 100.0 / 454.0)).abs() < 1e-2
+        );
         // Nutrition comes from cooked bacon override (30 g * 5.41 kcal/g = 162.3 kcal), NOT raw 417 kcal!
-        match &result.rows[0].nutrients {
-            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 162.3).abs() < 0.5),
-            other => panic!("expected override cooked kcal ok, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[0].nutrients,
+            WNutrientsResult::Ok(n) if (n.entries[0].value - 162.3).abs() < 0.5
+        );
         assert!(result.rows[0].warnings.is_empty());
     }
 
@@ -3297,24 +3297,24 @@ mod tests {
         let result = engine.cost_recipe(engine.recipe("root").unwrap(), false);
 
         // Row 0: 500 g purchased -> cost $5.00 (100%), weight 360 g (72%), kcal 720 (72%)
-        match &result.rows[0].price {
-            WMeasureResult::Ok(m) => assert!((m.value - 5.0).abs() < 1e-3),
-            other => panic!("expected full cost, got {other:?}"),
-        }
-        match &result.rows[0].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 360.0).abs() < 1e-2),
-            other => panic!("expected 72% weight, got {other:?}"),
-        }
-        match &result.rows[0].nutrients {
-            WNutrientsResult::Ok(n) => assert!((n.entries[0].value - 720.0).abs() < 0.5),
-            other => panic!("expected 72% kcal, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[0].price,
+            WMeasureResult::Ok(m) if (m.value - 5.0).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.rows[0].gram,
+            WMeasureResult::Ok(m) if (m.value - 360.0).abs() < 1e-2
+        );
+        assert_matches!(
+            &result.rows[0].nutrients,
+            WNutrientsResult::Ok(n) if (n.entries[0].value - 720.0).abs() < 0.5
+        );
 
         // Row 1: marinade section would default to 20%, but retained_fraction: 1.0 overrides to 100%
-        match &result.rows[1].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 100.0).abs() < 1e-2),
-            other => panic!("expected 100% marinade glaze weight, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[1].gram,
+            WMeasureResult::Ok(m) if (m.value - 100.0).abs() < 1e-2
+        );
 
         // Per-cook decision retained_fraction overrides the authored row retained_fraction
         let decisions: WRecipeDecisions = serde_json::from_value(serde_json::json!({
@@ -3323,10 +3323,10 @@ mod tests {
         .unwrap();
         let overridden =
             engine.cost_recipe_with_decisions(engine.recipe("root").unwrap(), false, &decisions);
-        match &overridden.rows[0].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 250.0).abs() < 1e-2),
-            other => panic!("expected decision 50% weight, got {other:?}"),
-        }
+        assert_matches!(
+            &overridden.rows[0].gram,
+            WMeasureResult::Ok(m) if (m.value - 250.0).abs() < 1e-2
+        );
     }
 
     #[test]
@@ -3383,10 +3383,10 @@ mod tests {
         let engine = Engine::new(&input);
         let base = engine.cost_recipe(engine.recipe("root").unwrap(), false);
         assert!(base.rows[1].excluded);
-        assert!(matches!(
+        assert_matches!(
             base.estimates.cost,
             WMeasureEstimate::Complete { lower, .. } if (lower - 1.0).abs() < 1e-3
-        ));
+        );
 
         let opt_in: WRecipeDecisions = serde_json::from_value(serde_json::json!({
             "r-opt": {"excluded": false}
@@ -3395,10 +3395,7 @@ mod tests {
         let included =
             engine.cost_recipe_with_decisions(engine.recipe("root").unwrap(), false, &opt_in);
         assert!(!included.rows[1].excluded);
-        assert!(matches!(
-            included.estimates.cost,
-            WMeasureEstimate::Partial { .. }
-        ));
+        assert_matches!(included.estimates.cost, WMeasureEstimate::Partial { .. });
     }
 
     #[test]
@@ -3465,14 +3462,14 @@ mod tests {
         let result = engine.cost_recipe(engine.recipe("parent").unwrap(), false);
         assert_eq!(result.rows[0].usage, IngredientUsage::Marinade);
         // Marinade retains 15% weight & kcal while charging 100% cost
-        match &result.rows[0].price {
-            WMeasureResult::Ok(m) => assert!((m.value - 2.5).abs() < 1e-3),
-            other => panic!("expected full marinade cost, got {other:?}"),
-        }
-        match &result.rows[0].gram {
-            WMeasureResult::Ok(m) => assert!((m.value - 7.5).abs() < 1e-2),
-            other => panic!("expected 15% marinade weight, got {other:?}"),
-        }
+        assert_matches!(
+            &result.rows[0].price,
+            WMeasureResult::Ok(m) if (m.value - 2.5).abs() < 1e-3
+        );
+        assert_matches!(
+            &result.rows[0].gram,
+            WMeasureResult::Ok(m) if (m.value - 7.5).abs() < 1e-2
+        );
         assert!(
             result.rows[1]
                 .warnings

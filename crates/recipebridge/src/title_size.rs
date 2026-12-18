@@ -95,7 +95,7 @@ static VESSEL_AFTER_SIZE_RE: LazyLock<Regex> = LazyLock::new(|| {
 const RECIPE_MEASURE_STEMS: &[&str] = &["c", "cup", "q", "tsp", "teaspoon", "tbsp", "tablespoon"];
 
 fn stem_of(alias: &str) -> &str {
-    alias.strip_suffix('s').unwrap_or(alias)
+    alias.trim_suffix('s')
 }
 
 fn is_bare_alias(alias: &str) -> bool {

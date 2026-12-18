@@ -44,6 +44,11 @@ export const entityCalendarKinds: EntityCalendarSourceKind[] = [
 ];
 export const calendarKinds = calendarSourceKind.options;
 
+export const calendarFilterKey = (
+  kind: EntityCalendarSourceKind,
+  key: string,
+) => `${kind}.${key}`;
+
 /** The Show filter over item kinds; its URL keys are `kinds` and
  * `kindsExclude`. Here, not beside the specs, so the route can read it eagerly. */
 export const CALENDAR_KINDS_FILTER = "kinds";

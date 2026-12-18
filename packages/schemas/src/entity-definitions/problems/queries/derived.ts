@@ -355,6 +355,37 @@ export const derivedProblemQueries = [
     },
   }),
   defineProblem({
+    key: "unappliedOrderCancellation",
+    problemClass: PROBLEM_CLASS.unappliedOrderCancellation,
+    executionLane: "fast",
+    continuation: {
+      kind: "none",
+      reason:
+        "Each result is an active Purchase sitting beside current whole-order cancellation evidence.",
+    },
+    freshness: { kind: "live" },
+    title: "Unapplied order cancellations",
+    description:
+      "Active Purchases sitting next to current whole-order cancellation evidence that was held or not yet applied.",
+    emptyMessage:
+      "No active Purchases have unapplied whole-order cancellations.",
+    source: {
+      kind: "derived",
+      diagnostic: "unapplied-order-cancellation",
+      grain: "group",
+      operations: [
+        {
+          label:
+            "Find active Purchases linked to or matching current whole-order cancellation observations",
+        },
+        {
+          label:
+            "Find active Purchases linked to current cancellation Emails not dismissed or resolved",
+        },
+      ],
+    },
+  }),
+  defineProblem({
     key: "cookbookSourceCoverageGaps",
     problemClass: PROBLEM_CLASS.cookbookSourceCoverageGaps,
     executionLane: "fast",

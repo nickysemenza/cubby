@@ -3,7 +3,7 @@ import {
   flattenCookbookRecipes,
 } from "@cubby/schemas/cookbook";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
-import { entityRefKey, type Entity } from "@cubby/schemas/entity";
+import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
 /**
  * Referential-liveness audit: finds every LIVE row whose foreign key points at
  * a SOFT-DELETED target, for every incoming edge whose `liveness` rule in
@@ -83,11 +83,14 @@ import {
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import {
   problemDetectors,
   type ProblemItem,
 } from "@cubby/schemas/problems-raw-read";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
+import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
+import { NORMALIZED_ORDER_ID_SQL } from "@cubby/schemas/purchase-order-identity";
 import {
   shipmentEventKind,
   shipmentTimeBasis,
@@ -1036,6 +1039,352 @@ export async function findCancellationConservationViolations(
       expenseIds,
       netCents,
       netQuantity,
+      description,
+    });
+  });
+}
+
+type UnappliedOrderCancellationRow = {
+  purchaseId: string;
+  vendorId: string;
+  vendorName: string;
+  orderId: string | null;
+  statedTotalMinor: string | number | null;
+  netVendorCents: string | number;
+  evidenceKind: "observation" | "email_link";
+  emailId: string | null;
+  observationId: string | null;
+};
+
+/**
+ * Surfaces live active Purchases sitting beside current whole-order cancellation
+ * evidence (either a current `sourceEvent = 'cancelled'` SourceOrderObservation
+ * or a current linked `event = 'cancelled'` OrderMailEvent) that has not been
+ * applied and has not been dismissed or resolved in `DecisionCurrentState`.
+ */
+export async function findUnappliedOrderCancellations(
+  db: Database,
+): Promise<ProblemItem<"unappliedOrderCancellation">[]> {
+  const { emailLinkDecisionsForPurchasesSql, acceptedOrdersBoundToSql } =
+    await loadIntegrityProblemHooks();
+  const vendorRole = expenseEconomicRoleSchema.enum.vendor;
+  const cancelledDisposition = purchaseLifecycleDisposition.enum.cancelled;
+  const cancelledMailEvent = mailEvent.enum.cancelled;
+  const emailSubjectType = entitySchema.enum.email;
+  const evidenceKinds =
+    problemDetectors.unappliedOrderCancellation.item.shape.evidenceKind.enum;
+  const partialCancellationScope = "partial";
+  const browserHoldReason =
+    importExtractionReviewReason.enum.browser_review_hold;
+  const normalizedOrderIdExpr = (expr: SQL) =>
+    sql`${sql.raw(NORMALIZED_ORDER_ID_SQL[0])}${expr}${sql.raw(NORMALIZED_ORDER_ID_SQL[1])}`;
+
+  const result = await getDb(db).execute<UnappliedOrderCancellationRow>(sql`
+    WITH raw_obs_candidates AS (
+      SELECT
+        p.id AS "purchaseUuid",
+        p.shortcode AS "purchaseShortcode",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        p."orderId",
+        p."statedTotalMinor",
+        ${evidenceKinds.observation}::text AS "evidenceKind",
+        obs."emailId" AS "emailUuid",
+        em.shortcode AS "emailShortcode",
+        obs.id::text AS "observationId",
+        obs."createdAt" AS "evidenceAt",
+        obs.extraction AS "obsExtraction"
+      FROM "SourceOrderObservation" obs
+      JOIN "Purchase" p
+        ON ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${cancelledDisposition}
+        AND (
+          obs."purchaseId" = p.id
+          OR (
+            obs."purchaseId" IS NULL
+            AND obs."vendorId" = p."vendorId"
+            AND p."orderId" IS NOT NULL
+            AND ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)} <> ''
+            AND ${normalizedOrderIdExpr(sql`p."orderId"`)} = ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)}
+          )
+        )
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      LEFT JOIN "Email" em ON em.id = obs."emailId" AND ${notDeleted("em")}
+      WHERE obs.extraction->'candidate'->>'sourceEvent' = ${cancelledMailEvent}
+        AND NOT (obs.extraction ? 'browserReviewHold')
+        AND coalesce(obs.extraction->>'reason', '') <> ${browserHoldReason}
+        AND (
+          obs."ledgerPartyId" IS NULL
+          OR (
+            (
+              p."purchaserOverrideId" IS NULL
+              OR p."purchaserOverrideId" = obs."ledgerPartyId"
+            )
+            AND (
+              va."ledgerPartyId" IS NULL
+              OR va."ledgerPartyId" = obs."ledgerPartyId"
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ${acceptedOrdersBoundToSql((purchaseId) => sql`${purchaseId} = p.id`)} bound_o2
+              WHERE bound_o2.id <> obs.id
+                AND bound_o2."ledgerPartyId" IS NOT NULL
+                AND bound_o2."ledgerPartyId" <> obs."ledgerPartyId"
+            )
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "SourceOrderObservation" newer
+          WHERE newer."sourceKind" = obs."sourceKind"
+            AND newer."sourceExternalKey" = obs."sourceExternalKey"
+            AND obs."sourceExternalKey" <> ''
+            AND newer.id <> obs.id
+            AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "DecisionCurrentState" d
+          WHERE (
+            d.channel = ${decisionChannel.enum.assignment}
+            AND d.field LIKE 'source-head:%'
+            AND d.kind = ${decisionKind.enum.set}
+            AND jsonb_exists(d.value->'supersedes', obs.id::text)
+          ) OR (
+            d.subject = 'sourceOrderObservation:' || obs.id::text
+            AND d.channel = ${decisionChannel.enum.rejection}
+            AND d.kind = ${decisionKind.enum.reject}
+          )
+        )
+        AND (
+          em."orderMailId" IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM "OrderMailEvent" ome
+            WHERE ome."orderMailId" = em."orderMailId"
+              AND ome.event = ${cancelledMailEvent}
+              AND (
+                ome."supersededAt" IS NOT NULL
+                OR coalesce(ome.payload->>'cancellationScope', '') = ${partialCancellationScope}
+              )
+          )
+        )
+    ),
+    obs_email_purchase_ids AS MATERIALIZED (
+      SELECT DISTINCT "purchaseUuid" AS id
+      FROM raw_obs_candidates
+      WHERE "emailUuid" IS NOT NULL
+    ),
+    obs_candidates AS (
+      SELECT roc.*
+      FROM raw_obs_candidates roc
+      WHERE roc."emailUuid" IS NULL
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT id FROM obs_email_purchase_ids`)} d
+          WHERE d."purchaseId" = roc."purchaseUuid"
+            AND d."emailId" = roc."emailUuid"
+            AND (d.active = false OR d.decision <> ${emailPurchaseLinkState.enum.linked})
+        )
+    ),
+    mail_purchase_ids AS MATERIALIZED (
+      SELECT DISTINCT p.id
+      FROM "OrderMailEvent" ome
+      JOIN "DecisionCurrentState" d
+        ON d.channel = ${decisionChannel.enum.assignment}
+        AND d."subjectType" = ${emailSubjectType}
+        AND d.field LIKE 'link:%'
+        AND d.value->>'eventId' = ome.id::text
+        AND d.kind = ${decisionKind.enum.set}
+      LEFT JOIN "Entity" target ON target.id = split_part(d.field, ':', 2)::uuid
+      JOIN "Purchase" p
+        ON p.id = coalesce(target."mergedIntoId", target.id, split_part(d.field, ':', 2)::uuid)
+        AND ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${cancelledDisposition}
+      WHERE ome.event = ${cancelledMailEvent}
+        AND ome."supersededAt" IS NULL
+        AND coalesce(ome.payload->>'cancellationScope', '') <> ${partialCancellationScope}
+    ),
+    mail_candidates AS (
+      SELECT
+        p.id AS "purchaseUuid",
+        p.shortcode AS "purchaseShortcode",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        p."orderId",
+        p."statedTotalMinor",
+        ${evidenceKinds.email_link}::text AS "evidenceKind",
+        em.id AS "emailUuid",
+        em.shortcode AS "emailShortcode",
+        NULL::text AS "observationId",
+        coalesce(d."updatedAt", ome."createdAt") AS "evidenceAt",
+        NULL::jsonb AS "obsExtraction"
+      FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT id FROM mail_purchase_ids`)} d
+      JOIN "Purchase" p
+        ON p.id = d."purchaseId"
+        AND ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${cancelledDisposition}
+      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      JOIN "OrderMailEvent" ome ON ome.id = d."eventId"
+      JOIN "Email" em ON em.id = d."emailId" AND ${notDeleted("em")}
+      WHERE d.active = true
+        AND d.decision = ${emailPurchaseLinkState.enum.linked}
+        AND ome.event = ${cancelledMailEvent}
+        AND ome."supersededAt" IS NULL
+        AND coalesce(ome.payload->>'cancellationScope', '') <> ${partialCancellationScope}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "SourceOrderObservation" obs
+          WHERE obs."emailId" = em.id
+            AND obs.extraction->'candidate'->>'sourceEvent' = ${cancelledMailEvent}
+            AND (
+              obs."purchaseId" = p.id
+              OR (
+                obs."purchaseId" IS NULL
+                AND obs."vendorId" = p."vendorId"
+                AND p."orderId" IS NOT NULL
+                AND ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)} = ${normalizedOrderIdExpr(sql`p."orderId"`)}
+              )
+            )
+            AND (
+              EXISTS (
+                SELECT 1 FROM "SourceOrderObservation" newer
+                WHERE newer."sourceKind" = obs."sourceKind"
+                  AND newer."sourceExternalKey" = obs."sourceExternalKey"
+                  AND obs."sourceExternalKey" <> ''
+                  AND newer.id <> obs.id
+                  AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
+              )
+              OR EXISTS (
+                SELECT 1 FROM "DecisionCurrentState" sd
+                WHERE (
+                  sd.channel = ${decisionChannel.enum.assignment}
+                  AND sd.field LIKE 'source-head:%'
+                  AND sd.kind = ${decisionKind.enum.set}
+                  AND jsonb_exists(sd.value->'supersedes', obs.id::text)
+                ) OR (
+                  sd.subject = 'sourceOrderObservation:' || obs.id::text
+                  AND sd.channel = ${decisionChannel.enum.rejection}
+                  AND sd.kind = ${decisionKind.enum.reject}
+                )
+              )
+            )
+        )
+    ),
+    combined AS (
+      SELECT * FROM obs_candidates
+      UNION ALL
+      SELECT * FROM mail_candidates
+    ),
+    with_spend AS (
+      SELECT
+        c.*,
+        coalesce(sp."netVendorCents", 0)::bigint AS "netVendorCents",
+        coalesce(sp."origVendorCents", 0)::bigint AS "origVendorCents"
+      FROM combined c
+      LEFT JOIN LATERAL (
+        SELECT
+          sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole} AND NOT e.future) AS "netVendorCents",
+          sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole} AND NOT e.future AND e."offsetsExpenseId" IS NULL) AS "origVendorCents"
+        FROM "Expense" e
+        WHERE e."purchaseId" = c."purchaseUuid"
+          AND ${notDeleted("e")}
+      ) sp ON true
+      WHERE c."evidenceKind" <> ${evidenceKinds.observation}
+        OR NOT (
+          jsonb_typeof(c."obsExtraction"->'candidate'->'lines') = 'array'
+          AND jsonb_array_length(c."obsExtraction"->'candidate'->'lines') > 0
+          AND c."obsExtraction"->'candidate'->>'printedGrandTotal' ~ '^-?[0-9]+(\.[0-9]+)?$'
+          AND round((c."obsExtraction"->'candidate'->>'printedGrandTotal')::numeric * 100)::bigint <> coalesce(sp."origVendorCents", 0)::bigint
+        )
+    ),
+    undismissed AS (
+      SELECT ws.*
+      FROM with_spend ws
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "DecisionCurrentState" d
+        WHERE d.subject = 'purchase:' || ws."purchaseUuid"::text
+          AND (
+            (
+              d.channel = ${decisionChannel.enum.assignment}
+              AND d.slot = 'lifecycleDisposition'
+              AND d.kind = ${decisionKind.enum.set}
+              AND d.value = '"active"'::jsonb
+            )
+            OR (
+              d.channel = ${decisionChannel.enum.assignment}
+              AND d.slot = 'unappliedOrderCancellation'
+              AND d.kind IN (${decisionKind.enum.set}, ${decisionKind.enum.none})
+              AND (
+                coalesce(d.value->>'resolution', '') <> 'restored_by_posted_charge'
+                OR (
+                  ws."observationId" IS NOT NULL
+                  AND jsonb_exists(
+                    coalesce(d.value->'resolvedObservationIds', '[]'::jsonb),
+                    ws."observationId"
+                  )
+                )
+                OR (
+                  ws."emailUuid" IS NOT NULL
+                  AND jsonb_exists(
+                    coalesce(d.value->'resolvedEmailIds', '[]'::jsonb),
+                    ws."emailUuid"::text
+                  )
+                )
+              )
+            )
+            OR (
+              d.channel = ${decisionChannel.enum.veto}
+              AND d.field = 'lifecycleDisposition'
+              AND d.kind = ${decisionKind.enum.veto}
+            )
+            OR (
+              d.channel = ${decisionChannel.enum.rejection}
+              AND d.kind = ${decisionKind.enum.reject}
+            )
+          )
+      )
+    )
+    SELECT DISTINCT ON ("purchaseUuid")
+      "purchaseShortcode" AS "purchaseId",
+      "vendorShortcode" AS "vendorId",
+      "vendorName",
+      "orderId",
+      "statedTotalMinor",
+      "netVendorCents",
+      "evidenceKind",
+      "emailShortcode" AS "emailId",
+      "observationId"
+    FROM undismissed
+    ORDER BY
+      "purchaseUuid",
+      (CASE WHEN "evidenceKind" = ${evidenceKinds.observation} THEN 0 ELSE 1 END),
+      "evidenceAt" DESC
+    LIMIT ${ROW_CAP}
+  `);
+
+  return result.rows.map((row) => {
+    const purchaseId = parseShortcodeFor("purchase", row.purchaseId);
+    const vendorId = parseShortcodeFor("vendor", row.vendorId);
+    const emailId = row.emailId
+      ? parseShortcodeFor("email", row.emailId)
+      : null;
+    const statedTotalMinor =
+      row.statedTotalMinor === null ? null : Number(row.statedTotalMinor);
+    const netVendorCents = Number(row.netVendorCents);
+    const orderLabel = row.orderId ? ` (order ${row.orderId})` : "";
+    const sourceLabel = emailId
+      ? `cancellation email ${emailId}`
+      : "a whole-order cancellation observation";
+    const description = `Active ${row.vendorName} Purchase ${purchaseId}${orderLabel} sits next to unapplied ${sourceLabel} (${netVendorCents}¢ net vendor spend).`;
+    return problemDetectors.unappliedOrderCancellation.item.parse({
+      purchaseId,
+      vendorId,
+      vendorName: row.vendorName,
+      orderId: row.orderId,
+      statedTotalMinor,
+      netVendorCents,
+      evidenceKind: row.evidenceKind,
+      emailId,
+      observationId: row.observationId,
       description,
     });
   });

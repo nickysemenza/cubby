@@ -9,6 +9,7 @@ import {
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldAssignmentActions } from "@cubby/schemas/field-envelope-presentation";
+import { tagFilterEntity } from "@cubby/schemas/filter-options";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { flexRender } from "@tanstack/react-table";
 import { type ReactNode } from "react";
@@ -302,6 +303,9 @@ function cohortFilterAction<TRecord extends object>(
     case "enum":
       return linkTo(value.raw, value.label);
     case "list":
+      if (field.key === "tags" && tagFilterEntity.safeParse(entity).success) {
+        return undefined;
+      }
       return value.raw.length > 0 ? (
         <span className="flex flex-wrap">
           {value.raw.map((item) => linkTo(item, item))}

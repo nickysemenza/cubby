@@ -423,7 +423,7 @@ fn json_ld_order_numbers(node: &Value, found: &mut Vec<String>, depth: usize) {
                         _ => continue,
                     };
                     let trimmed = js::trim(&text);
-                    let id = trimmed.strip_prefix('#').unwrap_or(trimmed);
+                    let id = trimmed.trim_prefix('#');
                     if plausible_order_id(id) {
                         found.push(id.to_owned());
                     }
@@ -575,21 +575,33 @@ fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
     }
 }
 
+struct PassiveDecisionInput<'a> {
+    bundle: &'a PageBundle,
+    page: Option<&'a Url>,
+    kind: &'a str,
+    order_id: Option<&'a str>,
+    conflicting: bool,
+    ld_numbers: &'a [String],
+    lines: &'a [InspectedLine],
+    total: Option<f64>,
+    receipt_signals: bool,
+}
+
 /// Computes the strict deterministic passive-browsing decision.
 /// Requires positive proof of a coherent single-order receipt; never relies on
 /// site blocklists.
-#[allow(clippy::too_many_arguments)]
-fn compute_passive_decision(
-    bundle: &PageBundle,
-    page: Option<&Url>,
-    kind: &str,
-    order_id: Option<&str>,
-    conflicting: bool,
-    ld_numbers: &[String],
-    lines: &[InspectedLine],
-    total: Option<f64>,
-    receipt_signals: bool,
-) -> PassiveDecision {
+fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision {
+    let PassiveDecisionInput {
+        bundle,
+        page,
+        kind,
+        order_id,
+        conflicting,
+        ld_numbers,
+        lines,
+        total,
+        receipt_signals,
+    } = input;
     if bundle.challenge {
         return PassiveDecision::Ignore {
             reason: "challenge".to_owned(),
@@ -758,11 +770,11 @@ fn order_total(bundle: &PageBundle) -> Option<f64> {
                     } else {
                         record.get("price")
                     };
-                    if let Some(chosen) = chosen {
-                        let amount = js::to_number(chosen);
-                        if amount.is_finite() {
-                            return Some(amount);
-                        }
+                    if let Some(chosen) = chosen
+                        && let amount = js::to_number(chosen)
+                        && amount.is_finite()
+                    {
+                        return Some(amount);
                     }
                 }
                 record
@@ -783,7 +795,10 @@ fn order_total(bundle: &PageBundle) -> Option<f64> {
                 let negative = captures
                     .get(1)
                     .is_some_and(|sign| !sign.as_str().is_empty());
-                let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
+                let digits = captures
+                    .get(2)
+                    .map_or_default(|m| m.as_str())
+                    .replace(',', "");
                 if let Ok(amount) = digits.parse::<f64>() {
                     total = Some(if negative { -amount } else { amount });
                 }
@@ -794,7 +809,10 @@ fn order_total(bundle: &PageBundle) -> Option<f64> {
                 let negative = captures
                     .get(1)
                     .is_some_and(|sign| !sign.as_str().is_empty());
-                let digits = captures.get(2).map_or("", |m| m.as_str()).replace(',', "");
+                let digits = captures
+                    .get(2)
+                    .map_or_default(|m| m.as_str())
+                    .replace(',', "");
                 if let Ok(amount) = digits.parse::<f64>() {
                     total = Some(if negative { -amount } else { amount });
                 }
@@ -1129,8 +1147,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     let collapsed_evidence = bundle
         .evidence_doc
         .as_ref()
-        .map(|doc| doc.blocks.as_slice())
-        .unwrap_or(&[])
+        .map_or_default(|doc| doc.blocks.as_slice())
         .iter()
         .filter(|block| block.collapsed && !block.text.is_empty())
         .map(|block| block.text.as_str());
@@ -1153,17 +1170,17 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
     }
 
     let is_order = kind == "order";
-    let passive_decision = compute_passive_decision(
+    let passive_decision = compute_passive_decision(PassiveDecisionInput {
         bundle,
-        page.as_ref(),
+        page: page.as_ref(),
         kind,
-        order_id.as_deref(),
+        order_id: order_id.as_deref(),
         conflicting,
-        &ld_numbers,
-        &lines,
+        ld_numbers: &ld_numbers,
+        lines: &lines,
         total,
-        is_order && receipt_signals,
-    );
+        receipt_signals: is_order && receipt_signals,
+    });
     PageInspection {
         kind: kind.to_owned(),
         title: bundle.title.clone(),
@@ -1314,8 +1331,9 @@ mod tests {
             assert!(result.conflicting_order_ids);
             assert!(result.order_id.is_none() && result.visible_orders.is_empty());
             assert_eq!(result.candidate_order_ids.len(), 2);
-            assert!(
-                matches!(result.passive_decision, PassiveDecision::Ignore {reason} if reason == "conflicting_order_ids")
+            std::assert_matches!(
+                result.passive_decision,
+                PassiveDecision::Ignore { reason } if reason == "conflicting_order_ids"
             );
         }
     }

@@ -607,6 +607,24 @@ export const rawProblemDetectors = {
       description: z.string().min(1),
     }),
   ),
+  // Active Purchases sitting beside current whole-order cancellation evidence
+  // that has not been applied and not dismissed or resolved in DecisionCurrentState.
+  unappliedOrderCancellation: detector(
+    "fast",
+    "defect",
+    z.object({
+      purchaseId: purchaseShortcode,
+      vendorId: vendorShortcode,
+      vendorName: z.string().min(1),
+      orderId: z.string().nullable(),
+      statedTotalMinor: z.number().int().nullable(),
+      netVendorCents: z.number().int(),
+      evidenceKind: z.enum(["observation", "email_link"]),
+      emailId: shortcodeSchema("email").nullable(),
+      observationId: z.string().nullable(),
+      description: z.string().min(1),
+    }),
+  ),
   // Cookbook source-recipe ID coverage: missing persisted IDs, duplicates,
   // orphaned IDs, or uncovered extraction entries.
   cookbookSourceCoverageGaps: detector(
@@ -831,6 +849,7 @@ export const PROBLEM_DECISION = {
   unsettledOrdersWithBankDuplicates: null,
   shipmentFulfillmentAnomalies: null,
   cancellationConservationViolations: null,
+  unappliedOrderCancellation: null,
   cookbookSourceCoverageGaps: null,
   ingredientsWithPartialCoverage: null,
   productsWithIslandedMappings: null,

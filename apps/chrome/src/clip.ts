@@ -79,6 +79,8 @@ export type ClipTargets = {
   wishlistPartyId?: string;
   /** Optional wishlist note recorded alongside `wishlistPartyId`. */
   wishlistNote?: string;
+  /** Optional wishlist tags recorded alongside `wishlistPartyId`. */
+  wishlistTags?: string[];
   /** Explicit create-only intent ("Save as new" on a fuzzy match). */
   forceCreate?: boolean;
   /** The member's variant or note, sent ahead of the page text. */
@@ -242,6 +244,9 @@ function targetFields(targets: ClipTargets) {
       ? { wishlistPartyId: targets.wishlistPartyId }
       : {}),
     ...(targets.wishlistNote ? { wishlistNote: targets.wishlistNote } : {}),
+    ...(targets.wishlistTags?.length
+      ? { wishlistTags: targets.wishlistTags }
+      : {}),
     ...(targets.forceCreate ? { forceCreate: true } : {}),
   };
 }

@@ -138,8 +138,10 @@ a recognized heading, Capture leaves a missing match unresolved.
 **Pause checks for this account** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
-20 account enrollments. Sites without a verifiable account marker require
-manual review.
+20 account enrollments. If a site omits a verifiable account marker,
+Capture cannot enroll it for automatic checks. When Cubby recognizes the
+Vendor Account, **Ask Pi** can still review the order history without
+enrollment. A visible order number alone does not identify its detail link.
 
 **Check this account** looks for one eligible order on the selected
 enrollment. It follows verified pages for that Run only. It leaves other
@@ -219,7 +221,12 @@ does not reset the three attempts per page or extend the approval.
 - With the Chrome native host installed, run
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'`
   to see site access for package checks and saved order accounts on this browser. Browser pause and
-  quiet hours are shown separately. A verification pause records an earlier
+  quiet hours are shown separately. Under `alarms`, `tasks` and `config` give the
+  next scheduled times in Unix milliseconds. A null means the alarm is
+  missing. Capture restores missing alarms on worker startup or a
+  `wakeAgentCommands` request. That request polls for Pi commands immediately
+  and leaves parcel and order checks on their regular schedule.
+  A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
 
@@ -234,6 +241,10 @@ does not reset the three attempts per page or extend the approval.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
+  When the text labels order numbers, `orderReferences` counts distinct
+  printed numbers and visible links containing one as a whole path segment
+  or query value. Multiple links may refer to one order. These counts
+  cannot authorize a visit or associate a purchase.
   A zero count does not prove that an order is absent. On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
   marker, a change during inspection, and recognized profile sources.
@@ -259,7 +270,11 @@ does not reset the three attempts per page or extend the approval.
 The macOS installer registers `com.cubby.capture.updater`. The host checks
 the release archive's size and SHA-256 against the `chrome-latest` metadata
 before staging it. The extension checks on startup and the config alarm.
-It activates and reloads when idle. Use **Capture settings → Check for
+If a Run, capture or open panel delays an automatic update, the next
+scheduled task poll retries activation after its work finishes. It checks
+the staged version locally without downloading again. The native
+`inspectChecks` response includes `deferredUpdate` with the version and
+last reason while a retry is pending. Use **Capture settings → Check for
 updates** or **Reload now** when offered. This update path uses the installed
 unpacked directory. The separate `com.cubby.capture` native host is the local
 inspection and capture bridge.

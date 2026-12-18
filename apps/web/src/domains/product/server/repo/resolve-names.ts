@@ -22,8 +22,8 @@ import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-re
 
 import { getProductPickerItemsByIds } from "./crud";
 
+export { PRODUCT_IDENTITY_REVIEW_REASON } from "./identity-review-reason";
 export {
-  PRODUCT_IDENTITY_REVIEW_REASON,
   PhotoProductIdentityConflict,
   assertPhotoIdentifierOwnership,
   findProductIdentityReviewCandidatesByName,

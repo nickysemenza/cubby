@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Regression tests covering quantity algebra (`plus_extra`, canonical weight
 //! precedence), single-source canonical nutrition selection, strict package
 //! rounding (`no silent underbuy`), marinade/explicit retention precedence,

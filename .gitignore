@@ -100,8 +100,9 @@ apps/apple/CubbyKit/Frameworks/
 # Impeccable design-audit artifacts are session output, not source.
 .impeccable/
 
-# Local cargo overrides (patches to sibling checkouts); machine-specific
+# Local cargo overrides (patches to sibling checkouts) and lockfile; machine-specific
 .cargo/config.toml
+.cargo/local.lock
 # Local test, eval and simulator run output; never committed.
 artifacts/
 .agent-device/

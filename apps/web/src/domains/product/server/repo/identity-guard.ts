@@ -166,9 +166,6 @@ export async function findProductIdentityReviewCandidatesByName(
   return new Map(names.map((name) => [name, candidatesFor(name)]));
 }
 
-export const PRODUCT_IDENTITY_REVIEW_REASON =
-  "Review similar brand/item identity before creating; compare photos, model, size and color.";
-
 export class PhotoProductIdentityConflict extends Error {
   constructor(readonly existingProductIds: string[]) {
     super(`Photo Product identity matches ${existingProductIds.join(", ")}.`);

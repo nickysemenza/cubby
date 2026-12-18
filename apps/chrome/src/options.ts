@@ -835,6 +835,10 @@ function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
     "clip-note",
   ) as HTMLInputElement | null;
   if (clipNoteEl) clipNoteEl.value = "";
+  const clipTagsEl = document.getElementById(
+    "clip-tags",
+  ) as HTMLInputElement | null;
+  if (clipTagsEl) clipTagsEl.value = "";
   const clipResultEl = document.getElementById("clip-result");
   if (clipResultEl) {
     clipResultEl.hidden = true;
@@ -1014,7 +1018,10 @@ async function proveOrderHistory(
       proof?.result?.kind === "refused" &&
       proof.result.reason === "identity"
         ? "Sign in to the original store account to resume."
-        : "Couldn’t verify the signed-in account.";
+        : proof?.result?.kind === "refused" &&
+            proof.result.reason === "identity"
+          ? "Automatic checks need a recognizable store account. You can still use Ask Pi to review this page."
+          : "Couldn’t verify the signed-in account.";
     return;
   }
   const { identity: accountIdentityDigest, previousIdentity } = proof.result;
@@ -2810,6 +2817,7 @@ function renderDebugBody() {
   copyBtn.disabled = false;
   const dedupedImages = dedupeDebugImages(snap.images);
   const counts = snap.navigationDiagnostics;
+  const refs = counts?.orderReferences;
   const excluded: [number, string][] = counts
     ? [
         [counts.hidden, "hidden or private"],
@@ -2842,6 +2850,15 @@ function renderDebugBody() {
                 .filter(([count]) => count > 0)
                 .map(([count, label]) => `${count} ${label}`),
             ].join(" · "),
+          ] as [string, string],
+        ]
+      : []),
+    ...(refs
+      ? [
+          ["Order numbers in text", String(refs.printed)] as [string, string],
+          [
+            "Links containing those numbers",
+            `${refs.selected} selected · ${refs.otherOrigin} other origin · ${refs.changedQuery} query would change · ${refs.excluded} otherwise excluded`,
           ] as [string, string],
         ]
       : []),
@@ -4941,6 +4958,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   clipKey = key;
   ++clipSaveSeq;
   byId<HTMLInputElement>("clip-note").value = "";
+  byId<HTMLInputElement>("clip-tags").value = "";
 
   const modeField = byId<HTMLFieldSetElement>("clip-mode");
   const pickerBox = byId("clip-picker");
@@ -4955,6 +4973,8 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     detected.kind !== "product" ||
     (projects.length === 0 && wishlistParties.length === 0);
   byId("clip-note-row").hidden = detected.kind !== "product";
+  const clipTagsRow = byId("clip-tags-row");
+  clipTagsRow.hidden = true;
 
   const save = byId<HTMLButtonElement>("clip-save");
   const defaultSaveLabel =
@@ -4983,6 +5003,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       wishlistParties.length
     ) {
       pickerBox.hidden = false;
+      clipTagsRow.hidden = false;
       save.textContent = "Save to wishlist";
       picker(
         pickerBox,
@@ -5000,6 +5021,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       projects.length
     ) {
       pickerBox.hidden = false;
+      clipTagsRow.hidden = true;
       save.textContent = defaultSaveLabel;
       picker(pickerBox, "clip-target", projects, (value) => {
         chosen = value;
@@ -5007,6 +5029,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       });
     } else {
       pickerBox.hidden = true;
+      clipTagsRow.hidden = true;
       chosen = null;
       save.disabled = false;
       save.textContent = defaultSaveLabel;
@@ -5060,12 +5083,19 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
         ? byId<HTMLInputElement>("clip-note").value.trim()
         : "";
     const parsedTargets = targetsFor(chosen);
+    const wishlistTags = parsedTargets.wishlistPartyId
+      ? byId<HTMLInputElement>("clip-tags")
+          .value.split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      : [];
     const targets: ClipTargets = {
       ...parsedTargets,
       ...(noteValue ? { note: noteValue } : {}),
       ...(parsedTargets.wishlistPartyId && noteValue
         ? { wishlistNote: noteValue }
         : {}),
+      ...(wishlistTags.length ? { wishlistTags } : {}),
     };
     clipResult.hidden = false;
     clipResult.classList.remove("problem");

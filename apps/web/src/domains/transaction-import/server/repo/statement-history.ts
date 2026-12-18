@@ -7,6 +7,7 @@ import {
   type FinancialTransactionProofTier,
 } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
 import type { StandingRuleRecord } from "@cubby/schemas/standing-rule";
 import {
   statementHistorySelector,
@@ -39,6 +40,10 @@ import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/rec
 import { financeClusterKey } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import { statementProviderAccountId } from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
+import {
+  statementEffectiveMovement,
+  statementLoanInput,
+} from "~/domains/transaction-import/server/policy/statement-effective-movement";
 import { statementTransactionKind } from "~/domains/transaction-import/server/policy/statement-transaction-kind";
 import type { BankTriagePrompts } from "~/server/ai/policy/triage-features";
 import type { Database } from "~/server/db";
@@ -57,6 +62,7 @@ import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
 import {
+  promotableStatementOwner,
   unbookedStatementOwner,
   statementRejected,
 } from "./source-observation-state";
@@ -78,9 +84,15 @@ type HistoryRow = {
   providerData: unknown;
   date: string;
   amount: string;
+  providerAmount: string | null;
+  merchant: string | null;
+  rawDescription: string | null;
+  sourceCategory: string | null;
+  acceptedAmount: string | null;
   account: string | null;
   assigned: boolean;
   booked: boolean;
+  postedNonPostedAccepted: boolean;
   reason: string | null;
 };
 
@@ -158,6 +170,7 @@ type HistoryHead = HistoryNeighbor & {
   observationId: string;
   code: string;
   ownershipConflict: boolean;
+  promotesPosted?: boolean;
 };
 
 /**
@@ -282,8 +295,9 @@ type StatementHistoryPage = {
 /**
  * Selects one page of statement history heads: resolves each scanned
  * occurrence's account, counts booked and held rows, and returns the heads a
- * preview counts or an apply reconciles. Apply (no `preview`) scans only open,
- * ready, unbooked occurrences. Places no write.
+ * preview counts or an apply reconciles. Apply (no `preview`) scans open,
+ * ready, unbooked occurrences and open, ready booked occurrences whose posted
+ * head matches the accepted transaction's signed amount. Places no write.
  */
 async function selectStatementHistoryPage(
   tx: Database,
@@ -320,9 +334,22 @@ async function selectStatementHistoryPage(
     SELECT o.id, o.shortcode, r.id AS head, r.source, r."accountDescriptor" AS descriptor,
       r."providerAccountId" AS provider, r."providerData" AS "providerData",
       r."statementDate" AS date, abs(r."providerAmountMinor")::text AS amount,
-      CASE WHEN account.id IS NULL THEN o."accountId"::text ELSE account.value #>> '{}' END AS account,
+      r."providerAmountMinor"::text AS "providerAmount",
+      r.merchant AS merchant,
+      r."rawDescription" AS "rawDescription",
+      r."sourceCategory" AS "sourceCategory",
+      accepted_ft."amountMinor"::text AS "acceptedAmount",
+      CASE WHEN account.id IS NULL THEN COALESCE(o."accountId", accepted_ft."accountId")::text ELSE account.value #>> '{}' END AS account,
       account.id IS NOT NULL AS assigned,
       (o."acceptedTransactionId" IS NOT NULL) AS booked,
+      (o."acceptedTransactionId" IS NOT NULL
+        AND r."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.posted}
+        AND accepted_ft.id IS NOT NULL
+        AND accepted_ft.status IN (
+          ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.expected)},
+          ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.observed)},
+          ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.pending)}
+        )) AS "postedNonPostedAccepted",
       CASE WHEN o."withdrawnAt" IS NOT NULL THEN 'withdrawn'
         WHEN o."supersededByEventId" IS NOT NULL OR o."replacementObservationId" IS NOT NULL THEN ${"superseded"}
         WHEN o.disposition <> ${"open"} THEN o.disposition
@@ -333,6 +360,8 @@ async function selectStatementHistoryPage(
         END AS reason
     FROM page o
     ${currentObservation}
+    LEFT JOIN "FinancialTransaction" accepted_ft
+      ON accepted_ft.id = o."acceptedTransactionId" AND ${notDeleted("accepted_ft")}
     LEFT JOIN LATERAL (
       SELECT d.id, d.value, d.kind FROM "Decision" d
       WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
@@ -341,10 +370,10 @@ async function selectStatementHistoryPage(
     ) account ON account.kind <> ${"release"}
     ORDER BY o.shortcode`);
 
-  // Apply only books open, ready, unbooked occurrences; preview also counts the rest.
+  // Apply books open, ready, unbooked occurrences and promotes already-booked non-posted transactions whose head posted.
   const actionable = history.preview
     ? sql``
-    : sql`AND ${unbookedStatementOwner}`;
+    : sql`AND ((${unbookedStatementOwner}) OR (${promotableStatementOwner}))`;
   const readBatch = async (after: string | null, limit: number) =>
     (
       await readRows(
@@ -385,13 +414,61 @@ async function selectStatementHistoryPage(
     const account = resolveAccount(row);
     if ("accountId" in history && account?.shortcode !== history.accountId)
       return false;
+    let promotesPosted = false;
     if (row.booked) {
-      alreadyBooked++;
-      return false;
+      if (!row.postedNonPostedAccepted) {
+        alreadyBooked++;
+        return false;
+      }
+      const holdReason =
+        row.reason ??
+        (!account
+          ? "unresolved_account"
+          : !row.head
+            ? "no_current_observation"
+            : null);
+      if (holdReason) {
+        skipped[holdReason] = (skipped[holdReason] ?? 0) + 1;
+        return false;
+      }
+      if (row.providerAmount === null || row.acceptedAmount === null) {
+        skipped["amount_mismatch"] = (skipped["amount_mismatch"] ?? 0) + 1;
+        return false;
+      }
+      const providerAccountId = statementProviderAccountId(
+        row.source,
+        row.provider,
+        row.providerData,
+      );
+      const movement = statementEffectiveMovement({
+        providerAmountMinor: BigInt(row.providerAmount),
+        description: row.rawDescription,
+        merchant: row.merchant,
+        sourceCategory: row.sourceCategory,
+        loan: statementLoanInput(
+          {
+            source: row.source,
+            account: row.descriptor,
+            providerAccountId,
+          },
+          account,
+          roster,
+          [{ providerAccountId }],
+        ),
+      });
+      if (movement.reviewReason) {
+        skipped["needs_review"] = (skipped["needs_review"] ?? 0) + 1;
+        return false;
+      }
+      if (movement.effectiveAmountMinor !== BigInt(row.acceptedAmount)) {
+        skipped["amount_mismatch"] = (skipped["amount_mismatch"] ?? 0) + 1;
+        return false;
+      }
+      promotesPosted = true;
     }
     const reason = row.reason ?? (!account ? "unresolved_account" : null);
     const historicalAttachCandidate =
-      !history.preview && reason === "ownership_conflict";
+      !history.preview && !row.booked && reason === "ownership_conflict";
     if ((reason && !historicalAttachCandidate) || !account || !row.head) {
       const key = reason ?? "no_current_observation";
       skipped[key] = (skipped[key] ?? 0) + 1;
@@ -406,6 +483,7 @@ async function selectStatementHistoryPage(
       source: row.source,
       amount: row.amount,
       ownershipConflict: historicalAttachCandidate,
+      ...(promotesPosted ? { promotesPosted: true } : {}),
     });
     return true;
   };
@@ -491,7 +569,8 @@ export async function planStatementHistoryAiPrompts(
 /**
  * Direct transactional statement history acceptance (ADR 0036).
  * Each call handles one page; repeat with `after` set to `nextAfter` until it
- * is null. Apply scans only open, ready, unbooked occurrences.
+ * is null. Apply scans open, ready, unbooked occurrences and open, ready booked
+ * occurrences whose posted head matches the accepted transaction's signed amount.
  */
 export async function acceptStatementHistory(
   db: Database,
@@ -529,6 +608,10 @@ export async function acceptStatementHistory(
       const neighbors = await readNeighbors();
       for (const head of heads) {
         const counts = previewAccounts[head.code]!;
+        if (head.promotesPosted) {
+          counts.wouldAccept++;
+          continue;
+        }
         const flags = previewNeighborFlags(head, neighbors);
         if (flags.selectionCollision) counts.selectionCollisions++;
         if (flags.otherSourceWithin3Days) counts.otherSourceWithin3Days++;

@@ -2312,6 +2312,7 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
           id: wishlistItem.id,
           ledgerPartyId: wishlistItem.ledgerPartyId,
           note: wishlistItem.note,
+          tags: wishlistItem.tags,
         })
         .from(wishlistItem)
         .where(
@@ -2325,6 +2326,7 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
           id: wishlistItem.id,
           ledgerPartyId: wishlistItem.ledgerPartyId,
           note: wishlistItem.note,
+          tags: wishlistItem.tags,
         })
         .from(wishlistItem)
         .where(
@@ -2336,12 +2338,29 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       for (const row of loserRows) {
         const existing = survivorByParty.get(row.ledgerPartyId);
         if (existing) {
-          if (!existing.note && row.note) {
+          const mergedNote = existing.note ?? row.note;
+          const seen = new Set(existing.tags.map((t) => t.toLowerCase()));
+          const mergedTags = [...existing.tags];
+          for (const tag of row.tags) {
+            const key = tag.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              mergedTags.push(tag);
+            }
+          }
+          const noteChanged = mergedNote !== existing.note;
+          const tagsChanged = mergedTags.length !== existing.tags.length;
+          if (noteChanged || tagsChanged) {
             await tx
               .update(wishlistItem)
-              .set({ note: row.note, updatedAt: now })
+              .set({
+                ...(noteChanged ? { note: mergedNote } : {}),
+                ...(tagsChanged ? { tags: mergedTags } : {}),
+                updatedAt: now,
+              })
               .where(eq(wishlistItem.id, existing.id));
-            existing.note = row.note;
+            existing.note = mergedNote;
+            existing.tags = mergedTags;
           }
           await tx
             .update(wishlistItem)
@@ -2356,6 +2375,7 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
             id: row.id,
             ledgerPartyId: row.ledgerPartyId,
             note: row.note,
+            tags: row.tags,
           });
         }
       }

@@ -20,6 +20,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ProjectSiteList } from "~/entity/components/project-sites";
 import { ReferencePreview } from "~/entity/components/reference-preview";
+import { TagPills } from "~/entity/components/tag-pills";
 import { NotApplicableField } from "~/entity/fields/field-applicability";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { filterUrlKey } from "~/entity/filters";
@@ -881,6 +882,8 @@ export function renderFieldScalar(
     value.raw.length
   )
     return <ProjectSiteList names={value.raw} />;
+  if (field.key === "tags" && value.kind === "list" && value.raw.length)
+    return <TagPills tags={value.raw} entity={entity} surface={surface} />;
   const format = field.display.format;
   return format === null && isProseField(field.key, field.control)
     ? renderProseValue(value, surface)

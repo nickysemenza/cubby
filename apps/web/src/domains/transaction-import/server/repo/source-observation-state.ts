@@ -1,4 +1,5 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
   FinancialAccountId,
   SourceTransactionRecordId,
@@ -10,8 +11,11 @@ import type {
   SourceTransactionRecordDisposition,
   SourceTransactionRecordDispositionReason,
 } from "@cubby/schemas/source-transaction-record";
-import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transaction-record-fields";
-import { sourceTransactionRecordDisposition } from "@cubby/schemas/source-transaction-record-fields";
+import {
+  sourceTransactionRecordDisposition,
+  sourceTransactionRecordMatchState,
+  sourceTransactionRecordProviderStatus,
+} from "@cubby/schemas/source-transaction-record-fields";
 import {
   type GetColumnData,
   type SQL,
@@ -281,4 +285,21 @@ export const sourceObservationFactsFrom = sql`${sourceObservationFacts} "SourceT
 export const unbookedStatementOwner = sql`o."acceptedTransactionId" IS NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
         AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready} AND o."withdrawnAt" IS NULL
         AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
+/** Live non-posted accepted transaction whose current posted head may promote it (effective movement verified in policy). */
+const promotableAcceptedTransaction = sql`EXISTS (
+        SELECT 1 FROM "FinancialTransaction" ft
+        WHERE ft.id = o."acceptedTransactionId"
+          AND ${notDeleted("ft")}
+          AND ft.status IN (
+            ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.expected)},
+            ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.observed)},
+            ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.pending)}
+          )
+      )`;
+/** Already-booked open, ready occurrence whose current posted observation promotes its transaction. */
+export const promotableStatementOwner = sql`o."acceptedTransactionId" IS NOT NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
+        AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready} AND o."withdrawnAt" IS NULL
+        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL
+        AND r."providerStatus" = ${sourceTransactionRecordProviderStatus.enum.posted}
+        AND ${promotableAcceptedTransaction}`;
 export const statementRejected = sql`(SELECT d.kind FROM "Decision" d WHERE d.subject='bank:' || o.id AND d.channel=${"rejection"} ORDER BY d.at DESC,d.id DESC LIMIT 1)=${"reject"}`;

@@ -173,28 +173,40 @@ fn normalize_mime(raw: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn read_be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice = bytes.get(offset..offset.checked_add(2)?)?;
-    Some(u16::from_be_bytes([slice[0], slice[1]]))
+    bytes
+        .get(offset..offset.checked_add(2)?)?
+        .as_array()
+        .copied()
+        .map(u16::from_be_bytes)
 }
 
 fn read_le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let slice = bytes.get(offset..offset.checked_add(2)?)?;
-    Some(u16::from_le_bytes([slice[0], slice[1]]))
+    bytes
+        .get(offset..offset.checked_add(2)?)?
+        .as_array()
+        .copied()
+        .map(u16::from_le_bytes)
 }
 
 fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    bytes
+        .get(offset..offset.checked_add(4)?)?
+        .as_array()
+        .copied()
+        .map(u32::from_be_bytes)
 }
 
 fn read_le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    bytes
+        .get(offset..offset.checked_add(4)?)?
+        .as_array()
+        .copied()
+        .map(u32::from_le_bytes)
 }
 
 fn read_le_u24(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(3)?)?;
-    Some(u32::from(slice[0]) | (u32::from(slice[1]) << 8) | (u32::from(slice[2]) << 16))
+    let &[b0, b1, b2] = bytes.get(offset..offset.checked_add(3)?)?.as_array()?;
+    Some(u32::from_le_bytes([b0, b1, b2, 0]))
 }
 
 fn is_avif_brand(brand: &[u8]) -> bool {
@@ -223,17 +235,13 @@ fn iso_base_media_content_type(bytes: &[u8]) -> Option<&'static str> {
     let ftyp_size = read_be_u32(bytes, 0).map_or(bytes.len(), |s| (s as usize).min(bytes.len()));
     let mut has_avif_compat = false;
     let mut has_heic_compat = false;
-    if ftyp_size >= 16 {
-        let mut off = 16;
-        while off + 4 <= ftyp_size {
-            if let Some(compat) = bytes.get(off..off + 4) {
-                if is_avif_brand(compat) {
-                    has_avif_compat = true;
-                } else if is_heic_brand(compat) {
-                    has_heic_compat = true;
-                }
+    if let Some(compat_bytes) = bytes.get(16..ftyp_size) {
+        for compat in compat_bytes.as_chunks::<4>().0 {
+            if is_avif_brand(compat) {
+                has_avif_compat = true;
+            } else if is_heic_brand(compat) {
+                has_heic_compat = true;
             }
-            off += 4;
         }
     }
     if is_avif_brand(major) || has_avif_compat {
@@ -422,10 +430,9 @@ fn read_boxes(bytes: &[u8], start: usize, end: usize) -> Vec<IsobmffBox> {
         let Some(size32) = read_be_u32(bytes, offset) else {
             break;
         };
-        let Some(kind_slice) = bytes.get(offset + 4..offset + 8) else {
+        let Some(&kind) = bytes.get(offset + 4..offset + 8).and_then(<[u8]>::as_array) else {
             break;
         };
-        let kind = [kind_slice[0], kind_slice[1], kind_slice[2], kind_slice[3]];
         let (header_size, size) = if size32 == 1 {
             if offset + 16 > end {
                 break;
@@ -524,7 +531,7 @@ fn read_isobmff_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             && let Some((w, h)) = read_ispe(bytes, *prop)
         {
             let area = u64::from(w) * u64::from(h);
-            let best_area = best.map_or(0, |(bw, bh)| u64::from(bw) * u64::from(bh));
+            let best_area = best.map_or_default(|(bw, bh)| u64::from(bw) * u64::from(bh));
             if area > best_area {
                 best = Some((w, h));
             }
@@ -546,56 +553,44 @@ fn read_ispe(bytes: &[u8], ispe: IsobmffBox) -> Option<(u32, u32)> {
 }
 
 fn read_ipma_indices(bytes: &[u8], ipma: IsobmffBox, target_item_id: u32) -> Option<Vec<usize>> {
-    if ipma
-        .payload_start
-        .checked_add(8)
-        .is_none_or(|e| e > ipma.end)
-    {
-        return None;
-    }
-    let slice = bytes.get(..ipma.end)?;
-    let version = *slice.get(ipma.payload_start)?;
-    let flags = u32::from(*slice.get(ipma.payload_start + 3)?);
+    let mut cur = bytes.get(ipma.payload_start..ipma.end)?;
+    let &[version, _, _, flags, c0, c1, c2, c3] = cur.split_off(..8)?.as_array()?;
     let large_index = (flags & 1) != 0;
-    let entry_count = read_be_u32(slice, ipma.payload_start + 4)? as usize;
-    let mut pos = ipma.payload_start + 8;
-    let item_id_size = if version < 1 { 2 } else { 4 };
+    let entry_count = u32::from_be_bytes([c0, c1, c2, c3]) as usize;
     let assoc_size = if large_index { 2 } else { 1 };
     for _ in 0..entry_count {
-        if pos.checked_add(item_id_size)?.checked_add(1)? > ipma.end {
-            break;
-        }
         let item_id = if version < 1 {
-            let v = u32::from(read_be_u16(slice, pos)?);
-            pos += 2;
-            v
-        } else {
-            let v = read_be_u32(slice, pos)?;
-            pos += 4;
-            v
-        };
-        let assoc_count = usize::from(*slice.get(pos)?);
-        pos += 1;
-        let assoc_bytes = assoc_count.checked_mul(assoc_size)?;
-        if pos.checked_add(assoc_bytes).is_none_or(|e| e > ipma.end) {
-            break;
-        }
-        let mut indices = Vec::new();
-        for _ in 0..assoc_count {
-            let idx = if large_index {
-                let raw = read_be_u16(slice, pos)?;
-                pos += 2;
-                usize::from(raw & 0x7FFF)
-            } else {
-                let raw = *slice.get(pos)?;
-                pos += 1;
-                usize::from(raw & 0x7F)
+            let Some(&raw) = cur.split_off(..2).and_then(<[u8]>::as_array) else {
+                break;
             };
-            if item_id == target_item_id {
-                indices.push(idx);
-            }
-        }
+            u32::from(u16::from_be_bytes(raw))
+        } else {
+            let Some(&raw) = cur.split_off(..4).and_then(<[u8]>::as_array) else {
+                break;
+            };
+            u32::from_be_bytes(raw)
+        };
+        let Some(&assoc_count) = cur.split_off_first() else {
+            break;
+        };
+        let assoc_bytes = usize::from(assoc_count).checked_mul(assoc_size)?;
+        let Some(assoc_slice) = cur.split_off(..assoc_bytes) else {
+            break;
+        };
         if item_id == target_item_id {
+            let indices = if large_index {
+                assoc_slice
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&raw| usize::from(u16::from_be_bytes(raw) & 0x7FFF))
+                    .collect()
+            } else {
+                assoc_slice
+                    .iter()
+                    .map(|&raw| usize::from(raw & 0x7F))
+                    .collect()
+            };
             return Some(indices);
         }
     }
@@ -637,26 +632,26 @@ fn tiff_type_size(field_type: u16) -> usize {
 
 impl<'a> TiffContext<'a> {
     fn read_u16(&self, offset: usize) -> Option<u16> {
-        let s = self.bytes.get(offset..offset.checked_add(2)?)?;
+        let &arr = self.bytes.get(offset..offset.checked_add(2)?)?.as_array()?;
         Some(match self.order {
-            ByteOrder::Le => u16::from_le_bytes([s[0], s[1]]),
-            ByteOrder::Be => u16::from_be_bytes([s[0], s[1]]),
+            ByteOrder::Le => u16::from_le_bytes(arr),
+            ByteOrder::Be => u16::from_be_bytes(arr),
         })
     }
 
     fn read_u32(&self, offset: usize) -> Option<u32> {
-        let s = self.bytes.get(offset..offset.checked_add(4)?)?;
+        let &arr = self.bytes.get(offset..offset.checked_add(4)?)?.as_array()?;
         Some(match self.order {
-            ByteOrder::Le => u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-            ByteOrder::Be => u32::from_be_bytes([s[0], s[1], s[2], s[3]]),
+            ByteOrder::Le => u32::from_le_bytes(arr),
+            ByteOrder::Be => u32::from_be_bytes(arr),
         })
     }
 
     fn read_i32(&self, offset: usize) -> Option<i32> {
-        let s = self.bytes.get(offset..offset.checked_add(4)?)?;
+        let &arr = self.bytes.get(offset..offset.checked_add(4)?)?.as_array()?;
         Some(match self.order {
-            ByteOrder::Le => i32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-            ByteOrder::Be => i32::from_be_bytes([s[0], s[1], s[2], s[3]]),
+            ByteOrder::Le => i32::from_le_bytes(arr),
+            ByteOrder::Be => i32::from_be_bytes(arr),
         })
     }
 
@@ -1046,19 +1041,16 @@ fn find_tiff_start_in_webp(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-fn read_sized_be(bytes: &[u8], end: usize, pos: &mut usize, size: usize) -> Option<u64> {
-    if size == 0 {
-        return Some(0);
-    }
-    if size > 8 || pos.checked_add(size).is_none_or(|e| e > end) {
+fn read_sized_be(cur: &mut &[u8], size: usize) -> Option<u64> {
+    if size > 8 {
         return None;
     }
-    let mut value = 0_u64;
-    for i in 0..size {
-        value = (value << 8) | u64::from(bytes[*pos + i]);
-    }
-    *pos += size;
-    Some(value)
+    let chunk = cur.split_off(..size)?;
+    Some(
+        chunk
+            .iter()
+            .fold(0_u64, |acc, &b| (acc << 8) | u64::from(b)),
+    )
 }
 
 fn find_exif_item_id(bytes: &[u8], iinf: IsobmffBox) -> Option<u32> {
@@ -1094,9 +1086,8 @@ fn find_exif_item_id(bytes: &[u8], iinf: IsobmffBox) -> Option<u32> {
 }
 
 fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Option<usize> {
-    let version = *bytes.get(iloc.payload_start)?;
-    let sizes = *bytes.get(iloc.payload_start + 4)?;
-    let base_sizes = *bytes.get(iloc.payload_start + 5)?;
+    let mut cur = bytes.get(iloc.payload_start..iloc.end)?;
+    let &[version, _, _, _, sizes, base_sizes] = cur.split_off(..6)?.as_array()?;
     let offset_size = usize::from(sizes >> 4);
     let length_size = usize::from(sizes & 0x0F);
     let base_offset_size = usize::from(base_sizes >> 4);
@@ -1107,17 +1098,16 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
     };
     let item_id_size = if version == 2 { 4 } else { 2 };
     let extent_record_size = index_size + offset_size + length_size;
-    let mut pos = iloc.payload_start.checked_add(6)?;
-    let item_count = read_sized_be(bytes, iloc.end, &mut pos, item_id_size)? as usize;
+    let item_count = read_sized_be(&mut cur, item_id_size)? as usize;
 
     for _ in 0..item_count {
-        let item_id = read_sized_be(bytes, iloc.end, &mut pos, item_id_size)? as u32;
+        let item_id = read_sized_be(&mut cur, item_id_size)? as u32;
         if version == 1 || version == 2 {
-            pos = pos.checked_add(2)?;
+            cur.split_off(..2)?;
         }
-        pos = pos.checked_add(2)?; // data_reference_index
-        let base_offset = read_sized_be(bytes, iloc.end, &mut pos, base_offset_size)?;
-        let extent_count = read_sized_be(bytes, iloc.end, &mut pos, 2)? as usize;
+        cur.split_off(..2)?; // data_reference_index
+        let base_offset = read_sized_be(&mut cur, base_offset_size)?;
+        let extent_count = read_sized_be(&mut cur, 2)? as usize;
         // Crafted HEIC files can set all extent field sizes to 0 with huge
         // `extent_count`; avoid spinning when extents consume zero bytes.
         if extent_record_size == 0 {
@@ -1131,26 +1121,20 @@ fn find_exif_data_start(bytes: &[u8], iloc: IsobmffBox, exif_item_id: u32) -> Op
             continue;
         }
         let total_extent_bytes = extent_count.checked_mul(extent_record_size)?;
-        if pos
-            .checked_add(total_extent_bytes)
-            .is_none_or(|e| e > iloc.end)
-        {
-            return None;
-        }
+        let mut extents = cur.split_off(..total_extent_bytes)?;
         if item_id == exif_item_id {
             if extent_count == 0 {
                 return None;
             }
             if index_size > 0 {
-                read_sized_be(bytes, iloc.end, &mut pos, index_size)?;
+                read_sized_be(&mut extents, index_size)?;
             }
-            let extent_offset = read_sized_be(bytes, iloc.end, &mut pos, offset_size)?;
-            let _extent_length = read_sized_be(bytes, iloc.end, &mut pos, length_size)?;
+            let extent_offset = read_sized_be(&mut extents, offset_size)?;
+            let _extent_length = read_sized_be(&mut extents, length_size)?;
             return base_offset
                 .checked_add(extent_offset)
                 .and_then(|v| usize::try_from(v).ok());
         }
-        pos = pos.checked_add(total_extent_bytes)?;
     }
     None
 }
@@ -1307,12 +1291,12 @@ fn pdf_has_image_subtype(bytes: &[u8]) -> bool {
     false
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+fn find_subslice<const N: usize>(haystack: &[u8], needle: &[u8; N]) -> Option<usize> {
+    haystack.array_windows::<N>().position(|w| w == needle)
 }
 
-fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).rposition(|w| w == needle)
+fn rfind_subslice<const N: usize>(haystack: &[u8], needle: &[u8; N]) -> Option<usize> {
+    haystack.array_windows::<N>().rposition(|w| w == needle)
 }
 
 fn extract_pdf_decode_filters(dict: &[u8]) -> Vec<&[u8]> {

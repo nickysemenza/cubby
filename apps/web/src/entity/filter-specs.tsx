@@ -1,18 +1,15 @@
 import type { Entity } from "@cubby/schemas/entity";
-import { filterSpecFromDescriptor } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import type { QueryClient } from "@tanstack/react-query";
 import { match } from "ts-pattern";
 
-import { resolveDateRange } from "~/lib/date-range-presets";
 import type { FilterValueType } from "~/ui/data-ink/table/filter-bar-core";
 import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
-import type { PickerOption } from "~/ui/forms/picker-option";
+import type { PickerOption } from "~/ui/forms/picker-option-types";
 
-import * as behavior from "./filter-behavior";
+import { compileFilterSpecCore } from "./filter-specs-core";
 import type { FilterSpecCore } from "./filters";
 import {
   entityMetadata,
@@ -39,20 +36,6 @@ export interface FilterSpec extends FilterSpecCore {
 }
 
 type FilterDescriptor = EntityMetadataFor<Entity>["filterDescriptors"][number];
-
-const expandRules = {
-  dateRange: resolveDateRange,
-  expenseCount: behavior.resolveExpenseCount,
-  vendorPurchases: behavior.resolveVendorPurchases,
-  latestPurchaseDate: behavior.resolveLatestPurchaseDate,
-  verifiedDate: behavior.resolveVerifiedDate,
-  productPurchaseDate: behavior.resolveProductPurchaseDateFilter,
-  productTask: behavior.resolveProductTaskFilter,
-  taskDue: behavior.resolveTaskDueFilter,
-  postedDate: behavior.resolvePostedDate,
-  createdDate: behavior.resolveCreatedDate,
-  updatedDate: behavior.resolveUpdatedDate,
-};
 
 /** What a declared filter's values are — the panel's glyph and editor. */
 export const filterValueType = (spec: FilterSpec): FilterValueType =>
@@ -110,19 +93,8 @@ export const getEntityFilters = (
   if (existing) return existing;
   const filters = metadata.filterDescriptors.map(
     (descriptor: FilterDescriptor): FilterSpec => {
-      const brand = descriptor.brand;
       const spec: FilterSpec = {
-        ...filterSpecFromDescriptor(descriptor, {
-          ...(brand === null
-            ? {}
-            : {
-                brand: (value: string) =>
-                  parseShortcodeFor(brand.entity, value),
-              }),
-          ...(descriptor.expandRule === null
-            ? {}
-            : { rule: expandRules[descriptor.expandRule] }),
-        }),
+        ...compileFilterSpecCore(descriptor),
         presentation: listFieldPresentation(
           queryClient,
           entity,
@@ -130,9 +102,6 @@ export const getEntityFilters = (
         ),
         placeholder: descriptor.placeholder,
         icon: descriptor.icon,
-        ...(descriptor.optionSource
-          ? { optionSource: descriptor.optionSource }
-          : {}),
         ...(descriptor.options === null
           ? {}
           : {
@@ -152,14 +121,6 @@ export const getEntityFilters = (
           ? {}
           : { optionsKey: descriptor.optionsKey }),
         ...(descriptor.label === null ? {} : { label: descriptor.label }),
-        ...(brand === null
-          ? {}
-          : {
-              referenceEntity: brand.entity,
-              ...("optionsKind" in brand && brand.optionsKind
-                ? { referenceOptionsKind: brand.optionsKind }
-                : {}),
-            }),
       };
       return { ...spec, group: filterGroup(spec, metadata.summary) };
     },

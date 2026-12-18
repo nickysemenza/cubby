@@ -2837,6 +2837,23 @@ Rules:
             columns: ["deletedAt"],
           },
           {
+            table: "WishlistItem",
+            match: { productId: "id" },
+            columns: ["deletedAt"],
+          },
+          {
+            table: "ShipmentItem",
+            match: { productId: "id" },
+          },
+          {
+            table: "Shipment",
+            match: { id: "id" },
+            columns: ["deletedAt"],
+            path: [
+              { table: "ShipmentItem", from: "shipmentId", to: "productId" },
+            ],
+          },
+          {
             table: "PhotoGroupProposal",
             match: { productId: "id" },
             columns: ["state"],

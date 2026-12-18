@@ -303,15 +303,18 @@ export async function loadFinancialProblemHooks() {
 export async function loadIntegrityProblemHooks() {
   const [
     { emailLinkDecisionsForPurchasesSql },
+    { acceptedOrdersBoundToSql },
     { computeAuthoritativeOrderCapacity },
     { isReplaceableBankLumpPurchase },
   ] = await Promise.all([
     import("~/domains/email/server/repo/email-decision-sql"),
+    import("~/domains/purchase-money/server/repo/accepted-order-read"),
     import("~/domains/financial-transaction/server/policy/recorded-spending"),
     import("~/domains/purchase-money/server/policy/order-enrichment"),
   ]);
   return {
     emailLinkDecisionsForPurchasesSql,
+    acceptedOrdersBoundToSql,
     computeAuthoritativeOrderCapacity,
     isReplaceableBankLumpPurchase,
   };

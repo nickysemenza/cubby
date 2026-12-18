@@ -12,13 +12,11 @@ import {
 } from "@tanstack/react-router";
 import { cva } from "class-variance-authority";
 import { cn } from "cn";
-import type { ComponentProps } from "react";
 import type { ReactNode } from "react";
 import { Suspense, useEffect, useRef, useState } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPill } from "~/entity/components/entity-pill";
-import type { EntityPreviewContent as EntityPreviewContentComponent } from "~/entity/components/entity-preview-content";
 import { recordTypeCode } from "~/entity/components/record-pill-identity";
 import {
   entities,
@@ -37,6 +35,7 @@ import {
   hoverPreviewEntities,
   type HoverPreviewEntity,
 } from "~/entity/preview/preview-entities";
+import { useRecordOverlaySlots } from "~/entity/preview/record-overlay-slots";
 import { useIdentityCell } from "~/ui/data-ink/stacked-value";
 import {
   RecordPill,
@@ -45,7 +44,6 @@ import {
   useRecordPillSlots,
 } from "~/ui/domain/record-pill";
 import { FilterIcon } from "~/ui/icons/filter.gen";
-import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { ExternalLinkIcon } from "~/ui/primitives/external-link";
 import { HoverCard, HoverCardContent } from "~/ui/primitives/popover";
 import { Spinner } from "~/ui/primitives/spinner";
@@ -56,17 +54,6 @@ import {
   referenceTitleQueryOptions,
   type ReferenceTitle,
 } from "./reference-title";
-
-const EntityPreviewContent = browserOnlyLazy<
-  ComponentProps<typeof EntityPreviewContentComponent>
->(
-  import.meta.env.SSR
-    ? null
-    : () =>
-        import("~/entity/components/entity-preview-content").then((module) => ({
-          default: module.EntityPreviewContent,
-        })),
-);
 
 // ── preview ────────────────────────────────────────────────────────────────
 
@@ -102,6 +89,7 @@ function useEntityHoverPreview<T extends HTMLElement>(
   entity: HoverPreviewEntity,
   id: string,
 ) {
+  const renderHoverPreview = useRecordOverlaySlots()?.renderHoverPreview;
   const inspected = useIsInspected(entity, id);
   const triggerRef = useRef<T>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -118,68 +106,73 @@ function useEntityHoverPreview<T extends HTMLElement>(
     setOpen(false);
   };
   const intend = () => {
+    if (!renderHoverPreview) return;
     setMounted(true);
     schedule(true, OPEN_DELAY_MS);
   };
 
-  const triggerProps = {
-    // Only an open preview claims Escape; every other key (a table's J/K,
-    // Space, "/", a dialog's own Escape) keeps bubbling to its owner.
-    onKeyDown: (event: React.KeyboardEvent<T>) => {
-      if (event.key !== "Escape" || !open) return;
-      event.stopPropagation();
-      close();
-    },
-    onPointerEnter: (event: React.PointerEvent<T>) => {
-      if (event.pointerType !== "mouse") return;
-      if (event.currentTarget.closest("[data-table-scrolling]")) return;
-      intend();
-    },
-    onPointerLeave: (event: React.PointerEvent<T>) => {
-      if (event.pointerType === "mouse") schedule(false, CLOSE_DELAY_MS);
-    },
-    onFocus: (event: React.FocusEvent<T>) => {
-      if (event.currentTarget.matches(":focus-visible")) intend();
-    },
-    onBlur: (event: React.FocusEvent<T>) => {
-      const next = event.relatedTarget;
-      if (!(next instanceof Node && popupRef.current?.contains(next))) close();
-    },
-  };
-
-  const hoverCard = mounted ? (
-    // Controlled closed while inspected, as the drawer already shows it.
-    <HoverCard
-      open={open && !inspected}
-      onOpenChange={(next) => {
-        if (!next) close();
-      }}
-    >
-      <HoverCardContent
-        anchor={triggerRef}
-        ref={popupRef}
-        onPointerEnter={() => clearTimeout(timer.current)}
-        onPointerLeave={() => schedule(false, CLOSE_DELAY_MS)}
-        onBlur={(event) => {
+  const triggerProps = renderHoverPreview
+    ? {
+        // Only an open preview claims Escape; every other key (a table's J/K,
+        // Space, "/", a dialog's own Escape) keeps bubbling to its owner.
+        onKeyDown: (event: React.KeyboardEvent<T>) => {
+          if (event.key !== "Escape" || !open) return;
+          event.stopPropagation();
+          close();
+        },
+        onPointerEnter: (event: React.PointerEvent<T>) => {
+          if (event.pointerType !== "mouse") return;
+          if (event.currentTarget.closest("[data-table-scrolling]")) return;
+          intend();
+        },
+        onPointerLeave: (event: React.PointerEvent<T>) => {
+          if (event.pointerType === "mouse") schedule(false, CLOSE_DELAY_MS);
+        },
+        onFocus: (event: React.FocusEvent<T>) => {
+          if (event.currentTarget.matches(":focus-visible")) intend();
+        },
+        onBlur: (event: React.FocusEvent<T>) => {
           const next = event.relatedTarget;
-          if (next instanceof Node && triggerRef.current?.contains(next))
-            return;
-          if (!(next instanceof Node && event.currentTarget.contains(next)))
+          if (!(next instanceof Node && popupRef.current?.contains(next)))
             close();
+        },
+      }
+    : {};
+
+  const hoverCard =
+    mounted && renderHoverPreview ? (
+      // Controlled closed while inspected, as the drawer already shows it.
+      <HoverCard
+        open={open && !inspected}
+        onOpenChange={(next) => {
+          if (!next) close();
         }}
       >
-        <Suspense
-          fallback={
-            <div className="flex justify-center py-4">
-              <Spinner className="text-muted-foreground" />
-            </div>
-          }
+        <HoverCardContent
+          anchor={triggerRef}
+          ref={popupRef}
+          onPointerEnter={() => clearTimeout(timer.current)}
+          onPointerLeave={() => schedule(false, CLOSE_DELAY_MS)}
+          onBlur={(event) => {
+            const next = event.relatedTarget;
+            if (next instanceof Node && triggerRef.current?.contains(next))
+              return;
+            if (!(next instanceof Node && event.currentTarget.contains(next)))
+              close();
+          }}
         >
-          <EntityPreviewContent entity={entity} id={id} />
-        </Suspense>
-      </HoverCardContent>
-    </HoverCard>
-  ) : null;
+          <Suspense
+            fallback={
+              <div className="flex justify-center py-4">
+                <Spinner className="text-muted-foreground" />
+              </div>
+            }
+          >
+            {renderHoverPreview({ entity, id })}
+          </Suspense>
+        </HoverCardContent>
+      </HoverCard>
+    ) : null;
 
   return { triggerRef, triggerProps, hoverCard };
 }
@@ -703,6 +696,7 @@ export function FilterRefLink<const TTo extends EntityListRoute>({
       to={to}
       search={search}
       aria-label={label}
+      onClick={(e) => e.stopPropagation()}
       className={cn(
         display === "value"
           ? "group/filter inline-flex max-w-full items-center text-primary underline decoration-border/70 decoration-dotted underline-offset-2 transition-colors hover:decoration-primary hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

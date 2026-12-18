@@ -15,6 +15,10 @@ import type {
 import type { z } from "zod";
 
 import { backfillOpenSourceRecordAccountIds } from "~/domains/financial-account/server/repo/financial-account";
+import {
+  collectForeignPurchaseFxSnaps,
+  snapForeignPurchasesFxInTransaction,
+} from "~/domains/fx/server/repo/fx-snap";
 import { loadActiveStandingRules } from "~/domains/standing-rules/server/repo/standing-rules";
 import {
   acceptStatementHistory,
@@ -161,6 +165,8 @@ export type DrainPageDependencies = {
   resolveAiPrompts: typeof resolveBankTriagePrompts;
   /** After the last page: close the cards the drain left stale. */
   finalize: typeof finalizeStatementHistoryDrain;
+  /** Execute collected foreign-purchase FX snaps inside the page transaction before the ledger drift check. */
+  snapFxInTransaction?: typeof snapForeignPurchasesFxInTransaction;
   enqueue: typeof enqueueBackgroundJob;
 };
 
@@ -178,6 +184,7 @@ const drainPageDependencies: DrainPageDependencies = {
   planAiPrompts: planStatementHistoryAiPrompts,
   resolveAiPrompts: resolveBankTriagePrompts,
   finalize: finalizeStatementHistoryDrain,
+  snapFxInTransaction: snapForeignPurchasesFxInTransaction,
   enqueue: enqueueBackgroundJob,
 };
 
@@ -367,14 +374,25 @@ export async function executeDrainStatementHistoryPage(
           : {}),
       };
       const before = await deps.snapshotLedger(tx);
-      const page = await deps.acceptPage(
-        tx,
-        actor,
-        drainPageSelector(input, progress),
-        options,
-      );
-      // The last page's sweep reconciles purchases and transfers: inside the guard.
-      if (page.nextAfter === null) await deps.finalize(tx, actor);
+      const { value: page, purchaseIds: fxPurchaseIds } =
+        await collectForeignPurchaseFxSnaps(async () => {
+          const acceptedPage = await deps.acceptPage(
+            tx,
+            actor,
+            drainPageSelector(input, progress),
+            options,
+          );
+          // The last page's sweep reconciles purchases and transfers: inside the guard.
+          if (acceptedPage.nextAfter === null) await deps.finalize(tx, actor);
+          return acceptedPage;
+        });
+      // Run any collected FX snaps inside the same transaction before taking the
+      // post-page ledger snapshot so Expense drift guards and ledger deltas stay atomic.
+      if (fxPurchaseIds.length > 0) {
+        const snapFx =
+          deps.snapFxInTransaction ?? snapForeignPurchasesFxInTransaction;
+        await snapFx(tx, fxPurchaseIds, actor);
+      }
       const after = await deps.snapshotLedger(tx);
       if (priorExpensesChanged(before, after)) throw new PriorExpensesChanged();
       const next = foldDrainPage(

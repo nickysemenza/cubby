@@ -333,7 +333,7 @@ export const orderCatalogChecks = () => ({
   product_nutrition: nutritionCheck(product),
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 8;
+const PRODUCT_QUALITY_RULES_VERSION = 9;
 
 type ProductQualityRecord = Awaited<
   ReturnType<typeof loadProductQualityRecords>

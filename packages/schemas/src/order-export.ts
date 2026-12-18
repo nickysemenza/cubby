@@ -87,6 +87,7 @@ export const orderExportCommitOut = z.object({
         "created",
         "updated",
         "replayed",
+        "waiting",
         "conflict",
         "retained",
       ]),

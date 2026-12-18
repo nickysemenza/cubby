@@ -956,12 +956,18 @@ function clipPorts(
       );
       return { shortcode, name: input.name };
     },
-    saveToWishlist: async ({ productShortcode, partyShortcode, note }) => {
+    saveToWishlist: async ({
+      productShortcode,
+      partyShortcode,
+      note,
+      tags,
+    }) => {
       const shortcode = await withGrantFence(db, grant, (tx) =>
         kernelCreate(tx, actor, "wishlistItem", {
           productId: productShortcode,
           ledgerPartyId: partyShortcode,
           ...(note ? { note } : {}),
+          ...(tags?.length ? { tags: [...tags] } : {}),
         }),
       );
       const [party] = await repositoryQueries(db)
