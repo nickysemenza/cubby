@@ -7,6 +7,8 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { expect, test } from "@playwright/test";
 
+import { hasBlockingUpdateView } from "../src/updater.ts";
+
 import {
   ACCOUNT,
   connect,
@@ -540,4 +542,28 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
   } finally {
     await harness.cleanup();
   }
+});
+
+test("the sole toolbar popup can reload itself without ignoring another view", () => {
+  const url = "chrome-extension://fixture/options.html";
+  const popup = { contextType: "POPUP", documentId: "popup", documentUrl: url };
+  const panel = {
+    contextType: "SIDE_PANEL",
+    documentId: "panel",
+    documentUrl: url + "?surface=sidepanel",
+  };
+  expect(hasBlockingUpdateView([], undefined)).toBe(false);
+  expect(hasBlockingUpdateView([popup])).toBe(true);
+  expect(hasBlockingUpdateView([popup], { url })).toBe(false);
+  expect(
+    hasBlockingUpdateView([popup], { url, tab: { id: 2, active: true } }),
+  ).toBe(true);
+  expect(hasBlockingUpdateView([popup], { url, documentId: "other" })).toBe(
+    true,
+  );
+  expect(hasBlockingUpdateView([popup], { url: panel.documentUrl })).toBe(true);
+  expect(hasBlockingUpdateView([panel], { url: panel.documentUrl })).toBe(true);
+  expect(hasBlockingUpdateView([panel], { documentId: "panel" })).toBe(false);
+  expect(hasBlockingUpdateView([popup, panel], { url })).toBe(true);
+  expect(hasBlockingUpdateView([popup, popup], { url })).toBe(true);
 });

@@ -1970,11 +1970,11 @@ async function handle(
       });
     case "updater-activate":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        initiatorDocumentId: sender?.documentId ?? null,
+        sender,
       });
     case "updater-reset-release":
       return tryActivateStagedUpdate(isUpdaterBusy, {
-        initiatorDocumentId: sender?.documentId ?? null,
+        sender,
         resetToRelease: true,
       });
   }

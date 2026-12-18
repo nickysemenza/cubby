@@ -7,25 +7,37 @@ import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { fitBradleyTerry } from "~/domains/ranking/lib/bradley-terry";
-import { thetaSortKey } from "~/domains/ranking/lib/insights";
-import { pairKey } from "~/domains/ranking/lib/matchmaking";
-import { createIntakeClock } from "~/lib/meal-intake";
-
 import {
-  RECIPE_PRIOR_ALPHA,
-  SHOW_PRIOR_ALPHA,
-  buildRecipeTargets,
-  buildShowTargets,
   chooseMatch,
   computeRanking,
-  createRankingFitCache,
+  concertInstant,
   rankedTargetsFor,
-  rankingRevision,
-  selectTriedRecipes,
+  showSortKey,
   type RankingTarget,
-  type RecipePortionRow,
   type StoredComparison,
-} from "./ranking";
+} from "~/domains/ranking/lib/compute-ranking";
+import {
+  concertSortKey,
+  rankMovement,
+  ranksFromFit,
+  SESSION_GAP_MS,
+  thetaSortKey,
+} from "~/domains/ranking/lib/insights";
+import { pairKey } from "~/domains/ranking/lib/matchmaking";
+import {
+  applyRecencyToStars,
+  starsFromTheta,
+} from "~/domains/ranking/lib/scale";
+import { createIntakeClock } from "~/lib/meal-intake";
+
+import { createRankingFitCache, rankingRevision } from "./ranking";
+import {
+  RECIPE_PRIOR_ALPHA,
+  buildRecipeTargets,
+  selectTriedRecipes,
+  type RecipePortionRow,
+} from "./recipe-targets";
+import { SHOW_PRIOR_ALPHA, buildShowTargets } from "./show-targets";
 
 const MEMBER = "00000000-0000-4000-8000-0000000000a1" as LedgerPartyId;
 
@@ -95,7 +107,7 @@ function showTargets(): RankingTarget[] {
 }
 
 describe("show targets", () => {
-  it("labels by billed artists, freezes fit ids to the public slug, and seeds from the set rating", () => {
+  it("labels by billed artists, freezes fit ids to the public slug, seeds from the set rating, and orders stably", () => {
     const [alpha, dj, comic] = showTargets();
     expect(alpha).toMatchObject({
       id: uuid(1),
@@ -114,10 +126,48 @@ describe("show targets", () => {
       seedTheta: 0,
     });
     expect(comic?.setType).toBe("comedy");
+
+    const reversed = buildShowTargets(
+      [
+        {
+          setId: uuid(3),
+          date: "2024-04-10",
+          setType: "comedy",
+          publicSlug: "synthetic-comic",
+          outingName: "Test Comedy Night",
+          outingShortcode: testShortcode("outing", "comedy"),
+          placeName: "Test Club",
+        },
+        {
+          setId: uuid(2),
+          date: "2024-03-02",
+          setType: "dj",
+          publicSlug: null,
+          outingName: "Synthetic Fest",
+          outingShortcode: testShortcode("outing", "fest"),
+          placeName: null,
+        },
+        {
+          setId: uuid(1),
+          date: "2024-03-01",
+          setType: "live",
+          publicSlug: "synthetic-band-alpha",
+          outingName: "Synthetic Fest",
+          outingShortcode: testShortcode("outing", "fest"),
+          placeName: "Test Hall",
+        },
+      ],
+      new Map([
+        [uuid(1), ["Synthetic Band A", "Synthetic Band B"]],
+        [uuid(3), ["Test Comic"]],
+      ]),
+      new Map([[uuid(1), 8]]),
+    );
+    expect(reversed).toEqual(showTargets());
   });
 });
 
-describe("ranking revision", () => {
+describe("ranking revision and fit cache", () => {
   const targets = showTargets();
   const base = [
     comparison(uuid(1), uuid(2), "a", "2024-05-01T10:00:00Z"),
@@ -134,9 +184,11 @@ describe("ranking revision", () => {
       comparisons: rows,
     });
 
-  it("is stable across input order", () => {
-    expect(revisionOf(base)).toBe(revisionOf(base.toReversed()));
-    expect(revisionOf(base, targets.toReversed())).toBe(revisionOf(base));
+  it("hashes deterministically with sha256 and stays stable across input order", () => {
+    const rev = revisionOf(base);
+    expect(rev).toMatch(/^r1-[0-9a-f]{64}$/u);
+    expect(rev).toBe(revisionOf(base.toReversed()));
+    expect(revisionOf(base, targets.toReversed())).toBe(rev);
   });
 
   it("changes on a vote, a void, a seed change, and a liveness change", () => {
@@ -178,7 +230,7 @@ describe("ranking revision", () => {
     );
   });
 
-  it("reuses a cached fit for an unchanged revision and refits after a vote", () => {
+  it("reuses a cached fit for an unchanged revision, refits after a vote, and evicts LRU entries", () => {
     const cache = createRankingFitCache(2);
     const run = (rows: readonly StoredComparison[]) =>
       computeRanking({
@@ -189,20 +241,26 @@ describe("ranking revision", () => {
         fitKey: revisionOf(rows),
         cache,
       });
-    const first = run(base);
-    const again = run(base);
-    expect(again.fit).toBe(first.fit);
-    expect(cache.size).toBe(1);
-
-    const afterVote = run([
+    const rowsB = [
       ...base,
       comparison(uuid(1), uuid(3), "a", "2024-05-01T10:20:00Z"),
-    ]);
-    expect(afterVote.fit).not.toBe(first.fit);
+    ];
+    const rowsC = [
+      ...base,
+      comparison(uuid(2), uuid(1), "b", "2024-05-01T10:30:00Z"),
+    ];
+
+    const first = run(base);
+    const second = run(rowsB);
+    expect(second.fit).not.toBe(first.fit);
     expect(cache.size).toBe(2);
 
-    run([...base, comparison(uuid(2), uuid(1), "b", "2024-05-01T10:30:00Z")]);
+    // Touching `base` promotes it to MRU so adding `rowsC` evicts `rowsB`.
+    expect(run(base).fit).toBe(first.fit);
+    run(rowsC);
     expect(cache.size).toBe(2);
+    expect(run(base).fit).toBe(first.fit);
+    expect(run(rowsB).fit).not.toBe(second.fit);
   });
 });
 
@@ -249,6 +307,247 @@ describe("show ranking", () => {
     expect(result.judged).toHaveLength(3);
     expect(result.skips).toBe(1);
     expect(result.activeRows).toHaveLength(4);
+  });
+
+  it("returns stable output for equivalent inputs regardless of target or comparison order", () => {
+    const fixedClock = new Date("2024-06-15T12:00:00Z");
+    const sessionTwoStart = new Date(
+      new Date("2024-05-01T10:15:00Z").getTime() + SESSION_GAP_MS + 60_000,
+    ).toISOString();
+    const multiSessionRows = [
+      ...rows,
+      comparison(uuid(2), uuid(1), "a", sessionTwoStart),
+    ];
+
+    const baseline = computeRanking({
+      targets,
+      comparisons: multiSessionRows,
+      rankedFitIds: targets.map((target) => target.fitId),
+      sortKey: showSortKey(targets, fixedClock, true),
+    });
+    const permutedTargets = targets.toReversed();
+    const permuted = computeRanking({
+      targets: permutedTargets,
+      comparisons: multiSessionRows.toReversed(),
+      rankedFitIds: permutedTargets.map((target) => target.fitId),
+      sortKey: showSortKey(permutedTargets, fixedClock, true),
+    });
+
+    expect(permuted.fit).toEqual(baseline.fit);
+    expect(permuted.ranks).toEqual(baseline.ranks);
+    expect(permuted.movement).toEqual(baseline.movement);
+    expect(permuted.records).toEqual(baseline.records);
+    expect(permuted.activeRows).toEqual(baseline.activeRows);
+    expect(permuted.judged).toEqual(baseline.judged);
+
+    const matchA = chooseMatch(targets, baseline, {
+      excludePairKeys: [],
+      focusTargetIds: [],
+      random: () => 0,
+    });
+    const matchB = chooseMatch(permutedTargets, permuted, {
+      excludePairKeys: [],
+      focusTargetIds: [],
+      random: () => 0,
+    });
+    expect(matchB).toEqual(matchA);
+  });
+
+  it("isolates published and set-attended pools from private and unattended festival comparisons", () => {
+    const publicPool = buildShowTargets(
+      [
+        {
+          setId: uuid(10),
+          date: "2024-03-01",
+          setType: "live",
+          publicSlug: "fest-attended-public",
+          outingName: "Synthetic Mixed Fest",
+          outingShortcode: testShortcode("outing", "mixed-fest"),
+          placeName: "Main Field",
+        },
+        {
+          setId: uuid(11),
+          date: "2024-04-01",
+          setType: "live",
+          publicSlug: "solo-public",
+          outingName: "Synthetic Solo Public",
+          outingShortcode: testShortcode("outing", "solo-public"),
+          placeName: "Test Hall",
+        },
+      ],
+      new Map(),
+      new Map([
+        [uuid(10), 7],
+        [uuid(11), 7],
+      ]),
+    );
+    const privateSetId = uuid(12);
+    const unattendedFestSetId = uuid(13);
+
+    const publicOnlyComparison = comparison(
+      uuid(10),
+      uuid(11),
+      "a",
+      "2024-05-01T10:00:00Z",
+    );
+    const mixedComparisons = [
+      publicOnlyComparison,
+      comparison(uuid(10), privateSetId, "b", "2024-05-01T10:05:00Z"),
+      comparison(uuid(10), unattendedFestSetId, "b", "2024-05-01T10:10:00Z"),
+      comparison(
+        privateSetId,
+        unattendedFestSetId,
+        "a",
+        "2024-05-01T10:15:00Z",
+      ),
+    ];
+
+    const fixedClock = new Date("2024-06-01T00:00:00Z");
+    const clean = computeRanking({
+      targets: publicPool,
+      comparisons: [publicOnlyComparison],
+      rankedFitIds: publicPool.map((target) => target.fitId),
+      sortKey: showSortKey(publicPool, fixedClock, true),
+    });
+    const isolated = computeRanking({
+      targets: publicPool,
+      comparisons: mixedComparisons,
+      rankedFitIds: publicPool.map((target) => target.fitId),
+      sortKey: showSortKey(publicPool, fixedClock, true),
+    });
+
+    expect(isolated.fit).toEqual(clean.fit);
+    expect(isolated.ranks).toEqual(clean.ranks);
+    expect(isolated.records).toEqual(clean.records);
+    expect(isolated.activeRows).toEqual(clean.activeRows);
+    expect(isolated.judged).toEqual(clean.judged);
+  });
+
+  it("matches fixed-clock concert sort, recency stars, and session movement parity", () => {
+    const agedAndRecent = buildShowTargets(
+      [
+        {
+          setId: uuid(21),
+          date: "2022-01-10",
+          setType: "live",
+          publicSlug: "aged-set",
+          outingName: "Synthetic Aged Show",
+          outingShortcode: testShortcode("outing", "aged"),
+          placeName: "Old Hall",
+        },
+        {
+          setId: uuid(22),
+          date: "2025-05-25",
+          setType: "live",
+          publicSlug: "fresh-set",
+          outingName: "Synthetic Fresh Show",
+          outingShortcode: testShortcode("outing", "fresh"),
+          placeName: "New Hall",
+        },
+      ],
+      new Map(),
+      new Map([
+        [uuid(21), 7],
+        [uuid(22), 7],
+      ]),
+    );
+    const t1 = new Date("2025-05-26T10:00:00Z");
+    const t2 = new Date(t1.getTime() + SESSION_GAP_MS + 60_000);
+    const sessionRows = [
+      comparison(uuid(22), uuid(21), "a", t1.toISOString()),
+      comparison(uuid(21), uuid(22), "a", t2.toISOString()),
+      comparison(
+        uuid(21),
+        uuid(22),
+        "a",
+        new Date(t2.getTime() + 1000).toISOString(),
+      ),
+    ];
+
+    const earlyClock = new Date("2025-06-01T00:00:00Z");
+    const lateClock = new Date("2027-06-01T00:00:00Z");
+    const fitIds = agedAndRecent.map((target) => target.fitId);
+    const dates = new Map(
+      agedAndRecent.map((target) => [
+        target.fitId,
+        concertInstant(target.date!),
+      ]),
+    );
+
+    const cache = createRankingFitCache(4);
+    const fitKey = rankingRevision({
+      scope: "outing_sets:shows",
+      ledgerPartyId: MEMBER,
+      targets: agedAndRecent,
+      comparisons: sessionRows,
+    });
+
+    const atEarly = computeRanking({
+      targets: agedAndRecent,
+      comparisons: sessionRows,
+      rankedFitIds: fitIds,
+      sortKey: showSortKey(agedAndRecent, earlyClock, true),
+      fitKey,
+      cache,
+    });
+    const atLate = computeRanking({
+      targets: agedAndRecent,
+      comparisons: sessionRows,
+      rankedFitIds: fitIds,
+      sortKey: showSortKey(agedAndRecent, lateClock, true),
+      fitKey,
+      cache,
+    });
+
+    // Fixed clock affects recency display/sorting, never the underlying BT fit.
+    expect(atLate.fit).toBe(atEarly.fit);
+
+    const expectedEarlyRanks = ranksFromFit(
+      atEarly.fit,
+      fitIds,
+      concertSortKey(dates, earlyClock),
+    );
+    const expectedEarlyMovement = rankMovement({
+      comparisons: atEarly.judged,
+      fitItems: agedAndRecent.map((target) => ({
+        id: target.fitId,
+        seedTheta: target.seedTheta,
+        alpha: target.alpha,
+      })),
+      rankedIds: fitIds,
+      sortKey: concertSortKey(dates, earlyClock),
+      afterFit: atEarly.fit,
+    });
+    expect(atEarly.ranks).toEqual(expectedEarlyRanks);
+    expect(atEarly.movement).toEqual(expectedEarlyMovement);
+
+    const freshTheta = atEarly.fit.items.get("fresh-set")!.theta;
+    const earlyFreshDisplay = applyRecencyToStars(
+      starsFromTheta(freshTheta),
+      concertInstant("2025-05-25"),
+      earlyClock,
+    );
+    const lateFreshDisplay = applyRecencyToStars(
+      starsFromTheta(freshTheta),
+      concertInstant("2025-05-25"),
+      lateClock,
+    );
+    expect(lateFreshDisplay).toBeGreaterThan(earlyFreshDisplay);
+
+    // Without recency, ranks are clock-independent.
+    const noRecencyEarly = computeRanking({
+      targets: agedAndRecent,
+      comparisons: sessionRows,
+      rankedFitIds: fitIds,
+      sortKey: showSortKey(agedAndRecent, earlyClock, false),
+    });
+    const noRecencyLate = computeRanking({
+      targets: agedAndRecent,
+      comparisons: sessionRows,
+      rankedFitIds: fitIds,
+      sortKey: showSortKey(agedAndRecent, lateClock, false),
+    });
+    expect(noRecencyLate.ranks).toEqual(noRecencyEarly.ranks);
   });
 
   it("offers an unjudged pair before rechecking the oldest judgement", () => {
@@ -336,14 +635,27 @@ describe("recipe tried pool", () => {
     ).toBe("2026-06-10");
   });
 
-  it("builds shortcode-keyed targets with a neutral, looser prior", () => {
-    const [target] = buildRecipeTargets(
-      selectTriedRecipes(
-        [portion(recipeA, "soup", "2026-06-01", "logged")],
-        clock,
-      ),
+  it("advances tried eligibility deterministically as the fixed clock passes mealtime", () => {
+    const futurePie = [portion(recipeD, "pie", "2026-07-01", "planned")];
+    expect(selectTriedRecipes(futurePie, clock)).toEqual([]);
+
+    const afterMealClock = createIntakeClock(new Date("2026-07-02T19:00:00Z"));
+    expect(selectTriedRecipes(futurePie, afterMealClock)).toHaveLength(1);
+  });
+
+  it("builds shortcode-keyed targets with a neutral, looser prior and stable ordering", () => {
+    const entries = selectTriedRecipes(
+      [
+        portion(recipeB, "salad", "2026-06-02", "logged"),
+        portion(recipeA, "soup", "2026-06-01", "logged"),
+      ],
+      clock,
     );
-    expect(target).toMatchObject({
+    const built = buildRecipeTargets(entries);
+    expect(buildRecipeTargets(entries.toReversed())).toEqual(built);
+
+    const soupTarget = built.find((target) => target.internalId === recipeA);
+    expect(soupTarget).toMatchObject({
       id: testShortcode("recipe", "soup"),
       internalId: recipeA,
       fitId: testShortcode("recipe", "soup"),

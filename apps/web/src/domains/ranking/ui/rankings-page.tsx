@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useId, useState } from "react";
 
-import { entityListFor } from "~/entity/entity-list-query";
+import { useMemberParties } from "~/entity/components/use-member-parties";
 import { Page } from "~/entity/page/page";
 import { ranking } from "~/integrations/tanstack-query/generated/domains/ranking.gen";
 import { Picker } from "~/ui/forms/picker";
@@ -58,20 +58,6 @@ function ToggleField({
       </Label>
     </Row>
   );
-}
-
-/** Household members who can own a ranking, by name. */
-function useMemberParties() {
-  const query = useQuery(
-    entityListFor("ledgerParty").queryOptions({
-      filters: {},
-      pagination: { pageIndex: 0, pageSize: 50 },
-    }),
-  );
-  return (query.data?.items ?? [])
-    .filter((party) => party.kind === "member")
-    .map((party) => ({ id: party.id, name: party.name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function RankingsView({

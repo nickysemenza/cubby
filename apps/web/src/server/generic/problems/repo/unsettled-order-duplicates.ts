@@ -5,9 +5,9 @@ import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
+  financialTransactionKind,
   financialTransactionStatus,
   ORDER_BANK_MATCH_WINDOW_DAYS,
-  purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
 import {
   parseEntityId,
@@ -26,11 +26,14 @@ import {
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
   statementMerchantKey,
 } from "@cubby/schemas/statement-answers";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
+import {
+  columnArrayParam,
+  textArrayParam,
+} from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -463,6 +466,27 @@ type ResolvedDuplicateConfig = {
   maxCandidatesPerOrder: number;
 };
 
+function bankWindow(
+  order: DuplicateSettlementOrderInput,
+  standardWindowDays: number,
+  delayedForwardWindowDays: number,
+) {
+  const capacity = order.orderTotalMinor - order.settledMinor;
+  // All donors are positive. No single or subset can use a larger donor,
+  // including the widest tolerance across vendor relations.
+  return {
+    earliest: shiftPlainDate(order.date, -standardWindowDays),
+    latest: shiftPlainDate(order.date, delayedForwardWindowDays),
+    purchaser: order.effectivePurchaserId,
+    ceiling:
+      capacity +
+      Math.max(
+        sameVendorToleranceMinor(capacity),
+        crossVendorToleranceMinor(capacity, false),
+      ),
+  };
+}
+
 function collectEligibleLumpsForOrder(
   order: DuplicateSettlementOrderInput,
   bankLumps: readonly DuplicateSettlementBankLumpInput[],
@@ -472,7 +496,18 @@ function collectEligibleLumpsForOrder(
   config: ResolvedDuplicateConfig,
 ): EligibleLump[] {
   const eligible: EligibleLump[] = [];
+  const window = bankWindow(
+    order,
+    config.standardWindowDays,
+    config.delayedForwardWindowDays,
+  );
   for (const lump of bankLumps) {
+    if (
+      lump.date < window.earliest ||
+      lump.date > window.latest ||
+      lump.bankTotalMinor > window.ceiling
+    )
+      continue;
     if (lump.id === order.id || lump.bankTotalMinor <= 0) continue;
     if (
       order.effectivePurchaserId !== null &&
@@ -1001,6 +1036,54 @@ type DistinctIdentityPairRow = {
   other: string;
 };
 
+const DUPLICATE_EXPENSE_FIELDS = {
+  id: expense.id,
+  purchaseId: expense.purchaseId,
+  cost: expense.cost,
+  economicRole: expense.economicRole,
+  lineKind: expense.lineKind,
+  lineBasis: expense.lineBasis,
+  future: expense.future,
+  offsetsExpenseId: expense.offsetsExpenseId,
+  bookingTransactionCode: expense.bookingTransactionCode,
+  updatedAt: expense.updatedAt,
+};
+
+const LUMP_EXPENSE_FIELDS = {
+  ...DUPLICATE_EXPENSE_FIELDS,
+  productId: expense.productId,
+  projectId: expense.projectId,
+};
+
+const DUPLICATE_ALLOCATION_FIELDS = {
+  id: financialTransactionAllocation.id,
+  purchaseId: financialTransactionAllocation.purchaseId,
+  transactionId: financialTransactionAllocation.transactionId,
+  amountMinor: financialTransactionAllocation.amountMinor,
+  confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+  updatedAt: financialTransactionAllocation.updatedAt,
+};
+
+const TX_ALLOCATION_TOTAL_FIELDS = {
+  transactionId: financialTransactionAllocation.transactionId,
+  amountMinor: financialTransactionAllocation.amountMinor,
+};
+
+const DUPLICATE_TRANSACTION_FIELDS = {
+  id: financialTransaction.id,
+  shortcode: financialTransaction.shortcode,
+  accountId: financialTransaction.accountId,
+  amount: financialTransaction.amount,
+  status: financialTransaction.status,
+  kind: financialTransaction.kind,
+  ledgerTransferId: financialTransaction.ledgerTransferId,
+  transactionDate: financialTransaction.transactionDate,
+  postedDate: financialTransaction.postedDate,
+  merchant: financialTransaction.merchant,
+  updatedAt: financialTransaction.updatedAt,
+  deletedAt: financialTransaction.deletedAt,
+};
+
 async function loadProtectedBankLumpExpenseIds(
   db: Database,
   expenseIds: readonly ExpenseId[],
@@ -1015,7 +1098,7 @@ async function loadProtectedBankLumpExpenseIds(
       .where(
         and(
           eq(auditLog.entityKind, "expense"),
-          inArray(auditLog.entityId, [...expenseIds]),
+          sql`${auditLog.entityId} = ANY(${columnArrayParam(expenseIds)})`,
           eq(auditLog.action, "update"),
           ne(auditLog.channel, "system"),
         ),
@@ -1026,7 +1109,7 @@ async function loadProtectedBankLumpExpenseIds(
       .where(
         and(
           eq(decisionCurrentState.channel, "assignment"),
-          inArray(decisionCurrentState.subject, subjects),
+          sql`${decisionCurrentState.subject} = ANY(${textArrayParam(subjects)})`,
           ne(decisionCurrentState.kind, "release"),
         ),
       ),
@@ -1035,7 +1118,7 @@ async function loadProtectedBankLumpExpenseIds(
       .from(ledgerSourceClaim)
       .where(
         and(
-          inArray(ledgerSourceClaim.expenseId, [...expenseIds]),
+          sql`${ledgerSourceClaim.expenseId} = ANY(${columnArrayParam(expenseIds)})`,
           notDeleted(ledgerSourceClaim),
         ),
       ),
@@ -1059,9 +1142,25 @@ async function loadAuthoritativeUnsettledOrders(
   orderPurchaseId: string | undefined,
   hooks: Pick<IntegrityDuplicateHooks, "computeAuthoritativeOrderCapacity">,
 ): Promise<DuplicateSettlementOrderInput[]> {
+  // The full report need not load every settled order's line items.
+  // For any graph accepted by computeAuthoritativeOrderCapacity, all live
+  // allocations reduce incurred vendor spending unless a reimbursement
+  // excludes one. Keep every such exception for the full policy below.
+  // A focused review always reads the entire graph.
   const orderFilter = orderPurchaseId
     ? sql`AND p.id = ${orderPurchaseId}`
-    : sql``;
+    : sql`AND EXISTS (
+        SELECT 1 FROM "Expense" line
+        WHERE line."purchaseId" = p.id AND ${notDeleted("line")}
+        GROUP BY line."purchaseId"
+        HAVING bool_or(line."economicRole" = ${expenseEconomicRoleSchema.enum.reimbursement})
+          OR sum(line."costMinor") FILTER (
+            WHERE NOT line.future AND line."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+          ) > coalesce((
+            SELECT sum(a."amountMinor") FROM "FinancialTransactionAllocation" a
+            WHERE a."purchaseId" = line."purchaseId" AND ${notDeleted("a")}
+          ), 0)
+      )`;
   const orderHeaderResult = await getDb(db)
     .execute<CandidateOrderHeaderRow>(sql`
     WITH accepted_purchase_ids AS MATERIALIZED (
@@ -1119,23 +1218,20 @@ async function loadAuthoritativeUnsettledOrders(
   const [orderExpenses, orderAllocs, orderPaymentEvidences, orderAccountLinks] =
     await Promise.all([
       q
-        .select()
+        .select(DUPLICATE_EXPENSE_FIELDS)
         .from(expense)
         .where(
           and(
-            inArray(expense.purchaseId, candidateOrderIds),
+            sql`${expense.purchaseId} = ANY(${columnArrayParam(candidateOrderIds)})`,
             notDeleted(expense),
           ),
         ),
       q
-        .select()
+        .select(DUPLICATE_ALLOCATION_FIELDS)
         .from(financialTransactionAllocation)
         .where(
           and(
-            inArray(
-              financialTransactionAllocation.purchaseId,
-              candidateOrderIds,
-            ),
+            sql`${financialTransactionAllocation.purchaseId} = ANY(${columnArrayParam(candidateOrderIds)})`,
             notDeleted(financialTransactionAllocation),
           ),
         ),
@@ -1147,7 +1243,7 @@ async function loadAuthoritativeUnsettledOrders(
         .from(purchasePaymentEvidence)
         .where(
           and(
-            inArray(purchasePaymentEvidence.purchaseId, candidateOrderIds),
+            sql`${purchasePaymentEvidence.purchaseId} = ANY(${columnArrayParam(candidateOrderIds)})`,
             notDeleted(purchasePaymentEvidence),
           ),
         ),
@@ -1160,7 +1256,7 @@ async function loadAuthoritativeUnsettledOrders(
         .where(
           and(
             eq(entityLink.kind, "purchasePaymentAccount"),
-            inArray(entityLink.fromEntityId, candidateOrderIds),
+            sql`${entityLink.fromEntityId} = ANY(${columnArrayParam(candidateOrderIds)})`,
             notDeleted(entityLink),
           ),
         ),
@@ -1172,18 +1268,17 @@ async function loadAuthoritativeUnsettledOrders(
       ? await Promise.all([
           // includes-deleted: capacity checks inspect deleted flag explicitly.
           q
-            .select()
+            .select(DUPLICATE_TRANSACTION_FIELDS)
             .from(financialTransaction)
-            .where(inArray(financialTransaction.id, orderTxIds)),
+            .where(
+              sql`${financialTransaction.id} = ANY(${columnArrayParam(orderTxIds)})`,
+            ),
           q
-            .select()
+            .select(TX_ALLOCATION_TOTAL_FIELDS)
             .from(financialTransactionAllocation)
             .where(
               and(
-                inArray(
-                  financialTransactionAllocation.transactionId,
-                  orderTxIds,
-                ),
+                sql`${financialTransactionAllocation.transactionId} = ANY(${columnArrayParam(orderTxIds)})`,
                 notDeleted(financialTransactionAllocation),
               ),
             ),
@@ -1202,7 +1297,9 @@ async function loadAuthoritativeUnsettledOrders(
             deletedAt: financialAccount.deletedAt,
           })
           .from(financialAccount)
-          .where(inArray(financialAccount.id, orderAccountIds))
+          .where(
+            sql`${financialAccount.id} = ANY(${columnArrayParam(orderAccountIds)})`,
+          )
       : [];
 
   const orderTxById = new Map(orderLinkedTxs.map((row) => [row.id, row]));
@@ -1217,20 +1314,14 @@ async function loadAuthoritativeUnsettledOrders(
     );
   }
 
-  const orderExpensesByPurchase = new Map<
-    string,
-    (typeof expense.$inferSelect)[]
-  >();
+  const orderExpensesByPurchase = new Map<string, typeof orderExpenses>();
   for (const row of orderExpenses) {
     if (!row.purchaseId) continue;
     const list = orderExpensesByPurchase.get(row.purchaseId) ?? [];
     list.push(row);
     orderExpensesByPurchase.set(row.purchaseId, list);
   }
-  const orderAllocsByPurchase = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
+  const orderAllocsByPurchase = new Map<string, typeof orderAllocs>();
   for (const row of orderAllocs) {
     const list = orderAllocsByPurchase.get(row.purchaseId) ?? [];
     list.push(row);
@@ -1352,17 +1443,20 @@ async function loadEligibleBankLumps(
   );
   const [lumpExpenses, lumpAllocs] = await Promise.all([
     q
-      .select()
+      .select(LUMP_EXPENSE_FIELDS)
       .from(expense)
       .where(
-        and(inArray(expense.purchaseId, candidateLumpIds), notDeleted(expense)),
+        and(
+          sql`${expense.purchaseId} = ANY(${columnArrayParam(candidateLumpIds)})`,
+          notDeleted(expense),
+        ),
       ),
     q
-      .select()
+      .select(DUPLICATE_ALLOCATION_FIELDS)
       .from(financialTransactionAllocation)
       .where(
         and(
-          inArray(financialTransactionAllocation.purchaseId, candidateLumpIds),
+          sql`${financialTransactionAllocation.purchaseId} = ANY(${columnArrayParam(candidateLumpIds)})`,
           notDeleted(financialTransactionAllocation),
         ),
       ),
@@ -1373,23 +1467,19 @@ async function loadEligibleBankLumps(
     await Promise.all([
       lumpTxIds.length > 0
         ? q
-            .select()
+            .select(DUPLICATE_TRANSACTION_FIELDS)
             .from(financialTransaction)
-            .where(inArray(financialTransaction.id, lumpTxIds))
+            .where(
+              sql`${financialTransaction.id} = ANY(${columnArrayParam(lumpTxIds)})`,
+            )
         : [],
       lumpTxIds.length > 0
         ? q
-            .select({
-              transactionId: financialTransactionAllocation.transactionId,
-              amountMinor: financialTransactionAllocation.amountMinor,
-            })
+            .select(TX_ALLOCATION_TOTAL_FIELDS)
             .from(financialTransactionAllocation)
             .where(
               and(
-                inArray(
-                  financialTransactionAllocation.transactionId,
-                  lumpTxIds,
-                ),
+                sql`${financialTransactionAllocation.transactionId} = ANY(${columnArrayParam(lumpTxIds)})`,
                 notDeleted(financialTransactionAllocation),
               ),
             )
@@ -1412,7 +1502,9 @@ async function loadEligibleBankLumps(
             cardNumbers: financialAccount.cardNumbers,
           })
           .from(financialAccount)
-          .where(inArray(financialAccount.id, lumpAccountIds))
+          .where(
+            sql`${financialAccount.id} = ANY(${columnArrayParam(lumpAccountIds)})`,
+          )
       : [];
 
   const lumpTxById = new Map(lumpTxs.map((row) => [row.id, row]));
@@ -1431,20 +1523,14 @@ async function loadEligibleBankLumps(
     lumpTxAllocStats.set(row.transactionId, stats);
   }
 
-  const lumpExpensesByPurchase = new Map<
-    string,
-    (typeof expense.$inferSelect)[]
-  >();
+  const lumpExpensesByPurchase = new Map<string, typeof lumpExpenses>();
   for (const row of lumpExpenses) {
     if (!row.purchaseId) continue;
     const list = lumpExpensesByPurchase.get(row.purchaseId) ?? [];
     list.push(row);
     lumpExpensesByPurchase.set(row.purchaseId, list);
   }
-  const lumpAllocsByPurchase = new Map<
-    string,
-    (typeof financialTransactionAllocation.$inferSelect)[]
-  >();
+  const lumpAllocsByPurchase = new Map<string, typeof lumpAllocs>();
   for (const row of lumpAllocs) {
     const list = lumpAllocsByPurchase.get(row.purchaseId) ?? [];
     list.push(row);
@@ -1627,13 +1713,16 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
     ...new Set(orders.map((order) => `vendor:${order.vendorId}`)),
   ];
   const decisionSubjects = [...orderSubjects, ...orderVendorSubjects];
-  const settlementKindsSql = sql.raw(
-    purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
+  const windows = orders.map((order) =>
+    bankWindow(order, standardWindowDays, delayedForwardWindowDays),
   );
 
   const [lumpHeaderResult, distinctResult] = await Promise.all([
     getDb(db).execute<CandidateLumpHeaderRow>(sql`
-      WITH accepted_purchase_ids AS MATERIALIZED (
+      WITH bank_windows AS MATERIALIZED (
+        SELECT * FROM jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
+          AS w(earliest date, latest date, purchaser uuid, ceiling numeric)
+      ), accepted_purchase_ids AS MATERIALIZED (
         SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
         FROM "SourceOrderObservation" o
         LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
@@ -1676,7 +1765,13 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
             ON ft.id = fta."transactionId"
            AND ${notDeleted("ft")}
            AND ft.status = ${financialTransactionStatus.enum.posted}
-           AND ft.kind IN (${settlementKindsSql})
+           AND ft.kind = ${financialTransactionKind.enum.purchase}
+           AND ft."ledgerTransferId" IS NULL
+           AND ft."amountMinor" = fta."amountMinor"
+          JOIN bank_windows w ON p.date BETWEEN w.earliest AND w.latest
+            AND (w.purchaser IS NULL OR coalesce(p."purchaserOverrideId", va."ledgerPartyId") IS NULL
+              OR w.purchaser = coalesce(p."purchaserOverrideId", va."ledgerPartyId"))
+            AND fta."amountMinor" BETWEEN 1 AND w.ceiling
           WHERE fta."purchaseId" = p.id
             AND ${notDeleted("fta")}
         )
@@ -1694,11 +1789,19 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
     `),
   ]);
 
-  const bankLumps = await loadEligibleBankLumps(
-    db,
-    lumpHeaderResult.rows,
-    hooks,
-  );
+  // Limit intermediate expense and transaction rows in memory. Group only
+  // after collecting every batch so competing charges remain visible.
+  const bankLumps: DuplicateSettlementBankLumpInput[] = [];
+  const batchSize = 512;
+  for (let i = 0; i < lumpHeaderResult.rows.length; i += batchSize) {
+    bankLumps.push(
+      ...(await loadEligibleBankLumps(
+        db,
+        lumpHeaderResult.rows.slice(i, i + batchSize),
+        hooks,
+      )),
+    );
+  }
   if (bankLumps.length === 0) return [];
 
   const {

@@ -8,6 +8,7 @@ import {
   type ArtistId,
   type ArtistShortcode,
   type ExpenseShortcode,
+  type LedgerPartyId,
   type LedgerPartyShortcode,
   type OutingId,
   type OutingSetId,
@@ -101,10 +102,58 @@ const numericToNumber = (value: string | null): number | null => {
 
 const numberToNumericString = (
   value: number | null | undefined,
-): string | null => {
-  if (value === null || value === undefined) return null;
+): string | null | undefined => {
+  if (value == null) return value;
   return (Math.round(value * 10) / 10).toFixed(1);
 };
+
+const normalizePublicSlug = (value: string | null | undefined): string | null =>
+  value?.trim() || null;
+
+/**
+ * Freeze `publicSlug` once a non-null slug is assigned. Omitting the field
+ * retains the current slug; re-sending the identical slug is a no-op; clearing
+ * or changing an already-assigned slug is rejected.
+ */
+function resolveFrozenPublicSlug(
+  currentSlug: string | null,
+  incomingSlug: string | null | undefined,
+  subject: "Outing" | "Outing set",
+): string | null {
+  if (incomingSlug === undefined) {
+    return currentSlug;
+  }
+  const nextSlug = normalizePublicSlug(incomingSlug);
+  if (currentSlug !== null && nextSlug !== currentSlug) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      nextSlug === null
+        ? `${subject} publicSlug cannot be cleared once set.`
+        : `${subject} publicSlug cannot be changed once set.`,
+    );
+  }
+  return nextSlug;
+}
+
+async function resolveAttendancePartyId(
+  tx: DrizzleTransaction,
+  shortcode: LedgerPartyShortcode,
+  subject: "Outing attendance" | "Set attendance",
+): Promise<LedgerPartyId> {
+  const partyId = await resolveOrThrow(tx, "ledgerParty", shortcode);
+  const [party] = await tx
+    .select({ kind: ledgerParty.kind })
+    .from(ledgerParty)
+    .where(and(eq(ledgerParty.id, partyId), notDeleted(ledgerParty)))
+    .limit(1);
+  if (!party || party.kind === "household") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `${subject} must belong to an individual person, not the household party.`,
+    );
+  }
+  return partyId;
+}
 
 export const outingScaffold = listScaffold("outing", outing, {
   readSchema: outingRepositoryReadSchema,
@@ -514,7 +563,7 @@ export const createOuting = defineMutationWriter({
         endDate: data.endDate ?? null,
         placeId,
         projectId,
-        publicSlug: data.publicSlug?.trim() || null,
+        publicSlug: normalizePublicSlug(data.publicSlug),
         notes: data.notes?.trim() || null,
       });
       const createdId = parseEntityId("outing", row.id);
@@ -570,6 +619,11 @@ export const updateOuting = defineMutationWriter({
           "End date cannot be before start date.",
         );
       }
+      const nextPublicSlug = resolveFrozenPublicSlug(
+        existing.publicSlug,
+        data.publicSlug,
+        "Outing",
+      );
       const patch: Partial<typeof outing.$inferInsert> = {};
       if (data.name !== undefined) patch.name = data.name.trim();
       if (data.kind !== undefined) patch.kind = data.kind;
@@ -599,8 +653,8 @@ export const updateOuting = defineMutationWriter({
           ? await resolveOrThrow(tx, "project", data.projectId)
           : null;
       }
-      if (data.publicSlug !== undefined) {
-        patch.publicSlug = data.publicSlug?.trim() || null;
+      if (nextPublicSlug !== existing.publicSlug) {
+        patch.publicSlug = nextPublicSlug;
       }
       if (data.notes !== undefined) patch.notes = data.notes?.trim() || null;
 
@@ -702,7 +756,10 @@ export async function upsertOutingSet(
     if (input.set.id) {
       const existingId = input.set.id as OutingSetId;
       const [existing] = await tx
-        .select({ id: outingSet.id })
+        .select({
+          id: outingSet.id,
+          publicSlug: outingSet.publicSlug,
+        })
         .from(outingSet)
         .where(
           and(
@@ -711,10 +768,16 @@ export async function upsertOutingSet(
             notDeleted(outingSet),
           ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
       if (!existing) {
         throw createAppError("OUTING_NOT_FOUND", "Outing set not found.");
       }
+      const nextPublicSlug = resolveFrozenPublicSlug(
+        existing.publicSlug,
+        input.set.publicSlug,
+        "Outing set",
+      );
       await tx
         .update(outingSet)
         .set({
@@ -724,7 +787,7 @@ export async function upsertOutingSet(
           stage: input.set.stage ?? null,
           placeOverrideId,
           placeholderLabel: input.set.placeholderLabel ?? null,
-          publicSlug: input.set.publicSlug ?? null,
+          publicSlug: nextPublicSlug,
           updatedAt: now,
         })
         .where(eq(outingSet.id, existingId));
@@ -750,7 +813,7 @@ export async function upsertOutingSet(
           stage: input.set.stage ?? null,
           placeOverrideId,
           placeholderLabel: input.set.placeholderLabel ?? null,
-          publicSlug: input.set.publicSlug ?? null,
+          publicSlug: normalizePublicSlug(input.set.publicSlug),
         })
         .returning({ id: outingSet.id });
       if (!inserted) {
@@ -869,74 +932,30 @@ export async function upsertOutingAttendance(
 ): Promise<{ outing: Awaited<ReturnType<typeof readOutingById>> }> {
   const outingUuid = await withTransaction(db, async (tx) => {
     const resolvedOutingId = await resolveOrThrow(tx, "outing", input.outingId);
-    const partyId = await resolveOrThrow(
+    const partyId = await resolveAttendancePartyId(
       tx,
-      "ledgerParty",
       input.attendance.ledgerPartyId,
+      "Outing attendance",
     );
-    const [party] = await tx
-      .select({ kind: ledgerParty.kind })
-      .from(ledgerParty)
-      .where(and(eq(ledgerParty.id, partyId), notDeleted(ledgerParty)))
-      .limit(1);
-    if (!party || party.kind === "household") {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Outing attendance must belong to an individual person, not the household party.",
-      );
-    }
-
-    const [existing] = await tx
-      .select()
-      .from(outingAttendance)
-      .where(
-        and(
-          eq(outingAttendance.outingId, resolvedOutingId),
-          eq(outingAttendance.ledgerPartyId, partyId),
-          notDeleted(outingAttendance),
-        ),
-      )
-      .limit(1)
-      .for("update");
 
     const now = new Date();
-    if (existing) {
-      await tx
-        .update(outingAttendance)
-        .set({
-          ...(input.attendance.tier !== undefined
-            ? { tier: input.attendance.tier }
-            : {}),
-          ...(input.attendance.rating !== undefined
-            ? { rating: numberToNumericString(input.attendance.rating) }
-            : {}),
-          ...(input.attendance.review !== undefined
-            ? { review: input.attendance.review }
-            : {}),
-          ...(input.attendance.publishToSite !== undefined
-            ? { publishToSite: input.attendance.publishToSite }
-            : {}),
-          ...(input.attendance.historicalTicketPriceCents !== undefined
-            ? {
-                historicalTicketPriceCents:
-                  input.attendance.historicalTicketPriceCents,
-              }
-            : {}),
-          updatedAt: now,
-        })
-        .where(eq(outingAttendance.id, existing.id));
-    } else {
-      await tx.insert(outingAttendance).values({
-        outingId: resolvedOutingId,
-        ledgerPartyId: partyId,
-        tier: input.attendance.tier ?? null,
-        rating: numberToNumericString(input.attendance.rating),
-        review: input.attendance.review ?? null,
-        publishToSite: input.attendance.publishToSite ?? false,
-        historicalTicketPriceCents:
-          input.attendance.historicalTicketPriceCents ?? null,
+    // Drizzle omits undefined fields on update and uses column defaults on insert.
+    const values = {
+      tier: input.attendance.tier,
+      rating: numberToNumericString(input.attendance.rating),
+      review: input.attendance.review,
+      publishToSite: input.attendance.publishToSite,
+      historicalTicketPriceCents: input.attendance.historicalTicketPriceCents,
+      updatedAt: now,
+    };
+    await tx
+      .insert(outingAttendance)
+      .values({ outingId: resolvedOutingId, ledgerPartyId: partyId, ...values })
+      .onConflictDoUpdate({
+        target: [outingAttendance.outingId, outingAttendance.ledgerPartyId],
+        targetWhere: sql`${outingAttendance.deletedAt} IS NULL`,
+        set: values,
       });
-    }
 
     await logAuditEntry(tx, actor, {
       entityKind: "outing",
@@ -998,22 +1017,11 @@ export async function upsertOutingSetAttendance(
   const outingUuid = await withTransaction(db, async (tx) => {
     const resolvedOutingId = await resolveOrThrow(tx, "outing", input.outingId);
     const setId = input.setAttendance.outingSetId as OutingSetId;
-    const partyId = await resolveOrThrow(
+    const partyId = await resolveAttendancePartyId(
       tx,
-      "ledgerParty",
       input.setAttendance.ledgerPartyId,
+      "Set attendance",
     );
-    const [party] = await tx
-      .select({ kind: ledgerParty.kind })
-      .from(ledgerParty)
-      .where(and(eq(ledgerParty.id, partyId), notDeleted(ledgerParty)))
-      .limit(1);
-    if (!party || party.kind === "household") {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Set attendance must belong to an individual person.",
-      );
-    }
     const [setRow] = await tx
       .select({ id: outingSet.id })
       .from(outingSet)
@@ -1029,40 +1037,24 @@ export async function upsertOutingSetAttendance(
       throw createAppError("OUTING_NOT_FOUND", "Outing set not found.");
     }
 
-    const [existing] = await tx
-      .select()
-      .from(outingSetAttendance)
-      .where(
-        and(
-          eq(outingSetAttendance.outingSetId, setId),
-          eq(outingSetAttendance.ledgerPartyId, partyId),
-          notDeleted(outingSetAttendance),
-        ),
-      )
-      .limit(1)
-      .for("update");
     const now = new Date();
-    if (existing) {
-      await tx
-        .update(outingSetAttendance)
-        .set({
-          ...(input.setAttendance.rating !== undefined
-            ? { rating: numberToNumericString(input.setAttendance.rating) }
-            : {}),
-          ...(input.setAttendance.notes !== undefined
-            ? { notes: input.setAttendance.notes }
-            : {}),
-          updatedAt: now,
-        })
-        .where(eq(outingSetAttendance.id, existing.id));
-    } else {
-      await tx.insert(outingSetAttendance).values({
-        outingSetId: setId,
-        ledgerPartyId: partyId,
-        rating: numberToNumericString(input.setAttendance.rating),
-        notes: input.setAttendance.notes ?? null,
+    // Drizzle omits undefined fields on update and uses column defaults on insert.
+    const values = {
+      rating: numberToNumericString(input.setAttendance.rating),
+      notes: input.setAttendance.notes,
+      updatedAt: now,
+    };
+    await tx
+      .insert(outingSetAttendance)
+      .values({ outingSetId: setId, ledgerPartyId: partyId, ...values })
+      .onConflictDoUpdate({
+        target: [
+          outingSetAttendance.outingSetId,
+          outingSetAttendance.ledgerPartyId,
+        ],
+        targetWhere: sql`${outingSetAttendance.deletedAt} IS NULL`,
+        set: values,
       });
-    }
 
     await logAuditEntry(tx, actor, {
       entityKind: "outing",

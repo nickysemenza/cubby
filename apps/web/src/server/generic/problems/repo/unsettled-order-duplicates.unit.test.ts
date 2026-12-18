@@ -57,6 +57,32 @@ const makeLump = (
 });
 
 describe("buildGroupedDuplicateSettlementCandidates", () => {
+  it("keeps both date boundaries and the inclusive single-charge ceiling", () => {
+    const [group] = buildGroupedDuplicateSettlementCandidates(
+      {
+        orders: [
+          makeOrder({
+            date: "2028-03-01",
+            orderTotalMinor: 6000,
+            settledMinor: 2000,
+          }),
+        ],
+        bankLumps: [
+          makeLump(1, { date: "2028-02-29", bankTotalMinor: 4600 }),
+          makeLump(2, { date: "2028-03-03", bankTotalMinor: 4600 }),
+          makeLump(3, { date: "2028-02-28" }),
+          makeLump(4, { date: "2028-03-04" }),
+          makeLump(5, { date: "2028-03-01", bankTotalMinor: 4601 }),
+        ],
+        distinctPurchasePairs: new Set(),
+      },
+      { standardWindowDays: 1, delayedForwardWindowDays: 2 },
+    );
+    expect(
+      group?.item.candidates.flatMap((c) => c.bankPurchaseIds).toSorted(),
+    ).toEqual(["PUR-BB22", "PUR-BB23"]);
+  });
+
   it("groups both positive and negative 1-cent USD deltas without treating candidate 0 as proof", () => {
     const order = makeOrder({ orderTotalMinor: 4000 });
     const plusOne = makeLump(1, { bankTotalMinor: 4001 });
