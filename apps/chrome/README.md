@@ -265,7 +265,11 @@ does not reset the three attempts per page or extend the approval.
 The macOS installer registers `com.cubby.capture.updater`. The host checks
 the release archive's size and SHA-256 against the `chrome-latest` metadata
 before staging it. The extension checks on startup and the config alarm.
-It activates and reloads when idle. Use **Capture settings → Check for
+If a Run, capture or open panel delays an automatic update, the next
+scheduled task poll retries activation after its work finishes. It checks
+the staged version locally without downloading again. The native
+`inspectChecks` response includes `deferredUpdate` with the version and
+last reason while a retry is pending. Use **Capture settings → Check for
 updates** or **Reload now** when offered. This update path uses the installed
 unpacked directory. The separate `com.cubby.capture` native host is the local
 inspection and capture bridge.
