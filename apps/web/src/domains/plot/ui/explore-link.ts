@@ -87,6 +87,7 @@ export interface ExplorePanelState {
   scaleMode?: PlotScaleMode;
   gapMode?: PlotGapMode;
   relationship?: PlotRelationshipState;
+  facets?: ExploreSearch["facets"];
   ledger?: ExploreSearch["ledger"];
   breakdown?: ExploreSearch["breakdown"];
 }
@@ -566,6 +567,7 @@ const serializedPanelSchema = z.object({
   scaleMode: plotScaleModeSchema.optional(),
   gapMode: plotGapModeSchema.optional(),
   relationship: z.unknown().optional(),
+  facets: exploreSearchSchema.shape.facets,
   ledger: exploreSearchSchema.shape.ledger,
   breakdown: exploreSearchSchema.shape.breakdown,
 });
@@ -1173,6 +1175,7 @@ function parsePanelsParam(
 
       return {
         id: panelId,
+        facets: rawPanel.facets,
         ledger: rawPanel.ledger,
         breakdown: rawPanel.breakdown,
         ...(rawPanel.title ? { title: rawPanel.title } : {}),
@@ -1526,6 +1529,7 @@ function buildSinglePanelFromSearch(params: {
         ? { presetId: matchedPreset.id }
         : {}),
     series: primarySeries,
+    facets: search.facets,
     ledger: search.ledger,
     breakdown: search.breakdown,
     ...(formulas ? { formulas } : {}),
@@ -1750,6 +1754,7 @@ function serializeMultiPanelEntry(
 
   return {
     id: p.id,
+    facets: p.facets,
     ledger: p.ledger,
     breakdown: p.breakdown,
     ...(p.title ? { title: p.title } : {}),
@@ -1922,6 +1927,7 @@ export function serializeExploreState(
       scale: scaleMode,
       gap: gapMode,
       rel: serializedRel,
+      facets: primary.facets,
       ledger: primary.ledger,
       breakdown: primary.breakdown,
       series: serializedSeries,
@@ -1963,6 +1969,7 @@ export function serializeExploreState(
     scale: scaleMode,
     gap: gapMode,
     rel: serializedRel,
+    facets: primary.facets,
     ledger: primary.ledger,
     breakdown: primary.breakdown,
     series:
@@ -2016,11 +2023,11 @@ export function parseExploreQueryString(
   const params = new URLSearchParams(normalized);
   const raw: Record<string, unknown> = {};
   for (const [key, value] of params.entries()) {
-    if (key === "ledger") {
+    if (key === "ledger" || key === "facets") {
       try {
         raw[key] = JSON.parse(value);
       } catch {
-        // SILENT: Invalid optional ledger presentation resets to defaults without altering data scope.
+        // SILENT: Invalid optional chart presentation resets to defaults without altering data scope.
         raw[key] = undefined;
       }
     } else raw[key] = value;

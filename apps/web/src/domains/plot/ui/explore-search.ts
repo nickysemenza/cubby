@@ -5,6 +5,7 @@ import {
 } from "@cubby/schemas/plot";
 import { z } from "zod";
 
+import { plotFacetStateSchema } from "./plot-facets-state";
 import { plotGapModeSchema, plotScaleModeSchema } from "./plot-scale";
 import { plotTrendlineModeSchema } from "./plot-trendline";
 
@@ -45,6 +46,7 @@ export const plotRelationshipStateSchema = z.object({
  * can repair the URL cleanly.
  */
 export const exploreSearchSchema = z.object({
+  facets: plotFacetStateSchema.optional().catch(undefined),
   breakdown: z
     .enum(["amount", "percent", "trends"])
     .optional()

@@ -1606,7 +1606,12 @@ describe("scope after unrelated desk edits", () => {
       expandedKeys: ["*", "a"],
     };
     const original = parseExploreSearch(
-      { view: "pivot", ledger, breakdown: "percent" },
+      {
+        view: "pivot",
+        ledger,
+        facets: { display: "volume", choiceKey: "synthetic" },
+        breakdown: "percent",
+      },
       PLOT_PRESETS,
       PLOT_METRICS,
     );
@@ -1624,6 +1629,7 @@ describe("scope after unrelated desk edits", () => {
       );
       expect(reparsed.panels[0]).toMatchObject({
         ledger,
+        facets: { display: "volume", choiceKey: "synthetic" },
         breakdown: "percent",
       });
     }

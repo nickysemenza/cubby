@@ -27,7 +27,7 @@ export interface EntityPivotDimension {
   readonly filterId: string;
 }
 
-interface EntityPivotPathDrillSegment {
+export interface EntityPivotPathDrillSegment {
   readonly dimension: EntityPivotDimension;
   readonly key: string;
   /** Exact current-window keys folded into `Other` at this level. */

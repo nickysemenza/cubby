@@ -96,7 +96,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       costType: "materials",
       date: "2026-04-02",
       purchaseId: purchaseAlpha.id,
-      cost: 1200,
+      cost: 1200n,
     });
     const expenseBeta = await insertFieldsFixture(ctx.db, "expense", {
       name: "Synthetic Beta Line",
@@ -104,7 +104,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       costType: "materials",
       date: "2026-04-02",
       purchaseId: purchaseBeta.id,
-      cost: 1800,
+      cost: 1800n,
     });
     const expenseGamma = await insertFieldsFixture(ctx.db, "expense", {
       name: "Synthetic Gamma Line",
@@ -112,7 +112,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       costType: "materials",
       date: "2026-04-02",
       purchaseId: purchaseGamma.id,
-      cost: 2400,
+      cost: 2400n,
     });
     const deletedExpenseAlpha = await insertFieldsFixture(ctx.db, "expense", {
       name: "Synthetic Deleted Alpha Line",
@@ -120,7 +120,7 @@ describe("shipment.count vendor multiple-merchants grouping and drill", () => {
       costType: "materials",
       date: "2026-04-02",
       purchaseId: purchaseAlpha.id,
-      cost: 900,
+      cost: 900n,
     });
     await getDb(ctx.db)
       .update(expense)

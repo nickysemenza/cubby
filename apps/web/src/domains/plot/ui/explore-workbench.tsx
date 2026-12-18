@@ -90,16 +90,13 @@ import {
   type ExploreStarterItem,
 } from "./explore-state";
 import { ExploreWatchlist } from "./explore-watchlist";
-import {
-  PlotCanvas,
-  type PlotCanvasProps,
-  type PlotInspectTarget,
-} from "./plot-canvas";
+import { type PlotCanvasProps, type PlotInspectTarget } from "./plot-canvas";
 import {
   PlotEvidenceInspector,
   usePlotEvidence,
 } from "./plot-evidence-inspector";
 import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
+import { PlotFacets } from "./plot-facets";
 import {
   ALL_TIME_SEARCH_VALUE,
   formatHumanDateRange,
@@ -911,6 +908,17 @@ export function ExploreWorkbench({
         }
       : null;
 
+    const chart =
+      canvasProps &&
+      (renderCanvas ? (
+        renderCanvas(canvasProps)
+      ) : (
+        <PlotFacets
+          canvas={canvasProps}
+          state={panel.facets}
+          onChange={(facets) => updatePanelAt(index, (p) => ({ ...p, facets }))}
+        />
+      ));
     return (
       <section
         key={panel.id}
@@ -943,10 +951,10 @@ export function ExploreWorkbench({
               </Row>
             ) : null}
             {sharedAxis ? (
-              drawPanel(canvasProps, renderCanvas)
+              chart
             ) : (
               <SeriesCursorProvider periods={localPeriods}>
-                {drawPanel(canvasProps, renderCanvas)}
+                {chart}
               </SeriesCursorProvider>
             )}
           </Stack>
@@ -2201,11 +2209,4 @@ function PanelScope({
         ))}
     </output>
   );
-}
-
-function drawPanel(
-  props: PlotCanvasProps,
-  renderCanvas?: (props: PlotCanvasProps) => ReactNode,
-) {
-  return renderCanvas ? renderCanvas(props) : <PlotCanvas {...props} />;
 }
