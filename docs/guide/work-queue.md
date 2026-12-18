@@ -289,6 +289,17 @@ New permissions, policy changes and changes without a tested inverse need
 approval. Deleting household data, marking a kept Email unrelated or
 resuming a member-stopped Run requires explicit instruction.
 
+For a blank order ID, a direct member can read `run_read.repair_context`
+with the Purchase shortcode. Review the proposed `receiptNumber` against
+the original. After approval of a historical correction, send that object
+unchanged as the only field in `entity.update`. Its revision binds the edit
+to the Purchase, lines, settlement and accepted sources you reviewed.
+The writer checks the accepted original, current index, date and USD total.
+A prior decision or matching mail that could change links stops the edit.
+Read back the Purchase and keep the `receiptNumber` audit entry key. To undo,
+repeat the request with that key in `undoEntryKey`. Undo releases the assignment
+so later evidence can fill the number. Changed evidence requires review.
+
 The funding ladder chooses how to pay for an eligible request. Source access
 and purpose determine whether Cubby can make the request. Public product
 research uses a registered barcode and a fixed search question. A matching

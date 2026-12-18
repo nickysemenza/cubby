@@ -31,7 +31,10 @@ import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql"
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrdersBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { purchaseOwnerMatchesPartySql } from "~/domains/purchase-money/server/repo/fulfillment-owner-sql";
-import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import {
+  matchingOrderIdSql,
+  normalizedOrderIdSql,
+} from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -64,7 +67,7 @@ export async function orderNumberTouchesMail(
     SELECT 1 FROM "OrderMailEvent" event
     JOIN "OrderMail" original ON original.id=event."orderMailId"
     JOIN "Email" mail ON mail."orderMailId"=original.id
-    WHERE event."orderId" = ANY(${textArrayParam(numbers)})
+    WHERE ${normalizedOrderIdSql(sql`event."orderId"`)} = ANY(${textArrayParam(numbers.map(normalizeOrderKey))})
       AND event."supersededAt" IS NULL AND ${notDeleted("mail")}
       AND mail."ledgerPartyId"=${partyId}
       AND (original."vendorId"=${vendorId} OR original."vendorId" IS NULL)

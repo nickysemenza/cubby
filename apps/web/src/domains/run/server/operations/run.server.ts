@@ -15,6 +15,7 @@ import {
   previewImportUndo,
   undoImport,
 } from "~/domains/purchase-import/server/repo/undo-import";
+import { previewReceiptNumber } from "~/domains/purchase/server/repo/order-number-correction";
 import {
   loadPurchaseRepairContext,
   readInitialBrowserPage,
@@ -66,12 +67,17 @@ import {
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import { memberRecordStillOwed } from "~/domains/work/server/service/member-record-work";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransactionDatabase,
+  withTransaction,
+  databaseForTransaction,
+} from "~/server/db/helpers/core";
 import { oauthRefreshToken, run as runTable } from "~/server/db/schema";
 import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isDirectMember } from "~/server/http/member-actor";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { readExternalGateForRun } from "~/server/machinery/cron-gate/read-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import { controlWorkflowRun } from "~/server/workflows/runs/control";
@@ -353,13 +359,20 @@ export const runHandlers = implementOperationDomain(runContract, {
         );
       const party = await memberParty(context);
       const shortcode = input.purchaseShortcode;
-      const result = await withTransactionDatabase(context.db, (tx) =>
-        loadSavedOrderContext(
-          tx,
+      const result = await withTransaction(context.db, async (tx) => {
+        const saved = await loadSavedOrderContext(
+          databaseForTransaction(tx),
           { userId: actor.userId, ledgerPartyId: party.id },
           { shortcode },
-        ),
-      );
+        );
+        if (
+          !saved.purchase?.vendorAccountShortcode ||
+          saved.purchase.orderId !== null
+        )
+          return saved;
+        const receiptNumber = await previewReceiptNumber(tx, shortcode, actor);
+        return receiptNumber ? { ...saved, receiptNumber } : saved;
+      });
       return repairContextPage(result, input.evidenceCursor);
     }
     return withPrivateRepair(

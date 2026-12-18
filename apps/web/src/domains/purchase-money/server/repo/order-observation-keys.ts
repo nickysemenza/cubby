@@ -76,3 +76,16 @@ export async function orderObservationsNaming(
       .map((key) => ({ key, observation })),
   );
 }
+
+/** Use the purchaseEvent subject and its bare counterpart. Decisions can
+ * replace the source even when the new observation has a different order key. */
+export function currentOrderObservationSql(subject: SQL) {
+  return sql`NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" newer
+          WHERE newer."ledgerPartyId" = ${sourceOrderObservation.ledgerPartyId}
+            AND newer."orderKey" = ${sourceOrderObservation.orderKey}
+            AND (newer."createdAt",newer.id) > (${sourceOrderObservation.createdAt},${sourceOrderObservation.id})) AND NOT EXISTS (SELECT 1 FROM "DecisionCurrentState" head
+          WHERE head.channel = ${"assignment"} AND (head.subject IN (${subject},substr(${subject},length('purchaseEvent:')+1))
+            OR head.field = 'source-head:' || coalesce(${sourceOrderObservation.sourceClaimId}::text, ${sourceOrderObservation.sourceKind} || ':' || ${sourceOrderObservation.sourceExternalKey}))
+            AND head.kind = ${"set"} AND head.field LIKE 'source-head:%'
+            AND jsonb_exists(head.value->'supersedes', ${sourceOrderObservation.id}::text))`;
+}

@@ -25,7 +25,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import {
@@ -88,6 +88,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
   email as emailTable,
+  expense,
   sourceOrderObservation,
   entityLink,
   orderMailEvent,
@@ -109,7 +110,10 @@ import {
   vendorAccount,
   vendor as vendorTable,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
 import { requireActor } from "~/server/http/request-context";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
@@ -1362,6 +1366,337 @@ describe("non-agent host service authority", () => {
       expect.soft(await read(url)).toMatchObject({ status: "refused" });
   });
 
+  async function memberAudit(
+    invoke: ReturnType<typeof memberClient>,
+    entityKind: "purchase" | "shipment",
+    entityId: string,
+  ) {
+    const audit = await invoke("activity_read", {
+      action: "list",
+      input: {
+        entityKind,
+        entityId,
+        fields: ["entryKey", "changes"],
+      },
+    });
+    return z
+      .object({
+        entries: z.array(
+          z.object({
+            entryKey: z.string(),
+            changes: z.record(z.string(), z.unknown()).nullable(),
+          }),
+        ),
+      })
+      .parse(audit.structuredContent).entries;
+  }
+
+  it.each([
+    "clean",
+    "competing order",
+    "late competing order",
+    "before apply",
+    "wrong undo revision",
+    "bad cursor",
+    "same number",
+    "previous clear",
+    "member edit",
+    "new mail",
+    "existing mail",
+    "wrong checksum",
+    "mixed edit",
+    "wrong number",
+    "wrong amount",
+    "stated total",
+    "foreign",
+    "clipped",
+    "changed original",
+    "changed expense",
+    "changed back",
+    "superseded",
+    "different subject",
+    "normalized mail",
+    "stale index",
+    "changed owner",
+  ])(
+    "checks receipt number correction through member MCP (%s)",
+    async (scenario) => {
+      const { party } = await services();
+      const db = getDb(ctx.db);
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Ride",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+        orderId: null,
+        ...(scenario === "stated total" ? { statedTotal: 1600n } : {}),
+        ...(scenario === "foreign" ? { sourceCurrency: "CAD" } : {}),
+      });
+      const line = await insertWithShortcode(ctx.db, "expense", {
+        name: "Ride",
+        purchaseId: order.id,
+        lineKind: "principal",
+        cost: 1200n,
+        costType: "materials",
+        trade: "other",
+        date: "2026-01-02",
+      });
+      const key = "TEST-495";
+      const number = scenario === "normalized mail" ? key.toLowerCase() : key;
+      const checksum = "a".repeat(64);
+      const mail = await repairMail(party.id, vendor.id, number);
+      const [original] = await db
+        .update(emailTable)
+        .set({
+          classification: "related",
+          status: "unsettled",
+          orderKeys: [key],
+          mailKeysChecksum: checksum,
+        })
+        .where(eq(emailTable.orderMailId, mail.id))
+        .returning();
+      if (!original) throw new Error("Missing original");
+      const [saved] = await db
+        .insert(sourceOrderObservation)
+        .values({
+          orderKey: vendor.id + "/order/" + key,
+          purchaseId: order.id,
+          vendorId: vendor.id,
+          ledgerPartyId: party.id,
+          emailId: original.id,
+          sourceKind: "mail_message",
+          sourceExternalKey: "gmail:repair-test:synthetic-order",
+          checksum,
+          contentFingerprint: "b".repeat(64),
+          productBindings: [],
+          extraction: {
+            status: "ready",
+            candidate: {
+              merchant: "Synthetic Ride",
+              orderedAt: "2026-01-02",
+              currency: "USD",
+              orderId: number,
+              printedGrandTotal: scenario === "wrong amount" ? 13 : 12,
+              lines: [{ title: "Ride", amount: 12, lineKind: "principal" }],
+              payments: [{ amount: 12, tender: "unknown" }],
+              sourceReferences: {
+                orderId:
+                  "Receipt #" + number + (scenario === "clipped" ? "9" : ""),
+                orderedAt: "2026-01-02",
+                printedGrandTotal: "12",
+                lines: ["Ride"],
+                payments: ["12"],
+              },
+            },
+          },
+        })
+        .returning({ id: sourceOrderObservation.id });
+      if (!saved) throw new Error("Missing observation");
+      if (scenario === "superseded" || scenario === "different subject")
+        await db.insert(decision).values({
+          subject:
+            "order:vendor:" +
+            vendor.id +
+            ":" +
+            (scenario === "different subject" ? "TEST-496" : number),
+          channel: "assignment",
+          slot: "source-head:mail_message:gmail:repair-test:synthetic-order",
+          field: "source-head:mail_message:gmail:repair-test:synthetic-order",
+          actorKind: "system",
+          kind: "set",
+          value: {
+            observationId: crypto.randomUUID(),
+            supersedes: [saved.id],
+          },
+          at: new Date(),
+        });
+      if (scenario === "stale index")
+        await db
+          .update(emailTable)
+          .set({ orderKeys: ["OTHER"] })
+          .where(eq(emailTable.id, original.id));
+      if (scenario === "changed owner") {
+        const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+          name: "Other buyer",
+          kind: "member",
+        });
+        await db
+          .update(purchase)
+          .set({ purchaserOverrideId: other.id })
+          .where(eq(purchase.id, order.id));
+      }
+      const invoke = memberClient();
+      const update = (
+        data: Record<
+          string,
+          string | null | (typeof receiptNumber & { undoEntryKey?: string })
+        >,
+      ) =>
+        invoke("entity", {
+          action: "update",
+          input: { entity: "purchase", id: order.shortcode, data },
+        });
+      const receiptNumber = {
+        expectedRevision: "0".repeat(64),
+        number: scenario === "wrong number" ? "OTHER" : number,
+        email: {
+          id: original.shortcode,
+          expectedChecksum:
+            scenario === "wrong checksum" ? "c".repeat(64) : checksum,
+        },
+        vendorAccountId: account.shortcode,
+      };
+      const read = async () =>
+        (
+          await db
+            .select({ number: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, order.id))
+        )[0]?.number;
+      const addMail = () =>
+        insertAndReturn(ctx.db, orderMailEvent, {
+          orderMailId: mail.id,
+          event: "placed",
+          orderId: key,
+          sourceKey: "order-historical",
+        });
+      if (scenario === "existing mail" || scenario === "normalized mail")
+        await addMail();
+      const dependencies = async () => ({
+        links: await db.select().from(entityLink),
+        decisions: await db
+          .select()
+          .from(decisionCurrentState)
+          .where(ne(decisionCurrentState.kind, "release")),
+      });
+      const initial = scenario === "clean" ? await dependencies() : null;
+      if (scenario === "previous clear") await update({ orderId: null });
+      const addCompetingOrder = () =>
+        insertWithShortcode(ctx.db, "purchase", {
+          vendorId: vendor.id,
+          vendorAccountId: account.id,
+          date: "2026-01-03",
+          orderId: number,
+        });
+      if (scenario === "competing order") await addCompetingOrder();
+      const refused = [
+        "competing order",
+        "late competing order",
+        "previous clear",
+        "before apply",
+        "superseded",
+        "different subject",
+        "normalized mail",
+        "stale index",
+        "changed owner",
+        "wrong checksum",
+        "existing mail",
+        "mixed edit",
+        "wrong number",
+        "wrong amount",
+        "stated total",
+        "foreign",
+        "clipped",
+      ].includes(scenario);
+
+      const preview = await invoke("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const proposed = z
+        .object({
+          receiptNumber: z
+            .object({ expectedRevision: z.hash("sha256") })
+            .passthrough()
+            .optional(),
+        })
+        .parse(preview.structuredContent ?? {}).receiptNumber;
+      const eligible =
+        !refused ||
+        scenario === "late competing order" ||
+        [
+          "mixed edit",
+          "wrong checksum",
+          "wrong number",
+          "before apply",
+        ].includes(scenario);
+      expect(!!proposed).toBe(eligible);
+      receiptNumber.expectedRevision =
+        proposed?.expectedRevision ?? receiptNumber.expectedRevision;
+      expect(proposed).toEqual(
+        eligible
+          ? {
+              ...receiptNumber,
+              number,
+              email: { id: original.shortcode, expectedChecksum: checksum },
+            }
+          : undefined,
+      );
+      expect(await read()).toBeNull();
+      if (scenario === "before apply")
+        await db
+          .update(expense)
+          .set({ name: "Changed after preview" })
+          .where(eq(expense.id, line.id));
+      if (scenario === "late competing order") await addCompetingOrder();
+      const applied = await update({
+        receiptNumber,
+        ...(scenario === "mixed edit" ? { notes: "Unexpected" } : {}),
+      });
+      expect(!!applied.isError).toBe(refused);
+      expect(await read()).toBe(refused ? null : number);
+      if (refused) return;
+      const entries = await memberAudit(invoke, "purchase", order.shortcode);
+      const entry = entries.find((e) => e.changes?.receiptNumber);
+      if (!entry) throw new Error("Missing receipt");
+      const undo = () =>
+        update({
+          receiptNumber: {
+            ...receiptNumber,
+            expectedRevision:
+              scenario === "wrong undo revision"
+                ? "0".repeat(64)
+                : receiptNumber.expectedRevision,
+            undoEntryKey: scenario === "bad cursor" ? "x" : entry.entryKey,
+          },
+        });
+      if (scenario === "member edit" || scenario === "changed back")
+        await update({ orderId: "MEMBER-2" });
+      if (scenario === "changed back" || scenario === "same number")
+        await update({ orderId: number });
+      if (scenario === "new mail") await addMail();
+      if (scenario === "changed original")
+        await db
+          .update(emailTable)
+          .set({ status: "deleted" })
+          .where(eq(emailTable.id, original.id));
+      if (scenario === "changed expense")
+        await db
+          .update(expense)
+          .set({ name: "Reviewed ride" })
+          .where(eq(expense.id, line.id));
+      const undone = await undo();
+      expect(initial ? await dependencies() : null).toEqual(initial);
+      expect(!!undone.isError).toBe(scenario !== "clean");
+      expect(await read()).toBe(
+        scenario === "clean"
+          ? null
+          : scenario === "member edit"
+            ? "MEMBER-2"
+            : number,
+      );
+      expect((await undo()).isError).toBe(true);
+      // An old approval cannot be replayed after undo or an intervening edit.
+      expect((await update({ receiptNumber })).isError).toBe(true);
+    },
+  );
+
   function repairMail(
     partyId: LedgerPartyId,
     vendorId: VendorId | null,
@@ -2316,24 +2651,7 @@ describe("non-agent host service authority", () => {
       (row) => row.changes?.shopParcelItems,
     );
     expect(receipts).toHaveLength(1);
-    const audit = await invoke("activity_read", {
-      action: "list",
-      input: {
-        entityKind: "shipment",
-        entityId: first.shortcode,
-        fields: ["entryKey", "changes"],
-      },
-    });
-    const { entries } = z
-      .object({
-        entries: z.array(
-          z.object({
-            entryKey: z.string(),
-            changes: z.record(z.string(), z.unknown()).nullable(),
-          }),
-        ),
-      })
-      .parse(audit.structuredContent);
+    const entries = await memberAudit(invoke, "shipment", first.shortcode);
     const undoShopItems = entries.find(
       (entry) => entry.changes?.shopParcelItems,
     )?.entryKey;

@@ -19,7 +19,6 @@ import {
   authenticateHttpSession,
   type HttpSessionReader,
 } from "~/server/http/http-session-cache";
-import { memberSessionAgent } from "~/server/http/member-actor";
 import {
   type AuthenticatedRequestContext,
   createRequestContext,
@@ -27,6 +26,7 @@ import {
   type RequestActor,
   requireActor,
 } from "~/server/http/request-context";
+import { memberSessionAgent } from "~/server/lib/member-actor";
 import type { McpActor } from "~/server/mcp/auth-verifier";
 import { withTrace } from "~/server/observability/tracing";
 

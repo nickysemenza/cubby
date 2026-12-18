@@ -12,7 +12,7 @@ import { readMemberWorkCauses } from "~/domains/work/server/service/work-queue-r
 import { readWorkStatus } from "~/domains/work/server/service/work-status";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isDirectMember } from "~/server/http/member-actor";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const workQueueHandlers = implementOperationDomain(workQueueContract, {

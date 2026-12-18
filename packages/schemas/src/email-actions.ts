@@ -2,6 +2,7 @@ import { z } from "zod";
 import { emailLinkState } from "./email-fields.js";
 import {
   emailShortcode,
+  vendorAccountShortcode,
   purchaseShortcode,
   runShortcode,
 } from "./identifier-fields.js";
@@ -20,6 +21,12 @@ const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const emailAtChecksum = z
   .object({ id: emailShortcode, expectedChecksum: sha256 })
   .strict();
+export const receiptNumberPreview = z.strictObject({
+  email: emailAtChecksum,
+  vendorAccountId: vendorAccountShortcode,
+  number: z.string().trim().min(1).max(160),
+  expectedRevision: z.hash("sha256"),
+});
 export type EmailAtChecksum = z.infer<typeof emailAtChecksum>;
 
 const EMAIL_IMPORT_LIMIT = 50;
