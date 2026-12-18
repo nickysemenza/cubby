@@ -82,15 +82,17 @@ import {
   planLineMatch,
   restatesRecordedLines,
 } from "~/domains/purchase-money/server/policy/accepted-source";
-import {
-  hasCompleteCancellationOffsets,
-  reversibleLine,
-} from "~/domains/purchase-money/server/policy/cancellation-offsets";
+import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import {
   originalItemFacts,
   sameLineTitle,
 } from "~/domains/purchase-money/server/policy/import-lines";
 import { orderBookingInput } from "~/domains/purchase-money/server/policy/order-booking";
+import {
+  evaluateOrderCancellationPreChecks,
+  planOrderCancellationPostChecks,
+  type OrderCancellationHold,
+} from "~/domains/purchase-money/server/policy/order-cancellation";
 import {
   type PurchaseEnrichmentIncoming,
   planPurchaseEnrichment,
@@ -220,17 +222,6 @@ import {
 
 const RECEIPT_DATE_NOTE =
   "Order date uses email receipt time because the confirmation supplies no order date.";
-const NON_MONEY_CANCELLATION_FIELDS = new Set([
-  "notes",
-  "spendingCategoryId",
-  "projectId",
-  "defaultProjectId",
-  "trade",
-  "defaultTrade",
-  "costType",
-  "name",
-  "url",
-]);
 const NON_FINANCIAL_REVISION_FIELDS = new Set([
   "productId",
   "spendingCategoryId",
@@ -5870,94 +5861,58 @@ async function handleOrderCancellation(
     return { kind: "noop", reason: "cancelled_order_without_purchase" };
   }
 
-  const q = repositoryQueries(tx);
-  const priorActiveObs = priorObservations.filter(
-    (o) =>
-      o.id !== observation.id &&
-      o.extraction.candidate?.sourceEvent !== "cancelled",
-  );
-  const alreadyCancelled =
-    existingRow.lifecycleDisposition === "cancelled" ||
-    existingExpenses.some((e) => e.offsetsExpenseId !== null);
-
-  const invalidOffsets =
-    alreadyCancelled &&
-    existingExpenses.length > 0 &&
-    !hasCompleteCancellationOffsets(existingExpenses);
-
-  // Retraction hold checks:
-  // 1. Any live bank allocation or refund observation holds cancellation for refund accounting.
-  if (
-    existingAllocs.length > 0 ||
-    priorActiveObs.some(
-      (o) => o.extraction.candidate?.sourceEvent === "refunded",
-    )
-  ) {
+  const holdConflict = async (
+    hold: OrderCancellationHold,
+  ): Promise<ReconcilePurchaseOrderResult> => {
     await linkObservationToPurchase(
       tx,
       observation,
       existingRow.id,
       effectiveVendorId,
     );
-    const msg =
-      "refund accounting for the cancelled order's recorded settlement";
     return {
       kind: "conflict",
-      reason: msg,
+      reason: hold.reason,
       purchaseId: existingRow.id,
       purchaseShortcode: existingRow.shortcode,
       observationId: observation.id,
       gaps: [
-        makeGap("decision", msg, "purchaseEvent.order.cancellation-settled", {
-          actor: "member",
-          workClass: "member_hold",
-        }),
+        makeGap(
+          hold.gapKind,
+          hold.reason,
+          hold.cause,
+          hold.actor || hold.workClass
+            ? { actor: hold.actor, workClass: hold.workClass }
+            : undefined,
+        ),
       ],
     };
-  }
+  };
 
-  // 2. Non-mail prior observations cannot be automatically retracted by a mail cancellation.
-  const lifecycleOnly =
-    observation.sourceKind === "vendor_export" &&
-    candidate.printedGrandTotal === 0 &&
-    candidate.lines.length === 0 &&
-    candidate.payments.length === 0 &&
-    existingRow.statedTotal === 0n &&
-    priorActiveObs.every(
-      (o) =>
-        (o.sourceKind === "mail_message" || o.sourceKind === "vendor_export") &&
-        (o.extraction.candidate?.sourceEvent ?? "confirmation") ===
-          "confirmation",
-    ) &&
-    hasCompleteCancellationOffsets(existingExpenses);
-  if (
-    !lifecycleOnly &&
-    priorActiveObs.some((o) => o.sourceKind !== "mail_message")
-  ) {
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    const msg =
-      "whether the merchant's cancellation retracts the independently captured order";
-    return {
-      kind: "conflict",
-      reason: msg,
-      purchaseId: existingRow.id,
-      purchaseShortcode: existingRow.shortcode,
-      observationId: observation.id,
-      gaps: [
-        makeGap("decision", msg, "purchaseEvent.order.cancellation-source", {
-          actor: "member",
-          workClass: "member_hold",
-        }),
-      ],
-    };
+  const cancellationObservation = {
+    id: observation.id,
+    sourceKind: observation.sourceKind,
+    printedGrandTotal: candidate.printedGrandTotal,
+    lineCount: candidate.lines.length,
+    paymentCount: candidate.payments.length,
+  };
+  const preCheck = evaluateOrderCancellationPreChecks({
+    observation: cancellationObservation,
+    existingPurchase: existingRow,
+    existingExpenses,
+    hasLiveAllocations: existingAllocs.length > 0,
+    priorObservations: priorObservations.map((o) => ({
+      id: o.id,
+      sourceKind: o.sourceKind,
+      sourceEvent: o.extraction.candidate?.sourceEvent,
+    })),
+  });
+  if (preCheck.kind === "hold") {
+    return holdConflict(preCheck.hold);
   }
 
   // 3. Check for shipments, reimbursement lines, or blocking member decisions.
+  const q = repositoryQueries(tx);
   const [shipRows, memberDecisions] = await Promise.all([
     q
       .select({ id: shipment.id })
@@ -5978,101 +5933,31 @@ async function handleOrderCancellation(
       ),
   ]);
 
-  const blockingMemberDecision = memberDecisions.some((d) => {
-    const field = d.field ?? d.slot;
-    if (field === "vendorAccountId") return false;
-    if (lifecycleOnly && field === "lineKind") return false;
-    if (alreadyCancelled && NON_MONEY_CANCELLATION_FIELDS.has(field)) {
-      return false;
-    }
-    return true;
+  const plan = planOrderCancellationPostChecks({
+    preCheck,
+    observation: cancellationObservation,
+    existingPurchase: existingRow,
+    existingExpenses,
+    hasShipments: shipRows.length > 0,
+    memberDecisions,
+    bookingDate: booking.date,
   });
-
-  if (
-    invalidOffsets ||
-    shipRows.length > 0 ||
-    existingExpenses.some((e) => !reversibleLine(e)) ||
-    blockingMemberDecision
-  ) {
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    const msg = invalidOffsets
-      ? "the cancellation does not have a complete set of verified reversals"
-      : "the merchant cancelled this order, and its booking carries member decisions";
-    return {
-      kind: "conflict",
-      reason: msg,
-      purchaseId: existingRow.id,
-      purchaseShortcode: existingRow.shortcode,
-      observationId: observation.id,
-      gaps: [
-        makeGap("unsupported", msg, "purchaseEvent.order.cancellation-hold", {
-          actor: "member",
-          workClass: "member_hold",
-        }),
-      ],
-    };
-  }
-
-  // Verify partial vs whole-order cancellation when lines are supplied on cancellation.
-  const originalLines = existingExpenses.filter(
-    (e) => !e.offsetsExpenseId && e.economicRole === "vendor" && !e.future,
-  );
-  if (candidate.lines.length > 0 && originalLines.length > 0) {
-    const cancelTotal =
-      candidate.printedGrandTotal !== null &&
-      candidate.printedGrandTotal !== undefined
-        ? moneyToMinor(candidate.printedGrandTotal)
-        : null;
-    const origTotal = originalLines.every((e) => e.cost !== null)
-      ? sumMinor(originalLines.map((e) => e.cost!))
-      : null;
-    if (
-      cancelTotal !== null &&
-      origTotal !== null &&
-      cancelTotal !== origTotal
-    ) {
-      await linkObservationToPurchase(
-        tx,
-        observation,
-        existingRow.id,
-        effectiveVendorId,
-      );
-      const msg = "accounting for the merchant's partial cancellation";
-      return {
-        kind: "conflict",
-        reason: msg,
-        purchaseId: existingRow.id,
-        purchaseShortcode: existingRow.shortcode,
-        observationId: observation.id,
-        gaps: [
-          makeGap(
-            "decision",
-            msg,
-            "purchaseEvent.order.accounting-merchant-s-partial-cancellation",
-          ),
-        ],
-      };
-    }
+  if (plan.kind === "hold") {
+    return holdConflict(plan.hold);
   }
 
   // Apply whole-order cancellation idempotently: keep Purchase live with
   // lifecycleDisposition = 'cancelled', statedTotal = 0n, and signed offset lines.
   const now = new Date();
   const provenance = buildOrderProvenance(eventKey, observation.id);
-  if (
-    existingRow.lifecycleDisposition !== "cancelled" ||
-    existingRow.statedTotal !== 0n
-  ) {
+  if (plan.purchaseUpdate) {
+    const { lifecycleDisposition, statedTotal, auditChanges } =
+      plan.purchaseUpdate;
     await q
       .update(purchase)
       .set({
-        lifecycleDisposition: "cancelled",
-        statedTotal: 0n,
+        lifecycleDisposition,
+        statedTotal,
         updatedAt: now,
       })
       .where(eq(purchase.id, existingRow.id));
@@ -6081,44 +5966,15 @@ async function handleOrderCancellation(
         entityKind: "purchase",
         entityId: existingRow.id,
         action: "update",
-        changes: {
-          lifecycleDisposition: {
-            from: existingRow.lifecycleDisposition,
-            to: "cancelled",
-          },
-          ...(existingRow.statedTotal === 0n
-            ? {}
-            : {
-                statedTotal: {
-                  from: existingRow.statedTotal?.toString() ?? null,
-                  to: "0",
-                },
-              }),
-        },
+        changes: auditChanges,
       }),
     );
   }
 
   const createdOffsets: (typeof expense.$inferSelect)[] = [];
   await repositoryTransaction(tx, async (innerTx) => {
-    if (lifecycleOnly || alreadyCancelled) return;
-    for (const row of originalLines) {
-      const offsetCost = row.cost !== null ? -row.cost : null;
-      const offsetProductId =
-        row.lineKind === "principal" ? (row.productId ?? null) : null;
-      const offsetQuantity =
-        offsetProductId &&
-        row.productQuantity !== null &&
-        row.productQuantity !== 0
-          ? -row.productQuantity
-          : null;
-      if (
-        (offsetCost === null || offsetCost === 0n) &&
-        (offsetQuantity === null || offsetQuantity === 0)
-      ) {
-        continue;
-      }
-      const offsetName = `${row.name} — cancelled`.slice(0, 200);
+    for (const offset of plan.offsetLines) {
+      const row = offset.source;
       const inserted = await insertPayloadWithIdentity(
         innerTx,
         expense,
@@ -6126,10 +5982,10 @@ async function handleOrderCancellation(
         {
           shortcode: generateShortcode("expense"),
           purchaseId: existingRow.id,
-          name: offsetName,
-          offsetsExpenseId: row.id,
-          cost: offsetCost,
-          date: booking.date ?? row.date,
+          name: offset.name,
+          offsetsExpenseId: offset.offsetsExpenseId,
+          cost: offset.cost,
+          date: offset.date,
           lineKind: row.lineKind,
           lineBasis: row.lineBasis,
           economicRole: "vendor",
@@ -6137,8 +5993,8 @@ async function handleOrderCancellation(
           trade: row.trade,
           projectId: row.projectId,
           spendingCategoryId: row.spendingCategoryId,
-          productId: offsetProductId,
-          productQuantity: offsetQuantity,
+          productId: offset.productId,
+          productQuantity: offset.productQuantity,
           bookingTransactionCode: null,
           future: false,
         },

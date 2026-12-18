@@ -49,6 +49,7 @@ import {
   matchingOrderIdSql,
   normalizedOrderIdSql,
 } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { currentOrderObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import {
   carrierNotificationSql,
   isNotificationSenderSql,
@@ -666,12 +667,12 @@ async function resolveCarrierOnlyPurchase(
       )
     GROUP BY p.id
     ), matches AS (
-    SELECT "purchaseId", false AS outgoing, compatible FROM receipts
+    SELECT "purchaseId", false AS outgoing, compatible, true AS current_evidence FROM receipts
     ${
       input.checkoutId
         ? sql`
       UNION ALL
-      SELECT p.id, false, true
+      SELECT p.id, false, true, true
       FROM "ShopOrder" so
       JOIN "Purchase" p ON p.id = so."linkedPurchaseId" AND ${notDeleted("p")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
@@ -710,25 +711,29 @@ async function resolveCarrierOnlyPurchase(
             WHERE event->>'kind' = ${shipmentEventKind.enum.label_created}
               AND shipment_tracking_key(event->>'trackingNumber') = ${number}
               AND lower(trim(event->>'carrierName')) = lower(trim(parcel->>'carrierName'))
-          ), false)
-      FROM "SourceOrderObservation" so
-      CROSS JOIN LATERAL jsonb_array_elements(so.extraction#>'{candidate,shipments}') parcel
-      JOIN "Purchase" p ON p.id = so."purchaseId" AND p."vendorId" = so."vendorId" AND ${notDeleted("p")}
+          ), false),
+        -- Keep superseded labels as rival purchases, without letting them
+        -- prove direction or veto current evidence on the same purchase.
+        ${currentOrderObservationSql(sql`('purchaseEvent:order:vendor:' || p."vendorId" || ':' ||
+          coalesce("SourceOrderObservation"."orderScopeKey", ${normalizedOrderIdSql(sql`p."orderId"`)}))`)}
+      FROM "SourceOrderObservation"
+      CROSS JOIN LATERAL jsonb_array_elements("SourceOrderObservation".extraction#>'{candidate,shipments}') parcel
+      JOIN "Purchase" p ON p.id = "SourceOrderObservation"."purchaseId" AND p."vendorId" = "SourceOrderObservation"."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
       CROSS JOIN shipment_identity_window(${input.shipmentId}::uuid) w
-      WHERE so."sourceKind" = ${importSourceKind.enum.vendor_export} AND so."ledgerPartyId" = ${input.mirrorOwner}::uuid
+      WHERE "SourceOrderObservation"."sourceKind" = ${importSourceKind.enum.vendor_export} AND "SourceOrderObservation"."ledgerPartyId" = ${input.mirrorOwner}::uuid
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
           accountPartyId: sql`account."ledgerPartyId"`,
-          partyId: sql`so."ledgerPartyId"`,
+          partyId: sql`"SourceOrderObservation"."ledgerPartyId"`,
           mode: "requireKnownOwner",
         })}
         AND shipment_tracking_key(parcel->>'trackingNumber') = ${number}
         AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active} AND p.date BETWEEN w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int AND w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
-        AND so.extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
-        AND so.extraction#>>'{candidate,orderId}' = p."orderId"
-        AND so.extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
+        AND "SourceOrderObservation".extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
+        AND "SourceOrderObservation".extraction#>>'{candidate,orderId}' = p."orderId"
+        AND "SourceOrderObservation".extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
           'lineKind',${expenseLineKindSchema.enum.shipping}::text))
         AND NOT EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."entityKind" = ${auditEntitySchema.enum.shipment}
           AND a."entityId" = ${input.shipmentId}::uuid AND a.action = ${auditLogActionSchema.enum.update} AND a.changes ? 'purpose')
@@ -740,7 +745,8 @@ async function resolveCarrierOnlyPurchase(
         : sql.empty()
     }
     )
-    SELECT "purchaseId", bool_or(outgoing) AS outgoing, bool_and(compatible) AS compatible
+    SELECT "purchaseId", bool_or(outgoing) FILTER (WHERE current_evidence) AS outgoing,
+      coalesce(bool_and(compatible) FILTER (WHERE current_evidence), false) AS compatible
     FROM matches GROUP BY "purchaseId"
     LIMIT 2
   `);

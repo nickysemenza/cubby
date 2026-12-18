@@ -77,6 +77,7 @@ import { refreshDerivedForWrite } from "~/server/generic/derived/service/refresh
 import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
+import { insertWithShortcode as insertDirect } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -1106,6 +1107,11 @@ describe("Shipment retained evidence", () => {
 
   it.each([
     "exact",
+    "superseded label",
+    "superseded rival",
+    "repeated label",
+    "replaced label",
+    "receipt after replacement",
     "different label",
     "other carrier",
     "carrier conflict",
@@ -1164,25 +1170,36 @@ describe("Shipment retained evidence", () => {
         true,
       );
       await intakeShopOrder(ctx.db, ctx.actor, world.party.id, sync, mapped);
-      const bill = async (orderId: string) => {
-        const order = await insertWithShortcode(ctx.db, "purchase", {
-          vendorId: world.vendor.id,
-          purchaserOverrideId:
-            scenario === "unowned bill" ? null : world.party.id,
-          orderId,
-          date: "2026-06-08",
-        });
+      const bill = async (
+        orderId: string,
+        prior?: Pick<typeof purchase.$inferSelect, "id" | "orderId">,
+      ) => {
+        const order =
+          prior ??
+          (await insertWithShortcode(ctx.db, "purchase", {
+            vendorId: world.vendor.id,
+            purchaserOverrideId:
+              scenario === "unowned bill" ? null : world.party.id,
+            orderId,
+            date: "2026-06-08",
+          }));
         await getDb(ctx.db)
           .insert(sourceOrderObservation)
           .values({
             ledgerPartyId: world.party.id,
             purchaseId: order.id,
             vendorId: world.vendor.id,
-            orderKey: orderId,
+            orderKey:
+              prior && scenario !== "repeated label"
+                ? orderId + "-revision"
+                : orderId,
+            createdAt: new Date(prior ? "2026-06-09" : "2026-06-08"),
             sourceKind: "vendor_export",
             sourceExternalKey: orderId,
-            checksum: await sha256Hex(orderId),
-            contentFingerprint: await sha256Hex(orderId),
+            checksum: await sha256Hex(prior ? orderId + "-revision" : orderId),
+            contentFingerprint: await sha256Hex(
+              prior ? orderId + "-revision" : orderId,
+            ),
             productBindings: [],
             extraction: {
               status: "ready",
@@ -1204,7 +1221,10 @@ describe("Shipment retained evidence", () => {
                   },
                 ],
                 shipments:
-                  scenario === "text only"
+                  scenario === "text only" ||
+                  (prior &&
+                    scenario !== "repeated label" &&
+                    scenario !== "replaced label")
                     ? []
                     : scenario === "direction conflict"
                       ? [label, { ...label, purpose: "incoming" }]
@@ -1217,6 +1237,43 @@ describe("Shipment retained evidence", () => {
         return order;
       };
       const order = await bill("SYN-100");
+      if (scenario === "repeated label") await bill("SYN-100", order);
+      if (
+        [
+          "superseded label",
+          "superseded rival",
+          "replaced label",
+          "receipt after replacement",
+        ].includes(scenario)
+      ) {
+        if (scenario === "superseded rival") await bill("SYN-101");
+        const db = getDb(ctx.db);
+        const [original] = await db
+          .select({ id: sourceOrderObservation.id })
+          .from(sourceOrderObservation)
+          .where(eq(sourceOrderObservation.purchaseId, order.id));
+        await bill("SYN-100", order);
+        const replacement = (
+          await db
+            .select({ id: sourceOrderObservation.id })
+            .from(sourceOrderObservation)
+            .where(eq(sourceOrderObservation.orderKey, "SYN-100-revision"))
+        )[0]!;
+        const field = "source-head:vendor_export:SYN-100";
+        await db.insert(decision).values({
+          subject: "order:vendor:" + world.vendor.id + ":SYN100",
+          channel: "assignment",
+          slot: field,
+          field,
+          actorKind: "system",
+          kind: "set",
+          value: {
+            observationId: replacement.id,
+            supersedes: [original!.id],
+          },
+          at: new Date("2026-06-09"),
+        });
+      }
       if (scenario === "confirmed incoming")
         await updateShipmentWhere(
           ctx.db,
@@ -1224,9 +1281,13 @@ describe("Shipment retained evidence", () => {
           eq(shipment.trackingNumber, number),
           ctx.actor,
         );
-      if (scenario === "merchant conflict" || scenario === "label receipt") {
+      if (
+        scenario === "merchant conflict" ||
+        scenario === "label receipt" ||
+        scenario === "receipt after replacement"
+      ) {
         const purchase =
-          scenario === "label receipt"
+          scenario !== "merchant conflict"
             ? order
             : await insertWithShortcode(ctx.db, "purchase", {
                 vendorId: world.vendor.id,
@@ -1265,9 +1326,13 @@ describe("Shipment retained evidence", () => {
       const [row] = await getDb(ctx.db).select().from(shipment);
       const matched =
         scenario === "exact" ||
+        scenario === "repeated label" ||
+        scenario === "replaced label" ||
         scenario === "label receipt" ||
         scenario === "other carrier";
-      expect(row?.purchaseId).toBe(matched ? order.id : null);
+      expect(row?.purchaseId).toBe(
+        matched || scenario === "receipt after replacement" ? order.id : null,
+      );
       expect(row?.purpose).toBe(matched ? "outgoing" : "incoming");
     },
   );
@@ -2275,72 +2340,79 @@ describe("Shipment retained evidence", () => {
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(3);
   });
 
-  it("enforces tracking uniqueness for concurrent direct writers, including snapshot transactions", async () => {
-    await recordShipmentEvidence(
-      ctx.db,
-      capture("race-seed", [packet("EXAMPLE-SEED")]),
-      ctx.actor,
-    );
-    const [original] = await getDb(ctx.db).select().from(shipmentObservation);
-    if (!original) throw new Error("Synthetic race evidence missing");
-    const canonical = "9400000000000000000001";
-    const label = `420000000000${canonical}`;
-    const attempt = (key: string, trackingNumber: string) =>
-      withTransactionDatabase(
+  it.each([true, false])(
+    "enforces tracking uniqueness for concurrent direct writers, including snapshot transactions (label first %s)",
+    async (labelFirst) => {
+      await recordShipmentEvidence(
         ctx.db,
-        async (tdb) => {
-          const created = await insertWithShortcode(tdb, "shipment", {
-            name: "Synthetic concurrent package",
-            trackingNumber,
-          });
-          const [binding] = await getDb(tdb)
-            .insert(shipmentSourcePackage)
-            .values({
-              shipmentId: created.id,
-              sourceKey: original.sourceKey,
-              packageKey: key,
-            })
-            .returning();
-          if (!binding) throw new Error("Synthetic race binding missing");
-          await getDb(tdb)
-            .insert(shipmentObservation)
-            .values({
-              ...original,
-              id: undefined,
-              shipmentId: created.id,
-              sourcePackageId: binding.id,
-              event: { ...original.event, trackingNumber },
-            });
-          return created.id;
-        },
-        { isolationLevel: "repeatable read" },
+        capture("race-seed", [packet("EXAMPLE-SEED")]),
+        ctx.actor,
       );
-    const results = await Promise.allSettled([
-      attempt("race-a", label),
-      attempt("race-b", canonical),
-    ]);
-    expect(results.map((result) => result.status).sort()).toEqual([
-      "fulfilled",
-      "rejected",
-    ]);
-    const failure = results.find((result) => result.status === "rejected");
-    const databaseError = failure?.reason.cause ?? failure?.reason;
-    expect(databaseError).toMatchObject({
-      code: expect.stringMatching(/^(23505|40001)$/),
-    });
-    await expect(attempt("race-after-commit", canonical)).rejects.toMatchObject(
-      {
-        cause: {
-          constraint: "Shipment_tracking_period_unique",
-        },
-      },
-    );
-    const stored = await getDb(ctx.db)
-      .select()
-      .from(shipment)
-      .where(inArray(shipment.trackingNumber, [label, canonical]));
-    expect(stored).toHaveLength(1);
-  });
+      const [original] = await getDb(ctx.db).select().from(shipmentObservation);
+      if (!original) throw new Error("Synthetic race evidence missing");
+      const canonical = "9400000000000000000001";
+      const label = `420000000000${canonical}`;
+      const attempt = (
+        key: string,
+        trackingNumber: string,
+        afterSnapshot?: () => Promise<unknown>,
+      ) =>
+        withTransactionDatabase(
+          ctx.db,
+          async (tdb) => {
+            if (afterSnapshot) {
+              // Establish the stale snapshot before the other transaction commits.
+              await getDb(tdb)
+                .select({ id: shipment.id })
+                .from(shipment)
+                .limit(1);
+              await afterSnapshot();
+            }
+            // The ordinary fixture can reuse an identical manual header. Exercise
+            // the database constraint with an independent insert on every attempt.
+            const created = await insertDirect(tdb, "shipment", {
+              name: "Synthetic concurrent package",
+              trackingNumber,
+            });
+            const [binding] = await getDb(tdb)
+              .insert(shipmentSourcePackage)
+              .values({
+                shipmentId: created.id,
+                sourceKey: original.sourceKey,
+                packageKey: key,
+              })
+              .returning();
+            if (!binding) throw new Error("Synthetic race binding missing");
+            await getDb(tdb)
+              .insert(shipmentObservation)
+              .values({
+                ...original,
+                id: undefined,
+                shipmentId: created.id,
+                sourcePackageId: binding.id,
+                event: { ...original.event, trackingNumber },
+              });
+            return created.id;
+          },
+          { isolationLevel: "repeatable read" },
+        );
+      const winner = labelFirst ? label : canonical;
+      const retry = labelFirst ? canonical : label;
+      await expect(
+        attempt("race-stale", retry, () => attempt("race-winner", winner)),
+      ).rejects.toMatchObject({
+        cause: { code: "40001" },
+      });
+      await expect(attempt("race-after-commit", retry)).rejects.toMatchObject({
+        cause: { code: "23505", constraint: "Shipment_tracking_period_unique" },
+      });
+      const stored = await getDb(ctx.db)
+        .select()
+        .from(shipment)
+        .where(inArray(shipment.trackingNumber, [label, canonical]));
+      expect(stored).toHaveLength(1);
+    },
+  );
 
   it("retains handoff references and all observations through explicit merge", async () => {
     const internationalCarrier = await createRepoIdentity(ctx, "vendor", {
