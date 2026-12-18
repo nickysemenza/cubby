@@ -9104,12 +9104,9 @@ function resolveOrderSourceOwnership(input: {
 }) {
   const { isCancellationEvent, observation, scopeDecisions, vaRow } = input;
   return {
-    vendorAccountId: vaRow?.id ?? null,
+    vendorAccountId: isCancellationEvent ? null : (vaRow?.id ?? null),
     purchaserId: isCancellationEvent
-      ? (observation.ledgerPartyId ??
-        scopeDecisions.headerPurchaserId ??
-        vaRow?.ledgerPartyId ??
-        null)
+      ? (observation.ledgerPartyId ?? null)
       : (scopeDecisions.headerPurchaserId ??
         vaRow?.ledgerPartyId ??
         observation.ledgerPartyId ??
@@ -9325,8 +9322,7 @@ async function reconcileRegularOrderObservationTarget(
       matchedPurchaseRow,
       graph,
       priorScopeObservations,
-      incomingPurchaserId:
-        observation.ledgerPartyId ?? sourceOwnership.purchaserId ?? purchaserId,
+      incomingPurchaserId: observation.ledgerPartyId ?? null,
       booking,
       candidate,
       actor,
