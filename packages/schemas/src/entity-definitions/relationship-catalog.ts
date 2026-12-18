@@ -4,7 +4,8 @@ import type { imageAssociationStorage } from "./image-association-storage";
 import type { ENTITY_LINK_KINDS } from "../entity-link-catalog";
 import type {
   ChildTableEdge,
-  EntityDefinitions as Definitions,
+  EntityFieldEdge,
+  EntityTableByKey,
 } from "./child-edges.gen";
 import type {
   RelationshipQueryKey,
@@ -12,13 +13,9 @@ import type {
   RelationshipQueryTarget,
 } from "../relationship-query-definitions";
 
-export type RelationshipEntityKey = Definitions["key"];
-type RelationshipEntityTable<K extends string> =
-  Extract<Definitions, { key: K }> extends infer D
-    ? D extends { table: infer T extends string }
-      ? T
-      : never
-    : never;
+export type RelationshipEntityKey = keyof EntityTableByKey;
+type RelationshipEntityTable<K extends string> = EntityTableByKey[K &
+  RelationshipEntityKey];
 type Edge<K extends string, F extends string, T extends string> = {
   key: K;
   from: F;
@@ -37,31 +34,6 @@ export type StorageKey<D> =
     }
       ? K
       : never);
-type FieldEdges<D> = D extends {
-  table: infer Table extends string;
-  model: { fields: readonly (infer F)[] };
-}
-  ? F extends {
-      key: infer Key extends StorageKey<D>;
-      kind: "identifier";
-      reference: { entity: infer Target extends string };
-    }
-    ? F extends { reference: { multiple: true } }
-      ? never
-      : Edge<`${Table}.${Key}`, Table, RelationshipEntityTable<Target>>
-    : never
-  : never;
-type ExtraEdges<D> = D extends {
-  table: infer Table extends string;
-  storage: { columns: readonly (infer C)[] };
-}
-  ? C extends {
-      key: infer Key extends string;
-      reference: infer Target extends string;
-    }
-    ? Edge<`${Table}.${Key}`, Table, RelationshipEntityTable<Target>>
-    : never
-  : never;
 type LinkKinds = typeof ENTITY_LINK_KINDS;
 type LinkEdges = {
   [K in keyof LinkKinds]:
@@ -99,8 +71,7 @@ type AttachmentEdges =
     >;
 
 type SourceRelationshipEdge =
-  | FieldEdges<Definitions>
-  | ExtraEdges<Definitions>
+  | EntityFieldEdge
   | ChildTableEdge
   | LinkEdges
   | QueryEdges
