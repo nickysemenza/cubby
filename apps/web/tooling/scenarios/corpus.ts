@@ -19,6 +19,8 @@ import {
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
+import { outingSetInput } from "@cubby/schemas/outing-fields";
+import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
 import { z } from "zod";
 import type { Pool } from "pg";
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
@@ -430,6 +432,33 @@ async function seedConnectedHousehold(
       estimateMode,
     });
   }
+
+  // One concert during Rowan's weekend: a venue, a billed artist and its set.
+  const venue = await create("place", {
+    name: "Riverside Hall",
+    kind: "venue",
+    city: "Portland",
+    region: "OR",
+  });
+  const artist = await create("artist", { name: "The Quiet Tides" });
+  const outing = await create("outing", {
+    name: "The Quiet Tides at Riverside Hall",
+    kind: "concert",
+    startDate: day(-3),
+    placeId: venue.id,
+    projectId: projects[5]!.id,
+  });
+  await upsertOutingSet(
+    db,
+    {
+      outingId: parseShortcodeFor("outing", outing.id),
+      set: outingSetInput.parse({
+        date: day(-3),
+        artists: [{ artistId: artist.id }],
+      }),
+    },
+    context.actorContext,
+  );
 
   const vendors: CreatedEntity[] = [];
   const vendorAccounts: CreatedEntity[] = [];
