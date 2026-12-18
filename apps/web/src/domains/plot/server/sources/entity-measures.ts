@@ -21,6 +21,7 @@ import {
 } from "~/server/entity-kernel/plugins";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { entitySubtreeToggle } from "~/server/generic/list/repo/declared-filters";
+import type { ListGroupSql } from "~/server/generic/list/repo/field-compiler";
 import { readGroupedQuery } from "~/server/generic/list/repo/grouped-query";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { descriptorsFor } from "~/server/generic/list/repo/predicate-compiler";
@@ -32,6 +33,8 @@ import {
   requestedEntityPivotMargins,
   type EntityPivotDimension,
   type EntityPivotDrillBuilder,
+  type EntityPivotPathDrillSegment,
+  type EntityPivotPeriodSnapshot,
 } from "../entity-pivot";
 import { OTHER_BUCKET } from "../fold";
 import { type TimeSpine } from "../spine";
@@ -42,6 +45,26 @@ import {
 } from "../types";
 
 type Dimension = CompiledEntityAnalyticsMeasure["dimensions"][number];
+
+export interface EntityPlotSegmentFilterContext {
+  readonly segment: EntityPivotPathDrillSegment;
+  /** Current-period sibling keys under the same parent prefix. */
+  readonly siblingKeys: readonly string[];
+  readonly maxDrillOtherKeys: number;
+}
+
+export interface EntityPlotSourceOptions {
+  /** Optional hook to customize compiled group SQL for a measure. */
+  readonly customizeGroup?: (group: ListGroupSql) => ListGroupSql;
+  /**
+   * Optional hook to override a drill segment's list filter.
+   * Return `undefined` to fall back to the default builder, `null` when the
+   * segment cannot be expressed cleanly via list filters, or a filter to emit.
+   */
+  readonly resolveSegmentFilter?: (
+    context: EntityPlotSegmentFilterContext,
+  ) => PlotDrillFilter | null | undefined;
+}
 
 function resolveRequestedDimensions(
   ctx: PlotSourceContext,
@@ -70,6 +93,7 @@ async function prepareEntityCount(
   ctx: PlotSourceContext,
   measure: CompiledEntityAnalyticsMeasure,
   dimensionOverride?: Dimension,
+  options?: EntityPlotSourceOptions,
 ) {
   // The generator requires every measure to name a bound kernel repository.
   const entity = measure.entity as EntityKernelEntity;
@@ -130,59 +154,84 @@ async function prepareEntityCount(
     addFilter("purpose", [...runPurpose.options]);
 
   const subtreeToggle = entitySubtreeToggle(entity);
-  const buildDrill: EntityPivotDrillBuilder = (
-    segments,
-    nextDimension,
-  ): PlotDrillTarget | null => {
-    let combined = [...drillFilters];
-    for (const segment of segments) {
-      const dimDescriptor = descriptorById.get(segment.dimension.filterId);
-      const dimSubtree = subtreeToggle(segment.dimension.filterId);
-      combined = combined.filter(
-        ({ id }) => id !== segment.dimension.filterId && id !== dimSubtree?.key,
-      );
+  const createBuildDrill =
+    (current?: EntityPivotPeriodSnapshot): EntityPivotDrillBuilder =>
+    (segments, nextDimension): PlotDrillTarget | null => {
+      let combined = [...drillFilters];
+      for (let index = 0; index < segments.length; index++) {
+        const segment = segments[index]!;
+        const dimDescriptor = descriptorById.get(segment.dimension.filterId);
+        const dimSubtree = subtreeToggle(segment.dimension.filterId);
+        combined = combined.filter(
+          ({ id }) =>
+            id !== segment.dimension.filterId && id !== dimSubtree?.key,
+        );
 
-      if (segment.key === OTHER_BUCKET) {
-        if (
-          !segment.otherKeys?.length ||
-          segment.otherKeys.length > MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS ||
-          dimDescriptor?.kind === "boolean"
-        ) {
-          return null;
+        if (options?.resolveSegmentFilter) {
+          const parentKey = JSON.stringify(
+            segments.slice(0, index).map((parent) => parent.key),
+          );
+          const siblingKeys = current
+            ? (current.childrenByParent.get(parentKey) ?? [])
+                .map((id) => current.nodes.get(id)?.key)
+                .filter((key): key is string => key !== undefined)
+            : [];
+          const custom = options.resolveSegmentFilter({
+            segment,
+            siblingKeys,
+            maxDrillOtherKeys: MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS,
+          });
+          if (custom === null) return null;
+          if (custom !== undefined) {
+            combined.push(custom);
+            if (dimSubtree) {
+              combined.push({ id: dimSubtree.key, value: false });
+            }
+            continue;
+          }
         }
-        combined.push({
-          id: segment.dimension.filterId,
-          value: [...segment.otherKeys],
-        });
-      } else if (segment.key === FILTER_NONE) {
-        if (dimDescriptor?.kind === "boolean") return null;
-        combined.push({
-          id: segment.dimension.filterId,
-          value: [FILTER_NONE],
-        });
-      } else {
-        combined.push({
-          id: segment.dimension.filterId,
-          value:
+
+        if (segment.key === OTHER_BUCKET) {
+          if (
+            !segment.otherKeys?.length ||
+            segment.otherKeys.length > MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS ||
             dimDescriptor?.kind === "boolean"
-              ? segment.key === "true"
-              : [segment.key],
-        });
+          ) {
+            return null;
+          }
+          combined.push({
+            id: segment.dimension.filterId,
+            value: [...segment.otherKeys],
+          });
+        } else if (segment.key === FILTER_NONE) {
+          if (dimDescriptor?.kind === "boolean") return null;
+          combined.push({
+            id: segment.dimension.filterId,
+            value: [FILTER_NONE],
+          });
+        } else {
+          combined.push({
+            id: segment.dimension.filterId,
+            value:
+              dimDescriptor?.kind === "boolean"
+                ? segment.key === "true"
+                : [segment.key],
+          });
+        }
+
+        if (dimSubtree) {
+          combined.push({ id: dimSubtree.key, value: false });
+        }
       }
 
-      if (dimSubtree) {
-        combined.push({ id: dimSubtree.key, value: false });
-      }
-    }
-
-    return {
-      entity,
-      filters: combined,
-      supportsPivot: true,
-      pivotGroupBy: nextDimension?.field ?? segments.at(-1)?.dimension.field,
-      dateFilterId: date.columnId,
+      return {
+        entity,
+        filters: combined,
+        supportsPivot: true,
+        pivotGroupBy: nextDimension?.field ?? segments.at(-1)?.dimension.field,
+        dateFilterId: date.columnId,
+      };
     };
-  };
 
   const queryGroupBy = [
     ...dimensions.map(({ field }) => ({ key: field })),
@@ -232,7 +281,10 @@ async function prepareEntityCount(
           { projection: false },
         )
       ).withReader({ actor: actorContext, usdaClient });
-      const groups = scaffold.group(request, listContext);
+      const compiledGroups = scaffold.group(request, listContext);
+      const groups = options?.customizeGroup
+        ? compiledGroups.map(options.customizeGroup)
+        : compiledGroups;
       const groupKey = groups[0]?.key;
       const margins = keys
         ? []
@@ -258,17 +310,18 @@ async function prepareEntityCount(
     });
   }
 
-  return { dimensions, queryDimensionKeys, buildDrill, readPeriod };
+  return { dimensions, queryDimensionKeys, createBuildDrill, readPeriod };
 }
 
 export async function runEntityPlotSource(
   ctx: PlotSourceContext,
   measure = ENTITY_ANALYTICS_MEASURE_BY_ID.get(ctx.request.metric),
+  options?: EntityPlotSourceOptions,
 ): Promise<PlotSourceResult> {
   if (!measure)
     throw new Error(`No list scaffold for plot measure ${ctx.request.metric}`);
-  const { dimensions, queryDimensionKeys, buildDrill, readPeriod } =
-    await prepareEntityCount(ctx, measure);
+  const { dimensions, queryDimensionKeys, createBuildDrill, readPeriod } =
+    await prepareEntityCount(ctx, measure, undefined, options);
 
   const loadSnapshot = async (spine: TimeSpine) =>
     indexGroupedQueryPeriod({
@@ -289,7 +342,7 @@ export async function runEntityPlotSource(
     dimensions,
     current,
     previous,
-    buildDrill,
+    buildDrill: createBuildDrill(current),
   });
 }
 
