@@ -1,0 +1,437 @@
+import type { PlotSeriesOut } from "@cubby/schemas/plot";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
+
+import * as echart from "~/ui/data-ink/echarts";
+
+import type { ExploreHighlight } from "./explore-state";
+import { PlotCanvas, type PlotInspectTarget } from "./plot-canvas";
+import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
+import {
+  data as makePlotData,
+  series as makeSeries,
+} from "./plot-readout.fixtures";
+
+const capturedCharts: echart.EChartProps[] = [];
+
+describe("canInspectPlotSeries", () => {
+  it("supports expense metrics (including Other), shipment timing (including Other), and generic drill targets", () => {
+    const expenseOther = makeSeries({
+      id: "exp:other",
+      metric: "expense.spending_net",
+      role: "other",
+      breakdownKey: "__other__",
+      path: [
+        { dimension: "spendingCategory", key: "__other__", label: "Other" },
+      ],
+      drill: null,
+    });
+    const expenseBadDim = makeSeries({
+      id: "exp:bad-dim",
+      metric: "expense.spending_net",
+      path: [{ dimension: "carrier", key: "CAR-A", label: "Carrier A" }],
+      drill: null,
+    });
+    const timingUngrouped = makeSeries({
+      id: "timing:order",
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      drill: null,
+    });
+    const timingOther = makeSeries({
+      id: "timing:other",
+      metric: "shipment.transit_p90_hours",
+      unit: "hours",
+      aggregation: "p90",
+      additive: false,
+      role: "other",
+      breakdownKey: "__other__",
+      path: [{ dimension: "carrier", key: "__other__", label: "Other" }],
+      drill: null,
+    });
+    const shipmentCountNamed = makeSeries({
+      id: "ship:cnt",
+      metric: "shipment.count",
+      unit: "count",
+      drill: {
+        entity: "shipment",
+        filters: [],
+        supportsPivot: false,
+        dateFilterId: "activityDate",
+      },
+    });
+    const shipmentCountOther = makeSeries({
+      id: "ship:cnt:other",
+      metric: "shipment.count",
+      unit: "count",
+      role: "other",
+      breakdownKey: "__other__",
+      drill: null,
+    });
+    const healthSleep = makeSeries({
+      id: "health:sleep",
+      metric: "health.sleep_hours",
+      unit: "hours",
+      aggregation: "avg",
+      additive: false,
+      drill: null,
+    });
+
+    expect(canInspectPlotSeries(expenseOther)).toBe(true);
+    expect(canInspectPlotSeries(expenseBadDim)).toBe(false);
+    expect(canInspectPlotSeries(timingUngrouped)).toBe(true);
+    expect(canInspectPlotSeries(timingOther)).toBe(true);
+    expect(canInspectPlotSeries(shipmentCountNamed)).toBe(true);
+    expect(canInspectPlotSeries(shipmentCountOther)).toBe(false);
+    expect(canInspectPlotSeries(healthSleep)).toBe(false);
+  });
+});
+
+describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", () => {
+  beforeEach(() => {
+    capturedCharts.length = 0;
+    vi.spyOn(echart, "EChart").mockImplementation((props) => {
+      capturedCharts.push(props);
+      return (
+        <span
+          aria-label={props.ariaLabel ?? "Mock chart"}
+          data-testid={`mock-echart-${capturedCharts.length - 1}`}
+        />
+      );
+    });
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("preserves hover vs highlight vs drill on keyboard Enter for timing series (drill: null) when both onSeriesClick and onInspect are wired", () => {
+    const timingSeries = makeSeries({
+      id: "timing:order",
+      metric: "shipment.order_to_delivery_p50_days",
+      label: "Order to delivery",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      countNoun: ["delivery", "deliveries"],
+      values: [3.2, 4.1, 2.9],
+      total: 3.4,
+      drill: null,
+    });
+    const plotData = makePlotData([timingSeries]);
+    const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
+    const onInspect = vi.fn<(target: PlotInspectTarget) => void>();
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="overlay"
+        title="Delivery time"
+        onSeriesClick={onSeriesClick}
+        onInspect={onInspect}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", { name: "Delivery time period" });
+
+    // Scrubbing with arrows only previews — never highlights or drills.
+    fireEvent.keyDown(slider, { key: "ArrowLeft" });
+    expect(onSeriesClick).not.toHaveBeenCalled();
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // First Enter locks bucket and highlights (onSeriesClick), does NOT drill yet.
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+    expect(onSeriesClick.mock.calls[0]?.[0].bucketIndex).toBe(1);
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // Readout shows drill action even though timingSeries.drill is null.
+    const showButton = screen.getByRole("button", { name: /Show deliveries/i });
+    expect(showButton).toBeTruthy();
+
+    // Second Enter on the locked bucket drills via onInspect.
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onInspect).toHaveBeenCalledTimes(1);
+    expect(onInspect.mock.calls[0]?.[0].series.id).toBe("timing:order");
+    expect(onInspect.mock.calls[0]?.[0].bucketIndex).toBe(1);
+
+    // Clicking the readout drill button also drills via onInspect.
+    fireEvent.click(showButton);
+    expect(onInspect).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports keyboard Enter drill even when only onSeriesClick is supplied (fallback to second selection)", () => {
+    const expenseOther = makeSeries({
+      id: "exp:other",
+      metric: "expense.spending_net",
+      label: "Other",
+      role: "other",
+      breakdownKey: "__other__",
+      path: [
+        { dimension: "spendingCategory", key: "__other__", label: "Other" },
+      ],
+      values: [1000, 2000, 3000],
+      total: 6000,
+      drill: null,
+    });
+    const plotData = makePlotData([expenseOther]);
+    const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="overlay"
+        title="Other spend"
+        onSeriesClick={onSeriesClick}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", { name: "Other spend period" });
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+    expect(onSeriesClick.mock.calls[0]?.[0].bucketIndex).toBe(2);
+
+    // Second Enter drills via onSeriesClick fallback instead of unlocking.
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onSeriesClick).toHaveBeenCalledTimes(2);
+    expect(onSeriesClick.mock.calls[1]?.[0].bucketIndex).toBe(2);
+  });
+
+  it("delivers second pointer/touch tap on a locked inspectable bar to onSeriesClick without prematurely unlocking", () => {
+    const food = makeSeries({
+      id: "cat:food",
+      label: "Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [10000, 25000, 5000],
+      total: 40000,
+    });
+    const rent = makeSeries({
+      id: "cat:rent",
+      label: "Rent",
+      breakdownKey: "CAT-RENT",
+      breakdownLabel: "Rent",
+      path: [{ dimension: "spendingCategory", key: "CAT-RENT", label: "Rent" }],
+      values: [60000, 60000, 60000],
+      total: 180000,
+    });
+    const plotData = makePlotData([food, rent]);
+    const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
+    const onInspect = vi.fn<(target: PlotInspectTarget) => void>();
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="breakdown"
+        title="Spending"
+        onSeriesClick={onSeriesClick}
+        onInspect={onInspect}
+      />,
+    );
+
+    const chart = capturedCharts.at(-1)!;
+    expect(chart.onClick).toBeDefined();
+
+    // First tap highlights (locks bucket 1, calls onSeriesClick, does not call onInspect).
+    act(() => {
+      chart.onClick!({ seriesId: "cat:food", dataIndex: 1 });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+    expect(onSeriesClick.mock.calls[0]?.[0].series.id).toBe("cat:food");
+    expect(onSeriesClick.mock.calls[0]?.[0].bucketIndex).toBe(1);
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // Second tap on the SAME bar still reaches onSeriesClick (for workbench second-tap drill).
+    act(() => {
+      capturedCharts.at(-1)!.onClick!({ seriesId: "cat:food", dataIndex: 1 });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(2);
+    expect(onSeriesClick.mock.calls[1]?.[0].series.id).toBe("cat:food");
+    expect(onSeriesClick.mock.calls[1]?.[0].bucketIndex).toBe(1);
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // Tapping a different series in the same locked bucket switches selection to rent.
+    act(() => {
+      capturedCharts.at(-1)!.onClick!({ seriesId: "cat:rent", dataIndex: 1 });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(3);
+    expect(onSeriesClick.mock.calls[2]?.[0].series.id).toBe("cat:rent");
+  });
+
+  it("unlocks on second tap of an already-highlighted non-inspectable series", () => {
+    const healthSeries: PlotSeriesOut = makeSeries({
+      id: "health:sleep",
+      metric: "health.sleep_hours",
+      label: "Sleep",
+      unit: "hours",
+      aggregation: "avg",
+      additive: false,
+      values: [7.5, 7.2, 8.0],
+      total: 7.6,
+      drill: null,
+    });
+    const plotData = makePlotData([healthSeries]);
+    const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
+    const highlight: ExploreHighlight = {
+      sourcePanelId: "p1",
+      series: healthSeries,
+      label: "Sleep",
+      bucketIndex: 1,
+      bucket: plotData.buckets[1],
+      value: 7.2,
+      dateBasis: "health_day",
+    };
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="overlay"
+        title="Sleep"
+        highlight={highlight}
+        onSeriesClick={onSeriesClick}
+      />,
+    );
+
+    // First tap locks bucket 1 and calls onSeriesClick.
+    act(() => {
+      capturedCharts.at(-1)!.onClick!({
+        seriesId: "health:sleep",
+        dataIndex: 1,
+      });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+
+    // Second tap on same already-highlighted non-inspectable mark unlocks instead of dead-ending.
+    act(() => {
+      capturedCharts.at(-1)!.onClick!({
+        seriesId: "health:sleep",
+        dataIndex: 1,
+      });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports keyboard Enter highlight -> drill and second tap in lanes layout", () => {
+    const timingA = makeSeries({
+      id: "timing:order",
+      metric: "shipment.order_to_delivery_p50_days",
+      label: "Order to delivery",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      values: [3.0, 4.0, 3.5],
+      total: 3.5,
+      drill: null,
+    });
+    const timingB = makeSeries({
+      id: "timing:notice",
+      metric: "shipment.notice_to_delivery_p50_days",
+      label: "Notice to delivery",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      values: [2.0, 2.5, 2.1],
+      total: 2.2,
+      drill: null,
+    });
+    const plotData = makePlotData([timingA, timingB]);
+    const onSeriesClick = vi.fn<(target: PlotInspectTarget) => void>();
+    const onInspect = vi.fn<(target: PlotInspectTarget) => void>();
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="lanes"
+        title="Delivery lanes"
+        onSeriesClick={onSeriesClick}
+        onInspect={onInspect}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", {
+      name: "Delivery lanes period",
+    });
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onSeriesClick).toHaveBeenCalledTimes(1);
+    expect(onInspect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onInspect).toHaveBeenCalledTimes(1);
+    expect(onInspect.mock.calls[0]?.[0].series.id).toBe("timing:order");
+
+    // Second pointer tap on the first lane at the already-locked bucket still reaches onSeriesClick.
+    const firstLaneChart = [...capturedCharts]
+      .reverse()
+      .find((c) => c.ariaLabel === "Order to delivery timeline lane")!;
+    act(() => {
+      firstLaneChart.onClick!({ seriesId: "timing:order", dataIndex: 2 });
+    });
+    expect(onSeriesClick).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports direct-inspect mode (onInspect only) for timing and Other series via click, readout action, and keyboard Enter", () => {
+    const timingSeries = makeSeries({
+      id: "timing:order",
+      metric: "shipment.order_to_delivery_p50_days",
+      label: "Order to delivery",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+      countNoun: ["delivery", "deliveries"],
+      values: [3.2, 4.1, 2.9],
+      total: 3.4,
+      drill: null,
+    });
+    const plotData = makePlotData([timingSeries]);
+    const onInspect = vi.fn<(target: PlotInspectTarget) => void>();
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="overlay"
+        title="Direct timing"
+        onInspect={onInspect}
+      />,
+    );
+
+    const slider = screen.getByRole("slider", {
+      name: "Direct timing period",
+    });
+
+    // Hover/scrub never inspects.
+    act(() => {
+      capturedCharts.at(-1)!.onBucketFocus?.(1);
+    });
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // First Enter locks bucket without opening evidence immediately.
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onInspect).not.toHaveBeenCalled();
+
+    // Readout button and second Enter both open evidence for timing series.
+    const showButton = screen.getByRole("button", { name: /Show deliveries/i });
+    fireEvent.click(showButton);
+    expect(onInspect).toHaveBeenCalledTimes(1);
+    expect(onInspect.mock.calls[0]?.[0].bucketIndex).toBe(1);
+
+    fireEvent.keyDown(slider, { key: "Enter" });
+    expect(onInspect).toHaveBeenCalledTimes(2);
+    expect(onInspect.mock.calls[1]?.[0].bucketIndex).toBe(1);
+  });
+});

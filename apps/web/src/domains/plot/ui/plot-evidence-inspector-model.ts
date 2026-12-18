@@ -306,6 +306,23 @@ export function resolveShipmentTimingBasis(
   }
 }
 
+/**
+ * Whether `PlotEvidenceInspector` can open underlying evidence for `series`
+ * (via specialized expense or shipment-timing rows, including `Other`
+ * remainders, or via a generic `series.drill` target).
+ */
+export function canInspectPlotSeries(series: PlotSeriesOut): boolean {
+  if (isExpensePlotMetric(series.metric)) {
+    const path = series.path;
+    if (!path || path.length === 0) return true;
+    return path.every((seg) => isExpensePlotDimension(seg.dimension));
+  }
+  if (resolveShipmentTimingBasis(series.metric) !== null) {
+    return true;
+  }
+  return Boolean(series.drill);
+}
+
 export function shipmentBasisDisplay(basis: ShipmentTimingBasis): {
   title: string;
   shortLabel: string;

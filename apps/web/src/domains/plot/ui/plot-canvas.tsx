@@ -39,6 +39,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import type { ExploreHighlight } from "./explore-state";
+import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
 import {
   downloadPlotCsv,
   formatPlotDelta,
@@ -682,7 +683,11 @@ function PlotReadout({
       : undefined;
 
   const drill =
-    locked && onDrill && source.series?.drill && value != null ? (
+    locked &&
+    onDrill &&
+    source.series &&
+    canInspectPlotSeries(source.series) &&
+    value != null ? (
       <Button
         type="button"
         size="xs"
@@ -766,17 +771,102 @@ function useBucketHandlers(
       if (key) selection.preview(key);
     },
     onBucketLeave: selection.leave,
-    toggle(at: number) {
-      const key = periods[at];
-      if (!key) return false;
-      if (selection.cursor?.locked && selection.cursor.period === key) {
+  };
+}
+
+function buildPlotInspectTarget(
+  data: PlotQueryOutput,
+  series: PlotSeriesOut,
+  bucketIndex: number | null,
+): PlotInspectTarget {
+  const bucket =
+    bucketIndex !== null ? (data.buckets[bucketIndex] ?? null) : null;
+  return {
+    series,
+    bucketIndex: bucket ? bucketIndex : null,
+    bucket,
+    value: bucket ? (series.values[bucketIndex!] ?? null) : series.total,
+    buckets: data.buckets,
+  };
+}
+
+function createPlotSelectionHandlers(opts: {
+  data: PlotQueryOutput;
+  onSeriesClick?: (target: PlotInspectTarget) => void;
+  onInspect?: (target: PlotInspectTarget) => void;
+  onBucketClick?: (bucketIndex: number, bucket: PlotBucket) => void;
+}) {
+  const { data, onSeriesClick, onInspect, onBucketClick } = opts;
+  const select = (series: PlotSeriesOut, bucketIndex: number | null) => {
+    const target = buildPlotInspectTarget(data, series, bucketIndex);
+    if (onSeriesClick) {
+      onSeriesClick(target);
+    } else if (canInspectPlotSeries(series)) {
+      onInspect?.(target);
+    }
+    if (target.bucket && target.bucketIndex !== null) {
+      onBucketClick?.(target.bucketIndex, target.bucket);
+    }
+  };
+  const drillSeries = (series: PlotSeriesOut, bucketIndex: number | null) => {
+    if (!canInspectPlotSeries(series)) return;
+    const target = buildPlotInspectTarget(data, series, bucketIndex);
+    (onInspect ?? onSeriesClick)?.(target);
+  };
+  const canSelect = (series: PlotSeriesOut) =>
+    Boolean(onSeriesClick || (onInspect && canInspectPlotSeries(series)));
+  return {
+    select,
+    drillSeries,
+    canSelect,
+    canDrillAny: Boolean(onInspect || onSeriesClick),
+    interactive: Boolean(onSeriesClick || onInspect || onBucketClick),
+  };
+}
+
+/**
+ * Resolve cursor lock state when a time-axis bucket is tapped/clicked.
+ * Returns `true` when the caller should proceed with selection/drill, or `false`
+ * when the tap unlocked the bucket and should stop.
+ */
+function commitTimeBucketTap(opts: {
+  at: number;
+  periods: readonly string[];
+  selection: SeriesCursor;
+  series: PlotSeriesOut | null;
+  hasSeriesClick: boolean;
+  highlightResolution: PlotHighlightResolution;
+}): boolean {
+  const {
+    at,
+    periods,
+    selection,
+    series,
+    hasSeriesClick,
+    highlightResolution,
+  } = opts;
+  const key = periods[at];
+  const alreadyLocked = Boolean(
+    key && selection.cursor?.locked && selection.cursor.period === key,
+  );
+  if (alreadyLocked) {
+    if (series && hasSeriesClick) {
+      const sameHighlight =
+        highlightResolution.hasMatch &&
+        highlightResolution.matchedSeriesIds.size === 1 &&
+        highlightResolution.matchedSeriesIds.has(series.id) &&
+        highlightResolution.matchedBucketIndex === at;
+      if (sameHighlight && !canInspectPlotSeries(series)) {
         selection.clear();
         return false;
       }
-      selection.lock(key);
       return true;
-    },
-  };
+    }
+    selection.clear();
+    return false;
+  }
+  if (key) selection.lock(key);
+  return true;
 }
 
 function formatIndexBaseNote(
@@ -1026,7 +1116,6 @@ function PlotCanvasBody({
   const [isolatedSeriesId, setIsolatedSeriesId] = useState<string | null>(null);
   const [showPivotTable, setShowPivotTable] = useState(false);
   const selection = useSeriesCursor((period) => periods.includes(period));
-  const handlers = useBucketHandlers(periods, selection);
 
   const requestedBreakdownMode =
     controlledBreakdownMode ?? internalBreakdownMode;
@@ -1145,23 +1234,13 @@ function PlotCanvasBody({
     isolatedSeriesId,
   });
 
-  const select = (series: PlotSeriesOut, bucketIndex: number | null) => {
-    const bucket =
-      bucketIndex !== null ? (data.buckets[bucketIndex] ?? null) : null;
-    const target: PlotInspectTarget = {
-      series,
-      bucketIndex: bucket ? bucketIndex : null,
-      bucket,
-      value: bucket ? (series.values[bucketIndex!] ?? null) : series.total,
-      buckets: data.buckets,
-    };
-    onSeriesClick?.(target);
-    if (series.drill) onInspect?.(target);
-    if (bucket && bucketIndex !== null) onBucketClick?.(bucketIndex, bucket);
-  };
-  const canSelect = (series: PlotSeriesOut) =>
-    Boolean(onSeriesClick || (onInspect && series.drill));
-  const interactive = Boolean(onSeriesClick || onInspect || onBucketClick);
+  const { select, drillSeries, canSelect, canDrillAny, interactive } =
+    createPlotSelectionHandlers({
+      data,
+      onSeriesClick,
+      onInspect,
+      onBucketClick,
+    });
 
   const summaryRows = useMemo(
     () =>
@@ -1257,9 +1336,17 @@ function PlotCanvasBody({
     if (
       timeAxis &&
       typeof event.dataIndex === "number" &&
-      !handlers.toggle(event.dataIndex)
-    )
+      !commitTimeBucketTap({
+        at: event.dataIndex,
+        periods,
+        selection,
+        series: hit?.kind === "series" ? hit.series : null,
+        hasSeriesClick: Boolean(onSeriesClick),
+        highlightResolution,
+      })
+    ) {
       return;
+    }
     if (hit?.kind === "series") select(hit.series, hit.bucketIndex);
     if (hit?.kind === "bucket") {
       const bucket = data.buckets[hit.bucketIndex];
@@ -1357,8 +1444,11 @@ function PlotCanvasBody({
         selection={selection}
         polarity={deltaPolarity}
         highlightResolution={highlightResolution}
+        hasSeriesClick={Boolean(onSeriesClick)}
         onBrush={brush}
         onSelect={interactive ? select : undefined}
+        onDrillSeries={canDrillAny ? drillSeries : undefined}
+        onBucketClick={onBucketClick}
       />
     );
   }
@@ -1448,9 +1538,12 @@ function PlotCanvasBody({
       onBrush={brush}
       canSelect={canSelect}
       select={select}
+      hasSeriesClick={Boolean(onSeriesClick)}
+      onBucketClick={onBucketClick}
+      onDrillSeries={canDrillAny ? drillSeries : undefined}
       onDrill={
-        onInspect && readout?.series?.drill
-          ? (at) => select(readout.series!, at)
+        canDrillAny && readout?.series && canInspectPlotSeries(readout.series)
+          ? (at) => drillSeries(readout.series!, at)
           : undefined
       }
     />
@@ -1513,6 +1606,9 @@ function PlotSingleCanvasCard({
   onBrush,
   canSelect,
   select,
+  hasSeriesClick,
+  onBucketClick,
+  onDrillSeries,
   onDrill,
 }: {
   data: PlotQueryOutput;
@@ -1570,6 +1666,9 @@ function PlotSingleCanvasCard({
   onBrush?: (start: number, end: number) => void;
   canSelect: (s: PlotSeriesOut) => boolean;
   select: (s: PlotSeriesOut, i: number | null) => void;
+  hasSeriesClick: boolean;
+  onBucketClick?: (bucketIndex: number, bucket: PlotBucket) => void;
+  onDrillSeries?: (s: PlotSeriesOut, i: number | null) => void;
   onDrill?: (index: number) => void;
 }) {
   const shareReason = shareAllowed
@@ -1661,7 +1760,11 @@ function PlotSingleCanvasCard({
           context={relationshipContext}
           onInspectPair={onInspectPair}
           onInspectSeries={
-            interactive ? (s, bucketIndex) => select(s, bucketIndex) : undefined
+            onDrillSeries
+              ? (s, bucketIndex) => onDrillSeries(s, bucketIndex)
+              : interactive
+                ? (s, bucketIndex) => select(s, bucketIndex)
+                : undefined
           }
         />
       ) : mainOption ? (
@@ -1688,6 +1791,9 @@ function PlotSingleCanvasCard({
             onBrush={onBrush}
             canSelect={canSelect}
             select={select}
+            hasSeriesClick={hasSeriesClick}
+            onBucketClick={onBucketClick}
+            onDrillSeries={onDrillSeries}
             onDrill={onDrill}
           />
         </Stack>
@@ -1718,6 +1824,9 @@ function PlotMainChart({
   onBrush,
   canSelect,
   select,
+  hasSeriesClick,
+  onBucketClick,
+  onDrillSeries,
   onDrill,
 }: {
   data: PlotQueryOutput;
@@ -1740,11 +1849,19 @@ function PlotMainChart({
   onBrush?: (start: number, end: number) => void;
   canSelect: (s: PlotSeriesOut) => boolean;
   select: (s: PlotSeriesOut, i: number | null) => void;
+  hasSeriesClick: boolean;
+  onBucketClick?: (bucketIndex: number, bucket: PlotBucket) => void;
+  onDrillSeries?: (s: PlotSeriesOut, i: number | null) => void;
   onDrill?: (index: number) => void;
 }) {
   const handlers = useBucketHandlers(periods, selection);
   const cursorAt = cursorIndex(selection, periods);
   const locked = cursorAt >= 0 && (selection.cursor?.locked ?? false);
+  const keyboardTargetSeries =
+    highlightResolution.matches.length === 1 &&
+    highlightResolution.matches[0]!.seriesMatched
+      ? highlightResolution.matches[0]!.series
+      : (readout?.series ?? (plotted.length === 1 ? plotted[0]! : null));
   const cursorProps = timeAxis
     ? {
         activeBucketIndex: cursorAt < 0 ? null : cursorAt,
@@ -1761,11 +1878,48 @@ function PlotMainChart({
       style={{ ["--plot-height" as string]: `${height}px` }}
       onPointerLeave={timeAxis ? selection.leave : undefined}
       onKeyDownCapture={(event) => {
-        // Enter on an already-locked bucket opens its records.
-        if (event.key === "Enter" && locked && onDrill && cursorAt >= 0) {
+        if (event.key !== "Enter") return;
+        if (
+          event.target instanceof HTMLButtonElement ||
+          event.target instanceof HTMLAnchorElement
+        ) {
+          return;
+        }
+        const targetIndex = cursorAt >= 0 ? cursorAt : periods.length - 1;
+        const period = periods[targetIndex];
+        if (period === undefined) return;
+
+        // Enter on an already-locked bucket opens its records when inspectable.
+        if (locked && cursorAt >= 0) {
+          if (
+            keyboardTargetSeries &&
+            canInspectPlotSeries(keyboardTargetSeries) &&
+            onDrillSeries
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onDrillSeries(keyboardTargetSeries, cursorAt);
+            return;
+          }
+          if (onDrill) {
+            event.preventDefault();
+            event.stopPropagation();
+            onDrill(cursorAt);
+          }
+          return;
+        }
+
+        // First Enter on a highlight-first chart locks the bucket and highlights it.
+        if (hasSeriesClick && keyboardTargetSeries) {
           event.preventDefault();
           event.stopPropagation();
-          onDrill(cursorAt);
+          selection.lock(period);
+          select(keyboardTargetSeries, targetIndex);
+          return;
+        }
+        if (onBucketClick) {
+          const bucket = data.buckets[targetIndex];
+          if (bucket) onBucketClick(targetIndex, bucket);
         }
       }}
     >
@@ -2039,8 +2193,11 @@ function PlotLanesView({
   selection,
   polarity,
   highlightResolution,
+  hasSeriesClick,
   onBrush,
   onSelect,
+  onDrillSeries,
+  onBucketClick,
 }: {
   data: PlotQueryOutput;
   periods: readonly string[];
@@ -2054,14 +2211,22 @@ function PlotLanesView({
   selection: SeriesCursor;
   polarity?: PlotDeltaPolarity;
   highlightResolution: PlotHighlightResolution;
+  hasSeriesClick: boolean;
   onBrush?: (start: number, end: number) => void;
   onSelect?: (series: PlotSeriesOut, bucketIndex: number | null) => void;
+  onDrillSeries?: (series: PlotSeriesOut, bucketIndex: number | null) => void;
+  onBucketClick?: (bucketIndex: number, bucket: PlotBucket) => void;
 }) {
   const lastNonEmptyIdx = lastNonEmptyLaneIndex(plotted);
   const handlers = useBucketHandlers(periods, selection);
   const index = cursorIndex(selection, periods);
   const locked = index >= 0 && (selection.cursor?.locked ?? false);
   const bucket = index >= 0 ? data.buckets[index] : undefined;
+  const keyboardTargetSeries =
+    highlightResolution.matches.length === 1 &&
+    highlightResolution.matches[0]!.seriesMatched
+      ? highlightResolution.matches[0]!.series
+      : (plotted.find((s) => hasAnyFiniteValue([s])) ?? plotted[0] ?? null);
   const spoken =
     (bucket ?? data.buckets.at(-1))?.label +
     ": " +
@@ -2111,7 +2276,46 @@ function PlotLanesView({
       {showPivotTable ? (
         <PlotPivotTable data={data} series={plotted} styles={styles} />
       ) : (
-        <div className="relative rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring">
+        <div
+          className="relative rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring"
+          onKeyDownCapture={(event) => {
+            if (event.key !== "Enter") return;
+            if (
+              event.target instanceof HTMLButtonElement ||
+              event.target instanceof HTMLAnchorElement
+            ) {
+              return;
+            }
+            const targetIndex = index >= 0 ? index : periods.length - 1;
+            const period = periods[targetIndex];
+            if (period === undefined) return;
+
+            if (locked && index >= 0) {
+              if (
+                keyboardTargetSeries &&
+                canInspectPlotSeries(keyboardTargetSeries) &&
+                onDrillSeries
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                onDrillSeries(keyboardTargetSeries, index);
+              }
+              return;
+            }
+
+            if (hasSeriesClick && keyboardTargetSeries) {
+              event.preventDefault();
+              event.stopPropagation();
+              selection.lock(period);
+              onSelect?.(keyboardTargetSeries, targetIndex);
+              return;
+            }
+            if (onBucketClick) {
+              const targetBucket = data.buckets[targetIndex];
+              if (targetBucket) onBucketClick(targetIndex, targetBucket);
+            }
+          }}
+        >
           {highlightResolution.summary ? (
             <output aria-live="polite" className="sr-only">
               {highlightResolution.summary}
@@ -2197,7 +2401,19 @@ function PlotLanesView({
                         if (isAuxSeriesId(e.seriesId)) return;
                         const at =
                           typeof e.dataIndex === "number" ? e.dataIndex : null;
-                        if (at !== null && !handlers.toggle(at)) return;
+                        if (
+                          at !== null &&
+                          !commitTimeBucketTap({
+                            at,
+                            periods,
+                            selection,
+                            series: s,
+                            hasSeriesClick,
+                            highlightResolution,
+                          })
+                        ) {
+                          return;
+                        }
                         onSelect?.(s, at);
                       }}
                     />

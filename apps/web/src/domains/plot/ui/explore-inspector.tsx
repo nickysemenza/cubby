@@ -36,12 +36,175 @@ import {
   type HighlightFilterPreview,
 } from "./explore-state";
 import type { PlotInspectTarget } from "./plot-canvas";
+import { canInspectPlotSeries } from "./plot-evidence-inspector-model";
 import {
   formatHumanDateRange,
   formatPlotDelta,
   formatPlotValue,
 } from "./plot-format";
+import { resolvePlotHighlight } from "./plot-highlight";
+import {
+  resolveEffectiveLayout,
+  rollupForPlotted,
+  splitRollupSeries,
+} from "./plot-layout";
 import { seriesDisplayLabel } from "./plot-legend";
+import { readSeriesBucketMeta } from "./plot-readout";
+
+export interface CrossPanelHighlightMatch {
+  panelId: string;
+  panelTitle: string;
+  seriesLabel: string;
+  valueText: string;
+}
+
+function sumFiniteValues(
+  values: readonly (number | null | undefined)[],
+): number | null {
+  let sum: number | null = null;
+  for (const val of values) {
+    if (val === null || val === undefined || !Number.isFinite(val)) continue;
+    sum = (sum ?? 0) + val;
+  }
+  return sum;
+}
+
+/**
+ * Resolve compatible linked-panel observations for the active highlight using
+ * `resolvePlotHighlight` so date-basis, bucket-span, dimension-path, and
+ * `Other` isolation rules stay identical to the charts.
+ */
+export function resolveInspectorCrossPanelMatches(opts: {
+  highlight: ExploreHighlight | null;
+  panels: readonly ExplorePanelState[];
+  dataByPanelId: ReadonlyMap<string, PlotQueryOutput | undefined>;
+  presets: readonly PlotPreset[];
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+}): CrossPanelHighlightMatch[] {
+  const { highlight, panels, dataByPanelId, presets, metricById } = opts;
+  if (!highlight) return [];
+
+  const results: CrossPanelHighlightMatch[] = [];
+  for (const panel of panels) {
+    if (panel.id === highlight.sourcePanelId) continue;
+    const panelData = dataByPanelId.get(panel.id);
+    if (!panelData) continue;
+
+    const { plotted, rollups } = splitRollupSeries(panelData.series);
+    if (plotted.length === 0) continue;
+
+    const effectiveLayout = resolveEffectiveLayout(panel.layout, plotted);
+    const resolution = resolvePlotHighlight({
+      highlight,
+      data: panelData,
+      plotted,
+      layout: effectiveLayout,
+      breakdownMode: "amount",
+    });
+    if (!resolution.hasMatch || resolution.matches.length === 0) continue;
+
+    const panelTitle = panelDisplayTitle(panel, presets, metricById);
+
+    if (resolution.matches.length === 1) {
+      const only = resolution.matches[0]!;
+      const val =
+        only.bucketIndex !== null
+          ? (only.series.values[only.bucketIndex] ?? null)
+          : only.series.total;
+      results.push({
+        panelId: panel.id,
+        panelTitle,
+        seriesLabel: seriesDisplayLabel(only.series),
+        valueText: formatPlotValue(val, only.series.unit),
+      });
+      continue;
+    }
+
+    const allBucketOnly = resolution.matches.every((m) => !m.seriesMatched);
+    if (allBucketOnly && resolution.matchedBucketIndex !== null) {
+      const rollup = rollupForPlotted(plotted, rollups);
+      if (rollup && metricDateBasis(rollup.metric) === highlight.dateBasis) {
+        const val = rollup.values[resolution.matchedBucketIndex] ?? null;
+        results.push({
+          panelId: panel.id,
+          panelTitle,
+          seriesLabel: seriesDisplayLabel(rollup),
+          valueText: formatPlotValue(val, rollup.unit),
+        });
+        continue;
+      }
+    }
+
+    const firstUnit = resolution.matches[0]!.series.unit;
+    const summable = resolution.matches.every(
+      (m) =>
+        m.series.unit === firstUnit &&
+        m.series.additive &&
+        m.series.aggregation === "sum",
+    );
+    const allHaveBucket = resolution.matches.every(
+      (m) => m.bucketIndex !== null,
+    );
+    const allWholeWindow = resolution.matches.every(
+      (m) => m.bucketIndex === null,
+    );
+
+    if (summable && (allHaveBucket || allWholeWindow)) {
+      const sum = sumFiniteValues(
+        resolution.matches.map((m) =>
+          m.bucketIndex !== null
+            ? (m.series.values[m.bucketIndex] ?? null)
+            : m.series.total,
+        ),
+      );
+      results.push({
+        panelId: panel.id,
+        panelTitle,
+        seriesLabel: `${resolution.matches.length} matching series`,
+        valueText: formatPlotValue(sum, firstUnit),
+      });
+      continue;
+    }
+
+    const countLabel = `${resolution.matches.length} matching series`;
+    results.push({
+      panelId: panel.id,
+      panelTitle,
+      seriesLabel: countLabel,
+      valueText: countLabel,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Format the sample count for the highlighted selection.
+ * Uses indexed per-bucket `meta.sampleCounts` when a bucket is highlighted
+ * (never synthesizing per-bucket counts from whole-window totals) and falls
+ * back to whole-window counts only for whole-window highlights.
+ */
+export function resolveHighlightSampleText(
+  highlight: Pick<ExploreHighlight, "series" | "bucketIndex">,
+): string | null {
+  const { series, bucketIndex } = highlight;
+  if (bucketIndex !== null && bucketIndex !== undefined) {
+    const bucketMeta = readSeriesBucketMeta(series, bucketIndex);
+    if (bucketMeta.sampleCount === null) return null;
+    const noun =
+      bucketMeta.sampleCount === 1 ? series.countNoun[0] : series.countNoun[1];
+    const sampleText = `${formatCount(bucketMeta.sampleCount)} ${noun}`;
+    if (bucketMeta.eligibleCount !== null && bucketMeta.eligibleCount > 0) {
+      return `${sampleText} of ${formatCount(bucketMeta.eligibleCount)}`;
+    }
+    return sampleText;
+  }
+
+  const wholeCount = series.meta?.sampleCount ?? series.count;
+  if (wholeCount === null || wholeCount === undefined) return null;
+  const noun = wholeCount === 1 ? series.countNoun[0] : series.countNoun[1];
+  return `${formatCount(wholeCount)} ${noun}`;
+}
 
 export interface ExploreInspectorProps {
   view: ExploreInspectorView;
@@ -103,44 +266,23 @@ export function ExploreInspector({
   );
 
   // Cross-panel highlight matches (totals/axes unchanged; read-only inspection).
-  const crossPanelMatches = highlight
-    ? panels
-        .filter((p) => p.id !== highlight.sourcePanelId)
-        .map((panel) => {
-          const panelData = dataByPanelId.get(panel.id);
-          if (!panelData) return null;
-          const matchedSeries = highlight.key
-            ? panelData.series.find(
-                (s) =>
-                  s.breakdownKey === highlight.key ||
-                  s.path?.some((step) => step.key === highlight.key),
-              )
-            : undefined;
-          const matchedBucketIdx = highlight.bucket
-            ? panelData.buckets.findIndex(
-                (b) => b.key === highlight.bucket!.key,
-              )
-            : -1;
-          if (!matchedSeries && matchedBucketIdx < 0) return null;
-          const targetSeries = matchedSeries ?? panelData.series[0];
-          if (!targetSeries) return null;
-          const val =
-            matchedBucketIdx >= 0
-              ? (targetSeries.values[matchedBucketIdx] ?? null)
-              : targetSeries.total;
-          return {
-            panelId: panel.id,
-            panelTitle: panelDisplayTitle(panel, presets, metricById),
-            seriesLabel: seriesDisplayLabel(targetSeries),
-            valueText: formatPlotValue(val, targetSeries.unit),
-          };
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-    : [];
+  const crossPanelMatches = resolveInspectorCrossPanelMatches({
+    highlight,
+    panels,
+    dataByPanelId,
+    presets,
+    metricById,
+  });
 
   const highlightMetric = highlight
     ? metricById.get(highlight.series.metric)
     : undefined;
+  const highlightSampleText = highlight
+    ? resolveHighlightSampleText(highlight)
+    : null;
+  const highlightInspectable = highlight
+    ? canInspectPlotSeries(highlight.series)
+    : false;
   const highlightDelta =
     highlight && highlight.bucketIndex === null
       ? formatPlotDelta(
@@ -257,19 +399,9 @@ export function ExploreInspector({
                     ? `${highlight.bucket.label} (${formatHumanDateRange(highlight.bucket.start, highlight.bucket.end)})`
                     : formatHumanDateRange(dateFrom, dateTo)}
                 </span>
-                {highlight.series.meta?.sampleCount !== undefined ? (
+                {highlightSampleText ? (
                   <span className="font-mono tabular-nums">
-                    {formatCount(highlight.series.meta.sampleCount)}{" "}
-                    {highlight.series.meta.sampleCount === 1
-                      ? highlight.series.countNoun[0]
-                      : highlight.series.countNoun[1]}
-                  </span>
-                ) : highlight.series.count !== null ? (
-                  <span className="font-mono tabular-nums">
-                    {formatCount(highlight.series.count)}{" "}
-                    {highlight.series.count === 1
-                      ? highlight.series.countNoun[0]
-                      : highlight.series.countNoun[1]}
+                    {highlightSampleText}
                   </span>
                 ) : null}
                 <span>{EXPLORE_DATE_BASIS_LABELS[highlight.dateBasis]}</span>
@@ -318,7 +450,7 @@ export function ExploreInspector({
                 </span>
               )}
 
-              {highlight.series.drill ? (
+              {highlightInspectable ? (
                 <Button
                   type="button"
                   size="xs"
@@ -434,6 +566,7 @@ export function ExploreInspector({
             data={activeData}
             tokens={tokens}
             highlightKey={highlight?.key}
+            highlightSeriesId={highlight?.series.id}
             onSelectRow={onSelectSeriesRow}
             onInspectTarget={onInspectTarget}
           />
@@ -532,6 +665,7 @@ function RowsLedger({
   data,
   tokens,
   highlightKey,
+  highlightSeriesId,
   onSelectRow,
   onInspectTarget,
 }: {
@@ -539,6 +673,7 @@ function RowsLedger({
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
   highlightKey?: string;
+  highlightSeriesId?: string;
   onSelectRow: (series: PlotSeriesOut) => void;
   onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
 }) {
@@ -568,9 +703,10 @@ function RowsLedger({
           {series.map((s) => {
             const style = resolvePlotSeriesStyle(s, tokens);
             const highlighted =
-              Boolean(highlightKey) &&
-              (s.breakdownKey === highlightKey ||
-                s.path?.some((step) => step.key === highlightKey));
+              s.id === highlightSeriesId ||
+              (Boolean(highlightKey) &&
+                (s.breakdownKey === highlightKey ||
+                  s.path?.some((step) => step.key === highlightKey)));
             const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
             const samples = s.meta?.sampleCount ?? s.count;
 
@@ -610,7 +746,7 @@ function RowsLedger({
                     : "—"}
                 </span>
                 <div className="text-right">
-                  {s.drill ? (
+                  {canInspectPlotSeries(s) ? (
                     <Button
                       type="button"
                       size="xs"
