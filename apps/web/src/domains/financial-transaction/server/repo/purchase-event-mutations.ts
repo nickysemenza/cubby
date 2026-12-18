@@ -83,7 +83,7 @@ const serializeAuditValue = (value: unknown) =>
       ? value.toISOString()
       : value;
 
-function buildAuditDiff(
+export function purchaseEventAuditDiff(
   before: Record<string, unknown>,
   patchEntries: readonly (readonly [string, unknown])[],
 ) {
@@ -201,7 +201,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           entityKind: "purchase",
           entityId: created.id,
           action: "create",
-          changes: buildAuditDiff({}, entries),
+          changes: purchaseEventAuditDiff({}, entries),
         });
         saved.push({
           ...created,
@@ -232,7 +232,7 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           entityId: created.id,
           action: "create",
           changes: {
-            ...buildAuditDiff({}, entries),
+            ...purchaseEventAuditDiff({}, entries),
             ...(options.supersedesExpense
               ? {
                   supersedesExpense: {
@@ -446,7 +446,7 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
           });
         }
 
-        const diff = buildAuditDiff(before, definedEntries);
+        const diff = purchaseEventAuditDiff(before, definedEntries);
         if (!diff) continue;
 
         const values = Object.fromEntries(definedEntries);

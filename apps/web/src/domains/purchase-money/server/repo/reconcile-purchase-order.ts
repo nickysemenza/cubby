@@ -61,6 +61,7 @@ import {
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
 import { purchaseSettlementDirection } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import { purchaseEventAuditDiff } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { getCachedExchangeRate } from "~/domains/fx/server/repo/exchange-rate";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
@@ -3320,6 +3321,8 @@ async function applyPurchaseEnrichment(
   actor: ActorContext,
   options?: {
     appendReceiptDateNote?: boolean;
+    /** Only a bank-proven revision can replace an existing total. */
+    revisionTotalMinor?: bigint | null;
     provenance?: AuditProvenance;
   },
 ): Promise<boolean> {
@@ -3333,7 +3336,6 @@ async function applyPurchaseEnrichment(
       .filter(Boolean)
       .join("\n\n");
   }
-  if (Object.keys(patch).length === 0 && nextNotes === undefined) return false;
   if (patch.vendorAccountId) {
     const [lockedAccount] = await repositoryQueries(tx)
       .select({ id: vendorAccount.id, vendorId: vendorAccount.vendorId })
@@ -3347,54 +3349,21 @@ async function applyPurchaseEnrichment(
       .for("share");
     if (!lockedAccount || lockedAccount.vendorId !== existing.vendorId) {
       delete patch.vendorAccountId;
-      if (Object.keys(patch).length === 0 && nextNotes === undefined) {
-        return false;
-      }
     }
   }
+  const values = {
+    ...(options?.revisionTotalMinor !== undefined
+      ? { statedTotal: options.revisionTotalMinor }
+      : {}),
+    ...patch,
+    ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
+  };
+  if (!Object.keys(values).length) return false;
   await repositoryQueries(tx)
     .update(purchase)
-    .set({
-      ...patch,
-      ...(nextNotes !== undefined ? { notes: nextNotes } : {}),
-      updatedAt: new Date(),
-    })
+    .set({ ...values, updatedAt: new Date() })
     .where(eq(purchase.id, existing.id));
-  const changes = computeChanges(
-    {
-      orderId: existing.orderId,
-      statedTotal: existing.statedTotal?.toString() ?? null,
-      vendorAccountId: existing.vendorAccountId,
-      date: existing.date,
-      purchaserOverrideId: existing.purchaserOverrideId,
-      sourceCurrency: existing.sourceCurrency,
-      sourceStatedTotalMinor: existing.sourceStatedTotalMinor,
-      notes: existing.notes,
-    },
-    {
-      orderId: patch.orderId ?? existing.orderId,
-      statedTotal:
-        (patch.statedTotal ?? existing.statedTotal)?.toString() ?? null,
-      vendorAccountId: patch.vendorAccountId ?? existing.vendorAccountId,
-      date: patch.date ?? existing.date,
-      purchaserOverrideId:
-        patch.purchaserOverrideId ?? existing.purchaserOverrideId,
-      sourceCurrency: patch.sourceCurrency ?? existing.sourceCurrency,
-      sourceStatedTotalMinor:
-        patch.sourceStatedTotalMinor ?? existing.sourceStatedTotalMinor,
-      notes: nextNotes ?? existing.notes,
-    },
-    [
-      "orderId",
-      "statedTotal",
-      "vendorAccountId",
-      "date",
-      "purchaserOverrideId",
-      "sourceCurrency",
-      "sourceStatedTotalMinor",
-      "notes",
-    ],
-  );
+  const changes = purchaseEventAuditDiff(existing, Object.entries(values));
   if (changes) {
     const runAudit = () =>
       logAuditEntry(tx, actor, {
@@ -4328,27 +4297,10 @@ async function rewriteOrderExpensesFromRevision(
   }
 
   const now = new Date();
-  await q
-    .update(purchase)
-    .set({
-      statedTotal: orderTotalMinor,
-      ...planPurchaseEnrichment(existingRow, enrichment),
-      updatedAt: now,
-    })
-    .where(eq(purchase.id, existingRow.id));
-  await withKernelApply(provenance, () =>
-    logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: existingRow.id,
-      action: "update",
-      changes: {
-        statedTotal: {
-          from: existingRow.statedTotal?.toString() ?? null,
-          to: orderTotalMinor?.toString() ?? null,
-        },
-      },
-    }),
-  );
+  await applyPurchaseEnrichment(tx, existingRow, enrichment, actor, {
+    revisionTotalMinor: orderTotalMinor,
+    provenance,
+  });
 
   const lineEntries: Array<{ stableLine: string; expenseId: string }> = [];
   for (const { stableLine, line, matched, resolvedProductId } of matchedPairs) {
@@ -8089,26 +8041,27 @@ async function createNewPurchaseFromOrder(
   const notes = booking.dateFromReceipt ? RECEIPT_DATE_NOTE : null;
   const provenance = buildOrderProvenance(eventKey, observation.id);
 
+  const values = {
+    vendorId: effectiveVendorId,
+    vendorAccountId,
+    purchaserOverrideId,
+    orderId: canonOrderId,
+    displayLabel,
+    date: orderDate,
+    statedTotal: incomplete ? null : orderTotalMinor,
+    sourceCurrency: incomplete ? null : booking.sourceCurrency,
+    sourceStatedTotalMinor: incomplete ? null : booking.sourceStatedTotalMinor,
+    fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
+    defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
+    defaultProjectId: scopeDecisions.headerDefaultProjectId,
+    spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
+    notes,
+    runId: observation.runId ?? null,
+  } satisfies Omit<typeof purchase.$inferInsert, "id" | "shortcode">;
   const createdPurchase = await repositoryTransaction(tx, async (innerTx) =>
     insertPayloadWithIdentity(innerTx, purchase, "purchase", {
       shortcode: generateShortcode("purchase"),
-      vendorId: effectiveVendorId,
-      vendorAccountId,
-      purchaserOverrideId,
-      orderId: canonOrderId,
-      displayLabel,
-      date: orderDate,
-      statedTotal: incomplete ? null : orderTotalMinor,
-      sourceCurrency: incomplete ? null : booking.sourceCurrency,
-      sourceStatedTotalMinor: incomplete
-        ? null
-        : booking.sourceStatedTotalMinor,
-      fxStatus: !incomplete && booking.sourceCurrency ? "estimated" : null,
-      defaultTrade: scopeDecisions.headerDefaultTrade ?? "other",
-      defaultProjectId: scopeDecisions.headerDefaultProjectId,
-      spendingCategoryId: scopeDecisions.headerSpendingCategoryId,
-      notes,
-      runId: observation.runId ?? null,
+      ...values,
     }),
   );
 
@@ -8117,36 +8070,7 @@ async function createNewPurchaseFromOrder(
       entityKind: "purchase",
       entityId: createdPurchase.id,
       action: "create",
-      changes: computeChanges(
-        {},
-        {
-          vendorId: createdPurchase.vendorId,
-          vendorAccountId: createdPurchase.vendorAccountId,
-          orderId: createdPurchase.orderId,
-          date: createdPurchase.date,
-          statedTotal: createdPurchase.statedTotal?.toString() ?? null,
-          purchaserOverrideId: createdPurchase.purchaserOverrideId,
-          notes: createdPurchase.notes,
-        },
-        notes
-          ? [
-              "vendorId",
-              "vendorAccountId",
-              "orderId",
-              "date",
-              "statedTotal",
-              "purchaserOverrideId",
-              "notes",
-            ]
-          : [
-              "vendorId",
-              "vendorAccountId",
-              "orderId",
-              "date",
-              "statedTotal",
-              "purchaserOverrideId",
-            ],
-      ),
+      changes: purchaseEventAuditDiff({}, Object.entries(values)),
     }),
   );
 
