@@ -410,6 +410,55 @@ for (const host of ["books.example.com", "www.shop.app"])
     },
   );
 
+test("a repeated order must have one unambiguous destination in either direction", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const host = "archive.example.com";
+  const url = "https://" + host + "/orders";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const rows = [
+      ["SYN-1001", "a1"],
+      ["SYN-1002", "b2"],
+      ["SYN-1003", "c3"],
+      ...Array.from({ length: 100 }, (_, i) => [`SYN-${3000 + i}`, "c3"]),
+      ["SYN-1001", "d4"],
+      ["SYN-1002", "b2"],
+      ["SYN-1004", "c3"],
+    ];
+    await harness.serve(
+      url,
+      `<title>Order history</title><main><h1>Orders</h1>
+      ${rows.map(([id, slug]) => `<article>Order #${id} <a href="/orders/${slug}">View order details</a></article>`).join("")}</main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: host,
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    const link = result.observation.links.find(
+      (item) => item.href === url + "/b2",
+    );
+    expect(link).toBeDefined();
+    expect(result.observation.visibleOrders).toEqual([
+      { orderId: "SYN-1002", linkRef: link?.ref },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
   const harness = await launch("consented");
   const { mock } = harness;

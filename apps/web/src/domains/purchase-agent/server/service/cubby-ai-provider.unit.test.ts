@@ -143,11 +143,19 @@ describe("createCubbyGatewayFetch", () => {
     "keeps included-only funding across coordinator and hosted search (included only %s)",
     async (includedOnly) => {
       const attempts: Array<string | null> = [];
+      const hosted = vi.fn(async () => {});
+      const paid = vi.fn(async () => {
+        if (includedOnly) throw new Error("Paid fallback refused");
+      });
       let allowPaid = true;
       const models = createModels();
       for (const provider of cubbyAgentProviders({
         fundingFallback: true,
         allowPaid: () => allowPaid,
+        transportPolicy: () => ({
+          beforePaidRequest: paid,
+          beforeHostedSearchRequest: hosted,
+        }),
         gateway: () =>
           gateway(async () => {
             throw new Error("Unexpected production gateway");
@@ -193,6 +201,8 @@ describe("createCubbyGatewayFetch", () => {
       if (!model) throw new Error("Missing test model");
       for (const search of [false, true]) {
         attempts.length = 0;
+        hosted.mockClear();
+        paid.mockClear();
         const result = await models.completeSimple(
           model,
           { messages: [] },
@@ -210,6 +220,8 @@ describe("createCubbyGatewayFetch", () => {
         ]);
         expect(result.stopReason === "error").toBe(includedOnly);
         expect(exhaustedFunding(result)).toBe(includedOnly);
+        expect(paid).toHaveBeenCalledTimes(includedOnly ? 0 : 1);
+        expect(hosted.mock.calls.length > 0).toBe(search);
       }
     },
   );

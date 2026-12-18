@@ -356,6 +356,7 @@ export const browserEvidenceResponse = z.discriminatedUnion("action", [
     action: z.literal("claim"),
     version: protocol,
     claim: browserEvidenceClaim.nullable(),
+    busy: z.literal(true).optional(),
   }),
   z.strictObject({
     action: z.literal("check"),

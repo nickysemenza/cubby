@@ -1285,6 +1285,7 @@ async function startPopupInvestigate(
             request.shortcode,
             safeUrl,
             request.reconciliation,
+            request.includedOnly,
             request.focusOrderIds,
             request.focusPurchaseShortcodes,
           ]),
@@ -1312,6 +1313,7 @@ async function startPopupInvestigate(
     targetKind: request.targetKind,
     shortcode: request.shortcode,
     ...(request.reconciliation && { reconciliation: request.reconciliation }),
+    ...(request.includedOnly && { includedOnly: true }),
     ...(safeUrl ? { url: safeUrl } : {}),
     ...(request.targetKind === "vendor_account" && request.focusOrderIds?.length
       ? { focusOrderIds: request.focusOrderIds.slice(0, 30) }

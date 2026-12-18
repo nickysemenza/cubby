@@ -1,3 +1,7 @@
+import {
+  productRepairKind,
+  purchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -113,12 +117,26 @@ export function paidRunPreflight(
 }
 
 /**
- * A coordinator's paid send, record cohorts included: its Run stays
+ * A coordinator's paid send or included hosted search, record cohorts included: its Run stays
  * executable under the member's live Purchase Agent grant. A nested paid tool can reach this after its model turn
  * began at 22:59, so routine work waits out quiet hours here too.
  */
-export async function assertCoordinatorPaidSend(db: Database, runId: RunId) {
+export async function assertCoordinatorSend(
+  db: Database,
+  runId: RunId,
+  route: "paid" | "included_search",
+) {
   const owner = assertExecutableRun(await readRun(db, runId, { live: true }));
+  if (owner.purpose === "purchase_repair") {
+    const scope = purchaseRepairRunInput.safeParse(owner.input).data;
+    if (!scope) throw new Error("Cannot verify funding for this repair Run.");
+    if (
+      (scope.kind === productRepairKind.enum.included_product_research &&
+        route !== "included_search") ||
+      ("includedOnly" in scope && scope.includedOnly)
+    )
+      throw new Error("This Run only allows included credits and plan usage.");
+  }
   if (
     !agentImportRunPurpose.safeParse(owner.purpose).success ||
     !owner.actorUserId ||

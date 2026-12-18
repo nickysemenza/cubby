@@ -110,6 +110,30 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Conflicting links on order histories · J3
+
+Capture used to pair a printed order with the first of two different
+destinations. A disposable storefront repeats an order after more than
+100 cards. Capture withholds that pair and URLs shared between orders.
+It keeps a repeated identical pair once. Live history coverage remains open.
+
+### Scheduled parcel checks and reconciliation funding · J2, J13
+
+In a disposable browser with two eligible packages, the previous build
+checked one and started a 15-minute cooldown. The same test checked both in
+2.4 seconds after Capture began asking for the next eligible package within
+the existing poll limit. This measures scheduling against simulated pages.
+A live pair on the installed extension remains open.
+
+A private reconciliation can limit Pi to included credits and plan usage.
+PostgreSQL tests check that identical requests join, a different funding
+choice cannot join, and the paid send is refused even if attempted directly.
+The restriction also covers product image verification. Public barcode
+research keeps its existing hosted search on included routes. The gateway
+test distinguishes these searches from a paid fallback attempt. The separate summary
+job skips these Runs. Verify the funding source and final saved-order count
+on a live restricted account investigation before closing the case.
+
 ### Selected order history
 
 J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)

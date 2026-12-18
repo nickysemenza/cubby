@@ -1,4 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -176,6 +176,132 @@ describe("AI funding availability", () => {
         .from(run)
         .where(eq(run.id, predecessor));
       expect(superseded?.status).toBe("paused_auth");
+    } finally {
+      queue.restore();
+    }
+  });
+
+  it("keeps included-only purchase_repair Runs paused when only paid funding is available", async () => {
+    const queue = captureBackgroundQueue();
+    try {
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        name: "Synthetic paid-only member",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const publicIncluded = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "purchase_repair",
+        trigger: "manual",
+        status: "running",
+        input: {
+          kind: "included_product_research",
+          targetKind: "product",
+          mode: "investigate",
+          productId: crypto.randomUUID(),
+          productShortcode: parseShortcodeFor("product", "PRD-4K7M2"),
+          productName: "Synthetic included product",
+          publicResearch: true,
+          vendorId: null,
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      });
+      const privateIncluded = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "purchase_repair",
+        trigger: "manual",
+        status: "running",
+        input: {
+          kind: "purchase_repair",
+          mode: "repair",
+          purchaseId: crypto.randomUUID(),
+          purchaseShortcode: parseShortcodeFor("purchase", "PUR-4K7M2"),
+          initialUrl: null,
+          allowedOrigins: [],
+          includedOnly: true,
+        },
+      });
+      const defaultRepair = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "purchase_repair",
+        trigger: "manual",
+        status: "running",
+        input: {
+          kind: "purchase_repair",
+          mode: "repair",
+          purchaseId: crypto.randomUUID(),
+          purchaseShortcode: parseShortcodeFor("purchase", "PUR-4K7M3"),
+          initialUrl: null,
+          allowedOrigins: [],
+        },
+      });
+      const mailImport = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_import",
+        trigger: "scheduled",
+        status: "running",
+      });
+      const past = new Date(Date.now() - 60_000);
+      for (const id of [
+        publicIncluded,
+        privateIncluded,
+        defaultRepair,
+        mailImport,
+      ])
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            status: "paused_auth",
+            failureCode: "execution_limit",
+            updatedAt: past,
+          })
+          .where(eq(run.id, id));
+      const now = new Date(Date.now() + 1000);
+      const refuse = async () => ({
+        until: now.getTime() + 60_000,
+        reason: "Synthetic included refusal",
+      });
+      const paidOnly = await fundingSources.readAiFundingSources({
+        creditRefusal: refuse,
+        openaiCreditRefusal: refuse,
+        paidRefusal: async () => null,
+        planAvailability: async () => null,
+      });
+      const statusOf = async (id: typeof publicIncluded) =>
+        (
+          await getDb(ctx.db)
+            .select({ status: run.status })
+            .from(run)
+            .where(eq(run.id, id))
+        )[0]?.status;
+      const sources = vi
+        .spyOn(fundingSources, "readAiFundingSources")
+        .mockResolvedValueOnce(paidOnly);
+      try {
+        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(2);
+      } finally {
+        sources.mockRestore();
+      }
+      expect(await statusOf(defaultRepair)).toBe("running");
+      expect(await statusOf(mailImport)).toBe("running");
+      expect(await statusOf(publicIncluded)).toBe("paused_auth");
+      expect(await statusOf(privateIncluded)).toBe("paused_auth");
+      expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 2, work: 0 });
+
+      const includedAvailable = await fundingSources.readAiFundingSources({
+        creditRefusal: async () => null,
+        openaiCreditRefusal: refuse,
+        paidRefusal: refuse,
+        planAvailability: async () => null,
+      });
+      const includedSpy = vi
+        .spyOn(fundingSources, "readAiFundingSources")
+        .mockResolvedValueOnce(includedAvailable);
+      try {
+        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(2);
+      } finally {
+        includedSpy.mockRestore();
+      }
+      expect(await statusOf(publicIncluded)).toBe("running");
+      expect(await statusOf(privateIncluded)).toBe("running");
+      expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });
     } finally {
       queue.restore();
     }

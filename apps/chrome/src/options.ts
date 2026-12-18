@@ -3354,6 +3354,9 @@ function isTargetRunActive(
 
 let attachmentChoice: { page: PageInfo; attach: boolean } | null = null;
 
+// The popup can redraw while the member is choosing how to fund this Run.
+const includedPages = new WeakSet<PageInfo>();
+
 function piActions(
   button: HTMLButtonElement,
   info: PageInfo,
@@ -3396,6 +3399,26 @@ function piActions(
     mode.add(new Option("Refresh all", "refresh_all"));
     label.append(mode);
     group.append(label);
+    const funding = element("label", { className: "pi-attachment" });
+    const included = element("input");
+    included.type = "checkbox";
+    included.className = "pi-included-only";
+    included.checked = includedPages.has(info);
+    included.addEventListener("change", () => {
+      if (page !== info || !included.isConnected) return;
+      for (const choice of document.querySelectorAll<HTMLInputElement>(
+        ".pi-included-only",
+      )) {
+        choice.checked = included.checked;
+      }
+      if (included.checked) includedPages.add(info);
+      else includedPages.delete(info);
+    });
+    funding.append(
+      included,
+      element("span", { text: "Use included credits and plan only" }),
+    );
+    group.append(funding);
     if (target === "vendor_account") {
       const dates = element("details", { className: "pi-dates" });
       dates.append(element("summary", { text: "Limit order dates" }));
@@ -3449,6 +3472,9 @@ async function launchInvestigate(options: {
   const to = group?.querySelector<HTMLInputElement>('[name="to"]');
   if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
   const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
+  const includedOnly =
+    group?.querySelector<HTMLInputElement>(".pi-included-only")?.checked ===
+    true;
   const attach =
     !from?.value &&
     !to?.value &&
@@ -3494,6 +3520,7 @@ async function launchInvestigate(options: {
   >({
     type: "investigate",
     ...(options.targetKind !== "product" && {
+      ...(includedOnly && { includedOnly: true as const }),
       reconciliation: {
         mode: mode === "refresh_all" ? "refresh_all" : "fill_gaps",
         ...(from?.value && { from: from.value }),

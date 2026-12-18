@@ -54,6 +54,8 @@ prior successes. Either date bound on an account is inclusive and excludes
 undated purchases. Setting a date also detaches the current page in the
 extension. On eligible pages, **Attach this page** supplies current page
 evidence and starts checked. Clear it to start without that attachment.
+Select **Use included credits and plan only** to prevent paid fallback for
+this reconciliation. Cubby skips the separate AI summary for these Runs.
 Identical requests join the active Run. The popup and side panel show the
 mode and selected dates. On an account scan the count tracks saved orders
 loaded into Pi. An order can still need review after it loads. You can start from saved evidence
@@ -182,6 +184,14 @@ evidence and previews. They do not save clips, book a Purchase or update
 Shipment or financial records. Safari supports clipping and Run commands
 through the Cubby app's native bridge. These order and parcel checks
 require Chrome.
+
+When a scheduled check finds work, Capture checks the next eligible package
+or order after each verified result. It requests pending pages first when
+an order spans several pages. Each scheduled poll handles up to five commands.
+If it reaches that limit, the next scheduled poll can continue. The 15-minute
+discovery interval starts when Cubby reports no more eligible work and no
+other local check is running. If Cubby skipped a site or account because a
+previous check still holds its lease, Capture tries again on the next poll.
 
 **Check now** asks for eligible work. It can return **No new check started**
 when nothing is available. When a carrier pauses tracking, the Capture

@@ -567,8 +567,13 @@ export class PurchaseImportRunAgent
         const photo = this.identity()?.purpose === "photo_inventory";
         return {
           subscriptionRequired: !photo,
-          subscriptionFallback: photo ? undefined : "budgeted",
-          beforePaidRequest: () => this.services().admitPaidInference(),
+          subscriptionFallback:
+            photo || this.readState(STATE_KEYS.includedOnly) === "1"
+              ? undefined
+              : "budgeted",
+          beforePaidRequest: () => this.services().admitInference("paid"),
+          beforeHostedSearchRequest: () =>
+            this.services().admitInference("included_search"),
         };
       },
       onTransport: (transport) => {

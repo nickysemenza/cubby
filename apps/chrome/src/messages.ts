@@ -121,6 +121,7 @@ export type WorkerRequest =
     }
   | {
       type: "investigate";
+      includedOnly?: true;
       reconciliation?: AccountReconciliationRequest;
       targetKind: "purchase" | "vendor_account" | "product";
       shortcode: string;

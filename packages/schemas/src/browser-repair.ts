@@ -547,6 +547,12 @@ export type AccountReconciliationRequest = z.infer<
   typeof accountReconciliationRequest
 >;
 
+export const productRepairKind = z.enum([
+  "purchase_repair",
+  "public_product_research",
+  "included_product_research",
+]);
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
@@ -557,6 +563,7 @@ export const purchaseRepairRunInput = z.union([
     purchaseShortcode: purchaseShortcode,
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
   }),
   z.object({
@@ -572,15 +579,12 @@ export const purchaseRepairRunInput = z.union([
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
   }),
   z
     .object({
-      kind: z.enum([
-        "purchase_repair",
-        "public_product_research",
-        "included_product_research",
-      ]),
+      kind: productRepairKind,
       targetKind: z.literal("product"),
       mode: purchaseRepairMode,
       productId: z.uuid(),
@@ -723,12 +727,14 @@ export const startPurchaseRepairInput = z.union([
     vendorShortcode,
     mode: purchaseRepairMode.default("repair"),
     reconciliation: accountReconciliationRequest,
+    includedOnly: z.literal(true).optional(),
   }),
   z.strictObject({
     purchaseShortcode: purchaseShortcode,
     reconciliation: reconciliationRequest.optional(),
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
+    includedOnly: z.literal(true).optional(),
   }),
   z.strictObject({
     vendorAccountShortcode: vendorAccountShortcode,
@@ -740,6 +746,7 @@ export const startPurchaseRepairInput = z.union([
       .max(30)
       .optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    includedOnly: z.literal(true).optional(),
   }),
   z
     .strictObject({

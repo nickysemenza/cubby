@@ -1139,30 +1139,41 @@ async function discoverEvidence(
   const discoveries = await orderDiscoveries(tx, grant.member, request);
   if (!discoveries.length && !carriers.length) return pending;
   const busy = await busyEvidenceScopes(tx, grant, now);
-  for (const discovery of discoveries)
-    if (
-      !busy.profile(discovery.digest) &&
-      (await discoverOrders(discovery, tx, grant, now))
-    )
-      return claimBrowserEvidence(
+  const settings = await lockMemberSettings(tx, grant.member, "share");
+  let skippedBusy = false;
+  const finishClaim = (result: typeof pending) =>
+    skippedBusy && !result.claim ? { ...result, busy: true as const } : result;
+  const claimNext = async () =>
+    finishClaim(
+      await claimBrowserEvidence(
         tx,
         grant,
         scope,
         now,
         parcelReview,
         request.parcelLinks,
-      );
-  if (!carriers.length) return pending;
-  const settings = await lockMemberSettings(tx, grant.member, "share");
-  const enabled = carriers.filter(
-    (carrier) =>
-      !busy.carrier(carrier) &&
-      isAllowedBrowserHost(
-        new URL(browserCarrierOrigins[carrier]).hostname,
-        settings,
       ),
+    );
+  for (const discovery of discoveries) {
+    const host = discovery.history
+      ? new URL(discovery.history.origin).hostname
+      : `www.${discovery.retailer}.com`;
+    if (busy.profile(discovery.digest)) {
+      if (isAllowedBrowserHost(host, settings)) skippedBusy = true;
+      continue;
+    }
+    if (await discoverOrders(discovery, tx, grant, now)) return claimNext();
+  }
+  if (!carriers.length) return finishClaim(pending);
+  const allowedCarriers = carriers.filter((carrier) =>
+    isAllowedBrowserHost(
+      new URL(browserCarrierOrigins[carrier]).hostname,
+      settings,
+    ),
   );
-  if (!enabled.length) return pending;
+  const enabled = allowedCarriers.filter((carrier) => !busy.carrier(carrier));
+  if (enabled.length < allowedCarriers.length) skippedBusy = true;
+  if (!enabled.length) return finishClaim(pending);
   for (const { code, carrier } of await carrierCandidates(
     tx,
     grant.member,
@@ -1181,17 +1192,9 @@ async function discoverEvidence(
       true,
       parcelReview,
     );
-    if (approved.state === "waiting")
-      return claimBrowserEvidence(
-        tx,
-        grant,
-        scope,
-        now,
-        parcelReview,
-        request.parcelLinks,
-      );
+    if (approved.state === "waiting") return claimNext();
   }
-  return pending;
+  return finishClaim(pending);
 }
 function evidenceState(row: RunRow, input: BrowserEvidenceRunInput, now: Date) {
   if (row.status === "cancelled") return "cancelled";

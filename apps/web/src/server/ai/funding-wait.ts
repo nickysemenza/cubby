@@ -59,10 +59,14 @@ export async function stopForFunding(
   return stop;
 }
 
+type FundingWakeOptions = {
+  includedAvailable: boolean;
+};
+
 type FundingWait = {
   name: "runs" | "images";
   count(db: Database, now: Date): Promise<number>;
-  wake(db: Database, now: Date): Promise<number>;
+  wake(db: Database, now: Date, options: FundingWakeOptions): Promise<number>;
 };
 
 /** A funding change counts and releases the same rows, in wake order. */
@@ -76,9 +80,9 @@ const fundingWaiters: readonly FundingWait[] = [
       ]);
       return counts[0] + counts[1];
     },
-    async wake(db, now) {
+    async wake(db, now, options) {
       return (
-        (await imports.redispatchFundingPausedImports(db, now)) +
+        (await imports.redispatchFundingPausedImports(db, now, options)) +
         (await discovery.releaseFundingPausedDiscovery(db, now))
       );
     },
@@ -105,13 +109,24 @@ export async function readFundingWaits(db: Database, now = new Date()) {
   return total;
 }
 
-export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
+export async function fundingWakeOptions(now: Date) {
   const sources = await readAiFundingSources({ now });
-  if (!Object.values(sources).some((source) => source.availability.usable))
-    return 0;
+  const includedAvailable = [
+    sources.credit,
+    sources.openaiCredit,
+    sources.plan,
+  ].some((source) => source.availability.usable);
+  if (!includedAvailable && !sources.paid.availability.usable) return null;
+  return { includedAvailable };
+}
+
+export async function resumeFundingPausedRuns(db: Database, now = new Date()) {
+  const options = await fundingWakeOptions(now);
+  if (!options) return 0;
   let woken = 0;
   try {
-    for (const entry of fundingWaiters) woken += await entry.wake(db, now);
+    for (const entry of fundingWaiters)
+      woken += await entry.wake(db, now, options);
   } finally {
     await clearCronProviderGate(
       getCronGateStub(),
