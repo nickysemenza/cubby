@@ -18,7 +18,6 @@ import {
   type ModelInput,
   type ModelOutput,
 } from "./model-ask-spec";
-import { resolveDecisionMedia } from "./model-media";
 import { runStructuredFeature } from "./run-feature";
 
 export {
@@ -67,9 +66,14 @@ export const modelAsks = modelAskDeclarations.map((feature) => ({
           promptVersion: ask.promptVersion ?? feature.promptVersion,
         },
         ...input,
-        images: input.images
-          ? await resolveDecisionMedia(input.images)
-          : undefined,
+        images: input.images?.map((image) => {
+          if (typeof image !== "string" && "key" in image) {
+            throw new Error(
+              "Stored AI media is no longer persisted in R2; pass inline images",
+            );
+          }
+          return image;
+        }),
         usage,
         decisionModel: input.model,
       });
