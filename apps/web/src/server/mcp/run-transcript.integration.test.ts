@@ -177,6 +177,18 @@ describe("member Run transcript through MCP", () => {
     // prompt and abort requests.
     const memberParty = await mcpContext.currentParty();
     if (!memberParty) throw new Error("Synthetic member party is missing");
+    for (const [publicId, status] of [
+      ["invalid", 400],
+      ["RUN-22222", 403],
+    ] as const) {
+      const response = await proxyPurchaseAgentRequest({
+        request: new Request("https://example.invalid/agent"),
+        publicId,
+        context: mcpContext,
+        party: memberParty,
+      });
+      expect(response.status).toBe(status);
+    }
     for (const [method, suffix] of [
       ["GET", ""],
       ["GET", "stream"],

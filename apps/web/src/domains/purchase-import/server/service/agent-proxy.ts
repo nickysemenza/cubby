@@ -1,5 +1,6 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
 import { browserLiveStateSchema } from "@cubby/schemas/browser-repair";
+import type { RunId } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/purchase-import";
 import {
   ACTIVE_RUN_STATUSES,
@@ -14,7 +15,7 @@ import {
 import { overlayLiveBrowserRepairState } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
   controlRun,
-  loadRunScopeByShortcode,
+  findRunScopeByShortcode,
   recordRunControlEvent,
 } from "~/domains/run/server/repo/run-control";
 import { getPurchaseImportRunAgentNamespace } from "~/server/cf-env";
@@ -43,7 +44,8 @@ async function loadMemberAgentRunScope(input: {
   party: CurrentParty;
   readOnly?: boolean;
 }) {
-  const scope = await loadRunScopeByShortcode(input.context.db, input.publicId);
+  const scope = await findRunScopeByShortcode(input.context.db, input.publicId);
+  if (!scope) return null;
   const ownsHistory =
     input.readOnly &&
     scope.public.purpose === "agent_work" &&
@@ -116,7 +118,14 @@ export async function proxyPurchaseAgentRequest(input: {
   context: AuthenticatedRequestContext;
   party: CurrentParty;
 }) {
-  const publicId = runShortcode.parse(input.publicId);
+  const parsed = runShortcode.safeParse(input.publicId);
+  if (!parsed.success) {
+    return Response.json(
+      { error: "Invalid run identifier" },
+      { status: 400, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
+  const publicId = parsed.data;
   const scope = await loadMemberAgentRunScope({
     ...input,
     publicId,
@@ -226,7 +235,7 @@ export function createPurchaseAgentRequest(
 
 type BrowserRepairOverlayContext = {
   db: Database;
-  runId: Awaited<ReturnType<typeof loadRunScopeByShortcode>>["public"]["runId"];
+  runId: RunId;
 };
 
 /** Strip explicit `undefined` object properties before `z.json()` validation. */

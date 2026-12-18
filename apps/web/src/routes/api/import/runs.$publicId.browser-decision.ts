@@ -6,10 +6,7 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
+import { importRunMember } from "~/server/http/import-run-member";
 
 const decisionRequestSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -33,10 +30,9 @@ export const Route = createFileRoute(
   server: {
     handlers: {
       POST: async ({ request, params }) => {
-        const context = requireActor(
-          await createRequestContext({ headers: request.headers }),
-        );
-        const party = await context.currentParty();
+        const member = await importRunMember(request);
+        if (member instanceof Response) return member;
+        const { context, party } = member;
         if (!party) {
           return Response.json(
             { error: "Member identity is required" },

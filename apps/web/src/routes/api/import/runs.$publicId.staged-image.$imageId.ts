@@ -1,10 +1,7 @@
 import { imageShortcode } from "@cubby/schemas/identifiers";
 import { createFileRoute } from "@tanstack/react-router";
 
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
+import { importRunMember } from "~/server/http/import-run-member";
 
 export const Route = createFileRoute(
   "/api/import/runs/$publicId/staged-image/$imageId",
@@ -12,10 +9,9 @@ export const Route = createFileRoute(
   server: {
     handlers: {
       GET: async ({ request, params }) => {
-        const context = requireActor(
-          await createRequestContext({ headers: request.headers }),
-        );
-        const party = await context.currentParty();
+        const member = await importRunMember(request);
+        if (member instanceof Response) return member;
+        const { context, party } = member;
         if (!party) {
           return new Response("Member identity is required", { status: 403 });
         }

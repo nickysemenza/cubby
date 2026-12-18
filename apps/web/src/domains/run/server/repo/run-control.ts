@@ -268,15 +268,20 @@ export async function loadRunScope(db: Database, runId: RunId) {
   };
 }
 
-export async function loadRunScopeByShortcode(db: Database, publicId: string) {
+export async function findRunScopeByShortcode(db: Database, publicId: string) {
   const parsedPublicId = runShortcode.parse(publicId);
   const [row] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
     .where(eq(runTable.shortcode, parsedPublicId))
     .limit(1);
-  if (!row) throw new Error("Purchase import run was not found");
-  return loadRunScope(db, row.id);
+  return row ? loadRunScope(db, row.id) : null;
+}
+
+export async function loadRunScopeByShortcode(db: Database, publicId: string) {
+  const scope = await findRunScopeByShortcode(db, publicId);
+  if (!scope) throw new Error("Purchase import run was not found");
+  return scope;
 }
 
 /**

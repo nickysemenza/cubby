@@ -1,17 +1,13 @@
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
+import { importRunMember } from "~/server/http/import-run-member";
 
 async function handler(input: {
   request: Request;
   params: { publicId: string; _splat?: string };
 }) {
-  const context = requireActor(
-    await createRequestContext({ headers: input.request.headers }),
-  );
-  const party = await context.currentParty();
+  const member = await importRunMember(input.request);
+  if (member instanceof Response) return member;
+  const { context, party } = member;
   if (!party)
     return Response.json(
       { error: "Member identity is required" },
