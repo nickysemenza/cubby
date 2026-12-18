@@ -513,7 +513,7 @@ describe("starter library and URL serialization", () => {
             missingPolicy: meta.missingPolicy,
             aggregation: meta.defaultAggregation,
             additive: meta.additive,
-            breakdownKey: "rem",
+            breakdownKey: "asleepREM",
             supportedGranularities: meta.supportedGranularities,
           });
         } else {

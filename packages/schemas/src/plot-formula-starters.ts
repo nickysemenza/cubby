@@ -209,7 +209,7 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     id: "shipping-notice-to-delivery",
     title: "Shipping notice to delivery",
     description:
-      "Calendar days from first qualifying dispatch notice to confirmed delivery.",
+      "Median and p90 calendar days from first qualifying dispatch notice to confirmed delivery.",
     domain: "shipments",
     featured: false,
     availability: "available",
@@ -220,7 +220,84 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     requiresHealthAccess: false,
     series: [
       { seriesKey: "p50", metric: "shipment.notice_to_delivery_p50_days" },
+      { seriesKey: "p90", metric: "shipment.notice_to_delivery_p90_days" },
     ],
+    formulas: [],
+  },
+  {
+    id: "shipping-order-to-delivery-spread",
+    title: "Order-to-delivery p90 − p50 spread",
+    description:
+      "Tail wait spread in calendar days between p90 and median order-to-delivery.",
+    domain: "shipments",
+    featured: false,
+    availability: "available",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [
+      { seriesKey: "p90", metric: "shipment.order_to_delivery_p90_days" },
+      { seriesKey: "p50", metric: "shipment.order_to_delivery_p50_days" },
+    ],
+    formulas: [
+      {
+        id: "order-delivery-spread",
+        label: "Order-to-delivery p90 − p50 spread",
+        shortLabel: "p90 − p50 (d)",
+        description: "Tail spread above median order-to-delivery wait in days.",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "p90", label: "Order wait p90" },
+            { op: "ref", requestId: "p50", label: "Order wait p50" },
+            { op: "sub", left: 0, right: 1 },
+          ],
+          root: 2,
+        },
+      },
+    ],
+  },
+  {
+    id: "shipping-unknown-carrier-rate",
+    title: "Unknown carrier rate",
+    description:
+      "Share of incoming shipments with no identified carrier over time.",
+    domain: "shipments",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "Grouped carrier slices omit the unresolved bucket when zero shipments lack a carrier, causing missing_dependency instead of 0%.",
+    nextAction:
+      "Expose a zero-filled shipment.unknown_carrier_count measure or starter series filters before enabling.",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [
+      { seriesKey: "shipments", metric: "shipment.count", groupBy: "carrier" },
+    ],
+    formulas: [],
+  },
+  {
+    id: "shipping-verified-coverage",
+    title: "Verified carrier coverage",
+    description:
+      "Share of delivered packages with exact carrier possession and delivery timestamps.",
+    domain: "shipments",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "Per-bucket sampleCounts and eligibleCounts live in series metadata and are not formula-addressable base series.",
+    nextAction:
+      "Expose shipment.verified_transit_eligible_count and shipment.delivered_count base measures.",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [{ seriesKey: "p50", metric: "shipment.transit_p50_hours" }],
     formulas: [],
   },
 
@@ -424,6 +501,49 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     ],
     formulas: [],
   },
+  {
+    id: "money-category-change",
+    title: "Category contribution to change",
+    description:
+      "Monthly net spending by root category compared against the prior period.",
+    domain: "finance",
+    featured: false,
+    availability: "available",
+    defaultDays: 180,
+    granularity: "month",
+    layout: "breakdown",
+    compare: "previous_period",
+    requiresHealthAccess: false,
+    series: [
+      {
+        seriesKey: "net",
+        metric: "expense.spending_net",
+        groupBy: "spendingCategory",
+        topN: 7,
+      },
+    ],
+    formulas: [],
+  },
+  {
+    id: "money-regular-vs-irregular",
+    title: "Regular vs irregular spending",
+    description:
+      "Split net spending between recurring baseline obligations and irregular outlays.",
+    domain: "finance",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "Regular vs irregular classification is computed in the Cash Flow forecast model and is not a PlotGroupBy dimension on expense.spending_net.",
+    nextAction:
+      "Expose a recurring/irregular grouping dimension or paired base measures in the expense plot source.",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "breakdown",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [{ seriesKey: "net", metric: "expense.spending_net" }],
+    formulas: [],
+  },
 
   // ── Health ────────────────────────────────────────────────────────────────
   {
@@ -519,7 +639,7 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
             {
               op: "ref",
               requestId: "stages",
-              breakdownKey: "rem",
+              breakdownKey: "asleepREM",
               label: "REM sleep",
             },
             { op: "ref", requestId: "asleep", label: "Total asleep" },
@@ -570,6 +690,45 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
       { seriesKey: "rhr", metric: "health.resting_hr" },
       { seriesKey: "hrv", metric: "health.hrv" },
     ],
+    formulas: [],
+  },
+  {
+    id: "health-sleep-vs-weight",
+    title: "Sleep vs morning weight",
+    description:
+      "Total asleep hours aligned by wake date alongside measured morning scale weight.",
+    domain: "health",
+    featured: false,
+    availability: "available",
+    defaultDays: 60,
+    granularity: "day",
+    layout: "lanes",
+    compare: "none",
+    requiresHealthAccess: true,
+    series: [
+      { seriesKey: "sleep", metric: "health.sleep_duration" },
+      { seriesKey: "scale", metric: "coaching.scale_weight" },
+    ],
+    formulas: [],
+  },
+  {
+    id: "health-sleep-consistency",
+    title: "Sleep consistency",
+    description:
+      "Night-to-night variability in sleep timing and duration over rolling windows.",
+    domain: "health",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "Sleep start/end clock times and rolling standard deviation are not yet exposed as base measures or formula operators.",
+    nextAction:
+      "Add bedtime/wake-time or sleep-consistency measures from HealthKit sleep intervals.",
+    defaultDays: 60,
+    granularity: "day",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: true,
+    series: [{ seriesKey: "sleep", metric: "health.sleep_duration" }],
     formulas: [],
   },
 
@@ -685,6 +844,26 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     series: [{ seriesKey: "intake", metric: "coaching.intake" }],
     formulas: [],
   },
+  {
+    id: "coaching-weekday-vs-weekend",
+    title: "Weekday vs weekend intake",
+    description:
+      "Compare logged daily calorie intake on weekdays against weekends.",
+    domain: "coaching",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "coaching.intake does not support a day-of-week or weekday/weekend grouping dimension.",
+    nextAction:
+      "Add weekday/weekend grouping or separate weekday and weekend intake measures to the coaching plot source.",
+    defaultDays: 90,
+    granularity: "week",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: true,
+    series: [{ seriesKey: "intake", metric: "coaching.intake" }],
+    formulas: [],
+  },
 
   // ── Home (Kitchen / Household / Garden) ───────────────────────────────────
   {
@@ -781,6 +960,25 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     domain: "garden",
     featured: true,
     availability: "available",
+    defaultDays: 365,
+    granularity: "month",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [{ seriesKey: "entries", metric: "gardenEntry.count" }],
+    formulas: [],
+  },
+  {
+    id: "home-harvest-activity",
+    title: "Harvest activity",
+    description: "Garden harvest entries tracked over the growing season.",
+    domain: "garden",
+    featured: false,
+    availability: "needs_base_measure",
+    unavailableReason:
+      "gardenEntry.count aggregates all observations without exposing a harvest-only filter or entry-kind dimension.",
+    nextAction:
+      "Declare an entry-kind dimension/filter on gardenEntry.count or add a gardenEntry.harvests measure.",
     defaultDays: 365,
     granularity: "month",
     layout: "overlay",
@@ -894,6 +1092,29 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     ],
   },
   {
+    id: "system-run-activity",
+    title: "Run activity by status",
+    description:
+      "Daily background runs broken down by status compared against the prior period.",
+    domain: "system",
+    featured: false,
+    availability: "available",
+    defaultDays: 30,
+    granularity: "day",
+    layout: "breakdown",
+    compare: "previous_period",
+    requiresHealthAccess: false,
+    series: [
+      {
+        seriesKey: "runs",
+        metric: "run.count",
+        groupBy: "status",
+        topN: 6,
+      },
+    ],
+    formulas: [],
+  },
+  {
     id: "system-run-error-share",
     title: "Run error share",
     description: "Share of background runs ending in error.",
@@ -910,6 +1131,29 @@ export const PLOT_FORMULA_STARTERS: readonly PlotFormulaStarter[] = [
     compare: "none",
     requiresHealthAccess: false,
     series: [{ seriesKey: "runs", metric: "run.count", groupBy: "status" }],
+    formulas: [],
+  },
+  {
+    id: "system-ai-cost-per-completed-run",
+    title: "AI cost per completed run",
+    description:
+      "Charged AI spend per completed background run where populations match.",
+    domain: "system",
+    featured: false,
+    availability: "blocked_evidence",
+    unavailableReason:
+      "ai.charged_cost includes interactive non-run calls while run.count includes runs without AI calls; populations do not match.",
+    nextAction:
+      "Add run-attributed AI cost and AI-enabled completed run base measures; use AI cost per call in the meantime.",
+    defaultDays: 30,
+    granularity: "day",
+    layout: "overlay",
+    compare: "none",
+    requiresHealthAccess: false,
+    series: [
+      { seriesKey: "cost", metric: "ai.charged_cost" },
+      { seriesKey: "runs", metric: "run.count" },
+    ],
     formulas: [],
   },
 ];
