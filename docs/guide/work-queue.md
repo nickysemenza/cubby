@@ -168,6 +168,11 @@ Open Pending Suggestions on their records and account proposals on the account.
 Purchase gaps wait while the date is in the future or every line is planned.
 An undated Purchase with no lines stays actionable. Purchase amounts sum live Expenses, including credits.
 
+When a member clears an Expense’s Product link, Work keeps the missing link
+and quantity in Waiting until the member releases that decision or selects a
+Product. Other gaps on the same line stay actionable. The hold leaves the
+quality score unchanged.
+
 ## Package and nutrition proposals
 
 Daily maintenance checks direct diary entries and recipe ingredients from the last 90 days. It rotates through up to 100 products per pass and opens at most three reviews. It skips ingredients with an open or closed nutrition review.

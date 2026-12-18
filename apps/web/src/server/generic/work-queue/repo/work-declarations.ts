@@ -122,15 +122,24 @@ const gapColumns = (
   checks: readonly DataCheck[],
   ownGap: (check: DataCheck) => SQL,
   computed: ReadonlySet<DataCheck>,
+  include?: (check: DataCheck) => SQL | undefined,
 ) => {
   const own = new Set<DataCheck>(dataChecksByEntity[entity].options);
   const waiting = waitingRecordChecks(scope);
-  const failed = (check: DataCheck): SQL => {
+  const verdict = (check: DataCheck): SQL => {
     if (scope.visiblePurchase && computed.has(check)) return ownGap(check);
     if (waiting.has(check)) return sql`false`;
     if (scope.record?.quality)
       return sql`${[...scope.record.quality.gaps, ...scope.record.quality.relatedGaps].some((gap) => gap.check === check)}`;
     return own.has(check) ? ownGap(check) : relatedGapCondition(entity, check);
+  };
+  // A routing condition must affect both admission and the reasons shown
+  // on an otherwise actionable row, including live record reads.
+  const failed = (check: DataCheck): SQL => {
+    const condition = include?.(check);
+    return condition
+      ? sql`(${verdict(check)} AND ${condition})`
+      : verdict(check);
   };
   const byMessage = new Map<string, SQL[]>();
   for (const check of [
@@ -189,6 +198,7 @@ export function qualityPublicationRead(
   entity: ScoredEntity,
   checks: readonly DataCheck[],
   admittedChecks: readonly DataCheck[] = checks,
+  include?: (check: DataCheck) => SQL | undefined,
 ) {
   const publication = alias(qualitySnapshot, `work_${entity}_quality`);
   const table = storedEntryFor(entity).table;
@@ -225,6 +235,7 @@ export function qualityPublicationRead(
     checks,
     ownGap,
     computedChecks,
+    include,
   );
   return {
     publication,

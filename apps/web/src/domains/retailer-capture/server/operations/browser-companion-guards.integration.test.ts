@@ -45,6 +45,7 @@ import {
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  dataExceptionRecord,
   entityAttachment,
   expense,
   financialTransactionAllocation,
@@ -72,6 +73,7 @@ import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
+import { readPurchaseStates } from "../repo/purchase-state";
 import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
@@ -1689,6 +1691,72 @@ describe("Browser Companion guards", () => {
         .where(eq(browserOrderLocator.orderKey, "order:SYN-7201"));
       expect(memory?.proposals ?? []).toEqual([]);
     });
+
+    it.each(["service", "waiver", "member decline"])(
+      "manual Enrich keeps the line itemized without creating a Product (%s)",
+      async (scenario) => {
+        const t = await setup();
+        const { db, first: a } = t;
+        const order = await a.ownPurchase("SYN-7203");
+        const name = "Synthetic workshop admission";
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name,
+          cost: 1200n,
+          date: "2026-04-02",
+          costType: scenario === "service" ? "services" : "materials",
+          purchaseId: order.id,
+        });
+        const [saved] = await repositoryQueries(db)
+          .select({ id: expense.id })
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id as never));
+        if (scenario === "waiver")
+          await getDb(db).insert(dataExceptionRecord).values({
+            entityKind: "expense",
+            entityId: saved!.id,
+            check: "expense_product_resolution",
+            reason: "insufficient_detail",
+            note: "The receipt has no model number.",
+          });
+        if (scenario === "member decline")
+          await getDb(db)
+            .insert(decision)
+            .values({
+              subject: "expense:" + saved!.id,
+              channel: "assignment",
+              slot: "productId",
+              field: "productId",
+              kind: "none",
+              value: null,
+              actorKind: "member",
+            });
+        const before = (await readPurchaseStates(db, [order.id])).get(order.id);
+        const response = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          intent: "enrich",
+          trigger: "manual",
+          orderId: "SYN-7203",
+          pageUrl: `https://${SHOP_HOST}/account/orders/5550007203`,
+          title: "Order SYN-7203",
+          lineEvidence: [{ title: name, amount: 12 }],
+        });
+        expect(response.status).toBe(200);
+        const [line] = await repositoryQueries(db)
+          .select({ productId: expense.productId, cost: expense.cost })
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id as never));
+        expect({
+          itemized: before?.itemized,
+          unlinked: before?.unlinkedItemCount,
+          line,
+        }).toEqual({
+          itemized: true,
+          unlinked: 0,
+          line: { productId: null, cost: 1200n },
+        });
+      },
+    );
 
     it("manual Enrich order links existing Products, creates net-new ones, skips ambiguous duplicates and is idempotent", async () => {
       const t = await setup();

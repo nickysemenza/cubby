@@ -21,6 +21,7 @@ import {
   purchase,
   qualitySnapshot,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { qualityDerivedComputes } from "~/server/generic/data-quality/repo/derived";
 import { exceptionReasonsFor } from "~/server/generic/data-quality/repo/exception-reasons";
 import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
@@ -131,6 +132,121 @@ describe("Work quality coverage", () => {
       expect(page.coverage.incompleteSources).toEqual([]);
       expect(page.partialReason).toBeFalsy();
     }
+  });
+
+  it("keeps a member Product decision out of agent work without hiding unrelated expense gaps", async () => {
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic store",
+    });
+    const account = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: member.id,
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: householdDaysAgo(1),
+    });
+    const line = await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic lamp",
+      cost: 1200n,
+      date: householdDaysAgo(1),
+      purchaseId: order.id,
+      lineKind: "principal",
+      lineBasis: "item_line",
+      costType: "materials",
+      future: false,
+    });
+    const db = getDb(ctx.db);
+    const assignment = {
+      channel: "assignment",
+      subject: "expense:" + line.id,
+      slot: "productId",
+      field: "productId",
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+      value: null,
+    } as const;
+    await db
+      .insert(decision)
+      .values({ ...assignment, kind: "none", at: new Date("2026-01-01") });
+    await publishQualityFixtures(ctx.db, "expense");
+    const composition = await workQueueComposition();
+    const read = async () =>
+      (
+        await readRecordWorkQueueWith(ctx.db, composition, {
+          id: line.shortcode,
+          memberPartyId: member.id,
+          memberOnly: true,
+        })
+      ).items.flatMap((item) =>
+        item.reasonKeys.map((key) => [key, item.executor]),
+      );
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Another member",
+      kind: "member",
+    });
+    const byReason = (party = member.id, cause?: string) =>
+      readWorkCausesWith(ctx.db, composition, {
+        memberPartyId: party,
+        memberOnly: true,
+        recordsOnly: true,
+        input: { reason: "expense_product_resolution", cause },
+      });
+    const waiting = await byReason();
+    expect(waiting.causes).toMatchObject([
+      { count: 1, source: "waiting:expense-product" },
+    ]);
+    const key = waiting.causes[0]!.key;
+    const page = await byReason(member.id, key);
+    expect(page.items).toMatchObject([
+      {
+        id: line.shortcode,
+        executor: "external",
+        reason: expect.stringContaining("member left"),
+      },
+    ]);
+    expect(page.items[0]?.assessments).toContainEqual({
+      check: "expense_product_resolution",
+      state: "waiting",
+    });
+    const unrelated = await readWorkCausesWith(ctx.db, composition, {
+      memberPartyId: member.id,
+      memberOnly: true,
+      recordsOnly: true,
+      input: {
+        cause: "quality:expense///agent_work",
+        reason: "expense_spending_category",
+      },
+    });
+    expect(unrelated.items[0]?.assessments).toContainEqual({
+      check: "expense_product_resolution",
+      state: "waiting",
+    });
+    expect((await byReason(other.id)).causes).toEqual([]);
+    expect((await byReason(other.id, key)).items).toEqual([]);
+    const held = await read();
+    expect(held).toContainEqual(["expense_spending_category", "agent"]);
+    expect(held).not.toContainEqual(["expense_product_resolution", "agent"]);
+    expect(held).not.toContainEqual(["expense_quantity", "agent"]);
+    expect(held).toContainEqual(["expense_product_resolution", "external"]);
+    expect(held).toContainEqual(["expense_quantity", "external"]);
+    await db
+      .insert(decision)
+      .values({ ...assignment, kind: "release", at: new Date("2026-01-02") });
+    expect((await byReason()).causes).toMatchObject([
+      { count: 1, source: "quality:expense" },
+    ]);
+    expect((await byReason(member.id, key)).items).toEqual([]);
+    expect(await read()).toContainEqual([
+      "expense_product_resolution",
+      "agent",
+    ]);
   });
 
   it("keeps planned purchase gaps waiting until due under the original authority", async () => {

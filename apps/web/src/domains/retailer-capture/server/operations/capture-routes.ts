@@ -7,7 +7,6 @@ import {
   type BrowserClipInput,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
-import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import {
   parseEntityId,
   parseEntityRef,
@@ -130,6 +129,7 @@ import {
   type KnownPurchase,
 } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
+import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 import { readMemberSettings } from "../repo/settings";
@@ -613,12 +613,7 @@ function clipPorts(
                     eq(expense.id, expenseId),
                     eq(expense.purchaseId, purchaseId),
                     isNull(expense.deletedAt),
-                    eq(
-                      expense.lineBasis,
-                      expenseLineBasisSchema.enum.item_line,
-                    ),
-                    // Expense_lineKind_productId_check permits productId only on principal lines.
-                    eq(expense.lineKind, "principal"),
+                    captureProductExpectedSql(),
                   ),
                 )
                 .for("update");

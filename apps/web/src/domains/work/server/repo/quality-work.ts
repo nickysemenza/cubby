@@ -11,13 +11,16 @@ import { entitySummary } from "@cubby/schemas/entity-summary";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
+import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
 import { isPlannedPurchase } from "~/domains/purchase/server/repo/work-deferral";
 import { workAcceptedOrderOwners } from "~/domains/purchase/server/repo/work-owners";
 import { statementWorkOwners } from "~/domains/transaction-import/server/repo/work-sources";
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { purchase } from "~/server/db/schema";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { purchase, expense } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   canWaitForEvidence,
@@ -145,6 +148,26 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
   return { owners };
 }
 
+const productLinkCheck = (check: DataCheck) =>
+  check === "expense_product_resolution" || check === "expense_quantity";
+const expenseHolds: NonNullable<WorkSource["assessmentHolds"]> = async (
+  db,
+  ids,
+) => {
+  const held = await repositoryQueries(db)
+    .select({ code: expense.shortcode })
+    .from(expense)
+    .where(
+      and(
+        notDeleted(expense),
+        sql`${expense.id}=ANY(${uuidArrayParam(ids)})`,
+        memberHoldsProductLink,
+      ),
+    );
+  const codes = new Set<string>(held.map((row) => row.code));
+  return (code, check) => codes.has(code) && productLinkCheck(check);
+};
+
 /** Each assessment belongs to one Work reason. Preserve existing specialist
  * routing and derive the remaining memberships directly from the evaluator. */
 export function qualityWorkSources(
@@ -187,6 +210,7 @@ export function qualityWorkSources(
       link: { kind: "record" },
       carriesGaps: true,
       setBased: true,
+      ...(entity === "expense" && { assessmentHolds: expenseHolds }),
     } as const;
     const ctes =
       authority === "purchase" ||
@@ -230,6 +254,7 @@ export function qualityWorkSources(
     const scopedSource = (
       keys: typeof checks,
       tender: boolean,
+      held = false,
     ): WorkSource[] => {
       if (!keys.length) return [];
       const planned =
@@ -237,10 +262,13 @@ export function qualityWorkSources(
       const source: WorkSource = {
         ...common,
         assessmentChecks: assessmentChecks(tender),
-        id: (tender ? "quality-settlement:" : "quality:") + entity,
+        id: held
+          ? "waiting:expense-product"
+          : (tender ? "quality-settlement:" : "quality:") + entity,
+        preserveReason: held,
         executor: planned
           ? "dynamic"
-          : entity === "deviceInstall"
+          : held || entity === "deviceInstall"
             ? "external"
             : "agent",
         ...(planned && { executors: ["agent", "external"] as const }),
@@ -251,14 +279,33 @@ export function qualityWorkSources(
           label: dataCheckMessage[check],
         })),
         candidates: async (db, scope) => {
-          const readGap = qualityPublicationRead(scope, entity, keys);
+          const readGap = qualityPublicationRead(
+            scope,
+            entity,
+            keys,
+            keys,
+            entity === "expense" && !held
+              ? (check) =>
+                  productLinkCheck(check)
+                    ? sql`NOT ${memberHoldsProductLink}`
+                    : undefined
+              : undefined,
+          );
           return selectWorkGapCandidates(db, source, {
             table,
             readGap,
-            where: and(liveQualityRow(table), recordScope(scope, id)),
+            where: and(
+              liveQualityRow(table),
+              recordScope(scope, id),
+              held ? memberHoldsProductLink : undefined,
+            ),
             ctes,
             columns: {
               ...scopedFields(tender),
+              ...(held &&
+                scope.memberPartyId && {
+                  shared: sql`cardinality(${fields.owners}) = 0`,
+                }),
               // An empty roster admits household work. A broken binding
               // contains NULL instead, and payment still needs an owner.
               ...(planned &&
@@ -270,6 +317,9 @@ export function qualityWorkSources(
                 executor: sql`CASE WHEN ${planned} THEN ${workExecutor.enum.external} ELSE ${workExecutor.enum.agent} END`,
               }),
             },
+            ...(held && {
+              reason: sql`'A member left the Product unlinked. Linking can resume when that decision is released. ' || ${readGap.columns.reason}`,
+            }),
             ...(planned && {
               reason: sql`CASE WHEN ${planned} THEN 'Waiting for this planned purchase to take place. ' ELSE '' END || ${readGap.columns.reason}`,
             }),
@@ -355,6 +405,7 @@ export function qualityWorkSources(
         false,
       ),
       ...scopedSource(checks.filter(requiresTender), true),
+      ...scopedSource(checks.filter(productLinkCheck), false, true),
       ...waitingSource(
         parked.filter((check) => !requiresTender(check)),
         false,

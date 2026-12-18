@@ -35,6 +35,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
 import { orderListings } from "./order-listings";
+import { captureProductExpectedSql } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
 
 // Ownership of an order does not grant access to another member's bank
@@ -254,6 +255,7 @@ export async function repairPurchaseEvidence(
         future: expense.future,
         quantity: expense.productQuantity,
         kind: expense.lineKind,
+        productExpected: captureProductExpectedSql(),
         productId: expense.productId,
       })
       .from(expense)
@@ -349,7 +351,7 @@ export async function repairPurchaseEvidence(
   const byId = new Map(products.map((row) => [row.id, row]));
   return {
     unlinkedTitles: expenses.flatMap((row) =>
-      !row.productId && row.title ? [row.title] : [],
+      row.productExpected && !row.productId && row.title ? [row.title] : [],
     ),
     forPurchase(id: PurchaseId) {
       const lines = expenses.filter((row) => row.purchaseId === id);
@@ -385,6 +387,7 @@ export async function repairPurchaseEvidence(
         const linked = row.productId ? byId.get(row.productId) : undefined;
         return {
           kind: row.kind,
+          productExpected: row.productExpected,
           amountMinor: row.amountMinor,
           future: Boolean(row.future),
           productShortcode: linked?.shortcode ?? null,
@@ -407,6 +410,7 @@ export async function repairPurchaseEvidence(
             row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
           quantity: row.quantity !== null ? Number(row.quantity) : null,
           kind: row.kind,
+          productExpected: row.productExpected,
           productShortcode: forGaps[index]!.productShortcode,
           productName: row.productId
             ? (byId.get(row.productId)?.name ?? null)

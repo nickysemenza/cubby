@@ -107,7 +107,7 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    when Clef returns \`product_photo\`.
 5. Tailor findings and actions to \`targetKind\`:
    - **\`purchase\`**:
-     - Missing Product links on item Expenses → \`link_expense_product\` (prefer
+     - Missing Product links only where \`productExpected\` is true → \`link_expense_product\` (prefer
        \`existingProductShortcode\` when a catalog Product clearly matches; else
        \`createProduct\` with exact observed title, brand/SKU if printed,
        \`productUrl\`, and Clef-verified \`stagedMediaKey\`).

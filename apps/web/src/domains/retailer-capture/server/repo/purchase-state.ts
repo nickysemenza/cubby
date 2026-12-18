@@ -20,6 +20,8 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
+import { captureProductExpectedSql } from "./product-link-policy";
+
 /**
  * An observation still held for the member's review by the Browser
  * Companion: only the member's release lifts it.
@@ -36,7 +38,7 @@ export type PurchaseState = {
   openGapCount: number;
   openGaps: string[];
   itemized: boolean;
-  /** Item lines (principal or unclassified, not charges) with no Product. */
+  /** Lines missing a Product under the expense quality policy. */
   unlinkedItemCount: number;
   /** Distinct Products on the order with no displayable image. */
   missingCoverCount: number;
@@ -46,6 +48,7 @@ export type PurchaseState = {
 
 /** One live line-item Expense of a Purchase, as itemization reads it. */
 type ItemLine = {
+  productExpected: boolean;
   lineKind: string;
   productId: string | null;
 };
@@ -65,7 +68,9 @@ function itemizationOf(lines: readonly ItemLine[]): {
   return {
     itemized:
       items.some((line) => line.lineKind === "principal") || items.length > 1,
-    unlinkedItemCount: items.filter((line) => !line.productId).length,
+    unlinkedItemCount: items.filter(
+      (line) => line.productExpected && !line.productId,
+    ).length,
   };
 }
 
@@ -161,6 +166,7 @@ export async function readPurchaseStates(
       .select({
         purchaseId: expense.purchaseId,
         lineKind: expense.lineKind,
+        productExpected: captureProductExpectedSql(),
         productId: expense.productId,
         covered: sql<
           boolean | null

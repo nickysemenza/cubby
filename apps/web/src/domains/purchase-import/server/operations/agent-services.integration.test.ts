@@ -100,6 +100,7 @@ import {
   entityAttachment,
   auditLog,
   entityExternalId,
+  dataExceptionRecord,
   externalSource,
   product,
   purchase,
@@ -1320,6 +1321,218 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it.each([
+    "item",
+    "allocation",
+    "service",
+    "not_expected",
+    "not_allowed",
+    "waived",
+    "member decline",
+    "released",
+    "member edit",
+  ] as const)(
+    "rechecks product policy after reading the receipt (%s)",
+    async (scenario) => {
+      const { order, blue, owned, member, db, load, generation } =
+        await reviewedParcelFixture("primary");
+      const target = eq(expense.shortcode, blue.expenseId);
+      await db
+        .update(expense)
+        .set({ productId: null, productQuantity: null, lineBasis: "item_line" })
+        .where(target);
+      const before = (await load()).purchase;
+      expect(before?.gaps).toContain("unlinked_expense");
+      expect(before?.catalogCandidates.map((row) => row.shortcode)).toContain(
+        blue.productId,
+      );
+      if (scenario === "allocation")
+        await db.update(expense).set({ lineBasis: "allocation" }).where(target);
+      if (scenario === "service")
+        await db.update(expense).set({ costType: "services" }).where(target);
+      if (scenario === "not_expected" || scenario === "not_allowed") {
+        const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+          name: "Synthetic category",
+          productExpectation: scenario,
+        });
+        await db
+          .update(expense)
+          .set({
+            spendingCategoryId: parseEntityId("spendingCategory", category.id),
+          })
+          .where(target);
+      }
+      const [line] = await db
+        .select({ id: expense.id })
+        .from(expense)
+        .where(target);
+      if (scenario === "waived") {
+        await db.insert(dataExceptionRecord).values({
+          entityKind: "expense",
+          entityId: line!.id,
+          check: "expense_product_resolution",
+          reason: "insufficient_detail",
+          note: "The receipt has no model number.",
+        });
+      }
+      if (scenario === "member decline" || scenario === "released") {
+        const assignment = {
+          channel: "assignment",
+          subject: "expense:" + line!.id,
+          slot: "productId",
+          field: "productId",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          value: null,
+        } as const;
+        await db
+          .insert(decision)
+          .values({ ...assignment, kind: "none", at: new Date("2026-01-01") });
+        if (scenario === "released")
+          await db.insert(decision).values({
+            ...assignment,
+            kind: "release",
+            at: new Date("2026-01-02"),
+          });
+      }
+      const eligible =
+        scenario === "item" ||
+        scenario === "member edit" ||
+        scenario === "released";
+      const current = (await load()).purchase;
+      const proposalId = crypto.randomUUID();
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "catalog",
+        proposal: {
+          summary: "Check product",
+          findings: [],
+          actions: [
+            {
+              id: "cup",
+              kind: "link_expense_product",
+              label: "Link cup",
+              rationale: "Exact catalog match",
+              purchaseShortcode: order.shortcode,
+              expenseShortcode: blue.expenseId,
+              existingProductShortcode: blue.productId,
+            },
+          ],
+        },
+      });
+      expect(result.autoApprovedActionIds).toEqual(eligible ? ["cup"] : []);
+      expect(result.pendingReviewActionIds).toEqual(eligible ? [] : ["cup"]);
+      const read = async () =>
+        (await load()).purchase?.expenses.find(
+          (row) => row.shortcode === blue.expenseId,
+        );
+      expect((await read())?.productShortcode).toBe(
+        eligible ? blue.productId : null,
+      );
+      expect(current?.gaps?.includes("unlinked_expense")).toBe(eligible);
+      expect(
+        current?.catalogCandidates.some(
+          (row) => row.shortcode === blue.productId,
+        ),
+      ).toBe(eligible);
+      if (!eligible) return;
+      if (scenario === "member edit")
+        await db.update(expense).set({ productQuantity: 3 }).where(target);
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undo.undoneCount).toBe(scenario === "member edit" ? 0 : 1);
+      expect((await read())?.productShortcode).toBe(
+        scenario === "member edit" ? blue.productId : null,
+      );
+    },
+  );
+
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+    "Pi resolves only merchandise among identical charge descriptions",
+    async () => {
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const { order, blue, owned, member, db, load, generation, text } =
+        await reviewedParcelFixture("primary");
+      await db
+        .update(expense)
+        .set({ productId: null, productQuantity: null, lineBasis: "item_line" })
+        .where(eq(expense.shortcode, blue.expenseId));
+      for (const basis of ["allocation", "item_line"] as const) {
+        await insertWithShortcode(ctx.db, "expense", {
+          name: "Pine cup blue",
+          purchaseId: order.id,
+          lineKind: "principal",
+          lineBasis: basis,
+          cost: 1000n,
+          date: "2026-01-02",
+          costType: basis === "allocation" ? "materials" : "services",
+          trade: "other",
+        });
+      }
+      const before = await load();
+      const proposals: string[] = [];
+      const result = await investigateFixture(
+        "identical descriptions",
+        [],
+        "Resolve missing Product links using saved evidence. Submit the supported changes with propose_purchase_repair. Leave other gaps alone.",
+        load,
+        text,
+        {
+          async saveBrowserRepairProposal(input) {
+            proposals.push(input.proposalId);
+            expect(input.proposal.actions).toMatchObject([
+              {
+                kind: "link_expense_product",
+                expenseShortcode: blue.expenseId,
+                existingProductShortcode: blue.productId,
+              },
+            ]);
+            return saveBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+          },
+          async applyBrowserRepairProposal(input) {
+            return applyBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+          },
+        },
+      );
+      expect(proposals).toHaveLength(1);
+      expect(result.requests).toEqual([]);
+      const after = await load();
+      expect(
+        after.purchase?.expenses.filter(
+          (e) => e.title === "Pine cup blue" && e.productShortcode !== null,
+        ),
+      ).toMatchObject([
+        { shortcode: blue.expenseId, productShortcode: blue.productId },
+      ]);
+      expect(after.purchase?.gaps).not.toContain("unlinked_expense");
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId: proposals[0]! },
+      );
+      expect(undo.undoneCount).toBe(1);
+      expect((await load()).purchase?.expenses).toEqual(
+        before.purchase?.expenses,
+      );
+    },
+    180000,
+  );
+
   it("drops a previous vendor's saved order URL from context and browser reads", async () => {
     const initial = "https://store.example/orders/old";
     const other = "https://store.example/orders/other";
@@ -2533,6 +2746,63 @@ describe("non-agent host service authority", () => {
     180000,
   );
 
+  it.each(["allocation", "service", "merchandise"] as const)(
+    "uses product applicability for %s in repair context",
+    async (scenario) => {
+      const { party } = await services();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic ceramics",
+        orderEvidence: "online_account",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: seller.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+      });
+
+      const candidate = await insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic charge",
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.id,
+        name: "Synthetic charge",
+        date: "2026-01-02",
+        cost: 1200n,
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: scenario === "allocation" ? "allocation" : "item_line",
+        costType: scenario === "service" ? "services" : "materials",
+      });
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const { purchase } = z
+        .object({
+          purchase: z.object({ gaps: z.array(z.string()) }),
+        })
+        .parse(result.structuredContent);
+
+      expect(result.structuredContent).toMatchObject({
+        purchase: {
+          catalogCandidates:
+            scenario === "merchandise"
+              ? [{ shortcode: candidate.shortcode }]
+              : [],
+          expenses: [
+            { productExpected: scenario === "merchandise", amount: 12 },
+          ],
+        },
+      });
+      expect(purchase.gaps.includes("unlinked_expense")).toBe(
+        scenario === "merchandise",
+      );
+    },
+  );
   it.each(["not_expected", "receipt_only", "online_account", null] as const)(
     "respects vendor evidence %s when reporting missing online order links",
     async (orderEvidence) => {
