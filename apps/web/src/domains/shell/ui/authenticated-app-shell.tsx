@@ -50,7 +50,7 @@ import {
   useAppViewportBounds,
   useVirtualKeyboard,
 } from "~/lib/hooks/use-virtual-keyboard";
-import { DomainDot } from "~/ui/domain/icon-tile";
+import { DomainDot, IconTile } from "~/ui/domain/icon-tile";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -584,10 +584,21 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
               : "text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
           )}
         >
-          <Icon
-            className={cn("size-3.5 shrink-0", !active && navIconClass(item))}
-            weight={active ? "bold" : "regular"}
-          />
+          {!active && item.domain ? (
+            <IconTile
+              size="xs"
+              domain={item.domain}
+              variant="solid"
+              className="size-4.5 rounded-[5px] [&>svg]:size-2.5"
+            >
+              <Icon weight="bold" />
+            </IconTile>
+          ) : (
+            <Icon
+              className={cn("size-3.5 shrink-0", !active && navIconClass(item))}
+              weight={active ? "bold" : "regular"}
+            />
+          )}
           <span className="min-w-0 truncate">{item.label}</span>
           {badge}
         </Link>

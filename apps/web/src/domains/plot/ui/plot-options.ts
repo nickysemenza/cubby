@@ -265,7 +265,7 @@ function buildSeriesEntries(
           itemStyle: {
             ...patStyle,
             opacity: softened ? 0.35 : 1,
-            borderRadius: [2, 2, 0, 0],
+            borderRadius: [4, 4, 2, 2],
           },
           // The partial bucket fades and outlines, like a dashed line tail.
           data: s.values.map((v, bi) => ({
@@ -378,7 +378,7 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
             style.pattern ?? undefined,
             tokens,
           ),
-          borderRadius: 4,
+          borderRadius: 6,
         },
       };
     });
@@ -421,10 +421,10 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
     series: [
       {
         type: "pie",
-        radius: ["54%", "80%"],
+        radius: ["56%", "82%"],
         center: ["50%", "50%"],
-        padAngle: 1.5,
-        itemStyle: { borderRadius: 4 },
+        padAngle: 3.5,
+        itemStyle: { borderRadius: 6 },
         label: { show: false },
         labelLine: { show: false },
         emphasis: { scale: true, scaleSize: 4 },
@@ -435,18 +435,18 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
       {
         type: "text",
         left: "center",
-        top: "43%",
+        top: "42%",
         style: {
           text: formatPlotValue(grandTotal, primaryUnit, true),
           fill: tokens.foregroundStrong,
-          font: `500 20px ${tokens.fontMono}`,
+          font: `600 22px ${tokens.fontMono}`,
           textAlign: "center",
         },
       },
       {
         type: "text",
         left: "center",
-        top: "54%",
+        top: "55%",
         style: {
           text: centerSubtitle,
           fill: tokens.mutedForeground,
@@ -637,7 +637,12 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         type: "bar",
         stack: "pct",
         barMaxWidth: 38,
-        itemStyle: { ...patStyle, borderRadius: [1, 1, 0, 0] },
+        itemStyle: {
+          ...patStyle,
+          borderRadius: [4, 4, 4, 4],
+          borderColor: tokens.card,
+          borderWidth: 1.5,
+        },
         data: s.values.map((v, bi) => {
           if (isNegated) return 0;
           const denom = positiveColSums[bi] ?? 0;
@@ -659,7 +664,9 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       barMaxWidth: 38,
       itemStyle: {
         ...patStyle,
-        borderRadius: isNegated ? [0, 0, 1, 1] : [1, 1, 0, 0],
+        borderRadius: [4, 4, 4, 4],
+        borderColor: tokens.card,
+        borderWidth: 1.5,
       },
       ...(idx === 0 && averageLine
         ? {
