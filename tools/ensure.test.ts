@@ -103,6 +103,10 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   const apple = () => key(["ffi"]);
   const originalWasm = wasm();
   const originalApple = apple();
+  const graph = cargoMetadata(join(root, "Cargo.toml"), ["core/wasm"]);
+  const captureKey = () => rustFingerprintForGraph(graph, ["core"], []);
+  const originalCapture = captureKey();
+  assert.equal(originalCapture, key(["core"], ["core/wasm"]));
   put("ffi/src/lib.rs", "pub fn native_edit() {}\n");
   assert.equal(wasm(), originalWasm);
   assert.notEqual(apple(), originalApple);
@@ -110,6 +114,7 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   put("cookbook/src/lib.rs", "pub fn epub_edit() {}\n");
   assert.equal(apple(), editedApple);
   assert.notEqual(wasm(), originalWasm);
+  assert.equal(captureKey(), originalCapture);
   const editedWasm = wasm();
   put(
     "binding/Cargo.toml",
@@ -123,6 +128,7 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   assert.equal(apple(), bindingApple);
   put("wasm-only/src/lib.rs", "pub fn optional_binding_edit() {}\n");
   assert.notEqual(wasm(), editedWasm);
+  assert.notEqual(captureKey(), originalCapture);
   assert.equal(apple(), bindingApple);
   put(
     "Cargo.toml",
@@ -146,69 +152,6 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   vi.stubEnv("RUSTFLAGS", "-C debuginfo=1");
   assert.notEqual(apple(), lintApple);
   assert.notEqual(wasm(), lintWasm);
-});
-
-test("shared Cargo graph matches standalone rustFingerprint and isolates crates", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "cubby-shared-graph-"));
-  t.onTestFinished(() =>
-    rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
-  );
-  const put = (path: string, value: string) =>
-    writeFileSync(join(root, path), value);
-  put(
-    "Cargo.toml",
-    '[workspace]\nresolver = "3"\nmembers = ["alpha", "beta", "shared"]\n',
-  );
-  for (const name of ["alpha", "beta", "shared"]) {
-    mkdirSync(join(root, name, "src"), { recursive: true });
-    const deps =
-      name === "shared"
-        ? ""
-        : '[dependencies]\nshared = { path = "../shared" }\n';
-    put(
-      `${name}/Cargo.toml`,
-      `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2024"\n${deps}`,
-    );
-    put(`${name}/src/lib.rs`, `pub fn ${name}() {}\n`);
-  }
-  const manifest = join(root, "Cargo.toml");
-  const rustcVersion = command("rustc", ["-vV"]);
-  const computeShared = () => {
-    const graph = cargoMetadata(manifest, [], true);
-    return {
-      alpha: rustFingerprintForGraph(
-        graph,
-        ["alpha"],
-        ["tool-v1", "a"],
-        [],
-        rustcVersion,
-      ),
-      beta: rustFingerprintForGraph(
-        graph,
-        ["beta"],
-        ["tool-v1", "b"],
-        [],
-        rustcVersion,
-      ),
-    };
-  };
-  const first = computeShared();
-  assert.equal(
-    first.alpha,
-    rustFingerprint(manifest, ["alpha"], ["tool-v1", "a"], [], [], true),
-  );
-  assert.equal(
-    first.beta,
-    rustFingerprint(manifest, ["beta"], ["tool-v1", "b"], [], [], true),
-  );
-  put("alpha/src/lib.rs", "pub fn alpha_changed() {}\n");
-  const afterAlpha = computeShared();
-  assert.notEqual(afterAlpha.alpha, first.alpha);
-  assert.equal(afterAlpha.beta, first.beta);
-  put("shared/src/lib.rs", "pub fn shared_changed() {}\n");
-  const afterShared = computeShared();
-  assert.notEqual(afterShared.alpha, afterAlpha.alpha);
-  assert.notEqual(afterShared.beta, afterAlpha.beta);
 });
 
 test("wasmFingerprints matches standalone Cargo resolution for both artifacts", (t) => {
