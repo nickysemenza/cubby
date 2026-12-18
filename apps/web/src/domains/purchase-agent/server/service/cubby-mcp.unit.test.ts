@@ -995,6 +995,42 @@ describe("Email work-item memory", () => {
   });
 });
 
+it("drops only a refused scan continuation on direct inspection", async () => {
+  const revision = "a".repeat(64);
+  const selection = { accountRevision: revision, afterPurchase: "PUR-2ABC" };
+  const doc = {
+    accountScan: {
+      revision,
+      afterPurchase: selection.afterPurchase,
+      loaded: 25,
+      total: 50,
+      evidence: null,
+    },
+  };
+  const api = fromPartial<ToolExecutionApi>({
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+  });
+  const read = (code: string) =>
+    loadPurchaseRepairMcpContext(
+      async () => ({
+        content: [],
+        isError: true,
+        _meta: { "cubby/error": { code, message: "Refused" } },
+      }),
+      "synthetic-run",
+      async () => "generation",
+      undefined,
+      selection,
+      { api, context: BACKGROUND_CONTEXT },
+    );
+  await expect(read("SERVICE_UNAVAILABLE")).rejects.toThrow("Refused");
+  expect(doc.accountScan.loaded).toBe(25);
+  await expect(read("RUN_CONTROL_REFUSED")).rejects.toThrow("Refused");
+  expect(doc.accountScan).toBeUndefined();
+});
+
 it("keeps the current Run and generation when inspecting the next evidence page", async () => {
   const calls: unknown[] = [];
   const selection = {

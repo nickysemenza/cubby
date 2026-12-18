@@ -184,6 +184,7 @@ export async function loadPurchaseRepairMcpContext(
   generation: () => Promise<string | undefined>,
   signal?: AbortSignal,
   selection: z.input<typeof repairContextRequest> = {},
+  inspection?: { api: ToolExecutionApi; context: Context },
 ) {
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
@@ -197,10 +198,19 @@ export async function loadPurchaseRepairMcpContext(
     ),
     signal,
   );
-  if (result.isError)
+  if (result.isError) {
+    if (inspection)
+      await recordRepairRead(
+        inspection.api,
+        inspection.context,
+        selection,
+        undefined,
+        cubbyToolResult(result),
+      );
     throw new Error(
       result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
     );
+  }
   return purchaseRepairContextMcpResult.parse(result.structuredContent);
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
