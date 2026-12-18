@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { handlers } from "~/server/http/routes/api/mcp";
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/mcp", ["GET", "POST"]);
 
 export const Route = createFileRoute("/api/mcp")({
   server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;

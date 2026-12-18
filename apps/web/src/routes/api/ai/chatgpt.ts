@@ -1,7 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { handlers } from "~/server/http/routes/api/ai/chatgpt";
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/ai/chatgpt", ["GET", "DELETE", "PATCH"]);
 
 export const Route = createFileRoute("/api/ai/chatgpt")({
   server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;

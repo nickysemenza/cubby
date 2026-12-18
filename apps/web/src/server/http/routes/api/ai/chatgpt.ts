@@ -2,7 +2,6 @@ import { chatGptStatus, chatGptModel } from "@cubby/schemas/chatgpt";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { requireChatGptPlan } from "~/server/ai/chatgpt/client";
 import type { ChatGptPlanRpc } from "~/server/ai/chatgpt/rpc";
 import {
@@ -10,6 +9,7 @@ import {
   authenticate,
   isChallenge,
 } from "~/server/http/authenticate";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 async function handle(
   request: Request,
@@ -48,10 +48,7 @@ async function handle(
   }
 }
 
-export const handlers: HttpRouteHandlers<
-  Record<never, never>,
-  "GET" | "DELETE" | "PATCH"
-> = {
+export const handlers: ServerRouteHandlers<"/api/ai/chatgpt"> = {
   GET: ({ request }) =>
     handle(request, (plan) => {
       const params = new URL(request.url).searchParams;

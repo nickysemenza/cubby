@@ -48,6 +48,7 @@
         // Loaded dynamically per entity in src/entity/metadata-loader.ts.
         "src/entity/generated/attribute-icon-data.*.gen.ts!",
         "src/server/generated/entity-port-checks.gen.ts!",
+        "src/server/http/routes/route-checks.gen.ts!",
         // Read only through `import()` types in worker-environment.d.ts.
         "src/server/worker-bindings.ts!",
         // Scripts invoked via Vite+'s `vpx` runner (Knip does not parse `vpx` yet).

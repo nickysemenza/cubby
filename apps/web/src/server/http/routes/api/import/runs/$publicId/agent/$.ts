@@ -1,9 +1,9 @@
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
 import { importRunMember } from "~/server/http/import-run-member";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 async function handler(input: {
   request: Request;
-  params: { publicId: string };
+  params: { publicId: string; _splat?: string };
 }) {
   const member = await importRunMember(input.request);
   if (member instanceof Response) return member;
@@ -19,12 +19,11 @@ async function handler(input: {
   return await proxyPurchaseAgentRequest({
     request: input.request,
     publicId: input.params.publicId,
+    suffix: input.params._splat ?? "",
     context,
     party,
   });
 }
 
-export const handlers: HttpRouteHandlers<
-  { publicId: string },
-  "GET" | "HEAD" | "POST"
-> = { GET: handler, HEAD: handler, POST: handler };
+export const handlers: ServerRouteHandlers<"/api/import/runs/$publicId/agent/$"> =
+  { GET: handler, HEAD: handler, POST: handler };

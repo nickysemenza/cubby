@@ -1,6 +1,6 @@
 import { externalCalendarFeedStateFor } from "~/domains/calendar/server/repo/client";
 import { createCalendarFeedHandler } from "~/domains/calendar/server/service/feed";
-import type { HttpRouteHandlers } from "~/lib/http/route-handler";
+import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 /**
  * Published iCalendar feed: /api/calendar/<token>/<feed>.ics
@@ -13,7 +13,7 @@ const handler = createCalendarFeedHandler((origin) =>
   externalCalendarFeedStateFor(origin),
 );
 
-export const handlers: HttpRouteHandlers<
-  { token: string; feed: string },
-  "GET" | "HEAD"
-> = { GET: handler, HEAD: handler };
+export const handlers: ServerRouteHandlers<"/api/calendar/$token/$feed"> = {
+  GET: handler,
+  HEAD: handler,
+};

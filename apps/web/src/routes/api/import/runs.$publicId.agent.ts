@@ -1,7 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { handlers } from "~/server/http/routes/api/import/run-agent";
+import { lazyServerRoute } from "~/lib/http/server-route-loader";
+
+const handlers = lazyServerRoute("/api/import/runs/$publicId/agent", [
+  "GET",
+  "HEAD",
+  "POST",
+]);
 
 export const Route = createFileRoute("/api/import/runs/$publicId/agent")({
   server: { handlers },
 });
+
+export type ServerRoute = typeof handlers;
