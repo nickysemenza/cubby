@@ -17,10 +17,11 @@ let snapshot: ReturnType<typeof compileAgentToolCatalog> | undefined;
 export function purchaseAgentToolCatalog(
   purpose?: AgentImportRunPurpose,
 ): AgentCatalogTool[] {
-  const { tools, purposes, privatePurchaseRepair } = (snapshot ??=
-    compileAgentToolCatalog());
-  if (!purpose) return [...tools];
-  if (purpose === "purchase_repair") return [...privatePurchaseRepair];
-  const reachable = new Set(purposes[purpose]);
-  return tools.filter((tool) => reachable.has(tool.name));
+  const catalog = (snapshot ??= compileAgentToolCatalog());
+  if (!purpose) return [...catalog.tools];
+  if (purpose === "purchase_repair") return [...catalog.privatePurchaseRepair];
+  const { names, replacements } = catalog[purpose];
+  const indexed = new Map(catalog.tools.map((tool) => [tool.name, tool]));
+  for (const tool of replacements) indexed.set(tool.name, tool);
+  return names.map((name) => indexed.get(name)!);
 }

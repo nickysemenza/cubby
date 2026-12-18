@@ -244,8 +244,41 @@ recovery when Code Mode is unavailable.
      linked call above instead of recording twice. Otherwise record through
      `shipments.record` with the read's EML- `id`, checksum and
      `purchaseId: null` unless already linked, then resolve the Email.
+     Here is one packet for the inner `shipments` array. Replace the
+     example with the original's actual facts. The outer event describes
+     the Email. The observation describes the parcel. Use the printed
+     event date when stated, otherwise the notification date with
+     `notification_received`. A delivery estimate stays an estimate.
+
+     ```json
+     {
+       "shipmentId": null,
+       "sourceShipmentKey": null,
+       "distinctPackageEvidence": null,
+       "carrierId": null,
+       "carrierName": "Example Express",
+       "trackingNumber": "EXAMPLE-42",
+       "extraTrackingNumbers": [],
+       "purpose": "incoming",
+       "observations": [
+         {
+           "sourceEventKey": null,
+           "kind": "in_transit",
+           "time": { "kind": "date", "value": "2026-01-14" },
+           "timeBasis": "stated_event",
+           "rawStatus": "In transit",
+           "location": null,
+           "carrierId": null,
+           "carrierName": "Example Express",
+           "trackingNumber": "EXAMPLE-42"
+         }
+       ]
+     }
+     ```
+
      Follow [shipment intake](order-mail.md#record-shipment-evidence) and
      [package extraction](extraction.md#package-observations).
+
    - **A lifecycle Email about an existing Purchase** (shipped, delivered,
      cancelled, refunded, or another event): take that Purchase from
      `known.purchases`, or find it by order id and Vendor, then `mail`
@@ -299,22 +332,12 @@ recovery when Code Mode is unavailable.
    - **Refund/cancellation/return**: link `refunded`/`cancelled` to the order's
      Purchase (never book a new Purchase); record return labels as `return`
      Shipments on that Purchase.
-4. When the order's original is missing (a shipment Email for an order you have
-   not seen), check retained matches with `purchase_import_read.mail_read` for
-   context and use `purchase_import.mail_search` with the order ID, sender or
-   Vendor. Read the exact original. Name the missing original in an Evidence
-   wait when none can be read. Import or link an eligible supporting original
-   that proves the same purchase and recipient's own transaction.
-   `mail_search` and `mail_read` report the same live holder that a member's
-   own import or `mail_resolve` checks. An ended Run holds only while an
-   execution claim is live. A member's own import can transfer an unchanged,
-   unsettled Email from their ended Run after checking for a protecting member
-   decision. Automatic admission also uses ended Mail import assignments and
-   prior outcomes to bound repeat work at the same evidence revision.
-   Supporting-source admission checks retained assignments. Name a live holder
-   if admission refuses and continue the batch.
-   `retryableMessageIds` lost a contention race: search again before treating
-   them as missing.
+4. When a notice lacks its original, use the retained sibling reads in step 2.
+   The Run cannot search the connected mailbox. If no offered original
+   establishes the order, name the missing evidence and settle the current
+   Email once. A sibling remains a separate claim even when it proves the
+   same order. Keep a live holder or admission conflict visible and continue
+   the batch.
 5. Extraction has a durable budget per checksum-bound original: two primary
    submissions (initial plus repair) and one stronger-model submission.
    Replays and repeated claims do not reset it; changed evidence gets a fresh
@@ -351,7 +374,9 @@ and checksum explicit, including on retries after another Email is claimed.
 The host records progress when claiming work; use `mail_resolve` for an Email's
 unresolved gap and the stop tool only for a Run-wide provider failure.
 
-For unpublished fields call the tool with
+For unpublished fields describe the action on the tool that owns it.
+For example, `mail_resolve` belongs to `mcp__cubby__purchase_import` and
+`mail_read` belongs to `mcp__cubby__purchase_import_read`. Call that tool with
 `action: "describe", input: { actions: ["<action>"] }` first. Follow the live
 schema, including optional and nullable fields. Send `_runExecution` only
 where offered. On validation failure correct the payload using `input_schema`

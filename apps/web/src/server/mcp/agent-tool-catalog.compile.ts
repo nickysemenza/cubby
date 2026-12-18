@@ -1,5 +1,11 @@
-import type { AgentImportRunPurpose } from "@cubby/schemas/import-run-agent";
+import {
+  type AgentImportRunPurpose,
+  PURCHASE_REPAIR_READ_TOOL,
+  PURCHASE_REPAIR_READ_ACTIONS,
+} from "@cubby/schemas/import-run-agent";
+import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 
+import { requiresMemberSession } from "~/contracts/mcp-member-controls";
 import {
   MCP_TOOL_BINDINGS,
   MCP_TOOL_DECLARATIONS,
@@ -14,60 +20,91 @@ import {
 
 const bindings: McpToolBindings = MCP_TOOL_BINDINGS;
 
-/**
- * The writer tools a delegated Run can reach, and why. Every other writer is
- * refused before it runs: member controls by `assertPiControl`
- * (`agent-capabilities.ts`), the rest by `assertPiWriteScope`
- * (`pi-write-scope.ts`), which admits only these actions for the purpose's
- * current claim. Publishing a refused writer only spends the coordinator's
- * isolate heap (its compiled action schemas) and the model's context.
- */
-const RUN_WRITERS = {
-  mail_import: {
-    purchase_import:
-      "prepare, commit and mail_resolve for the claimed Email; the self-governed mail_search and classify_mail",
-    shipments: "record packages from the claimed Email",
-    entity:
-      "update notes on, and merge Products of, the claimed Email's records (directly or as commands items)",
-    field_authority: "research on the claimed Email's records",
-    finance: "allocate_settlement and converge proved by the claimed Email",
-    run: "lifecycle cancel of its own Run",
-  },
-  photo_inventory: {
-    run: "propose_groups for the offered page, commit_group, and lifecycle cancel of its own Run",
-    entity:
-      "update an offered photo's description or notes (directly or as commands items)",
-    field_authority: "research on an offered photo",
-  },
-  purchase_repair: {},
-} as const satisfies Record<AgentImportRunPurpose, Record<string, string>>;
+// The server checks each operation again under the active claim. Publishing
+// a whole tool because one action is reachable led Pi to search a mailbox
+// with a member-only action and spend another turn recovering from refusal.
+const writers = {
+  mail_import: [
+    "purchase_import.prepare",
+    "purchase_import.commit",
+    "purchase_import.mail_resolve",
+    "shipments.record",
+    "entity.update",
+    "entity.commands",
+    "entity.merge",
+    "field_authority.research",
+    "finance.allocate_settlement",
+    "finance.converge",
+    "run.lifecycle",
+  ],
+  photo_inventory: [
+    "run.propose_groups",
+    "run.lifecycle",
+    "entity.update",
+    "entity.commands",
+    "field_authority.research",
+  ],
+} satisfies Record<
+  Exclude<AgentImportRunPurpose, "purchase_repair">,
+  CubbyMcpMutationAction[]
+>;
 
-/**
- * Whether a delegated Run may call some action of this tool: a writer listed
- * for its purpose, or a read with at least one action that needs no external
- * access (the dispatcher refuses delegated `openWorld` reads). Reads stay for
- * both purposes: direct calls and Code Mode scripts (`scriptActionDisposition`)
- * use the whole read catalog.
- */
-function reachable(name: string, purpose: AgentImportRunPurpose): boolean {
-  const binding = bindings[name];
-  if (!binding) return false;
-  if (Object.hasOwn(RUN_WRITERS[purpose], name)) return true;
-  return Object.values(binding.actions).some(
-    (action) => action.kind === "query" && !action.spec.openWorld,
-  );
+function delegatedTools(
+  purpose: keyof typeof writers,
+  tools: readonly AgentCatalogTool[],
+) {
+  const allowed = new Set<string>(writers[purpose]);
+  const names: string[] = [];
+  const replacements: AgentCatalogTool[] = [];
+  for (const { name } of tools) {
+    const binding = bindings[name]!;
+    const entries = Object.entries(binding.actions);
+    const actions = entries.filter(([key, action]) => {
+      const id = name + "." + key;
+      if (requiresMemberSession(id)) return false;
+      if (action.kind === "mutation") return allowed.has(id);
+      return (
+        !action.spec.openWorld &&
+        !(
+          name === PURCHASE_REPAIR_READ_TOOL &&
+          PURCHASE_REPAIR_READ_ACTIONS.has(key)
+        )
+      );
+    });
+    if (!actions.length) continue;
+    names.push(name);
+    if (
+      actions.length === entries.length &&
+      !actions.some(([, a]) => a.kind === "mutation")
+    )
+      continue;
+    // Use the same compiler for action descriptions, the invocation enum
+    // and describe's nested enum. Keep unchanged read schemas shared.
+    const [tool] = compiledMcpTools(
+      { [name]: { ...binding, actions: Object.fromEntries(actions) } },
+      {
+        [name]: {
+          description:
+            name === "shipments"
+              ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
+              : name === "run"
+                ? "Only cancel is available through lifecycle on the current Run."
+                : "Cubby " +
+                  name +
+                  " for the current Run. Only the offered records are in scope.",
+        },
+      },
+    );
+    replacements.push({
+      name,
+      description: tool!.description,
+      inputSchema: tool!.inputJsonSchema,
+    });
+  }
+  return { names, replacements };
 }
 
-/**
- * The coordinator's catalog as data: the member's whole `tools/list` (names,
- * order, descriptions and input schemas), and the tools each Run purpose can
- * reach. The Worker build replaces this module with the compiled data.
- */
-export function compileAgentToolCatalog(): {
-  readonly tools: readonly AgentCatalogTool[];
-  readonly purposes: Readonly<Record<AgentImportRunPurpose, readonly string[]>>;
-  readonly privatePurchaseRepair: readonly AgentCatalogTool[];
-} {
+export function compileAgentToolCatalog() {
   const entries = (compiled: ReturnType<typeof compiledMcpTools>) =>
     compiled.map((tool) => ({
       name: tool.name,
@@ -81,14 +118,10 @@ export function compileAgentToolCatalog(): {
   const privatePurchaseRepair = entries(
     compiledMcpTools({ run_read: repairBinding }, MCP_TOOL_DECLARATIONS),
   );
-  const reachableFor = (purpose: AgentImportRunPurpose) =>
-    tools
-      .filter((tool) => reachable(tool.name, purpose))
-      .map((tool) => tool.name);
-  const purposes = {
-    mail_import: reachableFor("mail_import"),
-    photo_inventory: reachableFor("photo_inventory"),
-    purchase_repair: privatePurchaseRepair.map((tool) => tool.name),
-  } satisfies Record<AgentImportRunPurpose, readonly string[]>;
-  return { tools, purposes, privatePurchaseRepair };
+  return {
+    tools,
+    privatePurchaseRepair,
+    mail_import: delegatedTools("mail_import", tools),
+    photo_inventory: delegatedTools("photo_inventory", tools),
+  };
 }
