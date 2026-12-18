@@ -23,11 +23,55 @@ afterEach(() => {
   restore = undefined;
 });
 
+const sparkReads: Array<{ dimension: string; ids: string[] }> = [];
+
 function serve(data: Anomalies) {
   harness = createBrowserTestHarness();
-  restore = overrideOperationDispatch(async (operation) => {
+  sparkReads.length = 0;
+  restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "observability.financeAnomalies")
       return { ok: true, data };
+    if (operation === "plot.sparklines") {
+      const read = input as { dimension: string; ids: string[] };
+      sparkReads.push({ dimension: read.dimension, ids: read.ids });
+      return {
+        ok: true,
+        data: {
+          asOfDate: "2030-03-15",
+          buckets: [
+            {
+              key: "2030-02",
+              label: "Feb",
+              start: "2030-02-01",
+              end: "2030-02-28",
+              isPartial: false,
+            },
+            {
+              key: "2030-03",
+              label: "Mar",
+              start: "2030-03-01",
+              end: "2030-03-31",
+              isPartial: true,
+            },
+          ],
+          unit: "currency_cents",
+          seriesById: Object.fromEntries(
+            read.ids.map((id) => [
+              id,
+              {
+                values: [100, 300],
+                total: 400,
+                min: 100,
+                p50: 200,
+                max: 300,
+                latest: 300,
+                priorPeriodDeltaPct: 200,
+              },
+            ]),
+          ),
+        },
+      };
+    }
     throw new Error(`Unexpected ${operation}`);
   });
   return harness;
@@ -95,5 +139,17 @@ describe("Finance anomalies", () => {
       screen.queryByRole("heading", { name: "Unsettled purchases" }),
     ).toBeNull();
     expect(screen.queryByText("No anomalies detected")).toBeNull();
+    // One batched trend read per dimension, never one per row.
+    expect(sparkReads).toEqual(
+      expect.arrayContaining([
+        { dimension: "spendingCategory", ids: ["SPC-7M4K"] },
+        { dimension: "vendor", ids: ["VEN-4K7M"] },
+      ]),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: /Groceries net spend, last 12 months/,
+      }),
+    ).toBeInTheDocument();
   });
 });

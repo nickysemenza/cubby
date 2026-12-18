@@ -1,10 +1,12 @@
 import type { FinanceAnomalies as Anomalies } from "@cubby/schemas/observability";
+import type { PlotSparklinesOutput } from "@cubby/schemas/plot";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { householdLocalDate } from "~/lib/household-date";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -14,6 +16,13 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
+
+import {
+  SparkRange,
+  SparkTrend,
+  trailingYear,
+  useSparklines,
+} from "./spending-sparks";
 
 export const financeAnomaliesQueryOptions = () =>
   observability.financeAnomalies.queryOptions({});
@@ -69,7 +78,54 @@ function Group<T>({
   );
 }
 
+/** A row's twelve-month trend and range beside its own figure. */
+function RowTrend({
+  sparks,
+  id,
+  name,
+  children,
+}: {
+  sparks: PlotSparklinesOutput | undefined;
+  id: string;
+  name: string;
+  children: ReactNode;
+}) {
+  const entry = sparks?.seriesById[id];
+  return (
+    <span className="flex items-center gap-3">
+      {entry ? (
+        <span className="hidden items-center gap-2 sm:flex">
+          <SparkTrend
+            entry={entry}
+            data={sparks}
+            label={`${name} net spend, last 12 months`}
+          />
+          <SparkRange
+            entry={entry}
+            unit={sparks?.unit}
+            label={`${name} monthly`}
+          />
+        </span>
+      ) : null}
+      {children}
+    </span>
+  );
+}
+
 function AnomalyGroups({ data }: { data: Anomalies }) {
+  const window = trailingYear(householdLocalDate());
+  const categorySparks = useSparklines({
+    metric: "expense.spending_net",
+    dimension: "spendingCategory",
+    ids: data.categorySpikes.map((spike) => spike.categoryShortcode),
+    ...window,
+  }).data;
+  const vendorSparks = useSparklines({
+    metric: "expense.spending_net",
+    dimension: "vendor",
+    ids: data.missingRecurringBills.map((bill) => bill.vendorShortcode),
+    ...window,
+  }).data;
   const total =
     data.missingRecurringBills.length +
     data.categorySpikes.length +
@@ -128,7 +184,15 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
               />
             }
             secondary={`Every ${formatCount(bill.cadenceDays)} days · ${formatCount(Math.max(0, bill.daysSinceLast - bill.cadenceDays))} days overdue`}
-            trailing={<>typically {money(bill.typicalCents)}</>}
+            trailing={
+              <RowTrend
+                sparks={vendorSparks}
+                id={bill.vendorShortcode}
+                name={bill.vendorName}
+              >
+                <span>typically {money(bill.typicalCents)}</span>
+              </RowTrend>
+            }
           />
         )}
       />
@@ -153,9 +217,15 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
               </>
             }
             trailing={
-              <span className="font-mono text-xs font-medium text-warning-ink tabular-nums">
-                +{formatPercent(spike.deltaPct / 100)}
-              </span>
+              <RowTrend
+                sparks={categorySparks}
+                id={spike.categoryShortcode}
+                name={spike.categoryName}
+              >
+                <span className="font-mono text-xs font-medium text-warning-ink tabular-nums">
+                  +{formatPercent(spike.deltaPct / 100)}
+                </span>
+              </RowTrend>
             }
           />
         )}

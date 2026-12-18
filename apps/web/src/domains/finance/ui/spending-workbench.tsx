@@ -1,9 +1,11 @@
 import type { SpendingCategoryShortcode } from "@cubby/schemas/identifiers";
 import type {
+  PlotBucket,
   PlotCompareMode,
   PlotGranularity,
   PlotQueryOutput,
   PlotSeriesOut,
+  PlotSparklinesOutput,
 } from "@cubby/schemas/plot";
 import type { ExpenseFilters } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
@@ -13,6 +15,7 @@ import { useMemo, useState } from "react";
 
 import { MoneyFlowSankey } from "~/domains/expense/ui/charts/money-flow-sankey";
 import { FinanceAnomalies } from "~/domains/finance/ui/finance-anomalies";
+import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
@@ -50,13 +53,26 @@ import {
 } from "~/domains/plot/ui/use-analytics-window";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
-import { formatCount, formatPercent } from "~/lib/number-format";
+import { shiftPlainDate } from "~/lib/household-date";
+import {
+  formatCount,
+  formatCurrency,
+  formatPercent,
+} from "~/lib/number-format";
+import { ActivityCalendarCard } from "~/ui/data-ink/activity-calendar-card";
 import {
   ChartCard,
   ChartRows,
   ChartSwatch,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
+import {
+  SeriesCursorProvider,
+  cursorIndex,
+  useSeriesCursor,
+} from "~/ui/data-ink/series-cursor";
+import { SlopeChart } from "~/ui/data-ink/slope-chart";
+import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { MoneyIcon } from "~/ui/icons/money.gen";
@@ -80,6 +96,7 @@ import { Stack } from "~/ui/surfaces/stack";
 import { SunroomSheet } from "~/ui/surfaces/sunroom";
 
 import type { SpendingSearch } from "./spending-search";
+import { SparkRange, SparkTrend, useSparklines } from "./spending-sparks";
 
 /** The category breakdown request; its rollup carries the window totals. */
 const CATEGORY_REQUEST = "cat";
@@ -213,10 +230,12 @@ function SpendingControlBar({
 /** The 4-cell Spending strip, read from the category request's rollup. */
 function buildSpendingKpis({
   totalSeries,
+  buckets,
   compare,
   onReviewUnpriced,
 }: {
   totalSeries: PlotSeriesOut | null;
+  buckets: readonly PlotBucket[];
   compare: PlotCompareMode;
   onReviewUnpriced: () => void;
 }): KeyNumber[] {
@@ -237,6 +256,25 @@ function buildSpendingKpis({
       icon: MoneyIcon,
       value: formatPlotValue(netCents, "currency_cents"),
       money: true,
+      spark:
+        totalSeries && buckets.length > 1 ? (
+          <EChartSparkLine
+            values={totalSeries.values}
+            periods={buckets.map((b) => b.key)}
+            partialLast={buckets.at(-1)?.isPartial}
+            polarity="expense"
+            width={64}
+            height={20}
+            label="Net spend by period"
+            describe={(i) =>
+              (buckets[i]?.label ?? "") +
+              ", " +
+              formatPlotValue(totalSeries.values[i], "currency_cents") +
+              (buckets[i]?.isPartial ? " · partial" : "")
+            }
+            formatValue={(v) => formatPlotValue(v, "currency_cents")}
+          />
+        ) : undefined,
       context: netDelta ? (
         <span className="font-mono tabular-nums">
           {netDelta.text}
@@ -413,6 +451,35 @@ export function SpendingWorkbench({
     placeholderData: (prev) => prev,
   });
 
+  const importedThrough = useQuery({
+    ...householdPulseQueryOptions(),
+    select: (pulse) => pulse.data?.vitals.moneyImportedThroughDate ?? null,
+  }).data;
+
+  // Daily net spend over the window (its last year at most), for the
+  // calendar heatmap: one ungrouped request, no per-day reads.
+  const dailyFrom =
+    isAllTime || dateFrom < shiftPlainDate(dateTo, -364)
+      ? shiftPlainDate(dateTo, -364)
+      : dateFrom;
+  const dailyQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom: dailyFrom,
+      dateTo,
+      granularity: "day",
+      compare: "none",
+      series: [
+        {
+          seriesKey: "day",
+          metric: "expense.spending_net",
+          filters: scopeFilters,
+        },
+      ],
+    }),
+    enabled: activeTab === "categories",
+    placeholderData: (prev) => prev,
+  });
+
   const { categorySeries, totalSeries } = useMemo(() => {
     const { plotted, rollups } = splitRollupSeries(
       heroQuery.data?.series ?? [],
@@ -428,6 +495,21 @@ export function SpendingWorkbench({
 
   const displayedDateFrom = heroQuery.data?.dateFrom ?? dateFrom;
   const displayedDateTo = heroQuery.data?.dateTo ?? dateTo;
+  const categorySparks = useSparklines({
+    metric: "expense.spending_net",
+    dimension: "spendingCategory",
+    ids: categorySeries.map((s) =>
+      s.role === "named" ? s.breakdownKey : null,
+    ),
+    dateFrom: displayedDateFrom,
+    dateTo: displayedDateTo,
+    granularity,
+    enabled: activeTab === "categories",
+  });
+  const heroPeriods = useMemo(
+    () => (heroQuery.data?.buckets ?? []).map((b) => b.key),
+    [heroQuery.data],
+  );
   const positiveDenominator = useMemo(
     () =>
       totalSeries?.meta?.positiveShareDenominatorCents ??
@@ -500,6 +582,7 @@ export function SpendingWorkbench({
 
   const kpiItems = buildSpendingKpis({
     totalSeries,
+    buckets: heroQuery.data?.buckets ?? [],
     compare,
     onReviewUnpriced: () => openLedger({ cost: "none", future: "false" }),
   });
@@ -528,182 +611,213 @@ export function SpendingWorkbench({
       onClose={evidence.close}
       actions={evidenceActions}
     >
-      <Stack gap="sm">
-        <SpendingControlBar
-          search={search}
-          onSearchChange={onSearchChange}
-          analyticsWindow={analyticsWindow}
-          granularity={granularity}
-          compare={compare}
-          parentCode={parentCode}
-          onClearParent={() => {
-            evidence.close();
-            onSearchChange({
-              ...search,
-              parent: undefined,
-              parentLabel: undefined,
-            });
-          }}
-        />
+      <SeriesCursorProvider periods={heroPeriods}>
+        <Stack gap="sm">
+          <SpendingControlBar
+            search={search}
+            onSearchChange={onSearchChange}
+            analyticsWindow={analyticsWindow}
+            granularity={granularity}
+            compare={compare}
+            parentCode={parentCode}
+            onClearParent={() => {
+              evidence.close();
+              onSearchChange({
+                ...search,
+                parent: undefined,
+                parentLabel: undefined,
+              });
+            }}
+          />
 
-        <KeyNumbers
-          layout="strip"
-          label="Spending summary"
-          loadingCount={heroQuery.isLoading && !heroQuery.data ? 4 : undefined}
-          items={kpiItems}
-        />
+          <KeyNumbers
+            layout="strip"
+            label="Spending summary"
+            loadingCount={
+              heroQuery.isLoading && !heroQuery.data ? 4 : undefined
+            }
+            items={kpiItems}
+          />
 
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) => {
-            evidence.close();
-            onSearchChange({
-              ...search,
-              tab: value as SpendingSearch["tab"],
-            });
-          }}
-        >
-          <div className="max-w-full overflow-x-auto">
-            <TabsList
-              variant="line"
-              aria-label="Spending views"
-              className="min-w-full justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
-            >
-              <TabsTrigger value="categories">Categories over time</TabsTrigger>
-              <TabsTrigger value="vendors">Vendors</TabsTrigger>
-              <TabsTrigger value="ytd">YTD pace</TabsTrigger>
-              <TabsTrigger value="distribution">Distribution</TabsTrigger>
-              <TabsTrigger value="flow">Money flow</TabsTrigger>
-              <TabsTrigger value="anomalies">Anomalies</TabsTrigger>
-            </TabsList>
-          </div>
-
-          <TabsContent value="categories" className="mt-4">
-            <Stack gap="md">
-              {heroQuery.error ? (
-                <QueryErrorSheet
-                  label="spending breakdown"
-                  error={heroQuery.error}
-                />
-              ) : heroQuery.isLoading && !heroQuery.data ? (
-                <Skeleton className="rounded-card h-[380px] w-full" />
-              ) : heroQuery.data ? (
-                <PlotCanvas
-                  data={heroQuery.data}
-                  layout="breakdown"
-                  title={
-                    parentCode
-                      ? `${search.parentLabel ?? "Category"} subcategories over time`
-                      : "Spending by category over time"
-                  }
-                  subtitle={`Click any bar to inspect underlying expenses${
-                    compareLabel ? ` · vs ${compareLabel}` : ""
-                  }`}
-                  height={300}
-                  breakdownMode={breakdownMode}
-                  onBreakdownModeChange={setBreakdownMode}
-                  showNetLine
-                  onInspect={inspectHero}
-                  csvFilename={`cubby-spending-categories-${dateFrom}-${dateTo}.csv`}
-                />
-              ) : null}
-
-              {categorySeries.length > 0 ? (
-                <SpendingCategoryTable
-                  series={categorySeries}
-                  compare={compare}
-                  positiveDenominator={positiveDenominator}
-                  isSubcategoryView={Boolean(parentCode)}
-                  canDrill={canDrillIntoSubcategories}
-                  onDrill={drillIntoCategory}
-                  onInspect={(s) => inspectSeries(s)}
-                />
-              ) : null}
-            </Stack>
-          </TabsContent>
-
-          <TabsContent value="vendors" className="mt-4">
-            <SpendingVendorsTab
-              error={vendorsQuery.error}
-              isLoading={vendorsQuery.isLoading}
-              data={vendorsQuery.data}
-              csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
-              onInspect={inspectIn(vendorsQuery.data)}
-              onInspectSeries={(s) => inspectSeries(s, vendorsQuery.data)}
-            />
-          </TabsContent>
-
-          <TabsContent value="ytd" className="mt-4">
-            {ytdQuery.error ? (
-              <QueryErrorSheet label="YTD pace" error={ytdQuery.error} />
-            ) : ytdQuery.isLoading && !ytdQuery.data ? (
-              <Skeleton className="rounded-card h-[360px] w-full" />
-            ) : ytdQuery.data ? (
-              <PlotCanvas
-                data={ytdQuery.data}
-                layout="overlay"
-                title={`${today.slice(0, 4)} cumulative net spending vs prior year`}
-                subtitle="Running YTD pace overlaid against the prior calendar year"
-                height={360}
-                onInspect={inspectIn(ytdQuery.data)}
-                csvFilename={`cubby-spending-ytd-${today.slice(0, 4)}.csv`}
-              />
-            ) : null}
-          </TabsContent>
-
-          <TabsContent value="distribution" className="mt-4">
-            <div className="grid gap-4 lg:grid-cols-2">
-              {heroQuery.error ? (
-                <QueryErrorSheet
-                  label="category distribution"
-                  error={heroQuery.error}
-                />
-              ) : heroQuery.data ? (
-                <PlotCanvas
-                  data={heroQuery.data}
-                  layout="donut"
-                  title="Category share"
-                  subtitle="Share of positive net spend · click a slice to inspect"
-                  donutCenterLabel="Positive spend"
-                  height={340}
-                  onInspect={inspectHero}
-                />
-              ) : (
-                <Skeleton className="rounded-card h-[340px] w-full" />
-              )}
-              {costTypeQuery.error ? (
-                <QueryErrorSheet
-                  label="cost type distribution"
-                  error={costTypeQuery.error}
-                />
-              ) : costTypeQuery.data ? (
-                <PlotCanvas
-                  data={costTypeQuery.data}
-                  layout="donut"
-                  title="Cost type share"
-                  subtitle="Materials, tools, and services · click a slice to inspect"
-                  donutCenterLabel="Positive spend"
-                  height={340}
-                  onInspect={inspectIn(costTypeQuery.data)}
-                />
-              ) : (
-                <Skeleton className="rounded-card h-[340px] w-full" />
-              )}
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => {
+              evidence.close();
+              onSearchChange({
+                ...search,
+                tab: value as SpendingSearch["tab"],
+              });
+            }}
+          >
+            <div className="max-w-full overflow-x-auto">
+              <TabsList
+                variant="line"
+                aria-label="Spending views"
+                className="min-w-full justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
+              >
+                <TabsTrigger value="categories">
+                  Categories over time
+                </TabsTrigger>
+                <TabsTrigger value="vendors">Vendors</TabsTrigger>
+                <TabsTrigger value="ytd">YTD pace</TabsTrigger>
+                <TabsTrigger value="distribution">Distribution</TabsTrigger>
+                <TabsTrigger value="flow">Money flow</TabsTrigger>
+                <TabsTrigger value="anomalies">Anomalies</TabsTrigger>
+              </TabsList>
             </div>
-          </TabsContent>
 
-          <TabsContent value="flow" className="mt-4">
-            <MoneyFlowSankey
-              filters={sankeyFilters}
-              onOpenLedger={openLedger}
-            />
-          </TabsContent>
+            <TabsContent value="categories" className="mt-4">
+              <Stack gap="md">
+                {heroQuery.error ? (
+                  <QueryErrorSheet
+                    label="spending breakdown"
+                    error={heroQuery.error}
+                  />
+                ) : heroQuery.isLoading && !heroQuery.data ? (
+                  <Skeleton className="rounded-card h-[380px] w-full" />
+                ) : heroQuery.data ? (
+                  <PlotCanvas
+                    data={heroQuery.data}
+                    layout="breakdown"
+                    title={
+                      parentCode
+                        ? `${search.parentLabel ?? "Category"} subcategories over time`
+                        : "Spending by category over time"
+                    }
+                    subtitle={`Click any bar to inspect underlying expenses${
+                      compareLabel ? ` · vs ${compareLabel}` : ""
+                    }`}
+                    height={300}
+                    breakdownMode={breakdownMode}
+                    onBreakdownModeChange={setBreakdownMode}
+                    showNetLine
+                    sideBreakdown
+                    importHorizonDate={importedThrough}
+                    deltaPolarity="up-bad"
+                    onInspect={inspectHero}
+                    csvFilename={`cubby-spending-categories-${dateFrom}-${dateTo}.csv`}
+                  />
+                ) : null}
 
-          <TabsContent value="anomalies" className="mt-4">
-            <FinanceAnomalies />
-          </TabsContent>
-        </Tabs>
-      </Stack>
+                {categorySeries.length > 0 ? (
+                  <SpendingCategoryTable
+                    series={categorySeries}
+                    buckets={heroQuery.data?.buckets ?? []}
+                    sparks={categorySparks.data}
+                    compare={compare}
+                    positiveDenominator={positiveDenominator}
+                    isSubcategoryView={Boolean(parentCode)}
+                    canDrill={canDrillIntoSubcategories}
+                    onDrill={drillIntoCategory}
+                    onInspect={(s) => inspectSeries(s)}
+                  />
+                ) : null}
+
+                {dailyQuery.data ? (
+                  <DailySpendCalendar
+                    data={dailyQuery.data}
+                    onSelectDay={(date) =>
+                      openLedger({ dateFrom: date, dateTo: date })
+                    }
+                  />
+                ) : null}
+              </Stack>
+            </TabsContent>
+
+            <TabsContent value="vendors" className="mt-4">
+              <SpendingVendorsTab
+                error={vendorsQuery.error}
+                isLoading={vendorsQuery.isLoading}
+                data={vendorsQuery.data}
+                csvFilename={`cubby-spending-vendors-${dateFrom}-${dateTo}.csv`}
+                onInspect={inspectIn(vendorsQuery.data)}
+                onInspectSeries={(s) => inspectSeries(s, vendorsQuery.data)}
+              />
+            </TabsContent>
+
+            <TabsContent value="ytd" className="mt-4">
+              {ytdQuery.error ? (
+                <QueryErrorSheet label="YTD pace" error={ytdQuery.error} />
+              ) : ytdQuery.isLoading && !ytdQuery.data ? (
+                <Skeleton className="rounded-card h-[360px] w-full" />
+              ) : ytdQuery.data ? (
+                <PlotCanvas
+                  data={ytdQuery.data}
+                  layout="overlay"
+                  deltaPolarity="up-bad"
+                  title={`${today.slice(0, 4)} cumulative net spending vs prior year`}
+                  subtitle="Running YTD pace overlaid against the prior calendar year"
+                  height={360}
+                  onInspect={inspectIn(ytdQuery.data)}
+                  csvFilename={`cubby-spending-ytd-${today.slice(0, 4)}.csv`}
+                />
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="distribution" className="mt-4">
+              <div className="grid gap-4 lg:grid-cols-2">
+                {heroQuery.error ? (
+                  <QueryErrorSheet
+                    label="category distribution"
+                    error={heroQuery.error}
+                  />
+                ) : heroQuery.data ? (
+                  <PlotCanvas
+                    data={heroQuery.data}
+                    layout="donut"
+                    title="Category share"
+                    subtitle="Share of positive net spend · click a slice to inspect"
+                    donutCenterLabel="Positive spend"
+                    height={340}
+                    onInspect={inspectHero}
+                  />
+                ) : (
+                  <Skeleton className="rounded-card h-[340px] w-full" />
+                )}
+                {costTypeQuery.error ? (
+                  <QueryErrorSheet
+                    label="cost type distribution"
+                    error={costTypeQuery.error}
+                  />
+                ) : costTypeQuery.data ? (
+                  <PlotCanvas
+                    data={costTypeQuery.data}
+                    layout="donut"
+                    title="Cost type share"
+                    subtitle="Materials, tools, and services · click a slice to inspect"
+                    donutCenterLabel="Positive spend"
+                    height={340}
+                    onInspect={inspectIn(costTypeQuery.data)}
+                  />
+                ) : (
+                  <Skeleton className="rounded-card h-[340px] w-full" />
+                )}
+              </div>
+              <CategoryMovers
+                series={categorySeries}
+                compare={compare}
+                currentLabel={formatHumanDateRange(
+                  displayedDateFrom,
+                  displayedDateTo,
+                )}
+                priorLabel={compareLabel}
+                onSelect={(s) => inspectSeries(s)}
+              />
+            </TabsContent>
+
+            <TabsContent value="flow" className="mt-4">
+              <MoneyFlowSankey
+                filters={sankeyFilters}
+                onOpenLedger={openLedger}
+              />
+            </TabsContent>
+
+            <TabsContent value="anomalies" className="mt-4">
+              <FinanceAnomalies />
+            </TabsContent>
+          </Tabs>
+        </Stack>
+      </SeriesCursorProvider>
     </PlotEvidenceInspector>
   );
 }
@@ -837,6 +951,7 @@ function SpendingVendorsTab({
         height={360}
         hideRemainder
         showNetLine
+        deltaPolarity="up-bad"
         footnote={
           vendorView.remainingVendorCount > 0
             ? `Top ${vendorView.topSevenCount} named vendors shown; ${formatCount(vendorView.remainingVendorCount)} other vendors (${formatPlotValue(vendorView.remainingTotal, "currency_cents", true)}) omitted from stacked bars`
@@ -849,9 +964,112 @@ function SpendingVendorsTab({
   );
 }
 
-/** Category share and comparison table paired with the stacked bar hero. */
+/** Daily net spend as a calendar heatmap; a day opens its expenses. */
+function DailySpendCalendar({
+  data,
+  onSelectDay,
+}: {
+  data: PlotQueryOutput;
+  onSelectDay: (date: string) => void;
+}) {
+  const series = data.series[0];
+  const days = useMemo(
+    () =>
+      data.buckets.flatMap((bucket, i) => {
+        const cents = series?.values[i];
+        return cents == null
+          ? []
+          : [{ date: bucket.start, count: cents / 100 }];
+      }),
+    [data.buckets, series],
+  );
+  if (!series) return null;
+  const partial = data.buckets.at(-1)?.isPartial;
+  return (
+    <ActivityCalendarCard
+      days={days}
+      from={data.dateFrom}
+      to={data.dateTo}
+      title="Daily spend"
+      meta={`${formatHumanDateRange(data.dateFrom, data.dateTo)} · darker days spent more · click a day for its expenses`}
+      rowsLabel="Net spend by day"
+      formatCount={(dollars) => formatCurrency(dollars)}
+      describeDay={(day) =>
+        `${day.date} · ${formatCurrency(day.count)} net` +
+        (partial && day.date === data.dateTo ? " · so far" : "")
+      }
+      onSelectDay={onSelectDay}
+      footer="Credits and refunds can net a day to zero or below; those days stay unshaded."
+    />
+  );
+}
+
+/** "What moved": each category's prior-period total against this window's. */
+function CategoryMovers({
+  series,
+  compare,
+  currentLabel,
+  priorLabel,
+  onSelect,
+}: {
+  series: readonly PlotSeriesOut[];
+  compare: PlotCompareMode;
+  currentLabel: string;
+  priorLabel: string | null;
+  onSelect: (s: PlotSeriesOut) => void;
+}) {
+  const items = useMemo(
+    () =>
+      series.flatMap((s) =>
+        s.role !== "other" && s.total != null && s.compareTotal != null
+          ? [
+              {
+                key: s.id,
+                label: seriesDisplayLabel(s),
+                prior: s.compareTotal / 100,
+                current: s.total / 100,
+              },
+            ]
+          : [],
+      ),
+    [series],
+  );
+  const byId = useMemo(() => new Map(series.map((s) => [s.id, s])), [series]);
+  if (compare === "none" || !priorLabel) {
+    return (
+      <p className="mt-4 text-xs text-muted-foreground">
+        Pick a comparison period to see which categories moved.
+      </p>
+    );
+  }
+  if (items.length === 0) return null;
+  return (
+    <SunroomSheet className="mt-4 p-3">
+      <SlopeChart
+        items={items}
+        title={`What moved · ${priorLabel} → ${currentLabel}`}
+        priorLabel={compare === "prior_year" ? "Prior year" : "Prior period"}
+        currentLabel="This window"
+        ariaLabel="Category net spend, prior period against this window"
+        height={220}
+        onSelectItem={(item) => {
+          const s = byId.get(item.key);
+          if (s?.drill) onSelect(s);
+        }}
+      />
+    </SunroomSheet>
+  );
+}
+
+/**
+ * Category share and comparison table paired with the stacked bar hero. Its
+ * "At" column follows the page cursor (the latest bucket while idle); the
+ * trend bars and range pills come from one batched sparkline read.
+ */
 function SpendingCategoryTable({
   series,
+  buckets,
+  sparks,
   compare,
   positiveDenominator,
   isSubcategoryView,
@@ -860,6 +1078,8 @@ function SpendingCategoryTable({
   onInspect,
 }: {
   series: readonly PlotSeriesOut[];
+  buckets: readonly PlotBucket[];
+  sparks: PlotSparklinesOutput | undefined;
   compare: PlotCompareMode;
   positiveDenominator: number;
   isSubcategoryView: boolean;
@@ -868,6 +1088,18 @@ function SpendingCategoryTable({
   onInspect: (s: PlotSeriesOut) => void;
 }) {
   const tokens = useChartTokens();
+  const periods = useMemo(() => buckets.map((b) => b.key), [buckets]);
+  const selection = useSeriesCursor((period) => periods.includes(period));
+  const active = cursorIndex(selection, periods);
+  const at = active >= 0 ? active : buckets.length - 1;
+  const bucket = buckets[at];
+  const previous = at > 0 ? buckets[at - 1] : undefined;
+  const deltaClass = (direction: "up" | "down" | "flat") =>
+    direction === "up"
+      ? "text-destructive"
+      : direction === "down"
+        ? "text-positive"
+        : "text-muted-foreground";
   return (
     <SunroomSheet className="overflow-hidden">
       <div className="flex items-center justify-between border-b border-hairline px-4 py-3">
@@ -876,8 +1108,8 @@ function SpendingCategoryTable({
             {isSubcategoryView ? "Subcategory breakdown" : "Category breakdown"}
           </h3>
           <p className="text-xs text-muted-foreground">
-            Ranked by magnitude across the window · unresolved gaps stay
-            separate from Other
+            Ranked by magnitude across the window · scrub the chart or a trend
+            to move the period column · unresolved gaps stay separate from Other
           </p>
         </div>
       </div>
@@ -886,14 +1118,23 @@ function SpendingCategoryTable({
           <TableHeader>
             <TableRow>
               <TableHead>Category</TableHead>
-              <TableHead className="text-right">Net spend</TableHead>
+              <TableHead className="text-right">Window</TableHead>
+              <TableHead className="text-right" aria-live="polite">
+                {bucket
+                  ? bucket.label + (bucket.isPartial ? " · partial" : "")
+                  : "Period"}
+              </TableHead>
+              <TableHead className="text-right">
+                {previous ? `vs ${previous.label}` : "Δ"}
+              </TableHead>
               {compare !== "none" ? (
-                <>
-                  <TableHead className="text-right">Prior</TableHead>
-                  <TableHead className="text-right">Change</TableHead>
-                </>
+                <TableHead className="text-right">
+                  vs {compare === "prior_year" ? "prior year" : "prior period"}
+                </TableHead>
               ) : null}
               <TableHead className="text-right">Share</TableHead>
+              <TableHead>Trend</TableHead>
+              <TableHead>Range</TableHead>
               <TableHead className="text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
@@ -905,12 +1146,26 @@ function SpendingCategoryTable({
                 s.compareTotal,
                 "currency_cents",
               );
+              const value = bucket ? (s.values[at] ?? null) : null;
+              const step =
+                previous && value != null
+                  ? formatPlotDelta(
+                      value,
+                      s.values[at - 1] ?? null,
+                      "currency_cents",
+                    )
+                  : null;
               const share =
                 positiveDenominator > 0 && (s.total ?? 0) > 0
                   ? (s.total ?? 0) / positiveDenominator
                   : null;
               const drillable = canDrill(s);
               const inspectable = s.drill !== null;
+              const spark =
+                s.role === "named" && s.breakdownKey
+                  ? sparks?.seriesById[s.breakdownKey]
+                  : undefined;
+              const name = seriesDisplayLabel(s);
               return (
                 <TableRow
                   key={s.id}
@@ -926,7 +1181,7 @@ function SpendingCategoryTable({
                         pattern={style.pattern ?? undefined}
                       />
                       <span className="font-medium text-foreground-strong">
-                        {seriesDisplayLabel(s)}
+                        {name}
                       </span>
                       <PlotSeriesRoleBadge series={s} />
                     </Row>
@@ -934,35 +1189,48 @@ function SpendingCategoryTable({
                   <TableCell className="text-right font-mono text-xs tabular-nums">
                     {formatPlotValue(s.total, "currency_cents")}
                   </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                    {formatPlotValue(value, "currency_cents")}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                    {step ? (
+                      <span className={deltaClass(step.direction)}>
+                        {step.text}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
                   {compare !== "none" ? (
-                    <>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                        {formatPlotValue(s.compareTotal, "currency_cents")}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {delta ? (
-                          <span
-                            className={cn(
-                              delta.direction === "up"
-                                ? "text-destructive"
-                                : delta.direction === "down"
-                                  ? "text-positive"
-                                  : "text-muted-foreground",
-                            )}
-                          >
-                            {delta.text}
-                            {delta.pctText ? ` (${delta.pctText})` : ""}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                    </>
+                    <TableCell className="text-right font-mono text-xs tabular-nums">
+                      {delta ? (
+                        <span className={deltaClass(delta.direction)}>
+                          {delta.text}
+                          {delta.pctText ? ` (${delta.pctText})` : ""}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
                   ) : null}
                   <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
                     {share !== null
                       ? formatPercent(share, { maximumFractionDigits: 1 })
                       : "—"}
+                  </TableCell>
+                  <TableCell onClick={(e) => e.stopPropagation()}>
+                    <SparkTrend
+                      entry={spark}
+                      data={sparks}
+                      label={`${name} net spend by period`}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <SparkRange
+                      entry={spark}
+                      unit={sparks?.unit}
+                      label={`${name} per period`}
+                    />
                   </TableCell>
                   <TableCell className="text-right">
                     <Row gap="xs" justify="end">
