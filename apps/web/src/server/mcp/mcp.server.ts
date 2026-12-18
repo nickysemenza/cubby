@@ -14,6 +14,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 export const mcpHandlers = implementOperationDomain(mcpContract, {
   listTools: async () => {
     const { listMcpToolCatalog, MCP_SERVER_INSTRUCTIONS } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server loads only when its catalog is read.
       await import("~/server/mcp/server");
     const catalog = await listMcpToolCatalog();
     return mcpToolCatalogOut.parse({
@@ -22,6 +23,7 @@ export const mcpHandlers = implementOperationDomain(mcpContract, {
     });
   },
   usageDashboard: async (context, input) => {
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server loads only when its catalog is read.
     const { listMcpToolCatalog } = await import("~/server/mcp/server");
     return mcpUsageDashboardBrowserOut.parse(
       await getMcpUsageDashboard(context.db, input, {

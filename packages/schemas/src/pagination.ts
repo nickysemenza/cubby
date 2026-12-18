@@ -471,6 +471,7 @@ export function createPaginatedResponseSchemaWithContext<
         z.config(),
       ).message;
       const message = `[${entityName} ${description}] ${issue.path?.slice(1).join(".")}: ${detail}`;
+      // oxlint-disable-next-line eslint/no-console -- output validation runs in browser and Worker alike, with no shared logger.
       console.error(`[OutputValidation] ${message}`);
       return { ...issue, message };
     });

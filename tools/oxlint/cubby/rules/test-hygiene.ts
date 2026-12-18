@@ -11,8 +11,6 @@ const SPAWN_METHODS = new Set([
   "execFile",
   "execFileSync",
 ]);
-const TEST_ROOTS = new Set(["test", "it", "describe"]);
-const BANNED_TEST_MODIFIERS = new Set(["skip", "fixme", "only", "todo"]);
 
 function propertyKeyName(property: ESTree.ObjectProperty): string | undefined {
   if (!property.computed && property.key.type === "Identifier")
@@ -21,68 +19,6 @@ function propertyKeyName(property: ESTree.ObjectProperty): string | undefined {
     return property.key.value;
   return undefined;
 }
-
-/** Reject `.skip`, `.fixme`, `.only`, `.todo`, and `describe.configure({ retries })`. */
-export const noDisabledOrRetriedTestsRule = defineRule({
-  meta: {
-    type: "problem",
-    docs: {
-      description: "Disallow skipped, focused, todo, or retried test suites.",
-    },
-    messages: {
-      disabled:
-        "Do not call `.{{modifier}}` on tests or suites; wait on the real condition or delete obsolete tests.",
-      retries:
-        "Do not configure test retries (`describe.configure({ retries })`); fix the underlying flake or delete the test.",
-    },
-  },
-  createOnce(context) {
-    return {
-      CallExpression(node) {
-        const callee = node.callee;
-        if (callee.type !== "MemberExpression" || callee.computed) return;
-        if (callee.property.type !== "Identifier") return;
-        const prop = callee.property.name;
-        if (
-          BANNED_TEST_MODIFIERS.has(prop) &&
-          (callee.object.type === "Identifier"
-            ? TEST_ROOTS.has(callee.object.name)
-            : callee.object.type === "MemberExpression" &&
-              !callee.object.computed &&
-              callee.object.object.type === "Identifier" &&
-              callee.object.object.name === "test" &&
-              callee.object.property.type === "Identifier" &&
-              callee.object.property.name === "describe")
-        ) {
-          context.report({
-            node,
-            messageId: "disabled",
-            data: { modifier: prop },
-          });
-          return;
-        }
-        if (
-          prop === "configure" &&
-          callee.object.type === "MemberExpression" &&
-          !callee.object.computed &&
-          callee.object.property.type === "Identifier" &&
-          callee.object.property.name === "describe"
-        ) {
-          const options = node.arguments[0];
-          if (
-            options?.type === "ObjectExpression" &&
-            options.properties.some(
-              (entry) =>
-                entry.type === "Property" &&
-                propertyKeyName(entry) === "retries",
-            )
-          )
-            context.report({ node, messageId: "retries" });
-        }
-      },
-    };
-  },
-});
 
 /** Prevent accidental Playwright worker splitting in E2E specs. */
 export const noE2eWorkerScopedUseRule = defineRule({

@@ -25,6 +25,7 @@ const copyWithLegacyBrowserCommand = (text: string): boolean => {
 };
 
 const productionClipboardPort: ClipboardPort = {
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the clipboard port is the one navigator.clipboard caller.
   writeText: (text) => navigator.clipboard.writeText(text),
   fallbackCopy: copyWithLegacyBrowserCommand,
   notifications: {

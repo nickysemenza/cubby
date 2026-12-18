@@ -846,6 +846,7 @@ function ShortcodeCommandItems({
           <EntityIcon entity={parsedShortcode.type} className="size-4" />
           <span>Go to {name ?? entities[parsedShortcode.type].label}</span>
           <span className="ml-auto font-mono text-xs text-muted-foreground">
+            {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- the row is already the record's navigation target. */}
             {parsedShortcode.shortcode}
           </span>
         </CommandItem>

@@ -102,6 +102,7 @@ export class UpcLookupService {
     // Every browser request constructs this service; load AI only for an
     // uncached offer comparison, outside the browser dispatch closure.
     const { decideUpcOfferComparability } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- AI loads only for an uncached offer comparison, outside the browser dispatch closure.
       await import("~/server/ai/semantic-decisions");
     return decideUpcOfferComparability({
       ...input,
@@ -135,6 +136,7 @@ export class UpcLookupService {
     // One UPC owns independent offer judgments; the outer UPC loop keeps
     // its upstream quota and stop-on-rate-limit boundary.
     const { settleDecisionWorkItems } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- AI loads only for an uncached offer comparison, outside the browser dispatch closure.
       await import("~/server/ai/decision-model");
     const [settled] = await settleDecisionWorkItems([upc], (code) =>
       upstream(code, (input) => this.decideOffer(input)),

@@ -677,12 +677,15 @@ export const authenticate = createAuthenticator({
   verifyApiKey: (options) => getAuth().api.verifyApiKey(options),
   // Lazy: the JWS verifier and the delegation secret serve only `/api/mcp`.
   verifyMcpToken: async (request) =>
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the JWS verifier and delegation secret serve only `/api/mcp`.
     (await import("~/server/mcp/auth")).verifyMcpToken(request),
   context: async (options) => requireActor(await createRequestContext(options)),
   delegationHolds: async (context, delegation, resolvedParty) => {
     const [{ findActivePurchaseAgentGrant }, { loadRunScope }] =
       await Promise.all([
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
         import("~/domains/run/server/repo/agent-auth"),
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
         import("~/domains/run/server/repo/run-control"),
       ]);
     const actorUserId = context.actorContext.userId;

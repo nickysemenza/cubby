@@ -787,9 +787,11 @@ export async function findPhotoProductCandidates(
       textArraySomeSql(product.aliases, (value) => ilike(value, pattern)),
     );
   };
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- search terms from one photo's text, not requested records.
   const lexical = terms.length ? or(...terms.map(textMatch)) : undefined;
   const descriptorMatch = descriptors.length
-    ? or(...descriptors.map(textMatch))
+    ? // oxlint-disable-next-line cubby/sql-parameter-shape -- descriptors from one photo's text, not requested records.
+      or(...descriptors.map(textMatch))
     : undefined;
   const similarityDesc = desc(
     sql<number>`similarity(${product.name}, ${name})`,

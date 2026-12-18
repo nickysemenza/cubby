@@ -197,8 +197,7 @@ test("record-set query expansion is rejected in repositories", () => {
   );
   try {
     const diagnostics = runOxlint(fixture).filter(
-      (diagnostic) =>
-        diagnostic.code === "cubby(no-record-set-query-expansion)",
+      (diagnostic) => diagnostic.code === "cubby(sql-parameter-shape)",
     );
     assert.deepEqual(
       diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
@@ -211,7 +210,7 @@ test("record-set query expansion is rejected in repositories", () => {
 
 test("sql array interpolation requires typed helpers", () => {
   const diagnostics = lintFixture(
-    "no-unsafe-sql-array-interpolation",
+    "sql-parameter-shape",
     "no-unsafe-sql-array-interpolation.txt",
   );
 
@@ -287,28 +286,32 @@ test("a notDeleted() predicate inside the subquery satisfies the guard", () => {
   assert.deepEqual(diagnostics, []);
 });
 
-// Imported names, not local aliases or JSX spelling, define the boundary.
+// Imported names, not local aliases or JSX spelling, define the boundary;
+// no-restricted-imports does not read import() or require() (lines 7, 8, 13, 15).
 test("ordinary dialogs cannot bypass Overlay but triggers and confirmations remain available", () => {
   const diagnostics = lintFixture(
-    "no-ordinary-dialog-bypass",
+    "no-restricted-imports",
     "no-ordinary-dialog-bypass.txt",
-    "cubby",
+    "eslint",
   );
   assert.deepEqual(
-    diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15],
+    [
+      ...new Set(diagnostics.map(({ labels }) => labels[0]?.span.line ?? 0)),
+    ].sort((left, right) => left - right),
+    [1, 2, 3, 4, 5, 6, 14],
   );
 });
 
 // Reuse the scoped harness so parallel Knip scans exclude the temporary file.
 test("relative dialog imports resolve against the caller", () => {
   const diagnostics = lintScopedFixture(
-    "no-ordinary-dialog-bypass",
+    "no-restricted-imports",
     "no-ordinary-dialog-relative.txt",
+    "eslint",
   );
   assert.deepEqual(
     diagnostics.map((diagnostic) => diagnostic.labels[0]?.span.line),
-    [1, 2, 3],
+    [1, 2],
   );
 });
 
@@ -327,13 +330,15 @@ test("ui and clipboard rules reject unmigrated patterns", () => {
       list.push(d.labels[0]?.span.line ?? 0);
       byCode.set(d.code, list);
     }
-    assert.deepEqual(byCode.get("cubby(no-direct-clipboard-write)"), [8]);
-    assert.deepEqual(byCode.get("cubby(no-direct-column-layout)"), [9, 10]);
+    assert.deepEqual(
+      byCode.get("eslint(no-restricted-properties)"),
+      [8, 9, 10],
+    );
     assert.deepEqual(byCode.get("cubby(no-dark-variant)"), [12]);
     assert.deepEqual(byCode.get("cubby(prefer-size-utility)"), [12]);
     assert.deepEqual(byCode.get("cubby(no-inline-rgba-shadow)"), [12]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-color-class)"), [12]);
-    assert.deepEqual(byCode.get("cubby(no-raw-kbd)"), [13]);
+    assert.deepEqual(byCode.get("react(forbid-elements)"), [13]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -359,7 +364,7 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
     assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
     // Nested `with`/`extras`/spread reads (12, 18, 19) stay on RQB.
     assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [16, 17]);
-    assert.deepEqual(byCode.get("cubby(no-raw-pg-pool)"), [13]);
+    assert.deepEqual(byCode.get("eslint(no-restricted-imports)"), [2]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [14]);
     assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [15]);
     assert.deepEqual(
@@ -371,7 +376,7 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
   }
 });
 
-test("hygiene rules reject skipped/retried tests, worker-splitting test.use, and spawning pnpm", () => {
+test("hygiene rules reject skipped or focused e2e tests, worker-splitting test.use, and spawning pnpm", () => {
   const root = join(repoRoot, "apps", "web", "tests", "e2e");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.spec.ts");
@@ -386,7 +391,7 @@ test("hygiene rules reject skipped/retried tests, worker-splitting test.use, and
       list.push(d.labels[0]?.span.line ?? 0);
       byCode.set(d.code, list);
     }
-    assert.deepEqual(byCode.get("cubby(no-disabled-or-retried-tests)"), [7, 8]);
+    assert.deepEqual(byCode.get("eslint(no-restricted-properties)"), [7, 8]);
     assert.deepEqual(byCode.get("cubby(no-e2e-worker-scoped-use)"), [9]);
     assert.deepEqual(byCode.get("cubby(no-pnpm-in-tests)"), [11]);
   } finally {
@@ -394,7 +399,7 @@ test("hygiene rules reject skipped/retried tests, worker-splitting test.use, and
   }
 });
 
-test("the purchase agent may import only its two observability adapters", () => {
+test("the purchase agent may import only allowed modules and no ambient state", () => {
   const root = join(repoRoot, "apps/web/src/domains/purchase-agent/server");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   try {
@@ -406,13 +411,45 @@ test("the purchase agent may import only its two observability adapters", () => 
         'export { piTelemetry } from "~/server/observability/pi";',
         'export * from "~/server/observability/native-tracing";',
         'export * from "~/server/observability/worker-sentry";',
+        'export * from "./sub/../../x";',
+        'export * from "./sub/sibling";',
+        'export * from "cubby/agent-skills/../secrets.md?raw";',
+        "export const env = (ctx: { env: unknown }) => ctx.env;",
+        'export const loop = (ctx: { ["exports"]: unknown }) => ctx["exports"];',
+        "export const ambient = () => [process, globalThis, self];",
       ].join("\n"),
     );
-    const lines = runOxlint(fixture)
-      .filter(({ code }) => code === "cubby(purchase-agent-boundary)")
-      .map(({ labels }) => labels[0]?.span.line ?? 0)
-      .sort((left, right) => left - right);
-    assert.deepEqual(lines, [3, 4]);
+    const lines = (code: string) =>
+      runOxlint(fixture)
+        .filter((diagnostic) => diagnostic.code === code)
+        .map(({ labels }) => labels[0]?.span.line ?? 0)
+        .sort((left, right) => left - right);
+    assert.deepEqual(lines("eslint(no-restricted-imports)"), [3, 4, 5, 7]);
+    assert.deepEqual(lines("eslint(no-restricted-properties)"), [8, 9]);
+    assert.deepEqual(lines("eslint(no-restricted-globals)"), [10, 10, 10]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("index barrels and server core domain imports are rejected", () => {
+  const root = join(repoRoot, "apps/web/src/server/generic");
+  const directory = mkdtempSync(join(root, ".lint-fixture-"));
+  try {
+    const fixture = join(directory, "index.ts");
+    writeFileSync(
+      fixture,
+      [
+        'export { a } from "./a";',
+        'export * from "./b";',
+        'import type { Row } from "~/domains/product/server/repo/crud";',
+        "export type { Row };",
+      ].join("\n"),
+    );
+    const messages = runOxlint(fixture)
+      .filter(({ code }) => code === "cubby(domain-layers)")
+      .map(({ labels }) => labels[0]?.span.line ?? 0);
+    assert.deepEqual(messages, [1, 2, 3]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

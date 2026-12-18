@@ -268,9 +268,11 @@ export function moveColumn<TData extends RowData>(
     pins[landing] = moveIds(pins[landing]);
   } else if (target) {
     const order = table.getAllLeafColumns().map(({ id }) => id);
+    // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column order changes.
     table.setColumnOrder(moveIds(order));
   }
   if (sameRegion && region === "center") return;
+  // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column pinning changes.
   table.setColumnPinning({
     start: pins.start,
     end: withLockedEndLast(table, pins.end),
@@ -394,7 +396,9 @@ export function applyColumnLayout<TData extends RowData>(
       ],
       groupFor,
     );
+  // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column order changes.
   table.setColumnOrder(withLockedEndLast(table, order));
+  // oxlint-disable-next-line eslint/no-restricted-properties -- column-layout owns column pinning changes.
   table.setColumnPinning({
     start: pinned(start, startGroups),
     end: withLockedEndLast(

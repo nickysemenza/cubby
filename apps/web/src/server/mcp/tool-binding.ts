@@ -122,9 +122,11 @@ async function loadBinding(name: string): Promise<McpToolBindings[string]> {
           return [contractName, await load()] as const;
         }),
       ),
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
       import("~/contracts/mcp-tools"),
       actions.some((action) => "kernel" in action)
-        ? import("~/server/mcp/kernel-actions")
+        ? // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP tool sources compile on first use (#5075).
+          import("~/server/mcp/kernel-actions")
         : undefined,
     ]);
   const byName = new Map(contracts);

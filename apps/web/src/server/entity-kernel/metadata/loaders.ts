@@ -6,6 +6,7 @@ import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
 import { immutableMetadataSchema } from "./immutable-slice";
 
 type MetadataModule = { metadata: EntityMetadataSlice };
+// oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the metadata loader is a sanctioned per-entity lazy glob.
 const modules = import.meta.glob<MetadataModule>(
   "../../../../../../packages/schemas/src/generated/entity-metadata.*.gen.ts",
 );

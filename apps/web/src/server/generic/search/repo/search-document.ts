@@ -1205,7 +1205,7 @@ export async function getSearchDocumentEmbeddingText(
 
 // Bound as individual parameters, joined by a literal comma — never a JS
 // array interpolated directly into `IN (...)`, which drizzle would render as
-// a row constructor rather than a list (the `no-unsafe-sql-array-interpolation`
+// a row constructor rather than a list (the `cubby/sql-parameter-shape`
 // Oxlint rule guards this).
 const embeddableEntityKindsSql = sql.join(
   embeddableEntities.map((entityKind) => sql`${entityKind}`),

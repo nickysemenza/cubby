@@ -92,6 +92,7 @@ const createPoolRuntime = (
   connectionTimeoutMillis?: number,
   originStatementTimeoutMs?: number,
 ): DatabaseRuntime => {
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the request-scoped database runtime owns the Worker's pg Pool.
   const pool = new pg.Pool({
     connectionString,
     max,

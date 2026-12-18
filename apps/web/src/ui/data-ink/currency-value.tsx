@@ -71,6 +71,7 @@ export function CurrencyValue({
   const surface = useCellSurface();
   // `money` lets a page header set its amounts in mono. A table cell does the
   // same here so columns of money align by digit.
+  // oxlint-disable-next-line cubby/no-undefined-money-class -- CurrencyValue emits the class PageHeader's [&_.money] selector targets.
   const className = cn(
     "money tabular-nums",
     tone && moneyToneClass(value, polarity),

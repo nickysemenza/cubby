@@ -4,6 +4,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 
 const scaffoldGet = vi.hoisted(() => vi.fn());
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the generated kernel bindings have no seam; the stub scaffold returns fixture rows.
 vi.mock("~/server/generated/entity-kernel-runtime.gen", () => ({
   ENTITY_KERNEL_BINDINGS: {
     financialTransaction: {
@@ -12,6 +13,7 @@ vi.mock("~/server/generated/entity-kernel-runtime.gen", () => ({
     },
   },
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub contract passes fixture rows through unparsed.
 vi.mock("@cubby/schemas/entity-contracts/financialTransaction", () => ({
   financialTransactionRawOut: { parse: (row: unknown) => row },
 }));

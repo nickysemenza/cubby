@@ -9,4 +9,5 @@ export const liveColumnSql = (): SQL => isNull(sql.identifier("deletedAt"));
 
 /** Internal SQL-text composers pass an already quoted/declared alias, never member input. */
 export const liveAliasSqlText = (alias: string): string =>
+  // oxlint-disable-next-line cubby/no-raw-deleted-at-predicate -- the SQL-text liveness helper related() composes.
   `${alias}."deletedAt" IS NULL`;

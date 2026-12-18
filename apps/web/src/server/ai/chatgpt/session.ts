@@ -44,6 +44,7 @@ class RevocationNetworkError extends Error {
 
 const AUTH = "https://auth.openai.com";
 const TOKEN = `${AUTH}/api/accounts/oauth/token`;
+// oxlint-disable-next-line cubby/no-direct-ai-provider-url -- the ChatGPT session owns its provider endpoint.
 const API = "https://api.openai.com/v1";
 const verifyOpenAiIdToken = createOidcJwksVerifier(
   new URL(`${AUTH}/.well-known/jwks.json`),

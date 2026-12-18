@@ -13,6 +13,7 @@ let pending: Promise<ScaffoldsModule> | null = null;
 export async function loadKernelScaffoldLookup(): Promise<
   (entity: Entity) => EntityListScaffold | undefined
 > {
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keeps repositories off the kernel runtime's cross-repository graph.
   pending ??= import("./scaffolds").catch((error) => {
     pending = null;
     throw error;

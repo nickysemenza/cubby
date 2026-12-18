@@ -13,9 +13,11 @@ import {
 const attachFilesToEntities = vi.hoisted(() => vi.fn());
 const boundTransaction = vi.hoisted(() => vi.fn());
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the batch imports storage directly; the spy records each attachment without R2.
 vi.mock("~/domains/image/server/repo/image-storage", () => ({
   attachFilesToEntities,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub transaction keeps the batch off a database.
 vi.mock("~/server/db/helpers/core", () => ({ boundTransaction }));
 
 const product = testShortcode("product", "batch-target");

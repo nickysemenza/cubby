@@ -6,6 +6,7 @@ import { withIsolateActivity } from "~/server/observability/isolate-activity";
 import { runAgentTurn } from "./agent-turn-ask";
 
 const replay = vi.hoisted(() => ({ stored: false }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub toggles a stored answer to cover replay without a database.
 vi.mock("~/server/ai/direct-answer", () => ({
   withDirectAnswer: async (
     _db: unknown,

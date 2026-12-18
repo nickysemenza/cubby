@@ -155,6 +155,7 @@ const components = {
   },
   table: (props: ElementProps<"table">) => (
     <div className="mb-2 overflow-x-auto last:mb-0">
+      {/* oxlint-disable-next-line react/forbid-elements -- Markdown tables render authored prose, not records. */}
       <table className="w-full text-left text-xs" {...clean(props)} />
     </div>
   ),

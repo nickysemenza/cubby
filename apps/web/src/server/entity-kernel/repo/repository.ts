@@ -809,6 +809,7 @@ export function defineRepository<
     // Removal loads entity repositories; importing it while readers initialize
     // creates a repository -> removal -> image -> repository cycle.
     const { deleteByPolicy } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a static import creates a repository -> removal -> image -> repository cycle.
       await import("~/server/generic/removal/repo/dispositions");
     const result = await deleteByPolicy(ctx.db, {
       entity: removable,

@@ -53,6 +53,7 @@ function componentsFor(sourcePath: string) {
     ),
     table: (props: ElementProps<"table">) => (
       <div className="my-4 overflow-x-auto">
+        {/* oxlint-disable-next-line react/forbid-elements -- Markdown guide tables render authored prose, not records. */}
         <table
           className="w-full border-collapse text-left text-sm"
           {...clean(props)}

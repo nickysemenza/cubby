@@ -30,6 +30,7 @@ function Table({
       data-slot="table-container"
       className={cn("relative w-full overflow-x-auto", containerClassName)}
     >
+      {/* oxlint-disable-next-line react/forbid-elements -- the Table primitive owns the raw <table> element. */}
       <table
         data-slot="table"
         data-layout={layout}

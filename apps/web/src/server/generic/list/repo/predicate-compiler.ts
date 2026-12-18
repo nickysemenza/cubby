@@ -443,6 +443,7 @@ const anyOfPredicate = (
   values: ListFilterValues,
   input: DerivedFilterInput | undefined,
 ): SQL | undefined =>
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- list filters compile the user's bounded filter terms, not record sets.
   or(
     ...(
       optionalTextList.parse(values[descriptor.field ?? descriptor.columnId]) ??
@@ -451,6 +452,7 @@ const anyOfPredicate = (
       .map((term) => term.trim())
       .filter((term) => term !== "")
       .map((term) =>
+        // oxlint-disable-next-line cubby/sql-parameter-shape -- list filters compile the user's bounded filter terms, not record sets.
         or(
           ...members.map(({ key, source }) =>
             source === "field"
@@ -838,6 +840,7 @@ const rowSetPredicates = (
         ).find(([filter]) => filter === key)?.[1];
         const terms = expander ? listTermExpanders[expander](term) : [term];
         return condition(
+          // oxlint-disable-next-line cubby/sql-parameter-shape -- list filters compile the user's bounded filter terms, not record sets.
           or(...terms.map((candidate) => formatSearchTerm(column, candidate))),
         );
       }

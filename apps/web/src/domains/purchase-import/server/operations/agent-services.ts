@@ -98,7 +98,9 @@ async function loadMcpIngress() {
     { unauthorizedResponse },
     { handleMcpHttpRequest, serveMcpWithPrincipal },
   ] = await Promise.all([
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a Run's coordinator loads MCP only when a tool runs (#5075).
     import("~/server/mcp/auth"),
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a Run's coordinator loads MCP only when a tool runs (#5075).
     import("~/server/mcp/http-handler"),
   ]);
   return { unauthorizedResponse, handleMcpHttpRequest, serveMcpWithPrincipal };
@@ -572,6 +574,7 @@ export function runServicesFor(
           return (await loadMcpIngress()).unauthorizedResponse();
         const generation = stampedGeneration(body, auth.dispatchEventId);
         const { delegatedMcpPrincipal, delegatedRunHolds } =
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
           await import("~/server/http/authenticate");
         const ownsRun = scope
           ? service.ownsPrivatePurchaseRepair(auth, auth.actorUserId)
@@ -610,6 +613,7 @@ export function runServicesFor(
         const { handleMcpHttpRequest, serveMcpWithPrincipal } =
           await loadMcpIngress();
         const { createRequestContext, requireActor } =
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- MCP ingress loads only when a Run calls a tool (#5075).
           await import("~/server/http/request-context");
         return withRequestMemo(async () => {
           await memoizeInRequest(
@@ -671,6 +675,7 @@ export function runServicesFor(
             switch (purpose) {
               case "mail_import": {
                 const { claimMailImportWork } =
+                  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- each claim implementation loads only for the Run purpose that uses it.
                   await import("./mail-import-claim");
                 try {
                   return await claimMailImportWork(db, runId);
@@ -690,6 +695,7 @@ export function runServicesFor(
               }
               case "photo_inventory": {
                 const { claimPhotoInventoryWork } =
+                  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- each claim implementation loads only for the Run purpose that uses it.
                   await import("~/domains/photo-import/server/repo/run/photo-run");
                 return claimPhotoInventoryWork(db, runId);
               }
@@ -755,6 +761,7 @@ export function runServicesFor(
           db,
           { ...payload, kind: "stop_for_review", payload },
           async () => {
+            // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- review loads only when a Run stops or settles.
             const { stopRunForReview } = await import("./run-review");
             return stopRunForReview(db, {
               runId,
@@ -789,6 +796,7 @@ export function runServicesFor(
         receivedEventIds: new Set(parsed.receivedEventIds),
       };
       return withDatabase(async (db) => {
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- review loads only when a Run stops or settles.
         const { reconcileSettledRun } = await import("./run-review");
         return reconcileSettledRun(db, payload);
       });

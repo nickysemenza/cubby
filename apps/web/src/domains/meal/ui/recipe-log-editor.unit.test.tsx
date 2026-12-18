@@ -23,10 +23,6 @@ import { manualFoodTotals } from "~/lib/meal-food-nutrition";
 
 import { RecipeLogEditor } from "./recipe-log-editor";
 
-vi.mock("./use-meal-mutations", () => ({
-  useInvalidateMeals: () => vi.fn(),
-}));
-
 const recipeId = testShortcode("recipe", "RCP-2AAA");
 const mealId = testShortcode("meal", "MEL-2AAA");
 const first = testShortcode("ledgerParty", "PTY-2AAA");

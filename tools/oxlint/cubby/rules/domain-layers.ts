@@ -20,8 +20,14 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
  * schema or `db/helpers`; other platform code and `generic/*` never import a
  * domain's `service` or `operations`.
  *
+ * Server core (`entity-kernel/`, `generic/`, `mcp/`) imports no domain server
+ * code, types included; domain hooks invert through typed entity plugins.
+ *
  * Client: `ui/` imports none of `domains/<x>/ui/`, `entity/` or `integrations/`; `entity/` does not
  * import `domains/<x>/ui/`.
+ *
+ * Web source never re-exports from an `index.ts` barrel: importers name the
+ * owning module.
  *
  * Tests, fixtures, and live evals are exempt.
  */
@@ -43,6 +49,20 @@ const EXEMPT = /\.(?:test|spec)\.tsx?$|\.fixtures\.tsx?$|\.live-eval\.ts$/u;
 
 const ENTRY_PATH =
   /^apps\/web\/src\/server\/(?:http|mcp|worker|workflows|kernel\/modules\.ts$)(?:[./]|$)/u;
+
+const SERVER_CORE = /^apps\/web\/src\/server\/(?:entity-kernel|generic|mcp)\//u;
+/** Plugin registries that dispatch lazily into domains, then a shrink-only baseline of leaks. */
+const CORE_EXEMPT = new Set([
+  "apps/web/src/server/entity-kernel/plugins.ts",
+  "apps/web/src/server/entity-kernel/scaffolds.ts",
+  "apps/web/src/server/generic/data-quality/repo/sql.ts",
+  "apps/web/src/server/generic/data-quality/repo/stored-sql.ts",
+  "apps/web/src/server/generic/data-quality/repo/stored.ts",
+  "apps/web/src/server/generic/relatedness/repo/relationship-query.ts",
+  "apps/web/src/server/generic/relatedness/repo/traversal.ts",
+  "apps/web/src/server/mcp/purchase-agent-protocol.ts",
+]);
+const BARREL = /^apps\/web\/src\/(?:.+\/)?index\.tsx?$/u;
 
 const isRole = (value: string | undefined): value is Role =>
   value === "repo" || value === "service" || value === "operations";
@@ -104,6 +124,7 @@ type LayerMessage =
   | "serviceDb"
   | "platformUpward"
   | "serverRoute"
+  | "serverCoreDomain"
   | "uiUpward"
   | "entityUpward"
   | "domainServer"
@@ -114,6 +135,10 @@ export function violation(
   to: string,
   typeOnly: boolean,
 ): LayerMessage | undefined {
+  const coreDomain =
+    SERVER_CORE.test(from) && !CORE_EXEMPT.has(from) && DOMAIN_SERVER.test(to)
+      ? "serverCoreDomain"
+      : undefined;
   // Entry points compose services like operations, but stay importable
   // platform infrastructure (`workflows/runs/execution`, `http/request-context`).
   const fromRole: ReturnType<typeof roleOf> = ENTRY_PATH.test(from)
@@ -131,7 +156,7 @@ export function violation(
     if (fromRole?.role === "service" && isDbInternals(to)) return "serviceDb";
     if (AI_POLICY_PATH.test(from) && !AI_POLICY_PATH.test(to))
       return "policyImpure";
-    if (typeOnly) return;
+    if (typeOnly) return coreDomain;
     if (fromRole?.role === "service" && isDb(to) && !isDbFreshness(to))
       return "serviceDb";
     if (fromRole?.role === "repo" && isAi(to)) return "repoAi";
@@ -142,7 +167,7 @@ export function violation(
     if (fromRole?.area === "generic" && isDomainUpper(to))
       return "platformUpward";
     if (isDb(from) && toRole) return "upward";
-    return;
+    return coreDomain;
   }
   if (
     /^apps\/web\/src\/server\/wasm(?:-(?:media|html|telemetry))?(?:\.ts)?$/u.test(
@@ -185,6 +210,10 @@ export const domainLayersRule = defineRule({
         'Platform and generic code may not import a domain\'s service or operations ("{{source}}"); depend on its repo or invert the call.',
       serverRoute:
         'Server code may not import browser route or TSX module "{{source}}".',
+      serverCoreDomain:
+        'Server core (entity-kernel/, generic/, mcp/) may not import domain module "{{source}}". Invert this dependency through an entity plugin or domain adapter.',
+      barrel:
+        "Do not re-export from an index barrel; import the owning module directly.",
       uiUpward:
         'ui/ may not import "{{source}}": shared UI stays independent of entity, feature and query code.',
       entityUpward:
@@ -198,6 +227,7 @@ export const domainLayersRule = defineRule({
   create(context) {
     const filename = relative(repoRoot, context.filename).split("\\").join("/");
     const skip = !filename.startsWith(SRC) || EXEMPT.test(filename);
+    const barrel = BARREL.test(filename);
     const check = (
       node: ESTree.Node,
       sourceNode: ESTree.Node | null | undefined,
@@ -251,9 +281,12 @@ export const domainLayersRule = defineRule({
         check(node, node.source, typeOnly);
       },
       ExportNamedDeclaration(node) {
-        if (node.source) check(node, node.source, node.exportKind === "type");
+        if (!node.source) return;
+        if (barrel) context.report({ node, messageId: "barrel" });
+        check(node, node.source, node.exportKind === "type");
       },
       ExportAllDeclaration(node) {
+        if (barrel) context.report({ node, messageId: "barrel" });
         check(node, node.source, node.exportKind === "type");
       },
       ImportExpression(node) {

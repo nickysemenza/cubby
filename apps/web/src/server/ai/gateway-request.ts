@@ -135,6 +135,7 @@ function gatewayControlHeaders(
   return headers;
 }
 
+// oxlint-disable-next-line cubby/no-direct-ai-provider-url -- the gateway request helper owns the AI Gateway URL.
 const GATEWAY_REST_BASE = "https://gateway.ai.cloudflare.com/v1";
 
 /** A provider route on the gateway's REST endpoint. */

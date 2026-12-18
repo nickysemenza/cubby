@@ -54,6 +54,7 @@ export async function invalidateOperationTags(
         predicate(query) && !isShellBadgeKey(query.queryKey),
       type: "inactive",
     });
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
   await queryClient.invalidateQueries({ predicate });
 }
 
@@ -86,11 +87,13 @@ export async function rereadQueries(
   );
   const loaded = (query: Query) => predicate(query) && !firstLoads.has(query);
   await queryClient.cancelQueries({ predicate: loaded });
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
   await queryClient.invalidateQueries({ predicate: loaded });
   if (!firstLoads.size) return;
   await Promise.allSettled(
     [...firstLoads].flatMap((query) => (query.promise ? [query.promise] : [])),
   );
+  // oxlint-disable-next-line eslint/no-restricted-properties -- the operation cache implements invalidateOperationTags.
   await queryClient.invalidateQueries({
     predicate: (query) => firstLoads.has(query),
   });

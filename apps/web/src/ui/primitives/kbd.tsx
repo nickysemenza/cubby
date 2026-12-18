@@ -2,7 +2,7 @@ import { cn } from "cn"
 
 function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
-    // oxlint-disable-next-line cubby/no-raw-kbd -- Kbd primitive owns the raw <kbd> element.
+    // oxlint-disable-next-line react/forbid-elements -- Kbd primitive owns the raw <kbd> element.
     <kbd
       data-slot="kbd"
       className={cn(
@@ -16,7 +16,7 @@ function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
 
 function KbdGroup({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
-    // oxlint-disable-next-line cubby/no-raw-kbd -- KbdGroup primitive owns the raw <kbd> grouping element.
+    // oxlint-disable-next-line react/forbid-elements -- KbdGroup primitive owns the raw <kbd> grouping element.
     <kbd
       data-slot="kbd-group"
       className={cn("inline-flex items-center gap-1", className)}

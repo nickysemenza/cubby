@@ -14,11 +14,6 @@ import {
   parseCalendarRecord,
 } from "./calendar-search";
 
-vi.mock("./calendar-filter-specs", () => ({
-  calendarEntityFilterSpecs: () => [],
-  calendarFilterKey: (kind: string, key: string) => kind + "." + key,
-}));
-
 describe("Google Calendar search", () => {
   it("retains one-valued URL flags after TanStack parses them as numbers", () => {
     expect(
