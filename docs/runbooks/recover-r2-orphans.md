@@ -23,9 +23,9 @@ Recovery is a bucket listing, not a query:
    - `cubby/browser-run-screenshots/*` (tracked in `BrowserRunScreenshot`)
    - `vendors/*` (legacy vendor logos — active ones are tracked in `Image`;
      new vendor logos write under `cubby/images/*`)
-   - `order-mail-content/*`, `order-mail-attachment/*`,
-     `shipment-source-capture/*`, and `ai-input/*` (internal blobs kept outside
-     `cubby/` so they do not trigger R2 event notifications or AI Search)
+   - `order-mail-content/*`, `order-mail-attachment/*`, and
+     `shipment-source-capture/*` (internal blobs kept outside `cubby/` so they
+     do not trigger R2 event notifications or AI Search)
 
 The fastest existence check for one key is `curl -I $R2_PUBLIC_URL/<key>` — 200
 means the object is still there.
