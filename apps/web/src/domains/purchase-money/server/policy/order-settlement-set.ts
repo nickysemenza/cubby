@@ -210,13 +210,12 @@ const PAYMENT_QUALIFIER_RE =
 const DATE_TIME_QUALIFIER_RE =
   /(?<![a-z0-9])(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|utc|gmt|pt|pst|pdt|et|est|edt|ct|cst|cdt|mt|mst|mdt))?)(?![a-z0-9])/giu;
 const UNIT_KEYWORD_ID_RE =
-  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_–—-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.–—-]+))|[\s:#_–—-]+)(\d+(?:[\s–—-]+\d+)+|(?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*)\b/giu;
+  /\b(?:e-?ticket|ticket|tkt|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|invoice|inv|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt)\b(?:\s*(?:(?:#[\s:_–—-]*)|(?:(?:no\.?|num(?:ber)?|id|ref(?:erence)?)[\s:#_.–—-]+))|[\s:#_–—-]+)((?=[a-z0-9_-]*\d)[a-z0-9]+(?:[-_][a-z0-9]+)*)\b/giu;
 const PREFIXED_UNIT_CODE_RE =
   /(?<![a-z0-9_-])([a-z]{2,}(?:[-_][a-z0-9]+)*[-_][a-z0-9]*\d[a-z0-9]*|[a-z]{2,}\d{3,}[a-z0-9]*)(?![a-z0-9_-])/giu;
 const HASH_UNIT_ID_RE =
-  /(?:([a-z]+)[\s:_–—-]*)?#(\d+(?:[\s–—-]+\d+)+|(?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,})(?![a-z0-9_-])/giu;
-const LONG_NUMERIC_ID_RE =
-  /(?<![a-z0-9_#-])(\d+(?:[\s–—-]+\d+)+|\d{6,})(?![a-z0-9_#-])/gu;
+  /(?:([a-z]+)[\s:_–—-]*)?#((?=[a-z0-9_-]*\d)[a-z0-9][a-z0-9_-]{2,})(?![a-z0-9_-])/giu;
+const LONG_NUMERIC_ID_RE = /(?<![a-z0-9_#-])(\d{6,})(?![a-z0-9_#-])/gu;
 const LEADING_UNIT_PREFIX_RE =
   /^(?:e-?ticket|ticket|tkt|invoice|inv|passenger|pax|traveler|traveller|seat|baggage|bag|luggage|shipment|ship|parcel|package|pkg|tracking|trk|confirmation|confirm|conf|pnr|booking|reservation|res|flight|flt|leg|voucher|pass|reference|ref|order|ord|receipt|rcpt|number|num|no|id)(?:[\s\-–—_#:.]+|(?=\d))/iu;
 
@@ -250,6 +249,9 @@ export function extractNormalizedUnitIdentifiers(
     .replace(DATE_TIME_QUALIFIER_RE, " ")
     .trim();
   if (!sanitized || GENERIC_PAYMENT_LABEL_RE.test(sanitized)) return [];
+  // Fail closed when whitespace/delimiters split adjacent numeric groups:
+  // cannot safely distinguish space-formatted IDs from trailing numeric suffixes.
+  if (/\d[\s()[\]–—]+\d/u.test(sanitized)) return [];
 
   const identifiers = new Set<string>();
   const coveredSpans: Array<readonly [number, number]> = [];
@@ -259,22 +261,7 @@ export function extractNormalizedUnitIdentifiers(
     return coveredSpans.some(([s, e]) => start < e && end > s);
   };
   const addNormalized = (raw: string, match?: RegExpExecArray) => {
-    let normalized = raw;
-    if (/\s/u.test(raw) && /^\d+(?:[\s–—-]+\d+)+$/u.test(raw)) {
-      let value = raw.trim();
-      for (;;) {
-        const stripped = value.replace(/\s+20\d{2}$/u, "");
-        if (stripped === value) break;
-        const prefixDigits = stripped.replace(/\D/gu, "").length;
-        if (prefixDigits < 4 || (prefixDigits >= 7 && prefixDigits <= 9)) break;
-        value = stripped;
-      }
-      if (/\s/u.test(value) && value.replace(/\D/gu, "").length < 6) {
-        value = value.split(/\s+/u)[0] ?? value;
-      }
-      normalized = value;
-    }
-    const canonical = canonicalizeUnitIdentifier(normalized);
+    const canonical = canonicalizeUnitIdentifier(raw);
     if (!canonical) return;
     identifiers.add(canonical);
     if (match?.index !== undefined) {
