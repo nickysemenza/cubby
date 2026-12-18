@@ -5741,6 +5741,78 @@ describe("non-agent host service authority", () => {
       .where(eq(run.id, parseEntityId("run", first.runId)));
     expect((await start()).runId).not.toBe(first.runId);
   });
+  it("canonicalizes vendor account focus purchase shortcodes so reversed repeats join", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic seller",
+      website: "https://shop.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const firstOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-FOCUS-1",
+      date: "2026-09-01",
+    });
+    const secondOrder = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-FOCUS-2",
+      date: "2026-09-02",
+    });
+    const canonical = [
+      parseShortcodeFor("purchase", firstOrder.shortcode),
+      parseShortcodeFor("purchase", secondOrder.shortcode),
+    ].sort();
+    const reversed = [...canonical].reverse();
+    const queue = vi.fn(async (_event: { kind: string }) => {});
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({ send: queue }),
+    };
+    const start = (focusPurchaseShortcodes: typeof canonical) =>
+      withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          {
+            ...party,
+            shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+          },
+          {
+            vendorAccountShortcode: parseShortcodeFor(
+              "vendorAccount",
+              account.shortcode,
+            ),
+            mode: "investigate",
+            focusPurchaseShortcodes,
+          },
+        ),
+      );
+    const created = await start(reversed);
+    expect(created.created).toBe(true);
+    const [stored] = await db
+      .select({ input: run.input })
+      .from(run)
+      .where(eq(run.id, parseEntityId("run", created.runId)));
+    expect(stored?.input).toMatchObject({
+      focusPurchaseShortcodes: canonical,
+    });
+    await db
+      .update(purchase)
+      .set({ orderId: "SYN-FOCUS-1B" })
+      .where(eq(purchase.id, firstOrder.id));
+    expect(await start(canonical)).toEqual({ ...created, created: false });
+    expect(await start(reversed)).toEqual({ ...created, created: false });
+    expect(
+      queue.mock.calls.filter(([event]) => event?.kind === "run_step"),
+    ).toHaveLength(1);
+  });
   it("starts a browser-free public Product Run and shares its preview ledger across Runs", async () => {
     const { party, env, host: otherPurpose } = await services();
     const gtin = "00036000291452";
