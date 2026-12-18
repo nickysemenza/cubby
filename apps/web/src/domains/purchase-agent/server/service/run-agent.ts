@@ -1271,7 +1271,14 @@ export class PurchaseImportRunAgent
         (api, context) => this.toolGeneration(api, context),
         runId,
         readCode,
-        purpose === "purchase_repair" ? [] : undefined,
+        // Mail starts from the admitted original. Keep recovery and Run
+        // inspection available through tool_search without paying for every
+        // Run and playbook action on the first model request.
+        purpose === "mail_import"
+          ? ["purchase_import", "purchase_import_read", "shipments"]
+          : purpose === "purchase_repair"
+            ? []
+            : undefined,
         this.attachmentImages,
       ),
     );

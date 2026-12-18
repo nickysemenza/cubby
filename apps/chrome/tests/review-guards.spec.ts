@@ -239,6 +239,7 @@ test("a filtered history with only one detail control stays out of receipt captu
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "vendor_account",
       url: page,
+      initialObservation: { kind: "order_list", finalUrl: page },
     });
     expect(passiveClips(harness)).toHaveLength(0);
   } finally {

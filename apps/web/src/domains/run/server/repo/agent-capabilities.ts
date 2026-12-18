@@ -1,60 +1,9 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { AgentToolArguments } from "@cubby/schemas/import-run-agent";
-import type { CubbyMcpToolAction } from "@cubby/schemas/mcp-tools";
 import { z } from "zod";
 
+import { requiresMemberSession } from "~/contracts/mcp-member-controls";
 import { createAppError } from "~/server/errors/app-error";
-
-/** Originating these effects requires the member's own session. */
-const memberControls = new Set<string>([
-  "purchase_import.mail_search",
-  "ai_funding.reset_funding_refusal",
-  "shop_read.search_live_orders",
-  "shop_read.get_live_order",
-  "run.retry_step",
-  "run.queue_manual",
-  "run.hand_back_manual",
-  "purchase_import.discover_mail",
-  "purchase_import.crawl_mail_history",
-  "run.commit_prepared",
-  "purchase_import.promote_mail_discovery",
-  "purchase_import.controlled_mail_import",
-  "purchase_import.resume_controlled_mail_import",
-  "purchase_import.set_mail_import",
-  "purchase_import.email_import",
-  "purchase_import.email_reclassify",
-  "purchase_import.email_preview_rerun",
-  "machinery.decide",
-  "machinery.decide_cluster",
-  "purchase_import.email_purchase_decide",
-  "field_authority.apply",
-  "run.choose_existing",
-  "run.approve_groups",
-  "run.commit_group",
-  "run.save_groups",
-  "run.resolve_concern",
-  "run.reject_candidate",
-  "run.discard_group",
-  "activity.delete_unused",
-  "image.cull_pending_images",
-  "maintenance.prune_orphaned_clients",
-  "nutrition.delete_cookbook",
-  "nutrition.remove_food",
-  "nutrition.remove_recipe",
-  "maintenance.run",
-  "maintenance.do_sql_write",
-  "maintenance_read.do_sql_read",
-  "image.create_file_upload",
-  "run.browser",
-  "run_read.browser_page",
-  "image.retry",
-  "imports.fetch_logo",
-  "nutrition.import_from_url",
-  "nutrition_read.scrape_url",
-  "entity.delete",
-  "entity.bulk_discard",
-  "product_enrichment.discard",
-] satisfies CubbyMcpToolAction[]);
 
 export function requireMemberControl(actor: ActorContext) {
   if (actor.agentId?.startsWith("pi:")) throw memberControlRequired();
@@ -71,7 +20,7 @@ const disposesOriginal = z.object({ kind: z.literal("unrelated") });
 
 export function assertPiControl(action: string, args: AgentToolArguments) {
   if (
-    memberControls.has(action) ||
+    requiresMemberSession(action) ||
     (action === "purchase_import.mail_resolve" &&
       disposesOriginal.safeParse(args.disposition).success) ||
     (action === "entity.merge" && args.entity === "ingredient") ||

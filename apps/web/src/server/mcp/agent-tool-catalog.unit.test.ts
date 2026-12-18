@@ -2,8 +2,10 @@ import {
   CUBBY_MCP_MUTATION_ACTIONS,
   CUBBY_MCP_SCRIPT_READS,
 } from "@cubby/schemas/mcp-tools";
+import { shipmentEvidence } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
+import { workflowForRun } from "~/domains/purchase-agent/server/service/import-run-workflows";
 import { scriptActionDisposition } from "~/domains/purchase-agent/server/service/tool-protocol";
 
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
@@ -26,15 +28,67 @@ describe("agent tool catalog", () => {
     expect([...CUBBY_MCP_SCRIPT_READS].sort()).toEqual(reads.sort());
   });
 
-  it.each([undefined, "mail_import", "photo_inventory"] as const)(
-    "serves the compiled %s catalog with the same names, order, descriptions and schemas",
-    (purpose) => {
-      const reachable = purpose && new Set(compiled.purposes[purpose]);
-      expect(purchaseAgentToolCatalog(purpose)).toEqual(
-        compiled.tools.filter((tool) => !reachable || reachable.has(tool.name)),
-      );
-    },
-  );
+  it("offers only reachable actions in both calls and describe, without changing member tools", () => {
+    expect(purchaseAgentToolCatalog()).toEqual(compiled.tools);
+    const actions = (
+      name: string,
+      purpose?: "mail_import" | "photo_inventory",
+    ) => {
+      const tool = purchaseAgentToolCatalog(purpose).find(
+        (t) => t.name === name,
+      )!;
+      const properties = tool.inputSchema.properties as {
+        action: { enum: string[] };
+        input: { properties: { actions: { items: { enum: string[] } } } };
+      };
+      const offered = properties.input.properties.actions.items.enum;
+      expect(properties.action.enum).toEqual([...offered, "describe"]);
+      return [...offered].sort();
+    };
+    expect(actions("purchase_import")).toContain("mail_search");
+    expect(actions("purchase_import", "mail_import")).toEqual([
+      "commit",
+      "mail_resolve",
+      "prepare",
+    ]);
+    expect(actions("shipments", "mail_import")).toEqual(["record"]);
+    expect(actions("run", "photo_inventory")).toEqual([
+      "lifecycle",
+      "propose_groups",
+    ]);
+    expect(actions("run", "mail_import")).toEqual(["lifecycle"]);
+    for (const purpose of ["mail_import", "photo_inventory"] as const) {
+      expect(actions("run_read", purpose)).not.toContain("repair_context");
+      expect(actions("run_read", purpose)).not.toContain("browser_page");
+      for (const tool of purchaseAgentToolCatalog(purpose)) {
+        expect(tool.description).not.toMatch(
+          /^- (mail_search|classify_mail|commit_group|repair_products|repair_context|browser_page):/m,
+        );
+      }
+    }
+  });
+
+  it("keeps hosted instructions consistent with member-only actions", () => {
+    const mail = workflowForRun("mail_import", "RUN-TEST").instructions;
+    expect(mail).not.toContain("mail_search");
+    expect(mail).toContain("known.siblings[].mailRead");
+    const packet = mail
+      .split("Here is one packet")[1]
+      ?.split("```json")[1]
+      ?.split("```")[0];
+    expect(
+      shipmentEvidence.parse(JSON.parse(packet ?? "null")).observations,
+    ).toHaveLength(1);
+    expect(mail).not.toContain("escalate_import_work");
+    expect(
+      workflowForRun("mail_import", "RUN-TEST", { escalation: true })
+        .instructions,
+    ).toContain("escalate_import_work");
+    const photo = workflowForRun("photo_inventory", "RUN-TEST").instructions;
+    expect(photo).toContain("run.propose_groups");
+    expect(photo).toContain("RUN-TEST");
+    expect(photo).not.toContain("commit_group");
+  });
 
   it("publishes only private context and catalog matches to a repair Run and its scripts", () => {
     const tools = purchaseAgentToolCatalog("purchase_repair");

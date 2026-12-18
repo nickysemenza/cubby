@@ -101,6 +101,14 @@ export async function inspectBundle(
   return wasm.inspect_page_bundle(bundle) as PageInspection;
 }
 
+/** An unresolved set of order IDs can start account review. It cannot
+ * establish an individual receipt, even when the page prints a total. */
+export function reviewKind(inspection: PageInspection): PageKind {
+  return inspection.kind === "order" && inspection.conflictingOrderIds
+    ? "order_list"
+    : inspection.kind;
+}
+
 /** Whether `inspection` shows exactly the order `expected` and no other. */
 export function showsOrder(inspection: PageInspection, expected: string) {
   return (

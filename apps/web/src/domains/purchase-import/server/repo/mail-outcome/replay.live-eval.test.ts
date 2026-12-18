@@ -1321,9 +1321,13 @@ describe("isolated Mail coordinator replay", () => {
                     )
                     .slice(-DIAGNOSTIC_LOGS)
                     .map((log) => log.message.slice(0, DIAGNOSTIC_CHARS));
-                  const peer = await harness
+                  // Consume the response before another workerd request.
+                  // A missing usage summary must not erase the tool trace.
+                  const peerUsage = await harness
                     .getWorker("cubby-test-model")
-                    .fetch("https://model.test/usage");
+                    .fetch("https://model.test/usage")
+                    .then((response) => response.text())
+                    .catch(() => null);
                   const { toolParts, conversation } = await transcriptTools(
                     harness,
                     runId,
@@ -1468,6 +1472,37 @@ describe("isolated Mail coordinator replay", () => {
                     `tool usage: ${JSON.stringify(toolUsage)}`,
                     ...(!inputUrl
                       ? [
+                          // Report fixture positions only. Consecutive reads may
+                          // be sibling checks, pagination or duplicate work.
+                          `mail access: ${JSON.stringify(
+                            toolParts.flatMap(({ input }) => {
+                              const call = z
+                                .object({
+                                  action: z.enum(["mail_read", "mail_resolve"]),
+                                  input: z.object({
+                                    messageId: z.string(),
+                                    byteOffset: z.number().optional(),
+                                    attachmentId: z.string().optional(),
+                                  }),
+                                })
+                                .safeParse(input);
+                              if (!call.success) return [];
+                              const { action, input: ref } = call.data;
+                              const position = sources.findIndex(
+                                (_, n) =>
+                                  ref.messageId ===
+                                  `synthetic-replay-${index}-${n}`,
+                              );
+                              return [
+                                {
+                                  action,
+                                  source: position < 0 ? null : position + 1,
+                                  offset: ref.byteOffset ?? 0,
+                                  attachment: !!ref.attachmentId,
+                                },
+                              ];
+                            }),
+                          )}`,
                           `tool sequence: ${JSON.stringify(
                             toolParts.map((part) => {
                               const action = z
@@ -1483,7 +1518,9 @@ describe("isolated Mail coordinator replay", () => {
                         ]
                       : []),
                     `request context: ${JSON.stringify(conversation.messages.flatMap((message) => message.metadata?.contextBreakdown?.calls ?? []))}`,
-                    `peer usage: ${await peer.text()}`,
+                    peerUsage === null
+                      ? "peer usage unavailable"
+                      : `peer usage: ${peerUsage}`,
                     `code usage: ${JSON.stringify({ calls: calls.length, errors: calls.filter((part) => part.state === "output-error").length, failures: calls.filter((part) => part.state === "output-error").map((part) => part.errorText?.slice(0, DIAGNOSTIC_CHARS)) })}`,
                   ];
                 };

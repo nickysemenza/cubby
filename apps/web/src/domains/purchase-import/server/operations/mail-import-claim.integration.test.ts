@@ -234,6 +234,70 @@ describe("Mail import claim", () => {
     ]);
   });
 
+  it("carries complete sibling reads only from the frozen roster without changing the current claim", async () => {
+    const { party, retain } = await world();
+    const at = Date.UTC(2026, 0, 15);
+    const batch = await Promise.all(
+      ["one", "two", "three", "outside"].map((id, index) =>
+        retain(
+          id,
+          "Synthetic dispatch",
+          "Delivery update " + id,
+          sender,
+          null,
+          new Date(at + index * 60000),
+        ),
+      ),
+    );
+    const { owner } = await admit(party, batch.slice(0, 3));
+    const claim = await claimMailImportWork(ctx.db, owner.id);
+    if (claim.kind !== "email") throw new Error("Expected an Email");
+    const current = claim.email.messageId;
+    expect(claim.read?.content.bodyText).toBe("Delivery update " + current);
+    const sibling = (messageId: string) =>
+      claim.known?.siblings?.find(
+        (row) => row.mailRead?.messageId === messageId,
+      );
+    const outside = sibling("outside");
+    expect(outside).toBeDefined();
+    expect(outside).not.toHaveProperty("evidence");
+    for (const item of batch
+      .slice(0, 3)
+      .filter((item) => item.messageId !== current)) {
+      expect(sibling(item.messageId)).toMatchObject({
+        evidence: {
+          checksum: item.rawChecksum,
+          content: { bodyText: "Delivery update " + item.messageId },
+        },
+      });
+    }
+  });
+
+  it("keeps large siblings available on demand without embedding partial text", async () => {
+    const { party, retain } = await world();
+    const batch = await Promise.all(
+      ["one", "two"].map((id, index) =>
+        retain(
+          id,
+          "Synthetic dispatch",
+          "Delivery update " + id + "界".repeat(1600),
+          sender,
+          null,
+          new Date(Date.UTC(2026, 0, 15, index)),
+        ),
+      ),
+    );
+    const { owner, pi } = await admit(party, batch);
+    const claim = await claimMailImportWork(ctx.db, owner.id);
+    if (claim.kind !== "email") throw new Error("Expected an Email");
+    const lead = claim.known?.siblings?.[0];
+    if (!lead?.mailRead) throw new Error("Expected a readable lead");
+    expect(lead).not.toHaveProperty("evidence");
+    expect(
+      (await readMail(ctx.db, lead.mailRead, pi)).content.bodyText,
+    ).toContain("界".repeat(1600));
+  });
+
   it("offers a nearby retained confirmation without order keys as read-only evidence ahead of later mail", async () => {
     const { party, retain } = await world();
     const notice = await retain("notice", "Delivered", "Synthetic show");

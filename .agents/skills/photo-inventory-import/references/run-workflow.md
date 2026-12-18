@@ -38,8 +38,8 @@ grouping, ownership, and location rules.
 3. Cover every pending image once with `run.propose_groups` (`resultDetail: "compact"`).
    In external sessions include `_runExecution: { run: "{{runId}}", operationId }`
    and structured `review` decisions. Read `run_read.proposals` (`resultDetail: "compact"`)
-   for conflicts and uncovered photos; use `run.commit_group` only when direct
-   commit was requested.
+   for conflicts and uncovered photos. Hosted Runs stop at proposals. Only a
+   direct member session can commit a group on request.
 4. Account for every pending photo. Read back saved proposals or committed
    groups. If the hosted Run cannot proceed, call `stop_import_run_for_review`
    with the exact open question.

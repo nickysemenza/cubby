@@ -1183,6 +1183,57 @@ async function claimedRead(
   }
 }
 
+// Pi resets its context at each Email handoff. Carry only complete small
+// reads from the same frozen roster. A lead stays a lead, never a claim.
+async function withSiblingEvidence(
+  db: Database,
+  actor: ActorContext,
+  known: KnownForEmail | null,
+  roster: readonly MailRunSource[],
+) {
+  // An indexed order already gives Pi a direct lookup. Avoid prefetching
+  // other notices on that path.
+  if (!known?.siblings?.length || known.orderIds.length || roster.length < 2)
+    return known;
+  const siblings = [];
+  let remaining = 2;
+  for (const lead of known.siblings) {
+    const ref = lead.mailRead;
+    const source =
+      ref &&
+      remaining &&
+      roster.find(
+        ({ email, owned, unchanged }) =>
+          owned &&
+          unchanged &&
+          email.mailboxId === ref.mailboxId &&
+          email.messageId === ref.messageId &&
+          email.shortcode === lead.id,
+      );
+    if (source && ref) {
+      remaining--;
+      const { read } = await claimedRead(db, ref, actor);
+      if (
+        read?.checksum === source.checksum &&
+        read.id === lead.id &&
+        completeMailClaim.safeParse({ read }).success
+      ) {
+        const evidence = {
+          sender: read.sender,
+          checksum: read.checksum,
+          content: read.content,
+        };
+        if (new TextEncoder().encode(JSON.stringify(evidence)).length <= 4096) {
+          siblings.push({ ...lead, evidence });
+          continue;
+        }
+      }
+    }
+    siblings.push(lead);
+  }
+  return { ...known, siblings };
+}
+
 export async function claimMailImportWork(db: Database, runId: string) {
   const id = runEntityId.parse(runId);
   const [current] = await getDb(db)
@@ -1200,9 +1251,8 @@ export async function claimMailImportWork(db: Database, runId: string) {
   const actor = buildActorContext(current.actorUserId, "system", {
     runId: id,
   });
-  const pending = (await readMailRunSources(getDb(db), id)).filter(
-    researchingMailSource,
-  );
+  const roster = await readMailRunSources(getDb(db), id);
+  const pending = roster.filter(researchingMailSource);
   for (const [index, source] of pending.entries()) {
     const ruled = await settleByRule(
       db,
@@ -1254,7 +1304,9 @@ export async function claimMailImportWork(db: Database, runId: string) {
         receivedAt: email.receivedAt?.toISOString() ?? null,
       },
       ...original,
-      known: ruled.known,
+      known: original.read
+        ? await withSiblingEvidence(db, actor, known, roster)
+        : known,
     };
   }
   return { kind: "none" as const };

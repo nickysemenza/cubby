@@ -68,7 +68,7 @@ import {
   safeOrderDetailUrl,
   verificationDestination,
 } from "./deny-list.ts";
-import { inspectBundle, showsOrder, orderKey } from "./inspect.ts";
+import { inspectBundle, showsOrder, orderKey, reviewKind } from "./inspect.ts";
 import { stageEachImage } from "./media-upload.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -1686,6 +1686,42 @@ function reportGuardedAgentFailure(
   );
 }
 
+/** A seeded tab and a subsequent Chrome read must agree about which
+ * order the page can prove, including when no detail links are usable. */
+async function observationContent(
+  bundle: PageBundle,
+  postState: Awaited<ReturnType<typeof readState>>,
+  safeUrl: string,
+) {
+  const inspection = await inspectBundle(bundle);
+  const kind = reviewKind(inspection);
+  const fullText = bundle.compactText ?? "";
+  const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
+  const denied = deniedDomains(postState.config?.config);
+  const links = agentLinksFromBundle(bundle, denied);
+  const visibleOrders = pairVisibleOrderLinks(
+    inspection,
+    links,
+    postState,
+    safeUrl,
+    denied,
+  );
+  return {
+    kind,
+    headings: (bundle.headings ?? []).slice(0, 30),
+    text: fullText.slice(0, 24_000),
+    tables: (bundle.tables ?? []).slice(0, 12),
+    identifiers: bundle.identifiers ?? {},
+    ...(jsonLdSummary ? { jsonLdSummary } : {}),
+    ...(bundle.labelEvidenceComplete
+      ? { labelEvidenceComplete: true as const }
+      : {}),
+    links,
+    ...(visibleOrders.length ? { visibleOrders } : {}),
+    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
+  };
+}
+
 function pairVisibleOrderLinks(
   inspection: Awaited<ReturnType<typeof inspectBundle>>,
   links: ReturnType<typeof agentLinksFromBundle>,
@@ -2031,21 +2067,7 @@ async function observeAgentPage(
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
 
     const postState = await readState();
-    const inspection = await inspectBundle(bundle);
-    const fullText = bundle.compactText ?? "";
-    const jsonLdSummary = browserJsonLdSummary(
-      bundle.jsonLd,
-      inspection.kind === "order",
-    );
-    const denied = deniedDomains(postState.config?.config);
-    const links = agentLinksFromBundle(bundle, denied);
-    const visibleOrders = pairVisibleOrderLinks(
-      inspection,
-      links,
-      postState,
-      bundle.pageUrl,
-      denied,
-    );
+    const page = await observationContent(bundle, postState, bundle.pageUrl);
     const incomplete =
       bundle.readiness && !bundle.readiness.ready
         ? {
@@ -2075,23 +2097,11 @@ async function observeAgentPage(
           finalUrl: bundle.pageUrl,
           origin: new URL(bundle.pageUrl).origin,
           title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
-          kind: inspection.kind,
-          headings: (bundle.headings ?? []).slice(0, 30),
-          text: fullText.slice(0, 24_000),
-          tables: (bundle.tables ?? []).slice(0, 12),
-          identifiers: bundle.identifiers ?? {},
-          ...(jsonLdSummary ? { jsonLdSummary } : {}),
-          ...(bundle.labelEvidenceComplete
-            ? { labelEvidenceComplete: true as const }
-            : {}),
-          links,
+          ...page,
           images,
-          ...(visibleOrders.length ? { visibleOrders } : {}),
           ...(incomplete ? { incomplete } : {}),
           challenge: { detected: false },
-          truncated:
-            Boolean(command.sectionHint) ||
-            fullText.length >= BUNDLE_TEXT_LIMIT,
+          truncated: Boolean(command.sectionHint) || page.truncated,
           observedAt: new Date().toISOString(),
         },
       },
@@ -2118,7 +2128,7 @@ async function observeAgentPage(
         command,
         initiatingGrantId,
         bundle.pageUrl,
-        links,
+        page.links,
       );
     return ok;
   } catch (error) {
@@ -2250,40 +2260,14 @@ export async function buildSeedObservationForTab(
   ) {
     return null;
   }
-  const inspection = await inspectBundle(bundle);
-  const fullText = bundle.compactText ?? "";
-  const jsonLdSummary = browserJsonLdSummary(
-    bundle.jsonLd,
-    inspection.kind === "order",
-  );
-  const denied = deniedDomains(postState.config?.config);
-  const links = agentLinksFromBundle(bundle, denied);
-  const visibleOrders = pairVisibleOrderLinks(
-    inspection,
-    links,
-    postState,
-    safeUrl,
-    denied,
-  );
   return {
     url: safeUrl,
     finalUrl: safeUrl,
     origin: new URL(safeUrl).origin,
     title: (bundle.title || tab.title || "").slice(0, 400),
-    kind: inspection.kind,
-    headings: (bundle.headings ?? []).slice(0, 30),
-    text: fullText.slice(0, 24_000),
-    tables: (bundle.tables ?? []).slice(0, 12),
-    identifiers: bundle.identifiers ?? {},
-    ...(jsonLdSummary ? { jsonLdSummary } : {}),
-    ...(bundle.labelEvidenceComplete
-      ? { labelEvidenceComplete: true as const }
-      : {}),
-    links,
+    ...(await observationContent(bundle, postState, safeUrl)),
     images,
-    ...(visibleOrders.length ? { visibleOrders } : {}),
     challenge: { detected: false },
-    truncated: fullText.length >= BUNDLE_TEXT_LIMIT,
     observedAt: new Date().toISOString(),
   };
 }
