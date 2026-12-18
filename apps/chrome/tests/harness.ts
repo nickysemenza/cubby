@@ -133,9 +133,10 @@ export async function launch(
         worker,
         `
         chrome.runtime.connectNative = () => {
+          globalThis.probeConnections = (globalThis.probeConnections ?? 0) + 1;
           let respond;
           return {
-            onDisconnect: {addListener() {}},
+            onDisconnect: {addListener(fn) { globalThis.disconnectProbe = fn; }},
             onMessage: {addListener(receive) {
               globalThis.inspectChecks = () => new Promise(resolve => {
                 respond = resolve;

@@ -602,7 +602,56 @@ const handoffOrder = {
     { ...syntheticInquiry, receivedAt: "2026-09-20T18:05:00Z" },
   ],
 };
+const marketingNotice = {
+  ...syntheticInquiry,
+  subject: "Synthetic Garden Shop: deals this week",
+  bodyText:
+    "Explore our spring collection and save 15% on a future purchase. Offer ends Friday.",
+  baseline: { kind: "unrelated", reason: "No transaction." },
+};
+const accountNotice = {
+  ...marketingNotice,
+  subject: "Synthetic Garden Shop: your settings",
+  bodyText:
+    "Email alerts were turned on for your account. You can manage notifications in Settings.",
+};
+
+async function checkDismissal(
+  db: ReturnType<typeof getDb>,
+  subject: string | null | undefined,
+  status: string,
+  original: string,
+) {
+  if (
+    inputUrl ||
+    status !== "completed" ||
+    (subject !== marketingNotice.subject && subject !== accountNotice.subject)
+  )
+    return;
+  const retained = await db
+    .select({
+      original: emailTable.orderMailId,
+      cleared: emailTable.contentClearedAt,
+      classification: emailTable.classification,
+    })
+    .from(emailTable)
+    .where(notDeleted(emailTable));
+  expect(retained).toEqual([
+    { original, cleared: null, classification: "related" },
+  ]);
+  for (const table of [purchase, expense, shipment] as const)
+    expect(await db.select({ id: table.id }).from(table).limit(1)).toHaveLength(
+      0,
+    );
+}
+
 const scenarioLabels = new Map([
+  [marketingNotice.subject, " non-actionable promotion"],
+  [accountNotice.subject, " non-actionable account notice"],
+  [
+    "Synthetic ambiguous notice",
+    " non-actionable control (ambiguous purchase)",
+  ],
   [handoffOrder.subject, " deferred handoff"],
   [parcelCase.subject, " parcel lifecycle"],
   [citedOrder.subject, " cited order"],
@@ -638,6 +687,13 @@ const synthetic = [
     ? [hostedReceipt, catalogOrder, variantOrder, basketOrder]
     : []),
   ...(scripted ? [deferredOrder, handoffOrder] : []),
+  ...(subscription
+    ? [
+        marketingNotice,
+        accountNotice,
+        { ...syntheticInquiry, subject: "Synthetic ambiguous notice" },
+      ]
+    : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -1046,6 +1102,12 @@ describe("isolated Mail coordinator replay", () => {
                           ?.mailOutcome.judgment ?? null)
                       : null;
                   }),
+                );
+                await checkDismissal(
+                  getDb(ctx.db),
+                  sample.subject,
+                  status,
+                  mails[0]!.id,
                 );
                 if (
                   !inputUrl &&

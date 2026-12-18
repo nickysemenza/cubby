@@ -70,7 +70,12 @@ const entityFilterOptionsInput = filterOptionRequest.extend({
  * behind `include`, since the picker label needs them to tell near-dup tags
  * apart).
  */
-export const tagFilterEntity = z.enum(["recipe", "product", "location"]);
+export const tagFilterEntity = z.enum([
+  "recipe",
+  "product",
+  "location",
+  "wishlistItem",
+]);
 const tagsFilterOptionsInput = filterOptionRequest.extend({
   source: z.literal("tags"),
   entity: tagFilterEntity,

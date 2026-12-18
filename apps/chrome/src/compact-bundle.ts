@@ -116,7 +116,15 @@ type BundleReadiness = {
 export type BundleReadMode = "probe" | "context" | "evidence";
 
 /** Local inspection only. Never retain discarded URLs or labels. */
+type OrderReferenceCounts = {
+  printed: number;
+  selected: number;
+  otherOrigin: number;
+  changedQuery: number;
+  excluded: number;
+};
 export type NavigationDiagnostics = {
+  orderReferences?: OrderReferenceCounts;
   anchors: number;
   hidden: number;
   action: number;
@@ -892,6 +900,36 @@ export function compactPageBundle(limits: {
         selected: 0,
       }
     : undefined;
+  // Diagnostics only. Compare the final compact text with the original
+  // destinations in this document. Never return a rejected link or its ID.
+  const dispositions = counts
+    ? new Map<Element, Exclude<keyof OrderReferenceCounts, "printed">>()
+    : undefined;
+  const countOrderReferences = (text: string) => {
+    if (!counts || !dispositions) return;
+    const ids = new Set(labeledOrderIds(text).map((id) => id.toUpperCase()));
+    if (!ids.size) return;
+    const refs = {
+      printed: ids.size,
+      selected: 0,
+      otherOrigin: 0,
+      changedQuery: 0,
+      excluded: 0,
+    };
+    for (const [anchor, reason] of dispositions) {
+      const raw = anchor.getAttribute("href");
+      if (!raw || raw.length > 2000) continue;
+      const url = URL.parse(raw, document.baseURI);
+      if (url?.protocol !== "https:" || url.username || url.password) continue;
+      const matches = (value: string) => ids.has(value.toUpperCase());
+      if (
+        url.pathname.split("/").some(matches) ||
+        [...url.searchParams.values()].some(matches)
+      )
+        refs[reason]++;
+    }
+    counts.orderReferences = refs;
+  };
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -949,9 +987,19 @@ export function compactPageBundle(limits: {
         links.size >= 50 &&
         !room &&
         (pages.size >= 10 || (!next && !anchor.search))
-      )
+      ) {
+        if (dispositions && navigationVisible(anchor))
+          dispositions.set(anchor, "excluded");
         continue;
+      }
       const candidate = navigationCandidate(anchor);
+      if (dispositions && candidate !== "hidden")
+        dispositions.set(
+          anchor,
+          candidate === "otherOrigin" || candidate === "changedQuery"
+            ? candidate
+            : "excluded",
+        );
       if (typeof candidate === "string") {
         if (counts && candidate !== "unranked") counts[candidate]++;
         continue;
@@ -1003,7 +1051,11 @@ export function compactPageBundle(limits: {
       0,
       50,
     );
-    for (const link of ranked) selectedAnchors.set(sources.get(link)!, link);
+    for (const link of ranked) {
+      const anchor = sources.get(link)!;
+      selectedAnchors.set(anchor, link);
+      dispositions?.set(anchor, "selected");
+    }
     if (counts) {
       counts.selected = ranked.length;
       counts.unranked =
@@ -3355,6 +3407,7 @@ export function compactPageBundle(limits: {
 
   const links = mode === "evidence" ? readLinks() : [];
   const compactText = wantText ? readText() : "";
+  if (counts) countOrderReferences(compactText);
   for (const link of links) {
     if (
       link.textOffset !== undefined &&

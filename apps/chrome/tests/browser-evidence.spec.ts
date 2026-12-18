@@ -1904,6 +1904,30 @@ const inspectChecks = (harness: Awaited<ReturnType<typeof launch>>) =>
     ).inspectChecks(),
   );
 
+test("the config alarm reconnects a disconnected local host once", async () => {
+  const harness = await launch("consented", { nativeProbe: true });
+  try {
+    await connect(harness);
+    const connections = () =>
+      harness.worker.evaluate(
+        () =>
+          (globalThis as typeof globalThis & { probeConnections: number })
+            .probeConnections,
+      );
+    await expect.poll(connections).toBe(1);
+    await harness.worker.evaluate(() => {
+      (
+        globalThis as typeof globalThis & { disconnectProbe: () => void }
+      ).disconnectProbe();
+    });
+    await fireAlarm(harness, "cubby-config");
+    await expect.poll(connections, { timeout: 3000 }).toBe(2);
+    expect(await inspectChecks(harness)).toMatchObject({ ok: true });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("local check diagnostics explain the current grant without leaking parcel details", async () => {
   const harness = await launch("consented", { nativeProbe: true });
   try {

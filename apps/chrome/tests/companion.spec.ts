@@ -467,6 +467,14 @@ test("an unseen product attaches to a Project with a note and an order list laun
     // Visiting a store order list offers direct Pi vendor_account investigation.
     const listPage = await visit(harness, LIST_URL);
     await popupFor(options, listPage);
+    await options.locator("#settings > summary").click();
+    await options
+      .getByRole("button", { name: "Enable checks for this account" })
+      .click();
+    await expect(options.locator("#order-history-message")).toContainText(
+      "You can still use Ask Pi",
+    );
+    expect(harness.mock.investigations).toHaveLength(0);
     await options
       .getByRole("button", {
         name: "Review order history",
@@ -505,6 +513,9 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
     await expect(save).toBeEnabled();
     await options.getByLabel("Jamie").check();
     await options.getByLabel("Variant or note").fill("Sage green, medium");
+    await options
+      .getByLabel("Tags (comma-separated)")
+      .fill("outerwear, gift idea");
     await save.click();
     await expect(options.locator("#clip-result")).toContainText(
       "Saved product",
@@ -517,6 +528,7 @@ test("an unseen product saves to a chosen member wishlist with a note", async ()
       destination: "product",
       wishlistPartyId: "LPY-SYN3",
       wishlistNote: "Sage green, medium",
+      wishlistTags: ["outerwear", "gift idea"],
       canonicalUrl: PRODUCT_URL,
     });
   } finally {

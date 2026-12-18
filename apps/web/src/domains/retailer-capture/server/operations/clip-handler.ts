@@ -226,6 +226,7 @@ export type ClipPorts = {
     productShortcode: string;
     partyShortcode: string;
     note?: string;
+    tags?: readonly string[];
   }): Promise<{ shortcode: string; partyName: string }>;
   reviewProductLabel?(
     shortcode: string,
@@ -1656,6 +1657,7 @@ async function maybeSaveClipToWishlist(
     productShortcode,
     partyShortcode: input.wishlistPartyId,
     ...(input.wishlistNote ? { note: input.wishlistNote } : {}),
+    ...(input.wishlistTags?.length ? { tags: input.wishlistTags } : {}),
   });
   return `Saved to ${saved.partyName} wishlist`;
 }
