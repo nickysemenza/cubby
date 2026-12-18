@@ -694,7 +694,9 @@ function workRelation(
   // Inlining repeats those correlated reads for each routing predicate,
   // even before gap admission. Compute them once per admitted candidate.
   const materialization =
-    where.source?.carriesGaps && where.source.executor === "dynamic"
+    where.source?.setBased &&
+    where.source.carriesGaps &&
+    where.source.executor === "dynamic"
       ? sql`MATERIALIZED`
       : sql`NOT MATERIALIZED`;
   return sql`WITH ${candidates.withCtes}
