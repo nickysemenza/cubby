@@ -50,7 +50,7 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
   const { rows } = await db.execute<{ eventSummary: unknown }>(
     sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${parcel.id}`,
   );
-  const rebuilt = await db.execute(
+  const rebuilt = await db.execute<{ eventSummary: unknown }>(
     sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${missing.id}`,
   );
   expect(rebuilt.rows[0]?.eventSummary).toMatchObject({
