@@ -80,6 +80,7 @@ import {
   UncertainDaysReview,
   WeeklyCheckInSection,
 } from "./coaching-review";
+import { LoggingCoverageCalendar } from "./logging-coverage";
 
 const EPHEMERAL_QUERY = {
   gcTime: 0,
@@ -622,6 +623,11 @@ function CoachingMemberContent({
           activeTargetKcal={program?.activeTargetKcal ?? null}
         />
       </div>
+
+      <LoggingCoverageCalendar
+        series={overview.series}
+        asOfDate={overview.asOfDate}
+      />
 
       <div id={reviewSectionId} className="grid gap-6 xl:grid-cols-2">
         <UncertainDaysReview

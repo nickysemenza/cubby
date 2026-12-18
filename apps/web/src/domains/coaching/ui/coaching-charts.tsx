@@ -10,6 +10,7 @@ import { useMemo } from "react";
 
 import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import {
+  bandSeries,
   escapeTooltipHtml,
   orchardAxisStyle,
   orchardBaseOption,
@@ -1165,31 +1166,17 @@ export function ExpenditureIntakeChart({
 
     if (hasUncertaintyBand) {
       chartSeries.push(
-        {
-          id: "uncertainty:base",
-          name: "Uncertainty base",
-          type: "line",
-          stack: "uncertainty",
-          silent: true,
-          showSymbol: false,
-          connectNulls: false,
-          lineStyle: { opacity: 0, width: 0 },
-          tooltip: { show: false },
-          data: band.base,
-        },
-        {
-          id: "uncertainty:span",
-          name: "Uncertainty span",
-          type: "line",
-          stack: "uncertainty",
-          silent: true,
-          showSymbol: false,
-          connectNulls: false,
-          lineStyle: { opacity: 0, width: 0 },
-          areaStyle: { color: trendColor, opacity: 0.14 },
-          tooltip: { show: false },
-          data: band.span,
-        },
+        ...bandSeries({
+          name: "Uncertainty",
+          low: band.base,
+          high: band.base.map((low, i) => {
+            const span = band.span[i];
+            return low == null || span == null ? null : low + span;
+          }),
+          color: TREND_COLOR,
+          tokens,
+          stackId: "uncertainty",
+        }),
       );
     }
 

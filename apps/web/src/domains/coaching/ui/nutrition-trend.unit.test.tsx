@@ -7,7 +7,14 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
 import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
@@ -86,6 +93,18 @@ function makeDailyRow(
 }
 
 describe("NutritionTrend", () => {
+  // The meal-logging coverage calendar reads the color scheme.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("includes zero for fasting while keeping missing intake out of the scale", () => {
     const chartSpy = vi.spyOn(echart, "EChart");
     try {
@@ -560,6 +579,8 @@ describe("NutritionTrend", () => {
     expect(goalPaceSeries?.lineStyle?.type).toBe("dotted");
     chartSpy.mockRestore();
     expect(screen.getByText("Uncertain days review")).toBeTruthy();
+    expect(screen.getByText("Meal logging coverage")).toBeTruthy();
+    expect(screen.getByText(/Coverage, not a streak/)).toBeTruthy();
     expect(screen.queryByText(/Huber/i)).toBeNull();
     // Optional note inputs are collapsed by default in uncertain days & accept check-in
     expect(screen.queryByLabelText(/Optional note for/i)).toBeNull();
