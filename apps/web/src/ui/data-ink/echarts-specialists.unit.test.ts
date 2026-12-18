@@ -38,7 +38,7 @@ describe("detectEChartSpecialists", () => {
     ).toEqual([]);
   });
 
-  it("detects specialist series types, components, labelLayout, svg renderer, and brushSelect", () => {
+  it("detects specialist series types, components, labelLayout and the SVG renderer", () => {
     expect(
       detectEChartSpecialists({
         visualMap: { min: 0, max: 10 },
@@ -68,7 +68,7 @@ describe("detectEChartSpecialists", () => {
             { type: "line", labelLayout: { moveOverlap: "shiftY" }, data: [] },
           ],
         },
-        { renderer: "svg", brushSelect: true },
+        { renderer: "svg" },
       ).sort(),
     ).toEqual([
       "calendar",
@@ -80,7 +80,6 @@ describe("detectEChartSpecialists", () => {
       "sankey",
       "sunburst",
       "svg",
-      "toolbox",
       "tree",
       "treemap",
     ]);
@@ -92,7 +91,7 @@ describe("detectEChartSpecialists", () => {
         calendar: undefined,
         graphic: [],
         legend: false,
-        toolbox: null,
+        toolbox: { show: false },
         visualMap: [],
         series: [{ type: "line", labelLayout: false, data: [1, 2] }],
       }),
@@ -164,7 +163,6 @@ describe("defaultEChartSpecialistLoader", () => {
       "sankey",
       "treemap",
       "svg",
-      "toolbox",
       "labelLayout",
     ];
     await defaultEChartSpecialistLoader.load(keys);

@@ -51,10 +51,19 @@ const samples = telemetrySamples(
 
 describe("RunTelemetryCharts", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it("pauses and resumes live Liveline streams with zero-rAF static fallback", () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
     const onPausedChange = vi.fn();
     const { container } = render(
       <ColorSchemeOverrideProvider value="dark">
@@ -87,6 +96,9 @@ describe("RunTelemetryCharts", () => {
         '[data-slot="liveline-static"][data-state="paused"]',
       ).length,
     ).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "Resume stream" }));
+    expect(onPausedChange).toHaveBeenLastCalledWith(false);
+    expect(container.querySelector('[data-state="paused"]')).toBeNull();
   });
 
   it("supplies keyboard navigation and ARIA description on the historical EChart", () => {

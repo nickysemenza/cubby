@@ -13,7 +13,6 @@ export type EChartSpecialistKey =
   | "sankey"
   | "sunburst"
   | "svg"
-  | "toolbox"
   | "tree"
   | "treemap"
   | "visualMap";
@@ -41,7 +40,6 @@ const SPECIALIST_COMPONENT_KEYS = [
   "calendar",
   "graphic",
   "legend",
-  "toolbox",
   "visualMap",
   "labelLayout",
 ] as const satisfies readonly EChartSpecialistKey[];
@@ -105,18 +103,13 @@ export function detectEChartSpecialists(
   option: EChartsCoreOption | null | undefined,
   {
     renderer = "canvas",
-    brushSelect = false,
   }: {
     renderer?: "canvas" | "svg";
-    brushSelect?: boolean;
   } = {},
 ): EChartSpecialistKey[] {
   const found = new Set<EChartSpecialistKey>();
   if (renderer === "svg") {
     found.add("svg");
-  }
-  if (brushSelect) {
-    found.add("toolbox");
   }
   collectOptionSpecialists(option, found);
   return [...found];
@@ -198,8 +191,6 @@ const DEFAULT_SPECIALIST_IMPORTS: SpecialistImportMap = {
   sunburst: () =>
     import("./echarts-specialist-hierarchy").then((m) => m.SunburstChart),
   svg: () => import("./echarts-specialist-svg").then((m) => m.SVGRenderer),
-  toolbox: () =>
-    import("./echarts-specialist-extras").then((m) => m.ToolboxComponent),
   tree: () => import("./echarts-specialist-hierarchy").then((m) => m.TreeChart),
   treemap: () =>
     import("./echarts-specialist-hierarchy").then((m) => m.TreemapChart),

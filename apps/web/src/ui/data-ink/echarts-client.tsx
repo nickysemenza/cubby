@@ -3,6 +3,7 @@ import {
   AriaComponent,
   AxisPointerComponent,
   BrushComponent,
+  ToolboxComponent,
   DataZoomComponent,
   GridComponent,
   MarkAreaComponent,
@@ -50,6 +51,7 @@ echarts.use([
   TooltipComponent,
   AxisPointerComponent,
   BrushComponent,
+  ToolboxComponent,
   DataZoomComponent,
   MarkLineComponent,
   MarkAreaComponent,
@@ -690,7 +692,7 @@ export default function EChartClient({
       });
     };
 
-    const requiredSpecialists = detectEChartSpecialists(next, { brushSelect });
+    const requiredSpecialists = detectEChartSpecialists(next);
     const seq = ++optionLoadSeqRef.current;
 
     if (
