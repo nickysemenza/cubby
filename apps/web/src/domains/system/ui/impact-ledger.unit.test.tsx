@@ -375,6 +375,7 @@ describe("A · Impact Ledger operator UI", () => {
             ok: true,
             data: {
               rows: null,
+              buckets: null,
               releasesAvailable: false,
               observedAt: "2026-12-17T18:05:00.000Z",
               windowStart: "2026-12-16T18:05:00.000Z",
@@ -388,6 +389,7 @@ describe("A · Impact Ledger operator UI", () => {
             observedAt: NOW_ISO,
             windowStart: "2026-12-16T18:00:00.000Z",
             windowEnd: NOW_ISO,
+            buckets: [],
             releasesAvailable: false,
             rows: [
               {
