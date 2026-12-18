@@ -136,19 +136,29 @@ export async function runHealthPlotSource(
 
   if (metric === "health.sleep_stages") {
     const nights = await loadSleep(ctx.spine);
+    const priorNights = ctx.compareSpine
+      ? await loadSleep(ctx.compareSpine)
+      : null;
     const series = SLEEP_STAGES.flatMap(
       ({ key, label, semanticTone, optionalIfZero }) => {
-        const days = new Map(
-          [...nights].map(([day, night]) => [day, night.stages[key]]),
-        );
-        if (optionalIfZero && ![...days.values()].some((hours) => hours > 0))
+        const projectStage = (source: typeof nights, spine: TimeSpine) => {
+          const days = new Map(
+            [...source].map(([day, night]) => [day, night.stages[key]]),
+          );
+          return bucketDaily(days, spine, ctx.granularity, "avg");
+        };
+        const current = projectStage(nights, ctx.spine);
+        const previous =
+          priorNights && ctx.compareSpine
+            ? projectStage(priorNights, ctx.compareSpine)
+            : null;
+        if (
+          optionalIfZero &&
+          !current.values.some((v) => v != null && v > 0) &&
+          !previous?.values.some((v) => v != null && v > 0)
+        )
           return [];
-        const { values, total, sampleCount } = bucketDaily(
-          days,
-          ctx.spine,
-          ctx.granularity,
-          "avg",
-        );
+        const { values, total, sampleCount, sampleCounts } = current;
         return [
           plotSeries(ctx, {
             id: `${ctx.requestId}:${key}`,
@@ -159,7 +169,11 @@ export async function runHealthPlotSource(
             values,
             total,
             count: sampleCount,
-            meta: { sampleCount },
+            compareValues: previous
+              ? pairCompareValues(previous.values, values.length)
+              : null,
+            compareTotal: previous?.total ?? null,
+            meta: { sampleCount, sampleCounts },
           }),
         ];
       },
@@ -202,7 +216,10 @@ export async function runHealthPlotSource(
           ? pairCompareValues(previous.values, current.values.length)
           : null,
         compareTotal: previous?.total ?? null,
-        meta: { sampleCount: current.sampleCount },
+        meta: {
+          sampleCount: current.sampleCount,
+          sampleCounts: current.sampleCounts,
+        },
       }),
     ],
     warnings: [],

@@ -154,6 +154,7 @@ it("buckets only observed finite days within partial periods", () => {
   expect(bucketDaily(days, spine, "month", "avg")).toEqual({
     values: [3, null, 9],
     sampleCount: 3,
+    sampleCounts: [2, 0, 1],
     total: 5,
   });
   expect(
@@ -164,6 +165,7 @@ it("buckets only observed finite days within partial periods", () => {
   ).toEqual({
     values: [0, null, 9],
     sampleCount: 2,
+    sampleCounts: [1, 0, 1],
     total: 9,
   });
 });

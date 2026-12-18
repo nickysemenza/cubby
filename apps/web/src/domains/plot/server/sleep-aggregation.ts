@@ -104,9 +104,17 @@ export function aggregateSleepByWakeDate(
     }
     if (rawEnd <= windowStart || rawStart >= windowEnd) continue;
 
-    for (const night of nights) {
+    // Find the first overlapping wake window. Civil nights can span 23 or 25 hours.
+    let low = 0;
+    let high = nights.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (nights[middle]!.endMs <= rawStart) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low; index < nights.length; index++) {
+      const night = nights[index]!;
       if (rawEnd <= night.startMs) break;
-      if (rawStart >= night.endMs) continue;
       const clippedStart = Math.max(rawStart, night.startMs);
       const clippedEnd = Math.min(rawEnd, night.endMs);
       if (clippedEnd <= clippedStart) continue;

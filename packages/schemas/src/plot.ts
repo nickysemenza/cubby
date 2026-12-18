@@ -802,7 +802,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["sleepStage"],
     supportedFilters: MEMBER_FILTERS,
     requiresHealthAccess: true,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "health.steps",

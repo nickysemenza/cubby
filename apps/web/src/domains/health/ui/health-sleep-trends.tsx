@@ -1,6 +1,7 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type {
   PlotBucket,
+  PlotCompareMode,
   PlotGranularity,
   PlotSeriesOut,
   PlotSeriesRequest,
@@ -140,7 +141,8 @@ export function HealthSleepTrends({
     ...health.status.queryOptions({ member }),
     enabled: !hideMemberPicker,
   });
-  const memberFilters = member ? { member } : undefined;
+  const [comparison, setComparison] = useState<PlotCompareMode>("none");
+  const compare = isAllTime ? "none" : comparison;
   const laneSeries: PlotSeriesRequest[] = useMemo(() => {
     const filters = member ? { member } : undefined;
     return [
@@ -151,36 +153,35 @@ export function HealthSleepTrends({
     ];
   }, [member]);
 
-  const sleepStagesQuery = useQuery(
-    plot.query.queryOptions({
-      dateFrom,
-      dateTo,
-      granularity,
-      compare: "none",
-      trimLeadingEmpty: isAllTime || undefined,
-      series: [
-        {
-          metric: "health.sleep_stages",
-          groupBy: "sleepStage",
-          filters: memberFilters,
-        },
-      ],
-    }),
-  );
-
-  // Query `health.sleep_duration` for the KPI average + sleep hero reference line,
-  // but render only non-sleep metrics in the synced wellness lanes below.
+  // Use a single request so duration and stages share the same authorized nights.
   const lanesQuery = useQuery(
     plot.query.queryOptions({
       dateFrom,
       dateTo,
       granularity,
-      compare: "none",
+      compare,
       trimLeadingEmpty: isAllTime || undefined,
-      series: laneSeries,
+      series: [
+        ...laneSeries,
+        {
+          metric: "health.sleep_stages",
+          groupBy: "sleepStage",
+          filters: member ? { member } : undefined,
+        },
+      ],
     }),
   );
 
+  const stages = useMemo(
+    () =>
+      lanesQuery.data && {
+        ...lanesQuery.data,
+        series: lanesQuery.data.series.filter(
+          (s) => s.metric === "health.sleep_stages",
+        ),
+      },
+    [lanesQuery.data],
+  );
   const sleepDurationSeries = lanesQuery.data?.series.find(
     (s) => s.metric === "health.sleep_duration",
   );
@@ -199,7 +200,9 @@ export function HealthSleepTrends({
     return {
       ...lanesQuery.data,
       series: lanesQuery.data.series.filter(
-        (s) => s.metric !== "health.sleep_duration",
+        (s) =>
+          s.metric !== "health.sleep_duration" &&
+          s.metric !== "health.sleep_stages",
       ),
     };
   }, [lanesQuery.data]);
@@ -263,17 +266,10 @@ export function HealthSleepTrends({
     stepsSeries,
   ]);
 
-  // One cursor across the KPI sparks, the sleep stages and the wellness
-  // lanes: every period either response draws, in date order.
-  const sleepBuckets = sleepStagesQuery.data?.buckets;
-  const periods = useMemo(() => {
-    const keys = new Map<string, string>();
-    for (const b of [...(sleepBuckets ?? []), ...(laneBuckets ?? [])])
-      keys.set(b.key, b.start);
-    return [...keys.entries()]
-      .sort((a, b) => a[1].localeCompare(b[1]))
-      .map(([key]) => key);
-  }, [laneBuckets, sleepBuckets]);
+  const periods = useMemo(
+    () => laneBuckets?.map((bucket) => bucket.key) ?? [],
+    [laneBuckets],
+  );
 
   // Explore opens on the same health lanes, member, and window shown here.
   const exploreSearch = useMemo(
@@ -283,9 +279,17 @@ export function HealthSleepTrends({
         to: isAllTime ? undefined : dateTo,
         granularity,
         layout: "lanes",
+        compare,
         series: laneSeries,
       }),
-    [analyticsWindow.storedFrom, dateTo, granularity, isAllTime, laneSeries],
+    [
+      analyticsWindow.storedFrom,
+      dateTo,
+      granularity,
+      isAllTime,
+      laneSeries,
+      compare,
+    ],
   );
 
   const sleepAverageLine =
@@ -297,10 +301,13 @@ export function HealthSleepTrends({
       : null;
 
   const sleepWaffle = useMemo(() => {
-    const series = sleepStagesQuery.data?.series ?? [];
+    const series = stages?.series ?? [];
     const positive = series.filter(
       (s): s is PlotSeriesOut & { total: number } =>
-        s.total != null && Number.isFinite(s.total) && s.total > 0,
+        s.breakdownKey !== "awake" &&
+        s.total != null &&
+        Number.isFinite(s.total) &&
+        s.total > 0,
     );
     const totalHours = positive.reduce((sum, s) => sum + s.total, 0);
     if (positive.length === 0 || totalHours <= 0) return null;
@@ -317,7 +324,7 @@ export function HealthSleepTrends({
       };
     });
     return { segments, totalHours };
-  }, [sleepStagesQuery.data]);
+  }, [stages]);
 
   return (
     <SeriesCursorProvider periods={periods}>
@@ -343,7 +350,33 @@ export function HealthSleepTrends({
             analyticsWindow={analyticsWindow}
             label="Health window"
           />
+          {!isAllTime ? (
+            <Picker
+              mode="segmented"
+              compact
+              label="Compare wellness"
+              value={comparison}
+              onValueChange={(value) => {
+                if (
+                  value === "none" ||
+                  value === "previous_period" ||
+                  value === "prior_year"
+                )
+                  setComparison(value);
+              }}
+              options={[
+                { value: "none", label: "No comparison" },
+                { value: "previous_period", label: "Previous period" },
+                { value: "prior_year", label: "Prior year" },
+              ]}
+            />
+          ) : null}
         </AnalyticsToolbar>
+        {lanesQuery.data?.warnings.map((warning) => (
+          <p key={warning} className="text-sm text-muted-foreground">
+            {warning}
+          </p>
+        ))}
 
         <KeyNumbers
           layout="strip"
@@ -355,13 +388,13 @@ export function HealthSleepTrends({
         />
 
         {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
-        {sleepStagesQuery.error ? (
-          <QueryErrorSheet label="sleep data" error={sleepStagesQuery.error} />
-        ) : sleepStagesQuery.isLoading && !sleepStagesQuery.data ? (
+        {lanesQuery.error ? (
+          <QueryErrorSheet label="sleep data" error={lanesQuery.error} />
+        ) : lanesQuery.isLoading && !stages ? (
           <Skeleton className="h-[320px] w-full rounded-sheet" />
-        ) : sleepStagesQuery.data ? (
+        ) : stages ? (
           <PlotCanvas
-            data={sleepStagesQuery.data}
+            data={stages}
             layout="breakdown"
             title="Sleep duration & stages"
             subtitle={
@@ -383,8 +416,7 @@ export function HealthSleepTrends({
                 <p className="mt-1.5">
                   Nights are grouped by wake date (18:00–18:00 local window).
                   Overlapping device intervals are unioned so dual trackers
-                  never double-count; missing nights stay blank rather than
-                  zero.
+                  never double-count. Missing nights stay blank.
                 </p>
               </Disclosure>
             }
@@ -395,7 +427,7 @@ export function HealthSleepTrends({
         {sleepWaffle ? (
           <Panel tone="default" flush className="p-3.5">
             <WaffleChart
-              title="Sleep stage mix"
+              title="Share of time asleep"
               subtitle={
                 granularity === "week"
                   ? "Weekly average share"
@@ -410,9 +442,7 @@ export function HealthSleepTrends({
         ) : null}
 
         {/* Synced wellness lanes (Steps, Resting HR, HRV — no duplicate sleep lane) */}
-        {lanesQuery.error && !sleepStagesQuery.error ? (
-          <QueryErrorSheet label="wellness trends" error={lanesQuery.error} />
-        ) : lanesQuery.isLoading && !nonSleepLanesData ? (
+        {lanesQuery.isLoading && !nonSleepLanesData ? (
           <Skeleton className="h-[380px] w-full rounded-sheet" />
         ) : nonSleepLanesData ? (
           <PlotCanvas

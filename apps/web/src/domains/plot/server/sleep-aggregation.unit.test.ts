@@ -79,3 +79,19 @@ describe("sleep interval aggregation (18:00–18:00 wake-date union)", () => {
     expect(nights.get("2026-05-03")?.totalAsleepHours).toBe(1);
   });
 });
+
+it("finds later wake windows across both daylight saving transitions", () => {
+  const nights = aggregateSleepByWakeDate(
+    ["2026-03-08", "2026-11-01"]
+      .map((day) => ({
+        start: at(day, "00:00"),
+        end: at(day, "06:00"),
+        label: "asleepCore",
+      }))
+      .reverse(),
+    { dateFrom: "2026-01-01", dateTo: "2026-12-31" },
+  );
+  expect(nights.size).toBe(2);
+  expect(nights.get("2026-03-08")?.totalAsleepHours).toBe(5);
+  expect(nights.get("2026-11-01")?.totalAsleepHours).toBe(7);
+});

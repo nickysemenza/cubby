@@ -141,7 +141,10 @@ export async function runCoachingPlotSource(
     total: currentProjected.total,
     compareTotal,
     count: currentProjected.sampleCount,
-    meta: { sampleCount: currentProjected.sampleCount },
+    meta: {
+      sampleCount: currentProjected.sampleCount,
+      sampleCounts: currentProjected.sampleCounts,
+    },
   });
 
   return { series: [series], warnings };

@@ -180,7 +180,12 @@ export function bucketDaily(
   granularity: PlotGranularity,
   mode: "avg" | "sum",
   clamp = { dateFrom: spine.effectiveDateFrom, dateTo: spine.effectiveDateTo },
-): { values: (number | null)[]; sampleCount: number; total: number | null } {
+): {
+  values: (number | null)[];
+  sampleCount: number;
+  sampleCounts: number[];
+  total: number | null;
+} {
   const sums = Array<number>(spine.buckets.length).fill(0);
   const counts = Array<number>(spine.buckets.length).fill(0);
   let sampleCount = 0;
@@ -205,6 +210,7 @@ export function bucketDaily(
   return {
     values: sums.map((sum, index) => aggregate(sum, counts[index]!)),
     sampleCount,
+    sampleCounts: counts,
     total: aggregate(periodSum, sampleCount),
   };
 }
