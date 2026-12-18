@@ -49,6 +49,7 @@ import {
 } from "./plot-format";
 import { seriesDisplayLabel } from "./plot-legend";
 import type { PlotSeriesStyle } from "./plot-options";
+import { isLonePoint } from "./plot-scale";
 import {
   analyzeRelationship,
   type RelationshipAnalysis,
@@ -148,15 +149,43 @@ function formatRelationshipValue(
   return `${sign}${formatPlotValue(Math.abs(value), unit)}`;
 }
 
-function formatSlopeInUnits(
+/**
+ * Multiplicative factor converting a raw series value into the display unit
+ * named by `plotUnitLabel(unit)` (e.g. `currency_cents` -> `$` is `1 / 100`).
+ */
+export function plotUnitDisplayFactor(unit: PlotUnit): number {
+  switch (unit) {
+    case "currency_cents":
+      return 1 / 100;
+    case "usd":
+    case "count":
+    case "days":
+    case "hours":
+    case "minutes":
+    case "kcal":
+    case "pounds":
+    case "kilograms":
+    case "grams":
+    case "bpm":
+    case "ms":
+    case "steps":
+    case "percent":
+      return 1;
+  }
+}
+
+export function formatSlopeInUnits(
   slope: number,
   xUnit: PlotUnit,
   yUnit: PlotUnit,
 ): string {
-  const scaledSlope = yUnit === "currency_cents" ? slope / 100 : slope;
-  const yText = yUnit === "currency_cents" ? "$" : plotUnitLabel(yUnit);
+  const scaledSlope =
+    (slope * plotUnitDisplayFactor(yUnit)) / plotUnitDisplayFactor(xUnit);
+  const abs = Math.abs(scaledSlope);
+  const decimals = abs > 0 && abs < 0.01 ? 4 : 2;
+  const yText = plotUnitLabel(yUnit);
   const xText = plotUnitLabel(xUnit);
-  return `${formatSignedNumber(scaledSlope, 2)} ${yText} per ${xText}`;
+  return `${formatSignedNumber(scaledSlope, decimals)} ${yText} per ${xText}`;
 }
 
 function defaultDateBasisLabel(
@@ -167,7 +196,7 @@ function defaultDateBasisLabel(
   return "Household month";
 }
 
-function buildRelationshipScatterOption(opts: {
+export function buildRelationshipScatterOption(opts: {
   analysis: RelationshipAnalysis;
   xSeries: PlotSeriesOut;
   ySeries: PlotSeriesOut;
@@ -331,8 +360,57 @@ function buildRelationshipScatterOption(opts: {
   };
 }
 
-function buildPairedLaneOption(opts: {
-  analysis: RelationshipAnalysis;
+export interface PairedLaneSlot {
+  xBucketIndex: number;
+  yBucketIndex: number;
+  xBucket: PlotBucket;
+  yBucket: PlotBucket;
+  xValue: number | null;
+  yValue: number | null;
+  pairIndex: number | null;
+  pair: RelationshipPair | null;
+}
+
+/**
+ * Preserve the complete aligned time spine for paired lanes, placing `null`
+ * at every bucket in the aligned lag window that was excluded or missing so
+ * missing intervals never collapse into adjacent connected points.
+ */
+export function buildPairedLaneSpine(
+  buckets: readonly PlotBucket[],
+  analysis: RelationshipAnalysis,
+  lag: number,
+): PairedLaneSlot[] {
+  const roundedLag = Math.trunc(lag);
+  const byXIndex = new Map<
+    number,
+    { pair: RelationshipPair; pairIndex: number }
+  >();
+  analysis.pairs.forEach((pair, pairIndex) => {
+    byXIndex.set(pair.xBucketIndex, { pair, pairIndex });
+  });
+
+  const spine: PairedLaneSlot[] = [];
+  for (let xIdx = 0; xIdx < buckets.length; xIdx++) {
+    const yIdx = xIdx + roundedLag;
+    if (yIdx < 0 || yIdx >= buckets.length) continue;
+    const match = byXIndex.get(xIdx);
+    spine.push({
+      xBucketIndex: xIdx,
+      yBucketIndex: yIdx,
+      xBucket: buckets[xIdx]!,
+      yBucket: buckets[yIdx]!,
+      xValue: match ? match.pair.x : null,
+      yValue: match ? match.pair.y : null,
+      pairIndex: match ? match.pairIndex : null,
+      pair: match ? match.pair : null,
+    });
+  }
+  return spine;
+}
+
+export function buildPairedLaneOption(opts: {
+  spine: readonly PairedLaneSlot[];
   series: PlotSeriesOut;
   which: "x" | "y";
   transform: RelationshipTransform;
@@ -340,13 +418,30 @@ function buildPairedLaneOption(opts: {
   color: string;
   showXAxisLabel: boolean;
 }): EChartsCoreOption {
-  const { analysis, series, which, transform, tokens, color } = opts;
+  const { spine, series, which, transform, tokens, color } = opts;
   const base = orchardBaseOption(tokens);
   const axis = orchardAxisStyle(tokens);
-  const labels = analysis.pairs.map((p) =>
-    which === "x" ? p.xBucket.label : p.yBucket.label,
+  const labels = spine.map((slot) =>
+    which === "x" ? slot.xBucket.label : slot.yBucket.label,
   );
-  const values = analysis.pairs.map((p) => (which === "x" ? p.x : p.y));
+  const rawValues = spine.map((slot) =>
+    which === "x" ? slot.xValue : slot.yValue,
+  );
+  const showAllSymbols = spine.length <= 24;
+  const values = rawValues.map((v, i) => {
+    const pairIndex = spine[i]?.pairIndex ?? null;
+    if (v === null) return null;
+    if (!showAllSymbols && isLonePoint(rawValues, i)) {
+      return {
+        value: v,
+        pairIndex,
+        showSymbol: true,
+        symbol: "circle",
+        symbolSize: 6,
+      };
+    }
+    return { value: v, pairIndex };
+  });
   return {
     ...base,
     grid: {
@@ -365,16 +460,19 @@ function buildPairedLaneOption(opts: {
         const first = Array.isArray(params) ? params[0] : params;
         const idx = first?.dataIndex;
         if (typeof idx !== "number") return "";
-        const pair = analysis.pairs[idx];
-        if (!pair) return "";
-        const bucket = which === "x" ? pair.xBucket : pair.yBucket;
-        const value = which === "x" ? pair.x : pair.y;
+        const slot = spine[idx];
+        if (!slot) return "";
+        const bucket = which === "x" ? slot.xBucket : slot.yBucket;
+        const value = which === "x" ? slot.xValue : slot.yValue;
         return tooltipRowsHtml(
           bucket.label,
           [
             {
               label: `${seriesDisplayLabel(series)} (${plotUnitLabel(series.unit)})`,
-              value: formatRelationshipValue(value, series.unit, transform),
+              value:
+                value === null
+                  ? "No paired observation"
+                  : formatRelationshipValue(value, series.unit, transform),
               color,
             },
           ],
@@ -405,7 +503,8 @@ function buildPairedLaneOption(opts: {
         name: series.label,
         type: "line",
         smooth: 0,
-        showSymbol: analysis.pairs.length <= 24,
+        connectNulls: false,
+        showSymbol: showAllSymbols,
         symbolSize: 5,
         lineStyle: { color, width: 2 },
         itemStyle: { color },
@@ -504,10 +603,12 @@ function RelationshipStatsStrip({
   analysis,
   xSeries,
   ySeries,
+  transform,
 }: {
   analysis: RelationshipAnalysis;
   xSeries: PlotSeriesOut;
   ySeries: PlotSeriesOut;
+  transform: RelationshipTransform;
 }) {
   const exclusionParts = formatExclusionParts(analysis, xSeries, ySeries);
   return (
@@ -546,7 +647,11 @@ function RelationshipStatsStrip({
             <div>
               <span className="text-muted-foreground">Intercept </span>
               <span className="font-mono font-medium text-foreground-strong tabular-nums">
-                {formatPlotValue(analysis.ols.intercept, ySeries.unit)}
+                {formatRelationshipValue(
+                  analysis.ols.intercept,
+                  ySeries.unit,
+                  transform,
+                )}
               </span>
             </div>
             <div>
@@ -663,6 +768,102 @@ function SelectedPairInspector({
           Clear
         </Button>
       </Row>
+    </section>
+  );
+}
+
+function RelationshipPairList({
+  pairs,
+  xSeries,
+  ySeries,
+  transform,
+  selectedPairIndex,
+  onSelectPair,
+}: {
+  pairs: readonly RelationshipPair[];
+  xSeries: PlotSeriesOut;
+  ySeries: PlotSeriesOut;
+  transform: RelationshipTransform;
+  selectedPairIndex: number | null;
+  onSelectPair: (index: number | null) => void;
+}) {
+  if (pairs.length === 0) return null;
+  return (
+    <section aria-label="Paired observations list">
+      <div className="max-h-48 overflow-auto rounded-well border border-hairline">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                Paired observations ({formatCount(pairs.length)})
+              </TableHead>
+              <TableHead className="text-right">
+                {seriesDisplayLabel(xSeries)} ({plotUnitLabel(xSeries.unit)})
+              </TableHead>
+              <TableHead className="text-right">
+                {seriesDisplayLabel(ySeries)} ({plotUnitLabel(ySeries.unit)})
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {pairs.map((pair, pairIndex) => {
+              const isSelected = selectedPairIndex === pairIndex;
+              const periodLabel =
+                pair.xBucket.key === pair.yBucket.key
+                  ? pair.xBucket.label
+                  : `${pair.xBucket.label} → ${pair.yBucket.label}`;
+              return (
+                <TableRow
+                  key={`${pair.xBucket.key}:${pair.yBucket.key}`}
+                  className={isSelected ? "bg-well/70" : undefined}
+                >
+                  <TableCell className="text-xs">
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() =>
+                        onSelectPair(isSelected ? null : pairIndex)
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          event.key !== "ArrowDown" &&
+                          event.key !== "ArrowUp"
+                        ) {
+                          return;
+                        }
+                        const row = event.currentTarget.closest("tr");
+                        const sibling =
+                          event.key === "ArrowDown"
+                            ? row?.nextElementSibling
+                            : row?.previousElementSibling;
+                        const nextButton = sibling?.querySelector("button");
+                        if (nextButton instanceof HTMLButtonElement) {
+                          event.preventDefault();
+                          nextButton.focus();
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-sm text-left font-mono text-foreground-strong tabular-nums underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <span>{periodLabel}</span>
+                      {pair.isOutlier ? (
+                        <Badge variant="warning" size="xs">
+                          Outlier
+                        </Badge>
+                      ) : null}
+                    </button>
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                    {formatRelationshipValue(pair.x, xSeries.unit, transform)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-xs tabular-nums">
+                    {formatRelationshipValue(pair.y, ySeries.unit, transform)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
     </section>
   );
 }
@@ -826,13 +1027,23 @@ export function PlotRelationshipView({
     ySeries,
   ]);
 
+  const pairedLaneSpine = useMemo(() => {
+    if (!analysis || viewMode !== "paired_lanes") return null;
+    return buildPairedLaneSpine(data.buckets, analysis, lag);
+  }, [analysis, data.buckets, lag, viewMode]);
+
   const pairedLaneOptions = useMemo(() => {
-    if (!analysis || !xSeries || !ySeries || viewMode !== "paired_lanes") {
+    if (
+      !pairedLaneSpine ||
+      !xSeries ||
+      !ySeries ||
+      viewMode !== "paired_lanes"
+    ) {
       return null;
     }
     return {
       x: buildPairedLaneOption({
-        analysis,
+        spine: pairedLaneSpine,
         series: xSeries,
         which: "x",
         transform,
@@ -841,7 +1052,7 @@ export function PlotRelationshipView({
         showXAxisLabel: false,
       }),
       y: buildPairedLaneOption({
-        analysis,
+        spine: pairedLaneSpine,
         series: ySeries,
         which: "y",
         transform,
@@ -850,7 +1061,16 @@ export function PlotRelationshipView({
         showXAxisLabel: true,
       }),
     };
-  }, [analysis, tokens, transform, viewMode, xColor, xSeries, yColor, ySeries]);
+  }, [
+    pairedLaneSpine,
+    tokens,
+    transform,
+    viewMode,
+    xColor,
+    xSeries,
+    yColor,
+    ySeries,
+  ]);
 
   if (!xSeries || !ySeries || !analysis) {
     return (
@@ -879,6 +1099,21 @@ export function PlotRelationshipView({
         : null;
     const idx =
       typeof datum?.pairIndex === "number" ? datum.pairIndex : event.dataIndex;
+    if (typeof idx !== "number" || !analysis.pairs[idx]) return;
+    setSelectedPairIndex((prev) => (prev === idx ? null : idx));
+  };
+
+  const handlePairedLaneClick = (event: EChartClickEvent) => {
+    const datum =
+      typeof event.data === "object" && event.data !== null
+        ? (event.data as { pairIndex?: unknown })
+        : null;
+    const idx =
+      typeof datum?.pairIndex === "number"
+        ? datum.pairIndex
+        : typeof event.dataIndex === "number"
+          ? (pairedLaneSpine?.[event.dataIndex]?.pairIndex ?? null)
+          : null;
     if (typeof idx !== "number" || !analysis.pairs[idx]) return;
     setSelectedPairIndex((prev) => (prev === idx ? null : idx));
   };
@@ -1054,6 +1289,7 @@ export function PlotRelationshipView({
         analysis={analysis}
         xSeries={xSeries}
         ySeries={ySeries}
+        transform={transform}
       />
 
       {/* Main graphic: Scatter or Paired time lanes */}
@@ -1092,6 +1328,8 @@ export function PlotRelationshipView({
               <EChart
                 option={pairedLaneOptions.x}
                 ariaLabel={`${seriesDisplayLabel(xSeries)} paired lane`}
+                interactive
+                onClick={handlePairedLaneClick}
               />
             </div>
           </div>
@@ -1109,6 +1347,8 @@ export function PlotRelationshipView({
               <EChart
                 option={pairedLaneOptions.y}
                 ariaLabel={`${seriesDisplayLabel(ySeries)} paired lane`}
+                interactive
+                onClick={handlePairedLaneClick}
               />
             </div>
           </div>
@@ -1129,6 +1369,16 @@ export function PlotRelationshipView({
           onClear={() => setSelectedPairIndex(null)}
         />
       ) : null}
+
+      {/* Keyboard-accessible paired observations list */}
+      <RelationshipPairList
+        pairs={analysis.pairs}
+        xSeries={xSeries}
+        ySeries={ySeries}
+        transform={transform}
+        selectedPairIndex={selectedPairIndex}
+        onSelectPair={setSelectedPairIndex}
+      />
 
       {/* Methodological cautions (no significance badges or causal claims) */}
       {analysis.cautions.length > 0 ? (

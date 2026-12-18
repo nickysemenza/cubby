@@ -37,6 +37,7 @@ import {
   NET_TOTAL_SERIES_ID,
   PRIOR_TOTAL_SERIES_ID,
   ZERO_SERIES_ID,
+  canUseShareLayout,
   hasAnyFiniteValue,
   type EffectivePlotLayout,
 } from "./plot-layout";
@@ -47,6 +48,7 @@ import {
   isLonePoint,
   isModeledTrendMetric,
   resolveYAxisScale,
+  type FocusBounds,
   type PlotGapMode,
   type PlotScaleMode,
 } from "./plot-scale";
@@ -310,6 +312,57 @@ function buildCompareLine(
   };
 }
 
+function buildFocusExtremeMarkPoint(opts: {
+  series: PlotSeriesOut;
+  focusInfo: FocusBounds | null | undefined;
+  color: string;
+  tokens: ChartTokens;
+  dimmed: boolean;
+}): Record<string, unknown> | undefined {
+  const { series, focusInfo, color, tokens, dimmed } = opts;
+  if (!focusInfo || focusInfo.outOfBoundsPoints.length === 0) return undefined;
+  const matches = focusInfo.outOfBoundsPoints.filter(
+    (pt) => pt.seriesId === series.id,
+  );
+  if (matches.length === 0) return undefined;
+  return {
+    silent: true,
+    animation: false,
+    clip: false,
+    symbol: "triangle",
+    symbolSize: 8,
+    data: matches.map((pt) => {
+      const above = pt.side === "above";
+      const formatted = formatPlotValue(pt.value, series.unit, true);
+      return {
+        name: `${series.label} extreme`,
+        coord: [pt.bucketIndex, above ? focusInfo.max : focusInfo.min],
+        value: pt.value,
+        symbolRotate: above ? 0 : 180,
+        itemStyle: {
+          color: tokens.card,
+          borderColor: color,
+          borderWidth: 1.5,
+          opacity: dimmed ? 0.25 : 1,
+        },
+        label: {
+          show: true,
+          position: above ? "top" : "bottom",
+          distance: 3,
+          formatter: `${above ? "↑" : "↓"} ${formatted}`,
+          color: tokens.foregroundStrong,
+          fontFamily: tokens.fontMono,
+          fontSize: 10,
+          backgroundColor: tokens.card,
+          padding: [1, 3],
+          borderRadius: 2,
+          opacity: dimmed ? 0.25 : 1,
+        },
+      };
+    }),
+  };
+}
+
 /** One plotted series (bar or line) plus its optional trend, gap-bridge, and compare twins. */
 function buildSeriesEntries(
   s: PlotSeriesOut,
@@ -328,6 +381,8 @@ function buildSeriesEntries(
     areaFill?: boolean;
     /** Name the latest value at the right edge of the primary line. */
     endLabel?: boolean;
+    /** Focus bounds for pinning visible edge markers when extremes sit outside the focused range. */
+    focusInfo?: FocusBounds | null;
   },
 ): Array<Record<string, unknown>> {
   const { data, tokens, style, trendline, useBar, yAxisIndex } = opts;
@@ -355,6 +410,16 @@ function buildSeriesEntries(
 
   const lineOpacity = dimmed ? 0.16 : softened ? 0.35 : 1;
   const barOpacity = dimmed ? 0.16 : softened ? 0.35 : 1;
+
+  const focusMarkPoint = useBar
+    ? undefined
+    : buildFocusExtremeMarkPoint({
+        series: s,
+        focusInfo: opts.focusInfo,
+        color,
+        tokens,
+        dimmed,
+      });
 
   const out: Array<Record<string, unknown>> = useBar
     ? [
@@ -428,9 +493,12 @@ function buildSeriesEntries(
         ...(opts.endLabel && !softened && !dimmed
           ? { endLabel: endValueLabel(tokens, format, color) }
           : {}),
-      }).map((segment) => ({
+      }).map((segment, segIdx) => ({
         ...segment,
         data: decorateLonePointMarkers(segment.data, s.values),
+        ...(segIdx === 0 && focusMarkPoint
+          ? { markPoint: focusMarkPoint }
+          : {}),
       }));
 
   if (opts.gapMode === "bridge_single" && isGapBridgeEligible(s, useBar)) {
@@ -753,7 +821,8 @@ function buildScatterOption(input: PlotMainOptionInput): EChartsCoreOption {
     xAxis: {
       ...axis.xAxis,
       type: "value",
-      name: sX.label,
+      scale: true,
+      name: `${sX.label} (${plotUnitLabel(sX.unit)})`,
       nameLocation: "middle",
       nameGap: 26,
       nameTextStyle,
@@ -765,7 +834,8 @@ function buildScatterOption(input: PlotMainOptionInput): EChartsCoreOption {
     yAxis: {
       ...axis.yAxis,
       type: "value",
-      name: sY.label,
+      scale: true,
+      name: `${sY.label} (${plotUnitLabel(sY.unit)})`,
       nameTextStyle,
       axisLabel: {
         ...axis.yAxis.axisLabel,
@@ -910,7 +980,9 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
   const partial = partialBucketIndex(data);
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
-  const isPercent = input.breakdownMode === "percent";
+  const isPercent =
+    input.breakdownMode === "percent" &&
+    canUseShareLayout(plotted, negativeKeys);
   const isTrends = input.breakdownMode === "trends";
   const isNegatedSeries = (s: PlotSeriesOut) =>
     s.breakdownKey !== null && negativeKeys.has(s.breakdownKey);
@@ -1154,13 +1226,14 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
   };
 }
 
-/** Overlay (default): dual Y-axis when two units are present, dashed compare twins. */
+/** Single-unit overlay with optional band envelopes, trendlines, and compare twins. */
 function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
-  const { data, plotted, tokens, styles, isolatedSeriesId } = input;
+  const { data, plotted, tokens, styles, isolatedSeriesId, primaryUnit } =
+    input;
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
   const labels = bucketLabels(data);
-  const distinctUnits = [...new Set(plotted.map((s) => s.unit))];
+  const unit = plotted[0]?.unit ?? primaryUnit;
   const pairs = (input.bandPairs ?? []).flatMap((pair) => {
     const low = plotted.find((s) => s.metric === pair.lowMetric);
     const high = plotted.find((s) => s.metric === pair.highMetric);
@@ -1173,40 +1246,32 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
     prefersBars(lines[0]!) &&
     !isCumulativeMetric(lines[0]!);
 
-  const yAxes = distinctUnits.slice(0, 2).map((unit, idx) => {
-    const unitSeries = plotted.filter((s) => s.unit === unit);
-    const resolvedScale = resolveYAxisScale({
-      mode: idx === 0 ? (input.scaleMode ?? "auto") : "auto",
-      unit,
-      seriesList: unitSeries,
-      barsPresent,
-    });
-    return {
-      ...axis.yAxis,
-      type: resolvedScale.yAxisType,
-      scale: resolvedScale.scale,
-      min: resolvedScale.min,
-      max: resolvedScale.max,
-      minInterval:
-        resolvedScale.yAxisType === "value" && unit === "count" ? 1 : undefined,
-      interval:
-        idx === 0 && resolvedScale.yAxisType === "value"
-          ? input.yAxisInterval
-          : undefined,
-      position: idx === 0 ? "left" : "right",
-      splitLine: idx === 0 ? axis.yAxis.splitLine : { show: false },
-      axisLabel: {
-        ...axis.yAxis.axisLabel,
-        formatter: (v: number) => formatPlotAxisTick(v, unit),
-      },
-    };
+  const resolvedScale = resolveYAxisScale({
+    mode: input.scaleMode ?? "auto",
+    unit,
+    seriesList: plotted,
+    barsPresent,
   });
-  const axisOf = (s: PlotSeriesOut) =>
-    Math.min(1, Math.max(0, distinctUnits.indexOf(s.unit)));
+  const yAxis = {
+    ...axis.yAxis,
+    type: resolvedScale.yAxisType,
+    scale: resolvedScale.scale,
+    min: resolvedScale.min,
+    max: resolvedScale.max,
+    minInterval:
+      resolvedScale.yAxisType === "value" && unit === "count" ? 1 : undefined,
+    interval:
+      resolvedScale.yAxisType === "value" ? input.yAxisInterval : undefined,
+    position: "left",
+    splitLine: axis.yAxis.splitLine,
+    axisLabel: {
+      ...axis.yAxis.axisLabel,
+      formatter: (v: number) => formatPlotAxisTick(v, unit),
+    },
+  };
 
   const eSeries: Array<Record<string, unknown>> = [];
   for (const { low, high } of pairs) {
-    const yAxisIndex = axisOf(low);
     eSeries.push(
       ...bandSeries({
         name: `${low.label}–${high.label}`,
@@ -1215,7 +1280,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
         color: styleOf(styles, high, tokens).color,
         tokens,
         stackId: high.id,
-      }).map((series) => ({ ...series, yAxisIndex })),
+      }),
     );
   }
   for (const s of lines) {
@@ -1229,10 +1294,10 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
         gapMode: input.gapMode,
         dimmed,
         useBar: lines.length === 1 && prefersBars(s) && !isCumulativeMetric(s),
-        yAxisIndex: axisOf(s),
         barMaxWidth: 36,
         showSymbols: false,
         endLabel: lines.length === 1 || s === lines[0],
+        focusInfo: resolvedScale.focusInfo,
       }),
     );
   }
@@ -1250,9 +1315,9 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
     ...base,
     grid: chartGrid({
       left: 58,
-      right: yAxes.length > 1 ? 58 : 64,
-      top: 18,
-      bottom: 28,
+      right: 64,
+      top: resolvedScale.focusInfo ? 26 : 18,
+      bottom: resolvedScale.focusInfo ? 32 : 28,
     }),
     tooltip: buildAxisTooltipOption({
       data,
@@ -1263,7 +1328,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
       showFloatingTooltip: input.showFloatingTooltip,
     }),
     xAxis: { ...axis.xAxis, type: "category", data: labels },
-    yAxis: yAxes.length === 1 ? yAxes[0] : yAxes,
+    yAxis,
     series: eSeries,
   };
 }
@@ -1274,7 +1339,10 @@ export function buildPlotMainOption(
 ): EChartsCoreOption {
   switch (input.layout) {
     case "donut":
-      return buildDonutOption(input);
+      if (canUseShareLayout(input.plotted, input.negativeKeys)) {
+        return buildDonutOption(input);
+      }
+      return buildBreakdownOption({ ...input, breakdownMode: "amount" });
     case "scatter":
       return input.plotted.length >= 2
         ? buildScatterOption(input)
@@ -1321,8 +1389,8 @@ export function buildPlotLaneOptions(input: {
       grid: chartGrid({
         left: 56,
         right: 20,
-        top: 10,
-        bottom: isLast ? 24 : 8,
+        top: resolvedScale.focusInfo ? 22 : 10,
+        bottom: isLast ? 24 : resolvedScale.focusInfo ? 18 : 8,
       }),
       tooltip: buildAxisTooltipOption({
         data,
@@ -1365,6 +1433,7 @@ export function buildPlotLaneOptions(input: {
           barMaxWidth: 28,
           showSymbols: false,
           areaFill: true,
+          focusInfo: resolvedScale.focusInfo,
         }),
         ...chartMarks({
           data,

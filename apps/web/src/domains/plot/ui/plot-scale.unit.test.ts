@@ -92,4 +92,25 @@ describe("plot-scale", () => {
     expect(onBars.effectiveMode).toBe("auto");
     expect(onBars.fallbackReason).toContain("clipped bars");
   });
+
+  it("accounts for every extreme strictly against the final focus [min, max] bounds", () => {
+    const seriesList = [
+      {
+        id: "s",
+        label: "Duration",
+        values: [0.002, 0.003, 0.0025, 0.0035, 0.0028, 0.0032, 0.25],
+      },
+    ];
+    const focus = resolveFocusBounds(seriesList, { barsPresent: false });
+    expect(focus.eligible).toBe(true);
+    expect(focus.bounds).not.toBeNull();
+    const { min, max, outOfBoundsPoints } = focus.bounds!;
+    expect(min).toBeLessThan(max);
+    // Every point outside [min, max] is reported, and every reported point is outside [min, max].
+    const actualOutside = seriesList[0]!.values.filter(
+      (v) => v < min || v > max,
+    );
+    expect(outOfBoundsPoints.map((pt) => pt.value)).toEqual(actualOutside);
+    expect(actualOutside).toEqual([0.25]);
+  });
 });

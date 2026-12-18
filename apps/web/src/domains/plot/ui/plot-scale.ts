@@ -191,34 +191,15 @@ export function resolveFocusBounds(
 
   const fenceLow = q1 - 1.5 * iqr;
   const fenceHigh = q3 + 1.5 * iqr;
-  const outOfBoundsPoints: FocusOutOfBoundsPoint[] = [];
-  let belowCount = 0;
-  let aboveCount = 0;
+  let hasFenceOutlier = false;
   let inlierMin = Infinity;
   let inlierMax = -Infinity;
 
   for (const s of seriesList) {
-    for (let bi = 0; bi < s.values.length; bi++) {
-      const v = s.values[bi];
+    for (const v of s.values) {
       if (!isFiniteValue(v)) continue;
-      if (v < fenceLow) {
-        belowCount += 1;
-        outOfBoundsPoints.push({
-          seriesId: s.id,
-          seriesLabel: s.label,
-          bucketIndex: bi,
-          value: v,
-          side: "below",
-        });
-      } else if (v > fenceHigh) {
-        aboveCount += 1;
-        outOfBoundsPoints.push({
-          seriesId: s.id,
-          seriesLabel: s.label,
-          bucketIndex: bi,
-          value: v,
-          side: "above",
-        });
+      if (v < fenceLow || v > fenceHigh) {
+        hasFenceOutlier = true;
       } else {
         if (v < inlierMin) inlierMin = v;
         if (v > inlierMax) inlierMax = v;
@@ -226,9 +207,8 @@ export function resolveFocusBounds(
     }
   }
 
-  const outOfBoundsCount = belowCount + aboveCount;
   if (
-    outOfBoundsCount === 0 ||
+    !hasFenceOutlier ||
     !Number.isFinite(inlierMin) ||
     !Number.isFinite(inlierMax)
   ) {
@@ -240,8 +220,51 @@ export function resolveFocusBounds(
   }
 
   const pad = Math.max((inlierMax - inlierMin) * 0.1, iqr * 0.15);
-  const min = Math.max(dataMin, Math.round((inlierMin - pad) * 100) / 100);
-  const max = Math.min(dataMax, Math.round((inlierMax + pad) * 100) / 100);
+  const rawMin = inlierMin - pad;
+  const rawMax = inlierMax + pad;
+  const precision = rawMax - rawMin >= 1 ? 100 : 10_000;
+  const min = Math.max(dataMin, Math.round(rawMin * precision) / precision);
+  const max = Math.min(dataMax, Math.round(rawMax * precision) / precision);
+
+  // Count out-of-bounds points against the final [min, max] bounds so every
+  // clipped extreme is accounted for and nothing inside [min, max] is miscounted.
+  const outOfBoundsPoints: FocusOutOfBoundsPoint[] = [];
+  let belowCount = 0;
+  let aboveCount = 0;
+  for (const s of seriesList) {
+    for (let bi = 0; bi < s.values.length; bi++) {
+      const v = s.values[bi];
+      if (!isFiniteValue(v)) continue;
+      if (v < min) {
+        belowCount += 1;
+        outOfBoundsPoints.push({
+          seriesId: s.id,
+          seriesLabel: s.label,
+          bucketIndex: bi,
+          value: v,
+          side: "below",
+        });
+      } else if (v > max) {
+        aboveCount += 1;
+        outOfBoundsPoints.push({
+          seriesId: s.id,
+          seriesLabel: s.label,
+          bucketIndex: bi,
+          value: v,
+          side: "above",
+        });
+      }
+    }
+  }
+
+  const outOfBoundsCount = belowCount + aboveCount;
+  if (outOfBoundsCount === 0 || min >= max) {
+    return {
+      eligible: false,
+      bounds: null,
+      reason: "No extreme outliers compress the current range",
+    };
+  }
 
   return {
     eligible: true,
