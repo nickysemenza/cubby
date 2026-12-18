@@ -68,7 +68,7 @@ To avoid bespoke link proliferation, every relationship uses the narrowest nativ
 - **Fit on read with revision caching:** Port the pure regularized Bradley–Terry MM solver and matchmaking logic into a shared package. Compute fits on read (cached by input revision covering votes, voids, target liveness, and prior seeds) rather than maintaining an inline persisted snapshot table, avoiding concurrent write races and multi-source invalidation drift.
 - **Per-scope priors and display scales:** `outing_sets:shows` seeds priors from 1–10 `OutingSetAttendance.rating` and retains its calibrated star scale and optional recency adapter. `recipes` uses a neutral prior (`theta = 0`, wider regularization so early comparisons move cleanly) and displays ordinal rank / relative score rather than concert-calibrated stars or recency bias.
 - **Equal-weight Household Consensus:** Every comparison is strictly per `LedgerParty`. The on-demand read-only **Household Consensus** view runs a member-weighted joint Bradley–Terry fit where each member's comparisons carry weight `1 / N_m` (preventing high-volume voters from drowning out lower-volume voters) restricted to targets with shared coverage, marking items with fewer than `k` comparisons per member as insufficient evidence.
-- **UX:** Keyboard-first `/rankings` web surface (`1`/`2`/`d`/`s`/`z` + mobile tap), retiring the external terminal ranking CLI after cutover.
+- **UX:** Keyboard-first `/rankings` web surface (`1`/`2`/`d`/`s`/`z` + mobile tap), retiring the external terminal ranking CLI after switchover.
 
 ### 4. Composable read boundary for external site sync
 

@@ -142,6 +142,10 @@ import {
   coachingDayReview,
   coachingDailyState,
   coachingHistoryRecord,
+  outingSet,
+  outingSetArtist,
+  outingSetAttendance,
+  rankingComparison,
 } from "~/server/db/schema";
 import {
   ENTITY_KERNEL_ENTITIES,
@@ -1070,6 +1074,97 @@ async function seedCookbookExpenseAttributionInventory(
     }).catch(() => undefined);
 }
 
+async function seedOutingAndRankingRows(
+  db: Database,
+  shortcodeByPrefix: ReadonlyMap<string, string>,
+  ids: StagingIds,
+) {
+  const resolve = async <E extends ShortcodeEntity>(
+    entity: E,
+    prefix: string,
+  ) => {
+    const code = shortcodeByPrefix.get(prefix);
+    return code ? resolveOrThrow(db, entity, code) : null;
+  };
+  const artistId =
+    (await resolve("artist", "ART-")) ??
+    (
+      await insertWithShortcode(db, "artist", {
+        name: "Synthetic primary delete-policy artist",
+      })
+    ).id;
+  const placeId =
+    (await resolve("place", "PLC-")) ??
+    (
+      await insertWithShortcode(db, "place", {
+        name: "Synthetic primary delete-policy place",
+        kind: "venue",
+      })
+    ).id;
+  const outingId =
+    (await resolve("outing", "OUT-")) ??
+    (
+      await insertWithShortcode(db, "outing", {
+        name: "Synthetic delete-policy outing",
+        kind: "concert",
+        startDate: "2026-06-15",
+        placeId,
+      })
+    ).id;
+
+  await insertWithShortcode(db, "place", {
+    name: "Synthetic child delete-policy place",
+    kind: "venue",
+    parentPlaceId: placeId,
+  });
+
+  const memberArtist = await insertWithShortcode(db, "artist", {
+    name: "Synthetic member delete-policy artist",
+  });
+  await getDb(db)
+    .insert(entityLink)
+    .values(linkValues("artistMember", artistId, memberArtist.id));
+
+  if (ids.ledgerPartyId) {
+    const [setRow] = await getDb(db)
+      .insert(outingSet)
+      .values({
+        outingId,
+        date: "2026-06-15",
+        sortOrder: 0,
+        setType: "live",
+      })
+      .returning({ id: outingSet.id });
+    if (setRow) {
+      await getDb(db).insert(outingSetArtist).values({
+        outingSetId: setRow.id,
+        artistId,
+        position: 0,
+      });
+      await getDb(db).insert(outingSetAttendance).values({
+        outingSetId: setRow.id,
+        ledgerPartyId: ids.ledgerPartyId,
+        rating: "8.0",
+      });
+    }
+  }
+
+  if (ids.recipeId && ids.ledgerPartyId) {
+    const secondRecipe = await insertWithShortcode(db, "recipe", {
+      name: "Synthetic ranked delete-policy recipe",
+    });
+    await getDb(db).insert(rankingComparison).values({
+      ledgerPartyId: ids.ledgerPartyId,
+      scope: "recipes",
+      recipeAId: ids.recipeId,
+      recipeBId: secondRecipe.id,
+      outcome: "a",
+      isRecheck: false,
+      idempotencyKey: "delete-policy:recipe-comparison",
+    });
+  }
+}
+
 /** Immutable outcomes preserve generic identity; only photo images are live membership. */
 async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
   const {
@@ -1595,6 +1690,7 @@ async function seedDeletePolicyStagingRows(
   await seedLedgerSourceClaims(db, ids);
   await seedSourceTransactionRecord(db, ids);
   await seedCookbookExpenseAttributionInventory(db, ids);
+  await seedOutingAndRankingRows(db, shortcodeByPrefix, ids);
 
   // Everything below needs the import run seeded alongside the source claim.
   if (!runId) return;

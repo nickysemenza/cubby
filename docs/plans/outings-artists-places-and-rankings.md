@@ -11,7 +11,7 @@ Architecture record: [ADR 0038](../adr/0038-outings-artists-places-and-rankings.
 
 ## Delivery Sequence
 
-### Wave 1 — One Consolidated Cubby PR (+ Post-Deploy Import & Static-Site Cutover PR)
+### Wave 1 — One Consolidated Cubby PR (+ Post-Deploy Import & Static-Site Switchover PR)
 
 Batching all Wave 1 Cubby changes into **one squash-merged PR** avoids cascading Drizzle migrations, redundant `pnpm generate` cycles across web/MCP/Apple, and half-built production surfaces:
 
@@ -48,7 +48,7 @@ Batching all Wave 1 Cubby changes into **one squash-merged PR** avoids cascading
   - Show a grouped dry-run summary before applying to production.
   - Verify imported production `ranking.leaderboard({ publishedOnly: true })` and `entity.list(outing/artist)` match the legacy site's `theta`, `se`, `stars`, `wins`/`losses`/`draws`, and `movement` at a fixed clock.
 
-#### Post-Deploy Step B: Static-Site Cutover PR
+#### Post-Deploy Step B: Static-Site Switchover PR
 
 - Extend the static site's `scripts/sync-cubby.ts` to compose `entity.list(outing)`, `entity.list(artist)`, and `ranking.leaderboard({ publishedOnly: true })` into a strictly allowlist-projected generated concert JSON artifact.
 - Add a CI privacy-guard test asserting zero Cubby shortcodes, zero non-publishing member data, and zero household/project spend fields.
