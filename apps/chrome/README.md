@@ -221,7 +221,12 @@ does not reset the three attempts per page or extend the approval.
 - With the Chrome native host installed, run
   `pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'`
   to see site access for package checks and saved order accounts on this browser. Browser pause and
-  quiet hours are shown separately. A verification pause records an earlier
+  quiet hours are shown separately. Under `alarms`, `tasks` and `config` give the
+  next scheduled times in Unix milliseconds. A null means the alarm is
+  missing. Capture restores missing alarms on worker startup or a
+  `wakeAgentCommands` request. That request polls for Pi commands immediately
+  and leaves parcel and order checks on their regular schedule.
+  A verification pause records an earlier
   interruption. The site may already load normally. This local check opens
   no tabs and returns no tracking numbers, account IDs or page content.
 

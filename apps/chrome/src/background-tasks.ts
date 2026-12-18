@@ -3078,7 +3078,7 @@ function evidencePoll(
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requested?: Extract<WorkerRequest, { type: "check-now" }>,
-  poll: "normal" | "continuation" = "normal",
+  poll: "normal" | "interactive" | "continuation" = "normal",
 ): Promise<number> {
   const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
   if (history && resumeParcel) return 0;
@@ -3097,9 +3097,12 @@ export async function runAgentCommands(
   if (!grantId || (requestedGrant && requestedGrant !== grantId)) return 0;
 
   const lastKey = "lastTracking:" + grantId;
-  const last = Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0);
   const discoveryDue =
-    requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
+    poll === "normal" &&
+    (requestedGrant === grantId ||
+      Date.now() -
+        Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0) >=
+        15 * 60_000);
   let pendingHistory = false;
   let reported = 0;
   let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
@@ -3277,12 +3280,14 @@ let burstUntil = 0;
  * the MV3 worker suspends).
  */
 export function wakeAgentCommandsBurst(durationMs = 90_000) {
-  scheduleAgentBurst(durationMs, "normal");
+  // A Pi wake needs only commands. Leave account and parcel discovery to
+  // normal polls so slow site permission checks cannot delay the first read.
+  scheduleAgentBurst(durationMs, "interactive");
 }
 
 function scheduleAgentBurst(
   durationMs: number,
-  poll: "normal" | "continuation",
+  poll: "interactive" | "continuation",
 ) {
   burstUntil = Math.max(burstUntil, Date.now() + durationMs);
   const tick = async () => {
