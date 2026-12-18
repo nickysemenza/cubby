@@ -24,6 +24,7 @@ import {
   parseEntityRef,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import {
   and,
   desc,
@@ -80,6 +81,8 @@ const changeTargetEntity = (
   entityKind: AuditEntityKind,
   field: string,
 ): ShortcodeEntity | undefined => {
+  if (entityKind === "expense" && field === "supersedesExpense")
+    return "expense";
   const declaration = entityManifest[entityKind];
   const physical = declaration.dbTable
     ? EDGE_KEY_TARGET_ENTITY.get(`${declaration.dbTable}.${field}`)
@@ -113,14 +116,27 @@ function collectChangeRefs(
   return refs;
 }
 
+// The money writer serializes bigint cents as strings. Older public
+// snapshots already stored numeric dollars. Keep explicit Minor fields raw.
+function auditDollars(value: AuditJsonValue | undefined) {
+  if (typeof value !== "string" || !/^-?\d+$/u.test(value)) return value;
+  try {
+    return minorToMoney(BigInt(value));
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // An out-of-range historical value must not hide the entire feed.
+    return value;
+  }
+}
+
 /**
- * Remap a single entry's `changes` diff, replacing any FK-shaped `from`/`to`
+ * Project USD amounts as dollars and replace any FK-shaped `from`/`to`
  * value with its resolved shortcode. Non-FK fields, and values that didn't
  * resolve (deleted rows, malformed data, anything not in `shortcodeByRef`),
  * pass through unchanged — never coerced to null. `shortcodeByRef` must
  * already contain every ref `collectChangeRefs` found for this entry.
  */
-function remapChangeShortcodes(
+function publicAuditChanges(
   entityKind: AuditEntityKind,
   changes: AuditChanges | null,
   shortcodeByRef: Map<string, string>,
@@ -141,6 +157,16 @@ function remapChangeShortcodes(
     { from?: AuditJsonValue; to?: AuditJsonValue }
   > = {};
   for (const [field, diff] of Object.entries(changes)) {
+    if (
+      (entityKind === "purchase" && field === "statedTotal") ||
+      (entityKind === "expense" && field === "cost")
+    ) {
+      remapped[field] = {
+        from: auditDollars(diff.from),
+        to: auditDollars(diff.to),
+      };
+      continue;
+    }
     const targetEntity = changeTargetEntity(entityKind, field);
     remapped[field] = targetEntity
       ? {
@@ -380,11 +406,7 @@ export async function getAuditLog(
         displayImage:
           displayImageByRef.get(entityRefKey(entry.entityKind, entityId)) ??
           null,
-        changes: remapChangeShortcodes(
-          entry.entityKind,
-          changes,
-          shortcodeByRef,
-        ),
+        changes: publicAuditChanges(entry.entityKind, changes, shortcodeByRef),
         references: Object.fromEntries(
           collectChangeRefs(entry.entityKind, changes).flatMap((ref) => {
             const key = entityRefKey(ref.entity, ref.id);

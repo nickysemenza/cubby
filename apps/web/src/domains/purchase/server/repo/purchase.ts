@@ -2,7 +2,6 @@ import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
 import type { DataCheckOf } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import {
   resolveExpenseLineKind,
   type ExpenseLineKind,
@@ -239,7 +238,6 @@ import { translateDatabaseError } from "~/server/errors/db-errors";
 import { DECLARED_EDGE_DELETE_HOOKS } from "~/server/generated/declared-edges.gen";
 import {
   type AuditEntryInput,
-  computeChanges,
   logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
@@ -1145,15 +1143,6 @@ async function createPurchases(
         undefined,
         undefined,
       );
-  await logAuditEntries(
-    tx,
-    actor,
-    created.map((row) => ({
-      entityKind: "purchase" as const,
-      entityId: row.id,
-      action: "create" as const,
-    })),
-  );
   await snapForeignPurchasesFxAfterCommit(
     tx,
     created.filter(followsFx).map((row) => row.id),
@@ -1341,16 +1330,6 @@ const validatesPurchaseInheritance = (data: PurchaseUpdateData) =>
     (key) => key in data,
   );
 
-const dollarSnapshot = (row: PurchaseRow) => ({
-  ...row,
-  statedTotal: row.statedTotal === null ? null : minorToMoney(row.statedTotal),
-});
-
-const purchaseUpdateChanges = (before: PurchaseRow, after: PurchaseRow) =>
-  computeChanges(dollarSnapshot(before), dollarSnapshot(after), [
-    ...entityFieldModels.purchase.audit,
-  ]);
-
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
   read: async (
@@ -1519,7 +1498,6 @@ export const updatePurchase = defineMutationWriter({
         });
       }
 
-      const changes = purchaseUpdateChanges(before, after);
       const manualCancellation = data.cancellationOffsets
         ? await manualCancellationReceipt(
             tx,
@@ -1529,17 +1507,16 @@ export const updatePurchase = defineMutationWriter({
             fxOverridden,
           )
         : undefined;
-      if (changes || manualCancellation) {
+      // The money writer already recorded the field diff. Only this path
+      // owns the offset pairs and evidence needed to undo a cancellation.
+      if (manualCancellation) {
         await logAuditEntry(tx, actor, {
           entityKind: "purchase",
           entityId: id,
           action: "update",
-          changes: manualCancellation
-            ? {
-                ...changes,
-                manualCancellation: { from: null, to: manualCancellation },
-              }
-            : changes,
+          changes: {
+            manualCancellation: { from: null, to: manualCancellation },
+          },
         });
       }
       if (
@@ -1641,7 +1618,7 @@ async function writeIndependentPurchaseUpdates(
         ? data.statedTotal
         : moneyToMinor(data.statedTotal),
     );
-    return { id: before.id, values, before };
+    return { id: before.id, values };
   });
   await updatePurchaseEventRecords(
     databaseForTransaction(tx),
@@ -1666,9 +1643,8 @@ async function writeIndependentPurchaseUpdates(
     });
   }
 
-  const audits: AuditEntryInput[] = [];
   const fxIds: PurchaseId[] = [];
-  for (const { id, before } of writes) {
+  for (const { id } of writes) {
     const after = afterById.get(id);
     if (!after)
       throw createAppError(
@@ -1676,16 +1652,7 @@ async function writeIndependentPurchaseUpdates(
         "The Purchase no longer exists.",
       );
     if (followsFx(after)) fxIds.push(id);
-    const changes = purchaseUpdateChanges(before, after);
-    if (changes)
-      audits.push({
-        entityKind: "purchase",
-        entityId: id,
-        action: "update",
-        changes,
-      });
   }
-  await logAuditEntries(tx, actor, audits);
   await snapForeignPurchasesFxAfterCommit(tx, fxIds);
   await refreshPurchaseReadSnapshots(tx, ids);
   return edits.map(({ id }) => ({
@@ -1850,26 +1817,6 @@ export const linkExpensesToPurchase = async (
       purchaseId,
       ...before.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
     ]);
-
-    await logAuditEntries(
-      tx,
-      actor,
-      before.flatMap((row) => {
-        const changes = computeChanges(row, { ...row, purchaseId }, [
-          "purchaseId",
-        ]);
-        return changes
-          ? [
-              {
-                entityKind: "expense" as const,
-                entityId: row.id,
-                action: "update" as const,
-                changes,
-              },
-            ]
-          : [];
-      }),
-    );
   });
 
   return readPurchaseById(db, purchaseId);
@@ -2270,7 +2217,7 @@ export const splitExpense = async (
               : null,
           },
           actor,
-          { basis: "decision" },
+          { basis: "decision", supersedesExpense: expenseId },
         );
         inserted.push(row.id);
       }
@@ -2336,11 +2283,7 @@ export const splitExpense = async (
       // own shares and source references go with it.
       await removeExpenseChildren(tx, [expenseId]);
 
-      const auditEntries: AuditEntryInput[] = inserted.map((id) => ({
-        entityKind: "expense" as const,
-        entityId: id,
-        action: "create" as const,
-      }));
+      const auditEntries: AuditEntryInput[] = [];
       await cascadeRemoval(tx, {
         entity: "expense",
         ids: [expenseId],
@@ -2384,7 +2327,7 @@ export const renameChargeOrderId = async (
   actor: ActorContext,
 ): Promise<boolean> => {
   const [self] = await tx
-    .select({ vendorId: purchase.vendorId, orderId: purchase.orderId })
+    .select({ vendorId: purchase.vendorId })
     .from(purchase)
     .where(and(eq(purchase.id, id), notDeleted(purchase)))
     .limit(1);
@@ -2405,19 +2348,6 @@ export const renameChargeOrderId = async (
     actor,
   );
 
-  // Audited, because this is the COMMON path: the only shape both Order # inline
-  // editors send is `{ orderId }`, which lands here and returns `undefined` to
-  // `resolveCharge` — so `expenseCrud.update` sees no column change either and
-  // emits nothing. Without this row, correcting an order id (the central
-  // purchase-import reconciliation action) left no trace anywhere.
-  if (self.orderId !== orderId) {
-    await logAuditEntry(tx, actor, {
-      entityKind: "purchase",
-      entityId: id,
-      action: "update",
-      changes: { orderId: { from: self.orderId, to: orderId } },
-    });
-  }
   return true;
 };
 

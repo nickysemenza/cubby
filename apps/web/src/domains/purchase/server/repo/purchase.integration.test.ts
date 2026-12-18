@@ -407,6 +407,16 @@ describe("purchase application workflows", () => {
     expect((await expenseByShortcode(ctx.db, original.id)).purchaseId).toBe(
       source.id,
     );
+    const linkedAudit = await listAuditLog(ctx.db, {
+      entityKind: "expense",
+      entityId: original.id,
+      limit: 20,
+    });
+    expect(
+      linkedAudit.entries.filter(
+        (entry) => entry.action === "update" && entry.changes?.purchaseId,
+      ),
+    ).toHaveLength(1);
     const parts = await splitExpenseWorkflow(
       context,
       splitExpenseInput.parse({
@@ -432,6 +442,22 @@ describe("purchase application workflows", () => {
     expect(
       parts.map((part) => part.cost).sort((a, b) => (a ?? 0) - (b ?? 0)),
     ).toEqual([5, 7]);
+    for (const part of parts) {
+      const history = await listAuditLog(ctx.db, {
+        entityKind: "expense",
+        entityId: part.id,
+        limit: 20,
+      });
+      const creations = history.entries.filter(
+        (entry) => entry.action === "create",
+      );
+      expect(creations).toHaveLength(1);
+      expect(creations[0]?.changes?.cost?.to).toBe(part.cost);
+      expect(creations[0]?.changes?.supersedesExpense).toEqual({
+        from: original.id,
+        to: part.id,
+      });
+    }
     expect(await readExpense(ctx.db, original.id)).toBeNull();
     const item = await createProductFixture(
       ctx.db,

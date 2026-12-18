@@ -1,5 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { type ExpenseId, parseEntityId } from "@cubby/schemas/identifiers";
 import {
   generateShortcode,
   parseShortcodeFor,
@@ -168,10 +168,13 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   options: {
     basis?: "manual" | "decision";
     supplemental?: boolean;
+    supersedesExpense?: ExpenseId;
     skipConservationCheck?: boolean;
   } = {},
 ): Promise<Saved<K>[]> {
   if (!inputs.length) return [];
+  if (options.supersedesExpense && entity !== "expense")
+    throw new Error("Only Expenses can replace an Expense");
   if (options.supplemental && entity !== "expense")
     throw new Error("Only Expenses can supplement source itemization");
 
@@ -228,7 +231,17 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
           entityKind: "expense",
           entityId: created.id,
           action: "create",
-          changes: buildAuditDiff({}, entries),
+          changes: {
+            ...buildAuditDiff({}, entries),
+            ...(options.supersedesExpense
+              ? {
+                  supersedesExpense: {
+                    from: options.supersedesExpense,
+                    to: created.id,
+                  },
+                }
+              : {}),
+          },
         });
         saved.push({
           ...created,
@@ -569,7 +582,11 @@ export async function createPurchaseEventRecord<K extends PurchaseEventTable>(
   entity: K,
   values: Omit<InferInsertModel<Table<K>>, "id" | "shortcode">,
   actor: ActorContext = systemActor(),
-  options: { basis?: "manual" | "decision"; supplemental?: boolean } = {},
+  options: {
+    basis?: "manual" | "decision";
+    supplemental?: boolean;
+    supersedesExpense?: ExpenseId;
+  } = {},
 ): Promise<Saved<K>> {
   const [row] = await createPurchaseEventRecords(
     db,
