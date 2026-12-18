@@ -28,11 +28,17 @@ import {
 } from "~/ui/data-ink/chart-card";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
-import { CurrencyTooltip, CurrencyValue } from "~/ui/data-ink/currency-value";
+import {
+  CurrencyTooltip,
+  CurrencyValue,
+  SourceMoneySubtext,
+} from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
-import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
-import { DateSpanInput } from "~/ui/data-ink/date-span-input";
+import {
+  DateRangeShortcuts,
+  DateSpanInput,
+} from "~/ui/data-ink/date-span-input";
 import type {
   GraphData,
   GraphFilters,
@@ -63,7 +69,6 @@ import {
 import { NumberValue, renderScalarValue } from "~/ui/data-ink/scalar-value";
 import { useSeriesCursor } from "~/ui/data-ink/series-cursor";
 import { SlopeChart } from "~/ui/data-ink/slope-chart";
-import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
 import { PeriodBars, SparkBars } from "~/ui/data-ink/spark-bars";
 import {
   EChartRangePill,
@@ -1696,10 +1701,14 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "tree-outline": TreeOutlineSpecimen,
   "tree-node-cell": TreeNodeCellSpecimen,
   "tree-status-row": TreeStatusRowSpecimen,
-  "currency-value": CurrencyValueSpecimen,
+  "currency-value": () => (
+    <div className="space-y-3">
+      <CurrencyValueSpecimen />
+      <SourceMoneySubtextSpecimen />
+    </div>
+  ),
   "dual-cost-display": DualCostDisplaySpecimen,
   "quantity-display": QuantityDisplaySpecimen,
-  "source-money-subtext": SourceMoneySubtextSpecimen,
   "ai-cost": AiCostSpecimen,
   "scalar-value": ScalarValueSpecimen,
   "stacked-value": StackedValueSpecimen,
@@ -1709,6 +1718,10 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "date-display": DateDisplaySpecimen,
   calendar: CalendarSpecimen,
   "date-picker-input": DatePickerInputSpecimen,
-  "date-span-input": DateSpanInputSpecimen,
-  "date-range-shortcuts": DateRangeShortcutsSpecimen,
+  "date-span-input": () => (
+    <div className="space-y-3">
+      <DateSpanInputSpecimen />
+      <DateRangeShortcutsSpecimen />
+    </div>
+  ),
 };

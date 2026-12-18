@@ -4,9 +4,19 @@ import { type CSSProperties, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { WaffleChart } from "~/ui/data-ink/waffle-chart";
+import { DomainDot, IconTile } from "~/ui/domain/icon-tile";
+import { PersonAvatar } from "~/ui/domain/person-avatar";
+import { TrackTimeline } from "~/ui/domain/track-timeline";
+import { CalendarIcon } from "~/ui/icons/calendar.gen";
+import { FinanceIcon } from "~/ui/icons/finance.gen";
+import { ItemIcon } from "~/ui/icons/item.gen";
+import { MealIcon } from "~/ui/icons/meal.gen";
+import { PurchasesIcon } from "~/ui/icons/purchases.gen";
 import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
 
@@ -357,20 +367,169 @@ const SPACES = tokenCatalog.spaces;
 
 function RadiiSpecimen() {
   return (
-    <ul className="flex flex-wrap gap-4">
-      {RADII.map(({ token, value }) => (
-        <li key={token} className="flex flex-col items-center gap-1.5">
-          <span
-            aria-hidden
-            className="size-16 border border-hairline-strong bg-well"
-            style={{ borderRadius: `var(--brand-${token})` }}
-          />
-          <span className="font-mono text-2xs text-muted-foreground">
-            {token} {value}
+    <div className="space-y-4">
+      <ul className="flex flex-wrap gap-4">
+        {RADII.map(({ token, value }) => (
+          <li key={token} className="flex flex-col items-center gap-1.5">
+            <span
+              aria-hidden
+              className="size-14 border border-hairline-strong bg-well"
+              style={{ borderRadius: `var(--brand-${token})` }}
+            />
+            <span className="font-mono text-2xs text-muted-foreground">
+              {token} {value}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <Demo label="Concentric nesting (sheet → control → inner-control → chip)">
+        <div className="rounded-sheet bg-tray p-2.5 shadow-sheet">
+          <div className="rounded-control bg-sheet p-2 shadow-sheet">
+            <div className="flex items-center gap-2 rounded-inner-control bg-fill-2 px-2 py-1.5">
+              <span className="rounded-chip bg-primary px-1.5 py-0.5 font-mono text-2xs text-primary-foreground">
+                chip 4px
+              </span>
+              <span className="font-mono text-2xs text-muted-foreground">
+                14px → 8px → 6px → 4px
+              </span>
+            </div>
+          </div>
+        </div>
+      </Demo>
+    </div>
+  );
+}
+
+/**
+ * Live mini workspace combining nav rail, solid domain tiles, Persimmon signal
+ * badge, WaffleChart, and TrackTimeline so TokenTweaker edits show full-screen
+ * balance at a glance.
+ */
+function WorkbenchPreviewSpecimen() {
+  return (
+    <div className="grid min-w-0 gap-3 rounded-tray bg-canvas p-3 lg:grid-cols-[11.5rem_minmax(0,1fr)]">
+      <div className="flex flex-col gap-1 rounded-sheet bg-tray p-2">
+        <div className="flex items-center gap-1.5 px-2 py-1 text-2xs font-semibold tracking-[0.04em] text-muted-foreground">
+          <DomainDot domain="plan" /> PLAN
+        </div>
+        <div className="flex items-center justify-between rounded-control bg-primary px-2 py-1.5 text-xs font-semibold text-primary-foreground">
+          <span className="flex items-center gap-2">
+            <CalendarIcon aria-hidden className="size-3.5" /> Calendar
           </span>
-        </li>
-      ))}
-    </ul>
+        </div>
+        <div className="flex items-center justify-between rounded-control px-2 py-1 text-xs text-foreground">
+          <span className="flex items-center gap-2">
+            <IconTile size="xs" domain="plan" variant="solid">
+              <MealIcon />
+            </IconTile>
+            Meals
+          </span>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            956
+          </span>
+        </div>
+        <div className="flex items-center justify-between rounded-control px-2 py-1 text-xs text-foreground">
+          <span className="flex items-center gap-2">
+            <IconTile size="xs" domain="pantry" variant="solid">
+              <ItemIcon />
+            </IconTile>
+            Pantry
+          </span>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            142
+          </span>
+        </div>
+        <div className="flex items-center justify-between rounded-control px-2 py-1 text-xs text-foreground">
+          <span className="flex items-center gap-2">
+            <IconTile size="xs" domain="purchases" variant="solid">
+              <PurchasesIcon />
+            </IconTile>
+            Purchases
+          </span>
+          <Badge variant="signal" size="xs" className="rounded-full font-mono">
+            17
+          </Badge>
+        </div>
+        <div className="flex items-center justify-between rounded-control px-2 py-1 text-xs text-foreground">
+          <span className="flex items-center gap-2">
+            <IconTile size="xs" domain="finance" variant="solid">
+              <FinanceIcon />
+            </IconTile>
+            Finance
+          </span>
+          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            84
+          </span>
+        </div>
+      </div>
+
+      <div className="grid min-w-0 gap-3 md:grid-cols-2">
+        <Panel tone="default" flush className="p-3.5">
+          <WaffleChart
+            title="Pantry"
+            subtitle="22 low"
+            summary="76 / 100"
+            total={100}
+            segments={[
+              {
+                key: "exp",
+                label: "Expiring",
+                value: 4,
+                color: "var(--chart-3)",
+              },
+              { key: "low", label: "Low", value: 14, color: "var(--chart-2)" },
+              {
+                key: "cart",
+                label: "In cart",
+                value: 16,
+                color: "var(--chart-6)",
+              },
+              {
+                key: "ok",
+                label: "Stocked",
+                value: 42,
+                color: "var(--chart-1)",
+              },
+            ]}
+          />
+        </Panel>
+        <Panel tone="default" flush className="p-3.5">
+          <TrackTimeline
+            subtitle="Work · 3 streams"
+            title="Recent activity"
+            lanes={[
+              { id: "bank", label: "bank", color: "var(--chart-1)" },
+              { id: "capture", label: "capture", color: "var(--chart-2)" },
+              { id: "pantry", label: "pantry", color: "var(--chart-3)" },
+            ]}
+            events={[
+              {
+                id: "w1",
+                lane: "capture",
+                title: "Matched Costco receipt",
+                timestamp: "12m",
+                trailing: <PersonAvatar id="person-a" name="Nicky" />,
+              },
+              {
+                id: "w2",
+                lane: "pantry",
+                title: "Restocked 6 staples",
+                timestamp: "38m",
+                trailing: <PersonAvatar id="person-b" name="Jordan" />,
+              },
+              {
+                id: "w3",
+                lane: "bank",
+                title: "Reconciled Chase",
+                timestamp: "2h",
+                mergesFrom: ["capture", "pantry"],
+                trailing: <PersonAvatar id="person-c" name="Sam" />,
+              },
+            ]}
+          />
+        </Panel>
+      </div>
+    </div>
   );
 }
 
@@ -498,6 +657,7 @@ function MotionSpecimen() {
 }
 
 export const tokenSpecimens: SpecimenRenderers<"tokens"> = {
+  "workbench-preview": WorkbenchPreviewSpecimen,
   "surface-ladder": SurfaceLadderSpecimen,
   contrast: ContrastSpecimen,
   "color-roles": ColorRolesSpecimen,

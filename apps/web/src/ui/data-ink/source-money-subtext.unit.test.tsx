@@ -1,10 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  readSourceMoneyMeta,
-  SourceMoneySubtext,
-} from "./source-money-subtext";
+import { readSourceMoneyMeta, SourceMoneySubtext } from "./currency-value";
 
 describe("SourceMoneySubtext", () => {
   it("renders EUR settled amount with exchange rate", () => {

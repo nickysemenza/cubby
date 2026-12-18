@@ -10,7 +10,7 @@ import {
   DashboardSectionLoading,
   DetailSpecPlateLoading,
 } from "~/ui/primitives/loading-skeletons";
-import { PageWrapper } from "~/ui/surfaces/page-wrapper";
+import { PageWrapper } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 
 /** Router-wide default pending component (see `defaultPendingComponent`).

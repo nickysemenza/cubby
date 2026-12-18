@@ -22,6 +22,7 @@ import {
   normalizeHex,
   renderTokenDiffText,
   renderTokenOverridesCss,
+  TOKEN_PRESETS,
   type TokenScheme,
   type TokenTweaks,
   TWEAKABLE_COLOR_GROUPS,
@@ -163,6 +164,19 @@ export function TokenTweaker({ tweaks, onChange, onClose }: TokenTweakerProps) {
           value="colors"
           className="flex min-h-0 flex-1 flex-col gap-2.5 p-3"
         >
+          <div className="flex flex-wrap items-center gap-1">
+            {TOKEN_PRESETS.map((preset) => (
+              <Button
+                key={preset.id}
+                variant="outline"
+                size="xs"
+                className="rounded-full px-2.5"
+                onClick={() => onChange(preset.tweaks)}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
           <div className="flex items-center gap-1.5">
             <SearchField
               label="Filter color tokens"

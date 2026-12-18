@@ -22,7 +22,7 @@ import {
   RecordTitleBar,
 } from "~/entity/page/entity-page-header";
 import { ListLoadingSkeleton } from "~/ui/primitives/loading-skeletons";
-import { type PageLayout, PageWrapper } from "~/ui/surfaces/page-wrapper";
+import { type PageLayout, PageWrapper } from "~/ui/surfaces/page-header";
 
 // Lets a list component (which owns the query) report its loaded record
 // count up to the enclosing <Page> (which owns the header) without threading

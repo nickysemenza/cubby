@@ -17,8 +17,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "~/ui/primitives/dialog";
-import { SheetContent } from "~/ui/primitives/sheet";
+import { Kbd } from "~/ui/primitives/kbd";
+import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
 import { Spinner } from "~/ui/primitives/spinner";
+
+import { useContinuumKeys } from "./peek-popover";
 
 type OverlayAction = {
   label: string;
@@ -288,5 +291,63 @@ export function Overlay({
         )}
       </Content>
     </Dialog>
+  );
+}
+
+/**
+ * Level 2 of the detail continuum: a 44% right slide-over sheet that holds a
+ * record's full inspector over the list. J/K keep stepping the list's current
+ * row underneath, Esc closes, and ⌘Enter or the footer CTA opens the dossier.
+ */
+export function NestedSheet({
+  open,
+  title,
+  onClose,
+  onPrev,
+  onNext,
+  onOpenFull,
+  showCloseButton = true,
+  children,
+}: {
+  open: boolean;
+  /** The sheet's accessible title ("Product PRD-4K7M"). */
+  title: string;
+  onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  /** Absent when the record has no dossier route. */
+  onOpenFull?: () => void;
+  /** Defaults to true; pass false when the child renders its own close chrome (e.g. SidePanel). */
+  showCloseButton?: boolean;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useContinuumKeys(ref, open, { onPrev, onNext, onOpenFull });
+  return (
+    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
+      <SheetContent
+        ref={ref}
+        side="right"
+        variant="floating"
+        showCloseButton={showCloseButton}
+        data-nested-sheet=""
+        className="p-0"
+      >
+        <SheetTitle className="sr-only">{title}</SheetTitle>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {children}
+        </div>
+        {onOpenFull ? (
+          <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-well px-4 py-2">
+            <Button size="sm" onClick={onOpenFull}>
+              Open dossier{" "}
+              <Kbd className="bg-primary-foreground/20 text-primary-foreground">
+                ⌘↵
+              </Kbd>
+            </Button>
+          </footer>
+        ) : null}
+      </SheetContent>
+    </Sheet>
   );
 }

@@ -7,11 +7,10 @@ import {
   AttributeIcon,
   registerAttributeIcons,
 } from "~/ui/domain/attribute-icon";
-import { ChipCluster } from "~/ui/domain/chip-cluster";
+import { ChipCluster, FilterChipGroup } from "~/ui/domain/chip-cluster";
 import { DecisionSteps } from "~/ui/domain/decision-steps";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { Facts, NotRecordedValue, AddFactValue } from "~/ui/domain/facts";
-import { FilterChipGroup } from "~/ui/domain/filter-chips";
 import {
   DomainDot,
   IconTile,
@@ -803,8 +802,12 @@ export const domainSpecimens: SpecimenRenderers<"domain"> = {
   ledger: LedgerSpecimen,
   facts: FactsSpecimen,
   "key-numbers": KeyNumbersSpecimen,
-  "chip-cluster": ChipClusterSpecimen,
-  "filter-chips": FilterChipsSpecimen,
+  "chip-cluster": () => (
+    <div className="space-y-3">
+      <ChipClusterSpecimen />
+      <FilterChipsSpecimen />
+    </div>
+  ),
   "option-glyph": OptionGlyphSpecimen,
   "attribute-icon": AttributeIconSpecimen,
   "icon-tile": IconTileSpecimen,

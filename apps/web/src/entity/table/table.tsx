@@ -55,6 +55,7 @@ import { CheckIcon } from "~/ui/icons/check.gen";
 import { ListIcon } from "~/ui/icons/list.gen";
 import { OutlineIcon } from "~/ui/icons/outline.gen";
 import { ValueChangeScope } from "~/ui/machinery/value-change";
+import { QueryRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Button } from "~/ui/primitives/button";
 import {
   DropdownMenuGroup,
@@ -62,7 +63,6 @@ import {
   DropdownMenuLabel,
 } from "~/ui/primitives/dropdown-menu";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { QueryRefreshStatus } from "~/ui/primitives/query-refresh-status";
 import {
   Table,
   TableCell,

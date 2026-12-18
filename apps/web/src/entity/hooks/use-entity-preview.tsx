@@ -33,7 +33,7 @@ import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { Button } from "~/ui/primitives/button";
 import { Sheet, SheetContent, SheetTitle } from "~/ui/primitives/sheet";
 import { INSPECTOR_FLOAT_QUERY } from "~/ui/surfaces/floating-inspector";
-import { NestedSheet } from "~/ui/surfaces/nested-sheet";
+import { NestedSheet } from "~/ui/surfaces/overlay";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 
 type PeekComponent = typeof import("../entity-detail/entity-peek").EntityPeek;
