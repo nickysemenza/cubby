@@ -4,6 +4,7 @@ DROP TRIGGER IF EXISTS "OutingAttendance_derived_capture_update" ON "OutingAtten
 DROP TRIGGER IF EXISTS "OutingAttendance_derived_capture_delete" ON "OutingAttendance";--> statement-breakpoint
 ALTER TABLE "OutingAttendance" DROP CONSTRAINT "OutingAttendance_historicalTicketPriceCents_check";--> statement-breakpoint
 ALTER TABLE "Purchase" ADD COLUMN "defaultOutingId" uuid;--> statement-breakpoint
+-- cubby:contract Non-graceful default: Wave 2 drops historicalTicketPriceCents in favor of ledger-derived ticket costs.
 ALTER TABLE "OutingAttendance" DROP COLUMN "historicalTicketPriceCents";--> statement-breakpoint
 CREATE INDEX "Purchase_defaultOutingId_idx" ON "Purchase" ("defaultOutingId");--> statement-breakpoint
 ALTER TABLE "Purchase" ADD CONSTRAINT "Purchase_defaultOutingId_Outing_id_fk" FOREIGN KEY ("defaultOutingId") REFERENCES "Outing"("id");--> statement-breakpoint
