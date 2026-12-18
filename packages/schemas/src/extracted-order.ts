@@ -63,7 +63,19 @@ export const extractedMailOrderInput = extractedOrder
   .extend({
     source: extractedMailSource,
     extraction: importExtractionAgentInput,
+    products: extractedOrder.shape.products
+      .optional()
+      .describe(
+        "Supply one decision per line for one-call import. Omission leaves every Product undecided and returns preparation when a decision is required.",
+      ),
   })
+  // Normalize before hashing and admission so durable retries use the same
+  // proposal as explicit nulls. Never repair a partial or misaligned array.
+  .transform((order) => ({
+    ...order,
+    products:
+      order.products ?? order.extraction.candidate?.lines.map(() => null) ?? [],
+  }))
   .superRefine(validateOrder);
 
 // These field names and order are part of the durable operation digest. Keep

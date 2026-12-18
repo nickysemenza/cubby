@@ -1730,6 +1730,24 @@ describe("Mail import claim", () => {
       action: incompleteAction,
     });
 
+    // A previously invalid tool call gets a canonical proposal identity
+    // on a newer Worker. The refusal must release just its old reservation.
+    const malformed = {
+      ...badRefsCall,
+      identity: "before-upgrade",
+      invocation: "before-upgrade",
+      publicationPossible: false,
+    };
+    expect(await recordMailAttempt(ctx.db, owner.id, malformed)).toEqual({
+      kind: "admitted",
+    });
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...malformed,
+      action: "refused",
+      identity: "normalized",
+      publicationPossible: true,
+    });
+
     // 2. An AI Gateway outage during prepare must settle as exempt (uncharged).
     const outageCall = {
       ...badRefsCall,
@@ -1766,12 +1784,13 @@ describe("Mail import claim", () => {
 
     // 3. Both primary slots remain intact, so two distinct real attempts fit.
     for (const [identity, invocation] of [
-      ["synthetic-real-primary-1", "call-real-1"],
+      ["call-real-1", "call-real-1"],
       ["synthetic-real-primary-2", "call-real-2"],
     ] as const) {
       expect(
         await recordMailAttempt(ctx.db, owner.id, {
           ...badRefsCall,
+          publicationPossible: identity !== invocation,
           identity,
           invocation,
         }),
@@ -1783,6 +1802,14 @@ describe("Mail import claim", () => {
         action: "invalid",
       });
     }
+    // A late refusal under a different identity cannot refund an already
+    // classified rejection, even when the old identity was the invocation id.
+    await recordMailAttempt(ctx.db, owner.id, {
+      ...malformed,
+      invocation: "call-real-1",
+      identity: "different",
+      action: "refused",
+    });
     expect(
       await recordMailAttempt(ctx.db, owner.id, {
         ...badRefsCall,

@@ -1197,7 +1197,7 @@ export class PurchaseImportRunAgent
             },
             afterResponse: async (message, api, context) => {
               checkpoint("model.response", { parts: message.content.length });
-              await this.afterResponse(message);
+              await this.afterResponse(message, checkpoint);
               checkpoint("model.recorded");
               // ToolTask validates before beforeTool. Count malformed model
               // submissions here too, but not transient failed generations.
@@ -1319,7 +1319,10 @@ export class PurchaseImportRunAgent
     this.installed = runId;
   }
 
-  private async afterResponse(message: AssistantMessage) {
+  private async afterResponse(
+    message: AssistantMessage,
+    checkpoint?: (stage: string) => void,
+  ) {
     // Durable and bound to one submission, unlike the usage row below, which may
     // not be written: a later attempt must not inherit this turn's funding stop.
     const errorText = message.errorMessage ?? "";
@@ -1341,6 +1344,7 @@ export class PurchaseImportRunAgent
     if (message.stopReason === "error")
       this.recordFailure(message.errorMessage || "model error without text");
     else this.writeState(STATE_KEYS.lastFailure, "");
+    checkpoint?.("model.contextPending");
     await this.recorder.settled();
     const breakdown = this.recorder.take(CONTEXT_SCOPE);
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
@@ -1350,6 +1354,7 @@ export class PurchaseImportRunAgent
         responseKey,
         JSON.stringify(breakdown),
       );
+    checkpoint?.("model.usagePending");
     await this.recordUsage(message, "agent.generation");
   }
 

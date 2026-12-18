@@ -35,6 +35,7 @@ Join the Worker and coordinator by `runId`. Within each isolate, group by `isola
 - `worker.http.large` records declared request lengths from 1 MiB up. Chunked requests may have no declared size.
 - `worker.queue.start` records background batch size. Compare `worker.coordinator.start` and `worker.coordinator.return` with the agent's page boundaries.
 - `model.ready` precedes provider request construction. `model.admission` measures the serialized request entering durable answer lookup. A stored answer can skip `model.send`, `model.headers` and `model.buffered`. A fresh answer passes those stages before `model.answer`. Check Agent Tracing for provider timing and retries.
+- After `model.response`, `model.contextPending` precedes the wait for context accounting. `model.usagePending` follows local persistence and precedes the usage RPC. `model.recorded` means the call returned, including handled failures. A last checkpoint narrows the interval of a reset. Allocation can begin much earlier.
 - Entry bytes describe the newest stored transcript row. Model bytes describe UTF-8 payloads. WASM KiB measure linear memory. These values can overlap and cannot be summed to calculate heap usage.
 
 ## Compare with Cloudflare metrics
@@ -63,4 +64,7 @@ Build the same revision and run the disposable workload twice. Compare before-GC
 ```sh
 pnpm --dir apps/web run build:cf
 node apps/web/tooling/workerd/memory-bench.ts --cases mail,mail-routing,mail-pair --runs 2
+node apps/web/tooling/workerd/memory-bench.ts --cases mail-long,mail-long-traced --runs 2
 ```
+
+The long cases run 80 scripted turns with synthetic Email handoffs and fake services. The traced case serializes spans to a local sink and fails if no spans arrive. Compare it with the untraced case from the same build. Neither exercises production provider streams or database calls.

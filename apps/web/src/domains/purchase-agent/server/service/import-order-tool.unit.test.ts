@@ -221,6 +221,32 @@ function writerPeer(
 const zObject = (value: unknown) => z.record(z.string(), z.json()).parse(value);
 
 describe("ordinary Email extraction", () => {
+  it("prepares omitted decisions without booking a Product and replays as explicit nulls", async () => {
+    const { products: _products, ...facts } = extraction;
+    const peer = writerPeer({ candidate: true });
+    const tool = importExtractedOrderTool(runId, () => ordinaryMail);
+    expect(tool.parameters.required).not.toContain("products");
+    const canonical = extractedMailOrderInput.parse(facts);
+    expect(canonical.products).toEqual([null]);
+    expect(await extractionProposalIdentity(canonical)).toBe(
+      await extractionProposalIdentity(
+        extractedOrderInput.parse({ ...facts, products: [null] }),
+      ),
+    );
+    const result = await tool.execute(facts, peer.api, BACKGROUND_CONTEXT);
+    expect(result.structuredOutput).toMatchObject({
+      kind: "needs_resolution",
+      preparation: { operationId: "canonical-prepared-receipt" },
+    });
+    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
+    expect(peer.effects.map((effect) => effect.action)).toEqual(["prepare"]);
+    expect(peer.claims).toEqual([]);
+    expect(
+      extractedMailOrderInput.safeParse({ ...facts, products: [] }).success,
+    ).toBe(false);
+    expect(extractedOrderInput.safeParse(facts).success).toBe(false);
+  });
+
   it.each([false, true])(
     "uses the canonical preparation receipt and preserves commit conflict=%s on replay",
     async (conflict) => {
@@ -320,6 +346,7 @@ describe("ordinary Email extraction", () => {
       kind: "needs_resolution",
       preparation: { operationId: "canonical-prepared-receipt" },
     });
+    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
     expect(peer.effects.map((effect) => effect.action)).toEqual(["prepare"]);
   });
 

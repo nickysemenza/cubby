@@ -230,6 +230,52 @@ describe("MCP tool JSON Schema — toWire parity", () => {
     expect(hits).toEqual([]);
   });
 
+  it.each(["list", "get"])(
+    "keeps all projections of one entity in %s output discovery",
+    (action) => {
+      const read = tools.find((tool) => tool.name === "entity_read");
+      if (!read) throw Error("Missing entity_read");
+      const response = describeMcpActions(read, [action], undefined, {
+        entity: "financialTransaction",
+        includeOutputSchema: true,
+      });
+      const output = response.actions[0]?.outputSchema;
+      const json = JSON.stringify(output);
+      expect(
+        new TextEncoder().encode(JSON.stringify(response)).length,
+      ).toBeLessThan(256 * 1024);
+      expect(json).toContain('"const":"financialTransaction"');
+      expect(json).not.toContain('"const":"recipe"');
+      const variants = z.object({ anyOf: z.array(z.unknown()) }).parse(output);
+      expect(variants.anyOf).toHaveLength(3);
+      if (!output) throw Error("Missing output schema");
+      const validate = new AjvJsonSchemaValidator().getValidator(output);
+      const other = {
+        id: testShortcode("recipe", "ABC1"),
+        name: "Synthetic soup",
+      };
+      expect(
+        validate({
+          action,
+          entity: "recipe",
+          ...(action === "list"
+            ? { items: [other], pageSize: 1, nextCursor: null }
+            : { item: other }),
+        }).valid,
+      ).toBe(false);
+      const item = { id: testShortcode("financialTransaction", "ABC1") };
+      expect(
+        validate({
+          action,
+          entity: "financialTransaction",
+          ...(action === "list"
+            ? { items: [item], pageSize: 1, nextCursor: null }
+            : { item }),
+        }).valid,
+      ).toBe(true);
+    },
+  );
+
   it("validates the aggregate entity_read schema without an oversized AJV stack frame", () => {
     const tool = tools.find((candidate) => candidate.name === "entity_read");
     if (!tool) throw new Error("Missing entity_read tool");

@@ -354,6 +354,65 @@ describe("cubbyToolResult Email reads", () => {
   });
 });
 
+it.each([false, true])(
+  "looks up the original receipt under the issuing Run (script=%s)",
+  async (script) => {
+    const calls: unknown[] = [];
+    const tool = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import_read",
+          description: "Synthetic read",
+          inputSchema: { type: "object" },
+        },
+      ],
+      async (_name, args) => {
+        calls.push(args);
+        return { content: [] };
+      },
+      async () => "host",
+      "current-run",
+      true,
+    ).tools?.[0];
+    if (!tool) throw Error("Missing read");
+    const api = fromPartial<ToolExecutionApi>({
+      getTask: async () =>
+        script ? fromPartial({ owner: "owner" }) : undefined,
+      snapshot: async () =>
+        fromPartial({ deadline: Date.now() + 10000, stopped: "" }),
+    });
+    const action = "operation_status";
+    const operationId = "original-operation";
+    await tool.execute(
+      { action, input: { operationId } },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    await tool.execute(
+      {
+        action,
+        input: {},
+        _runExecution: { runId: "other", generation: "stale", operationId },
+      },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    for (const input of [
+      {},
+      { operationId, _runExecution: { operationId: "other" } },
+    ])
+      await expect(
+        tool.execute({ action, input }, api, BACKGROUND_CONTEXT),
+      ).rejects.toThrow("original operationId");
+    const stamped = {
+      action,
+      input: {},
+      _runExecution: { operationId, runId: "current-run", generation: "host" },
+    };
+    expect(calls).toEqual([stamped, stamped]);
+  },
+);
+
 describe("stampGeneration", () => {
   it("keeps runId when the model also names its Run's public code", async () => {
     // A coordinator wrote both, and the envelope refused the call at input

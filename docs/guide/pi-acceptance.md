@@ -409,3 +409,25 @@ individual JavaScript patterns. Counting files restored one glob for the
 same manifest. The Luna hosted case spent 86.69 s starting workerd on
 the failed run and 13.36 s on the retry. Host load varied. This measures
 neither production latency nor the full engineering cycle.
+
+### Mail decisions and receipt lookup
+
+J1, J14 · An omitted Product array leaves every line undecided. Verify that
+a required decision returns the preparation with no commit, that a partial
+array fails, and that explicit nulls replay the same proposal. Direct calls
+and Code Mode must read the same operation receipt under the issuing Run.
+The entity discovery test requests the full output schema for one synthetic
+transaction type. Before narrowing, list and get used 754,342 and 740,824
+bytes. Both now fit the existing structured read budget.
+
+On the synthetic subscription pair above with Code Mode available, Luna
+imported the order in three turns (33.02 s including setup) and held the
+hosted receipt in one (14.43 s). Both outcomes matched. The hold reason
+differed in wording. The order used extraction, describe and extraction
+again. This leaves a speed gap. The pair does not exercise receipt lookup
+or establish that Pi chose Code Mode.
+
+Two local workerd trials per case measured 82.4 MiB retained for 80
+scripted turns and 82.8 MiB with a local trace sink. Before forced garbage
+collection the corresponding readings were 216.5 and 227.7 MiB. These are
+inspector readings. Production reset causality and peak memory remain open.

@@ -516,6 +516,33 @@ export function cubbyMcpExtension(
           if (script) {
             if (Date.now() >= script.deadline || script.stopped)
               throw new Error("Script admission expired");
+          }
+          // The operation id is the lookup key here. A derived read id would
+          // query a different receipt even when Pi supplied the correct one.
+          if (
+            tool.name === "purchase_import_read" &&
+            raw.action === "operation_status" &&
+            runId
+          ) {
+            const input = isJsonObject(raw.input) ? raw.input : {};
+            const { operationId, _runExecution, ...rest } = input;
+            const ids = [
+              operationId,
+              ...[raw._runExecution, _runExecution].map((value) =>
+                isJsonObject(value) ? value.operationId : undefined,
+              ),
+            ].filter((value) => value !== undefined);
+            const [id] = ids;
+            if (
+              typeof id !== "string" ||
+              !id.trim() ||
+              ids.some((value) => value !== id)
+            )
+              throw new Error(
+                "Supply one original operationId for operation_status.",
+              );
+            args = { ...raw, input: rest, _runExecution: { operationId: id } };
+          } else if (script) {
             args = {
               ...raw,
               _runExecution: {
