@@ -3,6 +3,9 @@ import { getInstanceByDom } from "echarts/core";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { importHorizonMarkArea } from "~/lib/chart-theme";
+
+import { TEST_CHART_TOKENS as tokens } from "./chart-tokens.fixtures";
 import { EChart } from "./echarts";
 import { PeriodChart } from "./period-chart";
 import { SeriesCursorProvider } from "./series-cursor";
@@ -123,4 +126,53 @@ it("reports an inclusive brush range only on a chart that opts in", async () => 
   view.rerender(chart(true));
   await drag();
   await waitFor(() => expect(ranges).toEqual([[1, 2]]));
+});
+
+it("paints alternating hatch and paper inside the stale import horizon", async () => {
+  render(
+    <div style={{ width: 360, height: 180 }}>
+      <EChart
+        ariaLabel="Import boundary"
+        option={{
+          animation: false,
+          grid: { left: 0, right: 0, top: 0, bottom: 0 },
+          xAxis: {
+            show: false,
+            type: "category",
+            boundaryGap: false,
+            data: ["A", "B", "C"],
+          },
+          yAxis: { show: false, type: "value", min: 0, max: 2 },
+          series: [
+            {
+              type: "line",
+              symbol: "none",
+              data: [1, 1, null],
+              ...importHorizonMarkArea({
+                boundaryKey: "B",
+                lastKey: "C",
+                label: "Imported B",
+                tokens,
+              }),
+            },
+          ],
+        }}
+      />
+    </div>,
+  );
+  const plot = await screen.findByRole("img", { name: "Import boundary" });
+  await waitFor(() => {
+    const canvas = plot.querySelector("canvas");
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context || !canvas.height)
+      throw new Error("Missing canvas");
+    const { data } = context.getImageData(
+      Math.floor(canvas.width * 0.67),
+      Math.floor(canvas.height * 0.72),
+      Math.floor(canvas.width * 0.22),
+      1,
+    );
+    const alpha = data.filter((_, i) => i % 4 === 3);
+    expect(Math.max(...alpha) - Math.min(...alpha)).toBeGreaterThan(20);
+  });
 });

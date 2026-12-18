@@ -568,6 +568,22 @@ export function bandSeries({
   ];
 }
 
+// ECharts 6.1 applies decal visuals to series data only. MarkArea needs
+// an image pattern as its color. Reuse the series hatch pitch and rotation.
+function horizonFill(tokens: ChartTokens) {
+  const color = tokens.mutedForeground;
+  if (typeof document === "undefined" || !getProbeCanvasCtx()) return color;
+  const hatch = echartsDecal("hatch", color, tokens);
+  const [ink = 2, gap = 3] = hatch.dashArrayY;
+  const image = document.createElement("canvas");
+  image.width = image.height = ink + gap;
+  const context = image.getContext("2d");
+  if (!context) return color;
+  context.fillStyle = hatch.color;
+  context.fillRect(0, 0, image.width, ink);
+  return { image, repeat: "repeat" as const, rotation: hatch.rotation };
+}
+
 /**
  * The hatched horizon past the last imported day: a decal `markArea` from the
  * boundary bucket to the axis end plus a dashed boundary `markLine` with a mono
@@ -589,9 +605,9 @@ export function importHorizonMarkArea({
     markArea: {
       silent: true,
       itemStyle: {
-        color: "transparent",
+        color: horizonFill(tokens),
+        borderWidth: 0,
         opacity: 0.35,
-        decal: echartsDecal("hatch", muted, tokens),
       },
       emphasis: { disabled: true },
       data: [[{ xAxis: boundaryKey }, { xAxis: lastKey }]],

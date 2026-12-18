@@ -50,7 +50,7 @@ describe("Orchard precision helpers", () => {
     expect(span?.silent).toBe(true);
   });
 
-  it("hatches the unimported horizon and labels its boundary", () => {
+  it("marks the unimported horizon and labels its boundary", () => {
     const horizon = importHorizonMarkArea({
       boundaryKey: "2026-12-15",
       lastKey: "2026-12-31",
@@ -60,10 +60,7 @@ describe("Orchard precision helpers", () => {
     expect(horizon.markArea.data).toEqual([
       [{ xAxis: "2026-12-15" }, { xAxis: "2026-12-31" }],
     ]);
-    expect(horizon.markArea.itemStyle.decal).toMatchObject({
-      symbol: "rect",
-      color: tokens.mutedForeground,
-    });
+    expect(horizon.markArea.itemStyle.color).toBe(tokens.mutedForeground);
     expect(horizon.markLine.data).toEqual([{ xAxis: "2026-12-15" }]);
     expect(horizon.markLine.label.formatter).toBe("Imported Dec 15");
     expect(horizon.markLine.label.fontFamily).toBe(tokens.fontMono);
