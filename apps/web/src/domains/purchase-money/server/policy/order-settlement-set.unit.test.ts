@@ -1128,6 +1128,7 @@ describe("planOrderSettlementSet", () => {
       ["Seat 12A", "Seat 12B"],
       ["Ticket 0162484941940", "Ticket 0162484941941"],
       ["Ticket 016 2484941940", "Ticket 016 2484941941"],
+      ["Ticket 016 2484 941940", "Ticket 016 2484 941941"],
       ["eTicket 0162484941940", "eTicket 0162484941941"],
       ["Seat 12A / TKT-101", "Seat 12B / TKT-102"],
       ["INV-1042", "INV-1043"],

@@ -259,17 +259,24 @@ export function extractNormalizedUnitIdentifiers(
     return coveredSpans.some(([s, e]) => start < e && end > s);
   };
   const addNormalized = (raw: string, match?: RegExpExecArray) => {
-    const canonical = canonicalizeUnitIdentifier(raw);
+    let normalized = raw;
+    if (/\s/u.test(raw) && /^\d+(?:[\s–—-]+\d+)+$/u.test(raw)) {
+      let value = raw.trim();
+      for (;;) {
+        const stripped = value.replace(/\s+20\d{2}$/u, "");
+        if (stripped === value) break;
+        const prefixDigits = stripped.replace(/\D/gu, "").length;
+        if (prefixDigits < 4 || (prefixDigits >= 7 && prefixDigits <= 9)) break;
+        value = stripped;
+      }
+      if (/\s/u.test(value) && value.replace(/\D/gu, "").length < 6) {
+        value = value.split(/\s+/u)[0] ?? value;
+      }
+      normalized = value;
+    }
+    const canonical = canonicalizeUnitIdentifier(normalized);
     if (!canonical) return;
     identifiers.add(canonical);
-    if (/\s/u.test(raw) && /^\d+(?:[\s–—-]+\d+)+$/u.test(raw)) {
-      const spaceParts = raw.trim().split(/\s+/u);
-      let prefix = "";
-      for (let i = 0; i < spaceParts.length - 1; i++) {
-        prefix += spaceParts[i]!.replace(/\D/gu, "");
-        if (prefix.length >= 4) identifiers.add(prefix);
-      }
-    }
     if (match?.index !== undefined) {
       coveredSpans.push([match.index, match.index + match[0].length]);
     }
