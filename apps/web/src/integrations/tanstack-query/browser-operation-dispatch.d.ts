@@ -1,9 +1,4 @@
-/**
- * Wire-only declaration for `#web/browser-operation-dispatch`.
- * `operation-call.ts` resolves this contract via `package.json#imports` so the
- * client TypeScript graph does not trace server implementations; the runtime
- * target (`browser-operation-dispatch.ts`) verifies its exports against it.
- */
+/** The SSR import uses this signature without pulling server code into router types. */
 export declare function handleBrowserOperationDispatch(
   request: Request,
 ): Promise<Response>;

@@ -1,6 +1,7 @@
 import { fromPartial } from "@total-typescript/shoehorn";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, expectTypeOf, it, vi } from "vite-plus/test";
 
+import * as ssrDispatch from "#web/browser-operation-dispatch";
 import { browserOperationPath } from "~/lib/browser-operation-path";
 import { runWithExecutionCtx } from "~/server/cf-env";
 import {
@@ -11,6 +12,7 @@ import {
 } from "~/server/http/authenticate";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
+import * as workerDispatch from "./browser-operation-dispatch";
 import { createOperationDispatch } from "./operation-dispatch.server";
 
 const principal = (channel: Channel, responseHeaders = new Headers()) =>
@@ -33,6 +35,13 @@ const post = (operation: string, headers: HeadersInit = {}) =>
   });
 
 describe("operation endpoint", () => {
+  it("resolves the SSR dispatch contract to the Worker implementation", () => {
+    expectTypeOf(ssrDispatch).toEqualTypeOf<typeof workerDispatch>();
+    expect(ssrDispatch.handleBrowserOperationDispatch).toBe(
+      workerDispatch.handleBrowserOperationDispatch,
+    );
+  });
+
   it("reads a gzipped body", async () => {
     const handler = vi.fn(async () => ({ ok: true as const, data: null }));
     const { handleOperationRequest } = createOperationDispatch({
