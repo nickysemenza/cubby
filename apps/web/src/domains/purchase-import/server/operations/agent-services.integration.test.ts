@@ -1377,6 +1377,24 @@ describe("non-agent host service authority", () => {
         },
       });
     await expect(save(text + " invented")).rejects.toThrow(/exact quote/);
+    // A real number elsewhere on the page cannot validate a clipped quote
+    // from a different package. Check the text outside both quote edges.
+    const slip = "2 Pine cup blue in TESTTRACKA";
+    const setPage = (page: string) =>
+      db
+        .update(browserAgentCommand)
+        .set({
+          observation: sql`jsonb_set(${browserAgentCommand.observation}, '{text}', to_jsonb(${page}::text))`,
+        })
+        .where(eq(browserAgentCommand.runId, owned.id));
+    await setPage(
+      [text, slip + "9", "XTESTTRACKA: both blue cups", slip + "-2"].join("\n"),
+    );
+    await expect(save(slip)).rejects.toThrow(/exact quote/);
+    await expect(save("TESTTRACKA: both blue cups")).rejects.toThrow(
+      /exact quote/,
+    );
+    await expect(save(slip + "-2")).rejects.toThrow(/exact quote/);
     await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
     const [cup] = await db
       .select({ id: product.id })
@@ -1393,7 +1411,8 @@ describe("non-agent host service authority", () => {
       .returning({ id: shipmentItem.id });
     await expect(save(text)).rejects.toThrow(/complete purchase line/);
     await db.delete(shipmentItem).where(eq(shipmentItem.id, existing!.id));
-    expect(await save(text)).toMatchObject({ status: "proposed" });
+    await setPage(slip);
+    expect(await save(slip)).toMatchObject({ status: "proposed" });
     const contents = async () =>
       (await load()).purchase?.shipments.find(
         (row) => row.shortcode === target.shortcode,
@@ -1413,6 +1432,11 @@ describe("non-agent host service authority", () => {
         proposalId,
         operationId: "apply",
       });
+    // Simulate an approval issued before the quote boundary check.
+    await setPage(slip + "9");
+    await expect(apply()).rejects.toThrow(/exact quote/);
+    expect(await contents()).toEqual([]);
+    await setPage(slip);
     expect(await apply()).toMatchObject({ status: "applied" });
     expect(await apply()).toMatchObject({ status: "applied" });
     expect(await contents()).toEqual([
@@ -1456,6 +1480,7 @@ describe("non-agent host service authority", () => {
   });
   it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1").each([
     ["missing", "No packing slip available."],
+    ["different parcel", "Packing slip for TESTTRACKA9: 2 Pine cup blue only."],
     [
       "partial",
       "Packing slip for TESTTRACKA: 1 Pine cup blue. Remaining cup backordered.",

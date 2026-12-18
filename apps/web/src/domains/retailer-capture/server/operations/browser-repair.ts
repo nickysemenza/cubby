@@ -185,6 +185,7 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
+import { quotesParcelNumber } from "../policy/parcel-quote";
 import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
@@ -335,14 +336,15 @@ async function computeApprovalHash(input: {
   );
 }
 
-async function collectRunStagedEvidence(
+async function completedRunPages(
   db: Database,
   runId: RunId,
   generation: string,
 ) {
-  const rows = await repositoryQueries(db)
+  return repositoryQueries(db)
     .select({
       id: browserAgentCommand.id,
+      url: browserAgentCommand.url,
       observation: browserAgentCommand.observation,
     })
     .from(browserAgentCommand)
@@ -353,7 +355,6 @@ async function collectRunStagedEvidence(
         eq(browserAgentCommand.status, "completed"),
       ),
     );
-  return stagedImageEvidence(rows);
 }
 
 async function releaseUnusedRunStagedMedia(
@@ -1981,10 +1982,8 @@ export async function verifyStagedImageForRun(
       "Invalid stagedMediaKey.",
     );
   }
-  const stagedEvidence = await collectRunStagedEvidence(
-    db,
-    runId,
-    loaded.run.dispatchEventId,
+  const stagedEvidence = await stagedImageEvidence(
+    await completedRunPages(db, runId, loaded.run.dispatchEventId),
   );
   if (!stagedEvidence.has(parsedKey.data)) {
     throw createAppError(
@@ -2347,20 +2346,7 @@ async function collectRunObservedEvidence(
   generation: string,
   initialUrl?: string | null,
 ): Promise<RunObservedEvidence> {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: browserAgentCommand.id,
-      url: browserAgentCommand.url,
-      observation: browserAgentCommand.observation,
-    })
-    .from(browserAgentCommand)
-    .where(
-      and(
-        eq(browserAgentCommand.runId, runId),
-        eq(browserAgentCommand.generation, generation),
-        eq(browserAgentCommand.status, "completed"),
-      ),
-    );
+  const rows = await completedRunPages(db, runId, generation);
   const urls = new Set<string>();
   const addTo = (set: Set<string>, raw: string | null | undefined) => {
     const parsed = parseVerifiedBrowserUrl(raw);
@@ -3386,6 +3372,35 @@ function validateProposalActionReferences(
   }
 }
 
+function requireParcelQuote(
+  action: Extract<BrowserRepairAction, { kind: "attach_parcel_line" }>,
+  observations: readonly BrowserCommandObservation[],
+  allowedOrigins: readonly string[],
+  settings: Awaited<ReturnType<typeof readMemberSettings>>,
+) {
+  const url = parseVerifiedBrowserUrl(action.sourceUrl);
+  if (
+    !url ||
+    !isOriginAllowedForRun(url.hostname, allowedOrigins, settings) ||
+    !observations.some(
+      (obs) =>
+        !obs.challenge.detected &&
+        !obs.incomplete &&
+        !obs.truncated &&
+        obs.finalUrl === url.toString() &&
+        quotesParcelNumber(
+          obs.text,
+          action.evidenceQuote,
+          action.trackingNumber,
+        ),
+    )
+  )
+    throw createAppError(
+      "OPERATION_KIND_UNSUPPORTED",
+      "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+    );
+}
+
 export async function saveBrowserRepairProposal(
   db: Database,
   runId: RunId,
@@ -3475,33 +3490,22 @@ export async function saveBrowserRepairProposal(
     (action) => action.kind === "attach_parcel_line",
   );
   for (const action of parcelLines) {
-    const url = parseVerifiedBrowserUrl(action.sourceUrl);
     if (
       !expensesByPurchase
         .get(action.purchaseShortcode)
-        ?.has(action.expenseShortcode) ||
-      !url ||
-      !isOriginAllowedForRun(
-        url.hostname,
-        loaded.input.allowedOrigins,
-        settings,
-      ) ||
-      !observedEvidence.observations.some(
-        (obs) =>
-          !obs.challenge.detected &&
-          !obs.incomplete &&
-          !obs.truncated &&
-          obs.finalUrl === url.toString() &&
-          obs.text.includes(action.evidenceQuote) &&
-          action.evidenceQuote.includes(action.trackingNumber),
-      )
+        ?.has(action.expenseShortcode)
     )
       throw createAppError(
         "OPERATION_KIND_UNSUPPORTED",
-        "Parcel review requires a target expense and an exact quote including the tracking number from a complete observed page.",
+        "Parcel review requires a target expense on this purchase.",
       );
+    requireParcelQuote(
+      action,
+      observedEvidence.observations,
+      loaded.input.allowedOrigins,
+      settings,
+    );
   }
-
   await validateParcelLines(db, parcelLines);
   for (const finding of input.proposal.findings) {
     if (finding.sourceUrl) {
@@ -6506,10 +6510,11 @@ export async function applyBrowserRepairProposal(
     );
   }
 
-  const [stagedEvidence, settings] = await Promise.all([
-    collectRunStagedEvidence(db, runId, input.generation),
+  const [pages, settings] = await Promise.all([
+    completedRunPages(db, runId, input.generation),
     readMemberSettings(db, loaded.member),
   ]);
+  const stagedEvidence = await stagedImageEvidence(pages);
   const preboundImages = await prebindValidatedStagedImages(
     db,
     loaded.member,
@@ -6633,6 +6638,23 @@ export async function applyBrowserRepairProposal(
         );
       }
 
+      // An approval hash covers the submitted quote, not its boundaries
+      // in the observed page. Recheck even for proposals saved before upgrade.
+      const observations = pages.flatMap((page) =>
+        page.observation ? [page.observation] : [],
+      );
+      for (const action of row.proposal.actions) {
+        if (
+          action.kind === "attach_parcel_line" &&
+          approvedIds.includes(action.id)
+        )
+          requireParcelQuote(
+            action,
+            observations,
+            parsedRunInput.data.allowedOrigins,
+            settings,
+          );
+      }
       const summary = await executeProposalActionsInTx({
         txDb,
         runId,
