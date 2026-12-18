@@ -805,4 +805,180 @@ describe("shipment settlement", () => {
       postedTotal: 0,
     });
   });
+
+  it("anchors delayed ship-date charges to proved chargedAt or shipment invoice date (Days 3, 4, 13, 14, 15, 16)", async () => {
+    const { book, reconcile, intake, account, vendor } = await fixture();
+    const order = await book();
+    const db = getDb(ctx.db);
+
+    const postOn = (isoDay: string, amount: number, withRef = true) =>
+      seedBankTransaction(ctx.db, {
+        accountId: account.id,
+        amount: moneyToMinor(amount),
+        kind: "purchase",
+        status: "posted",
+        transactionDate: isoDay,
+        postedDate: isoDay,
+        merchant,
+        rawDescription: withRef ? `${merchant} ORDER #${orderId}` : merchant,
+      });
+
+    // Shipment invoice shipped on Day 12 (2026-09-13), omitting payment.chargedAt:
+    // narrow ±3 day window anchors to the proved shipment invoice date (Day 12).
+    const shipInvoice = {
+      orderId,
+      orderedAt: date, // Day 0 = 2026-09-01
+      merchant,
+      currency: "USD",
+      printedGrandTotal: 40,
+      sourceEvent: "shipped" as const,
+      lines: first,
+      payments: [
+        {
+          amount: 40,
+          tender: "card" as const,
+          cardLastFour: "1234",
+        },
+      ],
+      shipments: [
+        {
+          trackingNumber: "SYNTHETIC-DELAYED-1",
+          shipmentId: null,
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: null,
+          extraTrackingNumbers: [],
+          purpose: "incoming" as const,
+          observations: [
+            {
+              kind: "vendor_shipped" as const,
+              time: { kind: "date" as const, value: "2026-09-13" },
+              timeBasis: "stated_event" as const,
+              sourceEventKey: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: "SYNTHETIC-DELAYED-1",
+              rawStatus: "Shipped",
+              location: null,
+            },
+          ],
+        },
+      ],
+    };
+    const [obs] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        orderKey: orderId,
+        purchaseId: null,
+        vendorId: vendor.id,
+        ledgerPartyId: order.purchaserOverrideId,
+        sourceKind: "vendor_export",
+        sourceExternalKey: "delayed-ship-1",
+        checksum: createHash("sha256").update("delayed-ship-1").digest("hex"),
+        contentFingerprint: createHash("sha256")
+          .update("delayed-ship-1")
+          .digest("hex"),
+        factKeys: [`order:vendor:${vendor.id}:${orderId}`],
+        productBindings: [],
+        extraction: { status: "ready", candidate: shipInvoice },
+      })
+      .returning();
+    await intake(obs!.id);
+
+    // Day 4 (2026-09-05) and Day 16 (2026-09-17) are outside ±3d of Day 12 -> do not settle.
+    const day4 = await postOn("2026-09-05", 40);
+    expect((await reconcile(day4.id)).kind).toBe("noop");
+    await updateSeedBankTransaction(ctx.db, day4.id, { status: "void" });
+
+    const day16 = await postOn("2026-09-17", 40);
+    expect((await reconcile(day16.id)).kind).toBe("noop");
+    await updateSeedBankTransaction(ctx.db, day16.id, { status: "void" });
+
+    // Day 15 (2026-09-16) is +15d past orderedAt (outside ±14d) but +3d past
+    // proved shipment invoice date (2026-09-13) -> settles cleanly!
+    const day15 = await postOn("2026-09-16", 40);
+    expect(await reconcile(day15.id)).toMatchObject({
+      kind: "allocated_existing",
+      purchaseId: order.id,
+      transactionId: day15.id,
+    });
+
+    // Second shipment with explicit payment.chargedAt on Day 12 (2026-09-13),
+    // settling a charge posted on Day 14 (2026-09-15).
+    const secondShipInvoice = {
+      orderId,
+      orderedAt: date,
+      merchant,
+      currency: "USD",
+      printedGrandTotal: 20,
+      sourceEvent: "shipped" as const,
+      lines: second,
+      payments: [
+        {
+          amount: 20,
+          tender: "card" as const,
+          chargedAt: "2026-09-13T12:00:00.000Z",
+          cardLastFour: "1234",
+        },
+      ],
+      shipments: [
+        {
+          trackingNumber: "SYNTHETIC-DELAYED-2",
+          shipmentId: null,
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: null,
+          extraTrackingNumbers: [],
+          purpose: "incoming" as const,
+          observations: [
+            {
+              kind: "vendor_shipped" as const,
+              time: { kind: "date" as const, value: "2026-09-13" },
+              timeBasis: "stated_event" as const,
+              sourceEventKey: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: "SYNTHETIC-DELAYED-2",
+              rawStatus: "Shipped",
+              location: null,
+            },
+          ],
+        },
+      ],
+    };
+    const [obs2] = await db
+      .insert(sourceOrderObservation)
+      .values({
+        orderKey: orderId,
+        purchaseId: null,
+        vendorId: vendor.id,
+        ledgerPartyId: order.purchaserOverrideId,
+        sourceKind: "vendor_export",
+        sourceExternalKey: "delayed-ship-2",
+        checksum: createHash("sha256").update("delayed-ship-2").digest("hex"),
+        contentFingerprint: createHash("sha256")
+          .update("delayed-ship-2")
+          .digest("hex"),
+        factKeys: [`order:vendor:${vendor.id}:${orderId}`],
+        productBindings: [],
+        extraction: { status: "ready", candidate: secondShipInvoice },
+      })
+      .returning();
+    await intake(obs2!.id);
+    const day14 = await postOn("2026-09-15", 20);
+    expect(await reconcile(day14.id)).toMatchObject({
+      kind: "allocated_existing",
+      purchaseId: order.id,
+      transactionId: day14.id,
+    });
+    expect(
+      (await readPurchaseById(ctx.db, order.id)).financialReconciliation,
+    ).toMatchObject({
+      status: "match",
+      postedTotal: 60,
+      expectedRemainder: 0,
+    });
+  });
 });
