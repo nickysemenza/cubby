@@ -1270,6 +1270,7 @@ export class PurchaseImportRunAgent
               () => this.toolGeneration(api, context),
               context.abortSignal,
               selection,
+              { api, context },
             ),
         }),
       );

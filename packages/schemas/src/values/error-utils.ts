@@ -278,6 +278,8 @@ export const AppErrors = {
   // generation refuses (cancel an ended Run, import into a fenced Run, an
   // attempt from a superseded generation); the message names the status.
   RUN_CONTROL_REFUSED: "CONFLICT",
+  REPAIR_ACCOUNT_CHANGED: "CONFLICT",
+  REPAIR_EVIDENCE_CHANGED: "CONFLICT",
   // A Run control action its purpose does not offer, or a Run with no import
   // scope (no agent, actor or ledger party).
   RUN_CONTROL_UNSUPPORTED: "BAD_REQUEST",

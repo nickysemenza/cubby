@@ -683,16 +683,13 @@ async function planAccountRepair(
 }
 
 // An order can have several page keys, including receipt fingerprints with
-// no URL. Choose the newest usable page per purchase, keeping other verified
-// destinations available for the account investigation.
+// no URL. A single purchase needs only the newest usable page.
 async function repairOrderPages(
   db: Database,
   member: CaptureMember,
   ids: PurchaseId[],
-  account?: { vendorId: VendorId; vendorAccountId: VendorAccountId },
 ) {
   const byPurchase = new Map<PurchaseId, string>();
-  const destinations: { purchaseId: PurchaseId; url: string }[] = [];
   if (ids.length) {
     const rows = await repositoryQueries(db)
       .select({
@@ -707,11 +704,6 @@ async function repairOrderPages(
           eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
           isNotNull(browserOrderLocator.detailUrl),
           eq(browserOrderLocator.vendorId, purchase.vendorId),
-          account &&
-            and(
-              eq(purchase.vendorAccountId, account.vendorAccountId),
-              eq(purchase.vendorId, account.vendorId),
-            ),
           memberOwnsPurchase(member),
           notDeleted(purchase),
         ),
@@ -726,10 +718,9 @@ async function repairOrderPages(
       const url = parseVerifiedBrowserUrl(row.detailUrl)?.toString();
       if (!url) continue;
       if (!byPurchase.has(row.purchaseId)) byPurchase.set(row.purchaseId, url);
-      if (account) destinations.push({ purchaseId: row.purchaseId, url });
     }
   }
-  return { byPurchase, destinations };
+  return byPurchase;
 }
 
 // A Vendor resolves to the same account Run as an explicit account start.
@@ -915,7 +906,7 @@ export async function startPurchaseRepairRun(
       : [];
 
     const pages = await repairOrderPages(db, member, [target.id]);
-    const saved = parseVerifiedBrowserUrl(pages.byPurchase.get(target.id));
+    const saved = parseVerifiedBrowserUrl(pages.get(target.id));
     const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
 
     const allowedOrigins = collectOrigins([
@@ -1499,8 +1490,10 @@ async function loadVendorAccountContextPurchases(
       .select({
         id: purchase.id,
         shortcode: purchase.shortcode,
-        orderId: purchase.orderId,
-        date: purchase.date,
+        header: sql<string>`encode(sha256(convert_to(json_build_array(
+          ${purchase.shortcode}, ${purchase.orderId}, ${purchase.date},
+          ${purchase.statedTotal}, ${purchase.sourceCurrency}, ${purchase.notes}
+        )::text,'UTF8')),'hex')`.as("header_hash"),
         position:
           sql<number>`(row_number() over (order by ${focused} desc, ${purchase.createdAt} desc, ${purchase.shortcode} desc))::int`.as(
             "position",
@@ -1508,6 +1501,43 @@ async function loadVendorAccountContextPurchases(
       })
       .from(purchase)
       .where(scope),
+  );
+  // Rank only this member's destinations on the selected orders. A new
+  // verification timestamp matters only if it changes the displayed order.
+  const links = q.$with("order_links").as(
+    q
+      .select({
+        purchaseId: browserOrderLocator.purchaseId,
+        url: browserOrderLocator.detailUrl,
+        priority:
+          sql<number>`(row_number() over (order by max(${browserOrderLocator.updatedAt}) desc,
+        ${browserOrderLocator.purchaseId}, ${browserOrderLocator.detailUrl}))::int`.as(
+            "priority",
+          ),
+      })
+      .from(browserOrderLocator)
+      .innerJoin(ranked, eq(ranked.id, browserOrderLocator.purchaseId))
+      .where(
+        and(
+          eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+          eq(browserOrderLocator.vendorId, vendorId),
+          isNotNull(browserOrderLocator.detailUrl),
+        ),
+      )
+      .groupBy(browserOrderLocator.purchaseId, browserOrderLocator.detailUrl),
+  );
+  const destinations = q.$with("order_destinations").as(
+    q
+      .select({
+        purchaseId: links.purchaseId,
+        urls: sql<
+          [string, number][]
+        >`json_agg(json_build_array(${links.url},${links.priority}) order by ${links.priority})`.as(
+          "urls",
+        ),
+      })
+      .from(links)
+      .groupBy(links.purchaseId),
   );
   const summary = q.$with("order_scope").as(
     q
@@ -1518,21 +1548,24 @@ async function loadVendorAccountContextPurchases(
             "anchor",
           ),
         digest: sql<string>`encode(sha256(convert_to(string_agg(
-        json_build_array(${ranked.shortcode},${ranked.orderId},${ranked.date})::text, ',' order by ${ranked.position}
+        json_build_array(${ranked.header},${destinations.urls})::text, ',' order by ${ranked.position}
       ),'UTF8')),'hex')`.as("digest"),
       })
-      .from(ranked),
+      .from(ranked)
+      .leftJoin(destinations, eq(destinations.purchaseId, ranked.id)),
   );
   const rows = await q
-    .with(ranked, summary)
+    .with(ranked, links, destinations, summary)
     .select({
       ...cols,
+      urls: destinations.urls,
       total: summary.total,
       anchor: summary.anchor,
       digest: summary.digest,
     })
     .from(ranked)
     .crossJoin(summary)
+    .leftJoin(destinations, eq(destinations.purchaseId, ranked.id))
     .innerJoin(purchase, eq(purchase.id, ranked.id))
     .where(sql`${ranked.position} > ${summary.anchor}`)
     .orderBy(asc(ranked.position))
@@ -1584,12 +1617,16 @@ async function loadAccountRepairContextBranch(
       ),
     ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
+  const vendorWebsite =
+    parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
   const accountRevision = await sha256Hex(
     JSON.stringify([
       vendorAccountId,
       input.reconciliation,
       orderNumbers,
       digest,
+      vendorWebsite,
+      vendorRow?.name,
       orderEvidence,
     ]),
   );
@@ -1598,20 +1635,18 @@ async function loadAccountRepairContextBranch(
     (selection.accountRevision && selection.accountRevision !== accountRevision)
   )
     throw createAppError(
-      "RUN_CONTROL_REFUSED",
+      "REPAIR_ACCOUNT_CHANGED",
       "The account page changed. Restart from the first page.",
     );
-  const { byPurchase: locatorByPurchase, destinations } =
-    await repairOrderPages(
-      db,
-      member,
-      accountPage.map((row) => row.id),
-      { vendorId, vendorAccountId },
-    );
-  const vendorWebsite =
-    parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
+  const pages = accountPage.flatMap((row) =>
+    (row.urls ?? []).flatMap(([raw, priority]) => {
+      const url = parseVerifiedBrowserUrl(raw)?.toString();
+      return url ? [{ purchaseId: row.id, url, priority }] : [];
+    }),
+  );
   const headers = accountPage.map((row) => {
-    const locatorUrl = locatorByPurchase.get(row.id) ?? null;
+    const locatorUrl =
+      pages.find((page) => page.purchaseId === row.id)?.url ?? null;
     const statedTotal =
       row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
     return {
@@ -1638,8 +1673,9 @@ async function loadAccountRepairContextBranch(
   const included = new Set(purchaseIds);
   const savedOrderUrls = [
     ...new Set(
-      destinations
+      pages
         .filter((row) => included.has(row.purchaseId))
+        .sort((a, b) => a.priority - b.priority)
         .map((row) => row.url),
     ),
   ];
@@ -1861,7 +1897,7 @@ export async function loadSavedOrderContext(
     db,
     items.unlinkedTitles,
   );
-  const locatorDetailUrl = pages.byPurchase.get(purchaseId) ?? null;
+  const locatorDetailUrl = pages.get(purchaseId) ?? null;
   const orderUrl = locatorDetailUrl ?? verifiedInitialUrl;
   const statedTotal =
     purchaseRow.statedTotal !== null
@@ -2614,31 +2650,28 @@ async function loadPartitionLookupMaps(
           .filter((v): v is NonNullable<typeof v> => Boolean(v)),
       ),
     ];
-    const [expRows, { byPurchase: locatorByPurchase }, vendorRows] =
-      await Promise.all([
-        pIds.length > 0
-          ? q
-              .select({
-                purchaseId: expense.purchaseId,
-                shortcode: expense.shortcode,
-                kind: expense.lineKind,
-                productExpected: captureProductExpectedSql(),
-                productId: expense.productId,
-                title: expense.name,
-              })
-              .from(expense)
-              .where(
-                and(inArray(expense.purchaseId, pIds), notDeleted(expense)),
-              )
-          : Promise.resolve([]),
-        repairOrderPages(db, loaded.member, pIds),
-        vIds.length > 0
-          ? q
-              .select({ id: vendor.id, name: vendor.name })
-              .from(vendor)
-              .where(and(inArray(vendor.id, vIds), notDeleted(vendor)))
-          : Promise.resolve([]),
-      ]);
+    const [expRows, locatorByPurchase, vendorRows] = await Promise.all([
+      pIds.length > 0
+        ? q
+            .select({
+              purchaseId: expense.purchaseId,
+              shortcode: expense.shortcode,
+              kind: expense.lineKind,
+              productExpected: captureProductExpectedSql(),
+              productId: expense.productId,
+              title: expense.name,
+            })
+            .from(expense)
+            .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense)))
+        : Promise.resolve([]),
+      repairOrderPages(db, loaded.member, pIds),
+      vIds.length > 0
+        ? q
+            .select({ id: vendor.id, name: vendor.name })
+            .from(vendor)
+            .where(and(inArray(vendor.id, vIds), notDeleted(vendor)))
+        : Promise.resolve([]),
+    ]);
     const vendorNameById = new Map(vendorRows.map((v) => [v.id, v.name]));
     const expByPurchase = new Map<
       string,
@@ -7862,6 +7895,13 @@ export async function readBrowserRunStatusForGrant(
   if (!row) return null;
 
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
+  const canReadSavedOrders =
+    row.currentTarget &&
+    parsedInput.success &&
+    parsedInput.data.targetKind === "vendor_account";
+  const shouldReadProgress =
+    row.status === "running" ||
+    (row.status === "completed" && canReadSavedOrders);
 
   const [latestProposal, commands, progress, attachedScreenshots] =
     await Promise.all([
@@ -7890,7 +7930,7 @@ export async function readBrowserRunStatusForGrant(
         .where(eq(browserAgentCommand.runId, row.id))
         .orderBy(asc(browserAgentCommand.createdAt))
         .limit(12),
-      row.status === "running"
+      shouldReadProgress
         ? readBrowserProgressFromAgent(row.id)
         : Promise.resolve(null),
       q
@@ -7906,7 +7946,8 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(desc(browserRunScreenshot.createdAt))
         .limit(10),
     ]);
-  const pendingIntervention = progress?.pendingIntervention;
+  const pendingIntervention =
+    row.status === "running" ? progress?.pendingIntervention : null;
   let targetShortcode: string | null = null;
   let targetLabel: string | null = null;
   if (parsedInput.success) {

@@ -21,6 +21,7 @@ import {
   BrowserInvestigationDoc,
   initialInspectionHook,
   projectBrowserLiveState,
+  discardRefusedContinuation,
   recordAccountPage,
   type BrowserInvestigationDocState,
 } from "./browser-tools";
@@ -493,15 +494,59 @@ it("counts a continuous prefix of saved evidence across retries and lookups", ()
     { evidenceCursor: cursor },
   );
   recordAccountPage(doc, { ...first, nextEvidence: cursor });
+  discardRefusedContinuation(
+    doc,
+    {
+      accountRevision: revision,
+      evidenceCursor: cursor,
+    },
+    "evidence",
+  );
   expect(doc.accountScan?.evidence).toEqual(later);
+  discardRefusedContinuation(
+    doc,
+    {
+      accountRevision: revision,
+      evidenceCursor: later,
+    },
+    "evidence",
+  );
+  expect(progress()).toBeUndefined();
+  recordAccountPage(doc, { ...first, nextEvidence: later });
   recordAccountPage(doc, first, { evidenceCursor: later });
   recordAccountPage(doc, first, { evidenceCursor: cursor });
   recordAccountPage(doc, last, { orderNumbers: ["SYN-1"] });
+  discardRefusedContinuation(
+    doc,
+    { ...next, orderNumbers: ["SYN-1"] },
+    "account",
+  );
+  discardRefusedContinuation(
+    doc,
+    { ...next, accountRevision: "d".repeat(64) },
+    "account",
+  );
   expect(progress()).toEqual({ loaded: 2, total: 3 });
+  recordAccountPage(doc, { ...last, nextEvidence: later }, next);
+  discardRefusedContinuation(
+    doc,
+    { ...next, evidenceCursor: later },
+    "evidence",
+  );
+  expect(progress()).toEqual({ loaded: 2, total: 3 });
+  expect(doc.accountScan?.evidence).toBeNull();
+  recordAccountPage(doc, { ...last, nextEvidence: later }, next);
+  recordAccountPage(doc, { ...last, nextEvidence: cursor }, next);
+  expect(doc.accountScan?.evidence).toEqual(later);
+  const refreshed = { ...cursor, revision: "e".repeat(64) };
+  recordAccountPage(doc, { ...last, nextEvidence: refreshed }, next);
+  expect(doc.accountScan?.evidence).toEqual(refreshed);
   recordAccountPage(doc, last, next);
   recordAccountPage(doc, first);
   expect(progress()).toEqual({ loaded: 3, total: 3 });
   expect(JSON.stringify(projectBrowserLiveState(doc))).not.toContain(revision);
+  discardRefusedContinuation(doc, next, "account");
+  expect(progress()).toBeUndefined();
   recordAccountPage(doc, {
     ...first,
     vendorAccount: { ...first.vendorAccount!, accountRevision: "c".repeat(64) },

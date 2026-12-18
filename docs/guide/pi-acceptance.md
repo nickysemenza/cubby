@@ -727,6 +727,13 @@ context page contains no message body and that a long receipt round-trips
 across UTF-8 page boundaries. Refuse a sibling’s receipt, another party’s
 message, a changed checksum, a cleared body, an excluded date and a closed Run.
 
+Change an earlier order’s note, total or saved destination between pages.
+The old cursor must fail. Reopen the SQLite session and let Code Mode read
+its saved position without a manual reset. It should start at the first page
+and cover each order once. A transient error, a late refusal for an older
+page or a change to another member’s link must preserve the current position.
+Rechecking a link should restart the scan only if the displayed order changes.
+
 Review a suggested number with its linked Email and rationale visible. Apply
 the approved fill twice and undo it once. A member edit between approval and
 apply must survive, including a member entering the same number. Hold a fill

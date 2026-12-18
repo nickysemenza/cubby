@@ -877,7 +877,7 @@ const askMemberInput = z.strictObject({
   sourcePage: repairContextSelection
     .optional()
     .describe(
-      "When openUrl comes from a later saved page, supply the same orderNumbers, afterPurchase and evidenceCursor used to read it.",
+      "When openUrl comes from a later saved page, supply the entire nextSelection used to read it, including accountRevision.",
     ),
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);
@@ -974,6 +974,42 @@ type AccountScan = {
   evidence: { revision: string; offset: number } | null;
 };
 
+function matchesScanPosition(
+  scan: AccountScan,
+  selection: z.input<typeof repairContextSelection>,
+) {
+  return (
+    scan.afterPurchase === (selection.afterPurchase ?? null) &&
+    scan.evidence?.revision === selection.evidenceCursor?.revision &&
+    scan.evidence?.offset === selection.evidenceCursor?.offset
+  );
+}
+
+// A revision belongs to the entire ordered account. Nested evidence only
+// belongs to the current purchase page, so keep the completed prefix.
+export function discardRefusedContinuation(
+  doc: Pick<BrowserInvestigationDocState, "accountScan">,
+  selection: z.input<typeof repairContextSelection>,
+  scope: "account" | "evidence",
+) {
+  const scan = doc.accountScan;
+  if (!scan || selection.orderNumbers) return;
+  if (
+    selection.accountRevision
+      ? scan.revision !== selection.accountRevision
+      : !selection.afterPurchase || !matchesScanPosition(scan, selection)
+  )
+    return;
+  if (scope === "evidence") {
+    if (!scan.evidence || !matchesScanPosition(scan, selection)) return;
+    if (scan.afterPurchase) {
+      scan.evidence = null;
+      return;
+    }
+  }
+  delete doc.accountScan;
+}
+
 // Count only a continuous prefix of complete saved orders. A lookup, a
 // replayed page or the last fragment in isolation cannot advance the scan.
 export function recordAccountPage(
@@ -1001,15 +1037,17 @@ export function recordAccountPage(
           data.nextEvidence.offset <= scan.evidence.offset))
     )
       return;
-  } else if (
-    !scan ||
-    scan.revision !== revision ||
-    scan.loaded !== offset ||
-    scan.afterPurchase !== (selection.afterPurchase ?? null) ||
-    scan.evidence?.revision !== cursor?.revision ||
-    scan.evidence?.offset !== cursor?.offset
-  )
-    return;
+  } else {
+    if (!scan || scan.revision !== revision || scan.loaded !== offset) return;
+    // A fresh read can replace an unfinished page when that page changed.
+    // Replaying the same first fragment must not rewind its cursor.
+    const refreshed =
+      !cursor &&
+      scan.evidence &&
+      scan.afterPurchase === selection.afterPurchase &&
+      scan.evidence.revision !== data.nextEvidence?.revision;
+    if (!refreshed && !matchesScanPosition(scan, selection)) return;
+  }
   doc.accountScan = {
     revision,
     total,
@@ -1528,19 +1566,33 @@ export function browserRepairExtension(input: {
                 { isError: true },
               );
             }
-            const [docSnap, repairCtx] = await Promise.all([
+            const [docSnap, generation] = await Promise.all([
               api.snapshot(
                 BrowserInvestigationDoc,
                 api.conversationId,
                 context,
               ),
-              selection ?? loadContext(api, context, parsed.sourcePage),
+              generationFor(api, context),
             ]);
             const allowedUrls = new Set<string>();
             const addUrl = (raw: string | null | undefined) => {
               const v = normalizeHttpsUrl(raw);
               if (v) allowedUrls.add(v);
             };
+            for (const page of Object.values(docSnap?.pages ?? {})) {
+              if (!generation || page.generation !== generation) continue;
+              addUrl(page.url);
+              for (const link of Object.values(page.links)) addUrl(link.href);
+            }
+            // Still verify the live Run. An observed page does not depend
+            // on a saved-order cursor remaining valid.
+            const repairCtx =
+              selection ??
+              (await loadContext(
+                api,
+                context,
+                allowedUrls.has(candidate) ? undefined : parsed.sourcePage,
+              ));
             addUrl(repairCtx.initialUrl);
             addUrl(repairCtx.purchase?.orderUrl);
             addUrl(repairCtx.purchase?.locatorDetailUrl);
@@ -1555,10 +1607,6 @@ export function browserRepairExtension(input: {
             }
             for (const url of repairCtx.product?.listingUrls ?? []) {
               addUrl(url);
-            }
-            for (const page of Object.values(docSnap?.pages ?? {})) {
-              addUrl(page.url);
-              for (const link of Object.values(page.links)) addUrl(link.href);
             }
             if (!allowedUrls.has(candidate)) {
               return jsonResult(

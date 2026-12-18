@@ -36,7 +36,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 
-import { BrowserInvestigationDoc, recordSavedEvidence } from "./browser-tools";
+import {
+  BrowserInvestigationDoc,
+  discardRefusedContinuation,
+  recordSavedEvidence,
+} from "./browser-tools";
 import type { McpToolDefinition, RunServices } from "./environment";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import {
@@ -180,6 +184,7 @@ export async function loadPurchaseRepairMcpContext(
   generation: () => Promise<string | undefined>,
   signal?: AbortSignal,
   selection: z.input<typeof repairContextRequest> = {},
+  inspection?: { api: ToolExecutionApi; context: Context },
 ) {
   const result = await invoke(
     PURCHASE_REPAIR_READ_TOOL,
@@ -193,10 +198,19 @@ export async function loadPurchaseRepairMcpContext(
     ),
     signal,
   );
-  if (result.isError)
+  if (result.isError) {
+    if (inspection)
+      await recordRepairRead(
+        inspection.api,
+        inspection.context,
+        selection,
+        undefined,
+        cubbyToolResult(result),
+      );
     throw new Error(
       result._meta?.["cubby/error"]?.message ?? "Repair context read refused.",
     );
+  }
   return purchaseRepairContextMcpResult.parse(result.structuredContent);
 }
 /** Exhaustion records a source gap through the same delegated writer as Pi. */
@@ -716,6 +730,41 @@ async function commitMailLines(
   return continueMail(api, context, cubbyToolResult(confirmed.receipt, true));
 }
 
+async function recordRepairRead(
+  api: ToolExecutionApi,
+  context: Context,
+  request: unknown,
+  data: unknown,
+  result: ToolExecutionResult,
+) {
+  const selection = repairContextRequest.safeParse(request ?? {});
+  const page = result.isError
+    ? null
+    : purchaseRepairContextMcpResult.safeParse(data);
+  const drift =
+    result.isError &&
+    result.diagnostics?.find(
+      (item) =>
+        item.code === "cubby:REPAIR_ACCOUNT_CHANGED" ||
+        item.code === "cubby:REPAIR_EVIDENCE_CHANGED",
+    );
+  if (selection.success && (page?.success || drift)) {
+    const input = selection.data;
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+      if (page?.success) recordSavedEvidence(doc, page.data, input);
+      else if (drift)
+        discardRefusedContinuation(
+          doc,
+          input,
+          drift.code === "cubby:REPAIR_ACCOUNT_CHANGED"
+            ? "account"
+            : "evidence",
+        );
+    }, context);
+  }
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -887,23 +936,16 @@ export function cubbyMcpExtension(
             };
           }
           if (
-            !result.isError &&
             tool.name === PURCHASE_REPAIR_READ_TOOL &&
             args.action === PURCHASE_REPAIR_CONTEXT_ACTION
           ) {
-            const page = purchaseRepairContextMcpResult.safeParse(
+            await recordRepairRead(
+              api,
+              context,
+              args.input,
               response.structuredContent,
+              result,
             );
-            if (page.success) {
-              const selection = repairContextRequest.parse(args.input ?? {});
-              await api.commit(async (tx) => {
-                const doc = await tx.doc(
-                  BrowserInvestigationDoc,
-                  api.conversationId,
-                );
-                recordSavedEvidence(doc, page.data, selection);
-              }, context);
-            }
           }
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as

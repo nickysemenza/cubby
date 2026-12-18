@@ -452,6 +452,128 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ status: "queued" });
   });
 
+  it("keeps savedOrders for completed vendor account Reconcile now Runs without leaking pendingIntervention or bypassing fences", async () => {
+    const { party, owned, env } = await services();
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic store",
+      website: "https://shop1.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic kettle",
+    });
+    const accountInput: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: "repair",
+      vendorAccountId: account.id,
+      vendorAccountShortcode: account.shortcode,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      initialUrl: null,
+      allowedOrigins: ["shop1.example.com"],
+      reconciliation: {
+        mode: "fill_gaps",
+        from: "2026-09-01",
+        to: "2026-09-30",
+      },
+    };
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        status: "completed",
+        input: accountInput,
+      })
+      .where(eq(run.id, owned.id));
+    const readProgress = vi.fn(() =>
+      Response.json({
+        savedOrders: {
+          loaded: 77,
+          total: 77,
+          afterPurchase: "private cursor",
+        },
+        pendingIntervention: {
+          interventionId: "stale-sign-in",
+          taskId: "1",
+          kind: "missing_url",
+        },
+      }),
+    );
+    setCfEnv({
+      ...env,
+      PURCHASE_IMPORT_RUN: fromPartial<Env["PURCHASE_IMPORT_RUN"]>({
+        getByName: () =>
+          fromPartial({
+            fetch: async () => readProgress(),
+          }),
+      }),
+    });
+    const status = () =>
+      readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: crypto.randomUUID(),
+          deviceLabel: "Companion",
+          memberName: party.name,
+          member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+        },
+        owned.shortcode,
+      );
+
+    const completed = await status();
+    expect(completed?.status).toBe("completed");
+    expect(completed?.stage).toBe("completed");
+    expect(completed?.reconciliation).toEqual(accountInput.reconciliation);
+    expect(completed?.savedOrders).toEqual({ loaded: 77, total: 77 });
+    expect(completed?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(vendorAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorAccount.id, account.id));
+    const fenced = await status();
+    expect(fenced?.reconciliation).toBeUndefined();
+    expect(fenced?.savedOrders).toBeUndefined();
+    expect(fenced?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(vendorAccount)
+      .set({ deletedAt: null })
+      .where(eq(vendorAccount.id, account.id));
+    await db.update(run).set({ status: "failed" }).where(eq(run.id, owned.id));
+    const failed = await status();
+    expect(failed?.savedOrders).toBeUndefined();
+    expect(failed?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    const productInput: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "product",
+      mode: "investigate",
+      productId: target.id,
+      productShortcode: target.shortcode,
+      productName: target.name,
+      vendorId: null,
+      initialUrl: null,
+      allowedOrigins: ["shop1.example.com"],
+    };
+    await db
+      .update(run)
+      .set({ status: "completed", input: productInput })
+      .where(eq(run.id, owned.id));
+    const completedProduct = await status();
+    expect(completedProduct?.savedOrders).toBeUndefined();
+    expect(completedProduct?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+  });
+
   it("admits only current private repair context through the Run MCP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -3247,7 +3369,7 @@ describe("non-agent host service authority", () => {
     const context = BACKGROUND_CONTEXT;
     const offsets: number[] = [];
     const orders: string[] = [];
-    async function scan(restart = false) {
+    async function scan() {
       const faux = fauxProvider();
       const models = createModels();
       models.setProvider(faux.provider);
@@ -3298,7 +3420,7 @@ describe("non-agent host service authority", () => {
                 code: `
                   const scan = load("accountScan");
                   text("start=" + (scan?.loaded ?? 0));
-                  let input = scan && !${restart} ? scan.nextSelection : {};
+                  let input = scan ? scan.nextSelection : {};
                   for (let i = 0; i < 4 && input; i++) {
                     const page = await tools.mcp__cubby__run_read({ action: "repair_context", input });
                     input = page.nextSelection;
@@ -3343,7 +3465,7 @@ describe("non-agent host service authority", () => {
       expect(await scan()).toContain("Restart from the first page");
       expect(offsets).toEqual([0, 25, 50, 75]);
       orders.length = 0;
-      expect(await scan(true)).toContain("start=100");
+      expect(await scan()).toContain("start=0");
       const lastPage = await scan();
       expect(lastPage).toContain("start=100");
       expect(lastPage).toContain("Synthetic private body for SYN-0");
@@ -3489,6 +3611,95 @@ describe("non-agent host service authority", () => {
     expect(fresh.accountRevision).not.toBe(first.accountRevision);
     expect(fresh.knownOrderIds[0]).toBe("BOOK-26");
     expect(fresh.totalPurchases).toBe(27);
+  });
+
+  it("restarts account scans only for visible header and destination changes", async () => {
+    const { party, vendor, account, start } = await paperAccount();
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other buyer",
+    });
+    const db = getDb(ctx.db);
+    const add = (i: number) =>
+      insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        orderId: "SHEET-" + i,
+        date: "2026-10-01",
+        createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+        notes: "茶".repeat(2600),
+      });
+    for (let i = 0; i < 4; i++) await add(i);
+    const first = await add(4);
+    const { invoke, runId } = await start();
+    const page = (selection: Record<string, string> = {}) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { runId, ...selection },
+      });
+    const cursor = async () => {
+      const reply = await page();
+      const { nextSelection, vendorAccount } = z
+        .object({
+          nextSelection: z.object({
+            afterPurchase: z.string(),
+            accountRevision: z.hash("sha256"),
+          }),
+          vendorAccount: z.object({ knownOrderIds: z.array(z.string()) }),
+        })
+        .parse(reply.structuredContent);
+      expect(vendorAccount.knownOrderIds[0]).toBe("SHEET-4");
+      return nextSelection;
+    };
+    const expectRestart = async (
+      selection: Awaited<ReturnType<typeof cursor>>,
+    ) => {
+      const stale = await page(selection);
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale.content)).toContain(
+        "Restart from the first page",
+      );
+    };
+    const original = await cursor();
+    const locator = {
+      purchaseId: first.id,
+      vendorId: vendor.id,
+      verifiedAt: new Date(0),
+      orderKey: "page:sheet",
+      detailUrl: "https://paper.example/orders/4",
+    };
+    await db
+      .insert(browserOrderLocator)
+      .values({ ...locator, ledgerPartyId: other.id });
+    expect(await cursor()).toEqual(original);
+    await db
+      .insert(browserOrderLocator)
+      .values({ ...locator, ledgerPartyId: party.id });
+    await expectRestart(original);
+    const linked = await cursor();
+    await db
+      .update(browserOrderLocator)
+      .set({ updatedAt: new Date() })
+      .where(eq(browserOrderLocator.purchaseId, first.id));
+    expect(await cursor()).toEqual(linked);
+    await db
+      .update(browserOrderLocator)
+      .set({ detailUrl: "https://paper.example/receipts/4" })
+      .where(eq(browserOrderLocator.ledgerPartyId, party.id));
+    await expectRestart(linked);
+    const moved = await cursor();
+    await db
+      .update(purchase)
+      .set({ notes: "茶".repeat(2599) + "B" })
+      .where(eq(purchase.id, first.id));
+    await expectRestart(moved);
+    const edited = await cursor();
+    await db
+      .update(purchase)
+      .set({ statedTotal: 1200n })
+      .where(eq(purchase.id, first.id));
+    await expectRestart(edited);
+    expect((await page(await cursor())).isError).not.toBe(true);
   });
 
   it("keeps each order's alternate destinations on its own account page", async () => {
