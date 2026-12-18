@@ -8,6 +8,8 @@ wait "role=Button label=Today" 240000
 click "role=Button label=Today"
 scroll down 0.5 --until "id=today.work.all"
 click "id=today.work.all"
+wait "id=activity.householdWork" 60000
+scroll down 0.5 --until "id=activity.changes"
 wait "id=activity.changes" 60000
 click "id=activity.changes"
 wait "label=Changes" 60000

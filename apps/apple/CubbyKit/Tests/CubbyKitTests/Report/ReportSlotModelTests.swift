@@ -36,25 +36,43 @@ private final class FakeReports: ReportServing {
     let reads: Gate
     /// When set, a read answers by its cursor (`-` for the first page) instead of in sequence.
     let byCursor: [String: EntityReportOut]?
+    /// Optional per-read failures consumed before returning a page; nil means succeed.
+    let readErrors: Mutex<[(any Error)?]>
+    let cancellableReads: Bool
 
     init(
         _ pages: [EntityReportOut], reads: Gate = Gate(open: true),
-        byCursor: [String: EntityReportOut]? = nil
+        byCursor: [String: EntityReportOut]? = nil,
+        readErrors: [(any Error)?] = [],
+        cancellableReads: Bool = false
     ) {
         self.pages = Mutex(pages)
         self.reads = reads
         self.byCursor = byCursor
+        self.readErrors = Mutex(readErrors)
+        self.cancellableReads = cancellableReads
+    }
+
+    private func beginRead() async throws {
+        if cancellableReads {
+            try await reads.pass()
+        } else {
+            await reads.hold()
+        }
+        if let error = readErrors.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) {
+            throw error
+        }
     }
 
     func report(slot: ReportSlot, id: String, cursor: String?) async throws -> EntityReportOut {
         calls.withLock { $0.reads.append("\(slot.rawValue)|\(cursor ?? "-")") }
-        await reads.hold()
+        try await beginRead()
         if let byCursor { return byCursor[cursor ?? "-"] ?? byCursor["-"]! }
         return pages.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
     }
     func reports(slots: [ReportSlot], id: String) async throws -> [(ReportSlot, EntityReportOut)] {
         calls.withLock { $0.reads.append("batch:\(slots.count)") }
-        await reads.hold()
+        try await beginRead()
         let page = pages.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
         return slots.map { ($0, page) }
     }
@@ -702,5 +720,139 @@ struct ReportSlotModelTests {
         await model.pollTask?.waitUnlessCancelled()
         #expect(rowIDs(model.presentation) == ["d"])
         model.release()
+    }
+
+    @Test("Cancelled slot reads never surface errors while real errors and retries still work")
+    func cancelledReadDoesNotSurfaceErrorAndRetainsRetries() async throws {
+        let reads = Gate()
+        let service = FakeReports(
+            [
+                try report(live: false, status: "completed", rows: [row("initial")]),
+                try report(live: false, status: "completed", rows: [row("retried")]),
+            ],
+            reads: reads,
+            readErrors: [nil, URLError(.cancelled), URLError(.badServerResponse), nil],
+            cancellableReads: true)
+        let model = ReportSlotModel(
+            slot: .runAiUsage, id: "RUN-4K7M", service: service,
+            waitForNextPoll: { try await Gate().pass() })
+
+        reads.release()
+        await model.refresh()
+        #expect(rowIDs(model.presentation) == ["initial"])
+        #expect(model.failure == nil)
+
+        // Task cancellation while a read is in flight is ignored and retains the shown report.
+        let cancelled = Task { await model.refresh() }
+        await reads.arrivals(2)
+        cancelled.cancel()
+        await cancelled.value
+        #expect(model.failure == nil)
+        #expect(model.failureError == nil)
+        #expect(rowIDs(model.presentation) == ["initial"])
+
+        // Transport-level URLError.cancelled is also ignored.
+        reads.release()
+        await model.refresh()
+        #expect(model.failure == nil)
+        #expect(model.failureError == nil)
+        #expect(rowIDs(model.presentation) == ["initial"])
+
+        // A real error still surfaces, and a retry clears it and loads the fresh report.
+        reads.release()
+        await model.refresh()
+        #expect(model.failure != nil)
+        #expect(model.failureError != nil)
+
+        reads.release()
+        await model.refresh()
+        #expect(model.failure == nil)
+        #expect(model.failureError == nil)
+        #expect(rowIDs(model.presentation) == ["retried"])
+    }
+
+    @Test("Releasing and re-retaining an unbatched slot during a load keeps the new load clean")
+    func releaseAndRetainWhileInFlightLoadsCleanly() async throws {
+        let reads = Gate()
+        let service = FakeReports(
+            [try report(live: false, status: "completed", rows: [row("log-entry")])],
+            reads: reads,
+            cancellableReads: true)
+        let model = ReportSlotModel(
+            slot: .runImportDebugLog, id: "RUN-4K7M", service: service,
+            waitForNextPoll: { try await Gate().pass() })
+
+        model.retain()
+        await reads.arrivals(1)
+        model.release()
+        model.retain()
+        reads.open()
+        await model.pollTask?.waitUnlessCancelled()
+
+        #expect(model.failure == nil)
+        #expect(model.failureError == nil)
+        #expect(rowIDs(model.presentation) == ["log-entry"])
+        model.release()
+    }
+
+    @Test("A cancelled load more leaves the current pages and error state intact")
+    func cancelledLoadMoreDoesNotSurfaceErrorOrAppendPage() async throws {
+        let reads = Gate()
+        let service = FakeReports(
+            [],
+            reads: reads,
+            byCursor: [
+                "-": try report(
+                    live: false, status: "completed", rows: [row("one")], nextCursor: "c2"),
+                "c2": try report(live: false, status: "completed", rows: [row("two")]),
+            ])
+        let model = ReportSlotModel(
+            slot: .runImportDebugLog, id: "RUN-4K7M", service: service,
+            waitForNextPoll: { try await Gate().pass() })
+
+        reads.release()
+        await model.refresh()
+        #expect(rowIDs(model.presentation) == ["one"])
+
+        // Gate.hold ignores cancellation so the stale page returns after cancellation.
+        let paging = Task { await model.loadMore() }
+        await reads.arrivals(2)
+        paging.cancel()
+        reads.open()
+        await paging.value
+
+        #expect(model.failure == nil)
+        #expect(rowIDs(model.presentation) == ["one"])
+        #expect(model.canLoadMore)
+    }
+
+    @Test("Cancelled batch reads never surface errors while real errors still retry")
+    func cancelledBatchReadDoesNotSurfaceErrorAndRetainsRetries() async throws {
+        let reads = Gate()
+        let service = FakeReports(
+            [try report(live: false, status: "completed", rows: [row("a")])],
+            reads: reads,
+            readErrors: [URLError(.badServerResponse), nil],
+            cancellableReads: true)
+        let batch = ReportBatchModel(id: "RUN-4K7M", service: service)
+
+        let cancelled = Task { await batch.refresh() }
+        await reads.arrivals(1)
+        cancelled.cancel()
+        await cancelled.value
+        #expect(batch.loadFailure == nil)
+        #expect(batch.loadError == nil)
+        #expect(!batch.isLoaded)
+
+        reads.release()
+        await batch.refresh()
+        #expect(batch.loadFailure != nil)
+        #expect(batch.loadError != nil)
+
+        reads.release()
+        await batch.refresh()
+        #expect(batch.loadFailure == nil)
+        #expect(batch.isLoaded)
+        #expect(rowIDs(batch.presentation(for: .runSteps)) == ["a"])
     }
 }
