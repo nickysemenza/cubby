@@ -440,6 +440,7 @@ function buildExpensePivotQuery(
   bucketExpr: SQL<string>,
   where: SQL | undefined,
   categoryParent?: string,
+  previous = false,
 ) {
   const src = pivotSourceSubquery(
     db,
@@ -497,6 +498,7 @@ function buildExpensePivotQuery(
 
   return getDb(db)
     .select({
+      previous: sql<boolean>`${previous}::boolean`,
       depth: depthExpr,
       bucketKey: sql<
         string | null
@@ -528,8 +530,7 @@ function buildExpensePivotQuery(
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)
-    .groupBy(groupingSets)
-    .limit(MAX_EXPENSE_PIVOT_SQL_ROWS + 1);
+    .groupBy(groupingSets);
 }
 
 type RawPivotRow = {
@@ -934,60 +935,47 @@ export async function runExpensePlotSource(
     ? expenseAllocationScopeConditionSql("allocation", previousDerived.scope)
     : undefined;
 
-  let currentRows: ExpensePivotAggRow[];
-  let previousRows: ExpensePivotAggRow[] | null = null;
-
-  if (previousDerived) {
-    const batch = await executeExpenseDerivedBatches(
-      db,
-      { current: currentDerived, previous: previousDerived },
-      (reads) => ({
-        current: buildExpensePivotQuery(
-          db,
-          reads.current!,
-          dimensions,
-          bucketExpr,
-          and(currentDerived.where, currentScopeCond),
-          categoryParent,
-        ),
-        previous: buildExpensePivotQuery(
-          db,
-          reads.previous!,
-          dimensions,
-          bucketExpr,
-          and(previousDerived.where, previousScopeCond),
-          categoryParent,
-        ),
-      }),
-    );
-    currentRows = toPivotAggRows(batch.current);
-    previousRows = toPivotAggRows(batch.previous);
-  } else {
-    const batch = await executeExpenseDerivedBatch(
-      db,
-      currentDerived,
-      (prepared) => ({
-        current: buildExpensePivotQuery(
-          db,
-          prepared,
-          dimensions,
-          bucketExpr,
-          and(currentDerived.where, currentScopeCond),
-          categoryParent,
-        ),
-      }),
-    );
-    currentRows = toPivotAggRows(batch.current);
-  }
-
-  if (
-    currentRows.length > MAX_EXPENSE_PIVOT_SQL_ROWS ||
-    (previousRows !== null && previousRows.length > MAX_EXPENSE_PIVOT_SQL_ROWS)
-  ) {
+  // Limit the combined projection before PostgreSQL serializes the batch.
+  // Uneven periods can share the full budget without truncating either.
+  const batch = await executeExpenseDerivedBatches(
+    db,
+    previousDerived
+      ? { current: currentDerived, previous: previousDerived }
+      : { current: currentDerived },
+    (reads) => {
+      const current = buildExpensePivotQuery(
+        db,
+        reads.current!,
+        dimensions,
+        bucketExpr,
+        and(currentDerived.where, currentScopeCond),
+        categoryParent,
+      );
+      const combined = previousDerived
+        ? current.unionAll(
+            buildExpensePivotQuery(
+              db,
+              reads.previous!,
+              dimensions,
+              bucketExpr,
+              and(previousDerived.where, previousScopeCond),
+              categoryParent,
+              true,
+            ),
+          )
+        : current;
+      return { rows: combined.limit(MAX_EXPENSE_PIVOT_SQL_ROWS + 1) };
+    },
+  );
+  if (batch.rows.length > MAX_EXPENSE_PIVOT_SQL_ROWS) {
     constraintViolation(
-      `This expense pivot returned more than ${formatCount(MAX_EXPENSE_PIVOT_SQL_ROWS)} aggregated rows. Narrow the date range, add a filter, use fewer breakdown dimensions, or choose a coarser interval.`,
+      `This expense pivot returned more than ${formatCount(MAX_EXPENSE_PIVOT_SQL_ROWS)} aggregated rows across the selected periods. Narrow the date range, add a filter, use fewer breakdown dimensions, or choose a coarser interval.`,
     );
   }
+  const currentRows = toPivotAggRows(batch.rows.filter((row) => !row.previous));
+  const previousRows = previousDerived
+    ? toPivotAggRows(batch.rows.filter((row) => row.previous))
+    : null;
 
   const plan = planExpensePivotTree({
     dimensions,
