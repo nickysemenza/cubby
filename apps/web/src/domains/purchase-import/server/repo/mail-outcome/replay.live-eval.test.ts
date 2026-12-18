@@ -253,6 +253,30 @@ const syntheticOwnOrder = {
     ],
   },
 };
+// Generic descriptions alone leave the variant open. Supply the same
+// brand, model, size and color on both sides, in opposing database order.
+const mug = "Northwind MUG742 ceramic mug 350 ml cobalt";
+const towel = "Northwind LIN936 cotton tea towel 40x60 cm sage";
+const catalogOrder = {
+  ...syntheticOwnOrder,
+  subject: "Order confirmed by Synthetic Shop (SYN-1001)",
+  bodyText: syntheticOwnOrder.bodyText
+    .replace("Synthetic ceramic mug", mug)
+    .replace("Synthetic tea towel", towel),
+  catalogProducts: [towel, mug],
+  baseline: {
+    ...syntheticOwnOrder.baseline,
+    lines: [
+      { name: mug, cost: 12 },
+      { name: towel, cost: 9 },
+      { name: "Sales tax", cost: 1.89 },
+    ],
+  },
+};
+const deferredOrder = {
+  ...syntheticOwnOrder,
+  subject: "Synthetic Shop order SYN-1001 requires Product decisions",
+};
 // No order keyword precedes the ID. The sender supplies the same token in
 // the hidden preview and visible receipt. Keep the indexed order case too.
 const citedIdQuote = "Your purchase · SYN-1001";
@@ -383,6 +407,21 @@ const hostedReceipt = {
     reason: "The platform does not prove the seller.",
   },
 };
+const handoffOrder = {
+  ...deferredOrder,
+  subject: "Order SYN-1001 before a separate inquiry",
+  followingEmails: [
+    { ...syntheticInquiry, receivedAt: "2026-09-20T18:05:00Z" },
+  ],
+};
+const scenarioLabels = new Map([
+  [handoffOrder.subject, " deferred handoff"],
+  [parcelCase.subject, " parcel lifecycle"],
+  [citedOrder.subject, " cited order"],
+  [hostedReceipt.subject, " hosted receipt"],
+  [catalogOrder.subject, " catalog reuse"],
+  [deferredOrder.subject, " deferred decisions"],
+]);
 const synthetic = [
   {
     ...syntheticInquiry,
@@ -405,7 +444,8 @@ const synthetic = [
   ...(scripted ? [syntheticAttemptLimit] : []),
   parcelCase,
   citedOrder,
-  ...(subscription ? [hostedReceipt] : []),
+  ...(subscription ? [hostedReceipt, catalogOrder] : []),
+  ...(scripted ? [deferredOrder, handoffOrder] : []),
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -441,6 +481,35 @@ const reports: (MailReplayCaseReport & {
   seconds?: { startup: number; settle: number };
   phaseMs?: Record<string, number>;
 })[] = [];
+function commitShape(value: unknown) {
+  const envelope = z.object({ operationId: z.string() }).optional();
+  const args = z
+    .object({
+      action: z.literal("commit"),
+      _runExecution: envelope,
+      input: z.object({
+        prepareOperationId: z.string(),
+        _runExecution: envelope,
+        resolutions: z.array(
+          z.object({ stableOrderId: z.string().optional() }),
+        ),
+      }),
+    })
+    .safeParse(value).data;
+  if (!args) return;
+  const id = (args._runExecution ?? args.input._runExecution)?.operationId;
+  return {
+    orderIds: args.input.resolutions.filter((line) => line.stableOrderId)
+      .length,
+    operation:
+      id === undefined
+        ? "host"
+        : id === args.input.prepareOperationId
+          ? "prepare"
+          : "explicit",
+  };
+}
+
 // One case's whole budget: workerd start (minutes on a loaded host), the
 // coordinator's settlement and observation. Settlement waits only until the
 // reserve, so a slow case still records its report before Vitest abandons it.
@@ -569,7 +638,7 @@ describe("isolated Mail coordinator replay", () => {
   });
   for (const [index, sample] of cases.entries())
     it(
-      `replays case ${index + 1}${!inputUrl && sample.subject === parcelCase.subject ? " parcel lifecycle" : !inputUrl && sample.subject === citedOrder.subject ? " cited order" : !inputUrl && sample.subject === hostedReceipt.subject ? " hosted receipt" : ""}`,
+      `replays case ${index + 1}${inputUrl ? "" : (scenarioLabels.get(sample.subject ?? "") ?? "")}`,
       async () => {
         attempted.add(index);
         const caseStartedAt = Date.now();
@@ -585,7 +654,7 @@ describe("isolated Mail coordinator replay", () => {
         let completedTurns = () => 0;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
-        let catalogVerified = false;
+        const persistenceGaps: string[] = [];
         let followingVerified = false;
         let followingDisagreements: string[] = [];
         const catalogProductIds: Array<typeof productTable.$inferSelect.id> =
@@ -772,7 +841,10 @@ describe("isolated Mail coordinator replay", () => {
                 if (
                   !inputUrl &&
                   (sample.subject === citedOrder.subject ||
-                    sample.subject === syntheticOwnOrder.subject) &&
+                    sample.subject === syntheticOwnOrder.subject ||
+                    sample.subject === deferredOrder.subject ||
+                    sample.subject === handoffOrder.subject ||
+                    sample.subject === catalogOrder.subject) &&
                   status === "completed"
                 ) {
                   const db = getDb(ctx.db);
@@ -815,9 +887,7 @@ describe("isolated Mail coordinator replay", () => {
                     orders[0]?.orderId !== "SYN-1001" ||
                     orders[0].vendorId !== vendor.id
                   )
-                    throw new Error(
-                      "The order ID and sender Vendor must persist on exactly one Purchase",
-                    );
+                    persistenceGaps.push("purchase_identity");
                 }
                 if (parcelTarget && status === "completed") {
                   const db = getDb(ctx.db);
@@ -910,7 +980,10 @@ describe("isolated Mail coordinator replay", () => {
                 const catalogDiagnostics: string[] = [];
                 if (catalogProductIds.length) {
                   const lines = await getDb(ctx.db)
-                    .select({ productId: expense.productId })
+                    .select({
+                      productId: expense.productId,
+                      name: expense.name,
+                    })
                     .from(expense)
                     .where(
                       and(
@@ -923,17 +996,23 @@ describe("isolated Mail coordinator replay", () => {
                     .from(productTable)
                     .where(notDeleted(productTable));
                   const existingLinks = catalogProductIds.filter(
-                    (id) =>
-                      lines.filter((line) => line.productId === id).length ===
-                      1,
+                    (id, index) =>
+                      lines.filter(
+                        (line) =>
+                          line.productId === id &&
+                          (inputUrl ||
+                            sample.subject !== catalogOrder.subject ||
+                            line.name === catalogOrder.catalogProducts[index]),
+                      ).length === 1,
                   ).length;
                   const newProducts = products!.count - initialProductCount;
-                  catalogVerified =
+                  const catalogVerified =
                     lines.length === catalogProductIds.length &&
                     existingLinks === catalogProductIds.length &&
                     newProducts === 0;
+                  if (!catalogVerified) persistenceGaps.push("product_links");
                   catalogDiagnostics.push(
-                    `catalog reuse: ${JSON.stringify({ verified: catalogVerified, expectedProducts: catalogProductIds.length, principalLines: lines.length, existingLinks, newProducts })}`,
+                    `catalog reuse: ${JSON.stringify({ verified: catalogVerified, expectedProducts: catalogProductIds.length, principalLines: lines.length, linkedLines: lines.filter((line) => line.productId).length, existingLinks, newProducts })}`,
                   );
                 }
                 return {
@@ -1002,7 +1081,11 @@ describe("isolated Mail coordinator replay", () => {
                   phaseMs,
                   ...report,
                   fields: [
-                    ...new Set([...report.fields, ...followingDisagreements]),
+                    ...new Set([
+                      ...report.fields,
+                      ...followingDisagreements,
+                      ...persistenceGaps,
+                    ]),
                   ],
                   seconds: {
                     startup: Math.round((admittedAt - caseStartedAt) / 1000),
@@ -1013,6 +1096,41 @@ describe("isolated Mail coordinator replay", () => {
             });
           let observedOutcome: z.infer<typeof mailImportOutcome> | null = null;
           if (scripted) {
+            const handoff = sample.subject === handoffOrder.subject;
+            const deferProducts =
+              handoff || sample.subject === deferredOrder.subject;
+            const afterExtraction: ScriptStep[] = deferProducts
+              ? [
+                  { check: "extract", includes: '"needs_resolution"' },
+                  {
+                    call: "decide",
+                    tool: "mcp__cubby__purchase_import",
+                    args: {
+                      action: "commit",
+                      input: {
+                        prepareOperationId: from(
+                          "extract",
+                          "preparation.operationId",
+                        ),
+                        resolutions: ["line-1", "line-2"].map(
+                          (stableLineId) => ({
+                            stableLineId,
+                            resolution: { kind: "new" },
+                          }),
+                        ),
+                      },
+                    },
+                  },
+                  ...(handoff
+                    ? []
+                    : [
+                        {
+                          check: "decide",
+                          includes: '"nextWork":{"kind":"none"}',
+                        },
+                      ]),
+                ]
+              : [{ check: "extract", includes: '"nextWork":{"kind":"none"}' }];
             const scenario = await startScenarioHarness(
               ctx.databaseUrl,
               {
@@ -1092,43 +1210,50 @@ describe("isolated Mail coordinator replay", () => {
                                 payments: [],
                               },
                             },
-                            products: [{ kind: "new" }, { kind: "new" }, null],
+                            ...(deferProducts
+                              ? {}
+                              : {
+                                  products: [
+                                    { kind: "new" },
+                                    { kind: "new" },
+                                    null,
+                                  ],
+                                }),
                           }),
-                          {
-                            check: "extract",
-                            includes: '"nextWork":{"kind":"none"}',
-                          },
+                          ...afterExtraction,
                         ]
                       : [call("claim", "claim_next_import_work")],
                 // Each handoff resets the transcript. Use the current claim to
                 // choose a distinct operation id, even after the reset.
                 sourceSteps: sample.followingEmails
-                  ? sources.map((_, sourceIndex) => ({
-                      call: "claim",
-                      path: "email.messageId",
-                      includes: `synthetic-replay-${index}-${sourceIndex}`,
-                      steps: [
-                        ...(sourceIndex === 0 ? scriptedReads : []),
-                        mcp(
-                          `resolve-${sourceIndex}`,
-                          "purchase_import",
-                          started.runId,
-                          {
-                            action: "mail_resolve",
-                            mailboxId,
-                            messageId: from("claim", "email.messageId"),
-                            checksum: from("claim", "read.checksum"),
-                            disposition: parcelTarget
-                              ? parcelDisposition(
-                                  parcelTarget.shortcode,
-                                  sourceIndex > 0,
-                                )
-                              : syntheticInquiry.baseline,
-                          },
-                        ),
-                        call(`next-${sourceIndex}`, "claim_next_import_work"),
-                      ],
-                    }))
+                  ? sources
+                      .map((_, sourceIndex) => ({
+                        call: "claim",
+                        path: "email.messageId",
+                        includes: `synthetic-replay-${index}-${sourceIndex}`,
+                        steps: [
+                          ...(sourceIndex === 0 ? scriptedReads : []),
+                          mcp(
+                            `resolve-${sourceIndex}`,
+                            "purchase_import",
+                            started.runId,
+                            {
+                              action: "mail_resolve",
+                              mailboxId,
+                              messageId: from("claim", "email.messageId"),
+                              checksum: from("claim", "read.checksum"),
+                              disposition: parcelTarget
+                                ? parcelDisposition(
+                                    parcelTarget.shortcode,
+                                    sourceIndex > 0,
+                                  )
+                                : syntheticInquiry.baseline,
+                            },
+                          ),
+                          call(`next-${sourceIndex}`, "claim_next_import_work"),
+                        ],
+                      }))
+                      .slice(handoff ? 1 : 0)
                   : [],
               },
               "purchase-agent",
@@ -1217,13 +1342,22 @@ describe("isolated Mail coordinator replay", () => {
                     const parsed = emailClaim.safeParse(result);
                     return parsed.success ? [parsed.data.email] : [];
                   });
+                  const claimsFor = (n: number) =>
+                    reads.filter(
+                      (email) =>
+                        email.messageId === `synthetic-replay-${index}-${n}` &&
+                        email.checksum === mails[n]?.rawChecksum,
+                    ).length;
                   if (
-                    reads.length !== 2 ||
-                    reads[0]?.messageId !== reads[1]?.messageId ||
-                    reads[0]?.checksum !== reads[1]?.checksum
+                    reads.length !== (handoff ? 3 : 2) ||
+                    claimsFor(0) !== 2 ||
+                    (handoff && claimsFor(1) !== 1)
                   )
                     throw new Error(
-                      "The initial and repeated claims must agree on the original Email and checksum",
+                      "The initial and repeated claims must agree on the original Email and checksum. Reads: " +
+                        reads.length +
+                        " claims: " +
+                        claims.length,
                     );
                 }
                 const empty = z.strictObject({ kind: z.literal("none") });
@@ -1275,6 +1409,32 @@ describe("isolated Mail coordinator replay", () => {
                               .object({ action: z.string() })
                               .safeParse(part.input).data?.action,
                             state: part.state,
+                            ...(!inputUrl &&
+                            part.toolName === "mcp__cubby__purchase_import"
+                              ? { commitShape: commitShape(part.input) }
+                              : {}),
+                            ...(!inputUrl &&
+                            part.toolName === EXTRACT_ORDER_TOOL
+                              ? {
+                                  decisions: z
+                                    .object({
+                                      products: z.array(
+                                        z
+                                          .object({ kind: z.string() })
+                                          .nullable(),
+                                      ),
+                                    })
+                                    .safeParse(part.input)
+                                    .data?.products.map((p) => p?.kind),
+                                }
+                              : {}),
+                            ...(!inputUrl && part.state === "output-error"
+                              ? {
+                                  error: part.errorText
+                                    ?.split("<harness>")[0]
+                                    ?.slice(0, DIAGNOSTIC_CHARS),
+                                }
+                              : {}),
                           }),
                         ),
                       ),
@@ -1600,12 +1760,12 @@ describe("isolated Mail coordinator replay", () => {
           }
           expect(observedOutcome).not.toBeNull();
           expect(
+            persistenceGaps,
+            "The writer must preserve Purchase and Product identity",
+          ).toEqual([]);
+          expect(
             !sample.followingEmails || followingVerified,
             "Every Email in the Run must retain its disposition and monetary facts",
-          ).toBe(true);
-          expect(
-            !sample.catalogProducts || catalogVerified,
-            "Catalog-backed imports must reuse existing Products without duplicates",
           ).toBe(true);
           expect(
             !sample.readFanout || fanoutVerified,

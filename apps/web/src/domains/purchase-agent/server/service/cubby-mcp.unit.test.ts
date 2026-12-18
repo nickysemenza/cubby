@@ -12,6 +12,7 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { discoveryCatalog } from "@earendil-works/pi-durable/codemode";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import {
   fitMailRead,
@@ -412,6 +413,241 @@ it.each([false, true])(
     expect(calls).toEqual([stamped, stamped]);
   },
 );
+
+describe("Mail decisions on one prepared order", () => {
+  const order = {
+    stableOrderId: "mail:" + "a".repeat(64),
+    source: {
+      kind: "mail_message",
+      externalKey: "gmail:box:original",
+      checksum: "a".repeat(64),
+    },
+    lines: ["line-1", "line-2"].map((stableLineId) => ({
+      stableLineId,
+      requiresProductResolution: true,
+    })),
+  };
+  const input = {
+    prepareOperationId: "prepare-1",
+    resolutions: order.lines.map(({ stableLineId }) => ({
+      stableLineId,
+      resolution: { kind: "existing", productId: "PRD-2222" },
+    })),
+  };
+  function peer(
+    orders = [order],
+    outcome = "updated",
+    resultRun = "RUN-2222",
+    readError = false,
+  ) {
+    const calls: unknown[] = [];
+    const next = vi.fn(async () =>
+      fromPartial({ isError: false, structuredOutput: { kind: "none" } }),
+    );
+    let messageId = "original";
+    const values = new Map<string, unknown>();
+    const api = fromPartial<ToolExecutionApi>({
+      getTask: async () => undefined,
+      executeTool: next,
+      memo: vi.fn(async (name: string, ...args: unknown[]) => {
+        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+        return values.get(name);
+      }),
+    });
+    const extension = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import",
+          description: "Synthetic order",
+          inputSchema: { type: "object" },
+        },
+      ],
+      async (name, args) => {
+        calls.push({ name, args });
+        const { operationId } = z
+          .object({ operationId: z.string() })
+          .parse(args._runExecution);
+        if (readError)
+          return {
+            content: [],
+            isError: true,
+            _meta: {
+              "cubby/error": {
+                message: "Temporary receipt failure",
+                code: "SERVICE_UNAVAILABLE",
+              },
+            },
+          };
+        const runId = "RUN-2222";
+        return {
+          content: [],
+          structuredContent:
+            name === "purchase_import_read"
+              ? {
+                  kind: "prepare_purchase_import",
+                  runId,
+                  operationId,
+                  state: "completed",
+                  result: {
+                    runId: resultRun,
+                    operationId,
+                    status: "running",
+                    orders,
+                  },
+                }
+              : {
+                  runId,
+                  operationId,
+                  status: "running",
+                  items: [
+                    {
+                      stableOrderId: order.stableOrderId,
+                      outcome,
+                      purchaseId: "PUR-2222",
+                      findingCount: 0,
+                    },
+                  ],
+                },
+        };
+      },
+      async () => "current-generation",
+      "current-run",
+      true,
+      undefined,
+      undefined,
+      () => ({
+        mailboxId: "box",
+        messageId,
+        checksum: "a".repeat(64),
+      }),
+    );
+    const tool = extension.tools?.[0];
+    if (!tool) throw Error("Missing purchase_import");
+    return {
+      calls,
+      next,
+      advance: () => {
+        messageId = "following";
+      },
+      newTask: () => values.clear(),
+      commit: (payload = input, envelope?: Record<string, string>) =>
+        tool.execute(
+          {
+            action: "commit",
+            input: payload,
+            ...(envelope ? { _runExecution: envelope } : {}),
+          },
+          api,
+          BACKGROUND_CONTEXT,
+        ),
+    };
+  }
+  it("uses one immutable receipt for both lines and keeps the commit id stable on retry", async () => {
+    const { calls, next, commit } = peer();
+    expect((await commit()).control).toMatchObject({ terminate: true });
+    expect(calls[0]).toMatchObject({
+      name: "purchase_import_read",
+      args: {
+        action: "operation_status",
+        _runExecution: {
+          operationId: "prepare-1",
+          runId: "current-run",
+          generation: "current-generation",
+        },
+      },
+    });
+    expect(calls[1]).toMatchObject({
+      name: "purchase_import",
+      args: {
+        action: "commit",
+        input: {
+          ...input,
+          resolutions: input.resolutions.map((r) => ({
+            ...r,
+            stableOrderId: order.stableOrderId,
+          })),
+        },
+        _runExecution: {
+          operationId: expect.stringMatching(/^mcp:/),
+          generation: "current-generation",
+        },
+      },
+    });
+    expect(next).toHaveBeenCalledOnce();
+    await commit({
+      resolutions: input.resolutions,
+      prepareOperationId: input.prepareOperationId,
+    });
+    expect(calls).toHaveLength(2);
+    await commit(input, { operationId: input.prepareOperationId });
+    expect(calls).toHaveLength(2);
+    await commit(input, { operationId: "distinct-commit" });
+    expect(calls[3]).toMatchObject({
+      args: { _runExecution: { operationId: "distinct-commit" } },
+    });
+  });
+  it("resumes the same task after the nested claim moved to a new Email", async () => {
+    const { commit, calls, next, advance, newTask } = peer();
+    next.mockImplementationOnce(async () => {
+      advance();
+      throw Error("lost handoff");
+    });
+    await expect(commit()).rejects.toThrow("lost handoff");
+    expect((await commit()).control).toMatchObject({ terminate: true });
+    expect(calls).toHaveLength(2);
+    expect(next.mock.calls[1]).toEqual(next.mock.calls[0]);
+    newTask();
+    await expect(commit()).rejects.toThrow("current Email");
+    expect(calls).toHaveLength(3);
+  });
+  it("holds another Email and a stale checksum before the writer", async () => {
+    for (const patch of [
+      { externalKey: "gmail:box:other" },
+      { checksum: "b".repeat(64) },
+    ]) {
+      const { commit, calls, next } = peer([
+        { ...order, source: { ...order.source, ...patch } },
+      ]);
+      await expect(commit()).rejects.toThrow("current Email");
+      expect(calls).toHaveLength(1);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+  it("preserves retry diagnostics without writing or advancing", async () => {
+    const { commit, calls, next } = peer([order], "updated", "RUN-2222", true);
+    expect(await commit()).toMatchObject({
+      isError: true,
+      diagnostics: [{ code: "cubby:SERVICE_UNAVAILABLE" }],
+    });
+    expect(calls).toHaveLength(1);
+    expect(next).not.toHaveBeenCalled();
+  });
+  it("refuses an inconsistent receipt before committing", async () => {
+    const { calls, next, commit } = peer([order], "updated", "RUN-3333");
+    await expect(commit()).rejects.toThrow("current Run");
+    expect(calls).toHaveLength(1);
+    expect(next).not.toHaveBeenCalled();
+  });
+  it("holds a conflict without advancing the Email", async () => {
+    const { next, commit } = peer([order], "conflict");
+    await commit();
+    expect(next).not.toHaveBeenCalled();
+  });
+  it("refuses multiple orders, missing lines and duplicate lines before the writer", async () => {
+    for (const [orders, resolutions] of [
+      [[order, order], input.resolutions],
+      [[order], input.resolutions.slice(0, 1)],
+      [[order], [input.resolutions[0]!, input.resolutions[0]!]],
+    ] as const) {
+      const { calls, next, commit } = peer([...orders]);
+      await expect(
+        commit({ ...input, resolutions: [...resolutions] }),
+      ).rejects.toThrow("prepared");
+      expect(calls).toHaveLength(1);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+});
 
 describe("stampGeneration", () => {
   it("keeps runId when the model also names its Run's public code", async () => {

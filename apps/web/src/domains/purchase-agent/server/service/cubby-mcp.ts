@@ -13,8 +13,14 @@ import {
   purchaseRepairContextMcpResult,
   repairContextRequest,
 } from "@cubby/schemas/purchase-agent-services";
+import {
+  commitPurchaseImportInput,
+  commitPurchaseImportOut,
+  preparePurchaseImportOut,
+} from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue as MemoValue } from "@earendil-works/chord/json";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import {
   defineExtension,
@@ -437,6 +443,235 @@ export function mailAttemptOutcome(
   return mailWriterOutcome({ result, stage });
 }
 
+// A single Mail preparation already fixes the order. Keep the canonical
+// commit contract for explicit order IDs, nested writers and multi-order work.
+const commitFields = commitPurchaseImportInput.shape;
+const lineDecisions = z.strictObject({
+  prepareOperationId: commitFields.prepareOperationId,
+  defaultTrade: commitFields.defaultTrade,
+  resolutions: z
+    .array(
+      commitFields.resolutions.element.omit({ stableOrderId: true }).strict(),
+    )
+    .min(1)
+    .max(500),
+});
+// Read only the keys needed for binding, without copying candidate payloads.
+const prepared = preparePurchaseImportOut.shape;
+const preparedOrder = prepared.orders.element.shape;
+const receiptKeys = z.object({
+  state: z.literal("completed"),
+  kind: z.literal("prepare_purchase_import"),
+  runId: prepared.runId,
+  operationId: prepared.operationId,
+  result: z.object({
+    runId: prepared.runId,
+    operationId: prepared.operationId,
+    orders: z.tuple([
+      z.object({
+        stableOrderId: preparedOrder.stableOrderId,
+        source: z.object({
+          kind: z.literal("mail_message"),
+          externalKey: z.string(),
+          checksum: z.string(),
+        }),
+        lines: z.array(
+          preparedOrder.lines.element.pick({
+            stableLineId: true,
+            requiresProductResolution: true,
+          }),
+        ),
+      }),
+    ]),
+  }),
+});
+
+// Zod emits the declared field order. Stamp that normalized request so a
+// replay with different JSON key order keeps its original operation ID.
+function compactCommit(tool: string, args: JsonObject) {
+  if (tool !== "purchase_import" || args.action !== "commit") return;
+  if (!isJsonObject(args.input)) return;
+  const { _runExecution: nested, ...payload } = args.input;
+  const input = lineDecisions.safeParse(payload).data;
+  if (!input) return;
+  const { action, input: _raw, ...rest } = args;
+  // A preparation ID already names a different immutable operation. Treat
+  // that exact echo as omitted, preserving every distinct commit retry ID.
+  const envelope =
+    args._runExecution === undefined ? nested : args._runExecution;
+  if (
+    isJsonObject(envelope) &&
+    envelope.operationId === input.prepareOperationId
+  )
+    delete rest._runExecution;
+  else if (envelope !== undefined) rest._runExecution = envelope;
+  return { input, args: { action, input, ...rest } };
+}
+
+async function bindLineDecisions(
+  invoke: ReturnType<typeof runMcpClient>,
+  stamped: JsonObject,
+  decisions: z.infer<typeof lineDecisions>,
+  claimed: MailAttemptEvidence | undefined,
+  signal?: AbortSignal,
+) {
+  const { prepareOperationId, resolutions } = decisions;
+  if (!claimed)
+    throw Error("Claim the Email before supplying Product decisions.");
+  const execution = z
+    .object({
+      runId: z.string(),
+      generation: z.string(),
+      operationId: z.string(),
+    })
+    .parse(stamped._runExecution);
+  const receipt = await invoke(
+    "purchase_import_read",
+    {
+      action: "operation_status",
+      input: {},
+      _runExecution: { ...execution, operationId: prepareOperationId },
+    },
+    signal,
+  );
+  if (receipt.isError)
+    return { refused: cubbyToolResult(receipt, false, false) };
+  const keys = receiptKeys.safeParse(receipt.structuredContent);
+  if (
+    !keys.success ||
+    keys.data.runId !== keys.data.result.runId ||
+    keys.data.operationId !== prepareOperationId ||
+    keys.data.result.operationId !== prepareOperationId
+  )
+    throw Error("Use one completed prepared Mail order from the current Run.");
+  const [order] = keys.data.result.orders;
+  if (
+    order.source.externalKey !==
+      `${claimed.provider ?? "gmail"}:${claimed.mailboxId}:${claimed.messageId}` ||
+    order.source.checksum !== claimed.checksum
+  )
+    throw Error("Use the preparation for the current Email and checksum.");
+  const required = new Set(
+    order.lines
+      .filter((l) => l.requiresProductResolution)
+      .map((l) => l.stableLineId),
+  );
+  if (
+    resolutions.some((r) => !required.delete(r.stableLineId)) ||
+    required.size
+  )
+    throw Error(
+      "Supply exactly one decision per required prepared line. Use the full commit form with stableOrderId for other lines.",
+    );
+  return {
+    runId: keys.data.runId,
+    orderId: order.stableOrderId,
+    operationId: execution.operationId,
+    args: {
+      ...stamped,
+      input: {
+        ...decisions,
+        resolutions: resolutions.map((r) => ({
+          ...r,
+          stableOrderId: order.stableOrderId,
+        })),
+      },
+    },
+  };
+}
+
+function confirmedPurchase(
+  bound: { runId: string; operationId: string; orderId: string },
+  content: unknown,
+) {
+  const commit = commitPurchaseImportOut.safeParse(content).data;
+  if (
+    !commit ||
+    commit.runId !== bound.runId ||
+    commit.operationId !== bound.operationId ||
+    commit.items.length !== 1
+  )
+    return false;
+  const [item] = commit.items;
+  return (
+    item?.stableOrderId === bound.orderId &&
+    item.outcome !== "conflict" &&
+    !!item.purchaseId
+  );
+}
+
+async function continueMail(
+  api: ToolExecutionApi,
+  context: Context,
+  result: ToolExecutionResult,
+): Promise<ToolExecutionResult> {
+  const next = await api.executeTool(CLAIM_IMPORT_WORK_TOOL, {}, context, {
+    key: "next-work",
+  });
+  const nextWork = continuationOf(next);
+  // A settled Email that claimed the next one hands the Run off to it;
+  // the claim lives once, in pi's reset entry.
+  const handoff = workItemHandoff(nextWork);
+  return {
+    ...result,
+    output: [
+      ...(result.output ?? []),
+      {
+        type: "text",
+        text: JSON.stringify({
+          kind: RESOLVE_CONTINUATION,
+          nextWork: handoff ? handedOffWork(nextWork) : nextWork,
+        }),
+      },
+    ],
+    ...mailContinuationControl(nextWork, handoff),
+  };
+}
+
+async function commitMailLines(
+  api: ToolExecutionApi,
+  context: Context,
+  invoke: ReturnType<typeof runMcpClient>,
+  stamped: JsonObject,
+  decisions: z.infer<typeof lineDecisions>,
+  currentMail: () => MailAttemptEvidence | undefined,
+) {
+  // Claiming the next Email changes the current source before this parent
+  // task completes. Resume its confirmed result without rebinding against
+  // the next Email. A fresh task must still pass the live source check.
+  const key = "mail-confirmed:" + (await sha256Hex(JSON.stringify(stamped)));
+  const saved = await api.memo<{ receipt: MemoValue }>(key, context);
+  if (saved)
+    return continueMail(api, context, cubbyToolResult(saved.receipt, true));
+  const bound = await bindLineDecisions(
+    invoke,
+    stamped,
+    decisions,
+    currentMail(),
+    context.abortSignal,
+  );
+  if (bound.refused) return bound.refused;
+  const response = await invoke(
+    "purchase_import",
+    bound.args,
+    context.abortSignal,
+  );
+  const result = cubbyToolResult(response, true);
+  if (result.isError || !confirmedPurchase(bound, response.structuredContent))
+    return result;
+  const confirmed = await api.memo(
+    key,
+    {
+      receipt: z.json().parse({
+        content: response.content,
+        structuredContent: response.structuredContent,
+      }),
+    },
+    context,
+  );
+  return continueMail(api, context, cubbyToolResult(confirmed.receipt, true));
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -462,6 +697,7 @@ export function cubbyMcpExtension(
   ],
   /** Where attachment media waits for the next request, outside durable results. */
   images?: Pick<AttachmentImages, "hold">,
+  currentMail?: () => MailAttemptEvidence | undefined,
 ): Extension {
   // import_extracted_order needs its writer receipt even without a Worker Loader.
   const structured = (name: string) =>
@@ -550,12 +786,23 @@ export function cubbyMcpExtension(
               },
             };
           }
+          const compact =
+            currentMail && !script ? compactCommit(tool.name, args) : undefined;
           const stamped = await stampGeneration(
-            args,
+            compact?.args ?? args,
             () => generationFor?.(api, context),
             runId,
           );
           const mcpStartMs = Date.now();
+          if (compact && currentMail && runId)
+            return commitMailLines(
+              api,
+              context,
+              invoke,
+              stamped,
+              compact.input,
+              currentMail,
+            );
           const response = await invoke(
             tool.name,
             stamped,
@@ -591,39 +838,10 @@ export function cubbyMcpExtension(
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as
           // `import_extracted_order` does, instead of a claim-only model turn.
-          if (
-            !runId ||
-            result.isError ||
-            tool.name !== "purchase_import" ||
-            args.action !== "mail_resolve"
-          )
+          if (!runId || result.isError || tool.name !== "purchase_import")
             return result;
-          const next = await api.executeTool(
-            CLAIM_IMPORT_WORK_TOOL,
-            {},
-            context,
-            {
-              key: "next-work",
-            },
-          );
-          const nextWork = continuationOf(next);
-          // A settled Email that claimed the next one hands the Run off to it;
-          // the claim lives once, in pi's reset entry.
-          const handoff = workItemHandoff(nextWork);
-          return {
-            ...result,
-            output: [
-              ...(result.output ?? []),
-              {
-                type: "text",
-                text: JSON.stringify({
-                  kind: RESOLVE_CONTINUATION,
-                  nextWork: handoff ? handedOffWork(nextWork) : nextWork,
-                }),
-              },
-            ],
-            ...mailContinuationControl(nextWork, handoff),
-          };
+          if (args.action !== "mail_resolve") return result;
+          return continueMail(api, context, result);
         },
       }),
     ),

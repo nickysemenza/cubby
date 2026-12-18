@@ -51,10 +51,6 @@ import {
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
-import {
-  intakeShopOrder,
-  reintakeUnlinkedShopifyOrders,
-} from "~/domains/shop/server/operations/order-intake";
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import {
   SHOP_PACING_DETAIL,
@@ -110,9 +106,6 @@ import {
   withWorkflowExecution,
 } from "~/server/workflows/runs/execution";
 import { loadCoordinatorRuntime } from "~/server/workflows/runs/hosted-coordinator";
-import { advanceHostedMailDiscoveryPage } from "~/server/workflows/runs/hosted-mail-discovery";
-import { advanceHostedReclassificationRun } from "~/server/workflows/runs/hosted-reclassification";
-import { advanceHostedStepRun } from "~/server/workflows/runs/hosted-step-run";
 import {
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
@@ -739,6 +732,9 @@ async function executeStepLedgerStep(
   }
 
   try {
+    const { advanceHostedStepRun } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only step Runs need the step driver registry in the queue isolate (#5075).
+      await import("~/server/workflows/runs/hosted-step-run");
     const outcome = await withDirectRunExecution(db, row.id, generation, () =>
       withHostedRunInputSnapshot(row.id, row.input, () =>
         advanceHostedStepRun(db, { runId: row.id, attempt: generation }, row),
@@ -873,6 +869,9 @@ async function executeMailDiscoveryStep(
         discoveryStepProgressSchema.safeParse(row.progress).data
           ?.discoveryStepCursor ?? null;
 
+      const { advanceHostedMailDiscoveryPage } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only discovery needs mailbox paging in the queue isolate (#5075).
+        await import("~/server/workflows/runs/hosted-mail-discovery");
       const page = await advanceHostedMailDiscoveryPage(
         db,
         params,
@@ -989,6 +988,9 @@ async function executeMailReclassifyStep(
   }
 
   try {
+    const { advanceHostedReclassificationRun } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only reclassification needs the classifier in the queue isolate (#5075).
+      await import("~/server/workflows/runs/hosted-reclassification");
     const remaining = await withDirectRunExecution(db, row.id, generation, () =>
       advanceHostedReclassificationRun(db, {
         runId: row.id,
@@ -1391,6 +1393,9 @@ async function executeShopSyncStep(
     }
   }
 
+  const { intakeShopOrder, reintakeUnlinkedShopifyOrders } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
+    await import("~/domains/shop/server/operations/order-intake");
   const thumbnailTasks: Array<{
     purchaseId: PurchaseId;
     lines: readonly ExtractedPurchaseLine[];
