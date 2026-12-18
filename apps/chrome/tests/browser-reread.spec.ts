@@ -1015,3 +1015,29 @@ test("deep order cards require one visible printed number before the list bounda
     noLabel: 1,
   });
 });
+
+test("order card spacing distinguishes layout cells from inline number fragments", async ({
+  page,
+}) => {
+  const card = (display: string, id: string) =>
+    `<article><div style="display:${display}"><span>Total $12.34</span><span>Order number: SYN-<b>${id}</b></span></div><a href="https://orders.store.example/ord/show?orderId=SYN-${id}">Details</a></article>`;
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>${card("flex", "1011")}${card("grid", "1012")}${card("inline", "1013")}</main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const result = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(result.orderRows.map((row) => row.orderId)).toEqual([
+    "SYN-1011",
+    "SYN-1012",
+  ]);
+});
