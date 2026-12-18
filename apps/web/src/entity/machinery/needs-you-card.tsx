@@ -6,6 +6,10 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  entityIdentity,
+  isBrowserRoutedEntity,
+} from "~/entity/entity-identity";
 import { useActionLabels } from "~/entity/machinery/needs-you-action-label";
 import {
   AiSuggestionNote,
@@ -18,7 +22,9 @@ import {
 } from "~/entity/machinery/needs-you-parts";
 import { inlineActions } from "~/entity/machinery/needs-you-triage";
 import { formatCount } from "~/lib/number-format";
+import { IconTile } from "~/ui/domain/icon-tile";
 import { Button } from "~/ui/primitives/button";
+import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 import { Panel } from "~/ui/surfaces/panel";
 
 /**
@@ -55,45 +61,62 @@ export function NeedsYouCard({
       : orderedActions(item).slice(0, 3);
   const emphasized = (action: NeedsYouActionWire, index: number) =>
     suggestedId ? action.id === suggestedId : (primary || alert) && index === 0;
+  const domain = domainForEntity(item.primaryRef.entity);
+  const primaryDef = isBrowserRoutedEntity(item.primaryRef.entity)
+    ? entityIdentity[item.primaryRef.entity]
+    : null;
 
   return (
     <Panel
       tone="default"
       flush
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-2.5"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 border border-transparent px-3.5 py-3 transition-[border-color,box-shadow] duration-(--brand-motion-fast) ease-cozy hover:border-hairline-strong hover:shadow-xs"
     >
-      <div className="min-w-0 flex-1 basis-64">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
-          <UrgencyBadge item={item} />
-          <strong className="min-w-0 font-semibold text-foreground-strong">
-            {item.prompt}
-          </strong>
-        </div>
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <EntityRefLink
-            entity={item.primaryRef.entity}
-            id={item.primaryRef.id}
-            name={item.primaryRef.label ?? undefined}
-          />
-          <ComparedRefs refs={comparedRefs(item)} />
-          {item.clusterCount > 1 && showClusterReview ? (
-            <span>
-              and{" "}
-              {countLabel(item.clusterCount - 1, "similar record", {
-                formatted: true,
-              })}
-            </span>
+      <div className="flex min-w-0 flex-1 basis-64 items-start gap-2.5">
+        {domain && primaryDef ? (
+          <IconTile
+            size="sm"
+            domain={domain}
+            variant="solid"
+            aria-hidden="true"
+            className="mt-0.5"
+          >
+            <primaryDef.icon weight="bold" aria-hidden="true" />
+          </IconTile>
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-snug">
+            <UrgencyBadge item={item} />
+            <strong className="min-w-0 font-semibold text-foreground-strong">
+              {item.prompt}
+            </strong>
+          </div>
+          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <EntityRefLink
+              entity={item.primaryRef.entity}
+              id={item.primaryRef.id}
+              name={item.primaryRef.label ?? undefined}
+            />
+            <ComparedRefs refs={comparedRefs(item)} />
+            {item.clusterCount > 1 && showClusterReview ? (
+              <span>
+                and{" "}
+                {countLabel(item.clusterCount - 1, "similar record", {
+                  formatted: true,
+                })}
+              </span>
+            ) : null}
+          </div>
+          <NeedsYouDetail item={item} className="mt-1.5" />
+          {item.aiSuggestion ? (
+            <AiSuggestionNote
+              className="mt-1.5"
+              suggestion={item.aiSuggestion}
+              actions={item.actions}
+              labelFor={labelFor}
+            />
           ) : null}
         </div>
-        <NeedsYouDetail item={item} className="mt-1.5" />
-        {item.aiSuggestion ? (
-          <AiSuggestionNote
-            className="mt-1.5"
-            suggestion={item.aiSuggestion}
-            actions={item.actions}
-            labelFor={labelFor}
-          />
-        ) : null}
       </div>
 
       <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
@@ -104,6 +127,7 @@ export function NeedsYouCard({
             variant={emphasized(action, index) ? "default" : "outline"}
             disabled={pending}
             data-suggested={action.id === suggestedId ? "true" : undefined}
+            className="rounded-full px-3"
             onClick={() => onAnswer(action)}
           >
             {labelFor(action)}
@@ -113,6 +137,7 @@ export function NeedsYouCard({
           <Button
             size="sm"
             variant={shown.length ? "ghost" : "outline"}
+            className="rounded-full px-3"
             nativeButton={false}
             render={<Link to="/work" search={{ cluster: item.clusterKey }} />}
           >

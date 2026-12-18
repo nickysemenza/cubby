@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { actionItems } from "~/entity/actions/action-items";
 import { focusOnMount } from "~/lib/hooks/focus-on-mount";
+import { IconTile } from "~/ui/domain/icon-tile";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Input } from "~/ui/primitives/input";
@@ -78,17 +79,29 @@ function NavigatorLink({
           to={item.to}
           onClick={onNavigate}
           className={cn(
-            "flex h-9 items-center gap-2 rounded-lg px-2 text-sm transition-colors",
+            "flex min-h-11 items-center gap-2.5 rounded-well px-2.5 text-sm transition-colors",
             active
               ? navCurrentClass
-              : "text-muted-foreground hover:bg-muted hover:text-foreground-strong",
+              : "text-foreground-secondary hover:bg-sidebar-accent hover:text-foreground-strong",
           )}
           aria-current={active ? "page" : undefined}
         >
-          <Icon
-            className={cn("size-3.5 shrink-0", !active && navIconClass(item))}
-            aria-hidden
-          />
+          {!active && item.domain ? (
+            <IconTile
+              size="xs"
+              domain={item.domain}
+              variant="solid"
+              aria-hidden="true"
+            >
+              <Icon weight="bold" />
+            </IconTile>
+          ) : (
+            <Icon
+              className={cn("size-4 shrink-0", !active && navIconClass(item))}
+              weight={active ? "bold" : "regular"}
+              aria-hidden
+            />
+          )}
           <span className="min-w-0 flex-1 truncate">{item.label}</span>
           {badge}
           {section && (
@@ -184,12 +197,12 @@ export function WorkspaceNavigator({
               className="mt-2.5"
             >
               {section.label && (
-                <h3 className="flex h-6 items-center gap-1 px-2 text-xs font-medium text-muted-foreground">
+                <h3 className="flex h-6 items-center gap-1.5 px-2.5 text-2xs font-semibold tracking-[0.06em] text-muted-foreground uppercase">
                   {section.domain && (
                     <span
                       aria-hidden="true"
                       className={cn(
-                        "size-1.5 shrink-0 rounded-[2px]",
+                        "size-1.5 shrink-0 rounded-full",
                         domainChipClass(section.domain),
                       )}
                     />

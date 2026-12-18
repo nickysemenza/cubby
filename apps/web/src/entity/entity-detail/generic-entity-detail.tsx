@@ -1,5 +1,6 @@
 import { relationshipSources } from "@cubby/schemas/connected-view-definitions";
 import { dataQuality } from "@cubby/schemas/data-quality";
+import { entitySchema } from "@cubby/schemas/entity";
 import type { CompiledEntityPresentation } from "@cubby/schemas/entity-definitions/presentation-types";
 import { onDetailSurface } from "@cubby/schemas/entity-detail-summary";
 import { type EntityFieldModel } from "@cubby/schemas/entity-fields";
@@ -8,6 +9,7 @@ import {
   isGalleryEntity,
 } from "@cubby/schemas/entity-manifest";
 import { entityAttachmentRead } from "@cubby/schemas/entity-read-media";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelopeFor, fieldValueOf } from "@cubby/schemas/field-envelope";
 // Keep the catalog constructor and its universal metadata off the detail entry.
 import { absorbedRecordNotice } from "@cubby/schemas/field-envelope-presentation";
@@ -29,7 +31,12 @@ import { EntityCover } from "~/entity/components/entity-cover";
 import { EntityProvenanceInspector } from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { RecordEmoji, recordEmojiOf } from "~/entity/components/record-emoji";
+import { MemberAvatar } from "~/entity/components/member-avatar";
+import {
+  RecordEmoji,
+  recordEmojiOf,
+  recordGlyphOf,
+} from "~/entity/components/record-emoji";
 import { heroChipLabel } from "~/entity/display/enum-field-display";
 import { detailEditRequest } from "~/entity/editing/editor-requests";
 import {
@@ -38,6 +45,10 @@ import {
 } from "~/entity/editing/entity-edit-dialog";
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
+import {
+  entityIdentity,
+  isBrowserRoutedEntity,
+} from "~/entity/entity-identity";
 import {
   BorrowedMediaGallery,
   SingularMediaTile,
@@ -58,17 +69,20 @@ import {
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page, usePageDetailContext } from "~/entity/page/page";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
+import { readPathValue } from "~/entity/read-path";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { formatInstant } from "~/lib/date-format";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { IndexedSection } from "~/ui/data-ink/table/indexed-sections";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsAddProvider } from "~/ui/domain/facts";
-import { KindTag } from "~/ui/domain/option-glyph";
+import { IconTile } from "~/ui/domain/icon-tile";
+import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { domainForEntity } from "~/ui/surfaces/domain-wayfinding";
 
 import {
   actionVerbs,
@@ -170,7 +184,11 @@ function headerStatus<E extends GenericDetailEntity>(
   return (
     <>
       {kind ? <KindTag option={kind} /> : null}
-      {chip !== null ? <Badge variant="secondary">{chip}</Badge> : null}
+      {chip !== null ? (
+        <Badge variant="secondary" radius="full">
+          {chip}
+        </Badge>
+      ) : null}
     </>
   );
 }
@@ -996,6 +1014,91 @@ const LENS_OPTIONS = [
   { value: "record", label: "Full Record" },
 ] as const;
 
+/**
+ * Leading identity badge for a record header: explicit emoji wins, people
+ * render Rich Orchard `PersonAvatar` orbs via `MemberAvatar`, domain entities
+ * elevate onto solid Rich Orchard `IconTile` badges, and unclassified entities
+ * fall back to their record glyph.
+ */
+function DetailIdentityMark<E extends GenericDetailEntity>({
+  entity,
+  record,
+  id,
+  title,
+  emoji,
+  compact = false,
+}: {
+  entity: E;
+  record: DetailRecordOf<E>;
+  id: string;
+  title: string;
+  emoji: string | null;
+  compact?: boolean;
+}) {
+  if (emoji) {
+    return (
+      <RecordEmoji
+        entity={entity}
+        record={record}
+        emoji={emoji}
+        size={compact ? 16 : 24}
+      />
+    );
+  }
+  if (entity === "ledgerParty") {
+    return (
+      <MemberAvatar
+        ledgerPartyId={id}
+        name={title}
+        size={compact ? "default" : "sm"}
+        className={compact ? undefined : "size-7 text-xs"}
+      />
+    );
+  }
+  const domain = domainForEntity(entity);
+  if (domain) {
+    const glyph = recordGlyphOf(entity, record);
+    const iconField = entityRoster[entity]?.recordIconEntityField;
+    const parsedIconEntity = entitySchema.safeParse(
+      iconField ? readPathValue(record, iconField) : null,
+    );
+    const iconEntity = parsedIconEntity.success
+      ? parsedIconEntity.data
+      : entity;
+    const iconDef = isBrowserRoutedEntity(iconEntity)
+      ? entityIdentity[iconEntity]
+      : null;
+    if (glyph || iconDef) {
+      return (
+        <IconTile
+          size={compact ? "xs" : "sm"}
+          domain={domain}
+          variant="solid"
+          aria-hidden="true"
+        >
+          {glyph ? (
+            <OptionGlyph
+              name={glyph}
+              weight="bold"
+              className={compact ? "size-3" : "size-3.5"}
+            />
+          ) : iconDef ? (
+            <iconDef.icon weight="bold" aria-hidden="true" />
+          ) : null}
+        </IconTile>
+      );
+    }
+  }
+  return (
+    <RecordEmoji
+      entity={entity}
+      record={record}
+      emoji={emoji}
+      size={compact ? 16 : 24}
+    />
+  );
+}
+
 function FullEntityDetail<E extends GenericDetailEntity>({
   entity,
   record,
@@ -1117,11 +1220,12 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         title={
           <span className="flex min-w-0 items-center gap-2">
             {((!heroImages?.length && !heroDisplayImage) || emoji) && (
-              <RecordEmoji
+              <DetailIdentityMark
                 entity={entity}
                 record={record}
+                id={bag.id}
+                title={title}
                 emoji={emoji}
-                size={24}
               />
             )}
             <span className="min-w-0">{title}</span>
@@ -1197,7 +1301,16 @@ function FullEntityDetail<E extends GenericDetailEntity>({
                         alt=""
                         size={20}
                       />
-                    ) : null}
+                    ) : (
+                      <DetailIdentityMark
+                        entity={entity}
+                        record={record}
+                        id={bag.id}
+                        title={title}
+                        emoji={null}
+                        compact
+                      />
+                    )}
                     <span className="min-w-0 truncate">{title}</span>
                   </>
                 }

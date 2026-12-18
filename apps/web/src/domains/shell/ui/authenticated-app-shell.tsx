@@ -21,6 +21,8 @@ import { HubRow } from "~/entity/navigation/hub-row";
 import { hubTabForPath } from "~/entity/navigation/hubs";
 import { resolveMobileRoute } from "~/entity/navigation/mobile-route-descriptor";
 import {
+  completeNavLeaves,
+  findActiveTo,
   navIconClass,
   navCurrentClass,
   topNavItems,
@@ -59,6 +61,7 @@ import { SidebarIcon } from "~/ui/icons/sidebar.gen";
 import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
+import { domainForRoute } from "~/ui/surfaces/domain-wayfinding";
 import { createInAppHistory } from "~/ui/surfaces/in-app-history";
 
 const LOGO_SRC = import.meta.env.DEV ? "/favicon-dev.svg" : "/favicon.svg";
@@ -187,6 +190,14 @@ function MobileRouteBar({
       </div>
     );
   }
+  const activeTo = findActiveTo(pathname);
+  const activeItem = completeNavLeaves.find((item) => item.to === activeTo);
+  const domain = activeItem?.domain ?? domainForRoute(pathname);
+  const RouteIcon =
+    activeItem?.icon ??
+    (domain
+      ? navGroups.find((group) => group.domain === domain)?.icon
+      : undefined);
 
   return (
     <div className="grid h-12 w-full grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center pr-2 pl-1">
@@ -202,8 +213,19 @@ function MobileRouteBar({
       >
         <ChevronLeftIcon className="size-5" />
       </Button>
-      <div className="min-w-0">
-        <p className="truncate font-heading text-sm font-semibold tracking-tight">
+      <div className="flex min-w-0 items-center gap-2">
+        {domain && RouteIcon ? (
+          <IconTile
+            size="xs"
+            domain={domain}
+            variant="solid"
+            aria-hidden="true"
+            className="size-6 rounded-[6px] [&>svg]:size-3.5"
+          >
+            <RouteIcon weight="bold" />
+          </IconTile>
+        ) : null}
+        <p className="truncate font-heading text-sm font-semibold tracking-tight text-foreground-strong">
           {descriptor.label}
         </p>
       </div>

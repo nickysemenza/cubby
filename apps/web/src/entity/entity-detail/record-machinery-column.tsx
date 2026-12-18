@@ -17,6 +17,7 @@ import { useEffect, useId, useState } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { MemberAvatar } from "~/entity/components/member-avatar";
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import { readRecordField } from "~/entity/entity-references";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
@@ -34,6 +35,7 @@ import {
   registerAttributeIcons,
 } from "~/ui/domain/attribute-icon";
 import { type Fact, Facts, FactsDensityProvider } from "~/ui/domain/facts";
+import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { IntegrationIcon } from "~/ui/icons/integration.gen";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -177,6 +179,23 @@ function ProvenanceFacts({
   ) : (
     (origin?.oauthClient?.name ?? origin?.device?.name ?? undefined)
   );
+  const createdBy = origin ? writerOf(origin) : null;
+  const createdByValue = createdBy ? (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      {createdBy === "Cubby" || createdBy === "Pi" || !origin?.user ? (
+        <PersonAvatar id={createdBy} name={createdBy} size="compact" />
+      ) : (
+        <MemberAvatar
+          userId={origin.user.id}
+          email={origin.user.email}
+          name={origin.user.name}
+          image={origin.user.image}
+          size="compact"
+        />
+      )}
+      <span className="min-w-0 truncate">{createdBy}</span>
+    </span>
+  ) : undefined;
   const facts: Fact[] = [
     {
       label: "Created",
@@ -186,7 +205,7 @@ function ProvenanceFacts({
     {
       label: "Created by",
       icon: <AttributeIcon name="person" />,
-      value: origin ? writerOf(origin) : undefined,
+      value: createdByValue,
     },
     {
       label: "Source",
