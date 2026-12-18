@@ -3107,6 +3107,44 @@ async function convergeResolvedDelivery(
  * whole-order cancellation accounting; partial cancellations record their
  * scope on `OrderMailEvent.payload` so integrity checks do not flag them.
  */
+const MAX_CANCELLATION_PROOF_BODY_PAGES = 24;
+
+function readCompleteMailForCancellationProof(
+  content: RetainedMail["content"],
+): { text: string; links: string[]; truncated: boolean } {
+  const chunks: string[] = [];
+  const links = new Set<string>();
+  let preheader: string | null = null;
+  let byteOffset: number | undefined;
+  let truncated = false;
+  for (
+    let pageIndex = 0;
+    pageIndex < MAX_CANCELLATION_PROOF_BODY_PAGES;
+    pageIndex++
+  ) {
+    const page = mailReadContent(
+      content,
+      byteOffset === undefined ? {} : { byteOffset },
+    );
+    if (pageIndex === 0 && page.preheader) preheader = page.preheader;
+    if (page.bodyText) chunks.push(page.bodyText);
+    for (const link of page.links) links.add(link.href);
+    if (page.nextByteOffset === null) {
+      // On the final page, `truncated: true` means HTML compaction itself
+      // dropped content before paging; fail closed rather than proving on partial text.
+      if (page.truncated) truncated = true;
+      break;
+    }
+    if (pageIndex === MAX_CANCELLATION_PROOF_BODY_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    byteOffset = page.nextByteOffset;
+  }
+  const text = [preheader, ...chunks].filter(Boolean).join("\n");
+  return { text, links: [...links], truncated };
+}
+
 async function convergeResolvedCancellation(
   tdb: Database,
   input: {
@@ -3121,12 +3159,11 @@ async function convergeResolvedCancellation(
   const { mail, targets, proofs, checksum, runId, actor } = input;
   const [onlyTarget] = targets;
   if (!onlyTarget) return;
-  const content = mailReadContent(mail.content, {});
-  const text = [content.preheader, content.bodyText].filter(Boolean).join("\n");
+  const fullContent = readCompleteMailForCancellationProof(mail.content);
   const keys = extractMailKeys({
     subject: mail.subject,
-    text,
-    links: content.links.map((link) => link.href),
+    text: fullContent.text,
+    links: fullContent.links,
   });
   const senderProof = await senderProofVendor(tdb, mail.sender);
   const purchaserProof = proofs.get(onlyTarget.id);
@@ -3143,7 +3180,8 @@ async function convergeResolvedCancellation(
     provenVendorId: senderProof?.vendor.id ?? null,
     provenPurchaserPartyId,
     subject: mail.subject,
-    text,
+    text: fullContent.text,
+    truncated: fullContent.truncated,
   });
   if (!evaluation.proved) {
     if (evaluation.scope === "partial") {

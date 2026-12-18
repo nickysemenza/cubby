@@ -1,6 +1,10 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
-import type { AuditProvenance } from "@cubby/schemas/field-provenance";
+import {
+  decisionChannel,
+  decisionKind,
+  type AuditProvenance,
+} from "@cubby/schemas/field-provenance";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { financialAccountIdentityKind } from "@cubby/schemas/financial-account-fields";
 import {
@@ -1136,6 +1140,76 @@ async function restoreCancelledPurchaseIfBankProven(
       },
     },
   });
+  const resolvedCancelObs = await q
+    .select({
+      id: sourceOrderObservation.id,
+      emailId: sourceOrderObservation.emailId,
+      purchaseId: sourceOrderObservation.purchaseId,
+      ledgerPartyId: sourceOrderObservation.ledgerPartyId,
+    })
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
+        or(
+          eq(sourceOrderObservation.purchaseId, purchaseRow.id),
+          purchaseRow.orderId
+            ? and(
+                isNull(sourceOrderObservation.purchaseId),
+                eq(sourceOrderObservation.vendorId, purchaseRow.vendorId),
+                matchingOrderIdSql(
+                  sql`${sourceOrderObservation.extraction}->'candidate'->>'orderId'`,
+                  sql`${purchaseRow.orderId}`,
+                ),
+              )
+            : sql`false`,
+        ),
+      ),
+    );
+  const cancelLinkSql = emailLinkDecisionsForPurchasesSql(
+    sql`SELECT ${purchaseRow.id}::uuid AS id`,
+  );
+  const resolvedCancelMail = await q
+    .select({ emailId: sql<string>`cancel_link."emailId"` })
+    .from(sql`${cancelLinkSql} cancel_link`)
+    .innerJoin(
+      orderMailEvent,
+      eq(orderMailEvent.id, sql`cancel_link."eventId"`),
+    )
+    .where(
+      and(
+        sql`cancel_link.decision = ${emailPurchaseLinkState.enum.linked}`,
+        sql`cancel_link.active = true`,
+        eq(orderMailEvent.event, mailEvent.enum.cancelled),
+        isNull(orderMailEvent.supersededAt),
+      ),
+    );
+  const purchaseVendorAccountPartyId = purchaseRow.vendorAccountId
+    ? await q
+        .select({ ledgerPartyId: vendorAccount.ledgerPartyId })
+        .from(vendorAccount)
+        .where(eq(vendorAccount.id, purchaseRow.vendorAccountId))
+        .limit(1)
+        .then((rows) => rows[0]?.ledgerPartyId ?? null)
+    : null;
+  const purchaseEffectivePartyId =
+    purchaseRow.purchaserOverrideId ?? purchaseVendorAccountPartyId;
+  const compatibleCancelObs = resolvedCancelObs.filter(
+    (obs) =>
+      obs.purchaseId === purchaseRow.id ||
+      arePurchasersCompatible(obs.ledgerPartyId, purchaseEffectivePartyId),
+  );
+  const resolvedObservationIds = [
+    ...new Set(compatibleCancelObs.map((obs) => obs.id)),
+  ].sort();
+  const resolvedEmailIds = [
+    ...new Set([
+      ...compatibleCancelObs.flatMap((obs) =>
+        obs.emailId ? [String(obs.emailId)] : [],
+      ),
+      ...resolvedCancelMail.map((row) => row.emailId),
+    ]),
+  ].sort();
   await q.insert(decision).values({
     channel: "assignment",
     kind: "set",
@@ -1145,6 +1219,8 @@ async function restoreCancelledPurchaseIfBankProven(
     value: {
       resolution: "restored_by_posted_charge",
       transactionId: ft.id,
+      resolvedObservationIds,
+      resolvedEmailIds,
     },
     other: null,
     actorKind: "system",
@@ -8759,6 +8835,7 @@ async function replayWaitingOrderCancellations(
     effectiveVendorId: VendorId;
     siblingVendorIds: readonly VendorId[];
     canonOrderId: string;
+    targetPurchaserId: LedgerPartyId | null;
     excludeObservationId: string;
     actor: ActorContext;
     windowDays: number;
@@ -8791,11 +8868,35 @@ async function replayWaitingOrderCancellations(
             ),
           ),
         ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM "SourceOrderObservation" newer
+          WHERE newer."sourceKind" = ${sourceOrderObservation.sourceKind}
+            AND newer."sourceExternalKey" = ${sourceOrderObservation.sourceExternalKey}
+            AND ${sourceOrderObservation.sourceExternalKey} <> ''
+            AND (newer."createdAt", newer.id) > (${sourceOrderObservation.createdAt}, ${sourceOrderObservation.id})
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM "DecisionCurrentState" d
+          WHERE (
+            d.channel = ${decisionChannel.enum.assignment}
+            AND d.field LIKE 'source-head:%'
+            AND d.kind = ${decisionKind.enum.set}
+            AND jsonb_exists(d.value->'supersedes', ${sourceOrderObservation.id}::text)
+          ) OR (
+            d.subject = 'sourceOrderObservation:' || ${sourceOrderObservation.id}::text
+            AND d.channel = ${decisionChannel.enum.rejection}
+            AND d.kind = ${decisionKind.enum.reject}
+          )
+        )`,
       ),
     )
     .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
   for (const cancelObs of waiting) {
     if (isBrowserReviewHeld(cancelObs.extraction)) continue;
+    if (
+      !arePurchasersCompatible(cancelObs.ledgerPartyId, input.targetPurchaserId)
+    )
+      continue;
     await reconcileOrderObservationTarget(
       tx,
       cancelObs.id,
@@ -8803,6 +8904,228 @@ async function replayWaitingOrderCancellations(
       input.windowDays,
     );
   }
+}
+
+async function filterIncompatibleCancellationPreLink(
+  tx: Database,
+  input: {
+    observation: typeof sourceOrderObservation.$inferSelect;
+    preLinkedPurchase: typeof purchase.$inferSelect | null;
+    incomingPurchaserId: LedgerPartyId | null;
+  },
+): Promise<typeof purchase.$inferSelect | null> {
+  const { observation, preLinkedPurchase, incomingPurchaserId } = input;
+  if (
+    !preLinkedPurchase ||
+    observation.purchaseId === preLinkedPurchase.id ||
+    incomingPurchaserId === null
+  ) {
+    return preLinkedPurchase;
+  }
+  const q = repositoryQueries(tx);
+  const [preVa, preObs] = await Promise.all([
+    preLinkedPurchase.vendorAccountId
+      ? q
+          .select({ ledgerPartyId: vendorAccount.ledgerPartyId })
+          .from(vendorAccount)
+          .where(eq(vendorAccount.id, preLinkedPurchase.vendorAccountId))
+          .limit(1)
+          .then((rows) => rows[0] ?? null)
+      : Promise.resolve(null),
+    q
+      .select({
+        id: sourceOrderObservation.id,
+        ledgerPartyId: sourceOrderObservation.ledgerPartyId,
+      })
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.purchaseId, preLinkedPurchase.id)),
+  ]);
+  const prePurchasers = [
+    preLinkedPurchase.purchaserOverrideId,
+    preVa?.ledgerPartyId ?? null,
+    ...preObs
+      .filter((o) => o.id !== observation.id)
+      .map((o) => o.ledgerPartyId),
+  ].filter((id): id is LedgerPartyId => id !== null);
+  return prePurchasers.some(
+    (party) => !arePurchasersCompatible(party, incomingPurchaserId),
+  )
+    ? null
+    : preLinkedPurchase;
+}
+
+async function reconcileCancellationOrderTarget(
+  tx: Database,
+  input: {
+    observation: typeof sourceOrderObservation.$inferSelect;
+    effectiveVendorId: VendorId;
+    vendorRow: typeof vendor.$inferSelect;
+    eventKey: string;
+    canonOrderId: string | null;
+    scopeDecisions: OrderScopeDecisions;
+    matchedPurchaseRow: typeof purchase.$inferSelect | null;
+    graph: Awaited<ReturnType<typeof loadOrderCandidateGraph>>;
+    priorScopeObservations: readonly (typeof sourceOrderObservation.$inferSelect)[];
+    incomingPurchaserId: LedgerPartyId | null;
+    booking: ReturnType<typeof orderBookingInput>;
+    candidate: NonNullable<
+      (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
+    >;
+    actor: ActorContext;
+  },
+): Promise<ReconcilePurchaseOrderResult> {
+  const q = repositoryQueries(tx);
+  const {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    eventKey,
+    canonOrderId,
+    scopeDecisions,
+    matchedPurchaseRow,
+    graph,
+    priorScopeObservations,
+    incomingPurchaserId,
+    booking,
+    candidate,
+    actor,
+  } = input;
+  const [rejectionRow] = await q
+    .select({ id: decisionCurrentState.decisionId })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(
+          decisionCurrentState.subject,
+          `sourceOrderObservation:${observation.id}`,
+        ),
+        eq(decisionCurrentState.channel, "rejection"),
+        eq(decisionCurrentState.kind, "reject"),
+      ),
+    )
+    .limit(1);
+  if (rejectionRow) {
+    return { kind: "noop", reason: "rejected_observation" };
+  }
+  const newerSameSource = observation.sourceExternalKey
+    ? await q
+        .select({ id: sourceOrderObservation.id })
+        .from(sourceOrderObservation)
+        .where(
+          and(
+            eq(sourceOrderObservation.id, observation.id),
+            sql`EXISTS (
+              SELECT 1
+              FROM "SourceOrderObservation" newer
+              WHERE newer."sourceKind" = ${sourceOrderObservation.sourceKind}
+                AND newer."sourceExternalKey" = ${sourceOrderObservation.sourceExternalKey}
+                AND ${sourceOrderObservation.sourceExternalKey} <> ''
+                AND newer.id <> ${sourceOrderObservation.id}
+                AND (newer."createdAt", newer.id) > (${sourceOrderObservation.createdAt}, ${sourceOrderObservation.id})
+            )`,
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null)
+    : null;
+  if (
+    newerSameSource ||
+    scopeDecisions.supersededByObservationId.has(observation.id)
+  ) {
+    return { kind: "noop", reason: "superseded_by_source_head" };
+  }
+  const [globalSupersedeRow] = await q
+    .select({ id: decisionCurrentState.decisionId })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.channel, "assignment"),
+        sql`${decisionCurrentState.field} LIKE 'source-head:%'`,
+        eq(decisionCurrentState.kind, "set"),
+        sql`jsonb_exists(${decisionCurrentState.value}->'supersedes', ${observation.id}::text)`,
+      ),
+    )
+    .limit(1);
+  if (globalSupersedeRow) {
+    return { kind: "noop", reason: "superseded_by_source_head" };
+  }
+
+  let cancelTarget = matchedPurchaseRow;
+  if (cancelTarget) {
+    const targetCandidate = graph.matchCandidates.find(
+      (c) => c.id === cancelTarget!.id,
+    );
+    const targetNormOrderId = normalizeOrderKey(cancelTarget.orderId ?? "");
+    const incomingNormOrderId = normalizeOrderKey(canonOrderId ?? "");
+    const orderMatches =
+      observation.purchaseId === cancelTarget.id ||
+      (Boolean(incomingNormOrderId) &&
+        targetNormOrderId === incomingNormOrderId);
+    const targetObsParties = [
+      ...new Set(
+        (graph.observationsByPurchase.get(cancelTarget.id) ?? [])
+          .filter((o) => o.id !== observation.id)
+          .map((o) => o.ledgerPartyId)
+          .filter((id): id is LedgerPartyId => id !== null),
+      ),
+    ];
+    const explicitTargetPurchaser =
+      targetCandidate?.purchaserId ?? cancelTarget.purchaserOverrideId;
+    const purchaserMatches =
+      arePurchasersCompatible(explicitTargetPurchaser, incomingPurchaserId) &&
+      targetObsParties.every((party) =>
+        arePurchasersCompatible(party, incomingPurchaserId),
+      );
+    if (!orderMatches || !purchaserMatches) {
+      cancelTarget = null;
+    }
+  }
+  return handleOrderCancellation(tx, {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    eventKey,
+    existingRow: cancelTarget,
+    existingExpenses: cancelTarget
+      ? (graph.expensesByPurchase.get(cancelTarget.id) ?? [])
+      : [],
+    existingAllocs: cancelTarget
+      ? (graph.allocsByPurchase.get(cancelTarget.id) ?? [])
+      : [],
+    priorObservations: [
+      ...priorScopeObservations,
+      ...(cancelTarget
+        ? (graph.observationsByPurchase.get(cancelTarget.id) ?? [])
+        : []),
+    ],
+    booking,
+    candidate,
+    actor,
+  });
+}
+
+function resolveOrderSourceOwnership(input: {
+  isCancellationEvent: boolean;
+  observation: typeof sourceOrderObservation.$inferSelect;
+  scopeDecisions: OrderScopeDecisions;
+  vaRow: typeof vendorAccount.$inferSelect | null;
+}) {
+  const { isCancellationEvent, observation, scopeDecisions, vaRow } = input;
+  return {
+    vendorAccountId: vaRow?.id ?? null,
+    purchaserId: isCancellationEvent
+      ? (observation.ledgerPartyId ??
+        scopeDecisions.headerPurchaserId ??
+        vaRow?.ledgerPartyId ??
+        null)
+      : (scopeDecisions.headerPurchaserId ??
+        vaRow?.ledgerPartyId ??
+        observation.ledgerPartyId ??
+        null),
+    purchaserOverrideId: isCancellationEvent
+      ? null
+      : scopeDecisions.headerPurchaserId,
+  };
 }
 
 async function reconcileRegularOrderObservationTarget(
@@ -8832,10 +9155,25 @@ async function reconcileRegularOrderObservationTarget(
   } = ctx;
 
   const hasExplicitTarget = scopeDecisions.explicitPurchaseId !== null;
+  const isCancellationEvent =
+    candidate.sourceEvent === mailEvent.enum.cancelled;
+  const sourceOwnership = resolveOrderSourceOwnership({
+    isCancellationEvent,
+    observation,
+    scopeDecisions,
+    vaRow,
+  });
   const linkedResult = await resolveLinkedPurchaseForObservation(tx, {
     observation,
-    priorScopeObservations,
-    aliasPurchaseIdRaw,
+    priorScopeObservations: isCancellationEvent
+      ? priorScopeObservations.filter((prior) =>
+          arePurchasersCompatible(
+            prior.ledgerPartyId,
+            sourceOwnership.purchaserId,
+          ),
+        )
+      : priorScopeObservations,
+    aliasPurchaseIdRaw: isCancellationEvent ? null : aliasPurchaseIdRaw,
     scopeDecisions,
   });
   if (linkedResult.kind === "member_deleted") {
@@ -8843,11 +9181,11 @@ async function reconcileRegularOrderObservationTarget(
   }
   const reimportPriorPurchaseId =
     linkedResult.kind === "reimport" ? linkedResult.priorPurchaseId : null;
-  const linkedPurchaseId =
+  let linkedPurchaseId =
     linkedResult.kind === "resolved" ? linkedResult.linkedPurchaseId : null;
 
   // Initial booking pass (using linkedPurchase date if already known) to determine orderDate for graph loading.
-  const preLinkedPurchase = linkedPurchaseId
+  let preLinkedPurchase = linkedPurchaseId
     ? await q
         .select()
         .from(purchase)
@@ -8855,6 +9193,15 @@ async function reconcileRegularOrderObservationTarget(
         .limit(1)
         .then((rows) => rows[0] ?? null)
     : null;
+
+  if (isCancellationEvent) {
+    preLinkedPurchase = await filterIncompatibleCancellationPreLink(tx, {
+      observation,
+      preLinkedPurchase,
+      incomingPurchaserId: sourceOwnership.purchaserId,
+    });
+    if (!preLinkedPurchase) linkedPurchaseId = null;
+  }
 
   const initialBooking = orderBookingInput(effectiveObs, {
     purchaseDate: preLinkedPurchase?.date ?? null,
@@ -8864,15 +9211,6 @@ async function reconcileRegularOrderObservationTarget(
   if (bookingBlock) return bookingBlock;
 
   const canonOrderId = canonicalOrderId(candidate.orderId);
-  const sourceOwnership = {
-    vendorAccountId: vaRow?.id ?? null,
-    purchaserId:
-      scopeDecisions.headerPurchaserId ??
-      vaRow?.ledgerPartyId ??
-      observation.ledgerPartyId ??
-      null,
-    purchaserOverrideId: scopeDecisions.headerPurchaserId,
-  };
 
   if (reimportPriorPurchaseId !== null) {
     if (bankTrigger)
@@ -8985,25 +9323,18 @@ async function reconcileRegularOrderObservationTarget(
 
   // Whole-order cancellation handling:
   if (booking.cancelled) {
-    const cancelTarget = matchedPurchaseRow;
-    return handleOrderCancellation(tx, {
+    return reconcileCancellationOrderTarget(tx, {
       observation,
       effectiveVendorId,
       vendorRow,
       eventKey,
-      existingRow: cancelTarget,
-      existingExpenses: cancelTarget
-        ? (graph.expensesByPurchase.get(cancelTarget.id) ?? [])
-        : [],
-      existingAllocs: cancelTarget
-        ? (graph.allocsByPurchase.get(cancelTarget.id) ?? [])
-        : [],
-      priorObservations: [
-        ...priorScopeObservations,
-        ...(cancelTarget
-          ? (graph.observationsByPurchase.get(cancelTarget.id) ?? [])
-          : []),
-      ],
+      canonOrderId,
+      scopeDecisions,
+      matchedPurchaseRow,
+      graph,
+      priorScopeObservations,
+      incomingPurchaserId:
+        observation.ledgerPartyId ?? sourceOwnership.purchaserId ?? purchaserId,
       booking,
       candidate,
       actor,
@@ -9166,6 +9497,7 @@ async function reconcileRegularOrderObservationTarget(
       effectiveVendorId,
       siblingVendorIds,
       canonOrderId,
+      targetPurchaserId: purchaserId,
       excludeObservationId: observation.id,
       actor,
       windowDays,

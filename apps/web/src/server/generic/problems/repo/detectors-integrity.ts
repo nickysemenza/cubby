@@ -1242,7 +1242,7 @@ export async function findUnappliedOrderCancellations(
     sql`${sql.raw(NORMALIZED_ORDER_ID_SQL[0])}${expr}${sql.raw(NORMALIZED_ORDER_ID_SQL[1])}`;
 
   const result = await getDb(db).execute<UnappliedOrderCancellationRow>(sql`
-    WITH obs_candidates AS (
+    WITH raw_obs_candidates AS (
       SELECT
         p.id AS "purchaseUuid",
         p.shortcode AS "purchaseShortcode",
@@ -1251,6 +1251,7 @@ export async function findUnappliedOrderCancellations(
         p."orderId",
         p."statedTotalMinor",
         ${evidenceKinds.observation}::text AS "evidenceKind",
+        obs."emailId" AS "emailUuid",
         em.shortcode AS "emailShortcode",
         obs.id::text AS "observationId",
         obs."createdAt" AS "evidenceAt",
@@ -1269,11 +1270,40 @@ export async function findUnappliedOrderCancellations(
             AND ${normalizedOrderIdExpr(sql`p."orderId"`)} = ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)}
           )
         )
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "Email" em ON em.id = obs."emailId" AND ${notDeleted("em")}
       WHERE obs.extraction->'candidate'->>'sourceEvent' = ${cancelledMailEvent}
         AND NOT (obs.extraction ? 'browserReviewHold')
         AND coalesce(obs.extraction->>'reason', '') <> ${browserHoldReason}
+        AND (
+          obs."purchaseId" IS NOT NULL
+          OR obs."ledgerPartyId" IS NULL
+          OR coalesce(
+            p."purchaserOverrideId",
+            va."ledgerPartyId",
+            (
+              SELECT o2."ledgerPartyId"
+              FROM "SourceOrderObservation" o2
+              WHERE o2."purchaseId" = p.id
+                AND o2."ledgerPartyId" IS NOT NULL
+              ORDER BY o2."createdAt" DESC, o2.id DESC
+              LIMIT 1
+            )
+          ) IS NULL
+          OR coalesce(
+            p."purchaserOverrideId",
+            va."ledgerPartyId",
+            (
+              SELECT o2."ledgerPartyId"
+              FROM "SourceOrderObservation" o2
+              WHERE o2."purchaseId" = p.id
+                AND o2."ledgerPartyId" IS NOT NULL
+              ORDER BY o2."createdAt" DESC, o2.id DESC
+              LIMIT 1
+            )
+          ) = obs."ledgerPartyId"
+        )
         AND NOT EXISTS (
           SELECT 1 FROM "SourceOrderObservation" newer
           WHERE newer."sourceKind" = obs."sourceKind"
@@ -1294,6 +1324,35 @@ export async function findUnappliedOrderCancellations(
             AND d.channel = ${decisionChannel.enum.rejection}
             AND d.kind = ${decisionKind.enum.reject}
           )
+        )
+        AND (
+          em."orderMailId" IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM "OrderMailEvent" ome
+            WHERE ome."orderMailId" = em."orderMailId"
+              AND ome.event = ${cancelledMailEvent}
+              AND (
+                ome."supersededAt" IS NOT NULL
+                OR coalesce(ome.payload->>'cancellationScope', '') = ${partialCancellationScope}
+              )
+          )
+        )
+    ),
+    obs_email_purchase_ids AS MATERIALIZED (
+      SELECT DISTINCT "purchaseUuid" AS id
+      FROM raw_obs_candidates
+      WHERE "emailUuid" IS NOT NULL
+    ),
+    obs_candidates AS (
+      SELECT roc.*
+      FROM raw_obs_candidates roc
+      WHERE roc."emailUuid" IS NULL
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT id FROM obs_email_purchase_ids`)} d
+          WHERE d."purchaseId" = roc."purchaseUuid"
+            AND d."emailId" = roc."emailUuid"
+            AND (d.active = false OR d.decision <> ${emailPurchaseLinkState.enum.linked})
         )
     ),
     mail_purchase_ids AS MATERIALIZED (
@@ -1323,6 +1382,7 @@ export async function findUnappliedOrderCancellations(
         p."orderId",
         p."statedTotalMinor",
         ${evidenceKinds.email_link}::text AS "evidenceKind",
+        em.id AS "emailUuid",
         em.shortcode AS "emailShortcode",
         NULL::text AS "observationId",
         coalesce(d."updatedAt", ome."createdAt") AS "evidenceAt",
@@ -1340,6 +1400,44 @@ export async function findUnappliedOrderCancellations(
         AND ome.event = ${cancelledMailEvent}
         AND ome."supersededAt" IS NULL
         AND coalesce(ome.payload->>'cancellationScope', '') <> ${partialCancellationScope}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "SourceOrderObservation" obs
+          WHERE obs."emailId" = em.id
+            AND obs.extraction->'candidate'->>'sourceEvent' = ${cancelledMailEvent}
+            AND (
+              obs."purchaseId" = p.id
+              OR (
+                obs."purchaseId" IS NULL
+                AND obs."vendorId" = p."vendorId"
+                AND p."orderId" IS NOT NULL
+                AND ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)} = ${normalizedOrderIdExpr(sql`p."orderId"`)}
+              )
+            )
+            AND (
+              EXISTS (
+                SELECT 1 FROM "SourceOrderObservation" newer
+                WHERE newer."sourceKind" = obs."sourceKind"
+                  AND newer."sourceExternalKey" = obs."sourceExternalKey"
+                  AND obs."sourceExternalKey" <> ''
+                  AND coalesce(newer.extraction->'candidate'->>'sourceEvent', '') <> ${cancelledMailEvent}
+                  AND (newer."createdAt", newer.id) > (obs."createdAt", obs.id)
+              )
+              OR EXISTS (
+                SELECT 1 FROM "DecisionCurrentState" sd
+                WHERE (
+                  sd.channel = ${decisionChannel.enum.assignment}
+                  AND sd.field LIKE 'source-head:%'
+                  AND sd.kind = ${decisionKind.enum.set}
+                  AND jsonb_exists(sd.value->'supersedes', obs.id::text)
+                ) OR (
+                  sd.subject = 'sourceOrderObservation:' || obs.id::text
+                  AND sd.channel = ${decisionChannel.enum.rejection}
+                  AND sd.kind = ${decisionKind.enum.reject}
+                )
+              )
+            )
+        )
     ),
     combined AS (
       SELECT * FROM obs_candidates
@@ -1387,7 +1485,20 @@ export async function findUnappliedOrderCancellations(
               AND d.kind IN (${decisionKind.enum.set}, ${decisionKind.enum.none})
               AND (
                 coalesce(d.value->>'resolution', '') <> 'restored_by_posted_charge'
-                OR d.at >= ws."evidenceAt"
+                OR (
+                  ws."observationId" IS NOT NULL
+                  AND jsonb_exists(
+                    coalesce(d.value->'resolvedObservationIds', '[]'::jsonb),
+                    ws."observationId"
+                  )
+                )
+                OR (
+                  ws."emailUuid" IS NOT NULL
+                  AND jsonb_exists(
+                    coalesce(d.value->'resolvedEmailIds', '[]'::jsonb),
+                    ws."emailUuid"::text
+                  )
+                )
               )
             )
             OR (

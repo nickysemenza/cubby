@@ -12,6 +12,7 @@ export type WholeOrderCancellationMailInput = {
   provenPurchaserPartyId: LedgerPartyId | null;
   subject: string | null;
   text: string;
+  truncated?: boolean;
 };
 
 export type WholeOrderCancellationMailProof =
@@ -37,46 +38,74 @@ const normalizeText = (value: string) =>
 // items continue to fulfill disqualifies automatic whole-order cancellation.
 const PARTIAL_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\bpartial(?:ly)?\b/u,
+  /\bin\s+part\b/u,
   /\bpart\s+of\s+(?:your|this|the)\s+order\b/u,
   /\b(?:remaining|other)\s+(?:item|items|product|products|shipment|shipments|package|packages|order)\b/u,
   /\brest\s+of\s+(?:your|this|the)\s+order\b/u,
   /\b(?:will\s+still|still)\s+(?:ship|be\s+shipped|be\s+delivered|arrive|process|be\s+processed|be\s+fulfilled|on\s+the\s+way)\b/u,
   /\b\d+\s+of\s+\d+\s+items?\b/u,
   /\bitem\s+cancell?ation\b/u,
+  /\bsome\s+(?:of\s+(?:your|the)\s+)?(?:items?|products?|lines?)\b/u,
+  /\bone\s+or\s+more\s+(?:items?|products?|lines?)\b/u,
+  /\bfollowing\s+(?:item|items|product|products|line|lines)\b[^.\n]{0,60}\bcancell?ed\b/u,
   /\b(?:item|items|product|products|line|lines|unit|units|portion)\b[^.\n]{0,60}\b(?:from|in|on|of)\s+(?:your|this|the)\s+order\b/u,
   /\b(?:from|in|on)\s+(?:your|this|the)\s+order\b[^.\n]{0,80}\bcancell?ed\b/u,
   /\bcancell?ed\b[^.\n]{0,80}\b(?:from|in|on)\s+(?:your|this|the)\s+order\b/u,
 ];
 
-// Requests, denials, or pending notices do not prove a completed cancellation.
+// Plural or multi-order wording makes single-order scope ambiguous.
+const MULTI_ORDER_PATTERNS: readonly RegExp[] = [
+  /\b(?:your|these|the|following|multiple|both|all)\s+orders\b/u,
+  /\borders\s+#?[a-z0-9][a-z0-9_-]*\d[a-z0-9_-]*\b/u,
+  /\borders\s+(?:have\s+been|were|are)\s+cancell?ed\b/u,
+];
+
+// Requests, denials, failures, or pending notices do not prove a completed cancellation.
 const NON_COMPLETED_CANCELLATION_PATTERNS: readonly RegExp[] = [
-  /\b(?:could\s+not|couldn't|cannot|can't|unable\s+to|too\s+late\s+to|failed\s+to)\s+(?:be\s+)?cancell?/u,
+  /\b(?:could\s+not|couldn't|cannot|can't|unable\s+to|too\s+late\s+to|failed\s+to|fail(?:ed)?\s+to)\s+(?:be\s+)?cancell?/u,
+  /\b(?:failed|unable|couldn't|could\s+not|cannot|can't|too\s+late|unsuccessful|denied|declined|rejected)\b[^.\n]{0,60}\bcancell?/u,
+  /\bcancell?ation\s+(?:failed|unsuccessful|denied|declined|rejected|request|requested|pending|attempt|error|issue|problem)\b/u,
   /\bnot\s+(?:been\s+)?cancell?ed\b/u,
+  /\bwill\s+not\s+be\s+cancell?ed\b/u,
   /\b(?:received|submitted|reviewing|processing)\s+(?:your\s+)?cancell?ation\s+request\b/u,
-  /\bcancell?ation\s+request\s+(?:received|submitted|pending|under\s+review|denied|declined|rejected)\b/u,
+  /\brequest(?:ed|ing)?\s+(?:a\s+|to\s+)?cancell?/u,
+  /\bcancell?ation\s+request\b/u,
   /\bpending\s+cancell?ation\b/u,
 ];
 
-// Explicit whole-order cancellation confirmation signals.
+// Explicit affirmative completed whole-order cancellation signals (bare
+// "order cancellation" without a completion signal is not sufficient).
 const WHOLE_ORDER_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\b(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
   /\border(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
-  /\border(?:\s+#?[a-z0-9_/-]+)?\s+cancell?ed\b/u,
-  /\b(?:full\s+)?order\s+cancell?ation(?:\s+(?:confirmation|confirmed|notice|complete|completed))?\b/u,
-  /\bcancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order\b/u,
-  /\b(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order\b/u,
   /\border\s+#?[a-z0-9_/-]+\s*[:—-]\s*cancell?ed\b/u,
+  /\b(?:full\s+)?order\s+cancell?ation\s+(?:confirmation|confirmed|complete|completed)\b/u,
+  /\bcancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:is\s+(?:complete|confirmed)|has\s+been\s+(?:completed|confirmed))\b/u,
+  /\b(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order\b/u,
 ];
+
+const EXPLICIT_ORDER_TOKEN_RE =
+  /\borders?\s*(?:#|number\s*|no\.?\s*|id\s*)?#?([a-z0-9][a-z0-9_-]*\d[a-z0-9_-]*)\b/gu;
 
 /**
  * Evaluates whether a linked cancellation Email establishes proved whole-order
- * cancellation: one target Purchase, exact unambiguous normalized order ID,
- * sender-proven Vendor, proven purchaser, and whole-order cancellation scope
- * (never partial, item-level, or request-only).
+ * cancellation: complete (non-truncated) body, one target Purchase, exact
+ * unambiguous normalized order ID, sender-proven Vendor, proven purchaser, and
+ * affirmative completed whole-order cancellation scope (never partial,
+ * multi-order, failed, or request-only).
  */
 export function evaluateWholeOrderCancellationMailProof(
   input: WholeOrderCancellationMailInput,
 ): WholeOrderCancellationMailProof {
+  if (input.truncated) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason:
+        "Email content was truncated; complete evidence is required for automatic whole-order cancellation.",
+    };
+  }
+
   const combined = normalizeText(
     [input.subject ?? "", input.text].filter(Boolean).join("\n"),
   );
@@ -86,6 +115,14 @@ export function evaluateWholeOrderCancellationMailProof(
       proved: false,
       scope: "partial",
       reason: "Email describes a partial or item-level cancellation.",
+    };
+  }
+
+  if (MULTI_ORDER_PATTERNS.some((pattern) => pattern.test(combined))) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Email references multiple orders.",
     };
   }
 
@@ -106,8 +143,14 @@ export function evaluateWholeOrderCancellationMailProof(
     };
   }
 
+  const explicitTokens = [...combined.matchAll(EXPLICIT_ORDER_TOKEN_RE)]
+    .map((m) => normalizeOrderKey(m[1] ?? ""))
+    .filter(Boolean);
   const normalizedKeys = [
-    ...new Set(input.orderKeys.map(normalizeOrderKey).filter(Boolean)),
+    ...new Set([
+      ...input.orderKeys.map(normalizeOrderKey).filter(Boolean),
+      ...explicitTokens,
+    ]),
   ];
   if (
     normalizedKeys.length !== 1 ||

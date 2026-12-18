@@ -646,4 +646,302 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
     });
     expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
   });
+
+  it("refuses automatic cancellation when a second order ID appears past the first 120KB mail page", async () => {
+    const w = await seedWorld();
+    const orderId = "SYN-CNL-601";
+    const confirmed = await w.importConfirmationMail(orderId);
+    const purchaseCode = confirmed.purchaseId!;
+    const padding = "Synthetic filler line for page boundary test.\n".repeat(
+      3_000,
+    );
+
+    await w.linkMail({
+      messageId: "cancel-long-second-order",
+      purchaseCode,
+      event: "cancelled",
+      subject: `Order ${orderId} cancelled`,
+      bodyText: `Your order ${orderId} has been cancelled.\n${padding}\nOrder SYN-CNL-602 details.`,
+    });
+
+    const after = await w.readLedger(purchaseCode);
+    expect(after.purchase.lifecycleDisposition).toBe("active");
+    expect(after.expenses).toHaveLength(2);
+  });
+
+  it("blocks cross-purchaser and superseded/rejected cancellation replays", async () => {
+    const w = await seedWorld();
+    const partyB = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    const orderId = "SYN-CNL-602";
+
+    // Purchaser B sends a waiting cancellation before Purchaser A's confirmation.
+    const [partyBCancel] = await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: orderId,
+        input: {
+          ledgerPartyId: partyB.id,
+          vendorId: w.vendor.id,
+          vendorAccountId: null,
+          runId: null,
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+          source: {
+            kind: "mail_message",
+            externalKey: `gmail:other:${orderId}`,
+            checksum: await sha256Hex(`other-cancel:${orderId}`),
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              orderedAt: null,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: null,
+              lines: [],
+              payments: [],
+              sourceEvent: "cancelled",
+            },
+          },
+        },
+      },
+    ]);
+
+    // Purchaser A also has a rejected waiting cancellation for the same order.
+    const [rejectedCancel] = await appendOrderEvidence(ctx.db, [
+      {
+        orderKey: orderId,
+        input: {
+          ledgerPartyId: w.party.id,
+          vendorId: w.vendor.id,
+          vendorAccountId: null,
+          runId: null,
+          primaryDocumentImageId: null,
+          screenshotImageId: null,
+          source: {
+            kind: "mail_message",
+            externalKey: `gmail:${mailboxId}:rejected-${orderId}`,
+            checksum: await sha256Hex(`rejected-cancel:${orderId}`),
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              orderedAt: null,
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: null,
+              lines: [],
+              payments: [],
+              sourceEvent: "cancelled",
+            },
+          },
+        },
+      },
+    ]);
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
+      {
+        channel: "rejection",
+        kind: "reject",
+        subject: `sourceOrderObservation:${rejectedCancel!.id}`,
+        field: null,
+        value: null,
+      },
+    ]);
+
+    // Purchaser A's confirmation arrives and creates Purchase A.
+    const confirmed = await w.importConfirmationMail(orderId);
+    const purchaseCode = confirmed.purchaseId!;
+
+    // Neither Purchaser B's waiting cancel nor Purchaser A's rejected cancel may cancel Purchase A.
+    const afterReplay = await w.readLedger(purchaseCode);
+    expect(afterReplay.purchase.lifecycleDisposition).toBe("active");
+
+    // Directly reconciling Purchaser B's cancel observation must also refuse to target Purchase A.
+    const directOther = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: partyBCancel!.id },
+      { actor: ctx.actor },
+    );
+    expect(directOther).toEqual({
+      kind: "noop",
+      reason: "cancelled_order_without_purchase",
+    });
+
+    // Directly reconciling the rejected observation must noop cleanly.
+    const directRejected = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: rejectedCancel!.id },
+      { actor: ctx.actor },
+    );
+    expect(directRejected).toEqual({
+      kind: "noop",
+      reason: "rejected_observation",
+    });
+
+    // Neither observation should falsely surface on Purchase A in unappliedOrderCancellation.
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+  });
+
+  it("publishes cancellation-before-confirmation imports as waiting instead of conflict", async () => {
+    const w = await seedWorld();
+    const orderId = "SYN-CNL-603";
+    const checksum = await sha256Hex(`wait-file-import:${orderId}`);
+    const { committed } = await memberImport(ctx.db, ctx.actor, {
+      key: `cancel-wait-${orderId}`,
+      orders: [
+        {
+          stableOrderId: `cancel-wait-${orderId}`,
+          vendorId: w.vendor.shortcode,
+          source: {
+            kind: "vendor_export",
+            externalKey: `synthetic:export:cancel:${orderId}`,
+            checksum,
+          },
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              orderedAt: "2026-10-06T10:00:00Z",
+              merchant: w.vendor.name,
+              currency: "USD",
+              printedGrandTotal: null,
+              lines: [],
+              payments: [],
+              sourceEvent: "cancelled",
+            },
+          },
+          resolutions: [],
+        },
+      ],
+    });
+    expect(committed.status).toBe("completed");
+    expect(committed.items).toEqual([
+      {
+        stableOrderId: `cancel-wait-${orderId}`,
+        outcome: "waiting",
+        purchaseId: null,
+        findingCount: 0,
+      },
+    ]);
+  });
+
+  it("aligns detector dismissal and supersession across observation and email_link paths and binds restoration by identity", async () => {
+    const w = await seedWorld();
+    const orderId = "SYN-CNL-604";
+    const confirmed = await w.importConfirmationMail(orderId);
+    const purchaseCode = confirmed.purchaseId!;
+    const ledger = await w.readLedger(purchaseCode);
+
+    // 1. Hold cancellation with live allocation so BOTH observation and email link exist.
+    await insertSettlementTransaction(ctx.db, {
+      purchaseId: ledger.purchase.id,
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 33,
+      transactionDate: "2026-10-05",
+      postedDate: "2026-10-06",
+      merchant: w.vendor.name,
+    });
+    const heldMail = await w.linkMail({
+      messageId: "cancel-held-dismiss-test",
+      purchaseCode,
+      event: "cancelled",
+      subject: `Order ${orderId} cancelled`,
+      bodyText: `Your order ${orderId} has been cancelled.`,
+    });
+    expect(await findUnappliedOrderCancellations(ctx.db)).toHaveLength(1);
+
+    // Dismissing the email link suppresses BOTH the email link AND its observation.
+    const [heldEvent] = await getDb(ctx.db)
+      .select()
+      .from(orderMailEvent)
+      .where(eq(orderMailEvent.event, "cancelled"));
+    await publishEmailLinkDecision(ctx.db, {
+      eventId: heldEvent!.id,
+      purchaseId: ledger.purchase.id,
+      decision: "dismissed",
+      evidenceChecksum: heldMail.rawChecksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: null,
+    });
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+  });
+
+  it("binds posted-charge restoration by identity and aligns source-head supersession across observation and email_link paths", async () => {
+    const w = await seedWorld();
+    const orderId2 = "SYN-CNL-605";
+    const confirmed2 = await w.importConfirmationMail(orderId2);
+    const purchaseCode2 = confirmed2.purchaseId!;
+    const ledger2 = await w.readLedger(purchaseCode2);
+    await w.linkMail({
+      messageId: "cancel-first-before-restore",
+      purchaseCode: purchaseCode2,
+      event: "cancelled",
+      subject: `Order ${orderId2} cancelled`,
+      bodyText: `Your order ${orderId2} has been cancelled.`,
+    });
+    const postedCharge = await seedBankTransaction(ctx.db, {
+      accountId: w.card.id,
+      kind: "purchase",
+      status: "posted",
+      amount: moneyToMinor(33),
+      transactionDate: "2026-10-06",
+      postedDate: "2026-10-07",
+      merchant: "SYNTHETIC CANCEL SHOP",
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: postedCharge.id },
+      { actor: ctx.actor },
+    );
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+
+    // Now associate a brand-new, distinct cancellation email (held because of the posted allocation).
+    await w.linkMail({
+      messageId: "cancel-second-after-restore",
+      purchaseCode: purchaseCode2,
+      event: "cancelled",
+      subject: `Order ${orderId2} cancelled`,
+      bodyText: `Your order ${orderId2} has been cancelled.`,
+    });
+    const afterSecondCancel = await findUnappliedOrderCancellations(ctx.db);
+    expect(afterSecondCancel).toEqual([
+      expect.objectContaining({
+        purchaseId: purchaseCode2,
+        orderId: orderId2,
+      }),
+    ]);
+
+    // Superseding that second observation via source-head removes BOTH observation and email_link candidates.
+    const [secondObs] = await getDb(ctx.db)
+      .select()
+      .from(sourceOrderObservation)
+      .where(
+        and(
+          eq(sourceOrderObservation.purchaseId, ledger2.purchase.id),
+          eq(
+            sourceOrderObservation.sourceExternalKey,
+            `gmail:${mailboxId}:cancel-second-after-restore`,
+          ),
+        ),
+      );
+    await appendDecisionFixtures(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "set",
+        subject: `purchaseEvent:order:vendor:${w.vendor.id}:${orderId2.toLowerCase()}`,
+        field: "source-head:synthetic",
+        value: {
+          observationId: secondObs!.id,
+          supersedes: [secondObs!.id],
+        },
+      },
+    ]);
+    expect(await findUnappliedOrderCancellations(ctx.db)).toEqual([]);
+  });
 });

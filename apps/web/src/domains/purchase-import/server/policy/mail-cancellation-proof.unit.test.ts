@@ -102,6 +102,21 @@ describe("evaluateWholeOrderCancellationMailProof", () => {
       "We received your cancellation request for order SYN-1001 and will follow up.",
     ],
     [
+      "order cancellation failed",
+      "Order cancellation failed",
+      "Order SYN-1001 could not be processed for cancellation.",
+    ],
+    [
+      "order cancellation request",
+      "Order cancellation request",
+      "Regarding order SYN-1001.",
+    ],
+    [
+      "bare order cancellation without confirmation",
+      "Order cancellation",
+      "Order SYN-1001.",
+    ],
+    [
       "unable to cancel",
       "Unable to cancel order SYN-1001",
       "It is too late to cancel your order SYN-1001.",
@@ -123,6 +138,39 @@ describe("evaluateWholeOrderCancellationMailProof", () => {
       ).toMatchObject({ proved: false, scope: "unproved" });
     },
   );
+
+  it("refuses 'cancelled in part', multi-order plural notices, and truncated bodies", () => {
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Your order SYN-1001 was cancelled in part",
+        text: "Your order SYN-1001 was cancelled in part.",
+      }),
+    ).toMatchObject({ proved: false, scope: "partial" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Your orders have been cancelled",
+        text: "Your orders SYN-1001 have been cancelled.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 cancelled",
+        text: "Your order SYN-1001 has been cancelled. Also see order SYN-1002.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        truncated: true,
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+  });
 
   it("refuses multi-target links, ambiguous/missing order IDs, unproven vendors, and unproven purchasers", () => {
     expect(
