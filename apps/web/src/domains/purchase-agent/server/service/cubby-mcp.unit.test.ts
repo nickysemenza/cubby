@@ -444,9 +444,15 @@ describe("Mail decisions on one prepared order", () => {
     const next = vi.fn(async () =>
       fromPartial({ isError: false, structuredOutput: { kind: "none" } }),
     );
+    let messageId = "original";
+    const values = new Map<string, unknown>();
     const api = fromPartial<ToolExecutionApi>({
       getTask: async () => undefined,
       executeTool: next,
+      memo: vi.fn(async (name: string, ...args: unknown[]) => {
+        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+        return values.get(name);
+      }),
     });
     const extension = cubbyMcpExtension(
       [
@@ -511,7 +517,7 @@ describe("Mail decisions on one prepared order", () => {
       undefined,
       () => ({
         mailboxId: "box",
-        messageId: "original",
+        messageId,
         checksum: "a".repeat(64),
       }),
     );
@@ -520,6 +526,10 @@ describe("Mail decisions on one prepared order", () => {
     return {
       calls,
       next,
+      advance: () => {
+        messageId = "following";
+      },
+      newTask: () => values.clear(),
       commit: (payload = input, envelope?: Record<string, string>) =>
         tool.execute(
           {
@@ -568,13 +578,27 @@ describe("Mail decisions on one prepared order", () => {
       resolutions: input.resolutions,
       prepareOperationId: input.prepareOperationId,
     });
-    expect(calls[3]).toEqual(calls[1]);
+    expect(calls).toHaveLength(2);
     await commit(input, { operationId: input.prepareOperationId });
-    expect(calls[5]).toEqual(calls[1]);
+    expect(calls).toHaveLength(2);
     await commit(input, { operationId: "distinct-commit" });
-    expect(calls[7]).toMatchObject({
+    expect(calls[3]).toMatchObject({
       args: { _runExecution: { operationId: "distinct-commit" } },
     });
+  });
+  it("resumes the same task after the nested claim moved to a new Email", async () => {
+    const { commit, calls, next, advance, newTask } = peer();
+    next.mockImplementationOnce(async () => {
+      advance();
+      throw Error("lost handoff");
+    });
+    await expect(commit()).rejects.toThrow("lost handoff");
+    expect((await commit()).control).toMatchObject({ terminate: true });
+    expect(calls).toHaveLength(2);
+    expect(next.mock.calls[1]).toEqual(next.mock.calls[0]);
+    newTask();
+    await expect(commit()).rejects.toThrow("current Email");
+    expect(calls).toHaveLength(3);
   });
   it("holds another Email and a stale checksum before the writer", async () => {
     for (const patch of [

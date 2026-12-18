@@ -20,6 +20,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue as MemoValue } from "@earendil-works/chord/json";
 import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
 import {
   defineExtension,
@@ -599,6 +600,78 @@ function confirmedPurchase(
   );
 }
 
+async function continueMail(
+  api: ToolExecutionApi,
+  context: Context,
+  result: ToolExecutionResult,
+): Promise<ToolExecutionResult> {
+  const next = await api.executeTool(CLAIM_IMPORT_WORK_TOOL, {}, context, {
+    key: "next-work",
+  });
+  const nextWork = continuationOf(next);
+  // A settled Email that claimed the next one hands the Run off to it;
+  // the claim lives once, in pi's reset entry.
+  const handoff = workItemHandoff(nextWork);
+  return {
+    ...result,
+    output: [
+      ...(result.output ?? []),
+      {
+        type: "text",
+        text: JSON.stringify({
+          kind: RESOLVE_CONTINUATION,
+          nextWork: handoff ? handedOffWork(nextWork) : nextWork,
+        }),
+      },
+    ],
+    ...mailContinuationControl(nextWork, handoff),
+  };
+}
+
+async function commitMailLines(
+  api: ToolExecutionApi,
+  context: Context,
+  invoke: ReturnType<typeof runMcpClient>,
+  stamped: JsonObject,
+  decisions: z.infer<typeof lineDecisions>,
+  currentMail: () => MailAttemptEvidence | undefined,
+) {
+  // Claiming the next Email changes the current source before this parent
+  // task completes. Resume its confirmed result without rebinding against
+  // the next Email. A fresh task must still pass the live source check.
+  const key = "mail-confirmed:" + (await sha256Hex(JSON.stringify(stamped)));
+  const saved = await api.memo<{ receipt: MemoValue }>(key, context);
+  if (saved)
+    return continueMail(api, context, cubbyToolResult(saved.receipt, true));
+  const bound = await bindLineDecisions(
+    invoke,
+    stamped,
+    decisions,
+    currentMail(),
+    context.abortSignal,
+  );
+  if (bound.refused) return bound.refused;
+  const response = await invoke(
+    "purchase_import",
+    bound.args,
+    context.abortSignal,
+  );
+  const result = cubbyToolResult(response, true);
+  if (result.isError || !confirmedPurchase(bound, response.structuredContent))
+    return result;
+  const confirmed = await api.memo(
+    key,
+    {
+      receipt: z.json().parse({
+        content: response.content,
+        structuredContent: response.structuredContent,
+      }),
+    },
+    context,
+  );
+  return continueMail(api, context, cubbyToolResult(confirmed.receipt, true));
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -721,19 +794,18 @@ export function cubbyMcpExtension(
             runId,
           );
           const mcpStartMs = Date.now();
-          const bound = compact
-            ? await bindLineDecisions(
-                invoke,
-                stamped,
-                compact.input,
-                currentMail?.(),
-                context.abortSignal,
-              )
-            : undefined;
-          if (bound?.refused) return bound.refused;
+          if (compact && currentMail && runId)
+            return commitMailLines(
+              api,
+              context,
+              invoke,
+              stamped,
+              compact.input,
+              currentMail,
+            );
           const response = await invoke(
             tool.name,
-            bound?.args ?? stamped,
+            stamped,
             context.abortSignal,
           );
           const mcpEndMs = Date.now();
@@ -768,37 +840,8 @@ export function cubbyMcpExtension(
           // `import_extracted_order` does, instead of a claim-only model turn.
           if (!runId || result.isError || tool.name !== "purchase_import")
             return result;
-          if (args.action !== "mail_resolve") {
-            if (!bound) return result;
-            if (!confirmedPurchase(bound, response.structuredContent))
-              return result;
-          }
-          const next = await api.executeTool(
-            CLAIM_IMPORT_WORK_TOOL,
-            {},
-            context,
-            {
-              key: "next-work",
-            },
-          );
-          const nextWork = continuationOf(next);
-          // A settled Email that claimed the next one hands the Run off to it;
-          // the claim lives once, in pi's reset entry.
-          const handoff = workItemHandoff(nextWork);
-          return {
-            ...result,
-            output: [
-              ...(result.output ?? []),
-              {
-                type: "text",
-                text: JSON.stringify({
-                  kind: RESOLVE_CONTINUATION,
-                  nextWork: handoff ? handedOffWork(nextWork) : nextWork,
-                }),
-              },
-            ],
-            ...mailContinuationControl(nextWork, handoff),
-          };
+          if (args.action !== "mail_resolve") return result;
+          return continueMail(api, context, result);
         },
       }),
     ),

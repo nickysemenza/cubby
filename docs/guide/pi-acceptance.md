@@ -443,8 +443,15 @@ stop before the writer. A conflict must leave the Email in place.
 
 Scripted case 7 adds a second Email. Check two reads of the first
 revision, one claim for the next Email and one empty claim. Verify both
-dispositions. A crash between the commit and the next claim remains
-untested. A compact commit that echoes its preparation ID must use the
+dispositions. In an isolated copy of the scripted Worker, replaying the
+parent task after the nested claim used to refuse the original receipt
+and leave the second Email at its attempt limit. With the confirmed
+receipt saved on the task, redelivery returned the same handoff. The
+database contained one commit, one Purchase and two new Products, and
+both Emails retained their expected outcomes. This exercised same-task
+redelivery in one process. Eviction across that boundary remains untested.
+
+A compact commit that echoes its preparation ID must use the
 same key as an omitted ID. Preserve a distinct commit ID on retry.
 
 Subscription case 6 seeds two Products in reverse order with the brand,
