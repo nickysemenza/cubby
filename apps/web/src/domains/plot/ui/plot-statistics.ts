@@ -35,6 +35,7 @@ interface RelationshipExclusionSummary {
 }
 
 type RelationshipCautionCode =
+  | "member_mismatch"
   | "insufficient_pairs"
   | "constant_input"
   | "tiny_sample"
@@ -83,13 +84,52 @@ export interface RelationshipAnalysis {
 export interface AnalyzeRelationshipInput {
   buckets: readonly PlotBucket[];
   granularity: PlotGranularity;
-  xSeries: Pick<PlotSeriesOut, "label" | "values">;
-  ySeries: Pick<PlotSeriesOut, "label" | "values">;
+  xSeries: Pick<PlotSeriesOut, "label" | "values" | "meta">;
+  ySeries: Pick<PlotSeriesOut, "label" | "values" | "meta">;
+  /** Optional query date bounds to detect historical partial boundary buckets (`bucket.start < dateFrom` or `bucket.end > dateTo`). */
+  dateFrom?: string;
+  dateTo?: string;
+  /**
+   * Optional resolved member identity for member-scoped series (`LedgerPartyShortcode`
+   * when explicit, `null` when member-scoped using the unspecified default member,
+   * or `undefined` when household-scoped / not applicable).
+   * When both series are member-scoped and their identities differ, pairing is blocked.
+   */
+  xMember?: string | null;
+  yMember?: string | null;
   /** Integer bucket offset: `yBucketIndex = xBucketIndex + lag`. */
   lag?: number;
   transform?: RelationshipTransform;
-  /** Exclude aligned pairs where either bucket is marked `isPartial`. Defaults to true. */
+  /** Exclude aligned pairs where either input is partial (in-progress, clipped boundary, or series quality `"partial"`). Defaults to true. */
   excludePartial?: boolean;
+}
+
+/**
+ * True when a bucket is incomplete: either marked `isPartial` (in-progress
+ * period) or clipped by the query's historical `dateFrom`/`dateTo` bounds.
+ */
+export function isPlotBucketPartial(
+  bucket: PlotBucket,
+  window?: { dateFrom?: string; dateTo?: string },
+): boolean {
+  if (bucket.isPartial) return true;
+  if (window?.dateFrom && bucket.start < window.dateFrom) return true;
+  if (window?.dateTo && bucket.end > window.dateTo) return true;
+  return false;
+}
+
+/**
+ * True when a series observation at `bucketIndex` is partial: either the bucket
+ * itself is incomplete/clipped or `series.meta?.quality?.[bucketIndex] === "partial"`.
+ */
+export function isSeriesObservationPartial(
+  series: Pick<PlotSeriesOut, "meta">,
+  bucket: PlotBucket,
+  bucketIndex: number,
+  window?: { dateFrom?: string; dateTo?: string },
+): boolean {
+  if (isPlotBucketPartial(bucket, window)) return true;
+  return series.meta?.quality?.[bucketIndex] === "partial";
 }
 
 function isFiniteNumber(v: number | null | undefined): v is number {
@@ -337,6 +377,60 @@ function detectOutlierFlags(
   return flags;
 }
 
+function buildMemberMismatchAnalysis(
+  xLabel: string,
+  yLabel: string,
+  xMember: string | null,
+  yMember: string | null,
+  lagDescription: string,
+): RelationshipAnalysis {
+  const xWho = xMember ?? "default member";
+  const yWho = yMember ?? "default member";
+  return {
+    pairs: [],
+    exclusions: {
+      totalAlignedCandidates: 0,
+      includedPairs: 0,
+      missingX: 0,
+      missingY: 0,
+      missingBoth: 0,
+      excludedPartial: 0,
+      excludedOutOfRangeLag: 0,
+      coverageRatio: 0,
+    },
+    pearsonR: null,
+    spearmanRho: null,
+    ols: null,
+    xSummary: null,
+    ySummary: null,
+    cautions: [
+      {
+        code: "member_mismatch",
+        label: "Mismatched member scope",
+        detail: `${xLabel} (${xWho}) and ${yLabel} (${yWho}) do not target the same member, so their buckets cannot be paired.`,
+      },
+    ],
+    lagDescription,
+  };
+}
+
+function isAlignedObservationPartial(
+  series: Pick<PlotSeriesOut, "meta">,
+  buckets: readonly PlotBucket[],
+  index: number,
+  transform: RelationshipTransform,
+  window: { dateFrom?: string; dateTo?: string } | undefined,
+): boolean {
+  if (isSeriesObservationPartial(series, buckets[index]!, index, window)) {
+    return true;
+  }
+  return (
+    transform === "change" &&
+    index > 0 &&
+    isSeriesObservationPartial(series, buckets[index - 1]!, index - 1, window)
+  );
+}
+
 /**
  * Align two series jointly by bucket index with optional lag, change transform,
  * and partial-period exclusion, then compute correlation, OLS fit, marginals,
@@ -345,10 +439,32 @@ function detectOutlierFlags(
 export function analyzeRelationship(
   input: AnalyzeRelationshipInput,
 ): RelationshipAnalysis {
-  const { buckets, granularity, xSeries, ySeries } = input;
+  const { buckets, granularity, xSeries, ySeries, dateFrom, dateTo } = input;
   const lag = Math.trunc(input.lag ?? 0);
   const transform = input.transform ?? "levels";
   const excludePartial = input.excludePartial ?? true;
+  const window = dateFrom || dateTo ? { dateFrom, dateTo } : undefined;
+  const lagDescription = describeRelationshipLag(
+    lag,
+    granularity,
+    xSeries.label,
+    ySeries.label,
+  );
+
+  // Refuse to pair observations across mismatched or unverified member scopes.
+  if (
+    input.xMember !== undefined &&
+    input.yMember !== undefined &&
+    input.xMember !== input.yMember
+  ) {
+    return buildMemberMismatchAnalysis(
+      xSeries.label,
+      ySeries.label,
+      input.xMember,
+      input.yMember,
+      lagDescription,
+    );
+  }
 
   const xSource =
     transform === "change"
@@ -378,7 +494,11 @@ export function analyzeRelationship(
     const yBucket = buckets[yIdx]!;
     totalAlignedCandidates += 1;
 
-    if (excludePartial && (xBucket.isPartial || yBucket.isPartial)) {
+    if (
+      excludePartial &&
+      (isAlignedObservationPartial(xSeries, buckets, xIdx, transform, window) ||
+        isAlignedObservationPartial(ySeries, buckets, yIdx, transform, window))
+    ) {
       excludedPartial += 1;
       continue;
     }
@@ -517,11 +637,6 @@ export function analyzeRelationship(
     xSummary,
     ySummary,
     cautions,
-    lagDescription: describeRelationshipLag(
-      lag,
-      granularity,
-      xSeries.label,
-      ySeries.label,
-    ),
+    lagDescription,
   };
 }

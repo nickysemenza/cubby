@@ -69,14 +69,43 @@ export function isModeledTrendMetric(metric: PlotMetricId): boolean {
 }
 
 /**
- * Only continuous non-bar series with `missingPolicy: "gap"` are eligible for
- * optional single-bucket dashed gap connectors.
+ * Continuous physiological and state metrics where a single internal missing
+ * bucket can optionally be bridged by a short dashed connector.
+ * Discrete event counts, nightly/daily logs, and event-cohort percentiles
+ * (e.g. shipment delivery percentiles) are explicitly excluded.
+ */
+const CONTINUOUS_GAP_BRIDGE_METRICS: ReadonlySet<PlotMetricId> = new Set([
+  "coaching.scale_weight",
+  "coaching.trend_weight",
+  "coaching.expenditure",
+  "health.resting_hr",
+  "health.hrv",
+  "health.body_fat",
+]);
+
+export function isContinuousGapBridgeMetric(metric: PlotMetricId): boolean {
+  return CONTINUOUS_GAP_BRIDGE_METRICS.has(metric);
+}
+
+/**
+ * Only non-bar, non-additive, average-aggregated series with `missingPolicy: "gap"`
+ * and explicit continuous-series capability are eligible for optional
+ * single-bucket dashed gap connectors.
  */
 export function isGapBridgeEligible(
-  series: Pick<PlotSeriesOut, "missingPolicy" | "additive">,
+  series: Pick<
+    PlotSeriesOut,
+    "metric" | "missingPolicy" | "additive" | "aggregation"
+  >,
   useBar: boolean,
 ): boolean {
-  return !useBar && series.missingPolicy === "gap";
+  return (
+    !useBar &&
+    series.missingPolicy === "gap" &&
+    !series.additive &&
+    series.aggregation === "avg" &&
+    isContinuousGapBridgeMetric(series.metric)
+  );
 }
 
 /**

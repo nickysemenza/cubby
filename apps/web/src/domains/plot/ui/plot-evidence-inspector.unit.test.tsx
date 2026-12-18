@@ -1,4 +1,5 @@
 import type {
+  LedgerPartyShortcode,
   SpendingCategoryShortcode,
   VendorShortcode,
 } from "@cubby/schemas/identifiers";
@@ -13,6 +14,8 @@ import type {
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -20,7 +23,10 @@ import {
   PlotEvidenceInspector,
   type PlotEvidenceSelection,
 } from "./plot-evidence-inspector";
-import { EVIDENCE_PAGE_SIZE } from "./plot-evidence-inspector-model";
+import {
+  EVIDENCE_PAGE_SIZE,
+  resolvePlotEvidencePlan,
+} from "./plot-evidence-inspector-model";
 
 const CAT_GROCERY = "CAT-2222" as SpendingCategoryShortcode;
 const VND_MARKET = "VND-2222" as VendorShortcode;
@@ -509,5 +515,153 @@ describe("PlotEvidenceInspector", () => {
     expect(
       screen.queryByRole("link", { name: /Open matching list/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders synced health sleep intervals and coaching daily observations via authorized reads", () => {
+    const memberA = "LPY-2222" as LedgerPartyShortcode;
+    const sleepRange = { start: "2030-03-10", end: "2030-03-10" };
+    const sleepSeries = makeSeries({
+      id: "s0",
+      requestId: "s0",
+      metric: "health.sleep_duration",
+      label: "Sleep duration",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["night", "nights"],
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [7.5],
+      total: 7.5,
+      drill: null,
+    });
+
+    const sleepPlan = resolvePlotEvidencePlan({
+      series: sleepSeries,
+      bucket: null,
+      range: sleepRange,
+      requestFilters: { member: memberA },
+    });
+    expect(sleepPlan.kind).toBe("health_readings");
+    if (sleepPlan.kind !== "health_readings") return;
+
+    const healthOpts = health.browse.queryOptions(sleepPlan.input);
+    harness.queryClient.setQueryDefaults(healthOpts.queryKey, {
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnMount: false,
+    });
+    harness.queryClient.setQueryData(healthOpts.queryKey, {
+      samples: [
+        {
+          uuid: "11111111-1111-4111-8111-111111111111",
+          start: "2030-03-10T06:30:00.000Z",
+          end: "2030-03-10T08:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepCore",
+        },
+      ],
+      nextCursor: null,
+    });
+
+    const { rerender } = render(
+      <PlotEvidenceInspector
+        selection={{
+          series: sleepSeries,
+          bucket: null,
+          value: 7.5,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(
+      screen.getByText("Wake date (18:00–18:00 household window)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1h 30m")).toBeInTheDocument();
+    expect(screen.getByText("Test Watch")).toBeInTheDocument();
+
+    // Switch to coaching scale weight for the same day and member
+    const weightSeries = makeSeries({
+      id: "s1",
+      requestId: "s1",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["weigh-in", "weigh-ins"],
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [165],
+      total: 165,
+      drill: null,
+    });
+    const weightOpts = coaching.getOverview.queryOptions({
+      memberId: memberA,
+      asOfDate: "2030-03-10",
+      rangeDays: 7,
+    });
+    harness.queryClient.setQueryDefaults(weightOpts.queryKey, {
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnMount: false,
+    });
+    harness.queryClient.setQueryData(weightOpts.queryKey, {
+      series: [
+        {
+          date: "2030-03-10",
+          algorithmVersion: "v1",
+          scaleWeightKg: 74.8427,
+          weightSource: "health_kit",
+          trendWeightKg: 75.0,
+          weightVelocityKgPerWeek: -0.2,
+          intakeKcal: 2100,
+          intakeProteinG: 150,
+          intakeCarbsG: 200,
+          intakeFatG: 70,
+          intakeFiberG: 30,
+          intakeSource: "diary",
+          dayCompleteness: "complete",
+          completenessSource: "inferred",
+          hasEstimates: false,
+          expenditureKcal: 2450,
+          expenditureUncertaintyKcal: 80,
+          isHeld: false,
+          holdReason: null,
+          confidence: "high",
+          expenditureStatus: "calibrated",
+          benchmarks: null,
+        },
+      ],
+    });
+
+    rerender(
+      <PlotEvidenceInspector
+        selection={{
+          series: weightSeries,
+          bucket: null,
+          value: 165,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+    );
+
+    expect(
+      screen.getByText("Coaching day (household calendar)"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Health kit")).toBeInTheDocument();
   });
 });

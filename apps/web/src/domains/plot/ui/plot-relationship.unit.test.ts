@@ -1,4 +1,9 @@
-import type { PlotBucket, PlotSeriesOut } from "@cubby/schemas/plot";
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type {
+  PlotBucket,
+  PlotSeriesOut,
+  PlotSeriesRequest,
+} from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
 import { TEST_CHART_TOKENS } from "~/ui/data-ink/chart-tokens.fixtures";
@@ -10,6 +15,7 @@ import {
   buildRelationshipScatterOption,
   formatSlopeInUnits,
   plotUnitDisplayFactor,
+  resolveRelationshipScope,
 } from "./plot-relationship";
 import { analyzeRelationship } from "./plot-statistics";
 
@@ -231,5 +237,108 @@ describe("plot-relationship paired lanes time spine", () => {
     expect(spine).toHaveLength(4);
     expect(spine.map((s) => s.xValue)).toEqual([7, null, 8, 6.5]);
     expect(spine.map((s) => s.yValue)).toEqual([170, null, 169, 168.5]);
+  });
+});
+
+describe("resolveRelationshipScope", () => {
+  const memberA = "LPY-2222" as LedgerPartyShortcode;
+  const memberB = "LPY-3333" as LedgerPartyShortcode;
+
+  const sleepSeries = makeSeries({
+    id: "s0",
+    requestId: "s0",
+    metric: "health.sleep_duration",
+    label: "Sleep duration",
+    unit: "hours",
+    breakdownKey: null,
+    values: [7, 7.5, 8],
+    total: 22.5,
+  });
+  const weightSeries = makeSeries({
+    id: "s1",
+    requestId: "s1",
+    metric: "coaching.scale_weight",
+    label: "Scale weight",
+    unit: "pounds",
+    breakdownKey: null,
+    values: [170, 169.5, 169],
+    total: 508.5,
+  });
+
+  it("blocks cross-member sleep and scale weight pairing", () => {
+    const requests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "s0",
+        metric: "health.sleep_duration",
+        filters: { member: memberA },
+      },
+      {
+        seriesKey: "s1",
+        metric: "coaching.scale_weight",
+        filters: { member: memberB },
+      },
+    ];
+    const scope = resolveRelationshipScope({
+      xSeries: sleepSeries,
+      ySeries: weightSeries,
+      granularity: "day",
+      context: {
+        requests,
+        memberLabels: { [memberA]: "Alex", [memberB]: "Blake" },
+      },
+    });
+    expect(scope.ok).toBe(false);
+    expect(scope.blockedReason).toContain("Alex");
+    expect(scope.blockedReason).toContain("Blake");
+    expect(scope.xMember).toBe(memberA);
+    expect(scope.yMember).toBe(memberB);
+  });
+
+  it("blocks pairing when one member-scoped series is explicit and the other is unverified default", () => {
+    const requests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "s0",
+        metric: "health.sleep_duration",
+        filters: { member: memberA },
+      },
+      { seriesKey: "s1", metric: "coaching.scale_weight" },
+    ];
+    const scope = resolveRelationshipScope({
+      xSeries: sleepSeries,
+      ySeries: weightSeries,
+      granularity: "day",
+      context: { requests },
+    });
+    expect(scope.ok).toBe(false);
+    expect(scope.blockedReason).toContain("Cannot verify");
+  });
+
+  it("validates matching members and resolves distinct sleep/coaching date bases", () => {
+    const requests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "s0",
+        metric: "health.sleep_duration",
+        filters: { member: memberA },
+      },
+      {
+        seriesKey: "s1",
+        metric: "coaching.scale_weight",
+        filters: { member: memberA },
+      },
+    ];
+    const scope = resolveRelationshipScope({
+      xSeries: sleepSeries,
+      ySeries: weightSeries,
+      granularity: "day",
+      context: {
+        requests,
+        memberLabels: { [memberA]: "Alex" },
+      },
+    });
+    expect(scope.ok).toBe(true);
+    expect(scope.memberLabel).toBe("Alex");
+    expect(scope.xDateBasis).toContain("Wake date");
+    expect(scope.yDateBasis).toContain("Coaching day");
+    expect(scope.dateBasisNote).toContain("Aligned by household day");
   });
 });

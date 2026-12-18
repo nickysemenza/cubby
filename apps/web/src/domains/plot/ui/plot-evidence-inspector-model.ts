@@ -1,4 +1,6 @@
+import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   plotExpenseRowsFiltersSchema,
   type ExpensePlotDimension,
@@ -15,6 +17,13 @@ import {
   type PlotShipmentRowsInput,
 } from "@cubby/schemas/plot";
 import { humanize } from "@cubby/schemas/values/text-case";
+
+import { kgToLb } from "~/lib/body-weight";
+import {
+  householdDateTime,
+  plainDateDaysBetween,
+  shiftPlainDate,
+} from "~/lib/household-date";
 
 import type { PlotDrillRange } from "./plot-format";
 
@@ -43,6 +52,43 @@ const EXPENSE_DIMENSIONS = new Set<string>([
   "costType",
   "trade",
 ]);
+
+export type HealthPlotMetricId = Extract<PlotMetricId, `health.${string}`>;
+export type CoachingPlotMetricId = Extract<PlotMetricId, `coaching.${string}`>;
+
+const HEALTH_METRIC_TO_HK_TYPE: Record<HealthPlotMetricId, string> = {
+  "health.sleep_duration": "HKCategoryTypeIdentifierSleepAnalysis",
+  "health.sleep_stages": "HKCategoryTypeIdentifierSleepAnalysis",
+  "health.steps": "HKQuantityTypeIdentifierStepCount",
+  "health.active_energy": "HKQuantityTypeIdentifierActiveEnergyBurned",
+  "health.resting_hr": "HKQuantityTypeIdentifierRestingHeartRate",
+  "health.hrv": "HKQuantityTypeIdentifierHeartRateVariabilitySDNN",
+  "health.exercise_minutes": "HKQuantityTypeIdentifierAppleExerciseTime",
+  "health.body_fat": "HKQuantityTypeIdentifierBodyFatPercentage",
+};
+
+const HEALTH_HK_TYPE_LABELS: Record<string, string> = {
+  HKCategoryTypeIdentifierSleepAnalysis: "Sleep analysis",
+  HKQuantityTypeIdentifierStepCount: "Steps",
+  HKQuantityTypeIdentifierActiveEnergyBurned: "Active energy",
+  HKQuantityTypeIdentifierRestingHeartRate: "Resting heart rate",
+  HKQuantityTypeIdentifierHeartRateVariabilitySDNN: "HRV (SDNN)",
+  HKQuantityTypeIdentifierAppleExerciseTime: "Exercise minutes",
+  HKQuantityTypeIdentifierBodyFatPercentage: "Body fat %",
+};
+
+const COACHING_METRIC_IDS = new Set<string>([
+  "coaching.trend_weight",
+  "coaching.scale_weight",
+  "coaching.expenditure",
+  "coaching.intake",
+  "coaching.protein",
+  "coaching.carbs",
+  "coaching.fat",
+  "coaching.fiber",
+]);
+
+const MAX_COACHING_EVIDENCE_DAYS = 3650;
 
 /** Minimal field shape needed for selecting compact evidence table columns. */
 export interface EvidenceFieldCandidate {
@@ -81,7 +127,7 @@ export interface EvidenceScopeChip {
   value: string;
   /** Optional entity reference so the inspector can render an `<EntityRefLink />`. */
   entityRef?: {
-    entity: "spendingCategory" | "vendor" | "project";
+    entity: "spendingCategory" | "vendor" | "project" | "ledgerParty";
     id: string;
   };
 }
@@ -119,6 +165,32 @@ export type PlotEvidencePlan =
       isOther: boolean;
       excludedCarrierCount: number;
       listUnavailableReason: string;
+    }
+  | {
+      kind: "health_readings";
+      metric: HealthPlotMetricId;
+      input: {
+        member?: LedgerPartyShortcode;
+        type: string;
+        from: string;
+        before: string;
+        limit: number;
+      };
+      typeLabel: string;
+      sleepStageKey: string | null;
+      effectiveRange: PlotDrillRange;
+      timeBasis: EvidenceTimeBasis;
+    }
+  | {
+      kind: "coaching_days";
+      metric: CoachingPlotMetricId;
+      input: {
+        memberId?: LedgerPartyShortcode;
+        asOfDate: string;
+        rangeDays: number;
+      };
+      effectiveRange: PlotDrillRange;
+      timeBasis: EvidenceTimeBasis;
     }
   | {
       kind: "entity_drill";
@@ -288,6 +360,87 @@ function isExpensePlotDimension(
   return EXPENSE_DIMENSIONS.has(dimension);
 }
 
+export function isHealthPlotMetric(
+  metric: PlotMetricId,
+): metric is HealthPlotMetricId {
+  return Object.hasOwn(HEALTH_METRIC_TO_HK_TYPE, metric);
+}
+
+export function isCoachingPlotMetric(
+  metric: PlotMetricId,
+): metric is CoachingPlotMetricId {
+  return COACHING_METRIC_IDS.has(metric);
+}
+
+export interface CoachingEvidenceObservation {
+  value: number | null;
+  provenance: string;
+  excludedReason: string | null;
+}
+
+/** Extract the plotted value and source provenance from a `CoachingDailyStateOut` row. */
+export function extractCoachingEvidenceObservation(
+  metric: CoachingPlotMetricId,
+  day: CoachingDailyStateOut,
+): CoachingEvidenceObservation {
+  switch (metric) {
+    case "coaching.trend_weight":
+      return {
+        value: day.trendWeightKg == null ? null : kgToLb(day.trendWeightKg),
+        provenance: day.weightSource
+          ? `Trend (${humanize(day.weightSource)})`
+          : "Modeled trend",
+        excludedReason: null,
+      };
+    case "coaching.scale_weight":
+      return {
+        value: day.scaleWeightKg == null ? null : kgToLb(day.scaleWeightKg),
+        provenance: day.weightSource
+          ? humanize(day.weightSource)
+          : "No weigh-in",
+        excludedReason: null,
+      };
+    case "coaching.expenditure":
+      return {
+        value: day.expenditureKcal,
+        provenance: day.isHeld
+          ? `Held (${day.holdReason ? humanize(day.holdReason) : "hold"})`
+          : `${humanize(day.expenditureStatus)} · ${humanize(day.confidence)}`,
+        excludedReason: null,
+      };
+    case "coaching.intake":
+    case "coaching.protein":
+    case "coaching.carbs":
+    case "coaching.fat":
+    case "coaching.fiber": {
+      const complete =
+        day.dayCompleteness === "complete" || day.dayCompleteness === "fasting";
+      const raw =
+        metric === "coaching.intake"
+          ? day.intakeKcal
+          : metric === "coaching.protein"
+            ? day.intakeProteinG
+            : metric === "coaching.carbs"
+              ? day.intakeCarbsG
+              : metric === "coaching.fat"
+                ? day.intakeFatG
+                : day.intakeFiberG;
+      const sourceText = day.intakeSource
+        ? humanize(day.intakeSource)
+        : humanize(day.dayCompleteness);
+      return {
+        value: complete ? raw : null,
+        provenance: day.hasEstimates
+          ? `${sourceText} (includes estimates)`
+          : sourceText,
+        excludedReason: complete
+          ? null
+          : `${humanize(day.dayCompleteness)} day (excluded from intake average)`,
+      };
+    }
+  }
+}
+
 function resolveShipmentTimingBasis(
   metric: PlotMetricId,
 ): ShipmentTimingBasis | null {
@@ -308,8 +461,8 @@ function resolveShipmentTimingBasis(
 
 /**
  * Whether `PlotEvidenceInspector` can open underlying evidence for `series`
- * (via specialized expense or shipment-timing rows, including `Other`
- * remainders, or via a generic `series.drill` target).
+ * (via specialized expense, shipment-timing, health, or coaching reads,
+ * including `Other` remainders, or via a generic `series.drill` target).
  */
 export function canInspectPlotSeries(series: PlotSeriesOut): boolean {
   if (isExpensePlotMetric(series.metric)) {
@@ -318,6 +471,12 @@ export function canInspectPlotSeries(series: PlotSeriesOut): boolean {
     return path.every((seg) => isExpensePlotDimension(seg.dimension));
   }
   if (resolveShipmentTimingBasis(series.metric) !== null) {
+    return true;
+  }
+  if (
+    isHealthPlotMetric(series.metric) ||
+    isCoachingPlotMetric(series.metric)
+  ) {
     return true;
   }
   return Boolean(series.drill);
@@ -404,6 +563,26 @@ export function describeEvidenceTimeBasis(
   }
   if (metric === "shipment.count") {
     return { label: "Activity date" };
+  }
+  if (metric === "health.sleep_duration" || metric === "health.sleep_stages") {
+    return {
+      label: "Wake date (18:00–18:00 household window)",
+      detail:
+        "Overlapping sleep intervals ending that morning in household time.",
+    };
+  }
+  if (isHealthPlotMetric(metric)) {
+    return {
+      label: "Health reading date (household calendar)",
+      detail: "Synced HealthKit readings recorded in household time.",
+    };
+  }
+  if (isCoachingPlotMetric(metric)) {
+    return {
+      label: "Coaching day (household calendar)",
+      detail:
+        "Daily coaching state from observed weigh-ins and logged nutrition.",
+    };
   }
   if (drill?.dateFilterId) {
     return { label: humanize(drill.dateFilterId) };
@@ -866,6 +1045,57 @@ export function resolvePlotEvidencePlan(
     };
   }
 
+  if (isHealthPlotMetric(series.metric)) {
+    const hkType = HEALTH_METRIC_TO_HK_TYPE[series.metric];
+    const isSleep =
+      series.metric === "health.sleep_duration" ||
+      series.metric === "health.sleep_stages";
+    const from = isSleep
+      ? householdDateTime(
+          shiftPlainDate(range.start, -1),
+          18 * 60,
+        ).toISOString()
+      : householdDateTime(range.start).toISOString();
+    const before = isSleep
+      ? householdDateTime(range.end, 18 * 60).toISOString()
+      : householdDateTime(shiftPlainDate(range.end, 1)).toISOString();
+    return {
+      kind: "health_readings",
+      metric: series.metric,
+      input: {
+        ...(requestFilters?.member ? { member: requestFilters.member } : {}),
+        type: hkType,
+        from,
+        before,
+        limit: EVIDENCE_PAGE_SIZE,
+      },
+      typeLabel: HEALTH_HK_TYPE_LABELS[hkType] ?? hkType,
+      sleepStageKey:
+        series.metric === "health.sleep_stages" ? series.breakdownKey : null,
+      effectiveRange: range,
+      timeBasis,
+    };
+  }
+
+  if (isCoachingPlotMetric(series.metric)) {
+    const requestedDays = plainDateDaysBetween(range.start, range.end) + 1;
+    const rangeDays = Math.max(
+      7,
+      Math.min(MAX_COACHING_EVIDENCE_DAYS, requestedDays),
+    );
+    return {
+      kind: "coaching_days",
+      metric: series.metric,
+      input: {
+        ...(requestFilters?.member ? { memberId: requestFilters.member } : {}),
+        asOfDate: range.end,
+        rangeDays,
+      },
+      effectiveRange: range,
+      timeBasis,
+    };
+  }
+
   if (series.drill) {
     return {
       kind: "entity_drill",
@@ -1039,6 +1269,48 @@ export function describeActiveScopeChips(
         value: "All carriers",
       });
     }
+  } else if (plan.kind === "health_readings") {
+    chips.push(
+      {
+        key: "health:member",
+        label: "Member",
+        value: plan.input.member ?? "Default member",
+        ...(plan.input.member
+          ? {
+              entityRef: {
+                entity: "ledgerParty" as const,
+                id: plan.input.member,
+              },
+            }
+          : {}),
+      },
+      {
+        key: `health:type:${plan.input.type}`,
+        label: "Stream",
+        value: plan.typeLabel,
+      },
+    );
+    if (plan.sleepStageKey) {
+      chips.push({
+        key: `health:stage:${plan.sleepStageKey}`,
+        label: "Stage",
+        value: series.breakdownLabel ?? humanize(plan.sleepStageKey),
+      });
+    }
+  } else if (plan.kind === "coaching_days") {
+    chips.push({
+      key: "coaching:member",
+      label: "Member",
+      value: plan.input.memberId ?? "Default member",
+      ...(plan.input.memberId
+        ? {
+            entityRef: {
+              entity: "ledgerParty" as const,
+              id: plan.input.memberId,
+            },
+          }
+        : {}),
+    });
   }
 
   return chips;

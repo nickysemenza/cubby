@@ -1,4 +1,9 @@
-import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+import type {
+  PlotQueryOutput,
+  PlotSeriesOut,
+  PlotSeriesRequest,
+} from "@cubby/schemas/plot";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -36,6 +41,7 @@ describe("PlotRelationshipView UI", () => {
     const baseData = makePlotData([xSeries, ySeries]);
     const data: PlotQueryOutput = {
       ...baseData,
+      dateTo: "2030-03-31",
       buckets: baseData.buckets.map((b) => ({ ...b, isPartial: false })),
     };
     const styles = resolveSeriesStyles([xSeries, ySeries], TEST_CHART_TOKENS);
@@ -94,5 +100,139 @@ describe("PlotRelationshipView UI", () => {
     expect(
       screen.queryByRole("region", { name: "Selected paired observation" }),
     ).toBeNull();
+  });
+
+  it("blocks cross-member pairing and enables individual health/coaching evidence buttons when members match", () => {
+    const memberA = "LPY-2222" as LedgerPartyShortcode;
+    const memberB = "LPY-3333" as LedgerPartyShortcode;
+    const sleepSeries: PlotSeriesOut = makeSeries({
+      id: "sleep",
+      requestId: "s0",
+      metric: "health.sleep_duration",
+      label: "Sleep duration",
+      unit: "hours",
+      breakdownKey: null,
+      values: [7, 7.5, 8],
+      total: 22.5,
+      drill: null,
+    });
+    const weightSeries: PlotSeriesOut = makeSeries({
+      id: "weight",
+      requestId: "s1",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      breakdownKey: null,
+      values: [170, 169.5, 169],
+      total: 508.5,
+      drill: null,
+    });
+    const baseData = makePlotData([sleepSeries, weightSeries]);
+    const data: PlotQueryOutput = {
+      ...baseData,
+      granularity: "day",
+      dateFrom: "2030-01-01",
+      dateTo: "2030-01-03",
+      buckets: [
+        {
+          key: "2030-01-01",
+          label: "Jan 1",
+          start: "2030-01-01",
+          end: "2030-01-01",
+          isPartial: false,
+        },
+        {
+          key: "2030-01-02",
+          label: "Jan 2",
+          start: "2030-01-02",
+          end: "2030-01-02",
+          isPartial: false,
+        },
+        {
+          key: "2030-01-03",
+          label: "Jan 3",
+          start: "2030-01-03",
+          end: "2030-01-03",
+          isPartial: false,
+        },
+      ],
+    };
+    const styles = resolveSeriesStyles(
+      [sleepSeries, weightSeries],
+      TEST_CHART_TOKENS,
+    );
+    const mismatchedRequests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "s0",
+        metric: "health.sleep_duration",
+        filters: { member: memberA },
+      },
+      {
+        seriesKey: "s1",
+        metric: "coaching.scale_weight",
+        filters: { member: memberB },
+      },
+    ];
+
+    const { rerender } = render(
+      <PlotRelationshipView
+        data={data}
+        plotted={[sleepSeries, weightSeries]}
+        tokens={TEST_CHART_TOKENS}
+        styles={styles}
+        context={{
+          requests: mismatchedRequests,
+          memberLabels: { [memberA]: "Alex", [memberB]: "Blake" },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Mismatched member scope")).toBeTruthy();
+    expect(
+      screen.queryByRole("region", { name: "Paired observations list" }),
+    ).toBeNull();
+
+    // Matching members unblock pairing and allow opening both health and coaching observations
+    const onInspectSeries = vi.fn();
+    const matchedRequests: PlotSeriesRequest[] = [
+      {
+        seriesKey: "s0",
+        metric: "health.sleep_duration",
+        filters: { member: memberA },
+      },
+      {
+        seriesKey: "s1",
+        metric: "coaching.scale_weight",
+        filters: { member: memberA },
+      },
+    ];
+    rerender(
+      <PlotRelationshipView
+        data={data}
+        plotted={[sleepSeries, weightSeries]}
+        tokens={TEST_CHART_TOKENS}
+        styles={styles}
+        context={{
+          requests: matchedRequests,
+          memberLabels: { [memberA]: "Alex" },
+        }}
+        onInspectSeries={onInspectSeries}
+      />,
+    );
+
+    const pairList = screen.getByRole("region", {
+      name: "Paired observations list",
+    });
+    fireEvent.click(within(pairList).getByRole("button", { name: "Jan 2" }));
+    const inspector = screen.getByRole("region", {
+      name: "Selected paired observation",
+    });
+    fireEvent.click(
+      within(inspector).getByRole("button", { name: "Open Sleep duration" }),
+    );
+    fireEvent.click(
+      within(inspector).getByRole("button", { name: "Open Scale weight" }),
+    );
+    expect(onInspectSeries).toHaveBeenCalledTimes(2);
   });
 });

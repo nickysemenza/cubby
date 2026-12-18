@@ -169,4 +169,125 @@ describe("plot-statistics", () => {
     expect(changes.pearsonR).toBeCloseTo(1, 6);
     expect(changes.ols?.slope).toBeCloseTo(2, 6);
   });
+
+  it("excludes historical partial boundary buckets and series-specific partial quality", () => {
+    // Weekly buckets spanning a mid-week start (2030-01-03) and mid-week end (2030-01-25)
+    // where none have `isPartial: true` because they are historical.
+    const weeklyBuckets: PlotBucket[] = [
+      {
+        key: "2029-12-31",
+        label: "Dec 31",
+        start: "2029-12-31",
+        end: "2030-01-06",
+        isPartial: false,
+      },
+      {
+        key: "2030-01-07",
+        label: "Jan 7",
+        start: "2030-01-07",
+        end: "2030-01-13",
+        isPartial: false,
+      },
+      {
+        key: "2030-01-14",
+        label: "Jan 14",
+        start: "2030-01-14",
+        end: "2030-01-20",
+        isPartial: false,
+      },
+      {
+        key: "2030-01-21",
+        label: "Jan 21",
+        start: "2030-01-21",
+        end: "2030-01-27",
+        isPartial: false,
+      },
+    ];
+
+    const analysis = analyzeRelationship({
+      buckets: weeklyBuckets,
+      granularity: "week",
+      dateFrom: "2030-01-03",
+      dateTo: "2030-01-25",
+      xSeries: {
+        label: "Sleep",
+        values: [6.0, 7.0, 7.5, 8.0],
+        meta: { quality: ["observed", "partial", "observed", "observed"] },
+      },
+      ySeries: {
+        label: "Weight",
+        values: [170, 169, 168, 167],
+        meta: { quality: ["observed", "observed", "observed", "observed"] },
+      },
+      excludePartial: true,
+    });
+
+    // Bucket 0 clipped by dateFrom, bucket 1 has xSeries quality "partial",
+    // bucket 3 clipped by dateTo -> only bucket 2 survives.
+    expect(analysis.exclusions.excludedPartial).toBe(3);
+    expect(analysis.pairs.map((p) => p.xBucketIndex)).toEqual([2]);
+
+    // When excludePartial is false, all 4 buckets are included.
+    const included = analyzeRelationship({
+      buckets: weeklyBuckets,
+      granularity: "week",
+      dateFrom: "2030-01-03",
+      dateTo: "2030-01-25",
+      xSeries: {
+        label: "Sleep",
+        values: [6.0, 7.0, 7.5, 8.0],
+        meta: { quality: ["observed", "partial", "observed", "observed"] },
+      },
+      ySeries: {
+        label: "Weight",
+        values: [170, 169, 168, 167],
+      },
+      excludePartial: false,
+    });
+    expect(included.exclusions.excludedPartial).toBe(0);
+    expect(included.pairs).toHaveLength(4);
+  });
+
+  it("refuses to pair observations across mismatched or unverified member scopes", () => {
+    const buckets = makeBuckets(5);
+    const mismatched = analyzeRelationship({
+      buckets,
+      granularity: "day",
+      xSeries: { label: "Sleep", values: [7, 7.5, 8, 6.5, 7.2] },
+      ySeries: { label: "Weight", values: [170, 169.5, 169, 170.2, 169.8] },
+      xMember: "LPY-2222",
+      yMember: "LPY-3333",
+    });
+    expect(mismatched.pairs).toHaveLength(0);
+    expect(mismatched.pearsonR).toBeNull();
+    expect(mismatched.spearmanRho).toBeNull();
+    expect(mismatched.ols).toBeNull();
+    expect(mismatched.cautions.map((c) => c.code)).toContain("member_mismatch");
+
+    // Explicit member vs unspecified default member also fails closed.
+    const unverified = analyzeRelationship({
+      buckets,
+      granularity: "day",
+      xSeries: { label: "Sleep", values: [7, 7.5, 8, 6.5, 7.2] },
+      ySeries: { label: "Weight", values: [170, 169.5, 169, 170.2, 169.8] },
+      xMember: "LPY-2222",
+      yMember: null,
+    });
+    expect(unverified.pairs).toHaveLength(0);
+    expect(unverified.cautions.map((c) => c.code)).toContain("member_mismatch");
+
+    // Matching members succeed normally.
+    const matched = analyzeRelationship({
+      buckets,
+      granularity: "day",
+      xSeries: { label: "Sleep", values: [7, 7.5, 8, 6.5, 7.2] },
+      ySeries: { label: "Weight", values: [170, 169.5, 169, 170.2, 169.8] },
+      xMember: "LPY-2222",
+      yMember: "LPY-2222",
+    });
+    expect(matched.pairs).toHaveLength(5);
+    expect(matched.cautions.map((c) => c.code)).not.toContain(
+      "member_mismatch",
+    );
+  });
 });

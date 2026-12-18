@@ -33,15 +33,86 @@ describe("plot-scale", () => {
     expect(isLonePoint(values, 6)).toBe(true);
   });
 
-  it("permits gap bridging only on continuous non-bar gap series", () => {
+  it("permits gap bridging only on explicitly continuous non-bar gap series", () => {
     expect(
-      isGapBridgeEligible({ missingPolicy: "gap", additive: false }, false),
+      isGapBridgeEligible(
+        {
+          metric: "coaching.scale_weight",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "avg",
+        },
+        false,
+      ),
     ).toBe(true);
     expect(
-      isGapBridgeEligible({ missingPolicy: "zero", additive: true }, false),
+      isGapBridgeEligible(
+        {
+          metric: "health.resting_hr",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "avg",
+        },
+        false,
+      ),
+    ).toBe(true);
+    // Shipment percentiles have missingPolicy: "gap" and defaultChart: "line",
+    // but are discrete delivery-cohort percentiles — never eligible to bridge.
+    expect(
+      isGapBridgeEligible(
+        {
+          metric: "shipment.order_to_delivery_p50_days",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "p50",
+        },
+        false,
+      ),
     ).toBe(false);
     expect(
-      isGapBridgeEligible({ missingPolicy: "gap", additive: false }, true),
+      isGapBridgeEligible(
+        {
+          metric: "shipment.notice_to_delivery_p90_days",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "p90",
+        },
+        false,
+      ),
+    ).toBe(false);
+    // Discrete nightly/daily gap series are not continuous state series.
+    expect(
+      isGapBridgeEligible(
+        {
+          metric: "health.sleep_duration",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "avg",
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isGapBridgeEligible(
+        {
+          metric: "expense.spending_net",
+          missingPolicy: "zero",
+          additive: true,
+          aggregation: "sum",
+        },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isGapBridgeEligible(
+        {
+          metric: "coaching.scale_weight",
+          missingPolicy: "gap",
+          additive: false,
+          aggregation: "avg",
+        },
+        true,
+      ),
     ).toBe(false);
   });
 

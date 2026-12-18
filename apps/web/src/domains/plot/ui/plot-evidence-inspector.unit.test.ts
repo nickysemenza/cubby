@@ -7,6 +7,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canInspectPlotSeries,
   collectExpenseOtherExcludedKeys,
   computeEvidencePageSummary,
   describeActiveScopeChips,
@@ -546,19 +547,67 @@ describe("plot-evidence-inspector-model", () => {
     if (otherPlan.kind !== "unavailable") return;
     expect(otherPlan.reason).toContain("Other combines");
 
-    const healthSeries = makeSeries({
-      metric: "health.sleep_duration",
-      unit: "hours",
+    const aiSeries = makeSeries({
+      metric: "ai.charged_cost",
+      unit: "usd",
       drill: null,
     });
-    const healthPlan = resolvePlotEvidencePlan({
-      series: healthSeries,
+    const aiPlan = resolvePlotEvidencePlan({
+      series: aiSeries,
       bucket: null,
       range: { start: "2030-03-01", end: "2030-03-31" },
     });
-    expect(healthPlan.kind).toBe("unavailable");
-    if (healthPlan.kind !== "unavailable") return;
-    expect(healthPlan.reason).toContain("synced health or coaching");
+    expect(aiPlan.kind).toBe("unavailable");
+    if (aiPlan.kind !== "unavailable") return;
+    expect(aiPlan.reason).toContain("model usage telemetry");
+  });
+
+  it("resolves health and coaching metrics to authorized source evidence plans", () => {
+    const memberA = testShortcode("ledgerParty", "LPY-2222");
+    const sleepSeries = makeSeries({
+      metric: "health.sleep_duration",
+      unit: "hours",
+      countNoun: ["night", "nights"],
+      drill: null,
+    });
+    expect(canInspectPlotSeries(sleepSeries)).toBe(true);
+    const sleepPlan = resolvePlotEvidencePlan({
+      series: sleepSeries,
+      bucket: null,
+      range: { start: "2030-03-15", end: "2030-03-15" },
+      requestFilters: { member: memberA },
+    });
+    expect(sleepPlan.kind).toBe("health_readings");
+    if (sleepPlan.kind !== "health_readings") return;
+    expect(sleepPlan.input.type).toBe("HKCategoryTypeIdentifierSleepAnalysis");
+    expect(sleepPlan.input.member).toBe(memberA);
+    // Wake date 2030-03-15 spans 18:00 on 2030-03-14 through 18:00 on 2030-03-15 (24h).
+    expect(
+      Date.parse(sleepPlan.input.before) - Date.parse(sleepPlan.input.from),
+    ).toBe(24 * 60 * 60 * 1000);
+    expect(sleepPlan.timeBasis.label).toContain("Wake date");
+
+    const weightSeries = makeSeries({
+      metric: "coaching.scale_weight",
+      unit: "pounds",
+      countNoun: ["weigh-in", "weigh-ins"],
+      drill: null,
+    });
+    expect(canInspectPlotSeries(weightSeries)).toBe(true);
+    const weightPlan = resolvePlotEvidencePlan({
+      series: weightSeries,
+      bucket: null,
+      range: { start: "2030-03-15", end: "2030-03-15" },
+      requestFilters: { member: memberA },
+    });
+    expect(weightPlan.kind).toBe("coaching_days");
+    if (weightPlan.kind !== "coaching_days") return;
+    expect(weightPlan.input).toEqual({
+      memberId: memberA,
+      asOfDate: "2030-03-15",
+      rangeDays: 7,
+    });
+    expect(weightPlan.timeBasis.label).toContain("Coaching day");
   });
 
   it("formats shipment exclusion reasons and time bases clearly", () => {

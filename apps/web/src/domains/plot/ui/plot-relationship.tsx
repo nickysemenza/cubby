@@ -1,8 +1,10 @@
-import type {
-  PlotBucket,
-  PlotQueryOutput,
-  PlotSeriesOut,
-  PlotUnit,
+import {
+  PLOT_METRIC_BY_ID,
+  type PlotBucket,
+  type PlotQueryOutput,
+  type PlotSeriesOut,
+  type PlotSeriesRequest,
+  type PlotUnit,
 } from "@cubby/schemas/plot";
 import { useMemo, useState } from "react";
 
@@ -43,6 +45,11 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  canInspectPlotSeries,
+  describeEvidenceTimeBasis,
+  findRequestFiltersForSeries,
+} from "./plot-evidence-inspector-model";
+import {
   formatPlotAxisTick,
   formatPlotValue,
   plotUnitLabel,
@@ -52,6 +59,7 @@ import type { PlotSeriesStyle } from "./plot-options";
 import { isLonePoint } from "./plot-scale";
 import {
   analyzeRelationship,
+  isSeriesObservationPartial,
   type RelationshipAnalysis,
   type RelationshipPair,
   type RelationshipTransform,
@@ -75,8 +83,28 @@ export interface PlotRelationshipState {
 }
 
 export interface PlotRelationshipContext {
+  /** Optional display label for the resolved joint member (or default signed-in member). */
   memberLabel?: string;
+  /** Optional display labels keyed by `LedgerPartyShortcode` for member-scoped series requests. */
+  memberLabels?: Readonly<Record<string, string>>;
+  /** Optional default member shortcode when a member-scoped request omits `filters.member`. */
+  defaultMember?: string;
+  /** Optional explicit date-basis label override. */
   dateBasis?: string;
+  /** Effective `PlotSeriesRequest`s for the plotted query, used to verify joint member scope and date basis. */
+  requests?: readonly PlotSeriesRequest[];
+}
+
+export interface RelationshipScopeResolution {
+  ok: boolean;
+  blockedReason: string | null;
+  xMember: string | null | undefined;
+  yMember: string | null | undefined;
+  memberLabel: string;
+  xDateBasis: string;
+  yDateBasis: string;
+  dateBasisLabel: string;
+  dateBasisNote: string | null;
 }
 
 export interface PlotRelationshipPairInspection {
@@ -104,11 +132,159 @@ export interface PlotRelationshipViewProps {
 
 const MAX_LAG = 7;
 
-/** Pick default pair: prefer observed sleep + scale weight when both exist. */
+function isMemberScopedMetric(metric: PlotSeriesOut["metric"]): boolean {
+  const descriptor = PLOT_METRIC_BY_ID.get(metric);
+  if (descriptor) return descriptor.supportedFilters.includes("member");
+  return metric.startsWith("health.") || metric.startsWith("coaching.");
+}
+
+function resolveSeriesMember(
+  series: PlotSeriesOut,
+  context?: PlotRelationshipContext,
+): { scoped: boolean; id: string | null; label: string } {
+  if (!isMemberScopedMetric(series.metric)) {
+    return { scoped: false, id: null, label: "Household" };
+  }
+  const requestFilters = findRequestFiltersForSeries(
+    context?.requests,
+    series.requestId,
+  );
+  const explicit = requestFilters?.member;
+  if (explicit) {
+    const label =
+      context?.memberLabels?.[explicit] ??
+      (explicit === context?.defaultMember
+        ? context?.memberLabel
+        : undefined) ??
+      explicit;
+    return { scoped: true, id: explicit, label };
+  }
+  if (context?.defaultMember) {
+    const label =
+      context.memberLabels?.[context.defaultMember] ??
+      context.memberLabel ??
+      context.defaultMember;
+    return { scoped: true, id: context.defaultMember, label };
+  }
+  return {
+    scoped: true,
+    id: null,
+    label: context?.memberLabel ?? "Default member",
+  };
+}
+
+/**
+ * Resolve and validate joint member identity and date basis for a relationship
+ * pair before running statistical analysis. Fails closed when two member-scoped
+ * series target different (or unverified) members.
+ */
+export function resolveRelationshipScope(opts: {
+  xSeries: PlotSeriesOut;
+  ySeries: PlotSeriesOut;
+  granularity: PlotQueryOutput["granularity"];
+  context?: PlotRelationshipContext;
+}): RelationshipScopeResolution {
+  const { xSeries, ySeries, granularity, context } = opts;
+  const xMem = resolveSeriesMember(xSeries, context);
+  const yMem = resolveSeriesMember(ySeries, context);
+
+  const xDateBasis = describeEvidenceTimeBasis(
+    xSeries.metric,
+    xSeries.drill,
+  ).label;
+  const yDateBasis = describeEvidenceTimeBasis(
+    ySeries.metric,
+    ySeries.drill,
+  ).label;
+  const bucketBasis = defaultDateBasisLabel(granularity);
+  const dateBasisLabel =
+    context?.dateBasis ??
+    (xDateBasis === yDateBasis
+      ? `${bucketBasis} · ${xDateBasis}`
+      : `${bucketBasis} (${xDateBasis} ↔ ${yDateBasis})`);
+  const dateBasisNote =
+    context?.dateBasis || xDateBasis === yDateBasis
+      ? null
+      : `Aligned by ${bucketBasis.toLowerCase()}: ${seriesDisplayLabel(xSeries)} uses ${xDateBasis.toLowerCase()}, ${seriesDisplayLabel(ySeries)} uses ${yDateBasis.toLowerCase()}.`;
+
+  if (xMem.scoped && yMem.scoped) {
+    if (xMem.id !== yMem.id) {
+      const blockedReason =
+        xMem.id && yMem.id
+          ? `Cannot pair observations from different members (${xMem.label} vs ${yMem.label}). Filter both series to the same member to compare them.`
+          : `Cannot verify that ${seriesDisplayLabel(xSeries)} (${xMem.label}) and ${seriesDisplayLabel(ySeries)} (${yMem.label}) belong to the same member. Filter both series to the same member explicitly.`;
+      return {
+        ok: false,
+        blockedReason,
+        xMember: xMem.id,
+        yMember: yMem.id,
+        memberLabel: `${xMem.label} vs ${yMem.label}`,
+        xDateBasis,
+        yDateBasis,
+        dateBasisLabel,
+        dateBasisNote,
+      };
+    }
+    return {
+      ok: true,
+      blockedReason: null,
+      xMember: xMem.id,
+      yMember: yMem.id,
+      memberLabel: xMem.label,
+      xDateBasis,
+      yDateBasis,
+      dateBasisLabel,
+      dateBasisNote,
+    };
+  }
+
+  if (xMem.scoped) {
+    return {
+      ok: true,
+      blockedReason: null,
+      xMember: xMem.id,
+      yMember: undefined,
+      memberLabel: `${xMem.label} (${xSeries.label}) · Household (${ySeries.label})`,
+      xDateBasis,
+      yDateBasis,
+      dateBasisLabel,
+      dateBasisNote,
+    };
+  }
+
+  if (yMem.scoped) {
+    return {
+      ok: true,
+      blockedReason: null,
+      xMember: undefined,
+      yMember: yMem.id,
+      memberLabel: `Household (${xSeries.label}) · ${yMem.label} (${ySeries.label})`,
+      xDateBasis,
+      yDateBasis,
+      dateBasisLabel,
+      dateBasisNote,
+    };
+  }
+
+  return {
+    ok: true,
+    blockedReason: null,
+    xMember: undefined,
+    yMember: undefined,
+    memberLabel: context?.memberLabel ?? "Household",
+    xDateBasis,
+    yDateBasis,
+    dateBasisLabel,
+    dateBasisNote,
+  };
+}
+
+/** Pick default pair: prefer observed sleep + scale weight for the same member when available. */
 function resolveDefaultRelationshipPair(
   plotted: readonly PlotSeriesOut[],
   requestedXId?: string,
   requestedYId?: string,
+  context?: PlotRelationshipContext,
 ): { xSeries: PlotSeriesOut | null; ySeries: PlotSeriesOut | null } {
   if (plotted.length < 2) {
     return { xSeries: plotted[0] ?? null, ySeries: null };
@@ -119,10 +295,25 @@ function resolveDefaultRelationshipPair(
   if (explicitX && explicitY && explicitX.id !== explicitY.id) {
     return { xSeries: explicitX, ySeries: explicitY };
   }
-  const sleep = plotted.find((s) => s.metric === "health.sleep_duration");
-  const scaleWeight = plotted.find((s) => s.metric === "coaching.scale_weight");
-  if (!explicitX && !explicitY && sleep && scaleWeight) {
-    return { xSeries: sleep, ySeries: scaleWeight };
+  if (!explicitX && !explicitY) {
+    const sleepCandidates = plotted.filter(
+      (s) => s.metric === "health.sleep_duration",
+    );
+    const weightCandidates = plotted.filter(
+      (s) => s.metric === "coaching.scale_weight",
+    );
+    for (const sleep of sleepCandidates) {
+      const sleepMem = resolveSeriesMember(sleep, context);
+      const matchingWeight = weightCandidates.find(
+        (w) => resolveSeriesMember(w, context).id === sleepMem.id,
+      );
+      if (matchingWeight) {
+        return { xSeries: sleep, ySeries: matchingWeight };
+      }
+    }
+    if (sleepCandidates[0] && weightCandidates[0]) {
+      return { xSeries: sleepCandidates[0], ySeries: weightCandidates[0] };
+    }
   }
   const xSeries = explicitX ?? plotted[0]!;
   const ySeries =
@@ -742,7 +933,7 @@ function SelectedPairInspector({
             Open both observations
           </Button>
         ) : null}
-        {onInspectSeries && xSeries.drill ? (
+        {onInspectSeries && canInspectPlotSeries(xSeries) ? (
           <Button
             type="button"
             size="xs"
@@ -753,7 +944,7 @@ function SelectedPairInspector({
             Open {xSeries.label}
           </Button>
         ) : null}
-        {onInspectSeries && ySeries.drill ? (
+        {onInspectSeries && canInspectPlotSeries(ySeries) ? (
           <Button
             type="button"
             size="xs"
@@ -965,8 +1156,13 @@ export function PlotRelationshipView({
 
   const { xSeries, ySeries } = useMemo(
     () =>
-      resolveDefaultRelationshipPair(plotted, state.xSeriesId, state.ySeriesId),
-    [plotted, state.xSeriesId, state.ySeriesId],
+      resolveDefaultRelationshipPair(
+        plotted,
+        state.xSeriesId,
+        state.ySeriesId,
+        context,
+      ),
+    [context, plotted, state.xSeriesId, state.ySeriesId],
   );
 
   const lag = Math.max(-MAX_LAG, Math.min(MAX_LAG, Math.trunc(state.lag ?? 0)));
@@ -975,11 +1171,25 @@ export function PlotRelationshipView({
   const excludePartial = state.excludePartial ?? true;
   const viewMode: PlotRelationshipViewMode = state.view ?? "scatter";
 
-  const analysis = useMemo(() => {
+  const scope = useMemo(() => {
     if (!xSeries || !ySeries) return null;
+    return resolveRelationshipScope({
+      xSeries,
+      ySeries,
+      granularity: data.granularity,
+      context,
+    });
+  }, [context, data.granularity, xSeries, ySeries]);
+
+  const analysis = useMemo(() => {
+    if (!xSeries || !ySeries || !scope) return null;
     return analyzeRelationship({
       buckets: data.buckets,
       granularity: data.granularity,
+      dateFrom: data.dateFrom,
+      dateTo: data.dateTo,
+      xMember: scope.xMember,
+      yMember: scope.yMember,
       xSeries,
       ySeries,
       lag,
@@ -988,9 +1198,12 @@ export function PlotRelationshipView({
     });
   }, [
     data.buckets,
+    data.dateFrom,
+    data.dateTo,
     data.granularity,
     excludePartial,
     lag,
+    scope,
     transform,
     xSeries,
     ySeries,
@@ -1072,7 +1285,7 @@ export function PlotRelationshipView({
     ySeries,
   ]);
 
-  if (!xSeries || !ySeries || !analysis) {
+  if (!xSeries || !ySeries || !scope || !analysis) {
     return (
       <EmptyState
         size="inline"
@@ -1083,14 +1296,18 @@ export function PlotRelationshipView({
     );
   }
 
-  const hasPartialBuckets = data.buckets.some((b) => b.isPartial);
+  const partialWindow = { dateFrom: data.dateFrom, dateTo: data.dateTo };
+  const hasPartialBuckets = data.buckets.some(
+    (b, idx) =>
+      isSeriesObservationPartial(xSeries, b, idx, partialWindow) ||
+      isSeriesObservationPartial(ySeries, b, idx, partialWindow),
+  );
   const selectedPair =
     selectedPairIndex !== null
       ? (analysis.pairs[selectedPairIndex] ?? null)
       : null;
-  const canShowFit = analysis.ols !== null;
-  const dateBasis =
-    context?.dateBasis ?? defaultDateBasisLabel(data.granularity);
+  const canShowFit = scope.ok && analysis.ols !== null;
+  const dateBasis = scope.dateBasisLabel;
 
   const handleScatterClick = (event: EChartClickEvent) => {
     const datum =
@@ -1250,8 +1467,7 @@ export function PlotRelationshipView({
 
         <Row gap="xs" align="center" className="flex-wrap">
           <span className="text-muted-foreground">
-            {context?.memberLabel ? `${context.memberLabel} · ` : ""}
-            {dateBasis}
+            {scope.memberLabel} · {dateBasis}
           </span>
           {hasPartialBuckets ? (
             <Button
@@ -1284,131 +1500,151 @@ export function PlotRelationshipView({
         </Row>
       </Row>
 
-      {/* Statistics, coverage, and exclusion accounting */}
-      <RelationshipStatsStrip
-        analysis={analysis}
-        xSeries={xSeries}
-        ySeries={ySeries}
-        transform={transform}
-      />
+      {scope.dateBasisNote && scope.ok ? (
+        <p className="text-2xs text-muted-foreground">{scope.dateBasisNote}</p>
+      ) : null}
 
-      {/* Main graphic: Scatter or Paired time lanes */}
-      {analysis.pairs.length === 0 ? (
+      {!scope.ok ? (
         <EmptyState
           size="inline"
-          description="No aligned buckets have finite observations for both series under the current lag and filter settings."
-        >
-          No paired observations
-        </EmptyState>
-      ) : viewMode === "scatter" && scatterOption ? (
-        <div
-          className="relative h-[260px] min-w-0 sm:h-(--plot-height)"
-          style={{ ["--plot-height" as string]: `${height}px` }}
-        >
-          <EChart
-            option={scatterOption}
-            ariaLabel={`${seriesDisplayLabel(xSeries)} versus ${seriesDisplayLabel(ySeries)} scatter`}
-            interactive
-            onClick={handleScatterClick}
-          />
-        </div>
-      ) : pairedLaneOptions ? (
-        <Stack gap="xs">
-          <div className="border-t border-border/60 pt-2">
-            <Row gap="xs" align="center" className="mb-1 text-xs">
-              <ChartSwatch color={xColor} />
-              <span className="font-medium text-foreground-strong">
-                {seriesDisplayLabel(xSeries)}
-              </span>
-              <span className="text-muted-foreground">
-                ({plotUnitLabel(xSeries.unit)})
-              </span>
-            </Row>
-            <div className="h-[116px]">
-              <EChart
-                option={pairedLaneOptions.x}
-                ariaLabel={`${seriesDisplayLabel(xSeries)} paired lane`}
-                interactive
-                onClick={handlePairedLaneClick}
-              />
-            </div>
-          </div>
-          <div className="border-t border-border/60 pt-2">
-            <Row gap="xs" align="center" className="mb-1 text-xs">
-              <ChartSwatch color={yColor} />
-              <span className="font-medium text-foreground-strong">
-                {seriesDisplayLabel(ySeries)}
-              </span>
-              <span className="text-muted-foreground">
-                ({plotUnitLabel(ySeries.unit)})
-              </span>
-            </Row>
-            <div className="h-[132px]">
-              <EChart
-                option={pairedLaneOptions.y}
-                ariaLabel={`${seriesDisplayLabel(ySeries)} paired lane`}
-                interactive
-                onClick={handlePairedLaneClick}
-              />
-            </div>
-          </div>
-        </Stack>
-      ) : null}
-
-      {/* Selected pair inspector (inspect a point to open both observations) */}
-      {selectedPair ? (
-        <SelectedPairInspector
-          pair={selectedPair}
-          xSeries={xSeries}
-          ySeries={ySeries}
-          transform={transform}
-          onInspectPair={
-            onInspectPair ? () => inspectSelectedPair(selectedPair) : undefined
+          description={
+            scope.blockedReason ??
+            "Select two series that belong to the same member."
           }
-          onInspectSeries={onInspectSeries}
-          onClear={() => setSelectedPairIndex(null)}
-        />
-      ) : null}
+        >
+          Mismatched member scope
+        </EmptyState>
+      ) : (
+        <>
+          {/* Statistics, coverage, and exclusion accounting */}
+          <RelationshipStatsStrip
+            analysis={analysis}
+            xSeries={xSeries}
+            ySeries={ySeries}
+            transform={transform}
+          />
 
-      {/* Keyboard-accessible paired observations list */}
-      <RelationshipPairList
-        pairs={analysis.pairs}
-        xSeries={xSeries}
-        ySeries={ySeries}
-        transform={transform}
-        selectedPairIndex={selectedPairIndex}
-        onSelectPair={setSelectedPairIndex}
-      />
-
-      {/* Methodological cautions (no significance badges or causal claims) */}
-      {analysis.cautions.length > 0 ? (
-        <ul className="space-y-1 text-xs text-muted-foreground">
-          {analysis.cautions.map((caution) => (
-            <li key={caution.code} className="flex items-start gap-1.5">
-              <WarningIcon
-                aria-hidden="true"
-                className="mt-0.5 size-3.5 shrink-0 text-warning-ink"
+          {/* Main graphic: Scatter or Paired time lanes */}
+          {analysis.pairs.length === 0 ? (
+            <EmptyState
+              size="inline"
+              description="No aligned buckets have finite observations for both series under the current lag and filter settings."
+            >
+              No paired observations
+            </EmptyState>
+          ) : viewMode === "scatter" && scatterOption ? (
+            <div
+              className="relative h-[260px] min-w-0 sm:h-(--plot-height)"
+              style={{ ["--plot-height" as string]: `${height}px` }}
+            >
+              <EChart
+                option={scatterOption}
+                ariaLabel={`${seriesDisplayLabel(xSeries)} versus ${seriesDisplayLabel(ySeries)} scatter`}
+                interactive
+                onClick={handleScatterClick}
               />
-              <span>
-                <span className="font-medium text-foreground">
-                  {caution.label}:
-                </span>{" "}
-                {caution.detail}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+            </div>
+          ) : pairedLaneOptions ? (
+            <Stack gap="xs">
+              <div className="border-t border-border/60 pt-2">
+                <Row gap="xs" align="center" className="mb-1 text-xs">
+                  <ChartSwatch color={xColor} />
+                  <span className="font-medium text-foreground-strong">
+                    {seriesDisplayLabel(xSeries)}
+                  </span>
+                  <span className="text-muted-foreground">
+                    ({plotUnitLabel(xSeries.unit)})
+                  </span>
+                </Row>
+                <div className="h-[116px]">
+                  <EChart
+                    option={pairedLaneOptions.x}
+                    ariaLabel={`${seriesDisplayLabel(xSeries)} paired lane`}
+                    interactive
+                    onClick={handlePairedLaneClick}
+                  />
+                </div>
+              </div>
+              <div className="border-t border-border/60 pt-2">
+                <Row gap="xs" align="center" className="mb-1 text-xs">
+                  <ChartSwatch color={yColor} />
+                  <span className="font-medium text-foreground-strong">
+                    {seriesDisplayLabel(ySeries)}
+                  </span>
+                  <span className="text-muted-foreground">
+                    ({plotUnitLabel(ySeries.unit)})
+                  </span>
+                </Row>
+                <div className="h-[132px]">
+                  <EChart
+                    option={pairedLaneOptions.y}
+                    ariaLabel={`${seriesDisplayLabel(ySeries)} paired lane`}
+                    interactive
+                    onClick={handlePairedLaneClick}
+                  />
+                </div>
+              </div>
+            </Stack>
+          ) : null}
 
-      {/* Marginal summaries on the exact included pairs */}
-      <RelationshipMarginalsTable
-        analysis={analysis}
-        xSeries={xSeries}
-        ySeries={ySeries}
-        xColor={xColor}
-        yColor={yColor}
-        transform={transform}
-      />
+          {/* Selected pair inspector (inspect a point to open both observations) */}
+          {selectedPair ? (
+            <SelectedPairInspector
+              pair={selectedPair}
+              xSeries={xSeries}
+              ySeries={ySeries}
+              transform={transform}
+              onInspectPair={
+                onInspectPair
+                  ? () => inspectSelectedPair(selectedPair)
+                  : undefined
+              }
+              onInspectSeries={onInspectSeries}
+              onClear={() => setSelectedPairIndex(null)}
+            />
+          ) : null}
+
+          {/* Keyboard-accessible paired observations list */}
+          <RelationshipPairList
+            pairs={analysis.pairs}
+            xSeries={xSeries}
+            ySeries={ySeries}
+            transform={transform}
+            selectedPairIndex={selectedPairIndex}
+            onSelectPair={setSelectedPairIndex}
+          />
+
+          {/* Methodological cautions (no significance badges or causal claims) */}
+          {analysis.cautions.length > 0 ? (
+            <ul className="space-y-1 text-xs text-muted-foreground">
+              {analysis.cautions.map((caution) => (
+                <li key={caution.code} className="flex items-start gap-1.5">
+                  <WarningIcon
+                    aria-hidden="true"
+                    className="mt-0.5 size-3.5 shrink-0 text-warning-ink"
+                  />
+                  <span>
+                    <span className="font-medium text-foreground">
+                      {caution.label}:
+                    </span>{" "}
+                    {caution.detail}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {/* Marginal summaries on the exact included pairs */}
+          <RelationshipMarginalsTable
+            analysis={analysis}
+            xSeries={xSeries}
+            ySeries={ySeries}
+            xColor={xColor}
+            yColor={yColor}
+            transform={transform}
+          />
+        </>
+      )}
     </Stack>
   );
 }

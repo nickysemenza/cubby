@@ -41,9 +41,11 @@ import { entityListSearch } from "~/entity/entity-list-href";
 import { type FilterSpec, getEntityFilters } from "~/entity/filter-manifest";
 import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
 import { type ListEntity, listEntities } from "~/entity/model/list-contracts";
+import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
+import { health } from "~/integrations/tanstack-query/generated/domains/health.gen";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
-import { formatCalendarDay } from "~/lib/date-format";
+import { formatCalendarDay, formatInstant } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import { Picker } from "~/ui/forms/picker";
@@ -72,6 +74,7 @@ import {
   computeEvidencePageSummary,
   describeActiveScopeChips,
   EVIDENCE_PAGE_SIZE,
+  extractCoachingEvidenceObservation,
   findRequestFiltersForSeries,
   formatShipmentExclusionReason,
   isRightAlignedEvidenceField,
@@ -387,6 +390,22 @@ function PlotEvidencePanel({
           scopeLabel={scopeLabel}
           actions={actions}
         />
+      ) : plan.kind === "health_readings" ? (
+        <HealthReadingsEvidence
+          plan={plan}
+          series={series}
+          scopeChips={scopeChips}
+          scopeLabel={scopeLabel}
+          actions={actions}
+        />
+      ) : plan.kind === "coaching_days" ? (
+        <CoachingDaysEvidence
+          plan={plan}
+          series={series}
+          scopeChips={scopeChips}
+          scopeLabel={scopeLabel}
+          actions={actions}
+        />
       ) : plan.kind === "entity_drill" ? (
         <PlotDrillEvidence
           drill={plan.drill}
@@ -643,6 +662,395 @@ function ActiveScopeChipList({
         </li>
       ))}
     </ul>
+  );
+}
+
+type HealthReadingsPlan = Extract<
+  PlotEvidencePlan,
+  { kind: "health_readings" }
+>;
+type CoachingDaysPlan = Extract<PlotEvidencePlan, { kind: "coaching_days" }>;
+
+function formatSleepIntervalDuration(startIso: string, endIso: string): string {
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+    return "—";
+  }
+  const totalMinutes = Math.round((endMs - startMs) / 60_000);
+  if (totalMinutes < 60) {
+    return `${formatCount(totalMinutes)} min`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0
+    ? `${formatCount(hours)}h`
+    : `${formatCount(hours)}h ${formatCount(mins)}m`;
+}
+
+function HealthReadingsEvidence({
+  plan,
+  series,
+  scopeChips,
+  scopeLabel,
+  actions,
+}: {
+  plan: HealthReadingsPlan;
+  series: PlotSeriesOut;
+  scopeChips: readonly EvidenceScopeChip[];
+  scopeLabel?: string;
+  actions?: ReactNode;
+}) {
+  const planKey = JSON.stringify(plan.input);
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
+    undefined,
+  ]);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setCursorStack([undefined]);
+    setPageIndex(0);
+    setActiveRowIndex(null);
+  }, [planKey]);
+
+  const currentCursor = cursorStack[pageIndex];
+  const query = useQuery({
+    ...health.browse.queryOptions({
+      ...plan.input,
+      ...(currentCursor ? { cursor: currentCursor } : {}),
+    }),
+    placeholderData: keepPreviousData,
+  });
+
+  const samples = query.data?.samples ?? [];
+  const nextCursor = query.data?.nextCursor ?? null;
+  const isSleep =
+    plan.metric === "health.sleep_duration" ||
+    plan.metric === "health.sleep_stages";
+
+  const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
+    pageIndex,
+    pageSize: plan.input.limit,
+    itemCount: samples.length,
+    totalCount: nextCursor
+      ? null
+      : pageIndex * plan.input.limit + samples.length,
+  });
+
+  const handlePrev = useCallback(() => {
+    setPageIndex((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const handleNext = useCallback(() => {
+    if (!nextCursor) return;
+    setCursorStack((prev) => {
+      const next = prev.slice(0, pageIndex + 1);
+      next.push(nextCursor);
+      return next;
+    });
+    setPageIndex((prev) => prev + 1);
+  }, [nextCursor, pageIndex]);
+
+  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+    itemCount: samples.length,
+    hasPrev: pageSummary.hasPrev,
+    hasNext: Boolean(nextCursor),
+    activeRowIndex,
+    setActiveRowIndex,
+    onPrevPage: handlePrev,
+    onNextPage: handleNext,
+  });
+
+  return (
+    <>
+      <SidePanelSection title="Active scope">
+        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
+      </SidePanelSection>
+
+      <SidePanelSection title="Health readings">
+        <div className="space-y-2.5 px-4 pb-3">
+          {query.isPending && !query.data ? (
+            <div className="space-y-1.5">
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+            </div>
+          ) : query.error ? (
+            <p className="text-xs text-destructive" role="alert">
+              Could not load synced health readings. Verify health access for
+              this member.
+            </p>
+          ) : samples.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No synced {plan.typeLabel.toLowerCase()} readings match this
+              period.
+            </p>
+          ) : (
+            <>
+              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
+                <Table onKeyDown={handleTableKeyDown}>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="bg-card">
+                        {isSleep ? "Interval" : "Recorded"}
+                      </TableHead>
+                      <TableHead className="bg-card text-right">
+                        {isSleep ? "Stage & duration" : "Reading"}
+                      </TableHead>
+                      <TableHead className="bg-card">Source</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {samples.map((sample, rowIdx) => {
+                      const isActive = activeRowIndex === rowIdx;
+                      return (
+                        <TableRow
+                          key={sample.uuid}
+                          ref={(el) => {
+                            rowRefs.current[rowIdx] = el;
+                          }}
+                          tabIndex={0}
+                          onFocus={() => setActiveRowIndex(rowIdx)}
+                          className={cn(
+                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                            isActive && "bg-well/70",
+                          )}
+                        >
+                          <TableCell className="font-mono text-2xs tabular-nums">
+                            {isSleep ? (
+                              <>
+                                <span>
+                                  {formatInstant(sample.start, "monthDayTime")}
+                                </span>
+                                <span className="block text-muted-foreground">
+                                  → {formatInstant(sample.end, "clock")}
+                                </span>
+                              </>
+                            ) : (
+                              formatInstant(sample.start, "dateShortTime")
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {isSleep ? (
+                              <>
+                                <span className="text-foreground-strong">
+                                  {formatSleepIntervalDuration(
+                                    sample.start,
+                                    sample.end,
+                                  )}
+                                </span>
+                                {sample.label ? (
+                                  <span className="block text-2xs text-muted-foreground">
+                                    {humanize(sample.label)}
+                                  </span>
+                                ) : null}
+                              </>
+                            ) : sample.value !== null ? (
+                              <span className="text-foreground-strong">
+                                {formatCount(sample.value, 2)}
+                                {sample.unit ? ` ${sample.unit}` : ""}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                          <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
+                            {sample.source || "HealthKit"}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <EvidencePaginationBar
+                pageSummary={{
+                  ...pageSummary,
+                  hasNext: Boolean(nextCursor),
+                }}
+                totalCount={
+                  nextCursor
+                    ? null
+                    : pageIndex * plan.input.limit + samples.length
+                }
+                noun={series.countNoun}
+                onPrev={handlePrev}
+                onNext={handleNext}
+              />
+            </>
+          )}
+          {actions ? (
+            <div className="flex flex-wrap gap-2">{actions}</div>
+          ) : null}
+        </div>
+      </SidePanelSection>
+    </>
+  );
+}
+
+function CoachingDaysEvidence({
+  plan,
+  series,
+  scopeChips,
+  scopeLabel,
+  actions,
+}: {
+  plan: CoachingDaysPlan;
+  series: PlotSeriesOut;
+  scopeChips: readonly EvidenceScopeChip[];
+  scopeLabel?: string;
+  actions?: ReactNode;
+}) {
+  const planKey = `${JSON.stringify(plan.input)}:${plan.effectiveRange.start}:${plan.effectiveRange.end}`;
+  const [pageIndex, setPageIndex] = useState(0);
+  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPageIndex(0);
+    setActiveRowIndex(null);
+  }, [planKey]);
+
+  const query = useQuery({
+    ...coaching.getOverview.queryOptions(plan.input),
+    placeholderData: keepPreviousData,
+  });
+
+  const rows = useMemo(() => {
+    const all = query.data?.series ?? [];
+    return all
+      .filter(
+        (day) =>
+          day.date >= plan.effectiveRange.start &&
+          day.date <= plan.effectiveRange.end,
+      )
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [plan.effectiveRange.end, plan.effectiveRange.start, query.data?.series]);
+
+  const pageStart = pageIndex * EVIDENCE_PAGE_SIZE;
+  const pageRows = rows.slice(pageStart, pageStart + EVIDENCE_PAGE_SIZE);
+  const pageSummary = computeEvidencePageSummary({
+    pageIndex,
+    pageSize: EVIDENCE_PAGE_SIZE,
+    itemCount: pageRows.length,
+    totalCount: rows.length,
+  });
+
+  const handlePrev = useCallback(() => {
+    setPageIndex((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const handleNext = useCallback(() => {
+    setPageIndex((prev) =>
+      (prev + 1) * EVIDENCE_PAGE_SIZE < rows.length ? prev + 1 : prev,
+    );
+  }, [rows.length]);
+
+  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+    itemCount: pageRows.length,
+    hasPrev: pageSummary.hasPrev,
+    hasNext: pageSummary.hasNext,
+    activeRowIndex,
+    setActiveRowIndex,
+    onPrevPage: handlePrev,
+    onNextPage: handleNext,
+  });
+
+  return (
+    <>
+      <SidePanelSection title="Active scope">
+        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
+      </SidePanelSection>
+
+      <SidePanelSection title="Coaching observations">
+        <div className="space-y-2.5 px-4 pb-3">
+          {query.isPending && !query.data ? (
+            <div className="space-y-1.5">
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+            </div>
+          ) : query.error ? (
+            <p className="text-xs text-destructive" role="alert">
+              Could not load coaching daily observations. Verify health access
+              for this member.
+            </p>
+          ) : rows.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No coaching observations recorded in this period.
+            </p>
+          ) : (
+            <>
+              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
+                <Table onKeyDown={handleTableKeyDown}>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="bg-card">Day</TableHead>
+                      <TableHead className="bg-card text-right">
+                        Observed
+                      </TableHead>
+                      <TableHead className="bg-card">Source</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pageRows.map((day, rowIdx) => {
+                      const obs = extractCoachingEvidenceObservation(
+                        plan.metric,
+                        day,
+                      );
+                      const isActive = activeRowIndex === rowIdx;
+                      return (
+                        <TableRow
+                          key={day.date}
+                          ref={(el) => {
+                            rowRefs.current[rowIdx] = el;
+                          }}
+                          tabIndex={0}
+                          onFocus={() => setActiveRowIndex(rowIdx)}
+                          className={cn(
+                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                            isActive && "bg-well/70",
+                          )}
+                        >
+                          <TableCell className="font-mono text-2xs tabular-nums">
+                            {formatCalendarDay(day.date, "dateShort")}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            <span className="text-foreground-strong">
+                              {obs.value !== null
+                                ? formatPlotValue(obs.value, series.unit)
+                                : "—"}
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-2xs text-muted-foreground">
+                            <span>{obs.provenance}</span>
+                            {obs.excludedReason ? (
+                              <span className="block text-warning-ink">
+                                {obs.excludedReason}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <EvidencePaginationBar
+                pageSummary={pageSummary}
+                totalCount={rows.length}
+                noun={series.countNoun}
+                onPrev={handlePrev}
+                onNext={handleNext}
+              />
+            </>
+          )}
+          {actions ? (
+            <div className="flex flex-wrap gap-2">{actions}</div>
+          ) : null}
+        </div>
+      </SidePanelSection>
+    </>
   );
 }
 
