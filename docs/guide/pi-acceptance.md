@@ -444,6 +444,20 @@ Each successful case used one turn. The verified order went through
 The first Luna failure predates separate diagnostics for malformed
 CLI events, model responses and function arguments. Its cause is unknown.
 
+For Mail dismissal coverage, run
+`pnpm --dir apps/web test:pi-mail:subscription -t non-actionable`.
+A promotion and an account notice should retain their originals and related
+classification without creating purchases, expenses or shipments. The ambiguous
+purchase must stay unresolved. Inspect the action results for member-only
+refusals even if the final outcome matches.
+
+One local Luna comparison took three turns for the account notice with the
+original catalog and one with the dismissal shape on the writer. The original
+attempt hit two member-only refusals. Both versions settled the promotion and
+the ambiguous inquiry in one turn each. A later control run failed before a
+tool call when the CLI returned no usable model-only turn. Its retry passed.
+These synthetic trials do not measure production latency.
+
 With Code Mode available by default, both models still chose the direct
 write in one turn. Each claim already included all the evidence. Luna
 settled the order in 10.55 s and the hold in 6.05 s. Astra took 13.68 s

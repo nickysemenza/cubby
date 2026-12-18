@@ -4,6 +4,7 @@ import {
   PURCHASE_REPAIR_READ_TOOL,
   PURCHASE_REPAIR_READ_ACTIONS,
 } from "@cubby/schemas/import-run-agent";
+import { mailDismissalCategory } from "@cubby/schemas/mailbox-research";
 import type { CubbyMcpMutationAction } from "@cubby/schemas/mcp-tools";
 
 import { requiresMemberSession } from "~/contracts/mcp-member-controls";
@@ -60,7 +61,11 @@ const mailResolution = [
       .extract(["missing_evidence", "invalid_extraction", "identity_ambiguity"])
       .options.join(", ") +
     ".",
-  "For missing_evidence include waitingOn unless the Email identifies one order. For settlement conflicts, questions, explicit wait targets or more complex dispositions describe mail_resolve here. purchase_import_read only reads evidence.",
+  "For missing_evidence include waitingOn unless the Email identifies one order.",
+  "Only for a confirmed false positive with nothing to record, use disposition {kind:'dismissed_non_actionable', category, reason}. Categories: " +
+    mailDismissalCategory.options.join(", ") +
+    ". Never dismiss orders, payments, shipments, cancellations, returns, refunds or ambiguous evidence.",
+  "For settlement conflicts, questions, explicit wait targets or more complex dispositions describe mail_resolve here. purchase_import_read only reads evidence.",
 ].join(" ");
 
 function delegatedTools(

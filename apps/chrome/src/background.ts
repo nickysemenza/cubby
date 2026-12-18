@@ -297,6 +297,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     // overnight polling never wakes Neon. Manual actions always run anytime.
     if (isQuietHoursNow(state.config?.config.quietHours)) return;
     if (alarm.name === CONFIG_ALARM) {
+      // A host update can interrupt the port without restarting this worker.
+      await runnerReady;
+      connectNativeHost();
       await refreshConfig({ waitForCommands: UPDATER_ENABLED });
       await checkAndMaybeActivateUpdate(isUpdaterBusy);
     }

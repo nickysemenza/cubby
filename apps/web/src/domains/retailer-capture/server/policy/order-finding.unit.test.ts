@@ -196,3 +196,65 @@ it("retains order identity and date conflicts across nested and oversized struct
     ),
   ).toBe(false);
 });
+
+it("binds a printed calendar date to its own order label", () => {
+  expect(
+    supportsOrderFinding(
+      [
+        {
+          ...detail,
+          text: "Order Details\nOrder placed\nJanuary 14, 2026\nOrder #\nSYN-12345",
+        },
+      ],
+      source,
+      { ...order, orderDate: "2026-01-14" },
+      "complete_detail",
+    ),
+  ).toBe(true);
+  for (const text of [
+    "Order #\nOTHER-777\nOrder #SYN-12345",
+    "Order #\nSYN-12345/2",
+    "Order #\nSYN-12345-",
+    "Order #\n\nSYN-12345",
+    "Order #\nSYN-12345 pending",
+    "Order #\nSYN-12345-2",
+  ]) {
+    expect(supportsOrderFinding([{ ...detail, text }], source, order)).toBe(
+      false,
+    );
+  }
+  const supports = (text: string, date = "2026-01-14") =>
+    supportsOrderFinding(
+      [{ ...detail, text: "Order #SYN-12345\n" + text }],
+      source,
+      { ...order, orderDate: date },
+    );
+  expect(supports("Order placed\nJanuary 14, 2026")).toBe(true);
+  expect(supports("Ordered on: January 14, 2026")).toBe(true);
+  expect(supports("Order date\n2026-01-14")).toBe(true);
+  expect(supports("Order placed\nFebruary 29, 2024", "2024-02-29")).toBe(true);
+  expect(supports("Order placed\nFebruary 29, 2026", "2026-03-01")).toBe(false);
+  for (const value of [
+    "Delivery date\nJanuary 14, 2026",
+    "Order date\nDelivered\nJanuary 14, 2026",
+    "Order date\n\nJanuary 14, 2026",
+    "Order placed\n01/14/2026",
+    "Order placed\nJanuary 14, 2026 by Friday",
+    "Order placed\nJanuary 14, 2026\nOrder date: 2026-01-15",
+    "Order date: 2026-01-14\nOrder placed\nJanuary 15, 2026",
+  ])
+    expect(supports(value)).toBe(false);
+  expect(
+    supportsOrderFinding(
+      [
+        {
+          ...detail,
+          headings: ["Order placed"],
+          text: "January 14, 2026\nOrder #SYN-12345",
+        },
+      ],
+      source,
+      { ...order, orderDate: "2026-01-14" },
+    ),
+  ).toBe(false);
+});
