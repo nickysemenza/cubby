@@ -4,7 +4,7 @@ import type {
   PlotRankingTrack,
 } from "@cubby/schemas/plot";
 import type { EChartsCoreOption } from "echarts/core";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import {
   CHART_PALETTE_VARS,
@@ -21,9 +21,11 @@ import {
   ChartInlineLegend,
   type ChartRowsDatum,
 } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { Row } from "~/ui/surfaces/row";
 
 function sessionAxisLabel(session: PlotRankingSession): string {
   return `S${session.sessionIndex} · ${formatCalendarDay(session.date, "monthDay")}`;
@@ -49,9 +51,27 @@ export function RankingBumpChart({
 }) {
   const tokens = useChartTokens();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pinnedSessionIdx, setPinnedSessionIdx] = useState<number | null>(null);
   const activeId = highlightedId ?? hoveredId;
 
   const { sessions, tracks } = evolution;
+  const pinnedSession =
+    pinnedSessionIdx !== null ? (sessions[pinnedSessionIdx] ?? null) : null;
+
+  const handleChartClick = useCallback(
+    (event: EChartClickEvent) => {
+      const seriesIdx =
+        typeof event.seriesIndex === "number" ? event.seriesIndex : -1;
+      const track = tracks[seriesIdx];
+      if (track) {
+        onHighlight(highlightedId === track.target.id ? null : track.target.id);
+      }
+      if (typeof event.dataIndex === "number" && sessions[event.dataIndex]) {
+        setPinnedSessionIdx(event.dataIndex);
+      }
+    },
+    [highlightedId, onHighlight, sessions, tracks],
+  );
 
   const maxRank = useMemo(() => {
     let highest = 1;
@@ -80,7 +100,7 @@ export function RankingBumpChart({
         name: track.target.label,
         type: "line" as const,
         connectNulls: false,
-        smooth: 0.15,
+        smooth: false,
         showSymbol: sessions.length <= 16 || isFocused,
         symbolSize: isFocused ? 8 : 5,
         lineStyle: {
@@ -191,6 +211,22 @@ export function RankingBumpChart({
     [highlightedId, onHighlight, tracks],
   );
 
+  const pinnedStandings = useMemo(() => {
+    if (pinnedSessionIdx === null) return [];
+    return tracks
+      .map((track) => ({
+        track,
+        point: track.points[pinnedSessionIdx],
+      }))
+      .filter((entry) => entry.point?.rank !== null)
+      .toSorted((a, b) => (a.point?.rank ?? 999) - (b.point?.rank ?? 999));
+  }, [pinnedSessionIdx, tracks]);
+
+  const highlightedTrack = useMemo(
+    () => tracks.find((track) => track.target.id === highlightedId) ?? null,
+    [highlightedId, tracks],
+  );
+
   if (sessions.length === 0 || tracks.length === 0) {
     return (
       <EmptyState
@@ -216,17 +252,30 @@ export function RankingBumpChart({
           </span>
         </span>
       }
+      controls={
+        highlightedTrack ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onHighlight(null)}
+          >
+            Clear highlight ({highlightedTrack.target.label})
+          </Button>
+        ) : null
+      }
       rows={rows}
       rowsLabel="Tracked items and current rank"
       total={null}
       legend={
-        <div className="pt-2" onMouseLeave={() => setHoveredId(null)}>
+        <div className="space-y-2 pt-2" onMouseLeave={() => setHoveredId(null)}>
           <ChartInlineLegend
-            items={tracks.slice(0, 8).map((track, idx) => ({
+            items={tracks.map((track, idx) => ({
               key: track.target.id,
               label: (
                 <button
                   type="button"
+                  aria-pressed={highlightedId === track.target.id}
                   onClick={() =>
                     onHighlight(
                       highlightedId === track.target.id
@@ -237,8 +286,8 @@ export function RankingBumpChart({
                   onMouseEnter={() => setHoveredId(track.target.id)}
                   className={
                     activeId === null || activeId === track.target.id
-                      ? "cursor-pointer text-left transition-opacity hover:text-foreground"
-                      : "cursor-pointer text-left opacity-40 transition-opacity hover:opacity-80"
+                      ? "cursor-pointer text-left transition-opacity hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      : "cursor-pointer text-left opacity-40 transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   }
                 >
                   #{track.currentRank} {track.target.label}
@@ -247,19 +296,78 @@ export function RankingBumpChart({
               color: trackColorVar(idx),
             }))}
           />
+          {pinnedSession ? (
+            <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
+              <Row
+                justify="between"
+                align="center"
+                className="mb-1 flex-wrap gap-2"
+              >
+                <span className="font-medium text-foreground">
+                  Session {pinnedSession.sessionIndex} ·{" "}
+                  {formatCalendarDay(pinnedSession.date, "dateShort")}
+                  {pinnedSession.inWindow ? "" : " (prior to window)"}
+                </span>
+                <Row align="center" gap="xs">
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {formatCount(pinnedSession.activeComparisons)} active · pool{" "}
+                    {formatCount(pinnedSession.eligiblePoolSize)}
+                    {pinnedSession.poolDelta > 0
+                      ? ` (+${formatCount(pinnedSession.poolDelta)})`
+                      : ""}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setPinnedSessionIdx(null)}
+                  >
+                    Dismiss
+                  </Button>
+                </Row>
+              </Row>
+              <p className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {pinnedStandings
+                  .map(
+                    ({ track, point }) =>
+                      `#${point?.rank} ${track.target.label}`,
+                  )
+                  .join(" · ")}
+              </p>
+            </output>
+          ) : null}
         </div>
       }
       footer={
         <p className="text-2xs text-muted-foreground">
           {evolution.historyDisclosure} Gaps indicate the item had not yet
-          entered the eligible pool.
+          entered the eligible pool. Click any track or use arrow keys to
+          inspect a session without hover.
         </p>
       }
     >
       <div className="h-[300px] w-full">
         <EChart
           option={option}
+          interactive
+          onClick={handleChartClick}
+          activeBucketIndex={pinnedSessionIdx}
+          keyboardNavigation={{
+            bucketCount: sessions.length,
+            label: "Comparison sessions",
+            describeBucket: (index) => {
+              const session = sessions[index];
+              if (!session) return "";
+              return `Session ${session.sessionIndex}, ${formatCalendarDay(session.date, "dateShort")}: ${formatCount(session.activeComparisons)} active comparisons, eligible pool ${formatCount(session.eligiblePoolSize)}`;
+            },
+            onSelectBucket: (index) => setPinnedSessionIdx(index),
+            onClear: () => {
+              setPinnedSessionIdx(null);
+              onHighlight(null);
+            },
+          }}
           ariaLabel={`Retrospective rank bump chart across ${sessions.length} comparison sessions for ${tracks.length} items`}
+          ariaDescription="Rank 1 is at the top. Gaps show sessions before an item entered the eligible pool. Arrow keys step through sessions, Enter pins a session readout, and Escape clears."
         />
       </div>
     </ChartCard>

@@ -4,7 +4,7 @@ import type {
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
 import type { EChartsCoreOption } from "echarts/core";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import {
   formatStars,
@@ -22,9 +22,11 @@ import {
 } from "~/lib/chart-theme";
 import { formatCount } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
-import { EChart } from "~/ui/data-ink/echarts";
+import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
   Table,
@@ -37,6 +39,8 @@ import {
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { RankingHowCalculated } from "./how-calculated";
 
 type MethodSortKey =
   | "fittedRank"
@@ -145,21 +149,46 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
     key: "fittedRank",
     direction: "asc",
   });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [preferredPlotMode, setPreferredPlotMode] = useState<
+    "direct_vs_fitted" | "fitted_vs_consensus"
+  >("direct_vs_fitted");
 
   const { methodComparison } = data;
   const { coverage, correlations, rows, scaleKind } = methodComparison;
   const isShows = scaleKind === "show_stars";
 
   const sortedRows = useMemo(() => sortRows(rows, sort), [rows, sort]);
+  const selectedRow = useMemo(
+    () =>
+      selectedId
+        ? (rows.find((row) => row.target.id === selectedId) ?? null)
+        : null,
+    [rows, selectedId],
+  );
   const onSort = (key: MethodSortKey) =>
     setSort((current) => nextSort(current, key));
 
-  // For shows with direct ratings, plot Direct rating (1-10) vs Fitted stars (1-10).
-  // Otherwise plot Personal fitted theta vs Household consensus theta.
-  const plotMode: "direct_vs_fitted" | "fitted_vs_consensus" =
-    isShows && coverage.withDirectRating > 0
+  const canPlotDirect = isShows && coverage.withDirectRating > 0;
+  const canPlotConsensus = coverage.inConsensusPool > 0;
+  const canTogglePlotMode = canPlotDirect && canPlotConsensus;
+
+  // For shows with direct ratings, default to Direct rating (1-10) vs Fitted stars (1-10),
+  // while letting the user switch to Personal fitted theta vs Household consensus theta.
+  const plotMode: "direct_vs_fitted" | "fitted_vs_consensus" = canTogglePlotMode
+    ? preferredPlotMode
+    : canPlotDirect
       ? "direct_vs_fitted"
       : "fitted_vs_consensus";
+
+  const handleChartClick = useCallback((event: EChartClickEvent) => {
+    const payload = event.data as { row?: PlotMethodComparisonRow } | undefined;
+    const clicked = payload?.row;
+    if (!clicked) return;
+    setSelectedId((current) =>
+      current === clicked.target.id ? null : clicked.target.id,
+    );
+  }, []);
 
   const scatterOption: EChartsCoreOption = useMemo(() => {
     const base = orchardBaseOption(tokens);
@@ -167,29 +196,46 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
     const primary = tokens.resolveColor("var(--chart-1)");
     const secondary = tokens.resolveColor("var(--chart-2)");
     const guide = tokens.resolveColor("var(--border)");
+    const highlightBorder = tokens.resolveColor("var(--foreground)");
 
     const points =
       plotMode === "direct_vs_fitted"
         ? rows
             .filter((r) => r.directRating !== null && r.fittedStars !== null)
-            .map((r) => ({
-              value: [r.directRating!, r.fittedStars!],
-              row: r,
-              itemStyle: {
-                color: r.personalComparisons > 0 ? primary : secondary,
-                opacity: r.personalComparisons > 0 ? 0.9 : 0.45,
-              },
-            }))
+            .map((r) => {
+              const isSelected = selectedId === r.target.id;
+              const isDimmed = selectedId !== null && !isSelected;
+              return {
+                value: [r.directRating!, r.fittedStars!],
+                row: r,
+                itemStyle: {
+                  color: r.personalComparisons > 0 ? primary : secondary,
+                  opacity: isDimmed
+                    ? 0.25
+                    : r.personalComparisons > 0
+                      ? 0.9
+                      : 0.45,
+                  borderColor: isSelected ? highlightBorder : undefined,
+                  borderWidth: isSelected ? 2 : 0,
+                },
+              };
+            })
         : rows
             .filter((r) => r.consensusTheta !== null)
-            .map((r) => ({
-              value: [r.fittedTheta, r.consensusTheta!],
-              row: r,
-              itemStyle: {
-                color: r.consensusSufficient ? primary : secondary,
-                opacity: r.consensusSufficient ? 0.9 : 0.55,
-              },
-            }));
+            .map((r) => {
+              const isSelected = selectedId === r.target.id;
+              const isDimmed = selectedId !== null && !isSelected;
+              return {
+                value: [r.fittedTheta, r.consensusTheta!],
+                row: r,
+                itemStyle: {
+                  color: r.consensusSufficient ? primary : secondary,
+                  opacity: isDimmed ? 0.25 : r.consensusSufficient ? 0.9 : 0.55,
+                  borderColor: isSelected ? highlightBorder : undefined,
+                  borderWidth: isSelected ? 2 : 0,
+                },
+              };
+            });
 
     return {
       ...base,
@@ -258,11 +304,11 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
         },
       ],
     };
-  }, [data.member.name, plotMode, rows, tokens]);
+  }, [data.member.name, plotMode, rows, selectedId, tokens]);
 
   const chartRows: ChartRowsDatum[] = useMemo(
     () =>
-      rows.slice(0, 20).map((row) => ({
+      sortedRows.map((row) => ({
         key: row.target.id,
         label: row.target.label,
         value:
@@ -271,8 +317,12 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
             : row.fittedToConsensusRankShift,
         formatValue: (v) => formatShift(v),
         detail: `Fitted #${row.fittedRank} · Direct ${row.directRank ? `#${row.directRank}` : "—"} · Consensus ${row.consensusRank ? `#${row.consensusRank}` : "—"}`,
+        onSelect: () =>
+          setSelectedId((current) =>
+            current === row.target.id ? null : row.target.id,
+          ),
       })),
-    [plotMode, rows],
+    [plotMode, sortedRows],
   );
 
   if (rows.length === 0) {
@@ -288,6 +338,7 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
 
   const directCorr = formatCorrelation(correlations.directVsFitted);
   const consensusCorr = formatCorrelation(correlations.fittedVsConsensus);
+  const directConsensusCorr = formatCorrelation(correlations.directVsConsensus);
 
   return (
     <Stack gap="md">
@@ -347,6 +398,28 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
             ? "Points above the dashed diagonal ranked higher in pairwise comparisons than their initial 1–10 gut rating."
             : "Equal-weight household consensus versus personal Bradley-Terry strength (θ)."
         }
+        controls={
+          canTogglePlotMode ? (
+            <Picker
+              mode="segmented"
+              compact
+              label="Comparison axes"
+              value={plotMode}
+              onValueChange={(value) => {
+                if (
+                  value === "direct_vs_fitted" ||
+                  value === "fitted_vs_consensus"
+                ) {
+                  setPreferredPlotMode(value);
+                }
+              }}
+              options={[
+                { value: "direct_vs_fitted", label: "Direct vs fitted" },
+                { value: "fitted_vs_consensus", label: "Fitted vs consensus" },
+              ]}
+            />
+          ) : null
+        }
         rows={chartRows}
         rowsLabel="Rank shifts between direct, fitted, and consensus rankings"
         total={null}
@@ -361,16 +434,61 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
         <div className="h-[300px] w-full">
           <EChart
             option={scatterOption}
+            interactive
+            onClick={handleChartClick}
             ariaLabel={
               plotMode === "direct_vs_fitted"
                 ? "Scatter plot of direct ratings versus pairwise fitted stars"
                 : "Scatter plot of personal fitted strength versus household consensus strength"
             }
+            ariaDescription="Select any point or switch to Rows to inspect exact direct, fitted, and household consensus ranks and vote counts."
           />
         </div>
       </ChartCard>
 
-      <Panel>
+      {selectedRow ? (
+        <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
+          <Row justify="between" align="center" className="flex-wrap gap-2">
+            <span className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
+                #{selectedRow.fittedRank}
+              </span>
+              {selectedRow.target.entityRef ? (
+                <EntityRefLink
+                  entity={selectedRow.target.entityKind}
+                  id={selectedRow.target.entityRef}
+                  name={selectedRow.target.label}
+                />
+              ) : (
+                <span>{selectedRow.target.label}</span>
+              )}
+            </span>
+            <Row align="center" gap="xs" className="flex-wrap">
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {isShows
+                  ? `Direct ${selectedRow.directRating !== null ? formatStars(selectedRow.directRating) : "—"} · `
+                  : ""}
+                Fitted #{selectedRow.fittedRank} (
+                {formatCount(selectedRow.personalComparisons)} votes) ·{" "}
+                Consensus{" "}
+                {selectedRow.consensusRank !== null
+                  ? `#${selectedRow.consensusRank} (${formatCount(selectedRow.consensusMemberCount)} members, ${formatCount(selectedRow.consensusTotalComparisons)} votes)`
+                  : "not in pool"}
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setSelectedId(null)}
+              >
+                Close
+              </Button>
+            </Row>
+          </Row>
+        </output>
+      ) : null}
+
+      <Panel tone="default">
         <Stack gap="sm">
           <h3 className="text-sm font-medium text-foreground">
             Direct, fitted, and consensus breakdown
@@ -422,94 +540,142 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedRows.map((row) => (
-                  <TableRow key={row.target.id}>
-                    <TableCell className="font-mono font-medium tabular-nums">
-                      #{row.fittedRank}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex min-w-0 flex-col">
-                        {row.target.entityRef ? (
-                          <EntityRefLink
-                            entity={row.target.entityKind}
-                            id={row.target.entityRef}
-                            name={row.target.label}
-                          />
-                        ) : (
-                          <span>{row.target.label}</span>
-                        )}
-                        {row.target.subtitle ? (
-                          <span className="truncate text-2xs text-muted-foreground">
-                            {row.target.subtitle}
-                          </span>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                    {isShows ? (
-                      <TableCell className="text-right font-mono tabular-nums">
-                        {row.directRating !== null ? (
+                {sortedRows.map((row) => {
+                  const isSelected = selectedId === row.target.id;
+                  return (
+                    <TableRow
+                      key={row.target.id}
+                      className={isSelected ? "bg-well/60" : undefined}
+                    >
+                      <TableCell className="font-mono font-medium tabular-nums">
+                        <button
+                          type="button"
+                          aria-label={`Inspect #${row.fittedRank} ${row.target.label}`}
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setSelectedId(isSelected ? null : row.target.id)
+                          }
+                          className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          #{row.fittedRank}
+                        </button>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex min-w-0 flex-col">
+                          {row.target.entityRef ? (
+                            <EntityRefLink
+                              entity={row.target.entityKind}
+                              id={row.target.entityRef}
+                              name={row.target.label}
+                            />
+                          ) : (
+                            <span>{row.target.label}</span>
+                          )}
+                          {row.target.subtitle ? (
+                            <span className="truncate text-2xs text-muted-foreground">
+                              {row.target.subtitle}
+                            </span>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      {isShows ? (
+                        <TableCell className="text-right font-mono tabular-nums">
+                          {row.directRating !== null ? (
+                            <span>
+                              {formatStars(row.directRating)}
+                              {row.directRank !== null ? (
+                                <span className="ml-1 text-2xs text-muted-foreground">
+                                  (#{row.directRank})
+                                </span>
+                              ) : null}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
+                        {row.fittedStars !== null ? (
                           <span>
-                            {formatStars(row.directRating)}
-                            {row.directRank !== null ? (
-                              <span className="ml-1 text-2xs text-muted-foreground">
-                                (#{row.directRank})
-                              </span>
-                            ) : null}
+                            {formatStars(row.fittedStars)}★{" "}
+                            <span className="text-muted-foreground">
+                              ({formatCount(row.personalComparisons)})
+                            </span>
                           </span>
+                        ) : (
+                          <span>
+                            {formatTheta(row.fittedTheta, row.fittedSe)}{" "}
+                            <span className="text-muted-foreground">
+                              ({formatCount(row.personalComparisons)})
+                            </span>
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right font-mono tabular-nums">
+                        {row.consensusRank !== null ? (
+                          <Row justify="end" align="center" gap="xs">
+                            <span>#{row.consensusRank}</span>
+                            <Badge
+                              variant={
+                                row.consensusSufficient ? "positive" : "warning"
+                              }
+                              size="sm"
+                            >
+                              {row.consensusSufficient ? "Sufficient" : "Low n"}
+                            </Badge>
+                          </Row>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
                       </TableCell>
-                    ) : null}
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {row.fittedStars !== null ? (
-                        <span>
-                          {formatStars(row.fittedStars)}★{" "}
-                          <span className="text-muted-foreground">
-                            ({formatCount(row.personalComparisons)})
-                          </span>
-                        </span>
-                      ) : (
-                        <span>
-                          {formatTheta(row.fittedTheta, row.fittedSe)}{" "}
-                          <span className="text-muted-foreground">
-                            ({formatCount(row.personalComparisons)})
-                          </span>
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-mono tabular-nums">
-                      {row.consensusRank !== null ? (
-                        <Row justify="end" align="center" gap="xs">
-                          <span>#{row.consensusRank}</span>
-                          <Badge
-                            variant={
-                              row.consensusSufficient ? "positive" : "warning"
-                            }
-                            size="sm"
-                          >
-                            {row.consensusSufficient ? "Sufficient" : "Low n"}
-                          </Badge>
-                        </Row>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    {isShows ? (
+                      {isShows ? (
+                        <TableCell className="text-right font-mono text-xs tabular-nums">
+                          {formatShift(row.directToFittedRankShift)}
+                        </TableCell>
+                      ) : null}
                       <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatShift(row.directToFittedRankShift)}
+                        {formatShift(row.fittedToConsensusRankShift)}
                       </TableCell>
-                    ) : null}
-                    <TableCell className="text-right font-mono text-xs tabular-nums">
-                      {formatShift(row.fittedToConsensusRankShift)}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
         </Stack>
       </Panel>
+
+      <RankingHowCalculated
+        entries={[
+          {
+            term: "Three distinct signals",
+            detail: isShows
+              ? "Direct 1–10 gut ratings, personal pairwise Bradley-Terry fitted preference, and equal-weight household consensus are computed and displayed separately."
+              : "Personal pairwise Bradley-Terry ordinal preference (θ ± SE) and equal-weight household consensus are kept separate; recipes do not use direct star ratings.",
+          },
+          {
+            term: "Consensus pool & sufficiency",
+            detail:
+              coverage.participatingMembers.length > 0
+                ? `${coverage.participatingMembers.map((m) => `${m.name} (${formatCount(m.activeComparisons)} votes)`).join(" · ")} — sufficient when each participating member has at least ${formatCount(coverage.minComparisonsPerMember)} comparisons (${formatCount(coverage.sufficientConsensus)} of ${formatCount(coverage.inConsensusPool)} items).`
+                : "No household consensus pool available yet for this scope.",
+          },
+          {
+            term: "Rank correlation",
+            detail: isShows
+              ? `Direct vs fitted: ${directCorr.value} (${directCorr.context}) · Fitted vs consensus: ${consensusCorr.value} (${consensusCorr.context}) · Direct vs consensus: ${directConsensusCorr.value} (${directConsensusCorr.context}).`
+              : `Fitted vs consensus: ${consensusCorr.value} (${consensusCorr.context}).`,
+          },
+          {
+            term: "Overlap coverage",
+            detail: `${formatCount(coverage.totalEligible)} eligible · ${formatCount(coverage.withPersonalComparisons)} with personal votes · ${formatCount(coverage.inConsensusPool)} in consensus · ${formatCount(coverage.overlapAllThree)} overlapping all signals.`,
+          },
+        ]}
+        exclusions={[
+          "Spearman ρ is suppressed whenever fewer than 3 overlapping items exist or either ranking is constant.",
+          "Skips and voided judgements are excluded from personal and household consensus fits.",
+        ]}
+      />
     </Stack>
   );
 }

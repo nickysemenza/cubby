@@ -461,14 +461,27 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
 });
 
-function renderWithHarness(report: string, onChangeReport = vi.fn()) {
+function renderWithHarness(
+  report: string,
+  options?: {
+    data?: PlotRankingsOutput;
+    onChangeReport?: ReturnType<typeof vi.fn>;
+    onChangeScope?: ReturnType<typeof vi.fn>;
+    onChangeMember?: ReturnType<typeof vi.fn>;
+    onChangeRecipePool?: ReturnType<typeof vi.fn>;
+  },
+) {
+  const onChangeReport = options?.onChangeReport ?? vi.fn();
   const harness = createBrowserTestHarness();
   cleanups.push(harness.dispose);
   const result = render(
     <RankingReport
-      data={syntheticData}
+      data={options?.data ?? syntheticData}
       report={report}
       onChangeReport={onChangeReport}
+      onChangeScope={options?.onChangeScope}
+      onChangeMember={options?.onChangeMember}
+      onChangeRecipePool={options?.onChangeRecipePool}
     />,
     { wrapper: harness.wrapper },
   );
@@ -536,5 +549,172 @@ describe("RankingReport", () => {
     expect(
       screen.getAllByText(/Requires at least 3 overlapping/i).length,
     ).toBeGreaterThan(0);
+  });
+
+  it("supports scope, member, and recipe pool controls while preserving read-only fallback", () => {
+    const onChangeScope = vi.fn();
+    const onChangeMember = vi.fn();
+    const onChangeRecipePool = vi.fn();
+
+    const { unmount } = renderWithHarness("ranking-evolution", {
+      onChangeScope,
+      onChangeMember,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Recipes" }));
+    expect(onChangeScope).toHaveBeenCalledWith("recipes");
+    fireEvent.click(screen.getByRole("button", { name: "Member Two" }));
+    expect(onChangeMember).toHaveBeenCalledWith(memberTwo);
+    unmount();
+
+    renderWithHarness("food-favorites", { onChangeRecipePool });
+    fireEvent.click(screen.getByRole("button", { name: "Tried recipes" }));
+    expect(onChangeRecipePool).toHaveBeenCalledWith("tried");
+  });
+
+  it("supports accessible session, matrix, and highlight drills in ranking evolution", () => {
+    renderWithHarness("ranking-evolution");
+
+    // Matrix pair coverage & cell inspection with Close.
+    expect(screen.getByText(/1\/1/i)).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Synthetic Act A versus Synthetic Act B: Draw/i,
+      }),
+    );
+    expect(screen.getByText(/1W – 0L – 1D · 1 skipped/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(/1W – 0L – 1D · 1 skipped/i)).toBeNull();
+
+    // Session drill surfaces newly entered pool items.
+    fireEvent.click(screen.getByRole("button", { name: "S1" }));
+    expect(screen.getByText(/Entered pool \(2\):/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(/Entered pool \(2\):/i)).toBeNull();
+
+    // Highlight toggle syncs across matrix and Tracked standings, and Clear highlight resets it.
+    const highlightBtns = screen.getAllByRole("button", {
+      name: "Highlight #1 Synthetic Act A",
+    });
+    expect(highlightBtns.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(highlightBtns[0]!);
+    for (const btn of highlightBtns) {
+      expect(btn.getAttribute("aria-pressed")).toBe("true");
+    }
+    const clearBtn = screen.getByRole("button", {
+      name: /Clear highlight \(Synthetic Act A\)/i,
+    });
+    expect(clearBtn).toBeTruthy();
+    fireEvent.click(clearBtn);
+    expect(
+      screen.queryByRole("button", {
+        name: /Clear highlight \(Synthetic Act A\)/i,
+      }),
+    ).toBeNull();
+
+    // How calculated disclosure opens and shows exclusions.
+    fireEvent.click(screen.getByRole("button", { name: "How calculated" }));
+    expect(
+      screen.getByText(/1 skipped and 1 voided comparisons are excluded/i),
+    ).toBeTruthy();
+  });
+
+  it("supports local meal-history filtering and recipe inspection in food favorites", () => {
+    renderWithHarness("food-favorites");
+
+    // Local filter narrows breakdown table without hiding headline pool counts.
+    fireEvent.click(screen.getByRole("button", { name: "Unknown (1)" }));
+    expect(screen.getByText("Synthetic Soup")).toBeTruthy();
+    expect(screen.queryByText("Synthetic Curry")).toBeNull();
+
+    // Inspect row via #rank button.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect #2 Synthetic Soup" }),
+    );
+    expect(screen.getByText(/0 meals \(0 in window\)/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(/0 meals \(0 in window\)/i)).toBeNull();
+  });
+
+  it("keeps overdue uncompared recipes out of Recently eaten and supports Reset in forgotten favorites", () => {
+    const recipeFour = testShortcode("recipe", "synthetic ui recipe four");
+    const dataWithUncomparedOverdue: PlotRankingsOutput = {
+      ...syntheticData,
+      foodFavorites: {
+        ...syntheticData.foodFavorites,
+        items: [
+          ...syntheticData.foodFavorites.items,
+          {
+            rank: 4,
+            target: {
+              id: recipeFour,
+              label: "Synthetic Pasta",
+              subtitle: null,
+              date: "2026-03-01",
+              entityRef: recipeFour,
+              entityKind: "recipe",
+              setType: null,
+              seedRating: null,
+            },
+            theta: -0.1,
+            se: 0.9,
+            wins: 0,
+            losses: 0,
+            draws: 0,
+            comparisons: 0,
+            mealCountInWindow: 1,
+            totalMealCount: 1,
+            lastEatenDate: "2026-03-01",
+            daysSinceLastEaten: 106,
+            mealHistoryStatus: "dated",
+            costPerServingCents: 290,
+            costStatus: "complete",
+            servings: 2,
+          },
+        ],
+      },
+    };
+
+    renderWithHarness("forgotten-favorites", {
+      data: dataWithUncomparedOverdue,
+    });
+
+    // Synthetic Pasta has 106 days since eaten but 0 comparisons: NOT misclassified as Recently eaten.
+    expect(screen.getByText(/1 overdue < 1 votes/i)).toBeTruthy();
+    expect(screen.queryByText("Synthetic Pasta")).toBeNull();
+
+    // Lowering Min comparisons to 0 includes Synthetic Pasta, and Reset restores defaults.
+    const minCompInput = screen.getByLabelText(/Min comparisons/i);
+    fireEvent.change(minCompInput, { target: { value: "0" } });
+    expect(screen.getByText("Synthetic Pasta")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(screen.queryByText("Synthetic Pasta")).toBeNull();
+  });
+
+  it("lets users switch scatter axes and inspect items in method comparison", () => {
+    renderWithHarness("method-comparison");
+
+    // Switch scatter mode to Fitted vs consensus.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Fitted vs consensus" }),
+    );
+    expect(
+      screen.getByText(
+        "Where does your ranking diverge from household consensus?",
+      ),
+    ).toBeTruthy();
+
+    // Inspect row and open How calculated.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect #1 Synthetic Act A" }),
+    );
+    expect(
+      screen.getByText(/Consensus #1 \(2 members, 4 votes\)/i),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "How calculated" }));
+    expect(
+      screen.getByText(/Member One \(2 votes\) · Member Two \(2 votes\)/i),
+    ).toBeTruthy();
   });
 });

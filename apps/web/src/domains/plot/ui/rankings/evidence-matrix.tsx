@@ -9,6 +9,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import {
   Table,
@@ -104,6 +105,43 @@ export function HeadToHeadEvidenceMatrix({
     ? (itemById.get(selectedCell.colId) ?? null)
     : null;
 
+  const pairStats = useMemo(() => {
+    const totalPairs = (items.length * (items.length - 1)) / 2;
+    let playedPairs = 0;
+    let drawPairs = 0;
+    let pairsWithSkipsOrVoids = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i]!;
+        const b = items[j]!;
+        const ab = cellByKey.get(`${a.id}::${b.id}`);
+        const ba = cellByKey.get(`${b.id}::${a.id}`);
+        const isPlayed =
+          (ab && ab.state !== "unplayed" && ab.state !== "self") ||
+          (ba && ba.state !== "unplayed" && ba.state !== "self");
+        if (isPlayed) {
+          playedPairs += 1;
+          if (ab?.state === "draw" || ba?.state === "draw") {
+            drawPairs += 1;
+          }
+        }
+        if (
+          (ab && (ab.skips > 0 || ab.voids > 0)) ||
+          (ba && (ba.skips > 0 || ba.voids > 0))
+        ) {
+          pairsWithSkipsOrVoids += 1;
+        }
+      }
+    }
+    return {
+      totalPairs,
+      playedPairs,
+      unplayedPairs: Math.max(0, totalPairs - playedPairs),
+      drawPairs,
+      pairsWithSkipsOrVoids,
+    };
+  }, [cellByKey, items]);
+
   if (items.length < 2) {
     return (
       <EmptyState
@@ -116,7 +154,18 @@ export function HeadToHeadEvidenceMatrix({
   }
 
   return (
-    <Panel>
+    <Panel
+      tone="default"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          if (selectedKey !== null) {
+            setSelectedKey(null);
+          } else if (highlightedId !== null) {
+            onHighlight(null);
+          }
+        }
+      }}
+    >
       <Stack gap="sm">
         <Row justify="between" align="center" className="flex-wrap gap-2">
           <div>
@@ -124,9 +173,19 @@ export function HeadToHeadEvidenceMatrix({
               Head-to-head evidence matrix
             </h3>
             <p className="text-xs text-muted-foreground">
-              Row versus column verdict (latest active judgement). Unplayed
-              pairs stay blank; skips and voids never count as wins, losses, or
-              draws.
+              Row versus column verdict (latest active judgement).{" "}
+              <span className="font-mono tabular-nums">
+                {formatCount(pairStats.playedPairs)}/
+                {formatCount(pairStats.totalPairs)}
+              </span>{" "}
+              pairs played ({formatCount(pairStats.unplayedPairs)} unplayed
+              {pairStats.drawPairs > 0
+                ? `, ${formatCount(pairStats.drawPairs)} draws`
+                : ""}
+              {pairStats.pairsWithSkipsOrVoids > 0
+                ? `, ${formatCount(pairStats.pairsWithSkipsOrVoids)} with skips/voids`
+                : ""}
+              ). Skips and voids never count as wins, losses, or draws.
             </p>
           </div>
           <Row gap="xs" align="center" className="flex-wrap text-2xs">
@@ -163,12 +222,22 @@ export function HeadToHeadEvidenceMatrix({
                     key={col.id}
                     scope="col"
                     className={cn(
-                      "min-w-[44px] px-1.5 py-1.5 text-center font-mono text-2xs font-medium text-muted-foreground",
+                      "min-w-[44px] px-1 py-1.5 text-center font-mono text-2xs font-medium text-muted-foreground",
                       highlightedId === col.id && "text-foreground underline",
                     )}
                     title={`#${col.rank} ${col.label}`}
                   >
-                    #{col.rank}
+                    <button
+                      type="button"
+                      aria-label={`Highlight #${col.rank} ${col.label}`}
+                      aria-pressed={highlightedId === col.id}
+                      onClick={() =>
+                        onHighlight(highlightedId === col.id ? null : col.id)
+                      }
+                      className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      #{col.rank}
+                    </button>
                   </TableHead>
                 ))}
               </TableRow>
@@ -190,10 +259,12 @@ export function HeadToHeadEvidenceMatrix({
                     >
                       <button
                         type="button"
+                        aria-label={`Highlight #${row.rank} ${row.label}`}
+                        aria-pressed={isRowHighlighted}
                         onClick={() =>
                           onHighlight(isRowHighlighted ? null : row.id)
                         }
-                        className="mr-1.5 font-mono text-2xs text-muted-foreground hover:text-foreground"
+                        className="mr-1.5 rounded-chip font-mono text-2xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                         title={`Highlight ${row.label}`}
                       >
                         #{row.rank}
@@ -260,24 +331,57 @@ export function HeadToHeadEvidenceMatrix({
         {selectedCell && selectedRowItem && selectedColItem ? (
           <output className="block rounded-well border border-border bg-well/50 px-3 py-2 text-xs">
             <Row justify="between" align="center" className="flex-wrap gap-2">
-              <span className="font-medium text-foreground">
-                #{selectedRowItem.rank} {selectedRowItem.label} vs #
-                {selectedColItem.rank} {selectedColItem.label}
+              <span className="inline-flex flex-wrap items-center gap-1 font-medium text-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
+                  #{selectedRowItem.rank}
+                </span>
+                {selectedRowItem.entityRef ? (
+                  <EntityRefLink
+                    entity={selectedRowItem.entityKind}
+                    id={selectedRowItem.entityRef}
+                    name={selectedRowItem.label}
+                  />
+                ) : (
+                  <span>{selectedRowItem.label}</span>
+                )}
+                <span className="text-muted-foreground">vs</span>
+                <span className="font-mono text-2xs text-muted-foreground">
+                  #{selectedColItem.rank}
+                </span>
+                {selectedColItem.entityRef ? (
+                  <EntityRefLink
+                    entity={selectedColItem.entityKind}
+                    id={selectedColItem.entityRef}
+                    name={selectedColItem.label}
+                  />
+                ) : (
+                  <span>{selectedColItem.label}</span>
+                )}
               </span>
-              <span className="font-mono text-muted-foreground tabular-nums">
-                {selectedCell.state === "unplayed"
-                  ? "Unplayed"
-                  : `${formatCount(selectedCell.wins)}W – ${formatCount(selectedCell.losses)}L – ${formatCount(selectedCell.draws)}D`}
-                {selectedCell.skips > 0
-                  ? ` · ${formatCount(selectedCell.skips)} skipped`
-                  : ""}
-                {selectedCell.voids > 0
-                  ? ` · ${formatCount(selectedCell.voids)} voided`
-                  : ""}
-                {selectedCell.latestAt
-                  ? ` · latest ${formatCalendarDay(selectedCell.latestAt.slice(0, 10), "dateShort")}`
-                  : ""}
-              </span>
+              <Row align="center" gap="xs" className="flex-wrap">
+                <span className="font-mono text-muted-foreground tabular-nums">
+                  {selectedCell.state === "unplayed"
+                    ? "Unplayed"
+                    : `${formatCount(selectedCell.wins)}W – ${formatCount(selectedCell.losses)}L – ${formatCount(selectedCell.draws)}D`}
+                  {selectedCell.skips > 0
+                    ? ` · ${formatCount(selectedCell.skips)} skipped`
+                    : ""}
+                  {selectedCell.voids > 0
+                    ? ` · ${formatCount(selectedCell.voids)} voided`
+                    : ""}
+                  {selectedCell.latestAt
+                    ? ` · latest ${formatCalendarDay(selectedCell.latestAt.slice(0, 10), "dateShort")}`
+                    : ""}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setSelectedKey(null)}
+                >
+                  Close
+                </Button>
+              </Row>
             </Row>
           </output>
         ) : null}

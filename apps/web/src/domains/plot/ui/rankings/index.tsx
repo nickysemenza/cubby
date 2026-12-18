@@ -1,7 +1,19 @@
-import type { PlotRankingsOutput } from "@cubby/schemas/plot";
+import type {
+  PlotRankingMember,
+  PlotRankingRecipePool,
+  PlotRankingsOutput,
+} from "@cubby/schemas/plot";
+import {
+  RANKING_SCOPE_LABELS,
+  rankingScopeValues,
+  type RankingScope,
+} from "@cubby/schemas/ranking";
 
 import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
+import { formatCalendarDay } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
+import { Badge } from "~/ui/primitives/badge";
+import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -49,7 +61,18 @@ export interface RankingReportProps {
   data: PlotRankingsOutput;
   report: string;
   onChangeReport: (id: string) => void;
+  /** Optional scope switcher wired by parent hosts (Live shows vs Recipes). */
+  onChangeScope?: (scope: RankingScope) => void;
+  /** Optional member switcher wired by parent hosts. */
+  onChangeMember?: (memberId: PlotRankingMember["id"]) => void;
+  /** Optional recipe pool switcher for Food & Forgotten favorites (`tried` vs `all`). */
+  onChangeRecipePool?: (pool: PlotRankingRecipePool) => void;
 }
+
+const RECIPE_ONLY_REPORTS = new Set<RankingReportId>([
+  "food-favorites",
+  "forgotten-favorites",
+]);
 
 /**
  * Curated ranking and food preference reports for Plot:
@@ -62,44 +85,120 @@ export function RankingReport({
   data,
   report,
   onChangeReport,
+  onChangeScope,
+  onChangeMember,
+  onChangeRecipePool,
 }: RankingReportProps) {
   const activeReport =
     RANKING_REPORTS.find((entry) => entry.id === report) ?? RANKING_REPORTS[0]!;
+  const isRecipeOnlyReport = RECIPE_ONLY_REPORTS.has(activeReport.id);
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" className="flex-wrap gap-2">
-        <div>
-          <h2 className="text-base font-semibold text-foreground">
-            {activeReport.title}
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            {activeReport.subtitle} · {data.member.name} ·{" "}
-            {formatHumanDateRange(data.dateFrom, data.dateTo)}
-          </p>
-        </div>
-        <Picker
-          mode="segmented"
-          compact
-          label="Ranking report"
-          value={activeReport.id}
-          onValueChange={(value) => {
-            if (value) onChangeReport(value);
-          }}
-          options={RANKING_REPORTS.map((entry) => ({
-            value: entry.id,
-            label: entry.title,
-          }))}
-        />
-      </Row>
+      <Stack gap="xs">
+        <Row justify="between" align="center" className="flex-wrap gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">
+              {activeReport.title}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {activeReport.subtitle} · {data.member.name} ·{" "}
+              {formatHumanDateRange(data.dateFrom, data.dateTo)} · as of{" "}
+              {formatCalendarDay(data.asOf, "dateShort")}
+            </p>
+          </div>
+          <Picker
+            mode="segmented"
+            compact
+            label="Ranking report"
+            value={activeReport.id}
+            onValueChange={(value) => {
+              if (value) onChangeReport(value);
+            }}
+            options={RANKING_REPORTS.map((entry) => ({
+              value: entry.id,
+              label: entry.title,
+            }))}
+          />
+        </Row>
+
+        <Row
+          justify="between"
+          align="center"
+          className="flex-wrap gap-2 border-b border-hairline-soft pb-2"
+        >
+          <Row align="center" gap="xs" className="flex-wrap">
+            {isRecipeOnlyReport ? (
+              onChangeRecipePool ? (
+                <Picker
+                  mode="segmented"
+                  compact
+                  label="Recipe pool"
+                  value={data.foodFavorites.recipePool}
+                  onValueChange={(value) => {
+                    if (value === "tried" || value === "all") {
+                      onChangeRecipePool(value);
+                    }
+                  }}
+                  options={[
+                    { value: "tried", label: "Tried recipes" },
+                    { value: "all", label: "All recipes" },
+                  ]}
+                />
+              ) : (
+                <Badge variant="outline" size="sm">
+                  Recipes ·{" "}
+                  {data.foodFavorites.recipePool === "tried"
+                    ? "Tried pool"
+                    : "All recipes"}
+                </Badge>
+              )
+            ) : onChangeScope ? (
+              <Picker
+                mode="segmented"
+                compact
+                label="Ranking scope"
+                value={data.scope}
+                onValueChange={(value) => {
+                  if (value === "outing_sets:shows" || value === "recipes") {
+                    onChangeScope(value);
+                  }
+                }}
+                options={rankingScopeValues.map((scope) => ({
+                  value: scope,
+                  label: RANKING_SCOPE_LABELS[scope],
+                }))}
+              />
+            ) : (
+              <Badge variant="outline" size="sm">
+                Scope: {RANKING_SCOPE_LABELS[data.scope]}
+              </Badge>
+            )}
+          </Row>
+
+          {onChangeMember && data.availableMembers.length > 1 ? (
+            <Picker
+              mode="segmented"
+              compact
+              label="Member"
+              value={data.member.id}
+              onValueChange={(value) => {
+                const match = data.availableMembers.find((m) => m.id === value);
+                if (match) onChangeMember(match.id);
+              }}
+              options={data.availableMembers.map((member) => ({
+                value: member.id,
+                label: member.name,
+              }))}
+            />
+          ) : null}
+        </Row>
+      </Stack>
 
       {data.warnings.length > 0 ? (
-        <div
-          role="note"
-          className="rounded-well border border-border bg-well/50 px-3 py-2 text-xs text-muted-foreground"
-        >
+        <Panel tone="warning" role="note" className="text-xs">
           {data.warnings.join(" ")}
-        </div>
+        </Panel>
       ) : null}
 
       {activeReport.id === "ranking-evolution" ? (

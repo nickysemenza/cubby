@@ -11,6 +11,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { Label } from "~/ui/primitives/label";
 import {
@@ -25,6 +26,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { RankingHowCalculated } from "./how-calculated";
+
 interface ClassifiedFavorite {
   item: PlotFoodFavoriteItem;
   bucket: PlotForgottenBucket;
@@ -37,27 +40,37 @@ function classifyForgotten(
   minComparisons: number,
 ): {
   forgotten: ClassifiedFavorite[];
+  belowMinComparisons: PlotFoodFavoriteItem[];
   unknownHistory: ClassifiedFavorite[];
   neverTried: ClassifiedFavorite[];
   recent: ClassifiedFavorite[];
+  outsideRankCutoff: number;
 } {
   const forgotten: ClassifiedFavorite[] = [];
+  const belowMinComparisons: PlotFoodFavoriteItem[] = [];
   const unknownHistory: ClassifiedFavorite[] = [];
   const neverTried: ClassifiedFavorite[] = [];
   const recent: ClassifiedFavorite[] = [];
+  let outsideRankCutoff = 0;
 
   for (const item of items) {
-    if (item.rank > maxRank) continue;
+    if (item.rank > maxRank) {
+      outsideRankCutoff += 1;
+      continue;
+    }
     if (item.mealHistoryStatus === "never_tried") {
       neverTried.push({ item, bucket: "never_tried" });
     } else if (item.mealHistoryStatus === "unknown_history") {
       unknownHistory.push({ item, bucket: "unknown_history" });
     } else if (
       item.daysSinceLastEaten !== null &&
-      item.daysSinceLastEaten >= minDaysSinceEaten &&
-      item.comparisons >= minComparisons
+      item.daysSinceLastEaten >= minDaysSinceEaten
     ) {
-      forgotten.push({ item, bucket: "forgotten" });
+      if (item.comparisons >= minComparisons) {
+        forgotten.push({ item, bucket: "forgotten" });
+      } else {
+        belowMinComparisons.push(item);
+      }
     } else {
       recent.push({ item, bucket: "recent" });
     }
@@ -68,11 +81,23 @@ function classifyForgotten(
       (b.item.daysSinceLastEaten ?? -1) - (a.item.daysSinceLastEaten ?? -1) ||
       a.item.rank - b.item.rank,
   );
+  belowMinComparisons.sort(
+    (a, b) =>
+      (b.daysSinceLastEaten ?? -1) - (a.daysSinceLastEaten ?? -1) ||
+      a.rank - b.rank,
+  );
   unknownHistory.sort((a, b) => a.item.rank - b.item.rank);
   neverTried.sort((a, b) => a.item.rank - b.item.rank);
   recent.sort((a, b) => a.item.rank - b.item.rank);
 
-  return { forgotten, unknownHistory, neverTried, recent };
+  return {
+    forgotten,
+    belowMinComparisons,
+    unknownHistory,
+    neverTried,
+    recent,
+    outsideRankCutoff,
+  };
 }
 
 function formatCostCents(cents: number | null): string {
@@ -84,19 +109,35 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
   const initial = data.forgottenFavorites.criteria;
   const [maxRank, setMaxRank] = useState<number>(initial.maxRank);
   const [minDays, setMinDays] = useState<number>(initial.minDaysSinceEaten);
+  const [minComparisons, setMinComparisons] = useState<number>(
+    initial.minComparisons,
+  );
   const maxRankId = useId();
   const minDaysId = useId();
+  const minComparisonsId = useId();
 
-  const { forgotten, unknownHistory, neverTried, recent } = useMemo(
+  const {
+    forgotten,
+    belowMinComparisons,
+    unknownHistory,
+    neverTried,
+    recent,
+    outsideRankCutoff,
+  } = useMemo(
     () =>
       classifyForgotten(
         data.foodFavorites.items,
         maxRank,
         minDays,
-        initial.minComparisons,
+        minComparisons,
       ),
-    [data.foodFavorites.items, initial.minComparisons, maxRank, minDays],
+    [data.foodFavorites.items, maxRank, minComparisons, minDays],
   );
+
+  const isModified =
+    maxRank !== initial.maxRank ||
+    minDays !== initial.minDaysSinceEaten ||
+    minComparisons !== initial.minComparisons;
 
   const longest = forgotten[0]?.item;
   const takeaway = longest
@@ -161,6 +202,43 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
                 inputClassName="font-mono text-xs tabular-nums"
               />
             </Row>
+            <Row align="center" gap="xs">
+              <Label
+                htmlFor={minComparisonsId}
+                className="text-xs text-muted-foreground"
+              >
+                Min comparisons ≥
+              </Label>
+              <NumberInput
+                id={minComparisonsId}
+                size="sm"
+                min={0}
+                max={50}
+                step={1}
+                value={minComparisons}
+                onValueChange={(next) => {
+                  if (next !== null && Number.isFinite(next) && next >= 0) {
+                    setMinComparisons(Math.min(50, Math.round(next)));
+                  }
+                }}
+                className="w-20"
+                inputClassName="font-mono text-xs tabular-nums"
+              />
+            </Row>
+            {isModified ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setMaxRank(initial.maxRank);
+                  setMinDays(initial.minDaysSinceEaten);
+                  setMinComparisons(initial.minComparisons);
+                }}
+              >
+                Reset
+              </Button>
+            ) : null}
           </Row>
         </Row>
 
@@ -172,13 +250,16 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
               id: "forgotten",
               label: "Forgotten favorites",
               value: formatCount(forgotten.length),
-              context: `rank ≤ #${formatCount(maxRank)} · ≥ ${formatCount(minDays)}d`,
+              context: `rank ≤ #${formatCount(maxRank)} · ≥ ${formatCount(minDays)}d · ≥ ${formatCount(minComparisons)} votes`,
             },
             {
               id: "recent",
               label: "Recently eaten",
               value: formatCount(recent.length),
-              context: `< ${formatCount(minDays)}d ago`,
+              context:
+                belowMinComparisons.length > 0
+                  ? `< ${formatCount(minDays)}d ago · ${formatCount(belowMinComparisons.length)} overdue < ${formatCount(minComparisons)} votes`
+                  : `< ${formatCount(minDays)}d ago`,
             },
             {
               id: "unknown",
@@ -196,7 +277,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
         />
       </Stack>
 
-      <Panel>
+      <Panel tone="default">
         <Stack gap="sm">
           <h3 className="text-sm font-medium text-foreground">
             Overdue favorites
@@ -285,7 +366,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
 
       {unknownHistory.length > 0 || neverTried.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2">
-          <Panel>
+          <Panel tone="default">
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <h3 className="text-sm font-medium text-foreground">
@@ -334,7 +415,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
             </Stack>
           </Panel>
 
-          <Panel>
+          <Panel tone="default">
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <h3 className="text-sm font-medium text-foreground">
@@ -384,6 +465,36 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
           </Panel>
         </div>
       ) : null}
+
+      <RankingHowCalculated
+        entries={[
+          {
+            term: "Criteria",
+            detail: `Rank ≤ #${formatCount(maxRank)}, days since last actual meal ≥ ${formatCount(minDays)}, and at least ${formatCount(minComparisons)} active comparisons.`,
+          },
+          {
+            term: "Date basis",
+            detail: `Elapsed calendar days are measured as of ${formatCalendarDay(data.asOf, "dateShort")} using actual eater-scoped meals for ${data.member.name}.`,
+          },
+          {
+            term: "Separation of missing history",
+            detail:
+              "Recipes ranked in comparisons with no dated meal stay in Unknown meal history; recipes with neither meals nor comparisons stay in Never tried.",
+          },
+          {
+            term: "Pool coverage",
+            detail: `${formatCount(data.foodFavorites.items.length - outsideRankCutoff)} of ${formatCount(data.foodFavorites.items.length)} recipes fall within top #${formatCount(maxRank)} (${formatCount(outsideRankCutoff)} ranked lower).`,
+          },
+        ]}
+        exclusions={[
+          `${formatCount(data.foodFavorites.coverage.skippedPortionsExcluded)} skipped portions and ${formatCount(data.foodFavorites.coverage.futurePortionsExcluded)} future planned portions are excluded from recency.`,
+          ...(belowMinComparisons.length > 0
+            ? [
+                `${formatCount(belowMinComparisons.length)} dated overdue ${belowMinComparisons.length === 1 ? "recipe has" : "recipes have"} fewer than ${formatCount(minComparisons)} active comparisons and are excluded from overdue favorites.`,
+              ]
+            : []),
+        ]}
+      />
     </Stack>
   );
 }
