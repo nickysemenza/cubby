@@ -1,4 +1,7 @@
-import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
+import {
+  purchaseRepairRunInput,
+  type PurchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   productResearchFocus,
@@ -46,8 +49,7 @@ const storedAttempt = z.object({
   result: productResearchResult.nullable(),
 });
 
-export function publicResearchScope(input: unknown) {
-  const scope = purchaseRepairRunInput.safeParse(input).data;
+export function publicResearchScope(scope: PurchaseRepairRunInput | undefined) {
   return scope?.targetKind === "product" &&
     scope.mode === "investigate" &&
     scope.publicResearch &&
@@ -62,7 +64,10 @@ export function publicResearchScope(input: unknown) {
 }
 
 export function publicResearchProductId(input: unknown) {
-  return publicResearchScope(input)?.productId ?? null;
+  return (
+    publicResearchScope(purchaseRepairRunInput.safeParse(input).data)
+      ?.productId ?? null
+  );
 }
 
 /** Research records tool outcomes as operations, not Run steps. Read only the

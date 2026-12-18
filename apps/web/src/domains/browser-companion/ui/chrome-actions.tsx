@@ -223,6 +223,7 @@ function ReconciliationDialog({
   const navigate = useNavigate();
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [includedOnly, setIncludedOnly] = useState(false);
   const [mode, setMode] = useState<"fill_gaps" | "refresh_all">("fill_gaps");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -246,6 +247,7 @@ function ReconciliationDialog({
     try {
       const input = {
         ...target,
+        ...(includedOnly && { includedOnly: true as const }),
         reconciliation: {
           mode,
           ...(startDate ? { from: startDate } : {}),
@@ -280,6 +282,7 @@ function ReconciliationDialog({
       onOpenChange={(next) => {
         if (next) {
           setMode("fill_gaps");
+          setIncludedOnly(false);
           setFrom("");
           setTo("");
         }
@@ -368,6 +371,16 @@ function ReconciliationDialog({
           </div>
         </fieldset>
       )}
+      <label className="flex min-h-8 items-center gap-2 text-sm max-sm:min-h-11">
+        <input
+          type="checkbox"
+          className="accent-primary"
+          disabled={starting}
+          checked={includedOnly}
+          onChange={(event) => setIncludedOnly(event.target.checked)}
+        />
+        Use included credits and plan only
+      </label>
     </Overlay>
   );
 }

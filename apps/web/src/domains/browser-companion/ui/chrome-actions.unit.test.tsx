@@ -123,6 +123,11 @@ describe("header reconciliation", () => {
     const dialog = openReconciliation();
     const radio = dialog.getByRole("radio", { name: "Refresh all" });
     expect(radio).not.toBeChecked();
+    const included = dialog.getByRole("checkbox", {
+      name: "Use included credits and plan only",
+    });
+    expect(included).not.toBeChecked();
+    fireEvent.click(included);
     fireEvent.click(radio);
     expect(dialog.getByText(/excludes orders without a date/u)).toBeVisible();
     fireEvent.change(dialog.getByRole("textbox", { name: "From" }), {
@@ -136,6 +141,7 @@ describe("header reconciliation", () => {
     );
 
     expect(startRepair).toHaveBeenCalledExactlyOnceWith({
+      includedOnly: true,
       vendorAccountShortcode: account.id,
       mode: "repair",
       reconciliation: {

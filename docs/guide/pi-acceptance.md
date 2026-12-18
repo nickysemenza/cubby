@@ -110,6 +110,21 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Scheduled parcel checks and reconciliation funding · J2, J13
+
+In a disposable browser with two eligible packages, the previous build
+checked one and started a 15-minute cooldown. The same test checked both in
+2.4 seconds after Capture began asking for the next eligible package within
+the existing poll limit. This measures scheduling against simulated pages.
+A live pair on the installed extension remains open.
+
+A private reconciliation can limit Pi to included credits and plan usage.
+PostgreSQL tests check that identical requests join, a different funding
+choice cannot join, and the paid send is refused even if attempted directly.
+The restriction also covers cover-photo verification. The separate summary
+job skips these Runs. Verify the funding source and final saved-order count
+on a live restricted account investigation before closing the case.
+
 ### Selected order history
 
 J3 and J4 · [Chrome enrollment tests](../../apps/chrome/tests/order-history-profile.spec.ts)

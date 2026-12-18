@@ -114,6 +114,7 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
+import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
@@ -658,6 +659,7 @@ async function planAccountRepair(
     targetKind: "vendor_account",
     mode: input.mode,
     ...(input.reconciliation && { reconciliation: input.reconciliation }),
+    ...(input.includedOnly && { includedOnly: true as const }),
     vendorAccountId: accountRow.id,
     vendorAccountShortcode: parseShortcodeFor(
       "vendorAccount",
@@ -753,6 +755,7 @@ async function resolveRepairTarget(
     vendorAccountShortcode: parseShortcodeFor("vendorAccount", row.shortcode),
     mode: input.mode,
     reconciliation: input.reconciliation,
+    ...(input.includedOnly && { includedOnly: true as const }),
   };
 }
 
@@ -922,6 +925,7 @@ export async function startPurchaseRepairRun(
       targetKind: "purchase",
       mode: input.mode,
       ...(input.reconciliation && { reconciliation: input.reconciliation }),
+      ...(input.includedOnly && { includedOnly: true as const }),
       purchaseId: target.id,
       purchaseShortcode: parseShortcodeFor("purchase", target.shortcode),
       initialUrl: initialParsed?.toString() ?? null,
@@ -2005,6 +2009,8 @@ async function classifyStagedImageWithClef(options: {
     runId: options.runId,
     feature: "purchase_import_agent" as const,
     operation: "browser_repair.verify_staged_image",
+    beforePaidRequest: () =>
+      assertCoordinatorPaidSend(options.db, options.runId),
   };
   const models: readonly SupportedDecisionModel[] = [
     FAST_VISION_DECISION_MODEL,
@@ -7787,6 +7793,7 @@ export async function startBrowserInvestigateFromGrant(
       ? {
           purchaseShortcode: rawInput.shortcode,
           reconciliation: rawInput.reconciliation,
+          ...(rawInput.includedOnly && { includedOnly: true as const }),
           mode: rawInput.mode,
           ...(rawInput.url ? { url: rawInput.url } : {}),
         }
@@ -7794,6 +7801,7 @@ export async function startBrowserInvestigateFromGrant(
         ? {
             vendorAccountShortcode: rawInput.shortcode,
             reconciliation: rawInput.reconciliation,
+            ...(rawInput.includedOnly && { includedOnly: true as const }),
             mode: rawInput.mode,
             ...(rawInput.url ? { url: rawInput.url } : {}),
             ...(rawInput.focusOrderIds?.length

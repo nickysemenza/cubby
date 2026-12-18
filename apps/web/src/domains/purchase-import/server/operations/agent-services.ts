@@ -1,3 +1,4 @@
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import { type EmailId, runEntityId } from "@cubby/schemas/identifiers";
 /**
  * The import agent's only authority over Cubby: one Run's services. Each call
@@ -496,7 +497,11 @@ export function runServicesFor(
     loadScope: () =>
       withDatabase(async (db, service) => {
         const scope = await service.loadRunScope(db, runId);
-        const research = publicResearchScope(scope.repairInput);
+        const repair =
+          scope.public.purpose === "purchase_repair"
+            ? purchaseRepairRunInput.safeParse(scope.repairInput).data
+            : undefined;
+        const research = publicResearchScope(repair);
         return {
           purpose: agentImportRunPurpose.parse(scope.public.purpose),
           // A retired historical model name keeps the purpose's manifest model.
@@ -509,6 +514,9 @@ export function runServicesFor(
             publicProductResearch: true,
             includedOnly: research.includedOnly,
           }),
+          ...(repair &&
+            "includedOnly" in repair &&
+            repair.includedOnly && { includedOnly: true }),
         };
       }),
 

@@ -76,6 +76,9 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     await expect(attachment).toBeFocused();
     await attachment.press("Space");
     await ask
+      .getByRole("checkbox", { name: "Use included credits and plan only" })
+      .check();
+    await ask
       .getByRole("combobox", { name: "Reconcile now" })
       .selectOption("refresh_all");
     expect(
@@ -97,6 +100,7 @@ test("popup uses the local index, offers a useful action, and lets Pi start with
     await expect.poll(() => harness.mock.investigations.length).toBe(1);
     expect(harness.mock.investigations[0]).toMatchObject({
       targetKind: "purchase",
+      includedOnly: true,
       reconciliation: { mode: "refresh_all" },
       shortcode: purchase.shortcode,
     });
@@ -307,7 +311,7 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
           (candidate) => candidate.url === url,
         );
         if (!tab?.id) throw new Error("Missing order tab");
-        const start = (mode: string) =>
+        const start = (mode: string, includedOnly?: true) =>
           chrome.runtime.sendMessage({
             type: "investigate",
             targetKind: "purchase",
@@ -316,15 +320,20 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
             tabId: tab.id,
             targetLabel: "Synthetic lamp",
             reconciliation: { mode },
+            ...(includedOnly && { includedOnly }),
           });
         await Promise.all([start("fill_gaps"), start("fill_gaps")]);
         await start("refresh_all");
+        await start("refresh_all", true);
       },
       { url: ORDER_URL, shortcode: purchase.shortcode },
     );
     expect(
       harness.mock.investigations.map((row) => Boolean(row.initialObservation)),
-    ).toEqual([true, false, true]);
+    ).toEqual([true, false, true, true]);
+    expect(harness.mock.investigations.at(-1)).toMatchObject({
+      includedOnly: true,
+    });
   } finally {
     await harness.cleanup();
   }

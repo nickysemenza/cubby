@@ -16,6 +16,8 @@ type RunStepRow = typeof runStep.$inferSelect;
 export function summarizesRun(row: RunRow): row is RunRow & { endedAt: Date } {
   if (row.purpose === "purchase_repair") {
     const scope = purchaseRepairRunInput.safeParse(row.input).data;
+    // The asynchronous summary has its own funding route after Pi stops.
+    if (scope && "includedOnly" in scope && scope.includedOnly) return false;
     if (scope?.targetKind === "product" && scope.publicResearch) return false;
   }
   return !(

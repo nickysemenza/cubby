@@ -305,6 +305,12 @@ Read back the Purchase and keep the `receiptNumber` audit entry key. To undo,
 repeat the request with that key in `undoEntryKey`. Undo releases the assignment
 so later evidence can fill the number. Changed evidence requires review.
 
+In **Reconcile now**, **Use included credits and plan only** limits a single
+Run. MCP callers can set `includedOnly: true` on `run.start_repair` for a
+Purchase or Vendor Account. The restriction follows the Run through retries
+and image verification. Cubby skips the separate AI summary because that
+job runs after the coordinator stops.
+
 The funding ladder chooses how to pay for an eligible request. Source access
 and purpose determine whether Cubby can make the request. Public product
 research uses a registered barcode and a fixed search question. A matching

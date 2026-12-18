@@ -61,6 +61,7 @@ import {
   reportBrowserCommandResult,
   enqueueBrowserCommand,
   readBrowserCommand,
+  startBrowserInvestigateFromGrant,
   startPurchaseRepairRun,
   readInitialBrowserPage,
   readBrowserRunStatusForGrant,
@@ -6086,6 +6087,166 @@ describe("non-agent host service authority", () => {
       name: target.name,
       notes: target.notes,
     });
+  }, 60_000);
+  it("carries includedOnly on private Purchase, Vendor and Vendor Account Runs without joining different funding", async () => {
+    const { party, env } = await services();
+    const db = getDb(ctx.db);
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic included store",
+      website: "https://included.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      orderId: "SYN-INC-1",
+      date: "2026-09-01",
+    });
+    const item = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic included item",
+    });
+
+    // Preserve Product publicResearch requirement, literal true, and default mode.
+    expect(
+      startPurchaseRepairInput.safeParse({
+        productShortcode: item.shortcode,
+        mode: "investigate",
+        includedOnly: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      startPurchaseRepairInput.safeParse({
+        purchaseShortcode: order.shortcode,
+        includedOnly: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      startPurchaseRepairInput.parse({
+        purchaseShortcode: order.shortcode,
+        includedOnly: true,
+      }),
+    ).toMatchObject({ mode: "repair", includedOnly: true });
+
+    const queue = vi.fn(async () => {});
+    const bindings = {
+      ...env,
+      BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({ send: queue }),
+    };
+    const memberParty = {
+      ...party,
+      shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+    };
+    const start = (raw: z.input<typeof startPurchaseRepairInput>) =>
+      withCfEnv(bindings, () =>
+        startPurchaseRepairRun(
+          ctx.db,
+          { userId: ctx.actor.userId, name: party.name, email: null },
+          memberParty,
+          startPurchaseRepairInput.parse(raw),
+        ),
+      );
+    const limited = {
+      includedOnly: true,
+      reconciliation: { mode: "fill_gaps" },
+    } as const;
+    const purchaseInput = { purchaseShortcode: order.shortcode, ...limited };
+    const purchase = await start(purchaseInput);
+    const host = runServicesFor(bindings, testExecutionCtx, purchase.runId);
+    const scope = await host.loadScope();
+    expect(scope.includedOnly).toBe(true);
+    expect(scope.publicProductResearch).toBeUndefined();
+    await expect(host.admitPaidInference()).rejects.toThrow(
+      "only allows included",
+    );
+    await expect(
+      loadPurchaseRepairMcpContext(
+        runMcpClient(
+          () => host,
+          () => "synthetic-model",
+        ),
+        purchase.runId,
+        async () => scope.generation!,
+      ),
+    ).resolves.toMatchObject({
+      targetKind: "purchase",
+      mode: "repair",
+      purchase: { shortcode: order.shortcode },
+    });
+    expect(await start(purchaseInput)).toEqual({ ...purchase, created: false });
+
+    const normal = await start({
+      purchaseShortcode: order.shortcode,
+      reconciliation: limited.reconciliation,
+    });
+    expect(normal.runId).not.toBe(purchase.runId);
+    const normalHost = runServicesFor(bindings, testExecutionCtx, normal.runId);
+    expect((await normalHost.loadScope()).includedOnly).toBeUndefined();
+    await expect(normalHost.admitPaidInference()).resolves.toBeUndefined();
+
+    const vendorRun = await start({
+      vendorShortcode: vendor.shortcode,
+      ...limited,
+    });
+    const target = { vendorAccountShortcode: account.shortcode };
+    expect(await start({ ...target, ...limited })).toEqual({
+      ...vendorRun,
+      created: false,
+    });
+    await expect(
+      start({ ...target, reconciliation: limited.reconciliation }),
+    ).rejects.toThrow(/Another Run is active on this account/i);
+    const [ended] = await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, parseEntityId("run", vendorRun.runId)))
+      .returning();
+    if (!ended) throw new Error("Missing account Run");
+    expect(ended.input).toMatchObject({
+      ...limited,
+      targetKind: "vendor_account",
+      vendorAccountId: account.id,
+    });
+    expect(summarizesRun(ended)).toBe(false);
+
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active")
+      throw new Error("Expected browser instance");
+    const grant = {
+      grantId: instance.grant.id,
+      deviceLabel: instance.grant.deviceLabel,
+      member: instance.member,
+      memberName: instance.memberName,
+    };
+    for (const selection of [
+      { targetKind: "purchase", shortcode: order.shortcode },
+      { targetKind: "vendor_account", shortcode: account.shortcode },
+    ] as const) {
+      const started = await withCfEnv(bindings, () =>
+        startBrowserInvestigateFromGrant(ctx.db, grant, {
+          ...selection,
+          mode: "investigate",
+          includedOnly: true,
+        }),
+      );
+      const browserHost = runServicesFor(
+        bindings,
+        testExecutionCtx,
+        parseEntityId("run", started.runId),
+      );
+      expect((await browserHost.loadScope()).includedOnly).toBe(true);
+      await expect(browserHost.admitPaidInference()).rejects.toThrow(
+        "only allows included",
+      );
+    }
   }, 60_000);
   // The RPC input parser must retain the SDK comparison snapshot before plan normalization.
   it("keeps a plan turn's SDK comparison price and snapshot through host ingestion", async () => {

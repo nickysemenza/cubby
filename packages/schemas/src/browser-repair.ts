@@ -557,6 +557,7 @@ export const purchaseRepairRunInput = z.union([
     purchaseShortcode: purchaseShortcode,
     initialUrl: z.string().url().max(2_048).nullable(),
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
+    includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
   }),
   z.object({
@@ -572,6 +573,7 @@ export const purchaseRepairRunInput = z.union([
     allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    includedOnly: z.literal(true).optional(),
     targetGrantId: z.uuid().optional(),
   }),
   z
@@ -723,12 +725,14 @@ export const startPurchaseRepairInput = z.union([
     vendorShortcode,
     mode: purchaseRepairMode.default("repair"),
     reconciliation: accountReconciliationRequest,
+    includedOnly: z.literal(true).optional(),
   }),
   z.strictObject({
     purchaseShortcode: purchaseShortcode,
     reconciliation: reconciliationRequest.optional(),
     mode: purchaseRepairMode.default("repair"),
     url: z.string().url().max(2_048).optional(),
+    includedOnly: z.literal(true).optional(),
   }),
   z.strictObject({
     vendorAccountShortcode: vendorAccountShortcode,
@@ -740,6 +744,7 @@ export const startPurchaseRepairInput = z.union([
       .max(30)
       .optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
+    includedOnly: z.literal(true).optional(),
   }),
   z
     .strictObject({

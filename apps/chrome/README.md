@@ -54,6 +54,8 @@ prior successes. Either date bound on an account is inclusive and excludes
 undated purchases. Setting a date also detaches the current page in the
 extension. On eligible pages, **Attach this page** supplies current page
 evidence and starts checked. Clear it to start without that attachment.
+Select **Use included credits and plan only** to prevent paid fallback for
+this reconciliation. Cubby skips the separate AI summary for these Runs.
 Identical requests join the active Run. The popup and side panel show the
 mode and selected dates. On an account scan the count tracks saved orders
 loaded into Pi. An order can still need review after it loads. You can start from saved evidence

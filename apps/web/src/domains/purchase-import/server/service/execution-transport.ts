@@ -1,3 +1,4 @@
+import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -119,6 +120,15 @@ export function paidRunPreflight(
  */
 export async function assertCoordinatorPaidSend(db: Database, runId: RunId) {
   const owner = assertExecutableRun(await readRun(db, runId, { live: true }));
+  if (owner.purpose === "purchase_repair") {
+    const scope = purchaseRepairRunInput.safeParse(owner.input).data;
+    if (!scope) throw new Error("Cannot verify funding for this repair Run.");
+    if (
+      scope.kind === "included_product_research" ||
+      ("includedOnly" in scope && scope.includedOnly)
+    )
+      throw new Error("This Run only allows included credits and plan usage.");
+  }
   if (
     !agentImportRunPurpose.safeParse(owner.purpose).success ||
     !owner.actorUserId ||
