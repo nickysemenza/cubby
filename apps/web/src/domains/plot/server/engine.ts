@@ -149,6 +149,7 @@ export function trimLeadingEmptyBuckets(input: {
     meta: s.meta && {
       ...s.meta,
       sampleCounts: s.meta.sampleCounts?.slice(firstIdx),
+      dayMasks: s.meta.dayMasks?.slice(firstIdx),
       eligibleCounts: s.meta.eligibleCounts?.slice(firstIdx),
       quality: s.meta.quality?.slice(firstIdx),
     },

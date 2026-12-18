@@ -612,7 +612,7 @@ function FormulaResultHeader({
         )}
       </div>
 
-      <Row gap="sm" wrap align="center" className="shrink-0">
+      <Row gap="sm" wrap align="center" className="max-w-full min-w-0">
         {result && (
           <div className="text-right">
             <div className="font-mono text-sm font-medium text-foreground tabular-nums">
@@ -620,7 +620,7 @@ function FormulaResultHeader({
                 ? "Unavailable"
                 : formatPlotValue(result.total, result.unit)}
             </div>
-            <div className="flex items-center justify-end gap-1.5 text-xs text-foreground-secondary">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs text-foreground-secondary">
               <span className="font-mono tabular-nums">
                 {formatPercent(result.formula.coverage, {
                   maximumFractionDigits: 0,

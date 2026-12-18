@@ -66,6 +66,7 @@ describe("trimLeadingEmptyBuckets", () => {
           missingPolicy: "gap",
           meta: {
             sampleCounts: [0, 3],
+            dayMasks: [0, 7],
             eligibleCounts: [0, 4],
             quality: ["missing", "partial"],
           },
@@ -75,7 +76,12 @@ describe("trimLeadingEmptyBuckets", () => {
     expect(result.series[0]).toMatchObject({
       values: [0],
       compareValues: [1],
-      meta: { sampleCounts: [3], eligibleCounts: [4], quality: ["partial"] },
+      meta: {
+        sampleCounts: [3],
+        dayMasks: [7],
+        eligibleCounts: [4],
+        quality: ["partial"],
+      },
     });
   });
 
