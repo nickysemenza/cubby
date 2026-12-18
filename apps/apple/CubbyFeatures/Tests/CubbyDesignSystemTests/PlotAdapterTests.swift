@@ -161,6 +161,13 @@ struct PlotAdapterTests {
         #expect(frame.summedParts.map(\.id) == ["s-deep", "s-core"])
     }
 
+    @Test func missingPooledPercentilesStayUnavailable() throws {
+        for aggregation in ["p50", "p90"] {
+            let frame = try sleepFrame(aggregation: aggregation)
+            #expect(frame.lanes.first?.figure == nil)
+        }
+    }
+
     @Test func summedStagesTotalWithoutTheAwakeLane() throws {
         let frame = try sleepFrame(aggregation: "sum")
         #expect(frame.sumsParts)

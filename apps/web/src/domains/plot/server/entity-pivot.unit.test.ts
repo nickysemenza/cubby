@@ -269,7 +269,7 @@ describe("entity-pivot", () => {
       });
 
       expect(warnings).toEqual([]);
-      const rollup = series.find((s) => s.role === "rollup");
+      const rollup = series.find((s) => s.role === "rollup" && !s.path?.length);
       expect(rollup).toMatchObject({
         breakdownKey: ROLLUP_BUCKET,
         total: 5,
@@ -428,9 +428,9 @@ describe("entity-pivot", () => {
     // FILTER_NONE preserved separately as unresolved.
     const depth1 = series.filter((s) => s.path?.length === 1);
     expect(depth1.map((s) => [s.role, s.path?.[0]?.key])).toEqual([
-      ["named", "C1"],
+      ["rollup", "C1"],
       ["other", OTHER_BUCKET],
-      ["unresolved", FILTER_NONE],
+      ["rollup", FILTER_NONE],
     ]);
 
     const otherCarrier = depth1.find((s) => s.role === "other")!;
@@ -447,7 +447,9 @@ describe("entity-pivot", () => {
       },
     });
 
-    const unknownCarrier = depth1.find((s) => s.role === "unresolved")!;
+    const unknownCarrier = depth1.find(
+      (s) => s.path?.[0]?.key === FILTER_NONE,
+    )!;
     expect(unknownCarrier).toMatchObject({
       total: 1,
       values: [1, 0],
@@ -592,7 +594,7 @@ describe("entity-pivot", () => {
 
     const v1 = series.find((s) => s.breakdownKey === "V1")!;
     const other = series.find((s) => s.role === "other")!;
-    const rollup = series.find((s) => s.role === "rollup")!;
+    const rollup = series.find((s) => s.role === "rollup" && !s.path?.length)!;
 
     expect(v1.additive).toBe(false);
     expect(other.additive).toBe(false);
@@ -639,6 +641,8 @@ describe("entity-pivot", () => {
     expect(
       series.filter((s) => s.role !== "rollup").length,
     ).toBeLessThanOrEqual(5);
-    expect(series.find((s) => s.role === "rollup")?.total).toBe(5);
+    expect(
+      series.find((s) => s.role === "rollup" && !s.path?.length)?.total,
+    ).toBe(5);
   });
 });

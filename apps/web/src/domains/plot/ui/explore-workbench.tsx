@@ -12,6 +12,7 @@ import {
   type PlotMetricId,
   type PlotPreset,
   type PlotQueryOutput,
+  type PlotQueryInput,
   type PlotSeriesOut,
   type PlotSeriesRequest,
 } from "@cubby/schemas/plot";
@@ -282,9 +283,7 @@ export function ExploreWorkbench({
       });
     },
     defaultRange: "1y",
-    fallbackDays: activePanel.starterId
-      ? PLOT_FORMULA_STARTER_BY_ID.get(activePanel.starterId)?.defaultDays
-      : activePreset?.defaultDays,
+    fallbackDays: initialPanelDays(deskState, activePanel, activePreset),
   });
   const { isAllTime, dateFrom, dateTo } = analyticsWindow;
 
@@ -343,6 +342,11 @@ export function ExploreWorkbench({
 
   const activePanelQuery = panelQueries[activePanelIndex];
   const activePanelData = activePanelQuery?.data;
+  const activeResolution = panelResolutions[activePanelIndex]!;
+  const inspectActive = (target: PlotInspectTarget, data: PlotQueryOutput) =>
+    evidence.inspect(target, data, {
+      requests: activeResolution.effectiveSeries,
+    });
   const activeGranularity = activePanel.granularity ?? deskState.granularity;
   const activeCompare = isAllTime
     ? "none"
@@ -493,14 +497,15 @@ export function ExploreWorkbench({
     (metric: PlotMetricDescriptor) => {
       evidence.close();
       setHighlight(null);
+      if (deskState.panels.length >= 3) return;
       const nextDeskLayout: ExploreDeskLayout =
-        deskState.deskLayout === "focus" ? "pair" : deskState.deskLayout;
+        deskState.panels.length === 1 ? "pair" : "main-2";
       const resized = resizeDeskPanels(
         deskState.panels,
         nextDeskLayout,
         presets,
       );
-      const targetIdx = activePanelIndex === 0 ? 1 : 0;
+      const targetIdx = deskState.panels.length;
       const compatibleG = metric.supportedGranularities.includes(
         deskState.granularity,
       )
@@ -525,12 +530,21 @@ export function ExploreWorkbench({
       );
       commitState({
         ...deskState,
+        from: analyticsWindow.storedFrom,
+        to: dateTo,
         activePanelId: nextPanels[targetIdx]!.id,
         deskLayout: nextDeskLayout,
         panels: nextPanels,
       });
     },
-    [activePanelIndex, commitState, deskState, evidence, presets],
+    [
+      analyticsWindow.storedFrom,
+      dateTo,
+      commitState,
+      deskState,
+      evidence,
+      presets,
+    ],
   );
 
   const handleBrushWindow = useCallback(
@@ -845,6 +859,12 @@ export function ExploreWorkbench({
               metricById.get(s.metric)?.unit === "currency_cents",
           ),
           onSeriesClick: handlePanelSeriesClick,
+          onInspect: (target) => {
+            if (query.data)
+              evidence.inspect(target, query.data, {
+                requests: panelResolutions[index]!.effectiveSeries,
+              });
+          },
           headerControls,
           csvFilename: `cubby-explore-${panel.id}-${displayedDateFrom}-${displayedDateTo}.csv`,
         }
@@ -1024,7 +1044,11 @@ export function ExploreWorkbench({
                     nextGranularity,
                   );
                 }}
-                onOpenSeparatePanel={addMeasureInSeparatePanel}
+                onOpenSeparatePanel={
+                  deskState.panels.length < 3
+                    ? addMeasureInSeparatePanel
+                    : undefined
+                }
               />
               <BreakdownPicker
                 request={primarySeriesRequest}
@@ -1068,6 +1092,8 @@ export function ExploreWorkbench({
                   );
                   commitState({
                     ...deskState,
+                    from: analyticsWindow.storedFrom,
+                    to: dateTo,
                     deskLayout: nextDeskLayout,
                     panels: nextPanels,
                   });
@@ -1317,7 +1343,7 @@ export function ExploreWorkbench({
               onInspect={(series, bucketIndex) => {
                 if (!activePanelData) return;
                 const buckets = activePanelData.buckets;
-                evidence.inspect(
+                inspectActive(
                   {
                     series,
                     buckets,
@@ -1371,7 +1397,7 @@ export function ExploreWorkbench({
                 size="xs"
                 onClick={() =>
                   activePanelData &&
-                  evidence.inspect(
+                  inspectActive(
                     {
                       series,
                       bucket,
@@ -1486,7 +1512,7 @@ export function ExploreWorkbench({
                   ),
                 );
               }}
-              onInspectTarget={(target, data) => evidence.inspect(target, data)}
+              onInspectTarget={(target, data) => inspectActive(target, data)}
               pivotSlot={
                 slots?.pivotTable?.({
                   activePanel,
@@ -1498,15 +1524,21 @@ export function ExploreWorkbench({
                   filters: deskState.filters,
                   highlight,
                   onHighlight: setHighlight,
-                  onInspect: (target, data) => evidence.inspect(target, data),
+                  onInspect: (target, data) => inspectActive(target, data),
                 }) ??
                 (deskState.view === "pivot" && activePanelData ? (
                   <Suspense fallback={<Skeleton className="h-32" />}>
-                    <PlotLedger
+                    <ExactLedger
+                      input={{
+                        dateFrom: activeResolution.effectiveDateFrom,
+                        dateTo: activeResolution.effectiveDateTo,
+                        granularity: activeGranularity,
+                        compare: activeCompare,
+                        series: activeResolution.effectiveSeries,
+                        trimLeadingEmpty: isAllTime || undefined,
+                      }}
                       data={activePanelData}
-                      onInspect={(target) =>
-                        evidence.inspect(target, activePanelData)
-                      }
+                      inspect={inspectActive}
                     />
                   </Suspense>
                 ) : null)
@@ -1788,7 +1820,7 @@ function MeasurePicker({
     metric: PlotMetricDescriptor,
     nextGranularity: PlotGranularity,
   ) => void;
-  onOpenSeparatePanel: (metric: PlotMetricDescriptor) => void;
+  onOpenSeparatePanel?: (metric: PlotMetricDescriptor) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1951,7 +1983,8 @@ function MeasurePicker({
                                         }
                                       </Button>
                                     ) : null}
-                                    {check.canOpenSeparatePanel ? (
+                                    {check.canOpenSeparatePanel &&
+                                    onOpenSeparatePanel ? (
                                       <Button
                                         type="button"
                                         size="xs"
@@ -2017,4 +2050,40 @@ function MeasurePicker({
       </PopoverContent>
     </Popover>
   );
+}
+
+function ExactLedger({
+  input,
+  data,
+  inspect,
+}: {
+  input: PlotQueryInput;
+  data: PlotQueryOutput;
+  inspect: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
+}) {
+  const grouped = input.series.some(
+    (request) => request.groupBy || request.dimensions?.length,
+  );
+  const exact = useQuery({
+    ...plot.query.queryOptions({ ...input, exactPivot: true }),
+    enabled: grouped,
+  });
+  if (grouped && exact.error)
+    return <QueryErrorSheet label="Full pivot" error={exact.error} />;
+  const rows = grouped ? exact.data : data;
+  if (!rows) return <Skeleton className="h-32" />;
+  return (
+    <PlotLedger data={rows} onInspect={(target) => inspect(target, rows)} />
+  );
+}
+
+function initialPanelDays(
+  desk: ExploreDeskState,
+  panel: ExplorePanelState,
+  preset: PlotPreset | undefined,
+) {
+  if (desk.panels.length > 1) return undefined;
+  return panel.starterId
+    ? PLOT_FORMULA_STARTER_BY_ID.get(panel.starterId)?.defaultDays
+    : preset?.defaultDays;
 }

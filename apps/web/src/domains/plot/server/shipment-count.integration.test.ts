@@ -177,7 +177,9 @@ describe("shipment.count", () => {
       { loadCoachingOverview: vi.fn() },
     );
     const volume = split.series.filter((s) => s.requestId === "packages");
-    expect(volume.find((s) => s.role === "rollup")?.count).toBe(3);
+    expect(
+      volume.find((s) => s.role === "rollup" && !s.path?.length)?.count,
+    ).toBe(3);
     expect(
       volume
         .filter((s) => s.path?.length === 3)

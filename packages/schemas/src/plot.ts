@@ -241,6 +241,8 @@ export const plotQueryInputSchema = z
     compare: plotCompareModeSchema.default("none"),
     /** When true, trims leading empty buckets and advances `dateFrom` to the first populated bucket. */
     trimLeadingEmpty: z.boolean().optional(),
+    /** Request every named group for a paged ledger, subject to the query cell budget. */
+    exactPivot: z.boolean().optional(),
     series: z.array(plotSeriesRequestSchema).min(1).max(6),
     formulas: z
       .array(plotFormulaRequestSchema)

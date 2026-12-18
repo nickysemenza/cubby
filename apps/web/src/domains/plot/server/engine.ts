@@ -292,10 +292,13 @@ export async function executePlotQuery(
         compareRange: compareUnsupported ? null : compareRange,
         spine,
         compareSpine: compareUnsupported ? null : compareSpine,
-        request:
-          groups.length === 1
-            ? { ...req, groupBy: groups[0], dimensions: undefined }
-            : req,
+        request: {
+          ...req,
+          ...(groups.length === 1
+            ? { groupBy: groups[0], dimensions: undefined }
+            : {}),
+          ...(input.exactPivot && groups.length ? { topN: 10_000 } : {}),
+        },
         requestId: req.seriesKey ?? `s${idx}`,
         descriptor,
         seriesIndex: idx,
@@ -331,6 +334,15 @@ export async function executePlotQuery(
 
   const rawSeries: PlotSeriesOut[] = [];
   for (const res of results) {
+    if (
+      (rawSeries.length + res.series.length + (input.formulas?.length ?? 0)) *
+        windowSize >
+      100_000
+    ) {
+      constraintViolation(
+        "This result exceeds 100,000 values. Use a shorter period, fewer groups or a coarser interval.",
+      );
+    }
     rawSeries.push(...res.series);
     warnings.push(...res.warnings);
   }

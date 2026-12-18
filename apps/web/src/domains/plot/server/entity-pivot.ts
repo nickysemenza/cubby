@@ -6,6 +6,7 @@ import type {
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
 
+import { constraintViolation } from "~/server/errors/app-error";
 import type {
   GroupedQueryMarginSpec,
   GroupedQueryResult,
@@ -520,8 +521,11 @@ export function foldEntityPivot(input: {
     return { series: [summary], warnings: [] };
   }
 
-  const maxSeries = bounds?.maxSeries ?? MAX_ENTITY_PIVOT_SERIES;
-  const maxCells = bounds?.maxCells ?? MAX_ENTITY_PIVOT_CELLS;
+  const exact = ctx.request.topN === 10_000;
+  const maxSeries =
+    bounds?.maxSeries ?? (exact ? 10_000 : MAX_ENTITY_PIVOT_SERIES);
+  const maxCells =
+    bounds?.maxCells ?? (exact ? 100_000 : MAX_ENTITY_PIVOT_CELLS);
   const maxSeriesByCells = Math.max(
     1,
     Math.floor(maxCells / Math.max(1, bucketCount)),
@@ -647,7 +651,23 @@ export function foldEntityPivot(input: {
     });
   }
 
+  // A prefix remains drawable if its children were collapsed by the budget.
+  const parents = new Set(
+    emitted.flatMap((series) =>
+      series.path && series.path.length > 1
+        ? [prefixId(series.path.slice(0, -1).map((p) => p.key))]
+        : [],
+    ),
+  );
+  for (const series of emitted) {
+    if (series.path && parents.has(prefixId(series.path.map((p) => p.key))))
+      series.role = "rollup";
+  }
   const warnings: string[] = [];
+  if (exact && truncatedByBudget)
+    constraintViolation(
+      "The full pivot exceeds its row budget. Choose a shorter window or fewer dimensions.",
+    );
   if (truncatedByBudget) {
     warnings.push(
       `Pivot output reached the ${seriesBudget}-series / ${maxCells}-cell budget; some deeper rows remain collapsed. Narrow the date range, use a coarser interval, or reduce dimensions to inspect more rows.`,

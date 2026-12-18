@@ -63,6 +63,7 @@ const SLEEP_STAGES: ReadonlyArray<{
 ];
 
 async function querySleepRange(
+  ctx: PlotSourceContext,
   db: Database,
   memberId: LedgerPartyId,
   dateFrom: string,
@@ -72,16 +73,21 @@ async function querySleepRange(
   const queryStart = householdDateTime(shiftPlainDate(dateFrom, -2));
   const queryEnd = householdDateTime(shiftPlainDate(dateTo, 2));
 
-  const [sleepStream] = await getDb(db)
-    .select({ id: stream.id })
-    .from(stream)
-    .where(
-      and(
-        eq(stream.memberId, memberId),
-        eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
-      ),
-    )
-    .limit(1);
+  const [sleepStream] = await memoizePlotQuery(
+    ctx,
+    JSON.stringify(["sleep-stream", memberId]),
+    async () =>
+      getDb(db)
+        .select({ id: stream.id })
+        .from(stream)
+        .where(
+          and(
+            eq(stream.memberId, memberId),
+            eq(stream.type, "HKCategoryTypeIdentifierSleepAnalysis"),
+          ),
+        )
+        .limit(1),
+  );
   if (!sleepStream) return aggregateSleepByWakeDate([], { dateFrom, dateTo });
 
   // Uses HealthReading_stream_range_gist_idx (`(streamId, tsrange(start, end, '[]'))`
@@ -130,7 +136,7 @@ export async function runHealthPlotSource(
     return memoizePlotQuery(
       ctx,
       JSON.stringify(["health-sleep", member.id, from, to]),
-      () => querySleepRange(db, member.id, from, to),
+      () => querySleepRange(ctx, db, member.id, from, to),
     );
   };
 
