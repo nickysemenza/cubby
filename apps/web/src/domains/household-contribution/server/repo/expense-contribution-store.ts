@@ -89,30 +89,23 @@ export async function refreshExpenseContributions(
   if (uniqueIds.length === 0) return;
 
   const q = unwrapDb(db);
-  const expanded = await q.execute<{ id: string }>(sql`
-    WITH target_ids AS MATERIALIZED (
-      SELECT unnest(${uuidArrayParam(uniqueIds)}) AS id
-    ), affected_purchases AS MATERIALIZED (
-      SELECT DISTINCT e."purchaseId"
-      FROM "Expense" e
-      WHERE e.id IN (SELECT id FROM target_ids) AND e."purchaseId" IS NOT NULL
-    )
-    SELECT id::text AS id FROM target_ids
-    UNION
-    SELECT sibling.id::text AS id
-    FROM "Expense" sibling
-    WHERE sibling."purchaseId" IN (SELECT "purchaseId" FROM affected_purchases)
-  `);
-  const allIds = expanded.rows.map((r) => parseEntityId("expense", r.id));
-  if (allIds.length === 0) return;
-
   await q.execute(sql`
     DELETE FROM "ExpenseContribution"
-    WHERE "expenseId" = ANY(${uuidArrayParam(allIds)})
+    WHERE "expenseId" = ANY(${uuidArrayParam(uniqueIds)})
+       OR "expenseId" IN (
+         SELECT sibling.id
+         FROM "Expense" sibling
+         WHERE sibling."purchaseId" IN (
+           SELECT DISTINCT target."purchaseId"
+           FROM "Expense" target
+           WHERE target.id = ANY(${uuidArrayParam(uniqueIds)})
+             AND target."purchaseId" IS NOT NULL
+         )
+       )
   `);
 
   await q.execute(sql`
-    ${expenseAllocationSeedsSql({ expenseIds: allIds, includeFuture: true })},
+    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, expandPurchaseSiblings: true, includeFuture: true })},
     weighted AS (
       SELECT
         seeded.*,

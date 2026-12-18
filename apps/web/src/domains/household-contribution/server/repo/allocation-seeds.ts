@@ -30,6 +30,7 @@ import {
   ledgerParty,
   purchase,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 /**
  * Where a row's party came from. One boolean could not carry this once funder
@@ -91,6 +92,8 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
+  /** Expand `expenseIds` to every Expense sharing their Purchase (for `not_charged` coherence). */
+  expandPurchaseSiblings?: boolean;
   since?: string;
   asOf?: string;
   projectIds?: readonly ProjectId[];
@@ -104,7 +107,9 @@ const scopeCondition = (
   and(
     notDeleted(expense),
     scope.expenseIds
-      ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
+      ? scope.expandPurchaseSiblings
+        ? sql`(${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)}) OR ${expense.purchaseId} IN (SELECT DISTINCT target."purchaseId" FROM "Expense" target WHERE target.id = ANY(${uuidArrayParam(scope.expenseIds)}) AND target."purchaseId" IS NOT NULL))`
+        : sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
       : undefined,
     scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
@@ -127,6 +132,62 @@ export const expenseAllocationSeedsSql = (
   const settlementKinds = sql.raw(
     purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
   );
+  const roleFunder = sqlEnumConstant(
+    contributionRole,
+    contributionRole.enum.funder,
+  );
+  const roleBeneficiary = sqlEnumConstant(
+    contributionRole,
+    contributionRole.enum.beneficiary,
+  );
+  const txStatusVoid = sqlEnumConstant(
+    financialTransactionStatus,
+    financialTransactionStatus.enum.void,
+  );
+  const lifecycleCancelled = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    purchaseLifecycleDisposition.enum.cancelled,
+  );
+  const lifecycleActive = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    purchaseLifecycleDisposition.enum.active,
+  );
+  const econVendor = sqlEnumConstant(
+    expenseEconomicRoleSchema,
+    expenseEconomicRoleSchema.enum.vendor,
+  );
+  const lineDiscount = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.discount,
+  );
+  const partyMember = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.member,
+  );
+  const partyHousehold = sqlEnumConstant(
+    ledgerPartyKind,
+    ledgerPartyKind.enum.household,
+  );
+  const basisRecorded = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.recorded,
+  );
+  const basisDerivedPayment = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment,
+  );
+  const basisDerivedPurchaser = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser,
+  );
+  const basisAssumedHousehold = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.assumed_household,
+  );
+  const basisUnknown = sqlEnumConstant(
+    expenseBeneficiaryEvidence.shape.basis,
+    expenseBeneficiaryEvidence.shape.basis.enum.unknown,
+  );
   return sql`
     WITH scoped_expense AS (
       SELECT
@@ -141,7 +202,7 @@ export const expenseAllocationSeedsSql = (
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
       WHERE ${scopeCondition(scope, includeUnpriced)}
     ), roles(role) AS (
-      VALUES (${contributionRole.enum.beneficiary}::text), (${contributionRole.enum.funder}::text)
+      VALUES (${roleBeneficiary}::text), (${roleFunder}::text)
     ), purchase_settlement_activity AS MATERIALIZED (
       -- Any non-void settlement allocation on the Purchase (even on a soft-deleted
       -- account) counts as settlement activity and blocks not_charged and
@@ -152,7 +213,7 @@ export const expenseAllocationSeedsSql = (
         ON ft.id = fta."transactionId"
        AND ${notDeleted("ft")}
        AND ft.kind IN (${settlementKinds})
-       AND ft.status <> ${financialTransactionStatus.enum.void}
+       AND ft.status <> ${txStatusVoid}
       WHERE ${notDeleted("fta")}
         AND fta."purchaseId" IN (
           SELECT DISTINCT "purchaseId" FROM scoped_expense WHERE "purchaseId" IS NOT NULL
@@ -169,8 +230,8 @@ export const expenseAllocationSeedsSql = (
         AND ${notDeleted("p")}
         AND p."statedTotalMinor" = 0
         AND p."lifecycleDisposition" IN (
-          ${purchaseLifecycleDisposition.enum.cancelled},
-          ${purchaseLifecycleDisposition.enum.active}
+          ${lifecycleCancelled},
+          ${lifecycleActive}
         )
         AND NOT EXISTS (
           SELECT 1 FROM purchase_settlement_activity psa WHERE psa."purchaseId" = p.id
@@ -180,7 +241,7 @@ export const expenseAllocationSeedsSql = (
           SELECT 1 FROM ${expense} pe
           JOIN ${expenseAttribution} pa
             ON pa."expenseId" = pe.id
-           AND pa.role = ${contributionRole.enum.funder}
+           AND pa.role = ${roleFunder}
            AND ${notDeleted("pa")}
           WHERE pe."purchaseId" = p.id
             AND ${notDeleted("pe")}
@@ -208,14 +269,14 @@ export const expenseAllocationSeedsSql = (
       WHERE EXISTS (SELECT 1 FROM purchase_all_expenses pae WHERE pae."purchaseId" = cp.id)
         AND (
           (
-            cp."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled}
+            cp."lifecycleDisposition" = ${lifecycleCancelled}
             -- Mirrors hasCompleteCancellationOffsets (cancellation-offsets.ts).
             AND NOT EXISTS (
               SELECT 1 FROM purchase_all_expenses pae
               WHERE pae."purchaseId" = cp.id
                 AND (
                   pae.future
-                  OR pae."economicRole" <> ${expenseEconomicRoleSchema.enum.vendor}
+                  OR pae."economicRole" <> ${econVendor}
                   OR pae."costMinor" IS NULL
                   OR pae."bookingTransactionCode" IS NOT NULL
                 )
@@ -265,7 +326,7 @@ export const expenseAllocationSeedsSql = (
             )
           )
           OR (
-            cp."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active}
+            cp."lifecycleDisposition" = ${lifecycleActive}
             -- Genuinely $0-billed order (100% discount / fee forgiveness): all lines
             -- non-future, priced, unbooked vendor lines, Purchase-wide sum = 0, and
             -- every negative line is a discount (rejecting reimbursements, unlinked
@@ -276,7 +337,7 @@ export const expenseAllocationSeedsSql = (
                 AND (
                   pae.future
                   OR pae."costMinor" IS NULL
-                  OR pae."economicRole" <> ${expenseEconomicRoleSchema.enum.vendor}
+                  OR pae."economicRole" <> ${econVendor}
                   OR pae."bookingTransactionCode" IS NOT NULL
                 )
             )
@@ -289,7 +350,7 @@ export const expenseAllocationSeedsSql = (
               SELECT 1 FROM purchase_all_expenses pae
               WHERE pae."purchaseId" = cp.id
                 AND pae."costMinor" < 0
-                AND pae."lineKind" <> ${expenseLineKindSchema.enum.discount}
+                AND pae."lineKind" <> ${lineDiscount}
             )
           )
         )
@@ -308,7 +369,7 @@ export const expenseAllocationSeedsSql = (
         END AS "allocationKey",
         (a."ledgerPartyId" IS NOT NULL AND (p.id IS NULL OR p."deletedAt" IS NOT NULL)) AS "partyDeleted",
         a.weight::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.recorded}::text AS basis
+        ${basisRecorded}::text AS basis
       FROM scoped_expense e
       CROSS JOIN roles r
       JOIN ${expenseAttribution} a
@@ -334,14 +395,14 @@ export const expenseAllocationSeedsSql = (
         ON ft.id = fta."transactionId"
        AND ${notDeleted("ft")}
        AND ft.kind IN (${settlementKinds})
-       AND ft.status <> ${financialTransactionStatus.enum.void}
+       AND ft.status <> ${txStatusVoid}
       JOIN ${financialAccount} fa
         ON fa.id = ft."accountId" AND ${notDeleted("fa")}
       LEFT JOIN ${ledgerParty} account_owner
         ON account_owner.id = fa."ledgerPartyId" AND ${notDeleted(accountOwner)}
       CROSS JOIN LATERAL (VALUES
-        (${contributionRole.enum.funder}::text, ${paymentFundingPartySql(sql`fa`, sql`ft`)}),
-        (${contributionRole.enum.beneficiary}::text, account_owner.id)
+        (${roleFunder}::text, ${paymentFundingPartySql(sql`fa`, sql`ft`)}),
+        (${roleBeneficiary}::text, account_owner.id)
       ) party_source(role, owner_party_id)
       GROUP BY e."expenseId", party_source.role, party_source.owner_party_id
     ), payment_weight AS (
@@ -353,20 +414,20 @@ export const expenseAllocationSeedsSql = (
           THEN f.gross_cents ELSE f.inflow_cents END AS weight_cents
       FROM payment_party_flow f
     ), funder_weight AS (
-      SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${contributionRole.enum.funder}
+      SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${roleFunder}
     ), funder_derived AS (
       SELECT
         e."expenseId",
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.funder}::text AS role,
+        ${roleFunder}::text AS role,
         n.owner_party_id AS "ledgerPartyId",
         coalesce(p.shortcode, '~unowned-account') AS "allocationKey",
         false AS "partyDeleted",
         n.weight_cents AS weight,
         CASE WHEN n.owner_party_id IS NOT NULL
-          THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE 'unowned_account' END AS basis
+          THEN ${basisDerivedPayment} ELSE 'unowned_account' END AS basis
       FROM scoped_expense e
       JOIN funder_weight n ON n."expenseId" = e."expenseId"
       LEFT JOIN ${ledgerParty} p
@@ -375,7 +436,7 @@ export const expenseAllocationSeedsSql = (
         AND NOT EXISTS (
           SELECT 1 FROM ${expenseAttribution} a
           WHERE a."expenseId" = e."expenseId"
-            AND a.role = ${contributionRole.enum.funder}
+            AND a.role = ${roleFunder}
             AND ${notDeleted("a")}
         )
     ), beneficiary_payment_weight AS MATERIALIZED (
@@ -383,38 +444,38 @@ export const expenseAllocationSeedsSql = (
         bool_or(p.id IS NOT NULL) OVER (PARTITION BY n."expenseId") AS has_known_owner
       FROM payment_weight n
       LEFT JOIN ${ledgerParty} p ON p.id = n.owner_party_id AND ${notDeleted(nullableParty)}
-      WHERE n.role = ${contributionRole.enum.beneficiary} AND n.weight_cents > 0
+      WHERE n.role = ${roleBeneficiary} AND n.weight_cents > 0
     ), beneficiary_payment AS (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role, n.owner_party_id AS "ledgerPartyId",
+        ${roleBeneficiary}::text AS role, n.owner_party_id AS "ledgerPartyId",
         coalesce(n.party_shortcode, '~unattributed') AS "allocationKey",
         false AS "partyDeleted",
         n.weight_cents AS weight,
-        CASE WHEN n.live_owner_id IS NOT NULL THEN ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_payment} ELSE ${expenseBeneficiaryEvidence.shape.basis.enum.unknown} END AS basis
+        CASE WHEN n.live_owner_id IS NOT NULL THEN ${basisDerivedPayment} ELSE ${basisUnknown} END AS basis
       FROM scoped_expense e
       JOIN beneficiary_payment_weight n ON n."expenseId" = e."expenseId"
       WHERE n.has_known_owner
-        AND NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${contributionRole.enum.beneficiary})
+        AND NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
     ), purchaser_sources AS MATERIALIZED (
       ${purchasePurchasersSql(sql`${purchaseRowSql(sql`"Purchase"`)} FROM "Purchase"
         WHERE "Purchase".id IN (SELECT "purchaseId" FROM scoped_expense)
           AND ${notDeleted(purchase)}`)}
     ), beneficiary_purchaser AS (
       SELECT e."expenseId", e."expenseShortcode", e."projectId", e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
+        ${roleBeneficiary}::text AS role, purchaser_party.id AS "ledgerPartyId",
         purchaser_party.shortcode AS "allocationKey", false AS "partyDeleted", 1::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.derived_from_purchaser}::text AS basis
+        ${basisDerivedPurchaser}::text AS basis
       FROM scoped_expense e
       JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
       JOIN purchaser_sources purchaser_source ON purchaser_source.id = ${purchase.id}
       JOIN ${ledgerParty} purchaser_party
         ON purchaser_party.shortcode = purchaser_source.value AND ${notDeleted(purchaserParty)}
-      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${contributionRole.enum.beneficiary})
+      WHERE NOT EXISTS (SELECT 1 FROM explicit_attr a WHERE a."expenseId" = e."expenseId" AND a.role = ${roleBeneficiary})
         AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
     ), household_party AS (
       SELECT id, shortcode, "activeFrom" AS active_from
       FROM ${ledgerParty}
-      WHERE kind = ${ledgerPartyKind.enum.household} AND ${notDeleted("LedgerParty")}
+      WHERE kind = ${partyHousehold} AND ${notDeleted("LedgerParty")}
       ORDER BY shortcode
       LIMIT 1
     ), funder_not_charged AS (
@@ -423,7 +484,7 @@ export const expenseAllocationSeedsSql = (
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.funder}::text AS role,
+        ${roleFunder}::text AS role,
         NULL::uuid AS "ledgerPartyId",
         '~not-charged'::text AS "allocationKey",
         false AS "partyDeleted",
@@ -435,7 +496,7 @@ export const expenseAllocationSeedsSql = (
         AND NOT EXISTS (
           SELECT 1 FROM explicit_attr a
           WHERE a."expenseId" = e."expenseId"
-            AND a.role = ${contributionRole.enum.funder}
+            AND a.role = ${roleFunder}
         )
         AND NOT EXISTS (
           SELECT 1 FROM funder_derived f
@@ -451,7 +512,7 @@ export const expenseAllocationSeedsSql = (
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.funder}::text AS role,
+        ${roleFunder}::text AS role,
         purchaser_party.id AS "ledgerPartyId",
         purchaser_party.shortcode AS "allocationKey",
         false AS "partyDeleted",
@@ -464,14 +525,14 @@ export const expenseAllocationSeedsSql = (
       JOIN ${ledgerParty} purchaser_party
         ON purchaser_party.shortcode = purchaser_source.value
        AND ${notDeleted(purchaserParty)}
-       AND purchaser_party.kind = ${ledgerPartyKind.enum.member}
+       AND purchaser_party.kind = ${partyMember}
       WHERE NOT e.future
         AND h.active_from IS NOT NULL
         AND ${purchase.date} < h.active_from
         AND NOT EXISTS (
           SELECT 1 FROM explicit_attr a
           WHERE a."expenseId" = e."expenseId"
-            AND a.role = ${contributionRole.enum.funder}
+            AND a.role = ${roleFunder}
         )
         AND NOT EXISTS (
           SELECT 1 FROM purchase_settlement_activity psa
@@ -487,12 +548,12 @@ export const expenseAllocationSeedsSql = (
         e."expenseShortcode",
         e."projectId",
         e.cost_cents,
-        ${contributionRole.enum.beneficiary}::text AS role,
+        ${roleBeneficiary}::text AS role,
         h.id AS "ledgerPartyId",
         h.shortcode AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        ${expenseBeneficiaryEvidence.shape.basis.enum.assumed_household}::text AS basis
+        ${basisAssumedHousehold}::text AS basis
       FROM scoped_expense e
       LEFT JOIN ${purchase} ON ${purchase.id} = e."purchaseId" AND ${notDeleted(purchase)}
       CROSS JOIN household_party h
@@ -503,7 +564,7 @@ export const expenseAllocationSeedsSql = (
         AND NOT EXISTS (
           SELECT 1 FROM ${expenseAttribution} a
           WHERE a."expenseId" = e."expenseId"
-            AND a.role = ${contributionRole.enum.beneficiary}
+            AND a.role = ${roleBeneficiary}
             AND ${notDeleted("a")}
         )
         AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
@@ -519,8 +580,8 @@ export const expenseAllocationSeedsSql = (
         '~unattributed'::text AS "allocationKey",
         false AS "partyDeleted",
         1::bigint AS weight,
-        CASE WHEN r.role = ${contributionRole.enum.funder} AND e.future
-          THEN 'not_yet_paid' ELSE ${expenseBeneficiaryEvidence.shape.basis.enum.unknown} END AS basis
+        CASE WHEN r.role = ${roleFunder} AND e.future
+          THEN 'not_yet_paid' ELSE ${basisUnknown} END AS basis
       FROM scoped_expense e
       CROSS JOIN roles r
       WHERE NOT EXISTS (
@@ -530,12 +591,12 @@ export const expenseAllocationSeedsSql = (
             AND ${notDeleted("a")}
         )
         AND (
-          (r.role = ${contributionRole.enum.funder}
+          (r.role = ${roleFunder}
             AND NOT EXISTS (SELECT 1 FROM funder_derived f WHERE f."expenseId" = e."expenseId")
             AND NOT EXISTS (SELECT 1 FROM funder_not_charged f WHERE f."expenseId" = e."expenseId")
             AND NOT EXISTS (SELECT 1 FROM funder_solo_purchaser f WHERE f."expenseId" = e."expenseId"))
           OR
-          (r.role = ${contributionRole.enum.beneficiary}
+          (r.role = ${roleBeneficiary}
             AND NOT EXISTS (SELECT 1 FROM beneficiary_payment b WHERE b."expenseId" = e."expenseId")
             AND NOT EXISTS (SELECT 1 FROM beneficiary_purchaser b WHERE b."expenseId" = e."expenseId")
             AND NOT EXISTS (SELECT 1 FROM beneficiary_assumed b WHERE b."expenseId" = e."expenseId"))
