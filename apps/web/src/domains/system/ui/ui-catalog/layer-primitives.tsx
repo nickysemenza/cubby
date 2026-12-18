@@ -408,7 +408,7 @@ function TabsSpecimen() {
   const f = useFixture();
   return (
     <div className="space-y-4">
-      {(["default", "line"] as const).map((variant) => (
+      {(["default", "pill", "line"] as const).map((variant) => (
         <Demo key={variant} label={`variant="${variant}"`} stack>
           <Tabs defaultValue="all">
             <TabsList variant={variant}>
