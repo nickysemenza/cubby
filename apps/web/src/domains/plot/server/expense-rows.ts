@@ -29,6 +29,7 @@ import {
   buildExpensePlotFilters,
   expenseMetricSignCondition,
   expensePathSegmentConditionSql,
+  resolveExpenseCategoryScope,
 } from "./sources/expense";
 import { buildTimeSpine } from "./spine";
 
@@ -367,39 +368,49 @@ export async function executePlotExpenseRows(
   const hasOtherSegment = Boolean(otherSegment);
   const excludedKeyCount = otherSegment?.excludedKeys?.length ?? 0;
 
-  if (window.empty) {
-    return {
-      mode: input.mode,
+  const emptyRowsOutput = (): PlotExpenseRowsOutput => ({
+    mode: input.mode,
+    metric: input.metric,
+    dateFrom: window.dateFrom,
+    dateTo: window.dateTo,
+    page: input.page,
+    pageSize: input.pageSize,
+    totalRows: 0,
+    distinctExpenseCount: 0,
+    contributingRowCount: 0,
+    summary: {
+      allocatedNetCents: 0,
+      allocatedGrossCents: 0,
+      allocatedCreditsCents: 0,
+      metricTotalCents: input.metric === "expense.spending_count" ? null : 0,
+      receiptTotalCents: 0,
+      unpricedExpenseCount: 0,
+    },
+    explanation: explainExpenseContributionDrill({
       metric: input.metric,
-      dateFrom: window.dateFrom,
-      dateTo: window.dateTo,
-      page: input.page,
-      pageSize: input.pageSize,
-      totalRows: 0,
+      hasOtherSegment,
+      excludedKeyCount,
       distinctExpenseCount: 0,
       contributingRowCount: 0,
-      summary: {
-        allocatedNetCents: 0,
-        allocatedGrossCents: 0,
-        allocatedCreditsCents: 0,
-        metricTotalCents: input.metric === "expense.spending_count" ? null : 0,
-        receiptTotalCents: 0,
-        unpricedExpenseCount: 0,
-      },
-      explanation: explainExpenseContributionDrill({
-        metric: input.metric,
-        hasOtherSegment,
-        excludedKeyCount,
-        distinctExpenseCount: 0,
-        contributingRowCount: 0,
-        allocatedNetCents: 0,
-        receiptTotalCents: 0,
-      }),
-      rows: [],
-    };
+      allocatedNetCents: 0,
+      receiptTotalCents: 0,
+    }),
+    rows: [],
+  });
+
+  if (window.empty) {
+    return emptyRowsOutput();
   }
 
   const db = context.db;
+  const resolvedCategoryScope = await resolveExpenseCategoryScope(
+    db,
+    input.filters,
+  );
+  if (resolvedCategoryScope.kind === "empty") {
+    return emptyRowsOutput();
+  }
+
   const categoryParent = input.path?.some(
     (s) => s.dimension === "spendingCategory",
   )
@@ -408,7 +419,12 @@ export async function executePlotExpenseRows(
 
   const derivedRead = await prepareExpenseDerivedRead(
     db,
-    buildExpensePlotFilters(input.filters, window.dateFrom, window.dateTo),
+    buildExpensePlotFilters(
+      input.filters,
+      window.dateFrom,
+      window.dateTo,
+      resolvedCategoryScope,
+    ),
   );
   const scopeCond = derivedRead.scope
     ? expenseAllocationScopeConditionSql("allocation", derivedRead.scope)

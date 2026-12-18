@@ -544,4 +544,202 @@ describe("ExploreInspector UI", () => {
     });
     expect(rowInspectButtons).toHaveLength(2);
   });
+
+  it("displays partial and conflicting series details in the filter preview before application", () => {
+    const netSeries = makeSeries({
+      id: "s0:CAT-FOOD",
+      metric: "expense.spending_net",
+      label: "Food",
+      breakdownKey: "CAT-FOOD",
+      breakdownLabel: "Food",
+      path: [{ dimension: "spendingCategory", key: "CAT-FOOD", label: "Food" }],
+      values: [5000, 6000, 7000],
+      total: 18000,
+    });
+    const plotData = makePlotData([netSeries]);
+    const panel = makePanel("p1", "expense.spending_net", {
+      series: [
+        { seriesKey: "s0", metric: "expense.spending_net" },
+        { seriesKey: "s1", metric: "health.sleep_duration" },
+        {
+          seriesKey: "s2",
+          metric: "expense.spending_gross",
+          filters: { spendingCategory: "CAT-RENT" as never },
+        },
+      ],
+    });
+    const highlight: ExploreHighlight = {
+      sourcePanelId: "p1",
+      dimension: "spendingCategory",
+      key: "CAT-FOOD",
+      series: netSeries,
+      label: "Food",
+      bucketIndex: null,
+      bucket: null,
+      value: 18000,
+      dateBasis: "expense",
+    };
+
+    render(
+      <ExploreInspector
+        view="chart"
+        onViewChange={vi.fn()}
+        panels={[panel]}
+        activePanel={panel}
+        dataByPanelId={new Map([["p1", plotData]])}
+        dateFrom="2030-01-01"
+        dateTo="2030-03-31"
+        granularity="month"
+        presets={[]}
+        metricById={
+          new Map([
+            [
+              "expense.spending_net",
+              makeMetricDescriptor("expense.spending_net", "Net spend", {
+                shortLabel: "Net spend",
+              }),
+            ],
+            [
+              "health.sleep_duration",
+              makeMetricDescriptor("health.sleep_duration", "Sleep", {
+                shortLabel: "Sleep",
+              }),
+            ],
+            [
+              "expense.spending_gross",
+              makeMetricDescriptor("expense.spending_gross", "Gross spend", {
+                shortLabel: "Gross spend",
+              }),
+            ],
+          ])
+        }
+        highlight={highlight}
+        filterPreview={{
+          filter: {
+            id: "spendingCategory:CAT-FOOD",
+            filterKey: "spendingCategory",
+            value: "CAT-FOOD",
+            label: "Category: Food",
+          },
+          matchingPanelIds: ["p1"],
+          partialPanelIds: ["p1"],
+          conflictingPanelIds: ["p1"],
+          unaffectedPanelIds: [],
+          panelPreviews: [
+            {
+              panelId: "p1",
+              status: "partial",
+              appliedSeriesKeys: ["s0"],
+              unaffectedSeriesKeys: ["s1"],
+              conflictingSeriesKeys: ["s2"],
+              conflictReasons: [
+                'Cannot apply "Category: Food" to Gross spend because it conflicts with existing spendingCategory scope.',
+              ],
+            },
+          ],
+        }}
+        filters={[]}
+        onApplyHighlightFilter={vi.fn()}
+        onClearHighlight={vi.fn()}
+        onInspectHighlight={vi.fn()}
+        onSelectSeriesRow={vi.fn()}
+        onInspectTarget={vi.fn()}
+      />,
+    );
+
+    const filterBtn = screen.getByRole("button", { name: /Filter report/i });
+    expect((filterBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/1 partial; 1 conflicting/i)).toBeTruthy();
+    expect(
+      screen.getByText(/conflicts with existing spendingCategory scope/i),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Partial — unaffected series: Sleep/i),
+    ).toBeTruthy();
+  });
+
+  it("disables Filter report when candidate conflicts on every panel", () => {
+    const netSeries = makeSeries({
+      id: "s0:all",
+      metric: "expense.spending_net",
+      label: "Net spend",
+      values: [5000, 6000, 7000],
+      total: 18000,
+    });
+    const plotData = makePlotData([netSeries]);
+    const panel = makePanel("p1", "expense.spending_net");
+    const highlight: ExploreHighlight = {
+      sourcePanelId: "p1",
+      series: netSeries,
+      label: "Apr 2030",
+      bucketIndex: 0,
+      bucket: bucket("2030-04", "Apr 2030", "2030-04-01", "2030-04-30"),
+      value: 5000,
+      dateBasis: "expense",
+    };
+
+    render(
+      <ExploreInspector
+        view="chart"
+        onViewChange={vi.fn()}
+        panels={[panel]}
+        activePanel={panel}
+        dataByPanelId={new Map([["p1", plotData]])}
+        dateFrom="2030-01-01"
+        dateTo="2030-03-31"
+        granularity="month"
+        presets={[]}
+        metricById={
+          new Map([
+            [
+              "expense.spending_net",
+              makeMetricDescriptor("expense.spending_net", "Net spend"),
+            ],
+          ])
+        }
+        highlight={highlight}
+        filterPreview={{
+          filter: {
+            id: "date:expense:2030-04-01..2030-04-30",
+            label: "Apr 2030 (Expense date)",
+            dateSpan: {
+              from: "2030-04-01",
+              to: "2030-04-30",
+              basis: "expense",
+              label: "Apr 2030",
+            },
+          },
+          matchingPanelIds: [],
+          partialPanelIds: [],
+          conflictingPanelIds: ["p1"],
+          unaffectedPanelIds: [],
+          panelPreviews: [
+            {
+              panelId: "p1",
+              status: "conflict",
+              appliedSeriesKeys: [],
+              unaffectedSeriesKeys: [],
+              conflictingSeriesKeys: ["s0"],
+              conflictReasons: [
+                'Date filter "Apr 2030 (Expense date)" does not overlap the active date range (2030-01-01 to 2030-03-31).',
+              ],
+            },
+          ],
+        }}
+        filters={[]}
+        onApplyHighlightFilter={vi.fn()}
+        onClearHighlight={vi.fn()}
+        onInspectHighlight={vi.fn()}
+        onSelectSeriesRow={vi.fn()}
+        onInspectTarget={vi.fn()}
+      />,
+    );
+
+    const filterBtn = screen.getByRole("button", { name: /Filter report/i });
+    expect((filterBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/0 of 1 panel will filter/i)).toBeTruthy();
+    expect(
+      screen.getByText(/does not overlap the active date range/i),
+    ).toBeTruthy();
+  });
 });

@@ -9,6 +9,9 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 import { executePlotQuery } from "./engine";
 import { executePlotExpenseRows } from "./expense-rows";
 import { OTHER_BUCKET } from "./fold";
+import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
+import { readExpenseSparklineBuckets } from "./sources/expense";
+import { buildTimeSpine } from "./spine";
 
 describe("executePlotExpenseRows", () => {
   const ctx = withTestDb("mcp");
@@ -623,5 +626,379 @@ describe("executePlotExpenseRows", () => {
       "partial", // Mar unpriced
       "projected", // Apr has included future commitment
     ]);
+  });
+
+  it("intersects spendingCategoryParent and spendingCategory consistently across chart, pivot, sparklines, rows, and drills", async () => {
+    const context = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+
+    const [parentCat, otherRootCat, vendorA] = await Promise.all([
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Parent",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Disjoint Root",
+      }),
+      createRepoEntity(ctx, "vendor", {
+        name: "Synthetic Hierarchy Vendor",
+      }),
+    ]);
+
+    const [childA, childB] = await Promise.all([
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Child A",
+        parentId: parentCat.id,
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Child B",
+        parentId: parentCat.id,
+      }),
+    ]);
+
+    const grandchildA1 = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Synthetic Grandchild A1",
+      parentId: childA.id,
+    });
+
+    const purchaseA = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendorA.output.id,
+      date: "2031-03-10",
+      displayLabel: "Synthetic hierarchy purchase",
+    });
+
+    await Promise.all([
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic direct parent expense",
+        cost: 20,
+        date: "2031-03-05",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: parentCat.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic child A expense",
+        cost: 50,
+        date: "2031-03-10",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: childA.shortcode,
+        purchaseId: purchaseA.output.id,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic grandchild A1 expense",
+        cost: 30,
+        date: "2031-03-12",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: grandchildA1.shortcode,
+        purchaseId: purchaseA.output.id,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic child B expense",
+        cost: 40,
+        date: "2031-03-15",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: childB.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic disjoint root expense",
+        cost: 70,
+        date: "2031-03-18",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: otherRootCat.shortcode,
+        future: false,
+      }),
+    ]);
+
+    const dateFrom = "2031-03-01";
+    const dateTo = "2031-03-31";
+
+    // 1. Parent + direct child intersection: $50 (Child A) + $30 (Grandchild A1) = $80 (8000c).
+    // Excludes Direct Parent ($20), Child B ($40), and Disjoint Root ($70).
+    const childFilters = {
+      spendingCategoryParent: parentCat.shortcode,
+      spendingCategory: childA.shortcode,
+    };
+    const [childGroupedChart, childPivotChart, childRows] = await Promise.all([
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "s0",
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: childFilters,
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "s0",
+              metric: "expense.spending_net",
+              dimensions: ["spendingCategory", "vendor"],
+              filters: childFilters,
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        filters: childFilters,
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+    ]);
+
+    const childNamed = childGroupedChart.series.filter(
+      (s) => s.role === "named",
+    );
+    const childRollup = childGroupedChart.series.find(
+      (s) => s.role === "rollup",
+    )!;
+    expect(childNamed).toHaveLength(1);
+    expect(childNamed[0]!.breakdownKey).toBe(childA.shortcode);
+    expect(childNamed[0]!.total).toBe(8000);
+    expect(childRollup.total).toBe(8000);
+    expect(childNamed[0]!.drill?.filters).toContainEqual({
+      id: "spendingCategoryId",
+      value: [childA.shortcode],
+    });
+    expect(childRollup.drill?.filters).toContainEqual({
+      id: "spendingCategoryId",
+      value: [childA.shortcode],
+    });
+
+    const childPivotRollup = childPivotChart.series.find(
+      (s) => s.role === "rollup" && !s.path?.length,
+    )!;
+    expect(childPivotRollup.total).toBe(8000);
+    expect(childRows.summary.allocatedNetCents).toBe(8000);
+    expect(childRows.distinctExpenseCount).toBe(2);
+
+    // 2. Parent + grandchild intersection: $30 (Grandchild A1) rolls up into Child A bucket,
+    // and drill stays narrowed to Grandchild A1 rather than widening to Child A or Parent.
+    const grandchildFilters = {
+      spendingCategoryParent: parentCat.shortcode,
+      spendingCategory: grandchildA1.shortcode,
+    };
+    const [grandchildChart, grandchildRows] = await Promise.all([
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "s0",
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: grandchildFilters,
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        filters: grandchildFilters,
+        path: [{ dimension: "spendingCategory", key: childA.shortcode }],
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+    ]);
+
+    const grandchildNamed = grandchildChart.series.filter(
+      (s) => s.role === "named",
+    );
+    expect(grandchildNamed).toHaveLength(1);
+    expect(grandchildNamed[0]!.breakdownKey).toBe(childA.shortcode);
+    expect(grandchildNamed[0]!.total).toBe(3000);
+    expect(grandchildNamed[0]!.drill?.filters).toContainEqual({
+      id: "spendingCategoryId",
+      value: [grandchildA1.shortcode],
+    });
+    expect(grandchildRows.summary.allocatedNetCents).toBe(3000);
+    expect(grandchildRows.distinctExpenseCount).toBe(1);
+
+    // 3. Ancestor filter on a child parent breakdown keeps the narrower parent scope
+    // and preserves Direct Parent drill semantics.
+    const ancestorFilters = {
+      spendingCategoryParent: childA.shortcode,
+      spendingCategory: parentCat.shortcode,
+    };
+    const [ancestorChart, ancestorRows] = await Promise.all([
+      executePlotQuery(
+        context,
+        {
+          dateFrom,
+          dateTo,
+          granularity: "month",
+          compare: "none",
+          series: [
+            {
+              seriesKey: "s0",
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: ancestorFilters,
+            },
+          ],
+        },
+        { loadCoachingOverview: vi.fn() },
+      ),
+      executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom,
+        dateTo,
+        filters: ancestorFilters,
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+    ]);
+    const ancestorRollup = ancestorChart.series.find(
+      (s) => s.role === "rollup",
+    )!;
+    const directChildA = ancestorChart.series.find(
+      (s) => s.breakdownKey === DIRECT_PARENT_BUCKET,
+    )!;
+    expect(ancestorRollup.total).toBe(8000);
+    expect(directChildA.total).toBe(5000);
+    expect(directChildA.drill?.filters).toContainEqual({
+      id: "spendingCategoryId",
+      value: [childA.shortcode],
+    });
+    expect(directChildA.drill?.filters).toContainEqual({
+      id: "includeSubSpendingCategories",
+      value: false,
+    });
+    expect(ancestorRows.summary.allocatedNetCents).toBe(8000);
+
+    // 4. Disjoint parent + category intersection yields empty results and null drill.
+    const disjointFilters = {
+      spendingCategoryParent: parentCat.shortcode,
+      spendingCategory: otherRootCat.shortcode,
+    };
+    const [disjointChart, disjointRows, sparklineChild, sparklineDisjoint] =
+      await Promise.all([
+        executePlotQuery(
+          context,
+          {
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            compare: "none",
+            series: [
+              {
+                seriesKey: "s0",
+                metric: "expense.spending_net",
+                groupBy: "spendingCategory",
+                filters: disjointFilters,
+              },
+            ],
+          },
+          { loadCoachingOverview: vi.fn() },
+        ),
+        executePlotExpenseRows(context, {
+          metric: "expense.spending_net",
+          dateFrom,
+          dateTo,
+          filters: disjointFilters,
+          mode: "contributions",
+          page: 1,
+          pageSize: 50,
+          sortBy: "date",
+          sortDirection: "asc",
+        }).then((out) => plotExpenseRowsOutputSchema.parse(out)),
+        readExpenseSparklineBuckets(
+          {
+            operationContext: context,
+            requestId: "s0",
+            request: {
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: childFilters,
+            },
+            descriptor: {} as never,
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            spine: buildTimeSpine(dateFrom, dateTo, "month"),
+            compareRange: null,
+            compareSpine: null,
+          },
+          [childA.shortcode, childB.shortcode],
+        ),
+        readExpenseSparklineBuckets(
+          {
+            operationContext: context,
+            requestId: "s0",
+            request: {
+              metric: "expense.spending_net",
+              groupBy: "spendingCategory",
+              filters: disjointFilters,
+            },
+            descriptor: {} as never,
+            dateFrom,
+            dateTo,
+            granularity: "month",
+            spine: buildTimeSpine(dateFrom, dateTo, "month"),
+            compareRange: null,
+            compareSpine: null,
+          },
+          [childA.shortcode, otherRootCat.shortcode],
+        ),
+      ]);
+
+    expect(disjointChart.series.filter((s) => s.role === "named")).toEqual([]);
+    expect(disjointChart.series.find((s) => s.role === "rollup")?.total).toBe(
+      0,
+    );
+    expect(
+      disjointChart.series.find((s) => s.role === "rollup")?.drill,
+    ).toBeNull();
+    expect(disjointRows.distinctExpenseCount).toBe(0);
+    expect(disjointRows.summary.allocatedNetCents).toBe(0);
+    expect(disjointRows.rows).toEqual([]);
+    expect(sparklineChild).toEqual([
+      { key: childA.shortcode, day: "2031-03-01", value: 8000 },
+    ]);
+    expect(sparklineDisjoint).toEqual([]);
   });
 });

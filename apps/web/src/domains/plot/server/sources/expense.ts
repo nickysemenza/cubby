@@ -21,6 +21,7 @@ import {
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
+import { formatCount } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import {
   actualExpense,
@@ -37,6 +38,8 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
+import { constraintViolation } from "~/server/errors/app-error";
+import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 
 import {
   UNALLOCATED_TRADE_BUCKET,
@@ -46,6 +49,7 @@ import {
   type ExpensePlotMetricId,
 } from "../expense-drill";
 import {
+  MAX_EXPENSE_PIVOT_SQL_ROWS,
   materializeExpensePivotSeries,
   planExpensePivotTree,
   type ExpenseOtherCountLookup,
@@ -72,22 +76,92 @@ export type ExpensePlotFilterInput = Pick<
   | "includeFuture"
 >;
 
+export type ResolvedExpenseCategoryScope =
+  | { kind: "none" }
+  | {
+      kind: "category";
+      shortcode: string;
+      /**
+       * True when `spendingCategory` narrowed strictly inside `spendingCategoryParent`,
+       * false when `spendingCategoryParent` itself is the effective scope (or when only
+       * one category filter was supplied).
+       */
+      narrowedFromParent: boolean;
+    }
+  | { kind: "empty" };
+
+/**
+ * Resolve the hierarchical intersection of `spendingCategoryParent` and
+ * `spendingCategory` against the live `SpendingCategory` tree so chart, pivot,
+ * sparklines, drills, and rows share one exact scope.
+ */
+export async function resolveExpenseCategoryScope(
+  db: Database,
+  f: ExpensePlotFilterInput | undefined,
+): Promise<ResolvedExpenseCategoryScope> {
+  const parent = f?.spendingCategoryParent;
+  const child = f?.spendingCategory;
+  if (!parent && !child) {
+    return { kind: "none" };
+  }
+  if (parent && !child) {
+    return { kind: "category", shortcode: parent, narrowedFromParent: false };
+  }
+  if (!parent && child) {
+    return { kind: "category", shortcode: child, narrowedFromParent: false };
+  }
+  if (parent === child) {
+    return { kind: "category", shortcode: parent!, narrowedFromParent: false };
+  }
+
+  const [row] = await getDb(db)
+    .select({
+      childInParent: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${spendingCategory} c
+        WHERE c.shortcode = ${child!}
+          AND ${notDeleted("c")}
+          AND c.id IN ${requestedIdsSql("spendingCategory", [parent!], true)}
+      )`,
+      parentInChild: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${spendingCategory} p
+        WHERE p.shortcode = ${parent!}
+          AND ${notDeleted("p")}
+          AND p.id IN ${requestedIdsSql("spendingCategory", [child!], true)}
+      )`,
+    })
+    .from(sql`(SELECT 1) _category_scope`);
+
+  if (row?.childInParent) {
+    return { kind: "category", shortcode: child!, narrowedFromParent: true };
+  }
+  if (row?.parentInChild) {
+    return { kind: "category", shortcode: parent!, narrowedFromParent: false };
+  }
+  return { kind: "empty" };
+}
+
 export function buildExpensePlotFilters(
   f: ExpensePlotFilterInput | undefined,
   dateFrom: string,
   dateTo: string,
+  resolvedCategoryScope?: ResolvedExpenseCategoryScope,
 ): ExpenseFilters {
   const filters: ExpenseFilters = {
     dateFrom,
     dateTo,
     future: f?.includeFuture ? undefined : false,
   };
-  if (f?.spendingCategoryParent) {
-    filters.spendingCategoryId = f.spendingCategoryParent;
-    filters.includeSubSpendingCategories = true;
-  } else if (f?.spendingCategory) {
-    filters.spendingCategoryId = f.spendingCategory;
-    filters.includeSubSpendingCategories = true;
+  if (resolvedCategoryScope) {
+    if (resolvedCategoryScope.kind === "category") {
+      filters.spendingCategoryId = resolvedCategoryScope.shortcode;
+      filters.includeSubSpendingCategories = true;
+    }
+  } else {
+    const category = f?.spendingCategory ?? f?.spendingCategoryParent;
+    if (category) {
+      filters.spendingCategoryId = category;
+      filters.includeSubSpendingCategories = true;
+    }
   }
   if (f?.vendor) filters.vendorId = f.vendor;
   if (f?.project) {
@@ -454,7 +528,8 @@ function buildExpensePivotQuery(
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)
-    .groupBy(groupingSets);
+    .groupBy(groupingSets)
+    .limit(MAX_EXPENSE_PIVOT_SQL_ROWS + 1);
 }
 
 type RawPivotRow = {
@@ -533,122 +608,110 @@ async function queryExactOtherCounts(params: {
   } = params;
   if (specs.length === 0) return new Map();
 
-  const batchResult = await executeExpenseDerivedBatch(
+  const { rows } = await executeExpenseDerivedBatch(
     db,
     derivedRead,
-    (prepared) => {
-      const projections: Record<
-        string,
-        ReturnType<typeof buildOtherCountProjection>
-      > = {};
-      specs.forEach((spec, index) => {
-        projections[`o${index}`] = buildOtherCountProjection({
-          db,
-          prepared,
-          dimensions,
-          spec,
-          bucketExpr,
-          where: and(derivedRead.where, scopeCond),
-          categoryParent,
-        });
-      });
-      return projections;
-    },
+    (prepared) => ({
+      rows: buildBatchedOtherCountsQuery({
+        db,
+        prepared,
+        dimensions,
+        specs,
+        bucketExpr,
+        where: and(derivedRead.where, scopeCond),
+        categoryParent,
+      }),
+    }),
   );
 
   const lookup = new Map<string, ExpenseOtherCountResult>();
-  specs.forEach((spec, index) => {
-    const rows = batchResult[`o${index}`] ?? [];
-    const bucketCounts = Array<number>(spine.buckets.length).fill(0);
-    const bucketUnpricedCounts = Array<number>(spine.buckets.length).fill(0);
-    const bucketFutureCounts = Array<number>(spine.buckets.length).fill(0);
-    let totalCount = 0;
-    let grossCents = 0;
-    let creditsCents = 0;
-    let unpricedCount = 0;
+  for (const spec of specs) {
+    lookup.set(spec.otherId, {
+      totalCount: 0,
+      bucketCounts: Array<number>(spine.buckets.length).fill(0),
+      grossCents: 0,
+      creditsCents: 0,
+      unpricedCount: 0,
+      bucketUnpricedCounts: Array<number>(spine.buckets.length).fill(0),
+      bucketFutureCounts: Array<number>(spine.buckets.length).fill(0),
+    });
+  }
 
-    for (const row of rows) {
-      const cnt =
-        metric === "expense.spending_gross"
-          ? Number(row.grossCount)
-          : metric === "expense.spending_credits"
-            ? Number(row.creditsCount)
-            : Number(row.netCount);
-      if (row.bucketKey === null) {
-        totalCount = cnt;
-        grossCents = Number(row.grossCents);
-        creditsCents = Number(row.creditsCents);
-        unpricedCount = Number(row.unpricedCount);
-      } else {
-        const idx = spine.indexByKey.get(row.bucketKey);
-        if (idx !== undefined) {
-          bucketCounts[idx] = cnt;
-          bucketUnpricedCounts[idx] = Number(row.unpricedCount);
-          bucketFutureCounts[idx] = Number(row.futureCount);
-        }
+  for (const row of rows) {
+    const entry = lookup.get(row.otherId);
+    if (!entry) continue;
+    const cnt =
+      metric === "expense.spending_gross"
+        ? Number(row.grossCount)
+        : metric === "expense.spending_credits"
+          ? Number(row.creditsCount)
+          : Number(row.netCount);
+    if (row.bucketKey === null) {
+      entry.totalCount = cnt;
+      entry.grossCents = Number(row.grossCents);
+      entry.creditsCents = Number(row.creditsCents);
+      entry.unpricedCount = Number(row.unpricedCount);
+    } else {
+      const idx = spine.indexByKey.get(row.bucketKey);
+      if (idx !== undefined) {
+        entry.bucketCounts[idx] = cnt;
+        entry.bucketUnpricedCounts![idx] = Number(row.unpricedCount);
+        entry.bucketFutureCounts![idx] = Number(row.futureCount);
       }
     }
-
-    lookup.set(spec.otherId, {
-      totalCount,
-      bucketCounts,
-      grossCents,
-      creditsCents,
-      unpricedCount,
-      bucketUnpricedCounts,
-      bucketFutureCounts,
-    });
-  });
+  }
 
   return lookup;
 }
 
-function buildOtherCountProjection(params: {
+function buildBatchedOtherCountsQuery(params: {
   db: Database;
   prepared: ExpenseDerivedBatchRead;
   dimensions: readonly ExpensePlotDimension[];
-  spec: ExpenseOtherCountSpec;
+  specs: readonly ExpenseOtherCountSpec[];
   bucketExpr: SQL<string>;
   where: SQL | undefined;
   categoryParent?: string;
 }) {
-  const { db, prepared, dimensions, spec, bucketExpr, where, categoryParent } =
+  const { db, prepared, dimensions, specs, bucketExpr, where, categoryParent } =
     params;
-  const conditions: SQL[] = [];
-  for (const segment of spec.prefix) {
-    conditions.push(
-      expensePathSegmentConditionSql(segment, { categoryParent }),
-    );
-  }
-  conditions.push(
-    expensePathSegmentConditionSql(
-      {
-        dimension: spec.dimension,
-        key: OTHER_BUCKET,
-        excludedKeys: spec.excludedKeys,
-      },
-      { categoryParent },
-    ),
-  );
+  const specPayload = specs.map((spec) => ({
+    other_id: spec.otherId,
+    depth: spec.prefix.length,
+    p0: spec.prefix[0]?.key ?? null,
+    p1: spec.prefix[1]?.key ?? null,
+    excluded: [...spec.excludedKeys],
+  }));
 
   const src = pivotSourceSubquery(
     db,
     prepared,
     dimensions,
     bucketExpr,
-    and(where, ...conditions),
+    where,
     categoryParent,
   );
 
+  const specTable = sql`jsonb_to_recordset(${JSON.stringify(specPayload)}::jsonb) AS other_spec(other_id text, depth int, p0 text, p1 text, excluded text[])`;
+  const joinCond = sql`(
+    (other_spec.depth = 0 AND cardinality(other_spec.excluded) > 0 AND NOT (pivot_src."k0" = ANY(other_spec.excluded)))
+    OR (other_spec.depth = 1 AND pivot_src."k0" = other_spec.p0 AND cardinality(other_spec.excluded) > 0 AND NOT (pivot_src."k1" = ANY(other_spec.excluded)))
+    OR (other_spec.depth = 2 AND pivot_src."k0" = other_spec.p0 AND pivot_src."k1" = other_spec.p1 AND cardinality(other_spec.excluded) > 0 AND NOT (pivot_src."k2" = ANY(other_spec.excluded)))
+  )`;
+
   return getDb(db)
     .select({
+      otherId: sql<string>`other_spec.other_id`,
       bucketKey: sql<
         string | null
       >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`,
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)
-    .groupBy(sql`GROUPING SETS ((pivot_src."bucketKey"), ())`);
+    .innerJoin(specTable, joinCond)
+    .groupBy(
+      sql`GROUPING SETS ((other_spec.other_id, pivot_src."bucketKey"), (other_spec.other_id))`,
+    );
 }
 
 function groupedExpenseSparklineQuery(
@@ -708,9 +771,21 @@ export async function readExpenseSparklineBuckets(
   keys: readonly string[],
 ) {
   const { db } = ctx.operationContext;
+  const resolvedCategoryScope = await resolveExpenseCategoryScope(
+    db,
+    ctx.request.filters,
+  );
+  if (resolvedCategoryScope.kind === "empty") {
+    return [];
+  }
   const prepared = await prepareExpenseDerivedRead(
     db,
-    buildExpensePlotFilters(ctx.request.filters, ctx.dateFrom, ctx.dateTo),
+    buildExpensePlotFilters(
+      ctx.request.filters,
+      ctx.dateFrom,
+      ctx.dateTo,
+      resolvedCategoryScope,
+    ),
   );
   const { where, scope } = prepared;
   const scopeCond = scope
@@ -806,9 +881,38 @@ export async function runExpensePlotSource(
     : undefined;
   const bucketExpr = expensePlotBucketExpr(ctx.granularity);
 
+  const resolvedCategoryScope = await resolveExpenseCategoryScope(
+    db,
+    ctx.request.filters,
+  );
+  if (resolvedCategoryScope.kind === "empty") {
+    const plan = planExpensePivotTree({
+      dimensions,
+      metric,
+      topN: ctx.request.topN ?? 7,
+      spine: ctx.spine,
+      compareSpine: ctx.compareSpine,
+      currentRows: [],
+      previousRows: ctx.compareRange && ctx.compareSpine ? [] : null,
+    });
+    return {
+      series: materializeExpensePivotSeries({
+        plan,
+        ctx,
+        resolvedCategoryScope,
+      }),
+      warnings: [],
+    };
+  }
+
   const currentDerived = await prepareExpenseDerivedRead(
     db,
-    buildExpensePlotFilters(ctx.request.filters, ctx.dateFrom, ctx.dateTo),
+    buildExpensePlotFilters(
+      ctx.request.filters,
+      ctx.dateFrom,
+      ctx.dateTo,
+      resolvedCategoryScope,
+    ),
   );
   const currentScopeCond = currentDerived.scope
     ? expenseAllocationScopeConditionSql("allocation", currentDerived.scope)
@@ -822,6 +926,7 @@ export async function runExpensePlotSource(
             ctx.request.filters,
             ctx.compareRange.dateFrom,
             ctx.compareRange.dateTo,
+            resolvedCategoryScope,
           ),
         )
       : null;
@@ -875,6 +980,15 @@ export async function runExpensePlotSource(
     currentRows = toPivotAggRows(batch.current);
   }
 
+  if (
+    currentRows.length > MAX_EXPENSE_PIVOT_SQL_ROWS ||
+    (previousRows !== null && previousRows.length > MAX_EXPENSE_PIVOT_SQL_ROWS)
+  ) {
+    constraintViolation(
+      `This expense pivot returned more than ${formatCount(MAX_EXPENSE_PIVOT_SQL_ROWS)} aggregated rows. Narrow the date range, add a filter, use fewer breakdown dimensions, or choose a coarser interval.`,
+    );
+  }
+
   const plan = planExpensePivotTree({
     dimensions,
     metric,
@@ -922,6 +1036,7 @@ export async function runExpensePlotSource(
       otherCounts,
       compareOtherCounts,
       emojis: emojiMap,
+      resolvedCategoryScope,
     }),
     warnings: [],
   };

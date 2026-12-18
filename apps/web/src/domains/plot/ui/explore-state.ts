@@ -515,23 +515,137 @@ export function evaluatePanelFilters(
   };
 }
 
+export interface HighlightFilterPreviewContext {
+  filters?: readonly ExploreReportFilter[];
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export interface HighlightFilterPanelPreview {
+  panelId: string;
+  status: "applied" | "partial" | "conflict" | "unaffected";
+  /** Series keys in this panel that the candidate filter will narrow. */
+  appliedSeriesKeys: string[];
+  /** Series keys in this panel that do not support this filter. */
+  unaffectedSeriesKeys: string[];
+  /** Series keys in this panel that conflict with the candidate filter. */
+  conflictingSeriesKeys: string[];
+  /** Human-readable conflict reason(s) for this panel, if any. */
+  conflictReasons: string[];
+}
+
 export interface HighlightFilterPreview {
   filter: ExploreReportFilter | null;
   matchingPanelIds: string[];
   partialPanelIds?: string[];
   conflictingPanelIds?: string[];
   unaffectedPanelIds: string[];
+  /** Per-panel preview breakdown against active dates and filters. */
+  panelPreviews?: HighlightFilterPanelPreview[];
+  /** True when the candidate filter is already in the active report filters. */
+  alreadyApplied?: boolean;
   reason?: string;
+}
+
+function evaluateCandidateAcrossPanels(
+  candidate: ExploreReportFilter,
+  panels: readonly ExplorePanelState[],
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  context?: HighlightFilterPreviewContext,
+): HighlightFilterPreview {
+  const existingFilters = context?.filters ?? [];
+  const dateFrom = context?.dateFrom ?? "2000-01-01";
+  const dateTo = context?.dateTo ?? "2099-12-31";
+  const alreadyApplied = existingFilters.some((f) => f.id === candidate.id);
+  const evalFilters = alreadyApplied
+    ? existingFilters
+    : [...existingFilters, candidate];
+
+  const matchingPanelIds: string[] = [];
+  const partialPanelIds: string[] = [];
+  const conflictingPanelIds: string[] = [];
+  const unaffectedPanelIds: string[] = [];
+  const panelPreviews: HighlightFilterPanelPreview[] = [];
+
+  for (const panel of panels) {
+    const res = evaluatePanelFilters(
+      panel,
+      evalFilters,
+      dateFrom,
+      dateTo,
+      metricById,
+    );
+    const candidateApplied = res.appliedFilters.some(
+      (f) => f.id === candidate.id,
+    );
+    const candidatePartial = res.partiallyAppliedFilters.some(
+      (f) => f.id === candidate.id,
+    );
+    const candidateConflicts = res.conflicts.filter(
+      (c) => c.filter.id === candidate.id,
+    );
+    const appliedSeriesKeys = res.seriesStatus
+      .filter((s) => s.appliedFilterIds.includes(candidate.id))
+      .map((s) => s.seriesKey);
+    const unaffectedSeriesKeys = res.seriesStatus
+      .filter((s) => s.unaffectedFilterIds.includes(candidate.id))
+      .map((s) => s.seriesKey);
+    const conflictingSeriesKeys = res.seriesStatus
+      .filter((s) => s.conflictingFilterIds.includes(candidate.id))
+      .map((s) => s.seriesKey);
+    const conflictReasons = candidateConflicts.map((c) => c.reason);
+
+    if (candidateConflicts.length > 0) {
+      conflictingPanelIds.push(panel.id);
+    }
+    if (candidateApplied) {
+      matchingPanelIds.push(panel.id);
+      if (candidatePartial) {
+        partialPanelIds.push(panel.id);
+      }
+    } else if (candidateConflicts.length === 0) {
+      unaffectedPanelIds.push(panel.id);
+    }
+
+    const status: HighlightFilterPanelPreview["status"] = candidateApplied
+      ? candidatePartial || candidateConflicts.length > 0
+        ? "partial"
+        : "applied"
+      : candidateConflicts.length > 0
+        ? "conflict"
+        : "unaffected";
+
+    panelPreviews.push({
+      panelId: panel.id,
+      status,
+      appliedSeriesKeys,
+      unaffectedSeriesKeys,
+      conflictingSeriesKeys,
+      conflictReasons,
+    });
+  }
+
+  return {
+    filter: candidate,
+    matchingPanelIds,
+    partialPanelIds,
+    conflictingPanelIds,
+    unaffectedPanelIds,
+    panelPreviews,
+    alreadyApplied,
+  };
 }
 
 /**
  * Preview what "Filter report" will do for the currently highlighted selection,
- * including which panels can follow and which will remain unfiltered.
+ * evaluating the candidate against the active date window and report filters so
+ * partial matches and conflicts are surfaced before application.
  */
 export function previewHighlightAsFilter(
   highlight: ExploreHighlight | null,
   panels: readonly ExplorePanelState[],
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
+  context?: HighlightFilterPreviewContext,
 ): HighlightFilterPreview {
   if (!highlight) {
     return {
@@ -542,11 +656,13 @@ export function previewHighlightAsFilter(
     };
   }
 
+  const isDirectParentGroup = highlight.key === "__direct_parent__";
   const isNonFilterableGroup =
     highlight.series.role === "other" ||
     highlight.series.role === "unresolved" ||
     highlight.key === "__other__" ||
-    highlight.key === "__unknown__";
+    highlight.key === "__unknown__" ||
+    isDirectParentGroup;
 
   const sourceMetric = metricById.get(highlight.series.metric);
 
@@ -563,37 +679,12 @@ export function previewHighlightAsFilter(
         value: highlight.key,
         label: `${EXPLORE_GROUP_BY_LABELS[highlight.dimension]}: ${highlight.label}`,
       };
-      const matchingPanelIds: string[] = [];
-      const partialPanelIds: string[] = [];
-      const conflictingPanelIds: string[] = [];
-      const unaffectedPanelIds: string[] = [];
-      for (const panel of panels) {
-        const res = evaluatePanelFilters(
-          panel,
-          [candidate],
-          "2000-01-01",
-          "2099-12-31",
-          metricById,
-        );
-        if (res.conflicts.length > 0) {
-          conflictingPanelIds.push(panel.id);
-        }
-        if (res.appliedFilters.length > 0) {
-          matchingPanelIds.push(panel.id);
-          if (res.partiallyAppliedFilters.length > 0) {
-            partialPanelIds.push(panel.id);
-          }
-        } else {
-          unaffectedPanelIds.push(panel.id);
-        }
-      }
-      return {
-        filter: candidate,
-        matchingPanelIds,
-        partialPanelIds,
-        conflictingPanelIds,
-        unaffectedPanelIds,
-      };
+      return evaluateCandidateAcrossPanels(
+        candidate,
+        panels,
+        metricById,
+        context,
+      );
     }
   }
 
@@ -610,36 +701,23 @@ export function previewHighlightAsFilter(
         label: highlight.bucket.label,
       },
     };
-    const matchingPanelIds: string[] = [];
-    const unaffectedPanelIds: string[] = [];
-    for (const panel of panels) {
-      const res = evaluatePanelFilters(
-        panel,
-        [candidate],
-        "2000-01-01",
-        "2099-12-31",
-        metricById,
-      );
-      if (res.appliedFilters.length > 0) {
-        matchingPanelIds.push(panel.id);
-      } else {
-        unaffectedPanelIds.push(panel.id);
-      }
-    }
-    return {
-      filter: candidate,
-      matchingPanelIds,
-      unaffectedPanelIds,
-    };
+    return evaluateCandidateAcrossPanels(
+      candidate,
+      panels,
+      metricById,
+      context,
+    );
   }
 
   return {
     filter: null,
     matchingPanelIds: [],
     unaffectedPanelIds: panels.map((p) => p.id),
-    reason: isNonFilterableGroup
-      ? "Other and Unknown groups cannot be applied as a report filter."
-      : "This selection cannot filter other panels directly.",
+    reason: isDirectParentGroup
+      ? "Direct-parent groups cannot be applied as a report filter."
+      : isNonFilterableGroup
+        ? "Other and Unknown groups cannot be applied as a report filter."
+        : "This selection cannot filter other panels directly.",
   };
 }
 

@@ -206,6 +206,127 @@ export function resolveHighlightSampleText(
   return `${formatCount(wholeCount)} ${noun}`;
 }
 
+function buildFilterPreviewDetailLines(opts: {
+  filterPreview: HighlightFilterPreview;
+  panels: readonly ExplorePanelState[];
+  presets: readonly PlotPreset[];
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+}): string[] {
+  const { filterPreview, panels, presets, metricById } = opts;
+  if (!filterPreview.filter || !filterPreview.panelPreviews) return [];
+  const lines: string[] = [];
+  for (const panelPreview of filterPreview.panelPreviews) {
+    if (
+      panelPreview.status !== "partial" &&
+      panelPreview.status !== "conflict"
+    ) {
+      continue;
+    }
+    const panel = panels.find((p) => p.id === panelPreview.panelId);
+    const prefix =
+      panels.length > 1 && panel
+        ? `${panelDisplayTitle(panel, presets, metricById)}: `
+        : "";
+    const seriesLabel = (seriesKey: string): string => {
+      if (!panel) return seriesKey;
+      const idx = panel.series.findIndex(
+        (s, i) => (s.seriesKey ?? `s${i}`) === seriesKey,
+      );
+      const req = idx >= 0 ? panel.series[idx] : undefined;
+      return req
+        ? (metricById.get(req.metric)?.shortLabel ?? req.metric)
+        : seriesKey;
+    };
+    for (const reason of panelPreview.conflictReasons) {
+      lines.push(`${prefix}${reason}`);
+    }
+    if (
+      panelPreview.conflictingSeriesKeys.length > 0 &&
+      panelPreview.conflictReasons.length === 0
+    ) {
+      lines.push(
+        `${prefix}Conflicts on: ${panelPreview.conflictingSeriesKeys.map(seriesLabel).join(", ")}.`,
+      );
+    }
+    if (panelPreview.unaffectedSeriesKeys.length > 0) {
+      lines.push(
+        `${prefix}Partial — unaffected series: ${panelPreview.unaffectedSeriesKeys.map(seriesLabel).join(", ")}.`,
+      );
+    }
+  }
+  return lines;
+}
+
+function FilterPreviewNotice({
+  filterPreview,
+  panels,
+  presets,
+  metricById,
+}: {
+  filterPreview: HighlightFilterPreview;
+  panels: readonly ExplorePanelState[];
+  presets: readonly PlotPreset[];
+  metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
+}) {
+  if (!filterPreview.filter) return null;
+  const partialCount = filterPreview.partialPanelIds?.length ?? 0;
+  const conflictCount = filterPreview.conflictingPanelIds?.length ?? 0;
+  const unaffectedCount = filterPreview.unaffectedPanelIds.length;
+  if (
+    unaffectedCount === 0 &&
+    partialCount === 0 &&
+    conflictCount === 0 &&
+    !filterPreview.alreadyApplied
+  ) {
+    return null;
+  }
+  const detailLines = buildFilterPreviewDetailLines({
+    filterPreview,
+    panels,
+    presets,
+    metricById,
+  });
+
+  return (
+    <div className="mt-1.5 space-y-0.5 text-2xs">
+      <p className="text-muted-foreground">
+        {filterPreview.alreadyApplied ? (
+          <>
+            Preview:{" "}
+            <span className="font-medium text-foreground">
+              {filterPreview.filter.label}
+            </span>{" "}
+            is already active.
+          </>
+        ) : (
+          <>
+            Preview: {filterPreview.matchingPanelIds.length} of {panels.length}{" "}
+            {panels.length === 1 ? "panel" : "panels"} will filter by{" "}
+            <span className="font-medium text-foreground">
+              {filterPreview.filter.label}
+            </span>
+            {partialCount > 0 ? `; ${partialCount} partial` : ""}
+            {conflictCount > 0 ? `; ${conflictCount} conflicting` : ""}
+            {unaffectedCount > 0
+              ? `; ${unaffectedCount} will remain unfiltered`
+              : ""}
+            .
+          </>
+        )}
+      </p>
+      {detailLines.length > 0 ? (
+        <output className="block space-y-0.5 text-warning-ink">
+          {detailLines.map((line) => (
+            <span key={line} className="block">
+              {line}
+            </span>
+          ))}
+        </output>
+      ) : null}
+    </div>
+  );
+}
+
 export interface ExploreInspectorProps {
   view: ExploreInspectorView;
   onViewChange: (view: ExploreInspectorView) => void;
@@ -291,6 +412,12 @@ export function ExploreInspector({
           highlight.series.unit,
         )
       : null;
+
+  const canApplyPreviewFilter = Boolean(
+    filterPreview.filter &&
+    filterPreview.matchingPanelIds.length > 0 &&
+    !filterPreview.alreadyApplied,
+  );
 
   return (
     <section
@@ -433,11 +560,16 @@ export function ExploreInspector({
                   type="button"
                   size="xs"
                   variant="default"
+                  disabled={!canApplyPreviewFilter}
                   onClick={onApplyHighlightFilter}
                   className="gap-1"
                 >
                   <FilterIcon className="size-3" aria-hidden="true" />
-                  <span>Filter report</span>
+                  <span>
+                    {filterPreview.alreadyApplied
+                      ? "Filter applied"
+                      : "Filter report"}
+                  </span>
                   {panels.length > 1 ? (
                     <span className="font-mono text-2xs tabular-nums opacity-90">
                       ({filterPreview.matchingPanelIds.length}/{panels.length})
@@ -478,19 +610,12 @@ export function ExploreInspector({
               </Button>
             </Row>
           </div>
-          {filterPreview.filter &&
-          filterPreview.unaffectedPanelIds.length > 0 ? (
-            <p className="mt-1.5 text-2xs text-muted-foreground">
-              Preview: {filterPreview.matchingPanelIds.length} of{" "}
-              {panels.length} {panels.length === 1 ? "panel" : "panels"} will
-              filter by{" "}
-              <span className="font-medium text-foreground">
-                {filterPreview.filter.label}
-              </span>
-              ; {filterPreview.unaffectedPanelIds.length} will remain
-              unfiltered.
-            </p>
-          ) : null}
+          <FilterPreviewNotice
+            filterPreview={filterPreview}
+            panels={panels}
+            presets={presets}
+            metricById={metricById}
+          />
         </section>
       ) : null}
 
