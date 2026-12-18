@@ -438,6 +438,7 @@ function summarizeObservationForModel(
     // Keep the existing evidence first. A follow only needs the reference.
     // Reserve the largest possible omission count and never clip a label.
     const links: JsonValue[] = [];
+    const visibleOrders: JsonValue[] = [];
     let remaining =
       PAGE_PREVIEW_BYTES -
       bytes({ ...candidate, links, omittedLinks: full.links.length });
@@ -449,13 +450,28 @@ function summarizeObservationForModel(
         kind,
         ...(precedingText ? { precedingText } : {}),
       };
-      const size = bytes(link) + (links.length ? 1 : 0);
+      // Keep each printed order with its verified reference. Never attribute
+      // an order by label or leave a pointer to a link outside this preview.
+      const rows =
+        obs.visibleOrders?.filter((row) => row.linkRef === ref) ?? [];
+      let size = bytes(link) + (links.length ? 1 : 0);
+      if (rows.length) {
+        size += visibleOrders.length
+          ? bytes(rows) - 1 // replace the brackets with a comma
+          : bytes({ visibleOrders: rows }) - 1;
+      }
       if (size > remaining) break;
       links.push(link);
+      visibleOrders.push(...rows);
       remaining -= size;
     }
     const omittedLinks = full.links.length - links.length;
-    return { ...candidate, links, ...(omittedLinks ? { omittedLinks } : {}) };
+    return {
+      ...candidate,
+      links,
+      ...(visibleOrders.length ? { visibleOrders } : {}),
+      ...(omittedLinks ? { omittedLinks } : {}),
+    };
   }
   return {
     pageRef,

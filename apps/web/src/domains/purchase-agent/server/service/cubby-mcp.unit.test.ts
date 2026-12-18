@@ -1458,6 +1458,10 @@ it("retains verified links and disambiguating context in compact browser preview
         href: secondDetailsUrl,
       },
     ],
+    visibleOrders: [
+      { orderId: "SYN-1001", linkRef: "l1" },
+      { orderId: "SYN-1003", linkRef: "l3" },
+    ],
     tables: [],
     identifiers: {},
     challenge: { detected: false },
@@ -1523,11 +1527,16 @@ it("retains verified links and disambiguating context in compact browser preview
     8000,
   );
   const preview = JSON.parse(block.text) as {
+    visibleOrders?: Array<{ orderId: string; linkRef: string }>;
     pageRef: string;
     truncated: boolean;
     images: Array<{ ref: string; stagedMediaKey: string | null }>;
     links: Array<{ ref: string; label: string; precedingText?: string }>;
   };
+  expect(preview.visibleOrders).toEqual([
+    { orderId: "SYN-1001", linkRef: "l1" },
+    { orderId: "SYN-1003", linkRef: "l3" },
+  ]);
   expect(preview).toMatchObject({
     pageRef: "p1",
     truncated: true,

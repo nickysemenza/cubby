@@ -71,7 +71,13 @@ it.each(["challenge", "refusal", "complete", "full"])(
             finalUrl: url,
             origin: new URL(url).origin,
             title: "Listing " + visited.length,
-            kind: "product",
+            kind: mode === "complete" ? "order_list" : "product",
+            ...(mode === "complete" && {
+              visibleOrders: [
+                { orderId: "SYN-FIRST", linkRef: "l0" },
+                { orderId: "SYN-LAST", linkRef: "l39" },
+              ],
+            }),
             links:
               mode === "complete"
                 ? Array.from({ length: 40 }, (_, index) => ({
@@ -165,6 +171,8 @@ it.each(["challenge", "refusal", "complete", "full"])(
       );
       expect(transcript.includes("View receipt")).toBe(mode === "complete");
       expect(transcript.includes("omittedLinks")).toBe(mode === "complete");
+      expect(transcript.includes("SYN-FIRST")).toBe(mode === "complete");
+      expect(transcript).not.toContain("SYN-LAST");
       expect(transcript).not.toContain("/long-link-");
       expect(transcript).toContain("Listing 1");
       expect(transcript).not.toContain("Synthetic".repeat(200));
