@@ -555,6 +555,20 @@ added an unfiltered read. An earlier control failed because the fixture
 rejected a valid first filtered read. The paired trial predates the
 filteredOrderNumbers response field. Hosted latency remains unmeasured.
 
+J1 · A new order can land ahead of a saved cursor. In the PostgreSQL
+fixture, adding order 27 invalidates the continuation after order 25.
+A fresh scan includes the new order. Pass `nextSelection` unchanged to
+keep the account revision and any order filter through both cursors.
+The revision covers the ordered purchase list, printed numbers and dates.
+Nested evidence has its own page revision. Run progress counts consecutive
+orders loaded with all evidence fragments. Filtered reads do not advance it.
+
+In a separate synthetic replay using GPT-6.3 Astra, Pi returned all three
+receipt paths in order. It kept the revision through an evidence cursor
+and a purchase cursor in 12.90 seconds, with three model turns and no
+navigation. This leaves source verification, hosted replay after eviction
+and large-account latency open.
+
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact
 commit and guidance on comparing printed variants, Luna reused both

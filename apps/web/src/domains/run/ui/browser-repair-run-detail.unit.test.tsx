@@ -19,6 +19,7 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
         })}
         browserState={fromPartial({
           stage: "completed",
+          savedOrders: { loaded: 25, total: 27 },
           visitedPages: [],
           latestProposal: {
             status: "findings_only",
@@ -39,6 +40,7 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
       />
     </QueryClientProvider>,
   );
+  expect(screen.getByText(/25\/27 saved orders loaded/)).toBeTruthy();
   expect(screen.getByText("Suggestions only")).toBeTruthy();
   expect(screen.getByText(/This investigation made no changes/)).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();

@@ -35,6 +35,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 
+import { BrowserInvestigationDoc, recordAccountPage } from "./browser-tools";
 import type { McpToolDefinition, RunServices } from "./environment";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import {
@@ -834,6 +835,25 @@ export function cubbyMcpExtension(
                 },
               ],
             };
+          }
+          if (
+            !result.isError &&
+            tool.name === PURCHASE_REPAIR_READ_TOOL &&
+            args.action === PURCHASE_REPAIR_CONTEXT_ACTION
+          ) {
+            const page = purchaseRepairContextMcpResult.safeParse(
+              response.structuredContent,
+            );
+            if (page.success && page.data.vendorAccount?.accountRevision) {
+              const selection = repairContextRequest.parse(args.input ?? {});
+              await api.commit(async (tx) => {
+                const doc = await tx.doc(
+                  BrowserInvestigationDoc,
+                  api.conversationId,
+                );
+                recordAccountPage(doc, page.data, selection);
+              }, context);
+            }
           }
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as

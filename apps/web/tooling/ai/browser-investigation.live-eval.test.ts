@@ -238,6 +238,7 @@ it.runIf(subscription)(
         "bd102e72db35b85cdec80b12086313a1aae87d63bcab87b6f23aeb5ad1d6a0dd",
       offset: 1,
     };
+    const accountRevision = "b".repeat(64);
     const first = "PUR-2345";
     const origin = "https://paper.example";
     const paths = ["/docs/85", "/docs/34", "/docs/26"];
@@ -261,12 +262,21 @@ it.runIf(subscription)(
           purchase: null,
           product: null,
           ...(part === 0 ? { nextEvidence: cursor } : {}),
+          ...(!last && {
+            nextSelection:
+              part === 0
+                ? { accountRevision, evidenceCursor: cursor }
+                : { accountRevision, afterPurchase: first },
+          }),
           vendorAccount: {
             shortcode: "VAC-TEST1",
             vendorName: "Synthetic paper supplier",
             vendorWebsite: origin,
             savedOrderUrls: [origin + paths[part]],
             knownOrderIds: [id],
+            accountRevision,
+            totalPurchases: 2,
+            purchaseOffset: last ? 1 : 0,
             nextAfterPurchase: last ? null : first,
             remainingPurchases: last ? 0 : 1,
             catalogCandidates: [],
@@ -301,8 +311,8 @@ it.runIf(subscription)(
     );
     expect(reads).toEqual([
       {},
-      { evidenceCursor: cursor },
-      { afterPurchase: first },
+      { accountRevision, evidenceCursor: cursor },
+      { accountRevision, afterPurchase: first },
     ]);
     expect(requests).toEqual([]);
     expect(JSON.parse(body)).toEqual({

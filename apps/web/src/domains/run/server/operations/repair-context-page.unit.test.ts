@@ -83,7 +83,7 @@ describe("repair evidence continuation", () => {
     }));
     const order = {
       id: crypto.randomUUID(),
-      shortcode: "PUR-1234",
+      shortcode: "PUR-6789",
       vendorShortcode: null,
       vendorAccountShortcode: null,
       vendorName: "Synthetic",
@@ -188,7 +188,12 @@ describe("repair evidence continuation", () => {
         filteredOrderNumbers: ["SYN-1234"],
       },
     };
-    const partial = await repairContextPage(filtered);
+    const partial = await repairContextPage(filtered, undefined, "PUR-2345");
+    expect(partial.nextSelection).toEqual({
+      orderNumbers: ["SYN-1234"],
+      afterPurchase: "PUR-2345",
+      evidenceCursor: partial.nextEvidence,
+    });
     expect(partial.vendorAccount?.filteredOrderNumbers).toEqual(["SYN-1234"]);
     expect(partial.nextEvidence).toBeDefined();
     await expect(
@@ -208,6 +213,7 @@ describe("repair evidence continuation", () => {
       page = await repairContextPage(input, page.nextEvidence);
     }
     expect(page.nextEvidence).toBeUndefined();
+    expect(page.nextSelection).toEqual({ afterPurchase: order.shortcode });
     expect(destinations).toEqual(input.vendorAccount.savedOrderUrls);
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);

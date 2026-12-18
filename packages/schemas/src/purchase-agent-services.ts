@@ -486,6 +486,9 @@ const purchaseRepairContextResult = z.object({
       savedOrderUrls: z.array(z.string()),
       knownOrderIds: z.array(z.string()),
       filteredOrderNumbers: historyOrderNumbers.optional(),
+      totalPurchases: z.int().nonnegative().optional(),
+      purchaseOffset: z.int().nonnegative().optional(),
+      accountRevision: z.hash("sha256").optional(),
       nextAfterPurchase: z.string().nullable().optional(),
       remainingPurchases: z.int().nonnegative().optional(),
       focusOrderIds: z.array(z.string()).optional(),
@@ -527,7 +530,7 @@ const repairEvidenceCursor = z.object({
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
-  "For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. Keep the same filter across cursors. While nextEvidence exists, repeat with evidenceCursor set to it. Combine by shortcode and append identifiers, items and events. Then pass vendorAccount.nextAfterPurchase as afterPurchase until null. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
+  "For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. For each continuation, replace the selection with nextSelection until absent. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
 export const repairContextSelection = z.strictObject({
   orderNumbers: historyOrderNumbers
     .optional()
@@ -535,6 +538,7 @@ export const repairContextSelection = z.strictObject({
       "Vendor Account only. Match one history page’s printed order numbers within the Run window. Keep this filter for all cursors. Omit it for the full account scan. No match does not prove absence.",
     ),
   afterPurchase: purchaseShortcode.optional(),
+  accountRevision: z.hash("sha256").optional(),
   evidenceCursor: repairEvidenceCursor.optional(),
 });
 export const repairContextRequest = repairContextSelection.extend({
@@ -549,6 +553,7 @@ export const purchaseRepairContextMcpResult =
       })
       .optional(),
     nextEvidence: repairEvidenceCursor.optional(),
+    nextSelection: repairContextSelection.optional(),
     purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
     vendorAccount: repairVendorAccount
       .omit({ id: true })

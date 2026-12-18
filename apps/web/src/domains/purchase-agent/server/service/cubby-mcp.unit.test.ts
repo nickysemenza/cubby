@@ -1266,3 +1266,63 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
     expect(grouped?.length).toBeLessThanOrEqual(flat?.length ?? 0);
   },
 );
+
+it("tracks a Code Mode account read once without exposing private progress state", async () => {
+  const revision = "a".repeat(64);
+  const page = {
+    targetKind: "vendor_account",
+    mode: "repair",
+    purchase: null,
+    product: null,
+    initialUrl: null,
+    hasConnectedBrowser: true,
+    allowedOrigins: [],
+    vendorAccount: {
+      shortcode: "VAC-TEST1",
+      vendorName: "Synthetic",
+      vendorWebsite: null,
+      accountRevision: revision,
+      totalPurchases: 0,
+      purchaseOffset: 0,
+      savedOrderUrls: [],
+      knownOrderIds: [],
+      purchases: [],
+      catalogCandidates: [],
+    },
+  };
+  const tool = cubbyMcpExtension(
+    purchaseAgentToolCatalog("purchase_repair"),
+    async () => ({ content: [], structuredContent: page }),
+    async () => "host",
+    "current-run",
+    true,
+  ).tools?.[0];
+  if (!tool) throw Error("Missing repair context tool");
+  const doc = {};
+  const api = fromPartial<ToolExecutionApi>({
+    taskId: "account-step",
+    getTask: async () => fromPartial({ owner: "script" }),
+    snapshot: async () =>
+      fromPartial({ deadline: Date.now() + 10000, stopped: "" }),
+    commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
+      write({ doc: async () => doc }),
+    ),
+  });
+  for (let i = 0; i < 2; i++) {
+    const result = await tool.execute(
+      { action: "repair_context", input: {} },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(result.structuredOutput).toEqual(page);
+  }
+  expect(doc).toEqual({
+    accountScan: {
+      revision,
+      total: 0,
+      loaded: 0,
+      evidence: null,
+      afterPurchase: null,
+    },
+  });
+});

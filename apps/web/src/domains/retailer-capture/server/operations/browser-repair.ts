@@ -63,6 +63,7 @@ import {
   searchRepairProductCandidatesInput,
   verifyStagedImageInput,
   type PurchaseRepairContextResult,
+  type repairContextSelection,
   type searchRepairProductCandidatesResult,
   type verifyStagedImageResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -1453,17 +1454,18 @@ async function loadProductRepairContextBranch(
 }
 
 const ACCOUNT_CONTEXT_PAGE_SIZE = 25;
+type AccountSelection = z.infer<typeof repairContextSelection>;
 
 async function loadVendorAccountContextPurchases(
   db: Database,
   member: CaptureMember,
   vendorAccountId: VendorAccountId,
   vendorId: VendorId,
+  selection: AccountSelection,
   focusPurchaseShortcodes?: readonly string[],
-  afterPurchase?: string,
   reconciliation?: AccountReconciliationRequest,
-  orderNumbers?: readonly string[],
 ) {
+  const { afterPurchase, orderNumbers } = selection;
   const q = repositoryQueries(db);
   const cols = {
     id: purchase.id,
@@ -1485,32 +1487,74 @@ async function loadVendorAccountContextPurchases(
   const focused = focusPurchaseShortcodes?.length
     ? inArray(purchase.shortcode, focusPurchaseShortcodes)
     : sql`false::boolean`;
-  // A member may correct a purchase date between reads. Seek by immutable
-  // creation time and shortcode, preserving database timestamp precision.
-  const [anchor] = afterPurchase
-    ? await q
-        .select({ created: sql<string>`${purchase.createdAt}::text` })
-        .from(purchase)
-        .where(and(scope, eq(purchase.shortcode, afterPurchase)))
-        .limit(1)
-    : [];
-  if (afterPurchase && !anchor)
+  // Rank and fingerprint only the authorized headers, in the same statement
+  // as the page. Nested evidence keeps its own per-page revision.
+  const ranked = q.$with("ranked_orders").as(
+    q
+      .select({
+        id: purchase.id,
+        shortcode: purchase.shortcode,
+        orderId: purchase.orderId,
+        date: purchase.date,
+        position:
+          sql<number>`(row_number() over (order by ${focused} desc, ${purchase.createdAt} desc, ${purchase.shortcode} desc))::int`.as(
+            "position",
+          ),
+      })
+      .from(purchase)
+      .where(scope),
+  );
+  const summary = q.$with("order_scope").as(
+    q
+      .select({
+        total: sql<number>`count(*)::int`.as("total"),
+        anchor:
+          sql<number>`coalesce(max(${ranked.position}) filter (where ${ranked.shortcode} = ${afterPurchase ?? null}),0)`.as(
+            "anchor",
+          ),
+        digest: sql<string>`encode(sha256(convert_to(string_agg(
+        json_build_array(${ranked.shortcode},${ranked.orderId},${ranked.date})::text, ',' order by ${ranked.position}
+      ),'UTF8')),'hex')`.as("digest"),
+      })
+      .from(ranked),
+  );
+  const rows = await q
+    .with(ranked, summary)
+    .select({
+      ...cols,
+      total: summary.total,
+      anchor: summary.anchor,
+      digest: summary.digest,
+    })
+    .from(ranked)
+    .crossJoin(summary)
+    .innerJoin(purchase, eq(purchase.id, ranked.id))
+    .where(sql`${ranked.position} > ${summary.anchor}`)
+    .orderBy(asc(ranked.position))
+    .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
+  const first = rows[0];
+  const accountRevision = await sha256Hex(
+    JSON.stringify([
+      vendorAccountId,
+      reconciliation,
+      orderNumbers,
+      first?.digest,
+    ]),
+  );
+  if (
+    (afterPurchase && !first?.anchor) ||
+    (selection.accountRevision && selection.accountRevision !== accountRevision)
+  )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "The account page changed. Restart from the first page.",
     );
-  const after =
-    anchor && afterPurchase
-      ? sql`(${focused},${purchase.createdAt},${purchase.shortcode}) <
-     (${focusPurchaseShortcodes?.includes(afterPurchase) ?? false}::boolean,${anchor.created},${afterPurchase})`
-      : undefined;
-  const rows = await q
-    .select({ ...cols, remaining: sql<number>`(count(*) OVER ())::int` })
-    .from(purchase)
-    .where(and(scope, after))
-    .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
-    .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
-  return rows;
+  return {
+    rows,
+    accountRevision,
+    totalPurchases: first?.total ?? 0,
+    purchaseOffset: first?.anchor ?? 0,
+  };
 }
 
 async function loadAccountRepairContextBranch(
@@ -1521,13 +1565,13 @@ async function loadAccountRepairContextBranch(
   >["member"],
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
-  afterPurchase?: string,
-  orderNumbers?: readonly string[],
+  selection: AccountSelection = {},
 ): Promise<PurchaseRepairContextResult> {
   const q = repositoryQueries(db);
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
-  const [[vendorRow], accountPage] = await Promise.all([
+  const { orderNumbers } = selection;
+  const [[vendorRow], { rows: accountPage, ...progress }] = await Promise.all([
     q
       .select({
         shortcode: vendor.shortcode,
@@ -1543,10 +1587,9 @@ async function loadAccountRepairContextBranch(
       member,
       vendorAccountId,
       vendorId,
+      selection,
       input.focusPurchaseShortcodes,
-      afterPurchase,
       input.reconciliation,
-      orderNumbers,
     ),
   ]);
   const { byPurchase: locatorByPurchase, destinations } =
@@ -1578,7 +1621,10 @@ async function loadAccountRepairContextBranch(
       locatorDetailUrl: locatorUrl,
     };
   });
-  const index = accountIndex(headers, accountPage[0]?.remaining ?? 0);
+  const index = accountIndex(
+    headers,
+    progress.totalPurchases - progress.purchaseOffset,
+  );
   const purchaseIds = index.purchases.map((row) => row.id);
   const included = new Set(purchaseIds);
   const savedOrderUrls = [
@@ -1628,6 +1674,7 @@ async function loadAccountRepairContextBranch(
       vendorName: vendorRow?.name ?? input.vendorName,
       vendorWebsite,
       savedOrderUrls,
+      ...progress,
       knownOrderIds: index.knownOrderIds,
       ...(orderNumbers && { filteredOrderNumbers: [...orderNumbers] }),
       nextAfterPurchase: index.nextAfterPurchase,
@@ -1655,8 +1702,7 @@ async function loadAccountRepairContextBranch(
 export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
-  afterPurchase?: string,
-  orderNumbers?: readonly string[],
+  selection: AccountSelection = {},
 ): Promise<PurchaseRepairContextResult> {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded) {
@@ -1666,7 +1712,12 @@ export async function loadPurchaseRepairContext(
     );
   }
   const { input, member } = loaded;
-  if ((afterPurchase || orderNumbers) && input.targetKind !== "vendor_account")
+  if (
+    (selection.afterPurchase ||
+      selection.orderNumbers ||
+      selection.accountRevision) &&
+    input.targetKind !== "vendor_account"
+  )
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "Only Vendor Account investigations have purchase pages.",
@@ -1692,8 +1743,7 @@ export async function loadPurchaseRepairContext(
       member,
       verifiedInitialUrl,
       hasConnectedBrowser,
-      afterPurchase,
-      orderNumbers,
+      selection,
     );
   }
 

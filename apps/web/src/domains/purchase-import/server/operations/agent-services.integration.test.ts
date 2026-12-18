@@ -2089,6 +2089,68 @@ describe("non-agent host service authority", () => {
     150000,
   );
 
+  it("restarts account scans when an earlier order would be skipped", async () => {
+    const { vendor, account, start } = await paperAccount();
+    const add = (i: number) =>
+      insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)),
+        date: "2026-10-01",
+        orderId: "BOOK-" + i,
+      });
+    for (let i = 0; i < 26; i++) await add(i);
+    const { runId, invoke } = await start();
+    const page = (input: Record<string, string> = {}) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { runId, ...input },
+      });
+    const result = z.object({
+      vendorAccount: z.object({
+        accountRevision: z.hash("sha256"),
+        totalPurchases: z.number(),
+        purchaseOffset: z.number(),
+        nextAfterPurchase: z.string().nullable(),
+        knownOrderIds: z.array(z.string()),
+      }),
+    });
+    const initial = await page();
+    const first = result.parse(initial.structuredContent).vendorAccount;
+    expect(first).toMatchObject({ totalPurchases: 26, purchaseOffset: 0 });
+    const { nextSelection: next } = z
+      .object({
+        nextSelection: z.strictObject({
+          afterPurchase: z.string(),
+          accountRevision: z.hash("sha256"),
+        }),
+      })
+      .parse(initial.structuredContent);
+    expect(next).toEqual({
+      afterPurchase: first.nextAfterPurchase,
+      accountRevision: first.accountRevision,
+    });
+    const end = await page(next);
+    expect(end.structuredContent).not.toHaveProperty("nextSelection");
+    const last = result.parse(end.structuredContent).vendorAccount;
+    expect(last).toMatchObject({
+      totalPurchases: 26,
+      purchaseOffset: 25,
+      knownOrderIds: ["BOOK-0"],
+      nextAfterPurchase: null,
+    });
+    await add(26);
+    const stale = await page(next);
+    expect(stale.isError).toBe(true);
+    expect(JSON.stringify(stale.content)).toContain(
+      "Restart from the first page",
+    );
+    const fresh = result.parse((await page()).structuredContent).vendorAccount;
+    expect(fresh.accountRevision).not.toBe(first.accountRevision);
+    expect(fresh.knownOrderIds[0]).toBe("BOOK-26");
+    expect(fresh.totalPurchases).toBe(27);
+  });
+
   it("keeps each order's alternate destinations on its own account page", async () => {
     const { party, vendor, account, start } = await paperAccount();
     const urls = new Map<string, string[]>();

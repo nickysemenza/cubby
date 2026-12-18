@@ -21,6 +21,8 @@ import {
   BrowserInvestigationDoc,
   initialInspectionHook,
   projectBrowserLiveState,
+  recordAccountPage,
+  type BrowserInvestigationDocState,
 } from "./browser-tools";
 
 const context = BACKGROUND_CONTEXT;
@@ -450,3 +452,51 @@ it.each(["approved", "rejected", "expired"] as const)(
     }
   },
 );
+
+it("counts a continuous prefix of saved evidence across retries and lookups", () => {
+  const doc = fromPartial<BrowserInvestigationDocState>({
+    pageOrder: [],
+    pages: {},
+  });
+  const revision = "a".repeat(64);
+  const cursor = { revision: "b".repeat(64), offset: 3 };
+  const first = fromPartial<Parameters<typeof recordAccountPage>[1]>({
+    vendorAccount: {
+      accountRevision: revision,
+      purchaseOffset: 0,
+      totalPurchases: 3,
+      purchases: [{}, {}],
+      nextAfterPurchase: "PUR-2345",
+    },
+  });
+  const last = fromPartial<Parameters<typeof recordAccountPage>[1]>({
+    vendorAccount: {
+      accountRevision: revision,
+      purchaseOffset: 2,
+      totalPurchases: 3,
+      purchases: [{}],
+      nextAfterPurchase: null,
+    },
+  });
+  const progress = () => projectBrowserLiveState(doc)?.savedOrders;
+  const next = { afterPurchase: "PUR-2345", accountRevision: revision };
+  recordAccountPage(doc, last, next);
+  expect(progress()).toBeUndefined();
+  recordAccountPage(doc, { ...first, nextEvidence: cursor });
+  recordAccountPage(doc, last, next);
+  recordAccountPage(doc, first, { evidenceCursor: { ...cursor, offset: 4 } });
+  expect(progress()).toEqual({ loaded: 0, total: 3 });
+  recordAccountPage(doc, first, { evidenceCursor: cursor });
+  recordAccountPage(doc, first, { evidenceCursor: cursor });
+  recordAccountPage(doc, last, { orderNumbers: ["SYN-1"] });
+  expect(progress()).toEqual({ loaded: 2, total: 3 });
+  recordAccountPage(doc, last, next);
+  recordAccountPage(doc, first);
+  expect(progress()).toEqual({ loaded: 3, total: 3 });
+  expect(JSON.stringify(projectBrowserLiveState(doc))).not.toContain(revision);
+  recordAccountPage(doc, {
+    ...first,
+    vendorAccount: { ...first.vendorAccount!, accountRevision: "c".repeat(64) },
+  });
+  expect(progress()).toEqual({ loaded: 2, total: 3 });
+});
