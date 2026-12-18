@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Client } from "pg";
@@ -245,4 +254,79 @@ it("refuses a non-positive or non-finite timeoutMs before touching the database"
     ).rejects.toThrow(/timeoutMs must be a positive finite number/);
   }
   expect(state.writes).toEqual([]);
+});
+
+it("loads without transitive generated-file imports so db:migrate runs before codegen", () => {
+  const migratePath = fileURLToPath(
+    new URL("./db-migrate.ts", import.meta.url),
+  );
+  const repoRoot = resolve(dirname(migratePath), "../../../..");
+  const schemasRoot = join(repoRoot, "packages/schemas");
+  const schemasPkg = z
+    .object({ exports: z.record(z.string(), z.string()) })
+    .parse(JSON.parse(readFileSync(join(schemasRoot, "package.json"), "utf8")));
+
+  const resolveExport = (subpath: string): string | null => {
+    const exact = schemasPkg.exports[subpath];
+    if (exact) return join(schemasRoot, exact);
+    for (const [pattern, target] of Object.entries(schemasPkg.exports)) {
+      const star = pattern.indexOf("*");
+      if (star === -1) continue;
+      const prefix = pattern.slice(0, star);
+      const suffix = pattern.slice(star + 1);
+      if (subpath.startsWith(prefix) && subpath.endsWith(suffix)) {
+        const matched = subpath.slice(
+          prefix.length,
+          subpath.length - suffix.length,
+        );
+        return join(schemasRoot, target.replace("*", matched));
+      }
+    }
+    return null;
+  };
+
+  const resolveLocal = (fromFile: string, specifier: string): string | null => {
+    if (specifier.startsWith("@cubby/schemas/")) {
+      return resolveExport(`./${specifier.slice("@cubby/schemas/".length)}`);
+    }
+    if (!specifier.startsWith(".")) return null;
+    const base = resolve(dirname(fromFile), specifier);
+    for (const candidate of [base, `${base}.ts`, join(base, "index.ts")]) {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  const seen = new Set<string>();
+  const stack: Array<{ file: string; chain: string[] }> = [
+    { file: migratePath, chain: [migratePath] },
+  ];
+  const generatedChains: string[] = [];
+  const importPattern = /(?:from|import)\s+["']([^"']+)["']/gu;
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || seen.has(current.file)) continue;
+    seen.add(current.file);
+    if (
+      current.file.includes("/generated/") ||
+      current.file.endsWith(".gen.ts")
+    ) {
+      generatedChains.push(current.chain.join(" -> "));
+      continue;
+    }
+    const source = readFileSync(current.file, "utf8");
+    for (const match of source.matchAll(importPattern)) {
+      const specifier = match[1];
+      if (!specifier) continue;
+      const target = resolveLocal(current.file, specifier);
+      if (target) {
+        stack.push({ file: target, chain: [...current.chain, target] });
+      }
+    }
+  }
+
+  expect(generatedChains).toEqual([]);
 });

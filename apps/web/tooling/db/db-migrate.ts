@@ -10,7 +10,7 @@ import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
-import { contributionRole } from "@cubby/schemas/ledger-party";
+import { contributionRole } from "@cubby/schemas/ledger-party-fields";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
