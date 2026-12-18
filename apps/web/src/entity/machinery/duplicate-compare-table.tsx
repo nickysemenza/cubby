@@ -474,16 +474,7 @@ export function DuplicateCompareTable({
   const entity = sameCompareEntity(item);
   if (!entity) return null;
 
-  const seen = new Set<string>([
-    `${item.primaryRef.entity}:${item.primaryRef.id}`,
-  ]);
-  const allComparisons: NeedsYouEntityRef[] = [];
-  for (const ref of comparedRefs(item)) {
-    const key = `${ref.entity}:${ref.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    allComparisons.push(ref);
-  }
+  const allComparisons = comparedRefs(item);
   const shownComparisons = showAllCandidates
     ? allComparisons
     : allComparisons.slice(0, INITIAL_COMPARED);

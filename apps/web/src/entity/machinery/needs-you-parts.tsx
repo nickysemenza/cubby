@@ -25,13 +25,26 @@ const SHOWN_CANDIDATES = 3;
 
 /**
  * The records a duplicate or conflict card compares its primary record with:
- * its single `secondaryRef`, or its `candidateRefs` when it has several.
- * Other kinds compare nothing.
+ * its single `secondaryRef`, or its `candidateRefs` when it has several,
+ * deduplicated and excluding the primary record itself. Other kinds compare
+ * nothing.
  */
 export function comparedRefs(item: NeedsYouQuestionWire): NeedsYouEntityRef[] {
   if (item.kind !== "duplicate_or_conflict") return [];
-  if (item.secondaryRef) return [item.secondaryRef];
-  return item.candidateRefs ?? [];
+  const raw = item.secondaryRef
+    ? [item.secondaryRef]
+    : (item.candidateRefs ?? []);
+  const seen = new Set<string>([
+    `${item.primaryRef.entity}:${item.primaryRef.id}`,
+  ]);
+  const unique: NeedsYouEntityRef[] = [];
+  for (const ref of raw) {
+    const key = `${ref.entity}:${ref.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(ref);
+  }
+  return unique;
 }
 
 /** `vs` and up to three compared-record pills, then `+N more` unless expanded. */
