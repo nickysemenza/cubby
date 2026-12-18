@@ -88,7 +88,7 @@ describe("shipment.count vendor multiple-merchants grouping and timing parity", 
       costType: "materials",
       date: "2026-04-02",
       purchaseId: purchaseDeletedVendor.id,
-      cost: 500,
+      cost: 500n,
     });
     await getDb(ctx.db)
       .update(vendor)
