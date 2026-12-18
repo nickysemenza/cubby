@@ -774,7 +774,7 @@ const rereadSchema = z.toJSONSchema(
       .max(200)
       .optional()
       .describe(
-        "An exact visible heading to start the text at, useful on truncated pages. Missing or repeated headings return the usual view.",
+        "An exact visible heading to start text and links at when earlier content fills the page budget. Missing or repeated headings return the usual view.",
       ),
     reason: z
       .string()

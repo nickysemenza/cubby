@@ -270,3 +270,25 @@ Pi resets context between Emails. A checksum alone cannot restore text lost in t
 In two synthetic Luna trials the ambiguity case needed three resolutions and zero additional reads. Earlier it needed three resolutions and six reads. First input grew from 23,003 to 23,397 tokens. Settlement took 16.57 and 17.58 seconds compared with 24.23 seconds earlier. The unresolved category matched for every original. Reason wording varied.
 
 The parcel trial took 39.76 seconds with prefetch enabled. With indexed orders excluded it took 38.30 seconds, then 17.32 seconds on repeat. All three matched exactly. The middle trial lost tool diagnostics. The repeat captured four calls without errors. Host load varied. These measurements support fewer model calls on ambiguous batches, with no demonstrated parcel speedup.
+
+### Picking links on unfamiliar pages · J2
+
+Six synthetic tasks asked Luna to return the observed URL or abstain. The
+fixtures covered a French purchase menu, a Japanese invoice, an order
+detail, a delivery slip below 65 catalog entries, a scripted receipt link
+and two invoices with different numbers. The delivery slip case supplied
+the same heading to both readers.
+
+| Chrome reader                     | Correct choices | Input tokens | Batch time |
+| --------------------------------- | --------------: | -----------: | ---------: |
+| `2e9ca16be9`                      |             2/6 |        1,256 |     2.20 s |
+| Visible links and heading rereads |             6/6 |          330 |     2.04 s |
+
+The earlier reader missed the two multilingual links and returned the
+catalog again on reread. It also offered the scripted receipt, which Luna
+selected. The new reader withheld it and Luna abstained. Both readers
+passed the order and two-invoice controls.
+
+Each batch used one real GPT-6 Luna request with the links produced by
+Chromium. This measures link choice only. One batch per version leaves
+latency, full Pi navigation and live account proof open.

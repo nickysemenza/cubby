@@ -77,6 +77,14 @@ through `/api/capture/commands/next` and reports to
 per Run, including any observation attached at launch.
 Each can include up to 24,000 characters of text, 40 links and 12 images,
 along with parsed tables. An incomplete page can yield incomplete evidence.
+When a page is crowded, Pi can reread from an exact visible heading to
+bring later text and links into view. A missing or repeated heading keeps
+the original view. Capture reserves room for menus and pagination. Pi
+chooses which visible link to follow from its label and destination. A
+product-shaped path alone cannot establish a listing. Capture looks for
+an explicit Product URL in the page's structured markup. Pi can also
+read the destination to gather product evidence.
+
 Commands have no general click, typing, form submission or arbitrary script
 action. Sign-in and challenges require the member.
 

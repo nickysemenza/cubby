@@ -33,6 +33,41 @@ test("a Run can revisit a visible section beyond the text limit without widening
   expect(await read(".*")).toBe(original);
 });
 
+test("rereading a heading can reach links beyond the initial page budget", async ({
+  page,
+}) => {
+  const grid = Array.from(
+    { length: 65 },
+    (_, i) => `<a href="/grid/${i}">Entry ${i}</a>`,
+  ).join("");
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><h1>Overview</h1>${grid}
+      <h2>Archives</h2>
+      <a data-private href="/dossier/27">Private</a>
+      <a href="/dossier/28" inert>Inactive</a>
+      <a href="/dossier/29">Dossier 29</a>
+      <h3>Repeated</h3><h3>Repeated</h3></main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/index");
+  const links = async (sectionHint: string) =>
+    (
+      await page.evaluate(compactPageBundle, {
+        text: 90,
+        recipeHtml: 0,
+        mode: "evidence" as const,
+        sectionHint,
+        jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+      })
+    ).links.map((link) => link.text);
+  const original = await links("");
+  expect(original).not.toContain("Dossier 29");
+  expect(await links("Archives")).toEqual(["Dossier 29"]);
+  expect(await links("Repeated")).toEqual(original);
+});
+
 test("short order details are ready while sparse histories and busy pages wait", async ({
   page,
 }) => {
@@ -318,6 +353,47 @@ test("a large menu cannot crowd out another landmark or a page continuation", as
   expect(links?.length).toBeLessThanOrEqual(20);
 });
 
+test("a printed order cannot restore a scripted link after navigation checks", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const url = "https://books.example.com/orders";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      url,
+      `<title>Order history</title><main>
+      <h1>Order history</h1><p>Orders placed</p>
+      <article>Order #SYN-1001 <a href="/orders/SYN-1001">View order details</a></article>
+      <article>Order #SYN-1002 <a href="/orders/SYN-1002" onclick="return false">View order details</a></article>
+    </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "books.example.com",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing history");
+    expect(result.observation.links.map((link) => link.href)).toEqual([
+      url + "/SYN-1001",
+    ]);
+    expect(result.observation.visibleOrders).toEqual([
+      { orderId: "SYN-1001", linkRef: "l1" },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -328,11 +404,22 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
     });
     const offers = Array.from(
       { length: 55 },
-      (_, i) => `<a href="/products/${i}">Book ${i}</a>`,
+      (_, i) =>
+        `<span itemscope itemtype="https://schema.org/Product"><a itemprop="url" href="/rayon/${i}">Book ${i}</a></span>`,
     ).join(" ");
     await harness.serve(
       url,
-      `<main><h1>Reading room</h1>${offers}</main>
+      `<meta charset="utf-8"><main><h1>Reading room</h1>
+      <a href="/products/42">Purchases for 42</a>
+      <a href="/dossier/42">Pièces justificatives</a>
+      <a href="/mon/AbCdEfGh1234567890AbCdEfGh">Private</a>
+      <a href="/mon/retrait" onclick="return false">Retrait</a>
+      ${offers}
+      <a href="/mon/espace">Mes documents</a>
+      <a href="/mon/dossier">Order details</a>
+      <a href="/mon/facture">Invoice</a>
+      <a href="/mon/remove">Retirer</a>
+    </main>
     <nav aria-label="Account"><a href="/archive">Purchase history</a>
       <a href="/shelves/ledger">Mes achats</a>
       <a href="/session/AbCdEfGh1234567890AbCdEfGh">Private session</a>
@@ -373,12 +460,22 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
         .filter((link) => link.kind !== "product")
         .map((link) => [link.href, link.label]),
     ).toEqual([
+      ["https://books.example.com/mon/espace", "Mes documents"],
       ["https://books.example.com/archive", "Purchase history"],
+      ["https://books.example.com/mon/dossier", "Order details"],
       ["https://books.example.com/shelves/ledger", "Mes achats"],
+      ["https://books.example.com/mon/facture", "Invoice"],
       ["https://books.example.com/shelf/older", "Earlier entries"],
+      ["https://books.example.com/products/42", "Purchases for 42"],
+      ["https://books.example.com/dossier/42", "Pièces justificatives"],
     ]);
+    expect(links.slice(0, 6).map((link) => link.kind)).toEqual(
+      Array(6).fill("other"),
+    );
     expect(links.length).toBeLessThanOrEqual(40);
-    expect(links.some((link) => link.kind === "product")).toBe(true);
+    expect(links.find((link) => link.kind === "product")?.href).toBe(
+      "https://books.example.com/rayon/0",
+    );
   } finally {
     await harness.cleanup();
   }

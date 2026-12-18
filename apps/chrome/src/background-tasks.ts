@@ -1513,12 +1513,6 @@ async function reportAgentCommandResult(
   return Boolean(res?.ok && res.body.accepted);
 }
 
-const AGENT_RECEIPT_LABEL =
-  /\b(?:view|print|download|open)?\s*(?:receipt|invoice|order summary|billing|packing slip)\b/iu;
-const AGENT_ORDER_LABEL =
-  /\b(?:order|view order|order details|track|shipment)\b/iu;
-const AGENT_PRODUCT_PATH =
-  /\/(?:dp|gp\/product|products?|p|ip|items?)\/[^/?#]+/iu;
 const AGENT_UNSAFE_LINK_LABEL =
   /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy\s+again|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay\s+now|save\s+changes)\b/iu;
 
@@ -1543,21 +1537,15 @@ function agentLinksFromBundle(
   extraDenied: readonly string[],
 ) {
   const seen = new Set<string>();
-  const raw = [
-    ...(bundle.links ?? []),
-    ...(bundle.evidenceDoc?.links ?? []).map(({ href, text }) => ({
-      href,
-      ...(text ? { text } : {}),
-    })),
-  ];
-  const navigation = new Set<string>();
-  const classified: {
+  // Document citations may include collapsed content. Only the visible
+  // navigation reader checks interactivity and can grant a follow reference.
+  const links: {
     ref: string;
     label: string;
     href: string;
-    kind: "receipt" | "order" | "product" | "other";
+    kind: "product" | "other";
   }[] = [];
-  for (const link of raw) {
+  for (const link of bundle.links ?? []) {
     const cleanHref = canonicalAgentHref(
       link.href,
       bundle.pageUrl,
@@ -1568,27 +1556,17 @@ function agentLinksFromBundle(
     const parsed = new URL(cleanHref);
     const label = (link.text || parsed.pathname).slice(0, 240);
     if (AGENT_UNSAFE_LINK_LABEL.test(label)) continue;
-    const kind: "receipt" | "order" | "product" | "other" =
-      AGENT_RECEIPT_LABEL.test(label) ||
-      /receipt|invoice/iu.test(parsed.pathname)
-        ? "receipt"
-        : AGENT_PRODUCT_PATH.test(parsed.pathname)
-          ? "product"
-          : AGENT_ORDER_LABEL.test(label) ||
-              /\/orders?\b/iu.test(parsed.pathname)
-            ? "order"
-            : "other";
-    if ("navigation" in link && link.navigation) navigation.add(cleanHref);
-    classified.push({ ref: "", label, href: cleanHref, kind });
+    // Keep the reader's landmark order. Pi interprets the label. The
+    // repair writer still distinguishes product links for URL evidence.
+    links.push({
+      ref: `l${links.length + 1}`,
+      label,
+      href: cleanHref,
+      kind: link.product ? "product" : "other",
+    });
+    if (links.length === 40) break;
   }
-  const rank = { receipt: 0, order: 1, product: 2, other: 3 } as const;
-  const priority = (link: (typeof classified)[number]) =>
-    navigation.has(link.href) ? -1 : rank[link.kind];
-  classified.sort((a, b) => priority(a) - priority(b));
-  return classified.slice(0, 40).map((entry, idx) => ({
-    ...entry,
-    ref: `l${idx + 1}`,
-  }));
+  return links;
 }
 
 async function agentBindingStillValid(
@@ -1757,21 +1735,12 @@ function pairVisibleOrderLinks(
     if ((orderIdsByHref.get(cleanHref)?.size ?? 0) !== 1) continue;
     const normKey = orderKey(orderId);
     if (orderId.length > 64 || seenOrders.has(normKey)) continue;
+    // A printed row may corroborate a visible reference, never create
+    // one outside this read's section, visibility or interaction checks.
+    const ref = refByHref.get(cleanHref);
+    if (!ref) continue;
     seenOrders.add(normKey);
-    let ref = refByHref.get(cleanHref);
-    if (!ref && links.length < 40) {
-      ref = `l${links.length + 1}`;
-      links.push({
-        ref,
-        kind: "order",
-        label: `Order ${orderId}`,
-        href: cleanHref,
-      });
-      refByHref.set(cleanHref, ref);
-    }
-    if (ref) {
-      visibleOrders.push({ orderId, linkRef: ref });
-    }
+    visibleOrders.push({ orderId, linkRef: ref });
   }
   return visibleOrders;
 }
