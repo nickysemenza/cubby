@@ -28,7 +28,11 @@ import {
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
-import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  applyGroupedDuplicateSettlementReconcile,
+  openGroupedDuplicateSettlementReview,
+  reconcilePurchaseOrder,
+} from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
@@ -92,6 +96,9 @@ const pairPayloadSchema = z.object({
   transactionId: z.string().min(1).optional(),
   /** Multi-candidate `keep_distinct`: every candidate id kept apart. */
   candidateIds: z.array(z.string().min(1)).optional(),
+  /** Grouped duplicate-settlement candidate key and digest. */
+  candidateKey: z.string().min(1).optional(),
+  reviewDigest: z.string().min(1).optional(),
 });
 
 /**
@@ -638,6 +645,28 @@ async function supersedeConflictingLinks(
     }
   }
 }
+async function maybeApplyGroupedDuplicateSettlementAction(
+  tx: Database,
+  actor: ActorContext,
+  question: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<string | null> {
+  if (
+    question.primaryEntity !== "purchase" ||
+    typeof question.metadata?.duplicateSettlementReviewKey !== "string"
+  ) {
+    return null;
+  }
+  const parsed = pairPayloadSchema.parse(action.payload);
+  if (!parsed.candidateKey) return null;
+  const reconciled = await applyGroupedDuplicateSettlementReconcile(tx, actor, {
+    orderPurchaseId: question.primaryEntityId,
+    candidateKey: parsed.candidateKey,
+    expectedReviewDigest: question.metadata.duplicateSettlementReviewKey,
+  });
+  return `Reconciled ${reconciled.reconciledBankPurchaseIds.join(" + ")} into ${reconciled.orderShortcode}.`;
+}
+
 async function applyPairAction(
   tx: Database,
   actor: ActorContext,
@@ -1063,6 +1092,12 @@ async function applyUploadEvidenceAction(
   actor: ActorContext,
   row: NeedsYouQuestionRow,
 ): Promise<string> {
+  if (
+    row.primaryEntity === "purchase" &&
+    typeof row.metadata?.duplicateSettlementReviewKey === "string"
+  ) {
+    return `Ready for final receipt on ${row.primaryShortcode}. Import or attach the final receipt to reconcile.`;
+  }
   const recordIds = await uploadEvidenceRecordIds(tx, row);
   if (!recordIds.length)
     return `Noted the evidence for ${row.primaryShortcode}.`;
@@ -1153,6 +1188,35 @@ export async function answerNeedsYouQuestion(
       }
 
       if (
+        (action.kind === "merge_same" ||
+          action.kind === "keep_distinct" ||
+          action.kind === "upload_evidence") &&
+        row.primaryEntity === "purchase" &&
+        typeof row.metadata?.duplicateSettlementReviewKey === "string"
+      ) {
+        const expectedDigest = row.metadata.duplicateSettlementReviewKey;
+        const current = await openGroupedDuplicateSettlementReview(
+          tx,
+          row.primaryEntityId,
+          { probe: true },
+        );
+        if (
+          current.kind !== "review_opened" ||
+          current.reviewDigest !== expectedDigest
+        ) {
+          const error = createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The duplicate-settlement candidates changed. Refresh before answering.",
+          );
+          if (current.kind === "review_opened") {
+            await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
+            return { error };
+          }
+          throw error;
+        }
+      }
+
+      if (
         (action.kind === "merge_same" || action.kind === "keep_distinct") &&
         row.primaryEntity === "financialTransaction" &&
         row.metadata?.settlementReviewKey
@@ -1194,6 +1258,14 @@ export async function answerNeedsYouQuestion(
           notice = await applySetPurchaserAction(tx, actor, row, action);
           break;
         case "merge_same":
+          notice =
+            (await maybeApplyGroupedDuplicateSettlementAction(
+              tx,
+              actor,
+              row,
+              action,
+            )) ?? (await applyPairAction(tx, actor, row, action));
+          break;
         case "keep_distinct":
           notice = await applyPairAction(tx, actor, row, action);
           break;

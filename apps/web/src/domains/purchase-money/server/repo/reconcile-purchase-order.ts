@@ -219,6 +219,10 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+import {
+  findUnsettledOrdersWithBankDuplicatesDetailed,
+  type GroupedDuplicateSettlementConfig,
+} from "~/server/generic/problems/repo/unsettled-order-duplicates";
 
 const RECEIPT_DATE_NOTE =
   "Order date uses email receipt time because the confirmation supplies no order date.";
@@ -1201,6 +1205,7 @@ async function allocateBankTransactionToPurchase(
     targetPurchaseId: PurchaseId;
     targetShortcode: string;
     actor: ActorContext;
+    confirmsMerchant?: boolean;
     shipmentProof?: {
       observationId: string;
       tracking: string;
@@ -1210,7 +1215,14 @@ async function allocateBankTransactionToPurchase(
     };
   },
 ): Promise<ReconcilePurchaseOrderResult> {
-  const { ft, targetPurchaseId, targetShortcode, actor, shipmentProof } = input;
+  const {
+    ft,
+    targetPurchaseId,
+    targetShortcode,
+    actor,
+    confirmsMerchant,
+    shipmentProof,
+  } = input;
   const q = repositoryQueries(tx);
   const [inserted] = await q
     .insert(financialTransactionAllocation)
@@ -1218,7 +1230,7 @@ async function allocateBankTransactionToPurchase(
       transactionId: ft.id,
       purchaseId: targetPurchaseId,
       amountMinor: ft.amount,
-      confirmsMerchant: shipmentProof === undefined,
+      confirmsMerchant: confirmsMerchant ?? shipmentProof === undefined,
     })
     .returning({ id: financialTransactionAllocation.id });
 
@@ -2090,6 +2102,513 @@ async function offerSettlementChoices(
     settlementReviewKey,
   };
 }
+
+export type GroupedDuplicateSettlementReviewResult =
+  | { kind: "noop"; reason: "no_duplicate_settlement_candidates" }
+  | {
+      kind: "review_opened";
+      orderPurchaseId: string;
+      reviewDigest: string;
+      candidateCount: number;
+      subsetSearchOverflow: boolean;
+    };
+
+/**
+ * Opens or refreshes a digest-validated `NeedsYouQuestion` for an unsettled or
+ * partially settled order Purchase with grouped duplicate-settlement candidates.
+ * Offers final-receipt retrieval, evidence-backed reconciliation (for exact-
+ * capacity candidates only — never manufacturing USD adjustments), or keep
+ * distinct. Never treats candidate[0] as proof.
+ */
+export async function openGroupedDuplicateSettlementReview(
+  tx: Database,
+  orderPurchaseId: string,
+  options?: {
+    config?: GroupedDuplicateSettlementConfig;
+    probe?: boolean;
+  },
+): Promise<GroupedDuplicateSettlementReviewResult> {
+  const dedupeKey = `settlement:order-duplicates:${orderPurchaseId}`;
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
+    orderPurchaseId,
+    config: options?.config,
+  });
+  const group = groups[0];
+  if (!group) {
+    if (!options?.probe) {
+      await dismissNeedsYouByDedupeKey(tx, dedupeKey);
+    }
+    return { kind: "noop", reason: "no_duplicate_settlement_candidates" };
+  }
+  const { item, lumpUuidsByShortcode } = group;
+  if (options?.probe) {
+    return {
+      kind: "review_opened",
+      orderPurchaseId: group.orderUuid,
+      reviewDigest: item.reviewDigest,
+      candidateCount: item.candidates.length,
+      subsetSearchOverflow: item.subsetSearchOverflow,
+    };
+  }
+
+  const [orderHeader] = await repositoryQueries(tx)
+    .select({
+      purchaserOverrideId: purchase.purchaserOverrideId,
+      vendorAccountId: purchase.vendorAccountId,
+    })
+    .from(purchase)
+    .where(
+      and(
+        eq(purchase.id, parseEntityId("purchase", group.orderUuid)),
+        notDeleted(purchase),
+      ),
+    )
+    .limit(1);
+  let memberPartyId: LedgerPartyId | null =
+    orderHeader?.purchaserOverrideId ?? null;
+  if (!memberPartyId && orderHeader?.vendorAccountId) {
+    const owners = await loadVendorAccountOwners(tx, [
+      orderHeader.vendorAccountId,
+    ]);
+    memberPartyId = owners.get(orderHeader.vendorAccountId) ?? null;
+  }
+
+  const uniqueLumps = new Map<
+    string,
+    { entity: "purchase"; id: string; shortcode: string; label: string }
+  >();
+  for (const candidate of item.candidates) {
+    for (const lump of candidate.lumps) {
+      const uuid = lumpUuidsByShortcode.get(lump.purchaseId);
+      if (!uuid || uniqueLumps.has(uuid)) continue;
+      uniqueLumps.set(uuid, {
+        entity: "purchase",
+        id: uuid,
+        shortcode: lump.purchaseId,
+        label: `${lump.vendorName} · $${(lump.amountMinor / 100).toFixed(2)} · ${lump.date}`,
+      });
+    }
+  }
+  const candidateRecords = [...uniqueLumps.values()].toSorted((a, b) =>
+    a.shortcode.localeCompare(b.shortcode),
+  );
+  const allLumpUuids = candidateRecords.map((c) => c.id);
+
+  const actions: [...Parameters<typeof upsertNeedsYouQuestion>[1]["actions"]] =
+    [
+      {
+        id: `receipt:${group.orderUuid}:${item.reviewDigest}`,
+        kind: "upload_evidence",
+        label: "Retrieve final receipt",
+        payload: {
+          orderPurchaseId: item.orderPurchaseId,
+          reviewDigest: item.reviewDigest,
+        },
+      },
+    ];
+
+  // Evidence-backed reconciliation is offered ONLY for exact-capacity
+  // candidates (`signedDeltaMinor === 0`). Non-zero USD deltas never fabricate
+  // balancing adjustments and instead ask for final receipt retrieval or keep
+  // distinct.
+  for (const candidate of item.candidates) {
+    if (candidate.signedDeltaMinor !== 0) continue;
+    const lumpUuids = candidate.bankPurchaseIds.flatMap((code) => {
+      const uuid = lumpUuidsByShortcode.get(code);
+      return uuid ? [uuid] : [];
+    });
+    if (lumpUuids.length !== candidate.bankPurchaseIds.length) continue;
+    const codes = candidate.bankPurchaseIds.join(" + ");
+    const label = candidate.requiresNonConfirmingMerchant
+      ? `Link cross-vendor ${codes} (keep Vendors separate)`
+      : candidate.isMultiLump
+        ? `Reconcile ${candidate.bankPurchaseIds.length} lumps (${codes})`
+        : `Reconcile with ${codes}`;
+    actions.push({
+      id: `reconcile:${candidate.candidateKey}:${item.reviewDigest}`,
+      kind: "merge_same",
+      label,
+      payload: {
+        secondaryEntity: "purchase",
+        secondaryId: lumpUuids[0]!,
+        secondaryShortcode: candidate.bankPurchaseIds[0]!,
+        candidateKey: candidate.candidateKey,
+        candidatePurchaseIds: lumpUuids,
+        candidateShortcodes: candidate.bankPurchaseIds,
+        requiresNonConfirmingMerchant: candidate.requiresNonConfirmingMerchant,
+        reviewDigest: item.reviewDigest,
+      },
+    });
+  }
+
+  if (allLumpUuids.length > 0) {
+    actions.push({
+      id: `distinct:${group.orderUuid}:${item.reviewDigest}`,
+      kind: "keep_distinct",
+      label: "Keep distinct",
+      payload: {
+        candidateIds: allLumpUuids,
+        reviewDigest: item.reviewDigest,
+      },
+    });
+  }
+
+  await upsertNeedsYouQuestion(tx, {
+    dedupeKey,
+    clusterKey: dedupeKey,
+    kind: "duplicate_or_conflict",
+    primaryEntity: "purchase",
+    primaryEntityId: group.orderUuid,
+    primaryShortcode: item.orderPurchaseId,
+    memberPartyId,
+    prompt: item.description,
+    actions,
+    metadata: {
+      duplicateSettlementReviewKey: item.reviewDigest,
+      orderTotalMinor: item.orderTotalMinor,
+      settledMinor: item.settledMinor,
+      remainingCapacityMinor: item.remainingCapacityMinor,
+      isPartiallySettled: item.isPartiallySettled,
+      subsetSearchOverflow: item.subsetSearchOverflow,
+      ambiguityReasons: item.ambiguityReasons,
+      candidates: candidateRecords,
+      candidateGroups: item.candidates,
+    },
+  });
+
+  return {
+    kind: "review_opened",
+    orderPurchaseId: group.orderUuid,
+    reviewDigest: item.reviewDigest,
+    candidateCount: item.candidates.length,
+    subsetSearchOverflow: item.subsetSearchOverflow,
+  };
+}
+
+/**
+ * Applies a digest-validated grouped duplicate-settlement reconciliation under
+ * the caller's money lock and transaction.
+ *
+ * Enforces exact USD capacity conservation (`signedDeltaMinor === 0`), keeps
+ * cross-Vendor / portal & carrier Vendors strictly separate, and forces
+ * `confirmsMerchant: false` on cross-Vendor links so merchant inference is
+ * never poisoned.
+ */
+export async function applyGroupedDuplicateSettlementReconcile(
+  tx: Database,
+  actor: ActorContext,
+  input: {
+    orderPurchaseId: string;
+    candidateKey: string;
+    expectedReviewDigest: string;
+    config?: GroupedDuplicateSettlementConfig;
+  },
+): Promise<{
+  orderPurchaseId: PurchaseId;
+  orderShortcode: string;
+  reconciledBankPurchaseIds: string[];
+  transferredAllocations: number;
+  confirmsMerchant: boolean;
+}> {
+  const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(tx, {
+    orderPurchaseId: input.orderPurchaseId,
+    config: input.config,
+  });
+  const liveGroup = groups[0];
+  if (
+    !liveGroup ||
+    liveGroup.item.reviewDigest !== input.expectedReviewDigest
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The duplicate-settlement candidates changed. Refresh before reconciling.",
+    );
+  }
+  const candidate = liveGroup.item.candidates.find(
+    (entry) => entry.candidateKey === input.candidateKey,
+  );
+  if (!candidate) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "The selected duplicate-settlement candidate is no longer available.",
+    );
+  }
+  if (candidate.signedDeltaMinor !== 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Cannot reconcile a non-zero USD delta without final receipt evidence. Retrieve the final receipt first or keep the records distinct.",
+    );
+  }
+
+  const orderId = parseEntityId("purchase", liveGroup.orderUuid);
+  const lumpIds = candidate.bankPurchaseIds.map((code) => {
+    const uuid = liveGroup.lumpUuidsByShortcode.get(code);
+    if (!uuid) {
+      throw createAppError(
+        "PURCHASE_NOT_FOUND",
+        `Candidate bank lump ${code} is no longer live.`,
+      );
+    }
+    return parseEntityId("purchase", uuid);
+  });
+
+  const q = repositoryQueries(tx);
+  const [livePurchases, lumpExpenses, lumpAllocs, existingOrderAllocs] =
+    await Promise.all([
+      q
+        .select()
+        .from(purchase)
+        .where(
+          and(
+            inArray(purchase.id, [orderId, ...lumpIds]),
+            notDeleted(purchase),
+          ),
+        ),
+      q
+        .select()
+        .from(expense)
+        .where(and(inArray(expense.purchaseId, lumpIds), notDeleted(expense))),
+      q
+        .select({
+          allocation: financialTransactionAllocation,
+          transaction: financialTransaction,
+        })
+        .from(financialTransactionAllocation)
+        .innerJoin(
+          financialTransaction,
+          and(
+            eq(
+              financialTransaction.id,
+              financialTransactionAllocation.transactionId,
+            ),
+            notDeleted(financialTransaction),
+          ),
+        )
+        .where(
+          and(
+            inArray(financialTransactionAllocation.purchaseId, lumpIds),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+      q
+        .select({
+          transactionId: financialTransactionAllocation.transactionId,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.purchaseId, orderId),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+    ]);
+
+  const orderRow = livePurchases.find((row) => row.id === orderId);
+  if (!orderRow) {
+    throw createAppError(
+      "PURCHASE_NOT_FOUND",
+      `Order Purchase ${liveGroup.item.orderPurchaseId} is no longer live.`,
+    );
+  }
+  const lumpRowsById = new Map(
+    livePurchases
+      .filter((row) => row.id !== orderId)
+      .map((row) => [row.id, row]),
+  );
+  if (lumpRowsById.size !== lumpIds.length) {
+    throw createAppError(
+      "PURCHASE_NOT_FOUND",
+      "One or more candidate bank lump Purchases are no longer live.",
+    );
+  }
+
+  const protectedExpenseIds = await loadProtectedExpenseIds(
+    tx,
+    lumpExpenses.map((row) => row.id),
+  );
+  for (const lumpId of lumpIds) {
+    const lumpRow = lumpRowsById.get(lumpId)!;
+    if (lumpRow.orderId !== null) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Candidate ${lumpRow.shortcode} is no longer a replaceable bank lump.`,
+      );
+    }
+    const ownExpenses = lumpExpenses.filter((row) => row.purchaseId === lumpId);
+    if (!isReplaceableBankLumpPurchase(ownExpenses, protectedExpenseIds)) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Candidate ${lumpRow.shortcode} has edited or non-replaceable expenses.`,
+      );
+    }
+  }
+
+  const orderTxIds = new Set(
+    existingOrderAllocs.map((row) => row.transactionId),
+  );
+  const postedAllocs = lumpAllocs.filter(
+    (row) => row.transaction.status === "posted",
+  );
+  if (postedAllocs.length !== lumpAllocs.length || postedAllocs.length === 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Candidate bank lump allocations changed before reconciliation.",
+    );
+  }
+  for (const row of postedAllocs) {
+    if (orderTxIds.has(row.allocation.transactionId)) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Transaction ${row.transaction.shortcode} is already allocated to ${orderRow.shortcode}.`,
+      );
+    }
+  }
+  const totalMovingMinor = sumMinor(
+    postedAllocs.map((row) => row.allocation.amountMinor),
+  );
+  if (totalMovingMinor !== BigInt(liveGroup.item.remainingCapacityMinor)) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Candidate bank lump total no longer matches remaining order capacity.",
+    );
+  }
+
+  const now = new Date();
+  let anyCrossVendor = candidate.requiresNonConfirmingMerchant;
+
+  for (const row of postedAllocs) {
+    const lumpRow = lumpRowsById.get(row.allocation.purchaseId)!;
+    const isCrossVendor =
+      candidate.requiresNonConfirmingMerchant ||
+      lumpRow.vendorId !== orderRow.vendorId;
+    if (isCrossVendor) anyCrossVendor = true;
+    const nextConfirmsMerchant = isCrossVendor
+      ? false
+      : row.allocation.confirmsMerchant;
+    await q
+      .update(financialTransactionAllocation)
+      .set({
+        purchaseId: orderId,
+        confirmsMerchant: nextConfirmsMerchant,
+        updatedAt: now,
+      })
+      .where(eq(financialTransactionAllocation.id, row.allocation.id));
+    await logAuditEntry(tx, actor, {
+      entityKind: "financialTransaction",
+      entityId: row.transaction.id,
+      action: "update",
+      changes: {
+        allocatedPurchaseId: {
+          from: row.allocation.purchaseId,
+          to: orderId,
+        },
+        ...(row.allocation.confirmsMerchant !== nextConfirmsMerchant
+          ? {
+              confirmsMerchant: {
+                from: row.allocation.confirmsMerchant,
+                to: nextConfirmsMerchant,
+              },
+            }
+          : {}),
+      },
+    });
+    await dismissNeedsYouForRecord(
+      tx,
+      "financialTransaction",
+      row.transaction.id,
+    );
+  }
+
+  const retiringExpenseIds = lumpExpenses.map((row) => row.id);
+  if (retiringExpenseIds.length > 0) {
+    await q
+      .update(expense)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(inArray(expense.id, retiringExpenseIds));
+    await softDeleteEntityRows(tx, "expense", retiringExpenseIds, now);
+  }
+
+  for (const lumpId of lumpIds) {
+    const lumpRow = lumpRowsById.get(lumpId)!;
+    const isCrossVendor =
+      candidate.requiresNonConfirmingMerchant ||
+      lumpRow.vendorId !== orderRow.vendorId;
+    await q
+      .update(purchase)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(purchase.id, lumpId));
+    await softDeleteEntityRows(
+      tx,
+      "purchase",
+      [lumpId],
+      now,
+      isCrossVendor ? undefined : orderId,
+    );
+    await dismissNeedsYouForRecord(tx, "purchase", lumpId, {
+      includeAlerts: true,
+      includeMissingFacts: true,
+    });
+    await logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: lumpId,
+      action: "update",
+      changes: {
+        deletedAt: { from: null, to: now.toISOString() },
+        reconciledIntoPurchaseId: { from: null, to: orderId },
+      },
+    });
+  }
+
+  for (const lumpId of lumpIds) {
+    const [subject, other] = [
+      `purchase:${orderId}`,
+      `purchase:${lumpId}`,
+    ].sort();
+    await q.insert(decision).values({
+      channel: "identity",
+      subject: subject!,
+      slot: other!,
+      field: other!,
+      kind: "same",
+      other: other!,
+      actorKind:
+        actor.channel === "system" || actor.runId !== null ? "agent" : "member",
+      actorId: actor.userId ?? actor.agentId ?? null,
+    });
+  }
+
+  await logAuditEntry(tx, actor, {
+    entityKind: "purchase",
+    entityId: orderId,
+    action: "update",
+    changes: {
+      reconciledBankLumpIds: {
+        from: null,
+        to: candidate.bankPurchaseIds,
+      },
+      confirmsMerchant: {
+        from: null,
+        to: !anyCrossVendor,
+      },
+    },
+  });
+
+  await dismissNeedsYouByDedupeKey(
+    tx,
+    `settlement:order-duplicates:${orderId}`,
+  );
+  await withTransaction(tx, (inner) =>
+    refreshPurchaseReadSnapshots(inner, [orderId, ...lumpIds]),
+  );
+
+  return {
+    orderPurchaseId: orderId,
+    orderShortcode: orderRow.shortcode,
+    reconciledBankPurchaseIds: [...candidate.bankPurchaseIds],
+    transferredAllocations: postedAllocs.length,
+    confirmsMerchant: !anyCrossVendor,
+  };
+}
 async function reconcileBankTransactionTarget(
   tx: Database,
   transactionId: string,
@@ -2302,11 +2821,18 @@ async function reconcileBankTransactionTarget(
         });
       }
     }
+    const crossVendorLink =
+      row.vendorId !== null &&
+      ((resolvedVendor !== null && resolvedVendor.id !== row.vendorId) ||
+        (resolvedVendor === null &&
+          Boolean(ft.merchant?.trim()) &&
+          !evidencePurchaseIds.includes(row.id)));
     return allocateBankTransactionToPurchase(tx, {
       ft,
       targetPurchaseId: row.id,
       targetShortcode: row.shortcode,
       actor,
+      confirmsMerchant: !crossVendorLink,
     });
   };
 

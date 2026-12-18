@@ -34,6 +34,7 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   findOrCreateVendor,
+  findVendorCompactCollisions,
   readVendorById,
   resolveVendorNames,
   updateVendor,
@@ -345,10 +346,19 @@ async function resolveToastVendor(
     };
   } catch (error) {
     if (!(error instanceof AppError)) throw error;
-    const [resolved] = await resolveVendorNames(db, [restaurantName]);
+    const [[resolved], compact] = await Promise.all([
+      resolveVendorNames(db, [restaurantName]),
+      findVendorCompactCollisions(db, { names: [restaurantName] }),
+    ]);
+    const candidates = [
+      ...new Set([
+        ...(resolved?.candidates ?? []).map((candidate) => candidate.id),
+        ...compact.map((row) => row.shortcode),
+      ]),
+    ];
     return {
       kind: "ambiguous",
-      candidates: (resolved?.candidates ?? []).map((candidate) => candidate.id),
+      candidates,
     };
   }
 }

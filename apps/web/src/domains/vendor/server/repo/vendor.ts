@@ -86,7 +86,10 @@ import { assertReviewedSpendingClassification } from "~/domains/spending-categor
 import { foldVendorAccountsInto } from "~/domains/vendor-account/server/repo/vendor-account";
 import { vendorPurchaseFolds } from "~/domains/vendor/server/policy/purchase-folds";
 import {
+  compactVendorNameCollisions,
+  compactVendorNameKey,
   preferredVendor,
+  vendorDescriptorResolution,
   vendorNameResolution,
 } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorStatementLabels } from "~/domains/vendor/server/repo/merchant-vendor-inference";
@@ -765,6 +768,100 @@ export async function vendorIdentityMatches(
   });
 }
 
+/**
+ * Live Vendors whose name or alias collides with any of `names` after stripping
+ * whitespace and punctuation (e.g., "Acme Ofwidgets" vs "Acme of Widgets"),
+ * excluding exact `statementMerchantKey` matches and pairs marked distinct.
+ */
+export async function findVendorCompactCollisions(
+  db: Database | DrizzleTransaction,
+  input: {
+    names: readonly string[];
+    excludeIds?: readonly VendorId[];
+    ordinaryOnly?: boolean;
+  },
+) {
+  const names = input.names
+    .map((value) => value.trim())
+    .filter((value) => compactVendorNameKey(value).length > 0);
+  if (!names.length) return [];
+  const rows = await unwrapDb(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      aliases: vendor.aliases,
+      website: vendor.website,
+      createdAt: vendor.createdAt,
+    })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        input.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
+      ),
+    );
+  const excluded = new Set(input.excludeIds ?? []);
+  const distinct = excluded.size
+    ? await readDistinctVendorPairs(db)
+    : new Set<string>();
+  const matched = new Map<string, (typeof rows)[number]>();
+  for (const name of names) {
+    for (const row of compactVendorNameCollisions(rows, name, distinct)) {
+      if (
+        excluded.has(row.id) ||
+        [...excluded].some((id) =>
+          distinct.has(vendorPair(id, row.id).join("|")),
+        )
+      )
+        continue;
+      matched.set(row.id, row);
+    }
+  }
+  return [...matched.values()];
+}
+
+/**
+ * Resolve or suggest existing Vendors for a descriptor label without mutating.
+ * Returns exact matches first, else probable compact-name spelling collisions.
+ */
+export async function suggestVendorDescriptorMatches(
+  db: Database | DrizzleTransaction,
+  name: string,
+  options?: {
+    distinctFrom?: readonly string[];
+    excludeId?: VendorId;
+    ordinaryOnly?: boolean;
+    allowLoose?: boolean;
+  },
+) {
+  const rows = await unwrapDb(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      aliases: vendor.aliases,
+    })
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        options?.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
+      ),
+    );
+  const distinct = await readDistinctVendorPairs(db);
+  return vendorDescriptorResolution(
+    rows,
+    name,
+    distinct,
+    options?.distinctFrom,
+    {
+      allowLoose: options?.allowLoose,
+      excludeId: options?.excludeId,
+    },
+  );
+}
+
 /** Resolve a unique name or alias under the same gate that protects creation. */
 export const findOrCreateVendor = async (
   db: Database | DrizzleTransaction,
@@ -779,9 +876,10 @@ export const findOrCreateVendor = async (
 ): Promise<VendorId> => {
   const trimmed = name.trim();
   const normalizedName = trimmed.replace(/\s+/g, " ").toLowerCase();
+  const compactLockKey = compactVendorNameKey(trimmed) || normalizedName;
   return withTransactionOn(db, async (tx) => {
     await enterVendorNameWrite(tx);
-    await advisoryXactLock(tx, "vendor-name", normalizedName);
+    await advisoryXactLock(tx, "vendor-name", compactLockKey);
     const cleared = new Set(identity?.distinctFrom ?? []);
     const byName = await vendorIdentityMatches(tx, {
       names: [trimmed],
@@ -807,6 +905,24 @@ export const findOrCreateVendor = async (
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `${identity?.brand ? "Brand" : "Vendor"} name "${trimmed}" matches ${named.candidates.map(({ shortcode }) => shortcode).join(", ")}. Name the intended Vendor by id.`,
+      );
+
+    const byCompact = await findVendorCompactCollisions(tx, {
+      names: [trimmed],
+      excludeIds: identity?.excludeIds,
+      ordinaryOnly: identity?.brand,
+    });
+    const compactMatches = byCompact.filter(
+      (row) => !cleared.has(row.shortcode),
+    );
+    if (compactMatches.length)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `${identity?.brand ? "Brand" : "Vendor"} "${trimmed}" closely matches ${compactMatches
+          .map((row) => `${row.shortcode} ("${row.name}")`)
+          .join(
+            ", ",
+          )} by spacing or punctuation. Reuse the intended Vendor by id (and add a verified alias), or mark each in vendor.distinctFrom.`,
       );
 
     const bySite = identity?.website
@@ -855,7 +971,7 @@ export const findOrCreateVendor = async (
     }
     if (identity?.actor && cleared.size) {
       const candidates = new Set(
-        [...byName, ...bySite]
+        [...byName, ...byCompact, ...bySite]
           .filter((other) => cleared.has(other.shortcode))
           .map((other) => other.id),
       );
@@ -886,13 +1002,17 @@ export const createVendor = vendorReader.createWriter(
   ) => {
     const { distinctFrom, ...data } = input;
     const values = await ENTITY_STORED_WRITES.vendor.create(tx, data);
-    const matches = await vendorIdentityMatches(tx, {
-      names: [values.name, ...(values.aliases ?? [])],
-      website: values.website ?? null,
-    });
-    const names = new Set(
-      [values.name, ...(values.aliases ?? [])].map(statementMerchantKey),
-    );
+    const candidateNames = [values.name, ...(values.aliases ?? [])];
+    const [matches, compactMatches] = await Promise.all([
+      vendorIdentityMatches(tx, {
+        names: candidateNames,
+        website: values.website ?? null,
+      }),
+      findVendorCompactCollisions(tx, {
+        names: candidateNames,
+      }),
+    ]);
+    const names = new Set(candidateNames.map(statementMerchantKey));
     const unresolved = matches.filter(
       (row) =>
         !distinctFrom?.some((code) => code === row.shortcode) ||
@@ -900,10 +1020,18 @@ export const createVendor = vendorReader.createWriter(
           names.has(statementMerchantKey(name)),
         ),
     );
+    const unresolvedCompact = compactMatches.filter(
+      (row) => !distinctFrom?.some((code) => code === row.shortcode),
+    );
     if (unresolved.length)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         `Vendor identity matches ${unresolved.map((row) => `${row.name} (${row.shortcode})`).join(", ")}. Select the existing Vendor or use Create distinct Vendor for a shared website.`,
+      );
+    if (unresolvedCompact.length)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Vendor "${values.name}" closely matches ${unresolvedCompact.map((row) => `${row.name} (${row.shortcode})`).join(", ")} by spacing or punctuation. Select the existing Vendor (and add a verified alias) or pass distinctFrom.`,
       );
     return values;
   },

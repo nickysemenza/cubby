@@ -11,6 +11,13 @@ export const STATEMENT_ANSWER_VERSIONS = {
 export const statementMerchantKey = (merchant: string): string =>
   merchant.trim().replace(/\s+/g, " ").toLowerCase();
 
+/** Minimum alphanumeric length before two compact merchant keys count as a spelling collision. */
+export const MIN_COMPACT_MERCHANT_KEY_LENGTH = 3;
+
+/** Whitespace- and punctuation-stripped merchant key for probable spelling-collision checks. */
+export const compactStatementMerchantKey = (merchant: string): string =>
+  statementMerchantKey(merchant).replace(/[^\p{L}\p{N}]+/gu, "");
+
 const statementKindVotes = z.object({
   /** The provider-category rule, or an own-account move the descriptor names. */
   rule: financialTransactionKind.nullable(),

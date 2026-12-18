@@ -81,4 +81,41 @@ describe("Vendor duplicate review", () => {
       { canonicalSampleId: second.shortcode, sampleId: third.shortcode },
     ]);
   });
+
+  it("surfaces spacing and punctuation compact-name Vendor duplicates and respects distinct decisions", async () => {
+    const canonical = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Acme of Widgets",
+    });
+    const spacingVariant = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Acme Ofwidgets",
+    });
+    const punctuationVariant = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Acme-of-Widgets!",
+    });
+    await insertFieldsFixture(ctx.db, "purchase", { vendorId: canonical.id });
+
+    expect(await findDuplicateVendors(ctx.db)).toMatchObject([
+      {
+        canonicalSampleId: canonical.shortcode,
+        sampleId: spacingVariant.shortcode,
+        additional: [{ sampleId: punctuationVariant.shortcode }],
+      },
+    ]);
+
+    await decideVendorIdentity(
+      ctx.db,
+      [canonical.shortcode, spacingVariant.shortcode],
+      ctx.actor,
+    );
+    expect(await findDuplicateVendors(ctx.db)).toMatchObject([
+      {
+        canonicalSampleId: canonical.shortcode,
+        sampleId: punctuationVariant.shortcode,
+      },
+      {
+        canonicalSampleId: spacingVariant.shortcode,
+        sampleId: punctuationVariant.shortcode,
+      },
+    ]);
+  });
 });
