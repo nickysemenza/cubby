@@ -1014,7 +1014,10 @@ async function proveOrderHistory(
       proof?.result?.kind === "refused" &&
       proof.result.reason === "identity"
         ? "Sign in to the original store account to resume."
-        : "Couldn’t verify the signed-in account.";
+        : proof?.result?.kind === "refused" &&
+            proof.result.reason === "identity"
+          ? "Automatic checks need a recognizable store account. You can still use Ask Pi to review this page."
+          : "Couldn’t verify the signed-in account.";
     return;
   }
   const { identity: accountIdentityDigest, previousIdentity } = proof.result;
@@ -2810,6 +2813,7 @@ function renderDebugBody() {
   copyBtn.disabled = false;
   const dedupedImages = dedupeDebugImages(snap.images);
   const counts = snap.navigationDiagnostics;
+  const refs = counts?.orderReferences;
   const excluded: [number, string][] = counts
     ? [
         [counts.hidden, "hidden or private"],
@@ -2842,6 +2846,15 @@ function renderDebugBody() {
                 .filter(([count]) => count > 0)
                 .map(([count, label]) => `${count} ${label}`),
             ].join(" · "),
+          ] as [string, string],
+        ]
+      : []),
+    ...(refs
+      ? [
+          ["Order numbers in text", String(refs.printed)] as [string, string],
+          [
+            "Links containing those numbers",
+            `${refs.selected} selected · ${refs.otherOrigin} other origin · ${refs.changedQuery} query would change · ${refs.excluded} otherwise excluded`,
           ] as [string, string],
         ]
       : []),

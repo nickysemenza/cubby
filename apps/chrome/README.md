@@ -138,8 +138,10 @@ a recognized heading, Capture leaves a missing match unresolved.
 **Pause checks for this account** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
-20 account enrollments. Sites without a verifiable account marker require
-manual review.
+20 account enrollments. If a site omits a verifiable account marker,
+Capture cannot enroll it for automatic checks. When Cubby recognizes the
+Vendor Account, **Ask Pi** can still review the order history without
+enrollment. A visible order number alone does not identify its detail link.
 
 **Check this account** looks for one eligible order on the selected
 enrollment. It follows verified pages for that Run only. It leaves other
@@ -234,6 +236,10 @@ does not reset the three attempts per page or extend the approval.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
+  When the text labels order numbers, `orderReferences` counts distinct
+  printed numbers and visible links containing one as a whole path segment
+  or query value. Multiple links may refer to one order. These counts
+  cannot authorize a visit or associate a purchase.
   A zero count does not prove that an order is absent. On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
   marker, a change during inspection, and recognized profile sources.

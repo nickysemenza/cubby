@@ -142,7 +142,8 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
          verified order detail \`finalUrl\` showing that one order number),
          and \`missingOrder: { orderId, orderDate, total, itemSummary }\` so the
          member can import it in 1 click. Only include an orderDate when the
-         detail page labels that ISO order date in text or Order JSON-LD. Dated runs require
+         detail page labels the order date in ISO or full English month format
+         (January 14, 2026), or Order JSON-LD supplies it. Return YYYY-MM-DD. Dated runs require
          that proof. Otherwise leave the date gap in an ordinary finding.
        - **Existing Cubby Purchases with gaps** (missing \`orderUrl\`, unlinked
          expenses, missing cover images, mismatches): follow their order detail

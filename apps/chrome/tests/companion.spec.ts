@@ -467,6 +467,14 @@ test("an unseen product attaches to a Project with a note and an order list laun
     // Visiting a store order list offers direct Pi vendor_account investigation.
     const listPage = await visit(harness, LIST_URL);
     await popupFor(options, listPage);
+    await options.locator("#settings > summary").click();
+    await options
+      .getByRole("button", { name: "Enable checks for this account" })
+      .click();
+    await expect(options.locator("#order-history-message")).toContainText(
+      "You can still use Ask Pi",
+    );
+    expect(harness.mock.investigations).toHaveLength(0);
     await options
       .getByRole("button", {
         name: "Review order history",

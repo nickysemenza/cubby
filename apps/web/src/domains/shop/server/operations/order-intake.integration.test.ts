@@ -51,7 +51,11 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 import { mapShopOrder } from "../policy/order";
 import { shopOrderFixture } from "../policy/order.fixtures";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
-import { intakeShopOrder, reintakeUnlinkedShopifyOrders } from "./order-intake";
+import {
+  intakeShopOrder,
+  reintakeUnlinkedShopifyOrders,
+  relinkUnlinkedShopOrdersPage,
+} from "./order-intake";
 
 const ctx = withTestDb();
 
@@ -284,7 +288,7 @@ it.each([true, false])(
     expect(legs.length).toBeGreaterThanOrEqual(2);
   },
 );
-it("materializes email leads and links a unique matching purchase without booking", async () => {
+it("materializes email leads and requires more than a nearby purchase from the same seller", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   const raw = shopOrderFixture(),
@@ -293,6 +297,7 @@ it("materializes email leads and links a unique matching purchase without bookin
     ...raw,
     id: "synthetic-lead",
     source: "email",
+    shopify_order_id: null,
     totals: [],
     permalink_url: null,
   });
@@ -345,13 +350,47 @@ it("materializes email leads and links a unique matching purchase without bookin
   );
   const purchases = await q.select().from(purchase),
     expenses = await q.select().from(expense);
+  const storedLead = () =>
+    q.select().from(shopOrder).where(eq(shopOrder.source, "email"));
+  await relinkUnlinkedShopOrdersPage(ctx.db, null);
+  expect(await storedLead()).toMatchObject([{ linkedPurchaseId: null }]);
   await intakeShopOrder(ctx.db, ctx.actor, party.id, run, lead);
-  expect(
-    await q
-      .select()
-      .from(shopOrder)
-      .where(and(eq(shopOrder.source, "email"), notDeleted(shopOrder))),
-  ).toMatchObject([{ linkedPurchaseId: purchases[0]!.id }]);
+  expect(await storedLead()).toMatchObject([{ linkedPurchaseId: null }]);
+  expect((await coverage()).orderCoverageLeads).toHaveLength(1);
+
+  // A later refresh supplies the missing total. The unique owner, seller,
+  // amount and date now agree without a second booking.
+  const pricedLead = await mapShopOrder({
+    ...raw,
+    id: "synthetic-lead",
+    source: "email",
+    shopify_order_id: null,
+    permalink_url: null,
+  });
+  await intakeShopOrder(ctx.db, ctx.actor, party.id, run, pricedLead);
+  expect(await storedLead()).toMatchObject([
+    { linkedPurchaseId: purchases[0]!.id },
+  ]);
+  // A partial refresh must preserve the established association.
+  await intakeShopOrder(ctx.db, ctx.actor, party.id, run, lead);
+  expect(await storedLead()).toMatchObject([
+    { linkedPurchaseId: purchases[0]!.id },
+  ]);
+
+  // The connected order's status token remains sufficient on its own.
+  const tokenLead = await mapShopOrder({
+    ...raw,
+    id: "synthetic-token-lead",
+    source: "email",
+    shopify_order_id: null,
+    totals: [],
+    placed_at: null,
+  });
+  await intakeShopOrder(ctx.db, ctx.actor, party.id, run, tokenLead);
+  expect(await storedLead()).toMatchObject([
+    { linkedPurchaseId: purchases[0]!.id },
+    { linkedPurchaseId: purchases[0]!.id },
+  ]);
   expect((await coverage()).orderCoverageLeads).toEqual([]);
   expect(await q.select().from(purchase)).toEqual(purchases);
   expect(await q.select().from(expense)).toEqual(expenses);
