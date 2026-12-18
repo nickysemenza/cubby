@@ -30,6 +30,7 @@ export interface PlotFormulaSourceSeries {
   readonly aggregation: "sum" | "avg" | "min" | "max" | "count" | "p50" | "p90";
   readonly role: "named" | "other" | "unresolved" | "rollup";
   readonly additive: boolean;
+  readonly cumulative?: boolean;
   readonly countNoun: readonly [string, string];
   readonly breakdownKey: string | null;
   readonly breakdownLabel?: string | null;
@@ -60,6 +61,7 @@ export interface PlotFormulaSeriesDescriptor {
   readonly missingPolicy: "zero" | "gap";
   readonly aggregation: "sum" | "avg" | "min" | "max" | "count" | "p50" | "p90";
   readonly additive: boolean;
+  readonly cumulative?: boolean;
   readonly breakdownKey?: string | null;
   readonly path?: readonly PlotFormulaGroupKey[];
   readonly supportedGranularities?: readonly PlotGranularity[];
@@ -103,6 +105,8 @@ interface NodeStaticInfo {
   missingPolicy: "zero" | "gap";
   additive: boolean;
   isPercentile: boolean;
+  isCumulative: boolean;
+  hasAveraged: boolean;
   countNoun: readonly [string, string];
   primaryMetric: string | null;
   ratioMode: PlotFormulaRatioMode | null;
@@ -122,6 +126,17 @@ const NON_ACCUMULABLE_UNITS: ReadonlySet<PlotUnit> = new Set([
   "pounds",
   "kilograms",
 ]);
+
+const CUMULATIVE_METRICS: ReadonlySet<string> = new Set([
+  "expense.spending_cumulative",
+]);
+
+function isCumulativeSource(src: {
+  readonly metric: string;
+  readonly cumulative?: boolean;
+}): boolean {
+  return src.cumulative === true || CUMULATIVE_METRICS.has(src.metric);
+}
 
 const QUALITY_SEVERITY: Record<PlotFormulaQuality, number> = {
   observed: 0,
@@ -390,6 +405,8 @@ function checkBinaryStaticType(
           !left.isPercentile &&
           !right.isPercentile,
         isPercentile: left.isPercentile || right.isPercentile,
+        isCumulative: left.isCumulative || right.isCumulative,
+        hasAveraged: left.hasAveraged || right.hasAveraged,
         countNoun: left.countNoun,
         primaryMetric: left.primaryMetric ?? right.primaryMetric,
         ratioMode: null,
@@ -405,10 +422,26 @@ function checkBinaryStaticType(
       };
     }
     if (left.unit === "dimensionless") {
-      return { ok: true, info: { ...right, isConstant: false } };
+      return {
+        ok: true,
+        info: {
+          ...right,
+          isConstant: false,
+          isCumulative: left.isCumulative || right.isCumulative,
+          hasAveraged: left.hasAveraged || right.hasAveraged,
+        },
+      };
     }
     if (right.unit === "dimensionless") {
-      return { ok: true, info: { ...left, isConstant: false } };
+      return {
+        ok: true,
+        info: {
+          ...left,
+          isConstant: false,
+          isCumulative: left.isCumulative || right.isCumulative,
+          hasAveraged: left.hasAveraged || right.hasAveraged,
+        },
+      };
     }
     return {
       ok: false,
@@ -426,6 +459,8 @@ function checkBinaryStaticType(
         isConstant: left.isConstant && right.isConstant,
         additive: false,
         aggregation: "avg",
+        isCumulative: left.isCumulative || right.isCumulative,
+        hasAveraged: left.hasAveraged || right.hasAveraged,
         ratioMode: null,
       },
     };
@@ -440,6 +475,8 @@ function checkBinaryStaticType(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: !(left.isConstant && right.isConstant),
         countNoun: left.countNoun,
         primaryMetric: left.primaryMetric ?? right.primaryMetric,
         ratioMode: null,
@@ -456,6 +493,8 @@ function checkBinaryStaticType(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: true,
         countNoun: left.countNoun,
         primaryMetric: left.primaryMetric ?? right.primaryMetric,
         ratioMode: null,
@@ -495,6 +534,8 @@ function checkRatioStaticType(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: !(num.isConstant && den.isConstant),
         countNoun: den.countNoun,
         primaryMetric: num.primaryMetric ?? den.primaryMetric,
         ratioMode: node.mode,
@@ -518,6 +559,8 @@ function checkRatioStaticType(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: !(num.isConstant && den.isConstant),
         countNoun: den.countNoun,
         primaryMetric: num.primaryMetric ?? den.primaryMetric,
         ratioMode: node.mode,
@@ -535,6 +578,7 @@ function checkNodeStaticType(
   node: PlotFormulaNode,
   nodeInfos: readonly NodeStaticInfo[],
   warnings: string[],
+  granularity?: PlotGranularity,
 ): StaticCheckResult {
   switch (node.op) {
     case "ref":
@@ -553,6 +597,8 @@ function checkNodeStaticType(
           missingPolicy: "zero",
           additive: false,
           isPercentile: false,
+          isCumulative: false,
+          hasAveraged: false,
           countNoun: ["value", "values"],
           primaryMetric: null,
           ratioMode: null,
@@ -607,6 +653,7 @@ function checkNodeStaticType(
           aggregation: "avg",
           missingPolicy: "gap",
           additive: false,
+          isCumulative: false,
           ratioMode: null,
         },
       };
@@ -625,6 +672,7 @@ function checkNodeStaticType(
           aggregation: "avg",
           missingPolicy: "gap",
           additive: false,
+          hasAveraged: true,
           ratioMode: null,
         },
       };
@@ -637,6 +685,24 @@ function checkNodeStaticType(
           ok: false,
           code: "incompatible_population",
           reason: `Cannot apply ${node.op} to percentile series; percentiles are not additive across buckets.`,
+        };
+      }
+      if (input.isCumulative) {
+        return {
+          ok: false,
+          code: "incompatible_population",
+          reason: `Cannot apply ${node.op} to an already-cumulative series.`,
+        };
+      }
+      if (
+        (input.hasAveraged ||
+          (!input.isConstant && input.aggregation === "avg")) &&
+        (granularity === "week" || granularity === "month")
+      ) {
+        return {
+          ok: false,
+          code: "incompatible_population",
+          reason: `Cannot apply ${node.op} to averaged series at ${granularity} granularity; switch to day granularity or use rolling_mean.`,
         };
       }
       if (
@@ -657,6 +723,8 @@ function checkNodeStaticType(
           missingPolicy:
             node.op === "rolling_sum" ? "gap" : input.missingPolicy,
           additive: false,
+          isCumulative: node.op === "cumulative",
+          hasAveraged: false,
           ratioMode: null,
         },
       };
@@ -738,6 +806,8 @@ export function validateFormulaRequest(
           missingPolicy: resolved.match.missingPolicy,
           additive: resolved.match.additive,
           isPercentile: isPercentileAggregation(resolved.match.aggregation),
+          isCumulative: isCumulativeSource(resolved.match),
+          hasAveraged: resolved.match.aggregation === "avg",
           countNoun: ["item", "items"],
           primaryMetric: resolved.match.metric,
           ratioMode: null,
@@ -774,6 +844,8 @@ export function validateFormulaRequest(
           missingPolicy: "gap",
           additive: false,
           isPercentile: false,
+          isCumulative: false,
+          hasAveraged: false,
           countNoun: ["item", "items"],
           primaryMetric: null,
           ratioMode: null,
@@ -813,6 +885,8 @@ export function validateFormulaRequest(
         missingPolicy: resolved.match.missingPolicy,
         additive: resolved.match.additive,
         isPercentile: isPercentileAggregation(resolved.match.aggregation),
+        isCumulative: isCumulativeSource(resolved.match),
+        hasAveraged: resolved.match.aggregation === "avg",
         countNoun: ["item", "items"],
         primaryMetric: resolved.match.metric,
         ratioMode: null,
@@ -829,6 +903,8 @@ export function validateFormulaRequest(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: false,
         countNoun: ["item", "items"],
         primaryMetric: null,
         ratioMode: null,
@@ -836,7 +912,7 @@ export function validateFormulaRequest(
       continue;
     }
 
-    const checked = checkNodeStaticType(node, nodeInfos, warnings);
+    const checked = checkNodeStaticType(node, nodeInfos, warnings, granularity);
     if (!checked.ok) {
       firstFailure = { code: checked.code, reason: checked.reason };
       nodeInfos.push({
@@ -846,6 +922,8 @@ export function validateFormulaRequest(
         missingPolicy: "gap",
         additive: false,
         isPercentile: false,
+        isCumulative: false,
+        hasAveraged: false,
         countNoun: ["item", "items"],
         primaryMetric: null,
         ratioMode: null,
@@ -1443,17 +1521,175 @@ function tryEvaluateLinearProviderTotal(
   }
 }
 
+type ProviderTotalAlignmentResult =
+  | { aligned: true }
+  | { aligned: false; reason: string };
+
+function hasFiniteBucketValue(
+  values: readonly (number | null)[] | null | undefined,
+  bucketIndex: number,
+): boolean {
+  const v = values?.[bucketIndex];
+  return v !== null && v !== undefined && Number.isFinite(v);
+}
+
+function collectReferencedSeries(
+  rootIndex: number,
+  expr: PlotFormulaExpression,
+  resolvedSeriesByNode: ReadonlyMap<number, PlotFormulaSourceSeries>,
+): PlotFormulaSourceSeries[] {
+  const visitedNodes = new Set<number>();
+  const seenSeriesIds = new Set<string>();
+  const refs: PlotFormulaSourceSeries[] = [];
+  const stack = [rootIndex];
+
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    if (visitedNodes.has(idx)) continue;
+    visitedNodes.add(idx);
+    const node = expr.nodes[idx];
+    if (!node) continue;
+    if (node.op === "ref") {
+      const src = resolvedSeriesByNode.get(idx);
+      if (src && !seenSeriesIds.has(src.id)) {
+        seenSeriesIds.add(src.id);
+        refs.push(src);
+      }
+      continue;
+    }
+    switch (node.op) {
+      case "const":
+        break;
+      case "add":
+      case "sub":
+      case "mul":
+      case "div":
+        stack.push(node.left, node.right);
+        break;
+      case "ratio":
+        stack.push(node.numerator, node.denominator);
+        break;
+      case "abs":
+      case "neg":
+      case "lag":
+      case "change":
+      case "rolling_mean":
+      case "rolling_sum":
+      case "cumulative":
+        stack.push(node.input);
+        break;
+    }
+  }
+  return refs;
+}
+
+function checkProviderTotalAlignment(
+  refs: readonly PlotFormulaSourceSeries[],
+  bucketCount: number,
+  granularity: PlotGranularity,
+  useCompare: boolean,
+): ProviderTotalAlignmentResult {
+  if (refs.length <= 1) {
+    return { aligned: true };
+  }
+
+  const label = useCompare ? "Comparison window total" : "Window total";
+  const first = refs[0]!;
+  const firstValues = useCompare ? first.compareValues : first.values;
+
+  for (let i = 1; i < refs.length; i++) {
+    const other = refs[i]!;
+    const otherValues = useCompare ? other.compareValues : other.values;
+    for (let b = 0; b < bucketCount; b++) {
+      if (
+        hasFiniteBucketValue(firstValues, b) !==
+        hasFiniteBucketValue(otherValues, b)
+      ) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable because referenced series cover different buckets.`,
+        };
+      }
+    }
+  }
+
+  const allAdditiveSummable = refs.every(
+    (s) => s.additive && isSummableAggregation(s.aggregation),
+  );
+  if (allAdditiveSummable) {
+    return { aligned: true };
+  }
+
+  if (granularity === "week" || granularity === "month") {
+    const hasAveraged = refs.some((s) => s.aggregation === "avg");
+    if (useCompare) {
+      // PlotFormulaSourceSeries only carries current-period meta.sampleCounts;
+      // comparison per-bucket sampleCounts are unavailable, so averaged
+      // multi-series comparison totals at week/month grain cannot be verified.
+      if (hasAveraged) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable at ${granularity} granularity because comparison per-bucket sampleCounts are unavailable.`,
+        };
+      }
+      return { aligned: true };
+    }
+
+    const anyHasSampleCounts = refs.some((s) => s.meta?.sampleCounts != null);
+    if (!anyHasSampleCounts) {
+      if (hasAveraged) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are missing.`,
+        };
+      }
+      return { aligned: true };
+    }
+
+    const firstCounts = first.meta?.sampleCounts;
+    if (!firstCounts || firstCounts.length !== bucketCount) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
+      };
+    }
+
+    for (let i = 1; i < refs.length; i++) {
+      const otherCounts = refs[i]!.meta?.sampleCounts;
+      if (!otherCounts || otherCounts.length !== bucketCount) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
+        };
+      }
+      for (let b = 0; b < bucketCount; b++) {
+        if (firstCounts[b] !== otherCounts[b]) {
+          return {
+            aligned: false,
+            reason: `${label} is unavailable at ${granularity} granularity because referenced series have different per-bucket sampleCounts.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { aligned: true };
+}
+
 function computeFormulaTotal(
   expr: PlotFormulaExpression,
   allNodes: readonly NodeEvalValue[],
   nodeInfos: readonly NodeStaticInfo[],
   resolvedSeriesByNode: ReadonlyMap<number, PlotFormulaSourceSeries>,
+  bucketCount: number,
+  granularity: PlotGranularity,
   useCompare: boolean,
   warnings: string[],
 ): number | null {
   const rootIndex = expr.root ?? expr.nodes.length - 1;
   const rootNode = expr.nodes[rootIndex]!;
   const rootEval = allNodes[rootIndex]!;
+  const totalLabel = useCompare ? "Comparison window total" : "Window total";
   const hasObservedBuckets = rootEval.values.some(
     (v) => v !== null && Number.isFinite(v),
   );
@@ -1462,10 +1698,39 @@ function computeFormulaTotal(
     const hasPercentile =
       subtreeHasPercentile(rootNode.numerator, expr, nodeInfos) ||
       subtreeHasPercentile(rootNode.denominator, expr, nodeInfos);
+    const ratioRefs = collectReferencedSeries(
+      rootIndex,
+      expr,
+      resolvedSeriesByNode,
+    );
+    const hasAveraged = ratioRefs.some((s) => s.aggregation === "avg");
+    const allAveraged =
+      ratioRefs.length > 0 && ratioRefs.every((s) => s.aggregation === "avg");
 
     if (rootNode.mode === "ratio_of_sums") {
       const multiplier = rootNode.scale === "percent" ? 100 : 1;
-      if (hasPercentile) {
+      if (hasPercentile || hasAveraged) {
+        if (hasAveraged && !hasPercentile && !allAveraged) {
+          if (hasObservedBuckets) {
+            pushUniqueWarning(
+              warnings,
+              `${totalLabel} is unavailable because ratio_of_sums mixes averaged and non-averaged series.`,
+            );
+          }
+          return null;
+        }
+        const alignment = checkProviderTotalAlignment(
+          ratioRefs,
+          bucketCount,
+          granularity,
+          useCompare,
+        );
+        if (!alignment.aligned) {
+          if (hasObservedBuckets) {
+            pushUniqueWarning(warnings, alignment.reason);
+          }
+          return null;
+        }
         const numTotal = tryEvaluateLinearProviderTotal(
           rootNode.numerator,
           expr,
@@ -1491,7 +1756,9 @@ function computeFormulaTotal(
         if (hasObservedBuckets) {
           pushUniqueWarning(
             warnings,
-            "Window total is unavailable because percentiles cannot be summed or averaged across buckets.",
+            hasPercentile
+              ? `${totalLabel} is unavailable because percentiles cannot be summed or averaged across buckets.`
+              : `${totalLabel} is unavailable because averaged ratio inputs require linear provider totals.`,
           );
         }
         return null;
@@ -1529,7 +1796,7 @@ function computeFormulaTotal(
       if (hasObservedBuckets) {
         pushUniqueWarning(
           warnings,
-          "Window total is unavailable because percentiles cannot be averaged across buckets.",
+          `${totalLabel} is unavailable because percentiles cannot be averaged across buckets.`,
         );
       }
       return null;
@@ -1549,6 +1816,11 @@ function computeFormulaTotal(
     return null;
   }
 
+  const rootRefs = collectReferencedSeries(
+    rootIndex,
+    expr,
+    resolvedSeriesByNode,
+  );
   const linearTotal = tryEvaluateLinearProviderTotal(
     rootIndex,
     expr,
@@ -1557,13 +1829,25 @@ function computeFormulaTotal(
     useCompare,
   );
   if (linearTotal.kind === "ok") {
+    const alignment = checkProviderTotalAlignment(
+      rootRefs,
+      bucketCount,
+      granularity,
+      useCompare,
+    );
+    if (!alignment.aligned) {
+      if (hasObservedBuckets) {
+        pushUniqueWarning(warnings, alignment.reason);
+      }
+      return null;
+    }
     return linearTotal.value;
   }
   if (linearTotal.kind === "missing_provider_total") {
     if (hasObservedBuckets) {
       pushUniqueWarning(
         warnings,
-        "Window total is unavailable because a referenced series has no provider total.",
+        `${totalLabel} is unavailable because a referenced series has no provider total.`,
       );
     }
     return null;
@@ -1574,7 +1858,7 @@ function computeFormulaTotal(
     if (hasObservedBuckets) {
       pushUniqueWarning(
         warnings,
-        "Window total is unavailable because percentiles cannot be averaged across buckets.",
+        `${totalLabel} is unavailable because percentiles cannot be averaged across buckets.`,
       );
     }
     return null;
@@ -1594,7 +1878,7 @@ function computeFormulaTotal(
 
   pushUniqueWarning(
     warnings,
-    "Window total is unavailable for this non-linear expression; inspect per-bucket values.",
+    `${totalLabel} is unavailable for this non-linear expression; inspect per-bucket values.`,
   );
   return null;
 }
@@ -1827,6 +2111,8 @@ export function evaluatePlotFormula(
         missingPolicy: src.missingPolicy,
         additive: src.additive,
         isPercentile: isPercentileAggregation(src.aggregation),
+        isCumulative: isCumulativeSource(src),
+        hasAveraged: src.aggregation === "avg",
         countNoun: src.countNoun,
         primaryMetric: src.metric,
         ratioMode: null,
@@ -1834,7 +2120,12 @@ export function evaluatePlotFormula(
       continue;
     }
 
-    const checked = checkNodeStaticType(node, nodeInfos, warnings);
+    const checked = checkNodeStaticType(
+      node,
+      nodeInfos,
+      warnings,
+      ctx.granularity,
+    );
     if (!checked.ok) {
       return makeUnavailableFormulaSeries({
         request,
@@ -1873,6 +2164,8 @@ export function evaluatePlotFormula(
     primaryEval.allNodes,
     nodeInfos,
     resolvedSeriesByNode,
+    ctx.bucketCount,
+    ctx.granularity,
     false,
     warnings,
   );
@@ -1906,14 +2199,20 @@ export function evaluatePlotFormula(
       compareWarnings,
     );
     compareValues = compareEval.rootValues;
+    const compareTotalWarnings: string[] = [];
     compareTotal = computeFormulaTotal(
       expr,
       compareEval.allNodes,
       nodeInfos,
       resolvedSeriesByNode,
+      ctx.bucketCount,
+      ctx.granularity,
       true,
-      compareWarnings,
+      compareTotalWarnings,
     );
+    for (const w of compareTotalWarnings) {
+      pushUniqueWarning(warnings, w);
+    }
   }
 
   const rootInfo = nodeInfos[rootIndex]!;

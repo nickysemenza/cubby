@@ -7,6 +7,7 @@ import {
 } from "./plot-formula";
 import {
   evaluatePlotFormula,
+  validateFormulaRequest,
   type PlotFormulaSourceSeries,
 } from "./plot-formula-eval";
 
@@ -1004,5 +1005,797 @@ describe("evaluatePlotFormula quality propagation (#6)", () => {
       "partial",
       "projected",
     ]);
+  });
+});
+
+describe("evaluatePlotFormula provider total alignment (Opus A)", () => {
+  it("returns null total with warning when scale and trend weight cover different days", () => {
+    // Repro A: trend falls 200..191 over 10 days (avg 195.5); two weigh-ins
+    // match trend on days 0 and 1 (avg 199.5). Every paired bucket is 0, but
+    // subtracting provider totals would give 4.
+    const trendValues = [200, 199, 198, 197, 196, 195, 194, 193, 192, 191];
+    const scaleValues: (number | null)[] = [
+      200,
+      199,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ];
+    const scale = makeSeries({
+      requestId: "scale",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: scaleValues,
+      total: 199.5,
+    });
+    const trend = makeSeries({
+      requestId: "trend",
+      metric: "coaching.trend_weight",
+      label: "Trend weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: trendValues,
+      total: 195.5,
+    });
+
+    const out = evaluatePlotFormula(
+      {
+        id: "scale-minus-trend",
+        label: "Scale − modeled weight",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "scale" },
+            { op: "ref", requestId: "trend" },
+            { op: "sub", left: 0, right: 1 },
+          ],
+        },
+      },
+      { bucketCount: 10, granularity: "day", series: [scale, trend] },
+    );
+
+    expect(out.formula.status).toBe("partial");
+    expect(out.values).toEqual([
+      0,
+      0,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect(out.total).toBeNull();
+    expect(
+      out.formula.warnings.some((w) => w.includes("different buckets")),
+    ).toBe(true);
+  });
+
+  it("applies bucket alignment to compareTotal and preserves aligned day totals", () => {
+    const scale = makeSeries({
+      requestId: "scale",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [200, 198, 196],
+      total: 198,
+      compareValues: [204, null, 200],
+      compareTotal: 202,
+    });
+    const trend = makeSeries({
+      requestId: "trend",
+      metric: "coaching.trend_weight",
+      label: "Trend weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [199, 198, 197],
+      total: 198,
+      compareValues: [204, 202, 200],
+      compareTotal: 202,
+    });
+
+    const out = evaluatePlotFormula(
+      {
+        id: "scale-minus-trend-cmp",
+        label: "Scale − modeled weight",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "scale" },
+            { op: "ref", requestId: "trend" },
+            { op: "sub", left: 0, right: 1 },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "day", series: [scale, trend] },
+    );
+
+    expect(out.formula.status).toBe("ok");
+    expect(out.total).toBe(0);
+    expect(out.compareValues).toEqual([0, null, 0]);
+    expect(out.compareTotal).toBeNull();
+    expect(
+      out.formula.warnings.some((w) =>
+        w.includes("Comparison window total is unavailable"),
+      ),
+    ).toBe(true);
+
+    // When comparison days also align, compareTotal is computed.
+    const alignedScale = makeSeries({
+      ...scale,
+      compareValues: [205, 203, 201],
+      compareTotal: 203,
+    });
+    const alignedOut = evaluatePlotFormula(
+      {
+        id: "scale-minus-trend-cmp-ok",
+        label: "Scale − modeled weight",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "scale" },
+            { op: "ref", requestId: "trend" },
+            { op: "sub", left: 0, right: 1 },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "day", series: [alignedScale, trend] },
+    );
+    expect(alignedOut.total).toBe(0);
+    expect(alignedOut.compareTotal).toBe(1);
+    expect(alignedOut.formula.warnings).toEqual([]);
+  });
+
+  it("requires matching sampleCounts at week and month grain for averaged series", () => {
+    const scaleMismatched = makeSeries({
+      requestId: "scale",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [200, 190],
+      total: 191.25,
+      compareValues: [202, 192],
+      compareTotal: 197,
+      meta: { sampleCounts: [1, 7] },
+    });
+    const trend = makeSeries({
+      requestId: "trend",
+      metric: "coaching.trend_weight",
+      label: "Trend weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [200, 190],
+      total: 195,
+      compareValues: [202, 192],
+      compareTotal: 197,
+      meta: { sampleCounts: [7, 7] },
+    });
+
+    const req: PlotFormulaRequest = {
+      id: "weekly-scale-delta",
+      label: "Scale − trend",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "scale" },
+          { op: "ref", requestId: "trend" },
+          { op: "sub", left: 0, right: 1 },
+        ],
+      },
+    };
+
+    const mismatchedOut = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [scaleMismatched, trend],
+    });
+    expect(mismatchedOut.values).toEqual([0, 0]);
+    expect(mismatchedOut.total).toBeNull();
+    expect(mismatchedOut.compareTotal).toBeNull();
+    expect(
+      mismatchedOut.formula.warnings.some((w) => w.includes("sampleCounts")),
+    ).toBe(true);
+
+    // Matching sampleCounts restores current total; compareTotal stays null at week grain
+    // because comparison per-bucket sampleCounts are not present on source series.
+    const scaleAligned = makeSeries({
+      ...scaleMismatched,
+      total: 195,
+      meta: { sampleCounts: [7, 7] },
+    });
+    const alignedOut = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [scaleAligned, trend],
+    });
+    expect(alignedOut.total).toBe(0);
+    expect(alignedOut.compareTotal).toBeNull();
+    expect(
+      alignedOut.formula.warnings.some((w) =>
+        w.includes("Comparison window total"),
+      ),
+    ).toBe(true);
+
+    // Missing sampleCounts at month grain also returns null for averaged series.
+    const scaleNoMeta = makeSeries({
+      ...scaleAligned,
+      compareValues: null,
+      compareTotal: null,
+      meta: undefined,
+    });
+    const trendNoMeta = makeSeries({
+      ...trend,
+      compareValues: null,
+      compareTotal: null,
+      meta: undefined,
+    });
+    const missingCountsOut = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "month",
+      series: [scaleNoMeta, trendNoMeta],
+    });
+    expect(missingCountsOut.total).toBeNull();
+    expect(
+      missingCountsOut.formula.warnings.some((w) => w.includes("sampleCounts")),
+    ).toBe(true);
+  });
+
+  it("enforces alignment across nested references and preserves direct refs, additive totals, and aligned percentiles", () => {
+    const a = makeSeries({
+      requestId: "a",
+      metric: "coaching.intake",
+      label: "Intake",
+      unit: "kcal",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [2000, 2200],
+      total: 2100,
+      meta: { sampleCounts: [7, 7] },
+    });
+    const b = makeSeries({
+      requestId: "b",
+      metric: "coaching.expenditure",
+      label: "Expenditure",
+      unit: "kcal",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [1900, 2100],
+      total: 2000,
+      meta: { sampleCounts: [5, 7] },
+    });
+
+    // Nested expression: ((a - b) * 7) must reject mismatched sampleCounts.
+    const nestedMismatch = evaluatePlotFormula(
+      {
+        id: "nested-energy-delta",
+        label: "Weekly energy delta",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "a" },
+            { op: "ref", requestId: "b" },
+            { op: "sub", left: 0, right: 1 },
+            { op: "const", value: 7 },
+            { op: "mul", left: 2, right: 3 },
+          ],
+        },
+      },
+      { bucketCount: 2, granularity: "week", series: [a, b] },
+    );
+    expect(nestedMismatch.values).toEqual([700, 700]);
+    expect(nestedMismatch.total).toBeNull();
+    expect(
+      nestedMismatch.formula.warnings.some((w) => w.includes("sampleCounts")),
+    ).toBe(true);
+
+    // Direct single-series ref and linear scaling preserve provider total even with gaps.
+    const sparse = makeSeries({
+      requestId: "sparse",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [200, null],
+      total: 200,
+      compareValues: [null, 205],
+      compareTotal: 205,
+    });
+    const directOut = evaluatePlotFormula(
+      {
+        id: "direct-scale",
+        label: "Direct scale",
+        expression: {
+          nodes: [{ op: "ref", requestId: "sparse" }],
+        },
+      },
+      { bucketCount: 2, granularity: "month", series: [sparse] },
+    );
+    expect(directOut.total).toBe(200);
+    expect(directOut.compareTotal).toBe(205);
+    expect(directOut.formula.warnings).toEqual([]);
+
+    // Additive sums preserve totals even when per-bucket sampleCounts differ.
+    const spendA = makeSeries({
+      requestId: "spendA",
+      values: [100, 200],
+      total: 300,
+      compareValues: [80, 120],
+      compareTotal: 200,
+      meta: { sampleCounts: [5, 2] },
+    });
+    const spendB = makeSeries({
+      requestId: "spendB",
+      values: [50, 75],
+      total: 125,
+      compareValues: [40, 60],
+      compareTotal: 100,
+      meta: { sampleCounts: [1, 3] },
+    });
+    const additiveOut = evaluatePlotFormula(
+      {
+        id: "additive-spend",
+        label: "Combined spend",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "spendA" },
+            { op: "ref", requestId: "spendB" },
+            { op: "add", left: 0, right: 1 },
+          ],
+        },
+      },
+      { bucketCount: 2, granularity: "month", series: [spendA, spendB] },
+    );
+    expect(additiveOut.total).toBe(425);
+    expect(additiveOut.compareTotal).toBe(300);
+    expect(additiveOut.formula.warnings).toEqual([]);
+
+    // Percentile spread rejects mismatched sampleCounts when provided.
+    const p90 = makeSeries({
+      requestId: "p90",
+      metric: "shipment.transit_p90_hours",
+      label: "Transit p90",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "p90",
+      additive: false,
+      values: [50, 90],
+      total: 60,
+      meta: { sampleCounts: [10, 5] },
+    });
+    const p50 = makeSeries({
+      requestId: "p50",
+      metric: "shipment.transit_p50_hours",
+      label: "Transit p50",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "p50",
+      additive: false,
+      values: [40, 50],
+      total: 45,
+      meta: { sampleCounts: [10, 2] },
+    });
+    const mismatchedPct = evaluatePlotFormula(
+      {
+        id: "pct-mismatch",
+        label: "p90 − p50",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "p90" },
+            { op: "ref", requestId: "p50" },
+            { op: "sub", left: 0, right: 1 },
+          ],
+        },
+      },
+      { bucketCount: 2, granularity: "month", series: [p90, p50] },
+    );
+    expect(mismatchedPct.total).toBeNull();
+    expect(
+      mismatchedPct.formula.warnings.some((w) => w.includes("sampleCounts")),
+    ).toBe(true);
+  });
+});
+
+describe("evaluatePlotFormula averaged ratio_of_sums (Opus D)", () => {
+  it("divides provider totals for aligned averaged ratio_of_sums so day and week match", () => {
+    // Repro D: 7 nights at 1h of 8h, then 1 night at 4h of 8h.
+    // True ratio = (7*1 + 1*4) / (7*8 + 1*8) = 11 / 64 = 17.1875%.
+    const remDay = makeSeries({
+      requestId: "rem",
+      metric: "health.sleep_stages",
+      label: "REM sleep",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [1, 1, 1, 1, 1, 1, 1, 4],
+      total: 11 / 8,
+    });
+    const asleepDay = makeSeries({
+      requestId: "asleep",
+      metric: "health.sleep_duration",
+      label: "Total asleep",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [8, 8, 8, 8, 8, 8, 8, 8],
+      total: 8,
+    });
+
+    const req: PlotFormulaRequest = {
+      id: "rem-share",
+      label: "REM %",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "rem" },
+          { op: "ref", requestId: "asleep" },
+          {
+            op: "ratio",
+            numerator: 0,
+            denominator: 1,
+            mode: "ratio_of_sums",
+            scale: "percent",
+          },
+        ],
+      },
+    };
+
+    const dayOut = evaluatePlotFormula(req, {
+      bucketCount: 8,
+      granularity: "day",
+      series: [remDay, asleepDay],
+    });
+    expect(dayOut.total).toBeCloseTo(17.1875, 5);
+    expect(dayOut.formula.warnings).toEqual([]);
+
+    const remWeek = makeSeries({
+      ...remDay,
+      values: [1, 4],
+      total: 11 / 8,
+      meta: { sampleCounts: [7, 1] },
+    });
+    const asleepWeek = makeSeries({
+      ...asleepDay,
+      values: [8, 8],
+      total: 8,
+      meta: { sampleCounts: [7, 1] },
+    });
+
+    const weekOut = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [remWeek, asleepWeek],
+    });
+    expect(weekOut.values).toEqual([12.5, 50]);
+    expect(weekOut.total).toBeCloseTo(17.1875, 5);
+    expect(weekOut.formula.warnings).toEqual([]);
+
+    // Mismatched sampleCounts at week grain returns null with warning.
+    const remWeekMismatch = makeSeries({
+      ...remWeek,
+      meta: { sampleCounts: [5, 1] },
+    });
+    const mismatchOut = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [remWeekMismatch, asleepWeek],
+    });
+    expect(mismatchOut.total).toBeNull();
+    expect(
+      mismatchOut.formula.warnings.some((w) => w.includes("sampleCounts")),
+    ).toBe(true);
+  });
+
+  it("returns null for averaged ratio_of_sums with mismatched days or mixed avg/sum inputs", () => {
+    const rem = makeSeries({
+      requestId: "rem",
+      metric: "health.sleep_stages",
+      label: "REM sleep",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [1, null, 4],
+      total: 2.5,
+    });
+    const asleep = makeSeries({
+      requestId: "asleep",
+      metric: "health.sleep_duration",
+      label: "Total asleep",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [8, 8, 8],
+      total: 8,
+    });
+
+    const dayMismatch = evaluatePlotFormula(
+      {
+        id: "rem-share-mismatch",
+        label: "REM %",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "rem" },
+            { op: "ref", requestId: "asleep" },
+            {
+              op: "ratio",
+              numerator: 0,
+              denominator: 1,
+              mode: "ratio_of_sums",
+              scale: "percent",
+            },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "day", series: [rem, asleep] },
+    );
+    expect(dayMismatch.total).toBeNull();
+    expect(
+      dayMismatch.formula.warnings.some((w) => w.includes("different buckets")),
+    ).toBe(true);
+
+    // Mixed avg numerator and sum denominator cannot cancel N across provider totals.
+    const summedHours = makeSeries({
+      requestId: "sumHours",
+      metric: "custom.sum_hours",
+      label: "Summed hours",
+      unit: "hours",
+      missingPolicy: "zero",
+      aggregation: "sum",
+      additive: true,
+      values: [8, 8],
+      total: 16,
+    });
+    const avgHours = makeSeries({
+      requestId: "avgHours",
+      metric: "health.sleep_stages",
+      label: "Avg hours",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [1, 4],
+      total: 2.5,
+    });
+    const mixedOut = evaluatePlotFormula(
+      {
+        id: "mixed-ratio",
+        label: "Mixed %",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "avgHours" },
+            { op: "ref", requestId: "sumHours" },
+            {
+              op: "ratio",
+              numerator: 0,
+              denominator: 1,
+              mode: "ratio_of_sums",
+              scale: "percent",
+            },
+          ],
+        },
+      },
+      { bucketCount: 2, granularity: "day", series: [avgHours, summedHours] },
+    );
+    expect(mixedOut.total).toBeNull();
+    expect(
+      mixedOut.formula.warnings.some((w) =>
+        w.includes("mixes averaged and non-averaged"),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("evaluatePlotFormula accumulation guards (Opus E)", () => {
+  it("rejects cumulative and rolling_sum over already-cumulative metrics and expressions", () => {
+    const cumSpend = makeSeries({
+      requestId: "cum",
+      metric: "expense.spending_cumulative",
+      label: "Cumulative spending",
+      unit: "currency_cents",
+      aggregation: "sum",
+      additive: false,
+      cumulative: true,
+      values: [10, 20, 30],
+      total: 30,
+    });
+
+    const cumOfCum = evaluatePlotFormula(
+      {
+        id: "cum-of-cum",
+        label: "Double cumulative",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "cum" },
+            { op: "cumulative", input: 0, resetOnGap: false },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "month", series: [cumSpend] },
+    );
+    expect(cumOfCum.formula.status).toBe("unavailable");
+    expect(cumOfCum.formula.reasonCode).toBe("incompatible_population");
+    expect(cumOfCum.total).toBeNull();
+
+    const rollSumOfCum = evaluatePlotFormula(
+      {
+        id: "roll-of-cum",
+        label: "Rolling sum of cumulative",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "cum" },
+            {
+              op: "rolling_sum",
+              input: 0,
+              window: 2,
+              requireCurrent: true,
+              minCoverage: 0.5,
+            },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "month", series: [cumSpend] },
+    );
+    expect(rollSumOfCum.formula.status).toBe("unavailable");
+    expect(rollSumOfCum.formula.reasonCode).toBe("incompatible_population");
+
+    // Nested cumulative(cumulative(spend)) is also rejected.
+    const spend = makeSeries({
+      requestId: "spend",
+      values: [10, 10, 10],
+      total: 30,
+    });
+    const nestedCum = evaluatePlotFormula(
+      {
+        id: "nested-cum",
+        label: "Nested cumulative",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "spend" },
+            { op: "cumulative", input: 0, resetOnGap: false },
+            { op: "cumulative", input: 1, resetOnGap: false },
+          ],
+        },
+      },
+      { bucketCount: 3, granularity: "month", series: [spend] },
+    );
+    expect(nestedCum.formula.status).toBe("unavailable");
+    expect(nestedCum.formula.reasonCode).toBe("incompatible_population");
+
+    // Static validation also rejects cumulative metrics.
+    const staticCheck = validateFormulaRequest(
+      {
+        id: "static-cum-of-cum",
+        label: "Double cumulative",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "cum" },
+            { op: "cumulative", input: 0, resetOnGap: false },
+          ],
+        },
+      },
+      [
+        {
+          requestId: "cum",
+          metric: "expense.spending_cumulative",
+          label: "Cumulative spending",
+          unit: "currency_cents",
+          missingPolicy: "zero",
+          aggregation: "sum",
+          additive: false,
+          cumulative: true,
+        },
+      ],
+      "month",
+    );
+    expect(staticCheck.valid).toBe(false);
+    expect(staticCheck.reasonCode).toBe("incompatible_population");
+  });
+
+  it("rejects rolling_sum and cumulative on averaged metrics at week/month grain while allowing day grain", () => {
+    const intake = makeSeries({
+      requestId: "intake",
+      metric: "coaching.intake",
+      label: "Calories in",
+      unit: "kcal",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [2000, 2000],
+      total: 2000,
+    });
+
+    const rollingSumReq: PlotFormulaRequest = {
+      id: "rolling-kcal",
+      label: "2-bucket kcal sum",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "intake" },
+          {
+            op: "rolling_sum",
+            input: 0,
+            window: 2,
+            requireCurrent: true,
+            minCoverage: 1,
+          },
+        ],
+      },
+    };
+
+    const weekOut = evaluatePlotFormula(rollingSumReq, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [intake],
+    });
+    expect(weekOut.formula.status).toBe("unavailable");
+    expect(weekOut.formula.reasonCode).toBe("incompatible_population");
+    expect(weekOut.total).toBeNull();
+
+    const monthOut = evaluatePlotFormula(
+      {
+        id: "cum-kcal",
+        label: "Cumulative kcal",
+        expression: {
+          nodes: [
+            { op: "ref", requestId: "intake" },
+            { op: "cumulative", input: 0, resetOnGap: false },
+          ],
+        },
+      },
+      { bucketCount: 2, granularity: "month", series: [intake] },
+    );
+    expect(monthOut.formula.status).toBe("unavailable");
+    expect(monthOut.formula.reasonCode).toBe("incompatible_population");
+
+    // Static validation rejects averaged inputs at week grain too.
+    const staticWeek = validateFormulaRequest(
+      rollingSumReq,
+      [
+        {
+          requestId: "intake",
+          metric: "coaching.intake",
+          label: "Calories in",
+          unit: "kcal",
+          missingPolicy: "gap",
+          aggregation: "avg",
+          additive: false,
+        },
+      ],
+      "week",
+    );
+    expect(staticWeek.valid).toBe(false);
+    expect(staticWeek.reasonCode).toBe("incompatible_population");
+
+    // At day grain, rolling_sum of daily intake is valid.
+    const dayOut = evaluatePlotFormula(rollingSumReq, {
+      bucketCount: 2,
+      granularity: "day",
+      series: [intake],
+    });
+    expect(dayOut.formula.status).toBe("partial");
+    expect(dayOut.values).toEqual([null, 4000]);
   });
 });
