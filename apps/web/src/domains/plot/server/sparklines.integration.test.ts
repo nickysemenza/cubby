@@ -100,6 +100,60 @@ describe("batched plot reads", () => {
     expect(Object.keys(sparklines.seriesById)).toEqual(["derived_refresh"]);
   });
 
+  it("compares the same step across prior Runs without importing unrelated or later timings", async () => {
+    async function sample(
+      day: number,
+      ms: number,
+      routine = true,
+      key = "scan",
+    ) {
+      const createdAt = new Date(Date.UTC(2026, 3, day, 12));
+      const endedAt = new Date(createdAt.getTime() + ms);
+      const run = await insertFieldsFixture(ctx.db, "run", {
+        purpose: "derived_refresh",
+        trigger: "scheduled",
+        actorName: "Sample",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "sample@example.test",
+        status: "completed",
+        createdAt,
+        endedAt,
+        routine,
+      });
+      await getDb(ctx.db)
+        .insert(runStep)
+        .values({
+          runId: run.id,
+          key,
+          label: "Step " + day,
+          position: 0,
+          state: "done",
+          startedAt: createdAt,
+          endedAt,
+        });
+      return run;
+    }
+    await sample(1, 100);
+    await sample(2, 700, false);
+    await sample(3, 900, true, "process");
+    const anchor = await sample(4, 200);
+    await sample(5, 800);
+    const health = await readRunHealthRows(ctx.db, anchor.id, new Date());
+    expect(health.stepDurations).toEqual([
+      {
+        key: "scan",
+        label: "Step 4",
+        sampleCount: 2,
+        lastDurationMs: 200,
+        p50DurationMs: 150,
+        durationHistory: [
+          { at: "2026-04-01T12:00:00.100Z", ms: 100 },
+          { at: "2026-04-04T12:00:00.200Z", ms: 200 },
+        ],
+      },
+    ]);
+  });
+
   it("matches parent category allocations and preserves an observed zero", async () => {
     const parent = await insertFieldsFixture(ctx.db, "spendingCategory", {
       name: "Example parent",

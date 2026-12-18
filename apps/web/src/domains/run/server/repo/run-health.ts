@@ -1,5 +1,5 @@
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import type { RunProgressEvent } from "@cubby/schemas/run-fields";
+import { runStatus, type RunProgressEvent } from "@cubby/schemas/run-fields";
 import {
   runHealth,
   type RunHealth,
@@ -11,6 +11,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { isoText } from "~/domains/run/server/repo/run-timing";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -86,15 +87,43 @@ export async function readRunHealthRows(
     waitingOn: RunWaitingOn | null;
     steps: StepDurationSample[] | null;
   }>(sql`
+    WITH measured AS (
+      SELECT key, label, "startedAt", "endedAt"
+      FROM "RunStep"
+      WHERE "runId" = ${id} AND "endedAt" >= "startedAt"
+      ORDER BY "endedAt" DESC, position DESC
+      LIMIT 100
+    ), comparable AS (
+      -- A step key is unique within a Run. Take a bounded history from
+      -- the same actor, member, vendor and kind of work, never later Runs.
+      SELECT prior.id
+      FROM "Run" anchor JOIN "Run" prior ON prior.purpose = anchor.purpose
+        AND prior."ledgerPartyId" IS NOT DISTINCT FROM anchor."ledgerPartyId"
+        AND prior."actorUserId" = anchor."actorUserId"
+        AND prior."vendorId" IS NOT DISTINCT FROM anchor."vendorId"
+        AND prior."vendorAccountId" IS NOT DISTINCT FROM anchor."vendorAccountId"
+        AND prior."trigger" = anchor."trigger"
+        AND prior.routine = anchor.routine
+      WHERE anchor.id = ${id} AND ${notDeleted("anchor")} AND ${notDeleted("prior")}
+        AND prior.status = ${runStatus.enum.completed}
+        AND prior."endedAt" <= anchor."createdAt" AND prior.id <> anchor.id
+        AND EXISTS (SELECT FROM measured)
+      ORDER BY prior."endedAt" DESC NULLS LAST, prior.id
+      LIMIT 11
+    ), timings AS (
+      SELECT * FROM measured
+      UNION ALL
+      SELECT m.key, m.label, s."startedAt", s."endedAt"
+      FROM comparable c JOIN "RunStep" s ON s."runId" = c.id
+      JOIN measured m ON m.key = s.key
+      WHERE s."endedAt" >= s."startedAt" AND s."endedAt" < m."endedAt"
+    )
     SELECT
       (SELECT row_to_json(w) FROM (${runWaitSql(id)}) w) AS "waitingOn",
       (SELECT json_agg(sample ORDER BY sample.at) FROM (
         SELECT s.key, s.label, ${isoText(sql`s."endedAt"`)} AS at,
           EXTRACT(epoch FROM s."endedAt" - s."startedAt") * 1000 AS ms
-        FROM "RunStep" s
-        WHERE s."runId" = ${id} AND s."endedAt" >= s."startedAt"
-        ORDER BY s."endedAt" DESC, s.position DESC
-        LIMIT 100
+        FROM timings s
       ) sample) AS steps
   `);
   const row = facts.rows[0];
