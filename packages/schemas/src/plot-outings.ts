@@ -71,7 +71,6 @@ export const plotOutingsInputSchema = z
     tasteSort: tasteSortSchema.default("gap"),
     compareMemberA: ledgerPartyShortcode.optional(),
     compareMemberB: ledgerPartyShortcode.optional(),
-    includeHistoricalTicketFallback: z.boolean().default(true),
   })
   .superRefine(({ dateFrom, dateTo }, ctx) => {
     if (dateFrom > dateTo) {
@@ -348,8 +347,7 @@ const worthItOutingRowSchema = z.object({
   tier: outingTierSchema.nullable(),
   rating: z.number().nullable(),
   ticketCostCents: z.number().int().nullable(),
-  ticketPriceSource: z.enum(["expense", "historical", "none"]),
-  hasDualTicketPrice: z.boolean(),
+  ticketPriceSource: z.enum(["expense", "none"]),
   attendedSetCount: z.number().int().min(0),
   totalOutingSetCount: z.number().int().min(0),
   attendanceIncomplete: z.boolean(),
@@ -360,7 +358,6 @@ const worthItReportSchema = z.object({
   filters: z.object({
     tier: outingTierSchema.nullable(),
     festivalsOnly: z.boolean(),
-    includeHistoricalTicketFallback: z.boolean(),
   }),
   summary: z.object({
     outingsCount: z.number().int().min(0),
@@ -368,7 +365,6 @@ const worthItReportSchema = z.object({
     missingPriceCount: z.number().int().min(0),
     missingRatingCount: z.number().int().min(0),
     incompleteAttendanceCount: z.number().int().min(0),
-    historicalFallbackCount: z.number().int().min(0),
     medianTicketCostCents: z.number().int().nullable(),
     medianCostPerSetCents: z.number().int().nullable(),
     averageRating: z.number().nullable(),

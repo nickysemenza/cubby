@@ -284,14 +284,12 @@ describe("OUTING_REPORTS and OutingReport", () => {
         filters: {
           tier: "vip",
           festivalsOnly: false,
-          includeHistoricalTicketFallback: true,
         },
         summary: {
           outingsCount: 1,
           pricedAndRatedCount: 1,
           missingPriceCount: 0,
           missingRatingCount: 0,
-          historicalFallbackCount: 0,
           incompleteAttendanceCount: 0,
           medianTicketCostCents: 25000,
           medianCostPerSetCents: 12500,
@@ -312,7 +310,6 @@ describe("OUTING_REPORTS and OutingReport", () => {
             rating: 9.0,
             ticketCostCents: 25000,
             ticketPriceSource: "expense",
-            hasDualTicketPrice: false,
             attendedSetCount: 2,
             totalOutingSetCount: 2,
             attendanceIncomplete: false,

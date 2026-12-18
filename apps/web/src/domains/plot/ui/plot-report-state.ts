@@ -50,7 +50,6 @@ export const plotReportStateSchema = z.object({
   spendingDateBasis: spendingDateBasisSchema.optional(),
   tier: plotOutingsInputSchema.shape.tier,
   festivalsOnly: z.boolean().optional(),
-  includeHistoricalTicketFallback: z.boolean().optional(),
   tasteSort: plotOutingsInputSchema.shape.tasteSort.unwrap().optional(),
   tasteScoreMode: z.enum(["direct", "fitted"]).optional(),
   collectionStatus: z

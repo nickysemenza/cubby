@@ -1205,7 +1205,7 @@ export function WorthItView({
           {
             label: "Missing price",
             value: formatCount(summary.missingPriceCount),
-            detail: `${formatCount(summary.historicalFallbackCount)} historical fallback`,
+            detail: "No ticket amount attributed to this attendee",
           },
           {
             label: "Incomplete sets",
@@ -1291,11 +1291,6 @@ export function WorthItView({
                   {row.tier ? (
                     <Badge variant="outline" size="xs">
                       {row.tier.toUpperCase()}
-                    </Badge>
-                  ) : null}
-                  {row.ticketPriceSource === "historical" ? (
-                    <Badge variant="warning" size="xs">
-                      Historical fallback
                     </Badge>
                   ) : null}
                   {row.ticketCostCents === null ? (

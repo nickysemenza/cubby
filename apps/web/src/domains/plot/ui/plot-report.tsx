@@ -238,19 +238,6 @@ export function PlotReport({
             />{" "}
             Festivals only
           </label>
-          <label
-            htmlFor="historical-prices"
-            className="inline-flex items-center gap-2 text-sm"
-          >
-            <Switch
-              id="historical-prices"
-              checked={state.includeHistoricalTicketFallback ?? true}
-              onCheckedChange={(checked) =>
-                change("includeHistoricalTicketFallback", checked)
-              }
-            />{" "}
-            Use historical prices when ledger prices are missing
-          </label>
         </>
       )}
     </>

@@ -697,7 +697,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
         id: "worth_it",
         tier: "vip",
         festivalsOnly: true,
-        includeHistoricalTicketFallback: false,
       },
       repairs: [],
     };

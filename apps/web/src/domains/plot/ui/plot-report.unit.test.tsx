@@ -242,14 +242,12 @@ describe("PlotReport host", () => {
             filters: {
               tier: null,
               festivalsOnly: false,
-              includeHistoricalTicketFallback: true,
             },
             summary: {
               outingsCount: 1,
               pricedAndRatedCount: 1,
               missingPriceCount: 0,
               missingRatingCount: 0,
-              historicalFallbackCount: 0,
               incompleteAttendanceCount: 0,
               medianTicketCostCents: 12000,
               medianCostPerSetCents: 6000,
@@ -270,7 +268,6 @@ describe("PlotReport host", () => {
                 rating: 8.5,
                 ticketCostCents: 12000,
                 ticketPriceSource: "expense",
-                hasDualTicketPrice: false,
                 attendedSetCount: 2,
                 totalOutingSetCount: 2,
                 attendanceIncomplete: false,
