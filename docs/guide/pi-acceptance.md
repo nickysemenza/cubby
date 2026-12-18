@@ -176,6 +176,10 @@ J2 and G3 · Local subscription on the review changes based on `b994376a79`. The
 
 Reproduce with `CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t 'Pi submits a real parcel' --silent=false`. Separate durable tests exercise a parked tool with positive wake signals against saved approvals, rejections and expirations. Verify a real installed approval after deployment.
 
+### Order evidence expectations
+
+J2 · Member MCP repair context flagged a missing online order link for both a receipt-only vendor and a vendor that expects no order evidence. The PostgreSQL cases now cover all three policies and an unset policy. Only an online account calls for a missing link. A receipt may still have an identifier. When the vendor expects no order evidence, neither missing field prompts a search. The account test checks both pages of 27 fictional purchases. These tests exercise the context Pi receives and do not measure browser visits.
+
 ### Paired split-order inquiry
 
 On 17 December 2026 at `780790fb03`, Pi and Codex CLI 0.178.0 each investigated three fictional five-item orders using the same prompt, saved facts and simulated pages. Both used the existing ChatGPT subscription with gpt-6.3-astra at low effort. Pi used three stateless model turns with preloaded context. Codex used a local MCP Code Mode fixture. Two setup attempts stopped at the CLI approval gate before any fixture read. The measured runs authorized only the local read tool. No member intervened during a scored case.

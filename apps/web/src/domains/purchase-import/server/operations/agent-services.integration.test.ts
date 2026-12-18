@@ -1537,6 +1537,41 @@ describe("non-agent host service authority", () => {
     180000,
   );
 
+  it.each(["not_expected", "receipt_only", "online_account", null] as const)(
+    "respects vendor evidence %s when reporting missing online order links",
+    async (orderEvidence) => {
+      const { party } = await services();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic ceramics",
+        orderEvidence,
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: seller.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+      });
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const { purchase } = z
+        .object({
+          purchase: z.object({ gaps: z.array(z.string()) }),
+        })
+        .parse(result.structuredContent);
+      expect(purchase.gaps.includes("missing_order_url")).toBe(
+        orderEvidence === "online_account",
+      );
+      expect(purchase.gaps.includes("missing_order_id")).toBe(
+        orderEvidence !== "not_expected",
+      );
+    },
+  );
+
   it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
     const { party } = await services();
     const db = getDb(ctx.db);
@@ -1693,6 +1728,7 @@ describe("non-agent host service authority", () => {
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic account check",
+      orderEvidence: "online_account",
       website: "https://shop.example.com/orders",
     });
     const account = await insertWithShortcode(ctx.db, "vendorAccount", {
@@ -2067,6 +2103,10 @@ describe("non-agent host service authority", () => {
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
     const traversed = [...first.purchases, ...last.purchases];
+    for (const row of traversed) {
+      expect(row.gaps).toContain("missing_order_url");
+      expect(row.gaps).not.toContain("missing_order_id");
+    }
     expect(traversed.flatMap((row) => row.products)).toHaveLength(2);
     expect(traversed.flatMap((row) => row.products)).toEqual(
       expect.arrayContaining([
