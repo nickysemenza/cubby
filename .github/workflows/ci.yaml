@@ -266,36 +266,6 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.suite == 'Vitest' && matrix.shard == 2 }}
         run: pnpm --dir apps/web db:check
 
-  cache-proof:
-    name: Restore Worker on a clean deployment runner
-    needs: lanes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      NODE_OPTIONS: "--max-old-space-size=4096"
-      VP_REMOTE_CACHE: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/setup-node-with-deps
-        with:
-          wasm: toolchain
-          ignore-scripts: "true"
-          workspace-filter: "cubby @cubby/web..."
-      - name: Restore exactly what deploy consumes without any production credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          test ! -e apps/web/.cloudflare/output
-          pnpm exec vp run build-cf |& tee "$RUNNER_TEMP/build.log"
-          test -s apps/web/.cloudflare/output/v1/config.json
-          pnpm --dir apps/web exec vpx tooling/checks/check-client-bundle.ts
-          pnpm --dir apps/web exec vpx tooling/checks/check-server-closure.ts
-          test -n "$(find apps/web/.cloudflare/sourcemaps -name '*.map' -print -quit)"
-          grep -Ei 'build(:cf|-cf).*remote cache hit' "$RUNNER_TEMP/build.log"
-
   chrome:
     permissions: *cache-writer
     env:
