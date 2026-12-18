@@ -587,8 +587,14 @@ async function planAccountRepair(
     .from(vendor)
     .where(and(eq(vendor.id, accountRow.vendorId), notDeleted(vendor)))
     .limit(1);
-  const locators = await q
-    .select({ detailUrl: browserOrderLocator.detailUrl })
+  // Stored detail URLs are canonical HTTPS. Rank one page per host so
+  // repeated receipts cannot crowd another storefront out of the Run.
+  const host = sql<string>`split_part(${browserOrderLocator.detailUrl}, '/', 3)`;
+  const latestPerHost = q
+    .selectDistinctOn([host], {
+      detailUrl: browserOrderLocator.detailUrl,
+      updatedAt: browserOrderLocator.updatedAt,
+    })
     .from(browserOrderLocator)
     .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
     .where(
@@ -603,7 +609,16 @@ async function planAccountRepair(
         notDeleted(purchase),
       ),
     )
-    .orderBy(desc(browserOrderLocator.updatedAt))
+    .orderBy(
+      host,
+      desc(browserOrderLocator.updatedAt),
+      asc(browserOrderLocator.detailUrl),
+    )
+    .as("latest_per_host");
+  const locators = await q
+    .select({ detailUrl: latestPerHost.detailUrl })
+    .from(latestPerHost)
+    .orderBy(desc(latestPerHost.updatedAt), asc(latestPerHost.detailUrl))
     .limit(10);
   const pages = locators.flatMap((row) => {
     const page = parseVerifiedBrowserUrl(row.detailUrl);

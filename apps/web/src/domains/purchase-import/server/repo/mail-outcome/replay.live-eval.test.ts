@@ -19,7 +19,10 @@ import {
   mcpRead,
   type ScriptStep,
 } from "tooling/e2e/purchase-agent-script";
-import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
+import {
+  type ReplayTurnMeasurement,
+  startSubscriptionReplay,
+} from "tooling/e2e/subscription-replay";
 import { localSecret } from "tooling/local-providers/local-secret";
 import type { TestHarness } from "tooling/test/test-runtime";
 import { withTestDb } from "tooling/test/test-setup";
@@ -582,6 +585,7 @@ const reports: (MailReplayCaseReport & {
   /** Runtime start, and admission to settlement, in seconds. */
   seconds?: { startup: number; settle: number };
   phaseMs?: Record<string, number>;
+  subscriptionTurns?: ReplayTurnMeasurement[];
 })[] = [];
 function commitShape(value: unknown) {
   const envelope = z.object({ operationId: z.string() }).optional();
@@ -704,6 +708,7 @@ describe("isolated Mail coordinator replay", () => {
             1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           seconds: report.seconds ?? null,
           phaseMs: report.phaseMs ?? null,
+          subscriptionTurns: report.subscriptionTurns,
           diagnostics: report.diagnostics,
           usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
@@ -758,6 +763,7 @@ describe("isolated Mail coordinator replay", () => {
           previous = now;
         };
         let completedTurns = () => 0;
+        let subscriptionTurns: ReplayTurnMeasurement[] | undefined;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
         const persistenceGaps: string[] = [];
@@ -1211,6 +1217,7 @@ describe("isolated Mail coordinator replay", () => {
                 onPhase("observation");
                 reports.push({
                   phaseMs,
+                  subscriptionTurns,
                   ...report,
                   fields: [
                     ...new Set([
@@ -1526,6 +1533,7 @@ describe("isolated Mail coordinator replay", () => {
               maxTurns: 16,
             });
             completedTurns = peer.completed;
+            subscriptionTurns = peer.measurements;
             try {
               await withWorkerdRuntime(
                 {
@@ -1538,7 +1546,7 @@ describe("isolated Mail coordinator replay", () => {
                 },
                 async ({ harness }) => {
                   diagnose = async () => [
-                    "Subscription-backed synthetic coordinator. Provider billing and tokens unavailable.",
+                    "Synthetic coordinator. CLI counts include replay instructions. Provider billing unavailable.",
                     "Subscription turns: " + peer.turns(),
                     "Selected tools by turn: " +
                       JSON.stringify(peer.selections()),
@@ -1558,6 +1566,12 @@ describe("isolated Mail coordinator replay", () => {
                             ...(!inputUrl &&
                             part.toolName === EXTRACT_ORDER_TOOL
                               ? {
+                                  verdict: z
+                                    .object({
+                                      kind: z.string(),
+                                      reason: z.string().optional(),
+                                    })
+                                    .safeParse(part.output).data,
                                   decisions: z
                                     .object({
                                       products: z.array(

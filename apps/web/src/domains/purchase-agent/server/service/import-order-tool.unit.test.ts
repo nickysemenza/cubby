@@ -336,18 +336,50 @@ describe("ordinary Email extraction", () => {
     expect(uncertain.claims).toEqual([]);
   });
 
-  it("does not create a new Product before reviewing preparation candidates", async () => {
-    const peer = writerPeer({ candidate: true });
+  it.each([
+    { kind: "new" },
+    { kind: "unresolved", reason: "I have not seen the catalog variants yet" },
+  ])(
+    "returns preparation candidates before accepting a $kind decision",
+    async (decision) => {
+      const peer = writerPeer({ candidate: true });
+      const result = await importExtractedOrderTool(
+        runId,
+        () => ordinaryMail,
+      ).execute(
+        { ...extraction, products: [decision] },
+        peer.api,
+        BACKGROUND_CONTEXT,
+      );
+      expect(result.structuredOutput).toMatchObject({
+        kind: "needs_resolution",
+        preparation: { operationId: "canonical-prepared-receipt" },
+      });
+      expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
+      expect(peer.effects.map((effect) => effect.action)).toEqual(["prepare"]);
+    },
+  );
+
+  it("preserves an unresolved variant when preparation has no candidates", async () => {
+    const peer = writerPeer();
     const result = await importExtractedOrderTool(
       runId,
       () => ordinaryMail,
-    ).execute(extraction, peer.api, BACKGROUND_CONTEXT);
-    expect(result.structuredOutput).toMatchObject({
-      kind: "needs_resolution",
-      preparation: { operationId: "canonical-prepared-receipt" },
-    });
-    expect(mailAttemptOutcome(EXTRACT_ORDER_TOOL, result)).toBe("complete");
-    expect(peer.effects.map((effect) => effect.action)).toEqual(["prepare"]);
+    ).execute(
+      {
+        ...extraction,
+        products: [
+          { kind: "unresolved", reason: "The receipt omits the size" },
+        ],
+      },
+      peer.api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(result.structuredOutput).toMatchObject({ kind: "commit_result" });
+    expect(peer.effects.map((effect) => effect.action)).toEqual([
+      "prepare",
+      "commit",
+    ]);
   });
 
   it("does not write without the current complete checksum-bound evidence", async () => {
@@ -388,6 +420,33 @@ describe("ordinary Email extraction", () => {
     );
     expect(missingReference.structuredOutput).toMatchObject({
       kind: "incomplete",
+    });
+    const wrongCounts = await importExtractedOrderTool(
+      runId,
+      () => ordinaryMail,
+    ).execute(
+      {
+        ...extraction,
+        extraction: {
+          ...extraction.extraction,
+          candidate: {
+            ...extraction.extraction.candidate,
+            sourceReferences: {
+              ...extraction.extraction.candidate.sourceReferences,
+              lines: [],
+              payments: ["Total $12.00"],
+            },
+          },
+        },
+      },
+      peer.api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(wrongCounts.structuredOutput).toMatchObject({
+      kind: "incomplete",
+      reason: expect.stringMatching(
+        /lines.*expected 1.*received 0.*payments.*expected 0.*received 1/u,
+      ),
     });
     expect(peer.effects).toEqual([]);
     for (const printedGrandTotal of ["Invented total $12.00", "  \n "]) {

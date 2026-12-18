@@ -14,39 +14,35 @@ export function orderCitationError(
   sourceText: string,
 ) {
   const refs = candidate.sourceReferences;
-  const quotes = refs
-    ? [
-        ...(candidate.orderAliases ?? []).map((alias) => alias.value),
-        refs.orderId,
-        refs.orderedAt,
-        refs.printedGrandTotal,
-        ...refs.lines,
-        ...refs.payments,
-      ].filter((quote) => quote !== null)
-    : [];
-  // Excerpts copied across line breaks or table cells differ only in
-  // whitespace; that refusal sent receipts to a stronger model (2026-11).
+  if (!refs)
+    return "Include candidate.sourceReferences from the current retained Email.";
   const text = normalizeEvidenceText(sourceText);
-  const missing = quotes.filter((quote) => {
+  const issues: string[] = [];
+  function check(path: string, quote: string | null, required = true) {
+    if (quote === null) {
+      if (required) issues.push(path + " needs a quote");
+      return;
+    }
     const excerpt = normalizeEvidenceText(quote);
-    return !excerpt || !text.includes(excerpt);
-  });
-  if (
-    !refs ||
-    (candidate.orderId !== null && refs.orderId === null) ||
-    (candidate.orderedAt !== null && refs.orderedAt === null) ||
-    (candidate.printedGrandTotal !== null && refs.printedGrandTotal === null) ||
-    refs.lines.length !== candidate.lines.length ||
-    refs.payments.length !== candidate.payments.length ||
-    missing.length > 0
-  )
-    return `Source references must quote the current retained Email and cover every submitted identifier, date, total, line and payment. Copy one verbatim contiguous substring from the Email for each reference (whitespace/line breaks are normalized; do not add ':', ',' or ';', skip intervening lines, or join separate excerpts). Repair the references before publication.${
-      missing.length > 0
-        ? ` Not found in the Email: ${missing
-            .slice(0, 5)
-            .map((quote) => JSON.stringify(quote.slice(0, 120)))
-            .join(", ")}.`
-        : ""
-    }`;
-  return null;
+    if (!excerpt || !text.includes(excerpt))
+      issues.push(path + " was not found in the Email");
+  }
+  for (const field of ["orderId", "orderedAt", "printedGrandTotal"] as const)
+    check("sourceReferences." + field, refs[field], candidate[field] !== null);
+  for (const field of ["lines", "payments"] as const) {
+    const expected = candidate[field].length;
+    const received = refs[field].length;
+    if (expected !== received)
+      issues.push(
+        `sourceReferences.${field} expected ${expected} quotes and received ${received}`,
+      );
+    refs[field].forEach((quote, i) =>
+      check(`sourceReferences.${field}[${i}]`, quote),
+    );
+  }
+  candidate.orderAliases?.forEach(({ value }, i) =>
+    check(`orderAliases[${i}].value`, value),
+  );
+  if (!issues.length) return null;
+  return `${issues.slice(0, 5).join(". ")}. Copy one contiguous excerpt per submitted fact in order, including each line and payment. Whitespace is normalized. Keep punctuation as printed.`;
 }

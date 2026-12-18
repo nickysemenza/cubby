@@ -1,3 +1,7 @@
+import {
+  parseToolCallArguments,
+  validateToolArguments,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { subscriptionReplayTurn } from "./subscription-replay";
 
@@ -199,19 +203,52 @@ describe("subscription replay transport", () => {
     expect(decide).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [{ name: "unlisted", input: args }, "outside the request"],
-    [
-      { name: lookup.name, input: "{missing" },
-      "invalid JSON in function arguments",
-    ],
-    [{ name: lookup.name, input: "[]" }, "must be an object"],
-  ])("refuses to emit invalid tool call %j", async (call, message) => {
+  it.each(["/responses", "/messages"])(
+    "leaves argument parsing and refusal to Pi on %s",
+    async (path) => {
+      async function replay(input: string) {
+        const result = await events(
+          await subscriptionReplayTurn(
+            path,
+            path === "/responses"
+              ? responseRequest
+              : {
+                  messages: [{ role: "user", content: "fixture" }],
+                  tools: [{ ...lookup, input_schema: parameters }],
+                },
+            async () => ({ text: "", calls: [{ name: lookup.name, input }] }),
+          ),
+        );
+        const raw =
+          path === "/responses"
+            ? result.at(-1).response.output[0].arguments
+            : result.find((event) => event.delta?.type === "input_json_delta")
+                .delta.partial_json;
+        expect(raw).toBe(input);
+        return () =>
+          validateToolArguments(
+            { ...lookup, parameters },
+            {
+              type: "toolCall",
+              id: "test",
+              name: lookup.name,
+              ...parseToolCallArguments(raw),
+            },
+          );
+      }
+      const repaired = await replay('{"order":"SYN\n42"}');
+      expect(repaired()).toEqual({ order: "SYN\n42" });
+      expect(await replay('{"order":"SYN-42"')).toThrow("Invalid arguments");
+      expect(await replay("[]")).toThrow("Invalid arguments");
+    },
+  );
+
+  it("refuses to emit an unlisted tool", async () => {
     await expect(
       subscriptionReplayTurn("/responses", responseRequest, async () => ({
         text: "",
-        calls: [call],
+        calls: [{ name: "unlisted", input: args }],
       })),
-    ).rejects.toThrow(message);
+    ).rejects.toThrow("outside the request");
   });
 });

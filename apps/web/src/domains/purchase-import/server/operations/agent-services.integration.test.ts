@@ -1745,7 +1745,14 @@ describe("non-agent host service authority", () => {
         notes: "茶".repeat(2600),
       });
       const pages = ["detail", "receipt"].map(
-        (name) => vendor.website + "/" + name + "/" + i,
+        (name) =>
+          (i === 0 && name === "receipt"
+            ? "https://archive.example"
+            : vendor.website) +
+          "/" +
+          name +
+          "/" +
+          i,
       );
       urls.set(row.shortcode, pages);
       await getDb(ctx.db)
@@ -1758,7 +1765,7 @@ describe("non-agent host service authority", () => {
             orderKey: "page:" + i + "-" + j,
             detailUrl,
             verifiedAt: new Date(0),
-            updatedAt: new Date(1000 - j),
+            updatedAt: new Date(1000 + 2 * i - j),
           })),
         );
     }
@@ -1780,6 +1787,7 @@ describe("non-agent host service authority", () => {
       .object({ runId: z.string() })
       .parse(start.structuredContent);
     const result = z.object({
+      allowedOrigins: z.array(z.string()),
       vendorAccount: z.object({
         purchases: z.array(
           z.object({
@@ -1801,7 +1809,13 @@ describe("non-agent host service authority", () => {
         action: "repair_context",
         input: afterPurchase ? { runId, afterPurchase } : { runId },
       });
-      const index = result.parse(read.structuredContent).vendorAccount;
+      const { vendorAccount: index, allowedOrigins } = result.parse(
+        read.structuredContent,
+      );
+      expect(allowedOrigins.toSorted()).toEqual([
+        "archive.example",
+        "paper.example",
+      ]);
       expect(index.purchases.length).toBeLessThan(urls.size);
       expect(index.savedOrderUrls.toSorted()).toEqual(
         index.purchases.flatMap((row) => urls.get(row.shortcode)!).toSorted(),

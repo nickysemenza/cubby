@@ -378,6 +378,7 @@ export async function investigateFixture(
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,
           completed: replay.completed(),
+          subscriptionTurns: replay.measurements,
           selections: replay.selections(),
           requestedPages: requests.length,
           commands,

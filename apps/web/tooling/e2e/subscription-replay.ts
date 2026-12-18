@@ -122,11 +122,8 @@ export async function subscriptionReplayTurn(
     const tool = tools.find((candidate) => candidate.name === name);
     if (!tool) throw new Error("Replay model chose a tool outside the request");
     const custom = wire === "responses" && tool.type === "custom";
-    if (!custom) {
-      const args = parseReplayJson(input, "function arguments");
-      if (!args || typeof args !== "object" || Array.isArray(args))
-        throw new Error("Replay model tool arguments must be an object");
-    }
+    // Let Pi parse the raw argument text when the stream ends. Rejecting it
+    // here turns a recoverable tool error into a provider outage.
     return { id: `call_${randomUUID()}`, name, input, custom };
   });
   if (!result.text && calls.length === 0)
@@ -308,6 +305,20 @@ const proxy = `export default {
   },
 };`;
 
+// Subscription counters include the CLI wrapper. They are not provider
+// billing records. Keep an absent counter distinct from a measured zero.
+const cliUsage = z.object({
+  input_tokens: z.int().nonnegative(),
+  cached_input_tokens: z.int().nonnegative().optional(),
+  output_tokens: z.int().nonnegative(),
+  reasoning_output_tokens: z.int().nonnegative().optional(),
+});
+
+export type ReplayTurnMeasurement = {
+  cliMs: number;
+  usage: z.infer<typeof cliUsage> | null;
+};
+
 /** Start one local model peer for a disposable synthetic mail replay. */
 export async function startSubscriptionReplay({
   synthetic,
@@ -337,6 +348,7 @@ export async function startSubscriptionReplay({
   let turns = 0;
   let completed = 0;
   const selections: string[][] = [];
+  const measurements: ReplayTurnMeasurement[] = [];
   const decide: Decide = async (prompt, signal, names) => {
     if (turns >= maxTurns)
       throw new Error("Subscription replay turn limit reached");
@@ -349,6 +361,7 @@ export async function startSubscriptionReplay({
     });
     await writeFile(schema, JSON.stringify(z.toJSONSchema(shape)));
     await checkLogin(signal);
+    const started = performance.now();
     const stdout = await codex(
       [
         "exec",
@@ -383,13 +396,21 @@ export async function startSubscriptionReplay({
       signal,
       prompt,
     );
+    const measurement: ReplayTurnMeasurement = {
+      cliMs: Math.round(performance.now() - started),
+      usage: null,
+    };
+    measurements.push(measurement);
     let last: string | undefined;
     let callsTool = false;
     for (const line of stdout.trim().split("\n")) {
       const event = parseReplayJson(line, "CLI event") as {
         type?: string;
+        usage?: unknown;
         item?: { type: string; text?: string };
       };
+      if (event.type === "turn.completed")
+        measurement.usage = cliUsage.safeParse(event.usage).data ?? null;
       const item = event.item;
       if (item?.type === "agent_message" && event.type === "item.completed")
         last = item.text;
@@ -478,6 +499,7 @@ export async function startSubscriptionReplay({
       turns: () => turns,
       completed: () => completed,
       selections: () => selections,
+      measurements,
       close,
     };
   } catch (error) {
