@@ -26,6 +26,7 @@ import {
 import {
   EVIDENCE_PAGE_SIZE,
   resolvePlotEvidencePlan,
+  SLEEP_EVIDENCE_MAX_PAGES,
 } from "./plot-evidence-inspector-model";
 
 const CAT_GROCERY = "CAT-2222" as SpendingCategoryShortcode;
@@ -835,5 +836,256 @@ describe("PlotEvidenceInspector", () => {
     expect(screen.getByText("45 min")).toBeInTheDocument();
     expect(screen.queryByText("Boundary Watch")).not.toBeInTheDocument();
     expect(screen.queryByText("Awake Sensor")).not.toBeInTheDocument();
+  });
+
+  it("reconciles cross-page overlapping sleep stages and duplicate devices, and refuses to process truncated sleep pages", async () => {
+    const memberA = "LPY-2222" as LedgerPartyShortcode;
+    const sleepRange = { start: "2030-03-15", end: "2030-03-15" };
+
+    // 1. Core + REM overlap split across two browse pages:
+    // Page 0 (newer start) has REM 22:30-23:00 (05:30Z-06:00Z).
+    // Page 1 (older start) has Core 22:00-23:00 (05:00Z-06:00Z).
+    const coreSeries = makeSeries({
+      id: "s0:asleepCore",
+      requestId: "s0",
+      metric: "health.sleep_stages",
+      label: "Core",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["night", "nights"],
+      breakdownKey: "asleepCore",
+      breakdownLabel: "Core",
+      values: [0.5],
+      total: 0.5,
+      drill: null,
+    });
+    const corePlan = resolvePlotEvidencePlan({
+      series: coreSeries,
+      bucket: null,
+      range: sleepRange,
+      requestFilters: { member: memberA },
+    });
+    expect(corePlan.kind).toBe("health_readings");
+    if (corePlan.kind !== "health_readings") return;
+    expect(corePlan.input.overlapLabels).toEqual([
+      "asleepREM",
+      "asleepDeep",
+      "asleepCore",
+    ]);
+
+    const cursor1 =
+      "2030-03-15T05:30:00.000Z/60000000-0000-4000-8000-000000000001";
+    const corePage0 = health.browse.queryOptions(corePlan.input);
+    const corePage1 = health.browse.queryOptions({
+      ...corePlan.input,
+      cursor: cursor1,
+    });
+    for (const opts of [corePage0, corePage1]) {
+      harness.queryClient.setQueryDefaults(opts.queryKey, {
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      });
+    }
+    harness.queryClient.setQueryData(corePage0.queryKey, {
+      samples: [
+        {
+          uuid: "60000000-0000-4000-8000-000000000001",
+          start: "2030-03-15T05:30:00.000Z",
+          end: "2030-03-15T06:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepREM",
+        },
+      ],
+      nextCursor: cursor1,
+    });
+    harness.queryClient.setQueryData(corePage1.queryKey, {
+      samples: [
+        {
+          uuid: "60000000-0000-4000-8000-000000000002",
+          start: "2030-03-15T05:00:00.000Z",
+          end: "2030-03-15T06:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepCore",
+        },
+      ],
+      nextCursor: null,
+    });
+
+    const { rerender } = render(
+      <PlotEvidenceInspector
+        selection={{
+          series: coreSeries,
+          bucket: null,
+          value: 0.5,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(await screen.findByText("30 min")).toBeInTheDocument();
+    expect(screen.getByText(/Resolved from/)).toBeInTheDocument();
+    expect(screen.getByText(/of 1h/)).toBeInTheDocument();
+
+    // 2. Duplicate devices across pages for health.sleep_duration union cleanly
+    const durationSeries = makeSeries({
+      id: "s1",
+      requestId: "s1",
+      metric: "health.sleep_duration",
+      label: "Sleep duration",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["night", "nights"],
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [1.5],
+      total: 1.5,
+      drill: null,
+    });
+    const durationPlan = resolvePlotEvidencePlan({
+      series: durationSeries,
+      bucket: null,
+      range: sleepRange,
+      requestFilters: { member: memberA },
+    });
+    if (durationPlan.kind !== "health_readings") return;
+
+    const dupCursor =
+      "2030-03-15T08:30:00.000Z/70000000-0000-4000-8000-000000000001";
+    const durPage0 = health.browse.queryOptions(durationPlan.input);
+    const durPage1 = health.browse.queryOptions({
+      ...durationPlan.input,
+      cursor: dupCursor,
+    });
+    for (const opts of [durPage0, durPage1]) {
+      harness.queryClient.setQueryDefaults(opts.queryKey, {
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      });
+    }
+    harness.queryClient.setQueryData(durPage0.queryKey, {
+      samples: [
+        {
+          uuid: "70000000-0000-4000-8000-000000000001",
+          start: "2030-03-15T08:30:00.000Z",
+          end: "2030-03-15T09:30:00.000Z",
+          source: "Test Phone",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepCore",
+        },
+      ],
+      nextCursor: dupCursor,
+    });
+    harness.queryClient.setQueryData(durPage1.queryKey, {
+      samples: [
+        {
+          uuid: "70000000-0000-4000-8000-000000000002",
+          start: "2030-03-15T08:00:00.000Z",
+          end: "2030-03-15T09:00:00.000Z",
+          source: "Test Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepCore",
+        },
+      ],
+      nextCursor: null,
+    });
+
+    rerender(
+      <PlotEvidenceInspector
+        selection={{
+          series: durationSeries,
+          bucket: null,
+          value: 1.5,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+    );
+
+    expect(
+      await screen.findByText("Unioned 2 overlapping intervals"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("1h 30m").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Test Watch, Test Phone")).toBeInTheDocument();
+
+    // 3. Truncated sleep pages refuse silent partial reconciliation
+    const truncatedRange = { start: "2030-04-01", end: "2030-04-01" };
+    const truncatedPlan = resolvePlotEvidencePlan({
+      series: durationSeries,
+      bucket: null,
+      range: truncatedRange,
+      requestFilters: { member: memberA },
+    });
+    if (truncatedPlan.kind !== "health_readings") return;
+
+    let cursor: string | undefined;
+    for (let i = 0; i < SLEEP_EVIDENCE_MAX_PAGES; i++) {
+      const next = `2030-04-01T0${Math.floor(i / 10)}:${String(i % 60).padStart(2, "0")}:00.000Z/80000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`;
+      const opts = health.browse.queryOptions({
+        ...truncatedPlan.input,
+        ...(cursor ? { cursor } : {}),
+      });
+      harness.queryClient.setQueryDefaults(opts.queryKey, {
+        staleTime: Number.POSITIVE_INFINITY,
+        refetchOnMount: false,
+      });
+      harness.queryClient.setQueryData(opts.queryKey, {
+        samples: [
+          {
+            uuid: `80000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+            start: "2030-04-01T05:00:00.000Z",
+            end: "2030-04-01T06:00:00.000Z",
+            source: "Truncated Watch",
+            unit: null,
+            value: null,
+            parts: 0,
+            label: "asleepCore",
+          },
+        ],
+        nextCursor: next,
+      });
+      cursor = next;
+    }
+
+    rerender(
+      <PlotEvidenceInspector
+        selection={{
+          series: durationSeries,
+          bucket: null,
+          value: 8,
+          range: truncatedRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+    );
+
+    expect(
+      await screen.findByText(/overlapping sleep stages cannot be reconciled/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Truncated Watch")).not.toBeInTheDocument();
   });
 });

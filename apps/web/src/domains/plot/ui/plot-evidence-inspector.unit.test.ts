@@ -864,4 +864,329 @@ describe("plot-evidence-inspector-model", () => {
     expect(fallClipped[0]?.clippedDurationMs).toBe(15 * 60_000);
     expect(fallClipped[0]?.clippedAtEnd).toBe(true);
   });
+
+  it("requests all overriding stages and reconciles Core/REM overlaps, awake, duplicate devices, and DST parity with aggregateSleepByWakeDate", () => {
+    const memberA = testShortcode("ledgerParty", "LPY-2222");
+
+    // Verify required overlapLabels for every sleep stage priority level
+    const stageExpectedLabels: Record<string, string[]> = {
+      asleepREM: ["asleepREM"],
+      asleepDeep: ["asleepREM", "asleepDeep"],
+      asleepCore: ["asleepREM", "asleepDeep", "asleepCore"],
+      asleepUnspecified: [
+        "asleepREM",
+        "asleepDeep",
+        "asleepCore",
+        "asleepUnspecified",
+      ],
+      awake: [
+        "asleepREM",
+        "asleepDeep",
+        "asleepCore",
+        "asleepUnspecified",
+        "awake",
+      ],
+    };
+    for (const [stage, expectedLabels] of Object.entries(stageExpectedLabels)) {
+      const stagePlan = resolvePlotEvidencePlan({
+        series: makeSeries({
+          metric: "health.sleep_stages",
+          unit: "hours",
+          breakdownKey: stage,
+          breakdownLabel: stage,
+          countNoun: ["night", "nights"],
+          drill: null,
+        }),
+        bucket: null,
+        range: { start: "2030-03-15", end: "2030-03-15" },
+        requestFilters: { member: memberA },
+      });
+      expect(stagePlan.kind).toBe("health_readings");
+      if (stagePlan.kind !== "health_readings") {
+        throw new Error("Expected health_readings plan");
+      }
+      expect(stagePlan.input.overlapLabels).toEqual(expectedLabels);
+    }
+
+    // Ordinary night 2030-03-15 (PDT, UTC-7):
+    // - Core 22:00-23:00 (05:00Z-06:00Z) + REM 22:30-23:00 (05:30Z-06:00Z) -> 30m Core, 30m REM
+    // - Watch Core 01:00-02:00 (08:00Z-09:00Z) + Phone Core 01:30-02:30 (08:30Z-09:30Z) -> 90m unioned Core
+    // - Phone Unspecified 22:00-03:00 (05:00Z-10:00Z) -> 2.5h uncovered Unspecified (23:00-01:00 + 02:30-03:00)
+    // - Awake 01:15-01:45 (overridden by Core -> 0m) + Awake 03:00-03:30 (10:00Z-10:30Z -> 30m)
+    const overlappingSamples = [
+      {
+        uuid: "40000000-0000-4000-8000-000000000001",
+        start: "2030-03-15T05:00:00.000Z",
+        end: "2030-03-15T06:00:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000002",
+        start: "2030-03-15T05:30:00.000Z",
+        end: "2030-03-15T06:00:00.000Z",
+        source: "Test Watch",
+        label: "asleepREM",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000003",
+        start: "2030-03-15T08:00:00.000Z",
+        end: "2030-03-15T09:00:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000004",
+        start: "2030-03-15T08:30:00.000Z",
+        end: "2030-03-15T09:30:00.000Z",
+        source: "Test Phone",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000005",
+        start: "2030-03-15T05:00:00.000Z",
+        end: "2030-03-15T10:00:00.000Z",
+        source: "Test Phone",
+        label: "asleepUnspecified",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000006",
+        start: "2030-03-15T08:15:00.000Z",
+        end: "2030-03-15T08:45:00.000Z",
+        source: "Test Phone",
+        label: "awake",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "40000000-0000-4000-8000-000000000007",
+        start: "2030-03-15T10:00:00.000Z",
+        end: "2030-03-15T10:30:00.000Z",
+        source: "Test Watch",
+        label: "awake",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+    ];
+
+    const nightPlan = resolvePlotEvidencePlan({
+      series: makeSeries({
+        metric: "health.sleep_duration",
+        unit: "hours",
+        countNoun: ["night", "nights"],
+        drill: null,
+      }),
+      bucket: null,
+      range: { start: "2030-03-15", end: "2030-03-15" },
+      requestFilters: { member: memberA },
+    });
+    expect(nightPlan.kind).toBe("health_readings");
+    if (nightPlan.kind !== "health_readings" || !nightPlan.sleepWindow) return;
+
+    const agg = aggregateSleepByWakeDate(
+      overlappingSamples.map((s) => ({
+        start: new Date(s.start),
+        end: new Date(s.end),
+        label: s.label,
+      })),
+      { dateFrom: "2030-03-15", dateTo: "2030-03-15" },
+    ).get("2030-03-15");
+    expect(agg).toBeDefined();
+    expect(agg?.totalAsleepHours).toBe(5);
+    expect(agg?.stages).toEqual({
+      asleepREM: 0.5,
+      asleepDeep: 0,
+      asleepCore: 2,
+      asleepUnspecified: 2.5,
+      awake: 0.5,
+    });
+
+    const sumHours = (rows: readonly { clippedDurationMs: number }[]) =>
+      Math.round(
+        (rows.reduce((sum, r) => sum + r.clippedDurationMs, 0) / 3_600_000) *
+          100,
+      ) / 100;
+
+    // Sleep duration drill matches exact union (5h, never raw sum)
+    const durationRows = clipSleepEvidenceSamples(overlappingSamples, {
+      window: nightPlan.sleepWindow,
+      metric: "health.sleep_duration",
+      sleepStageKey: null,
+    });
+    expect(sumHours(durationRows)).toBe(agg?.totalAsleepHours);
+
+    // Core drill: 30m trimmed by REM + 90m unioned across Watch & Phone = 2h
+    const coreRows = clipSleepEvidenceSamples(overlappingSamples, {
+      window: nightPlan.sleepWindow,
+      metric: "health.sleep_stages",
+      sleepStageKey: "asleepCore",
+    });
+    expect(sumHours(coreRows)).toBe(agg?.stages.asleepCore);
+    expect(coreRows).toHaveLength(2);
+    expect(coreRows[0]).toMatchObject({
+      clippedStart: "2030-03-15T05:00:00.000Z",
+      clippedEnd: "2030-03-15T05:30:00.000Z",
+      clippedDurationMs: 30 * 60_000,
+      isOverlapTrimmed: true,
+      isMergedOverlap: false,
+    });
+    expect(coreRows[1]).toMatchObject({
+      clippedStart: "2030-03-15T08:00:00.000Z",
+      clippedEnd: "2030-03-15T09:30:00.000Z",
+      clippedDurationMs: 90 * 60_000,
+      isMergedOverlap: true,
+      sources: ["Test Watch", "Test Phone"],
+    });
+
+    // Every stage matches aggregateSleepByWakeDate exactly
+    for (const stage of [
+      "asleepREM",
+      "asleepDeep",
+      "asleepCore",
+      "asleepUnspecified",
+      "awake",
+    ] as const) {
+      const stageRows = clipSleepEvidenceSamples(overlappingSamples, {
+        window: nightPlan.sleepWindow,
+        metric: "health.sleep_stages",
+        sleepStageKey: stage,
+      });
+      expect(sumHours(stageRows)).toBe(agg?.stages[stage]);
+    }
+
+    // Awake-only wake date is omitted across multi-night ranges, matching aggregation
+    const multiNightPlan = resolvePlotEvidencePlan({
+      series: makeSeries({
+        metric: "health.sleep_stages",
+        unit: "hours",
+        breakdownKey: "awake",
+        breakdownLabel: "Awake",
+        countNoun: ["night", "nights"],
+        drill: null,
+      }),
+      bucket: null,
+      range: { start: "2030-03-14", end: "2030-03-15" },
+      requestFilters: { member: memberA },
+    });
+    if (
+      multiNightPlan.kind !== "health_readings" ||
+      !multiNightPlan.sleepWindow
+    ) {
+      return;
+    }
+    const multiNightSamples = [
+      // Awake-only on wake date 2030-03-14 (no asleep samples that night)
+      {
+        uuid: "40000000-0000-4000-8000-000000000010",
+        start: "2030-03-14T06:00:00.000Z",
+        end: "2030-03-14T06:45:00.000Z",
+        source: "Test Watch",
+        label: "awake",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      ...overlappingSamples,
+    ];
+    const multiAgg = aggregateSleepByWakeDate(
+      multiNightSamples.map((s) => ({
+        start: new Date(s.start),
+        end: new Date(s.end),
+        label: s.label,
+      })),
+      { dateFrom: "2030-03-14", dateTo: "2030-03-15" },
+    );
+    expect(multiAgg.has("2030-03-14")).toBe(false);
+    const multiAwakeRows = clipSleepEvidenceSamples(multiNightSamples, {
+      window: multiNightPlan.sleepWindow,
+      metric: "health.sleep_stages",
+      sleepStageKey: "awake",
+    });
+    expect(multiAwakeRows.map((r) => r.wakeDate)).toEqual(["2030-03-15"]);
+    expect(sumHours(multiAwakeRows)).toBe(
+      multiAgg.get("2030-03-15")?.stages.awake,
+    );
+
+    // DST fall-back night (2030-11-03): Core split across repeated 01:00 hour by REM
+    const fallBackPlan = resolvePlotEvidencePlan({
+      series: makeSeries({
+        metric: "health.sleep_duration",
+        unit: "hours",
+        countNoun: ["night", "nights"],
+        drill: null,
+      }),
+      bucket: null,
+      range: { start: "2030-11-03", end: "2030-11-03" },
+      requestFilters: { member: memberA },
+    });
+    if (fallBackPlan.kind !== "health_readings" || !fallBackPlan.sleepWindow) {
+      return;
+    }
+    // 00:30 PDT (07:30Z) -> 02:30 PST (10:30Z) is 3 real hours; REM 08:30Z->09:30Z takes middle 1h
+    const dstSamples = [
+      {
+        uuid: "50000000-0000-4000-8000-000000000001",
+        start: "2030-11-03T07:30:00.000Z",
+        end: "2030-11-03T10:30:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "50000000-0000-4000-8000-000000000002",
+        start: "2030-11-03T08:30:00.000Z",
+        end: "2030-11-03T09:30:00.000Z",
+        source: "Test Watch",
+        label: "asleepREM",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+    ];
+    const dstAgg = aggregateSleepByWakeDate(
+      dstSamples.map((s) => ({
+        start: new Date(s.start),
+        end: new Date(s.end),
+        label: s.label,
+      })),
+      { dateFrom: "2030-11-03", dateTo: "2030-11-03" },
+    ).get("2030-11-03");
+    expect(dstAgg?.totalAsleepHours).toBe(3);
+    expect(dstAgg?.stages.asleepCore).toBe(2);
+    expect(dstAgg?.stages.asleepREM).toBe(1);
+
+    const dstCoreRows = clipSleepEvidenceSamples(dstSamples, {
+      window: fallBackPlan.sleepWindow,
+      metric: "health.sleep_stages",
+      sleepStageKey: "asleepCore",
+    });
+    expect(dstCoreRows).toHaveLength(2);
+    expect(new Set(dstCoreRows.map((r) => r.key)).size).toBe(2);
+    expect(sumHours(dstCoreRows)).toBe(dstAgg?.stages.asleepCore);
+    const dstDurationRows = clipSleepEvidenceSamples(dstSamples, {
+      window: fallBackPlan.sleepWindow,
+      metric: "health.sleep_duration",
+      sleepStageKey: null,
+    });
+    expect(sumHours(dstDurationRows)).toBe(dstAgg?.totalAsleepHours);
+  });
 });

@@ -18,6 +18,7 @@ import { humanize } from "@cubby/schemas/values/text-case";
 import {
   keepPreviousData,
   type QueryClient,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -82,10 +83,12 @@ import {
   resolvePlotEvidencePlan,
   selectEvidenceColumns,
   shipmentBasisDisplay,
+  SLEEP_EVIDENCE_MAX_PAGES,
   stepEvidenceRowIndex,
   type EvidencePageSummary,
   type EvidenceScopeChip,
   type PlotEvidencePlan,
+  type SleepEvidenceWindow,
 } from "./plot-evidence-inspector-model";
 import {
   buildDrillListLink,
@@ -692,7 +695,273 @@ function formatSleepIntervalDuration(startIso: string, endIso: string): string {
     : `${formatCount(hours)}h ${formatCount(mins)}m`;
 }
 
-function HealthReadingsEvidence({
+type SleepReadingsPlan = HealthReadingsPlan & {
+  metric: "health.sleep_duration" | "health.sleep_stages";
+  sleepWindow: SleepEvidenceWindow;
+};
+
+function SleepReadingsEvidence({
+  plan,
+  series,
+  scopeChips,
+  scopeLabel,
+  actions,
+}: {
+  plan: SleepReadingsPlan;
+  series: PlotSeriesOut;
+  scopeChips: readonly EvidenceScopeChip[];
+  scopeLabel?: string;
+  actions?: ReactNode;
+}) {
+  const planKey = JSON.stringify({
+    input: plan.input,
+    sleepWindow: plan.sleepWindow,
+    sleepStageKey: plan.sleepStageKey,
+  });
+  const [cursorState, setCursorState] = useState<{
+    planKey: string;
+    cursors: Array<string | undefined>;
+  }>(() => ({ planKey, cursors: [undefined] }));
+  const cursors =
+    cursorState.planKey === planKey ? cursorState.cursors : [undefined];
+  const [localPageIndex, setLocalPageIndex] = useState(0);
+  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setLocalPageIndex(0);
+    setActiveRowIndex(null);
+  }, [planKey]);
+
+  const pageQueries = useQueries({
+    queries: cursors.map((cursor) =>
+      health.browse.queryOptions({
+        ...plan.input,
+        ...(cursor ? { cursor } : {}),
+      }),
+    ),
+  });
+
+  const firstError = pageQueries.find((q) => q.error)?.error ?? null;
+  const lastQuery = pageQueries.at(-1);
+  const lastNextCursor = lastQuery?.data?.nextCursor ?? null;
+  const hasRepeatedCursor =
+    lastNextCursor !== null && cursors.includes(lastNextCursor);
+  const isTruncated =
+    lastNextCursor !== null &&
+    (cursors.length >= SLEEP_EVIDENCE_MAX_PAGES || hasRepeatedCursor);
+  const needsNextPage = !firstError && lastNextCursor !== null && !isTruncated;
+  const isLoading =
+    !firstError &&
+    !isTruncated &&
+    (pageQueries.some((q) => q.isPending && !q.data) || needsNextPage);
+
+  useEffect(() => {
+    if (!needsNextPage || !lastNextCursor) return;
+    setCursorState((prev) => {
+      const current = prev.planKey === planKey ? prev.cursors : [undefined];
+      if (
+        current.length >= SLEEP_EVIDENCE_MAX_PAGES ||
+        current.includes(lastNextCursor)
+      ) {
+        return prev;
+      }
+      return { planKey, cursors: [...current, lastNextCursor] };
+    });
+  }, [lastNextCursor, needsNextPage, planKey]);
+
+  const resolvedSleepRows = useMemo(() => {
+    if (isLoading || firstError || isTruncated) return [];
+    const allSamples = pageQueries.flatMap((q) => q.data?.samples ?? []);
+    return clipSleepEvidenceSamples(allSamples, {
+      window: plan.sleepWindow,
+      metric: plan.metric,
+      sleepStageKey: plan.sleepStageKey,
+    });
+  }, [
+    firstError,
+    isLoading,
+    isTruncated,
+    pageQueries,
+    plan.metric,
+    plan.sleepStageKey,
+    plan.sleepWindow,
+  ]);
+
+  const sleepPageStart = localPageIndex * EVIDENCE_PAGE_SIZE;
+  const visibleSleepRows = resolvedSleepRows.slice(
+    sleepPageStart,
+    sleepPageStart + EVIDENCE_PAGE_SIZE,
+  );
+  const totalCount = resolvedSleepRows.length;
+  const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
+    pageIndex: localPageIndex,
+    pageSize: EVIDENCE_PAGE_SIZE,
+    itemCount: visibleSleepRows.length,
+    totalCount,
+  });
+
+  const handlePrev = () => {
+    setLocalPageIndex((prev) => Math.max(0, prev - 1));
+  };
+
+  const handleNext = () => {
+    if (!pageSummary.hasNext) return;
+    setLocalPageIndex((prev) => prev + 1);
+  };
+
+  const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
+    itemCount: visibleSleepRows.length,
+    hasPrev: pageSummary.hasPrev,
+    hasNext: pageSummary.hasNext,
+    activeRowIndex,
+    setActiveRowIndex,
+    onPrevPage: handlePrev,
+    onNextPage: handleNext,
+  });
+
+  return (
+    <>
+      <SidePanelSection title="Active scope">
+        <ActiveScopeChipList chips={scopeChips} scopeLabel={scopeLabel} />
+      </SidePanelSection>
+
+      <SidePanelSection title="Health readings">
+        <div className="space-y-2.5 px-4 pb-3">
+          {isLoading ? (
+            <div className="space-y-1.5">
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-full" />
+            </div>
+          ) : firstError ? (
+            <p className="text-xs text-destructive" role="alert">
+              Could not load synced health readings. Verify health access for
+              this member.
+            </p>
+          ) : isTruncated ? (
+            <output className="block text-xs text-muted-foreground">
+              This period exceeds the{" "}
+              {formatCount(SLEEP_EVIDENCE_MAX_PAGES * plan.input.limit)}
+              -interval evidence limit, so overlapping sleep stages cannot be
+              reconciled exactly. Narrow the date range or select a single
+              bucket to inspect exact sleep intervals.
+            </output>
+          ) : visibleSleepRows.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No synced {plan.typeLabel.toLowerCase()} readings match this
+              period.
+            </p>
+          ) : (
+            <>
+              <div className="max-h-72 overflow-auto rounded-well border border-hairline">
+                <Table onKeyDown={handleTableKeyDown}>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="bg-card">Interval</TableHead>
+                      <TableHead className="bg-card text-right">
+                        Stage & duration
+                      </TableHead>
+                      <TableHead className="bg-card">Source</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visibleSleepRows.map((row, rowIdx) => {
+                      const isActive = activeRowIndex === rowIdx;
+                      const sourceLabel =
+                        row.sources.length > 0
+                          ? row.sources.join(", ")
+                          : "HealthKit";
+                      return (
+                        <TableRow
+                          key={row.key}
+                          ref={(el) => {
+                            rowRefs.current[rowIdx] = el;
+                          }}
+                          tabIndex={0}
+                          onFocus={() => setActiveRowIndex(rowIdx)}
+                          className={cn(
+                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                            isActive && "bg-well/70",
+                          )}
+                        >
+                          <TableCell className="font-mono text-2xs tabular-nums">
+                            <span>
+                              {formatInstant(row.clippedStart, "monthDayTime")}
+                            </span>
+                            <span className="block text-muted-foreground">
+                              → {formatInstant(row.clippedEnd, "clock")}
+                            </span>
+                            {row.isMergedOverlap ? (
+                              <span className="block text-2xs text-muted-foreground">
+                                Unioned {formatCount(row.samples.length)}{" "}
+                                overlapping intervals
+                              </span>
+                            ) : row.isClipped && row.isOverlapTrimmed ? (
+                              <span className="block text-2xs text-muted-foreground">
+                                Clipped & resolved from{" "}
+                                {formatInstant(row.sample.start, "clock")}–
+                                {formatInstant(row.sample.end, "clock")}
+                              </span>
+                            ) : row.isClipped ? (
+                              <span className="block text-2xs text-muted-foreground">
+                                Clipped from{" "}
+                                {formatInstant(row.sample.start, "clock")}–
+                                {formatInstant(row.sample.end, "clock")}
+                              </span>
+                            ) : row.isOverlapTrimmed ? (
+                              <span className="block text-2xs text-muted-foreground">
+                                Resolved from{" "}
+                                {formatInstant(row.sample.start, "clock")}–
+                                {formatInstant(row.sample.end, "clock")}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            <span className="text-foreground-strong">
+                              {formatSleepIntervalDuration(
+                                row.clippedStart,
+                                row.clippedEnd,
+                              )}
+                            </span>
+                            <span className="block text-2xs text-muted-foreground">
+                              {humanize(row.stage)}
+                              {!row.isMergedOverlap &&
+                              (row.isClipped || row.isOverlapTrimmed)
+                                ? ` · of ${formatSleepIntervalDuration(row.sample.start, row.sample.end)}`
+                                : ""}
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            className="max-w-[140px] truncate text-2xs text-muted-foreground"
+                            title={sourceLabel}
+                          >
+                            {sourceLabel}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+              <EvidencePaginationBar
+                pageSummary={pageSummary}
+                totalCount={totalCount}
+                noun={series.countNoun}
+                onPrev={handlePrev}
+                onNext={handleNext}
+              />
+            </>
+          )}
+          {actions ? (
+            <div className="flex flex-wrap gap-2">{actions}</div>
+          ) : null}
+        </div>
+      </SidePanelSection>
+    </>
+  );
+}
+
+function StandardHealthReadingsEvidence({
   plan,
   series,
   scopeChips,
@@ -707,20 +976,16 @@ function HealthReadingsEvidence({
 }) {
   const planKey = JSON.stringify({
     input: plan.input,
-    sleepWindow: plan.sleepWindow,
-    sleepStageKey: plan.sleepStageKey,
   });
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
     undefined,
   ]);
   const [pageIndex, setPageIndex] = useState(0);
-  const [localPageIndex, setLocalPageIndex] = useState(0);
   const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
 
   useEffect(() => {
     setCursorStack([undefined]);
     setPageIndex(0);
-    setLocalPageIndex(0);
     setActiveRowIndex(null);
   }, [planKey]);
 
@@ -735,77 +1000,24 @@ function HealthReadingsEvidence({
 
   const rawSamples = query.data?.samples ?? [];
   const nextCursor = query.data?.nextCursor ?? null;
-  const isSleep =
-    plan.sleepWindow !== null &&
-    (plan.metric === "health.sleep_duration" ||
-      plan.metric === "health.sleep_stages");
-
-  const clippedSleepRows = useMemo(() => {
-    if (
-      !plan.sleepWindow ||
-      (plan.metric !== "health.sleep_duration" &&
-        plan.metric !== "health.sleep_stages")
-    ) {
-      return [];
-    }
-    return clipSleepEvidenceSamples(query.data?.samples ?? [], {
-      window: plan.sleepWindow,
-      metric: plan.metric,
-      sleepStageKey: plan.sleepStageKey,
-    });
-  }, [plan.metric, plan.sleepStageKey, plan.sleepWindow, query.data?.samples]);
-
-  const sleepPageStart = localPageIndex * EVIDENCE_PAGE_SIZE;
-  const visibleSleepRows = isSleep
-    ? clippedSleepRows.slice(
-        sleepPageStart,
-        sleepPageStart + EVIDENCE_PAGE_SIZE,
-      )
-    : [];
-  const hasNextSleepLocal =
-    isSleep &&
-    (localPageIndex + 1) * EVIDENCE_PAGE_SIZE < clippedSleepRows.length;
-
-  const visibleCount = isSleep ? visibleSleepRows.length : rawSamples.length;
-  const totalCount = isSleep
-    ? pageIndex === 0 && !nextCursor
-      ? clippedSleepRows.length
-      : null
-    : nextCursor
-      ? null
-      : pageIndex * plan.input.limit + rawSamples.length;
+  const totalCount = nextCursor
+    ? null
+    : pageIndex * plan.input.limit + rawSamples.length;
 
   const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
-    pageIndex: isSleep ? localPageIndex : pageIndex,
-    pageSize: isSleep ? EVIDENCE_PAGE_SIZE : plan.input.limit,
-    itemCount: visibleCount,
+    pageIndex,
+    pageSize: plan.input.limit,
+    itemCount: rawSamples.length,
     totalCount,
   });
-  const hasPrev = isSleep
-    ? localPageIndex > 0 || pageIndex > 0
-    : pageSummary.hasPrev;
-  const hasNext = isSleep
-    ? hasNextSleepLocal || Boolean(nextCursor)
-    : Boolean(nextCursor);
+  const hasPrev = pageSummary.hasPrev;
+  const hasNext = Boolean(nextCursor);
 
   const handlePrev = useCallback(() => {
-    if (isSleep) {
-      if (localPageIndex > 0) {
-        setLocalPageIndex((prev) => prev - 1);
-      } else if (pageIndex > 0) {
-        setPageIndex((prev) => prev - 1);
-        setLocalPageIndex(0);
-      }
-      return;
-    }
     setPageIndex((prev) => Math.max(0, prev - 1));
-  }, [isSleep, localPageIndex, pageIndex]);
+  }, []);
 
   const handleNext = useCallback(() => {
-    if (isSleep && hasNextSleepLocal) {
-      setLocalPageIndex((prev) => prev + 1);
-      return;
-    }
     if (!nextCursor) return;
     setCursorStack((prev) => {
       const next = prev.slice(0, pageIndex + 1);
@@ -813,11 +1025,10 @@ function HealthReadingsEvidence({
       return next;
     });
     setPageIndex((prev) => prev + 1);
-    if (isSleep) setLocalPageIndex(0);
-  }, [hasNextSleepLocal, isSleep, nextCursor, pageIndex]);
+  }, [nextCursor, pageIndex]);
 
   const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
-    itemCount: visibleCount,
+    itemCount: rawSamples.length,
     hasPrev,
     hasNext,
     activeRowIndex,
@@ -845,7 +1056,7 @@ function HealthReadingsEvidence({
               Could not load synced health readings. Verify health access for
               this member.
             </p>
-          ) : visibleCount === 0 ? (
+          ) : rawSamples.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               No synced {plan.typeLabel.toLowerCase()} readings match this
               period.
@@ -856,104 +1067,48 @@ function HealthReadingsEvidence({
                 <Table onKeyDown={handleTableKeyDown}>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="bg-card">
-                        {isSleep ? "Interval" : "Recorded"}
-                      </TableHead>
+                      <TableHead className="bg-card">Recorded</TableHead>
                       <TableHead className="bg-card text-right">
-                        {isSleep ? "Stage & duration" : "Reading"}
+                        Reading
                       </TableHead>
                       <TableHead className="bg-card">Source</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {isSleep
-                      ? visibleSleepRows.map((row, rowIdx) => {
-                          const isActive = activeRowIndex === rowIdx;
-                          return (
-                            <TableRow
-                              key={row.sample.uuid}
-                              ref={(el) => {
-                                rowRefs.current[rowIdx] = el;
-                              }}
-                              tabIndex={0}
-                              onFocus={() => setActiveRowIndex(rowIdx)}
-                              className={cn(
-                                "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                                isActive && "bg-well/70",
-                              )}
-                            >
-                              <TableCell className="font-mono text-2xs tabular-nums">
-                                <span>
-                                  {formatInstant(
-                                    row.clippedStart,
-                                    "monthDayTime",
-                                  )}
-                                </span>
-                                <span className="block text-muted-foreground">
-                                  → {formatInstant(row.clippedEnd, "clock")}
-                                </span>
-                                {row.isClipped ? (
-                                  <span className="block text-2xs text-muted-foreground">
-                                    Clipped from{" "}
-                                    {formatInstant(row.sample.start, "clock")}–
-                                    {formatInstant(row.sample.end, "clock")}
-                                  </span>
-                                ) : null}
-                              </TableCell>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                <span className="text-foreground-strong">
-                                  {formatSleepIntervalDuration(
-                                    row.clippedStart,
-                                    row.clippedEnd,
-                                  )}
-                                </span>
-                                <span className="block text-2xs text-muted-foreground">
-                                  {humanize(row.stage)}
-                                  {row.isClipped
-                                    ? ` · of ${formatSleepIntervalDuration(row.sample.start, row.sample.end)}`
-                                    : ""}
-                                </span>
-                              </TableCell>
-                              <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
-                                {row.sample.source || "HealthKit"}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })
-                      : rawSamples.map((sample, rowIdx) => {
-                          const isActive = activeRowIndex === rowIdx;
-                          return (
-                            <TableRow
-                              key={sample.uuid}
-                              ref={(el) => {
-                                rowRefs.current[rowIdx] = el;
-                              }}
-                              tabIndex={0}
-                              onFocus={() => setActiveRowIndex(rowIdx)}
-                              className={cn(
-                                "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                                isActive && "bg-well/70",
-                              )}
-                            >
-                              <TableCell className="font-mono text-2xs tabular-nums">
-                                {formatInstant(sample.start, "dateShortTime")}
-                              </TableCell>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                {sample.value !== null ? (
-                                  <span className="text-foreground-strong">
-                                    {formatCount(sample.value, 2)}
-                                    {sample.unit ? ` ${sample.unit}` : ""}
-                                  </span>
-                                ) : (
-                                  "—"
-                                )}
-                              </TableCell>
-                              <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
-                                {sample.source || "HealthKit"}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
+                    {rawSamples.map((sample, rowIdx) => {
+                      const isActive = activeRowIndex === rowIdx;
+                      return (
+                        <TableRow
+                          key={sample.uuid}
+                          ref={(el) => {
+                            rowRefs.current[rowIdx] = el;
+                          }}
+                          tabIndex={0}
+                          onFocus={() => setActiveRowIndex(rowIdx)}
+                          className={cn(
+                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                            isActive && "bg-well/70",
+                          )}
+                        >
+                          <TableCell className="font-mono text-2xs tabular-nums">
+                            {formatInstant(sample.start, "dateShortTime")}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {sample.value !== null ? (
+                              <span className="text-foreground-strong">
+                                {formatCount(sample.value, 2)}
+                                {sample.unit ? ` ${sample.unit}` : ""}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                          <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
+                            {sample.source || "HealthKit"}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -976,6 +1131,45 @@ function HealthReadingsEvidence({
         </div>
       </SidePanelSection>
     </>
+  );
+}
+
+function HealthReadingsEvidence({
+  plan,
+  series,
+  scopeChips,
+  scopeLabel,
+  actions,
+}: {
+  plan: HealthReadingsPlan;
+  series: PlotSeriesOut;
+  scopeChips: readonly EvidenceScopeChip[];
+  scopeLabel?: string;
+  actions?: ReactNode;
+}) {
+  if (
+    plan.sleepWindow !== null &&
+    (plan.metric === "health.sleep_duration" ||
+      plan.metric === "health.sleep_stages")
+  ) {
+    return (
+      <SleepReadingsEvidence
+        plan={plan as SleepReadingsPlan}
+        series={series}
+        scopeChips={scopeChips}
+        scopeLabel={scopeLabel}
+        actions={actions}
+      />
+    );
+  }
+  return (
+    <StandardHealthReadingsEvidence
+      plan={plan}
+      series={series}
+      scopeChips={scopeChips}
+      scopeLabel={scopeLabel}
+      actions={actions}
+    />
   );
 }
 

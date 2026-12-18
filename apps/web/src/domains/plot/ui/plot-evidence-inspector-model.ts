@@ -25,27 +25,21 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 
+import {
+  ASLEEP_STAGE_KEYS,
+  normalizeSleepStage,
+  requiredSleepEvidenceStages,
+  resolveSleepByWakeDate,
+  type SleepStageKey,
+} from "../sleep-stages";
 import type { PlotDrillRange } from "./plot-format";
 
 export const EVIDENCE_PAGE_SIZE = 20;
 export const SLEEP_EVIDENCE_FETCH_LIMIT = 200;
+export const SLEEP_EVIDENCE_MAX_PAGES = 25;
 const EVIDENCE_MAX_COLUMNS = 4;
 
-type SleepEvidenceStageKey =
-  | "asleepREM"
-  | "asleepDeep"
-  | "asleepCore"
-  | "asleepUnspecified"
-  | "awake";
-
-const ASLEEP_STAGE_KEYS = new Set<SleepEvidenceStageKey>([
-  "asleepREM",
-  "asleepDeep",
-  "asleepCore",
-  "asleepUnspecified",
-]);
-
-const VALID_SLEEP_STAGE_KEYS = new Set<string>([...ASLEEP_STAGE_KEYS, "awake"]);
+const ASLEEP_STAGE_SET = new Set<SleepStageKey>(ASLEEP_STAGE_KEYS);
 
 const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
@@ -160,9 +154,13 @@ type PlotEvidenceShipmentInputBase = Omit<
 >;
 
 export interface SleepEvidenceWindow {
-  /** Inclusive wake-window start (`18:00` on `range.start - 1` in household TZ). */
+  /** Inclusive first wake date (`YYYY-MM-DD`). */
+  dateFrom: string;
+  /** Inclusive last wake date (`YYYY-MM-DD`). */
+  dateTo: string;
+  /** Inclusive wake-window start (`18:00` on `dateFrom - 1` in household TZ). */
   start: string;
-  /** Exclusive wake-window end (`18:00` on `range.end` in household TZ). */
+  /** Exclusive wake-window end (`18:00` on `dateTo` in household TZ). */
   end: string;
 }
 
@@ -180,8 +178,17 @@ export interface RawHealthReadingSample {
 export interface ClippedSleepEvidenceRow<
   T extends RawHealthReadingSample = RawHealthReadingSample,
 > {
+  /** Stable unique key for this resolved segment. */
+  key: string;
+  /** Wake date (`YYYY-MM-DD`) this resolved segment contributes to. */
+  wakeDate: string;
+  /** Primary contributing sample (first winning sample for this segment). */
   sample: T;
-  stage: SleepEvidenceStageKey;
+  /** All winning samples covering this resolved segment. */
+  samples: readonly T[];
+  /** Distinct non-empty source names across `samples`. */
+  sources: readonly string[];
+  stage: SleepStageKey;
   clippedStart: string;
   clippedEnd: string;
   clippedDurationMs: number;
@@ -189,6 +196,10 @@ export interface ClippedSleepEvidenceRow<
   clippedAtStart: boolean;
   clippedAtEnd: boolean;
   isClipped: boolean;
+  /** True when a higher-priority overlapping stage trimmed this segment. */
+  isOverlapTrimmed: boolean;
+  /** True when multiple overlapping samples of the same stage were unioned. */
+  isMergedOverlap: boolean;
 }
 
 export type PlotEvidencePlan =
@@ -1104,6 +1115,8 @@ export function resolvePlotEvidencePlan(
       series.metric === "health.sleep_stages";
     const sleepWindow: SleepEvidenceWindow | null = isSleep
       ? {
+          dateFrom: range.start,
+          dateTo: range.end,
           start: householdDateTime(
             shiftPlainDate(range.start, -1),
             18 * 60,
@@ -1116,11 +1129,10 @@ export function resolvePlotEvidencePlan(
     const stage =
       series.metric === "health.sleep_stages" ? series.breakdownKey : null;
     const overlapLabels =
-      series.metric === "health.sleep_duration"
-        ? [...ASLEEP_STAGE_KEYS]
-        : stage
-          ? [stage]
-          : [...VALID_SLEEP_STAGE_KEYS];
+      series.metric === "health.sleep_duration" ||
+      series.metric === "health.sleep_stages"
+        ? requiredSleepEvidenceStages(series.metric, stage)
+        : undefined;
     const before = sleepWindow
       ? sleepWindow.end
       : householdDateTime(shiftPlainDate(range.end, 1)).toISOString();
@@ -1390,12 +1402,15 @@ export function describeActiveScopeChips(
 }
 
 /**
- * Filter and clip raw HealthKit sleep samples to match `aggregateSleepByWakeDate`:
+ * Resolve, clip, and conflict-reconcile raw HealthKit sleep samples using the
+ * exact same canonical wake-date sweep-line as `aggregateSleepByWakeDate`:
  * - Excludes non-sleep labels (`inBed`, null, unknown) and zero/negative intervals.
- * - For `health.sleep_duration`, excludes `awake` (only asleep stages contribute).
+ * - Clips intervals crossing any local 18:00 wake-date boundary (including 23h/25h DST nights).
+ * - Resolves overlapping stages by priority (`REM > Deep > Core > Unspecified > Awake`)
+ *   and unions overlapping same-stage intervals across duplicate devices.
+ * - Omits wake dates with no asleep intervals (matching `aggregateSleepByWakeDate`).
+ * - For `health.sleep_duration`, returns all winning asleep segments (excluding `awake`).
  * - For `health.sleep_stages`, scopes to `sleepStageKey` when present.
- * - Includes any interval overlapping `[window.start, window.end)` and clips
- *   boundary-crossing intervals to the exact household-timezone 18:00 bounds.
  */
 export function clipSleepEvidenceSamples<T extends RawHealthReadingSample>(
   samples: readonly T[],
@@ -1405,56 +1420,128 @@ export function clipSleepEvidenceSamples<T extends RawHealthReadingSample>(
     sleepStageKey: string | null;
   },
 ): ClippedSleepEvidenceRow<T>[] {
-  const windowStartMs = Date.parse(options.window.start);
-  const windowEndMs = Date.parse(options.window.end);
+  const targetStage =
+    options.metric === "health.sleep_stages" && options.sleepStageKey !== null
+      ? normalizeSleepStage(options.sleepStageKey)
+      : null;
   if (
-    !Number.isFinite(windowStartMs) ||
-    !Number.isFinite(windowEndMs) ||
-    windowEndMs <= windowStartMs
+    options.metric === "health.sleep_stages" &&
+    options.sleepStageKey !== null &&
+    !targetStage
   ) {
     return [];
   }
 
-  const rows: ClippedSleepEvidenceRow<T>[] = [];
+  // Deduplicate identical sample UUIDs across paginated reads.
+  const seenUuids = new Set<string>();
+  const deduped: T[] = [];
   for (const sample of samples) {
-    const label = sample.label ?? null;
-    if (!label || !VALID_SLEEP_STAGE_KEYS.has(label)) continue;
-    const stage = label as SleepEvidenceStageKey;
-
-    if (options.metric === "health.sleep_duration") {
-      if (!ASLEEP_STAGE_KEYS.has(stage)) continue;
-    } else if (options.sleepStageKey && stage !== options.sleepStageKey) {
-      continue;
+    if (sample.uuid) {
+      if (seenUuids.has(sample.uuid)) continue;
+      seenUuids.add(sample.uuid);
     }
+    deduped.push(sample);
+  }
 
-    const rawStartMs = Date.parse(sample.start);
-    const rawEndMs = Date.parse(sample.end);
-    if (
-      !Number.isFinite(rawStartMs) ||
-      !Number.isFinite(rawEndMs) ||
-      rawEndMs <= rawStartMs
-    ) {
-      continue;
+  const resolvedNights = resolveSleepByWakeDate(deduped, {
+    dateFrom: options.window.dateFrom,
+    dateTo: options.window.dateTo,
+  });
+
+  interface CoalescedGroup {
+    wakeDate: string;
+    nightStartMs: number;
+    nightEndMs: number;
+    startMs: number;
+    endMs: number;
+    stage: SleepStageKey;
+    samples: T[];
+  }
+
+  const groups: CoalescedGroup[] = [];
+  for (const night of resolvedNights.values()) {
+    for (const seg of night.segments) {
+      if (options.metric === "health.sleep_duration") {
+        if (!ASLEEP_STAGE_SET.has(seg.stage)) continue;
+      } else if (targetStage && seg.stage !== targetStage) {
+        continue;
+      }
+
+      const prev = groups.at(-1);
+      const sharesSample =
+        prev !== undefined &&
+        prev.wakeDate === seg.wakeDate &&
+        prev.stage === seg.stage &&
+        prev.endMs === seg.startMs &&
+        seg.samples.some((candidate) => prev.samples.includes(candidate));
+
+      if (sharesSample) {
+        prev.endMs = seg.endMs;
+        for (const candidate of seg.samples) {
+          if (!prev.samples.includes(candidate)) {
+            prev.samples.push(candidate);
+          }
+        }
+      } else {
+        groups.push({
+          wakeDate: seg.wakeDate,
+          nightStartMs: seg.nightStartMs,
+          nightEndMs: seg.nightEndMs,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          stage: seg.stage,
+          samples: [...seg.samples],
+        });
+      }
     }
-    if (rawEndMs <= windowStartMs || rawStartMs >= windowEndMs) continue;
+  }
 
-    const clippedStartMs = Math.max(rawStartMs, windowStartMs);
-    const clippedEndMs = Math.min(rawEndMs, windowEndMs);
-    if (clippedEndMs <= clippedStartMs) continue;
+  return groups.map((group) => {
+    const primary = group.samples[0]!;
+    const rawBounds = group.samples.map((s) => ({
+      startMs: Date.parse(s.start),
+      endMs: Date.parse(s.end),
+    }));
+    const minRawStartMs = Math.min(...rawBounds.map((b) => b.startMs));
+    const maxRawEndMs = Math.max(...rawBounds.map((b) => b.endMs));
+    const clippedAtStart =
+      group.startMs === group.nightStartMs &&
+      rawBounds.some((b) => b.startMs < group.nightStartMs);
+    const clippedAtEnd =
+      group.endMs === group.nightEndMs &&
+      rawBounds.some((b) => b.endMs > group.nightEndMs);
+    const isOverlapTrimmed = rawBounds.some((b) => {
+      const nightClippedStart = Math.max(b.startMs, group.nightStartMs);
+      const nightClippedEnd = Math.min(b.endMs, group.nightEndMs);
+      return nightClippedStart < group.startMs || nightClippedEnd > group.endMs;
+    });
+    const isMergedOverlap = group.samples.length > 1;
+    const sources: string[] = [];
+    for (const s of group.samples) {
+      const label = s.source.trim();
+      if (label && !sources.includes(label)) {
+        sources.push(label);
+      }
+    }
+    const clippedStart = new Date(group.startMs).toISOString();
+    const clippedEnd = new Date(group.endMs).toISOString();
 
-    const clippedAtStart = rawStartMs < windowStartMs;
-    const clippedAtEnd = rawEndMs > windowEndMs;
-    rows.push({
-      sample,
-      stage,
-      clippedStart: new Date(clippedStartMs).toISOString(),
-      clippedEnd: new Date(clippedEndMs).toISOString(),
-      clippedDurationMs: clippedEndMs - clippedStartMs,
-      rawDurationMs: rawEndMs - rawStartMs,
+    return {
+      key: `${group.wakeDate}:${group.stage}:${clippedStart}:${clippedEnd}`,
+      wakeDate: group.wakeDate,
+      sample: primary,
+      samples: group.samples,
+      sources,
+      stage: group.stage,
+      clippedStart,
+      clippedEnd,
+      clippedDurationMs: group.endMs - group.startMs,
+      rawDurationMs: maxRawEndMs - minRawStartMs,
       clippedAtStart,
       clippedAtEnd,
       isClipped: clippedAtStart || clippedAtEnd,
-    });
-  }
-  return rows;
+      isOverlapTrimmed,
+      isMergedOverlap,
+    };
+  });
 }
