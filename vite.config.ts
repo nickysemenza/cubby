@@ -299,20 +299,27 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
+// Under file tracing, Postgres and Playwright shards read only Worker sources
+// and root configs (PostCSS probes the root). Workflows provision their Node,
+// Chromium and Postgres, and crates build their WASM.
+const testSource = [
+  "*.{ts,json,jsonc,yaml,toml}",
+  ".github/**",
+  ...workerSource,
+];
 
-function test(command: string, shard?: string, browser = false) {
+function test(
+  command: string,
+  shard?: string,
+  browser = false,
+  files = testSource,
+) {
   return {
     command: "CUBBY_TASK=1 pnpm run " + command,
     cwd: "apps/web",
     dependsOn: browser ? ["build-cf"] : web,
     cache: {
-      input: [
-        ...source,
-        "crates/**",
-        "!crates/**/target/**",
-        "docs/**",
-        ".agents/**",
-      ],
+      input: [...files, "crates/**", "!crates/**/target/**"],
       env: [
         ...runtime,
         "CUBBY_TEST_SHUFFLE_SEED",
@@ -440,7 +447,13 @@ export default defineConfig({
           output: worker.map((path) => path + "/**"),
         },
       },
-      "vitest-browser": test("test --project workers --project capability"),
+      // Repository invariant tests can read any source or doc.
+      "vitest-browser": test(
+        "test --project workers --project capability",
+        undefined,
+        false,
+        [...source, "docs/**", ".agents/**"],
+      ),
       "vitest-integration": test(
         'test:postgres --shard="${CUBBY_VITEST_SHARD:-1/1}"',
         "CUBBY_VITEST_SHARD",
