@@ -365,39 +365,70 @@ export function buildPurchaserRole(
 export function buildFunderRole(input: {
   funderShares: ProvenancePartyShare[];
   cardShares: ProvenancePartyShare[];
+  soloPurchaserShares?: ProvenancePartyShare[];
+  soloPurchaserSource?: { label: string; ref: EntityRef | null } | null;
+  notChargedSource?: { label: string; ref: EntityRef | null } | null;
   fallbackAccount: { accountShortcode: string; accountName: string } | null;
   explicitSourceRef: EntityRef | null;
   whyField: string | null;
 }): ProvenanceRoleAttribution {
+  const soloShares = input.soloPurchaserShares ?? [];
   const effective =
-    input.funderShares.length > 0 ? input.funderShares : input.cardShares;
+    input.funderShares.length > 0
+      ? input.funderShares
+      : input.cardShares.length > 0
+        ? input.cardShares
+        : soloShares;
+  const fromExplicit = input.funderShares.length > 0;
+  const fromCard = !fromExplicit && input.cardShares.length > 0;
+  const fromSolo = !fromExplicit && !fromCard && soloShares.length > 0;
+  const fromNotCharged =
+    !fromExplicit && !fromCard && !fromSolo && Boolean(input.notChargedSource);
   return {
     role: "funder",
     label: "Funder",
-    summary: summarizeShares(effective),
-    state:
-      effective.length === 0
+    summary: fromNotCharged
+      ? "Not charged ($0 net)"
+      : summarizeShares(effective),
+    state: fromNotCharged
+      ? "resolved"
+      : effective.length === 0
         ? "unset"
         : effective.length === 1
           ? "resolved"
           : "mixed",
-    tier: input.funderShares.length > 0 ? "member_override" : "bank_settlement",
-    layerKey: input.funderShares.length > 0 ? "manual" : "bank",
-    sourceLabel:
-      input.funderShares.length > 0
-        ? "ExpenseAttribution (funder)"
-        : input.fallbackAccount
-          ? `Account ${input.fallbackAccount.accountName}`
-          : null,
-    sourceRef:
-      input.funderShares.length > 0
-        ? input.explicitSourceRef
-        : input.fallbackAccount
-          ? {
-              entityKind: "financialAccount",
-              entityId: input.fallbackAccount.accountShortcode,
-            }
-          : null,
+    tier: fromExplicit
+      ? "member_override"
+      : fromSolo || fromNotCharged
+        ? "derived_rule"
+        : "bank_settlement",
+    layerKey: fromExplicit
+      ? "manual"
+      : fromSolo || fromNotCharged
+        ? "policy"
+        : "bank",
+    sourceLabel: fromExplicit
+      ? "ExpenseAttribution (funder)"
+      : fromSolo
+        ? (input.soloPurchaserSource?.label ??
+          "Order purchaser (pre-household)")
+        : fromNotCharged
+          ? (input.notChargedSource?.label ?? "Verified uncharged Purchase")
+          : input.fallbackAccount
+            ? `Account ${input.fallbackAccount.accountName}`
+            : null,
+    sourceRef: fromExplicit
+      ? input.explicitSourceRef
+      : fromSolo
+        ? (input.soloPurchaserSource?.ref ?? null)
+        : fromNotCharged
+          ? (input.notChargedSource?.ref ?? null)
+          : input.fallbackAccount
+            ? {
+                entityKind: "financialAccount",
+                entityId: input.fallbackAccount.accountShortcode,
+              }
+            : null,
     whyField: input.whyField,
     shares: effective,
   };

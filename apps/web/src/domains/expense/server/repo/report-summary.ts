@@ -29,7 +29,7 @@ import {
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const FUNDER_HIERARCHY_FOOTER =
-  "Hierarchy: explicit funder override → Purchase payment account funding period";
+  "Hierarchy: explicit funder override → Purchase payment account funding period → pre-household Purchase purchaser (verified uncharged $0-net orders show Not charged)";
 const BENEFICIARY_HIERARCHY_FOOTER =
   "Hierarchy: explicit beneficiary override → payment account owner → Purchase purchaser → Household";
 
@@ -305,6 +305,65 @@ function buildFunderRows(input: {
         title: party?.name ?? "Unresolved party",
         trailing: amount,
         badges: [{ label: "From payment", tone: "muted" }],
+        lines,
+      });
+      continue;
+    }
+
+    if (row.basis === "assumed_solo_purchaser") {
+      const party = row.ledgerPartyId ? parties.get(row.ledgerPartyId) : null;
+      const lines: NonNullable<ReportRecordRow["lines"]> = evidence
+        ? [
+            {
+              text: `Inherited from Purchase ${evidence.purchaseTitle} purchaser before the household started.`,
+              tone: "muted",
+              ref: {
+                entity: "purchase",
+                id: evidence.purchaseShortcode,
+              },
+            },
+          ]
+        : [
+            {
+              text: "Inherited from Purchase purchaser before the household started.",
+              tone: "muted",
+            },
+          ];
+      out.push({
+        entity: party ? "ledgerParty" : null,
+        id: party?.shortcode ?? null,
+        title: party?.name ?? "Unresolved party",
+        trailing: amount,
+        badges: [{ label: "Pre-household purchaser", tone: "muted" }],
+        lines,
+      });
+      continue;
+    }
+
+    if (row.basis === "not_charged") {
+      const lines: NonNullable<ReportRecordRow["lines"]> = evidence
+        ? [
+            {
+              text: `Verified uncharged Purchase ${evidence.purchaseTitle} ($0 net) — no payment moved.`,
+              tone: "muted",
+              ref: {
+                entity: "purchase",
+                id: evidence.purchaseShortcode,
+              },
+            },
+          ]
+        : [
+            {
+              text: "Verified uncharged Purchase ($0 net) — no payment moved.",
+              tone: "muted",
+            },
+          ];
+      out.push({
+        entity: null,
+        id: null,
+        title: "Not charged ($0 net)",
+        trailing: amount,
+        state: { kind: "skipped", label: "Not charged" },
         lines,
       });
       continue;
@@ -735,6 +794,7 @@ export async function expenseAttributionSummary(
       (r) => r.basis === "unowned_account",
     );
     const hasNotYetPaid = funderRows.some((r) => r.basis === "not_yet_paid");
+    const hasNotCharged = funderRows.some((r) => r.basis === "not_charged");
     const funderSummary = summarizeParties(funderRows, partiesById);
     const beneficiarySummary = summarizeParties(beneficiaryRows, partiesById);
 
@@ -744,6 +804,8 @@ export async function expenseAttributionSummary(
       figure = "Account unowned";
     } else if (hasNotYetPaid) {
       figure = "Not yet paid";
+    } else if (hasNotCharged) {
+      figure = "Not charged";
     } else if (funderSummary) {
       figure = funderSummary;
     } else {

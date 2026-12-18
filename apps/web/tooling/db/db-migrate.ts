@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
+import { expenseBeneficiaryEvidence } from "@cubby/schemas/expense-beneficiaries";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
+import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import { contributionRole } from "@cubby/schemas/ledger-party";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -654,6 +660,80 @@ export async function refreshShipmentActivity(
       op = EXCLUDED.op, version = DEFAULT, "dirtyAt" = EXCLUDED."dirtyAt"`);
 }
 
+// Migrations run while the previous Worker can still consume sweeps. Request
+// this refresh only after the new not_charged contribution rules are deployed.
+// Repeated deployments become no-ops once stale historical rows have caught up.
+export async function refreshExpenseNotChargedContributions(
+  db: Pick<NodePgDatabase, "execute">,
+) {
+  await db.execute(sql`
+    INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
+    SELECT 'sweep:expense.contributions', '00000000-0000-0000-0000-000000000000'::uuid,
+      ${derivedWriteOpSchema.enum.sweep}, clock_timestamp() - interval '15 minutes'
+    WHERE EXISTS (
+      SELECT 1
+      FROM "ExpenseContribution" ec
+      JOIN "Expense" e ON e.id = ec."expenseId" AND e."deletedAt" IS NULL
+      JOIN "Purchase" p ON p.id = e."purchaseId" AND p."deletedAt" IS NULL
+      WHERE ec.role = ${contributionRole.enum.funder}
+        AND ec.basis = ${expenseBeneficiaryEvidence.shape.basis.enum.unknown}
+        AND p."statedTotalMinor" = 0
+        AND p."lifecycleDisposition" IN (
+          ${purchaseLifecycleDisposition.enum.cancelled},
+          ${purchaseLifecycleDisposition.enum.active}
+        )
+        AND NOT e.future
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "FinancialTransaction" ft ON ft.id = fta."transactionId" AND ft."deletedAt" IS NULL
+          WHERE fta."purchaseId" = p.id
+            AND fta."deletedAt" IS NULL
+            AND ft.status <> ${financialTransactionStatus.enum.void}
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "Expense" pe
+          JOIN "ExpenseAttribution" pa
+            ON pa."expenseId" = pe.id
+           AND pa.role = ${contributionRole.enum.funder}
+           AND pa."deletedAt" IS NULL
+          WHERE pe."purchaseId" = p.id
+            AND pe."deletedAt" IS NULL
+        )
+        AND (
+          SELECT coalesce(sum(pe."costMinor"), 0)
+          FROM "Expense" pe
+          WHERE pe."purchaseId" = p.id AND pe."deletedAt" IS NULL
+        ) = 0
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "Expense" pe
+          WHERE pe."purchaseId" = p.id
+            AND pe."deletedAt" IS NULL
+            AND (
+              pe.future
+              OR pe."costMinor" IS NULL
+              OR pe."economicRole" <> ${expenseEconomicRoleSchema.enum.vendor}
+              OR pe."bookingTransactionCode" IS NOT NULL
+            )
+        )
+        AND (
+          p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.cancelled}
+          OR NOT EXISTS (
+            SELECT 1
+            FROM "Expense" pe
+            WHERE pe."purchaseId" = p.id
+              AND pe."deletedAt" IS NULL
+              AND pe."costMinor" < 0
+              AND pe."lineKind" <> ${expenseLineKindSchema.enum.discount}
+          )
+        )
+    )
+    ON CONFLICT (compute, "entityId") DO UPDATE SET
+      op = EXCLUDED.op, version = DEFAULT, "dirtyAt" = EXCLUDED."dirtyAt"`);
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -674,9 +754,9 @@ async function main(): Promise<void> {
   );
   try {
     if (values["after-deploy"]) {
-      await refreshShipmentActivity(
-        drizzle({ client: pool, paramsInErrors: true }),
-      );
+      const db = drizzle({ client: pool, paramsInErrors: true });
+      await refreshShipmentActivity(db);
+      await refreshExpenseNotChargedContributions(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {

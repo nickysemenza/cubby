@@ -111,6 +111,15 @@ const assertKindTransition = async (
       ENTITY_NOT_FOUND_REASON.ledgerParty,
       `Ledger party not found: ${id}`,
     );
+  const nextKind = data.kind ?? before.kind;
+  const nextActiveFrom =
+    data.activeFrom !== undefined ? data.activeFrom : before.activeFrom;
+  if (nextActiveFrom !== null && nextKind !== "household") {
+    throw createAppError(
+      "INVALID_INPUT",
+      "Only the household ledger party can set activeFrom.",
+    );
+  }
   if (
     data.kind !== undefined &&
     (before.kind === "household" || data.kind === "household") &&
@@ -217,6 +226,12 @@ export const createLedgerParty = defineMutationWriter({
   ) => {
     const id = await withTransaction(db, async (tx) => {
       await acquireMoneyLock(tx);
+      if (data.activeFrom != null && data.kind !== "household") {
+        throw createAppError(
+          "INVALID_INPUT",
+          "Only the household ledger party can set activeFrom.",
+        );
+      }
       if (data.kind === "household") {
         const [existing] = await tx
           .select({ id: ledgerParty.id })

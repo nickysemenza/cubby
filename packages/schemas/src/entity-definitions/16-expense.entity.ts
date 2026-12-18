@@ -10,7 +10,10 @@ import {
   timestampField,
 } from "./field-policy";
 import { expenseBeneficiaryResult } from "../expense-beneficiaries";
-import { EXPENSE_BENEFICIARY_INPUTS } from "./beneficiary-inputs";
+import {
+  EXPENSE_BENEFICIARY_INPUTS,
+  EXPENSE_CONTRIBUTION_INPUTS,
+} from "./beneficiary-inputs";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -1083,7 +1086,7 @@ Rules:
         compute: "expense.contributions",
         publishes: "ownTable",
         rebuildPhase: "facts",
-        inputs: EXPENSE_BENEFICIARY_INPUTS,
+        inputs: EXPENSE_CONTRIBUTION_INPUTS,
       },
     },
     rows: {

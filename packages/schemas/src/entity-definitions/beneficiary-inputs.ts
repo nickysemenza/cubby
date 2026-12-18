@@ -14,6 +14,7 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     match: { id: "id" },
     columns: [
       "costMinor",
+      "date",
       "future",
       "purchaseId",
       "projectId",
@@ -72,7 +73,7 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     table: "LedgerParty",
     match: { id: "id" },
     targetWhere: { deletedAt: null },
-    columns: ["kind", "name", "shortcode", "deletedAt"],
+    columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
   },
   {
     table: "ImportSourceClaim",
@@ -115,4 +116,46 @@ export const EXPENSE_BENEFICIARY_INPUTS: DerivedStoredInput[] = [
     ],
     targetWhere: { deletedAt: null },
   },
+];
+
+const CONTRIBUTION_EXPENSE_CANCELLATION_COLUMNS = [
+  "costMinor",
+  "date",
+  "future",
+  "purchaseId",
+  "projectId",
+  "productId",
+  "productQuantity",
+  "lineKind",
+  "economicRole",
+  "bookingTransactionCode",
+  "offsetsExpenseId",
+  "deletedAt",
+];
+
+/**
+ * Contribution rows also depend on Purchase-wide cancellation integrity and
+ * sibling explicit funder rows so `not_charged` stays coherent across every
+ * Expense on a Purchase.
+ */
+export const EXPENSE_CONTRIBUTION_INPUTS: DerivedStoredInput[] = [
+  {
+    table: "Expense",
+    match: { id: "id" },
+    columns: [...CONTRIBUTION_EXPENSE_CANCELLATION_COLUMNS, "name"],
+  },
+  {
+    table: "Expense",
+    match: { purchaseId: "purchaseId" },
+    columns: CONTRIBUTION_EXPENSE_CANCELLATION_COLUMNS,
+  },
+  {
+    table: "ExpenseAttribution",
+    match: { expenseId: "id" },
+    path: [
+      { table: "Expense", from: "id", to: "purchaseId" },
+      purchaseExpenses,
+    ],
+  },
+  ...EXPENSE_BENEFICIARY_INPUTS.slice(1),
 ];

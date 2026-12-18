@@ -222,7 +222,12 @@ export async function expenseFlowSankey(
   const fundersByExpense = new Map<string, Funder[]>();
   for (const row of funderRows) {
     const known = !row.allocationKey.startsWith("~");
-    const key = known ? row.allocationKey : UNKNOWN;
+    const notCharged = row.basis === "not_charged";
+    const key = known
+      ? row.allocationKey
+      : notCharged
+        ? "~not-charged"
+        : UNKNOWN;
     const list = fundersByExpense.get(row.expenseId) ?? [];
     const weight = row.cents < 0n ? -row.cents : row.cents;
     const existing = list.find((funder) => funder.key === key);
@@ -232,7 +237,9 @@ export async function expenseFlowSankey(
         key,
         label: known
           ? (partyNames.get(row.allocationKey) ?? row.allocationKey)
-          : "Unknown funder",
+          : notCharged
+            ? "Not charged ($0 net)"
+            : "Unknown funder",
         weight,
       });
     fundersByExpense.set(row.expenseId, list);

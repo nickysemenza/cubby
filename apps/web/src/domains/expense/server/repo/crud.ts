@@ -48,7 +48,10 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
-import { refreshExpenseContributions } from "~/domains/household-contribution/server/repo/expense-contribution-store";
+import {
+  refreshExpenseContributions,
+  refreshExpenseContributionsForPurchases,
+} from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import {
   assertExplicitSourceClaimsForAmountChange,
   replaceLedgerSourceClaims,
@@ -895,6 +898,14 @@ export const updateExpense = defineMutationWriter({
         ]);
       }
       await refreshExpenseContributions(tx, [state.id]);
+      if (
+        state.qualityBefore.purchaseId &&
+        state.qualityBefore.purchaseId !== nextPurchaseId
+      ) {
+        await refreshExpenseContributionsForPurchases(tx, [
+          state.qualityBefore.purchaseId,
+        ]);
+      }
       return readOutput({ ...receipt, priceAffectedProductIds }, async () => ({
         output: await readExpenseById(tx, state.id),
         entityId: state.id,
@@ -1228,6 +1239,14 @@ async function writeExpenseSet(
     ),
   );
   await refreshExpenseContributions(tx, ids);
+  await refreshExpenseContributionsForPurchases(
+    tx,
+    rows.flatMap(({ before, nextPurchase }) =>
+      before.purchaseId && before.purchaseId !== nextPurchase
+        ? [before.purchaseId]
+        : [],
+    ),
+  );
   return {
     receipts: rows.map(({ id, before }) => ({
       entityId: id,

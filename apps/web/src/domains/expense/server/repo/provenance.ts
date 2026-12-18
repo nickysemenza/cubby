@@ -311,6 +311,190 @@ function buildExpenseCoreFacts(input: {
   ];
 }
 
+function buildFunderUnsetCandidate(input: {
+  code: string;
+  funderShareCount: number;
+  effectiveFunderRows: readonly ExpenseAllocationRow[];
+  soleSettlementAccount: {
+    accountShortcode: string;
+    accountName: string;
+  } | null;
+  purchaseShortcode: string | null;
+  isUnpriced: boolean;
+}) {
+  const hasUnownedFunder = input.effectiveFunderRows.some(
+    (row) => row.basis === "unowned_account",
+  );
+  const hasNotCharged = input.effectiveFunderRows.some(
+    (row) => row.basis === "not_charged",
+  );
+  if ((input.funderShareCount > 0 || hasNotCharged) && !hasUnownedFunder)
+    return [];
+  const hasNotYetPaid = input.effectiveFunderRows.some(
+    (row) => row.basis === "not_yet_paid",
+  );
+  const sourceLabel = hasUnownedFunder
+    ? input.soleSettlementAccount
+      ? `Account ${input.soleSettlementAccount.accountName}`
+      : "Payment account"
+    : input.purchaseShortcode
+      ? `Purchase ${input.purchaseShortcode}`
+      : "Funder attribution";
+  const value = input.isUnpriced
+    ? "Unpriced — add cost to attribute"
+    : hasNotYetPaid
+      ? "Committed, not yet paid"
+      : hasUnownedFunder
+        ? "Paid from an account with no funding owner recorded for this date"
+        : input.purchaseShortcode
+          ? "No qualifying bank settlement linked to Purchase"
+          : "Not linked to a Purchase";
+  const entityRef = hasUnownedFunder
+    ? input.soleSettlementAccount
+      ? {
+          entityKind: "financialAccount" as const,
+          entityId: input.soleSettlementAccount.accountShortcode,
+        }
+      : null
+    : input.purchaseShortcode
+      ? {
+          entityKind: "purchase" as const,
+          entityId: input.purchaseShortcode,
+        }
+      : null;
+  return [
+    makeCandidate({
+      idSeed: `${input.code}:funder:unset`,
+      layerKey: "bank",
+      sourceLabel,
+      value,
+      status: "unset",
+      entityRef,
+    }),
+  ];
+}
+
+function buildFunderFactCandidates(input: {
+  code: string;
+  subject: EntityRef;
+  funderShares: ProvenancePartyShare[];
+  derivedFunderShares: ProvenancePartyShare[];
+  soloPurchaserFunderShares: ProvenancePartyShare[];
+  soloPurchaserSource: { label: string; ref: EntityRef | null };
+  notChargedSource: { label: string; ref: EntityRef | null } | null;
+  soleSettlementAccount: {
+    accountShortcode: string;
+    accountName: string;
+  } | null;
+  funderShareCount: number;
+  effectiveFunderRows: readonly ExpenseAllocationRow[];
+  purchaseShortcode: string | null;
+  isUnpriced: boolean;
+}) {
+  const candidates = [];
+  if (input.funderShares.length > 0) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${input.code}:funder:explicit`,
+        layerKey: "manual",
+        sourceLabel: "ExpenseAttribution (funder)",
+        value: summarizeShares(input.funderShares),
+        status: "won",
+        entityRef: input.subject,
+      }),
+    );
+  }
+  if (input.derivedFunderShares.length > 0) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${input.code}:funder:card`,
+        layerKey: "bank",
+        sourceLabel: input.soleSettlementAccount
+          ? `Account ${input.soleSettlementAccount.accountName}`
+          : "Payment accounts",
+        value: summarizeShares(input.derivedFunderShares),
+        status: input.funderShares.length === 0 ? "won" : "overridden",
+        entityRef: input.soleSettlementAccount
+          ? {
+              entityKind: "financialAccount",
+              entityId: input.soleSettlementAccount.accountShortcode,
+            }
+          : null,
+      }),
+    );
+  }
+  if (input.soloPurchaserFunderShares.length > 0) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${input.code}:funder:solo-purchaser`,
+        layerKey: "policy",
+        sourceLabel: input.soloPurchaserSource.label,
+        value: summarizeShares(input.soloPurchaserFunderShares),
+        status:
+          input.funderShares.length === 0 &&
+          input.derivedFunderShares.length === 0
+            ? "won"
+            : "overridden",
+        entityRef: input.soloPurchaserSource.ref,
+      }),
+    );
+  }
+  if (input.notChargedSource) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${input.code}:funder:not-charged`,
+        layerKey: "policy",
+        sourceLabel: input.notChargedSource.label,
+        value: "Not charged ($0 net)",
+        status:
+          input.funderShares.length === 0 &&
+          input.derivedFunderShares.length === 0 &&
+          input.soloPurchaserFunderShares.length === 0
+            ? "won"
+            : "overridden",
+        entityRef: input.notChargedSource.ref,
+      }),
+    );
+  }
+  candidates.push(
+    ...buildFunderUnsetCandidate({
+      code: input.code,
+      funderShareCount: input.funderShareCount,
+      effectiveFunderRows: input.effectiveFunderRows,
+      soleSettlementAccount: input.soleSettlementAccount,
+      purchaseShortcode: input.purchaseShortcode,
+      isUnpriced: input.isUnpriced,
+    }),
+  );
+  return candidates;
+}
+
+function buildFunderPolicySources(
+  effectiveFunderRows: readonly ExpenseAllocationRow[],
+  purchaseShortcode: string | null,
+) {
+  const purchaseRef = purchaseShortcode
+    ? { entityKind: "purchase" as const, entityId: purchaseShortcode }
+    : null;
+  const soloPurchaserSource = {
+    label: purchaseShortcode
+      ? `Purchase ${purchaseShortcode} purchaser (pre-household)`
+      : "Order purchaser (pre-household)",
+    ref: purchaseRef,
+  };
+  const notChargedSource = effectiveFunderRows.some(
+    (row) => row.basis === "not_charged",
+  )
+    ? {
+        label: purchaseShortcode
+          ? `Purchase ${purchaseShortcode} (not charged)`
+          : "Verified uncharged Purchase",
+        ref: purchaseRef,
+      }
+    : null;
+  return { soloPurchaserSource, notChargedSource };
+}
+
 export async function loadExpenseProvenance(
   context: Pick<EntityKernelContext, "db" | "actorContext">,
   internalId: string,
@@ -472,6 +656,13 @@ export async function loadExpenseProvenance(
   )
     ? buildAllocationPartyShares(paymentFunderRows, effectiveParties)
     : [];
+  const soloPurchaserFunderRows = effectiveFunderRows.filter(
+    (row) => row.basis === "assumed_solo_purchaser",
+  );
+  const soloPurchaserFunderShares =
+    soloPurchaserFunderRows.length > 0
+      ? buildAllocationPartyShares(soloPurchaserFunderRows, effectiveParties)
+      : [];
 
   const effectiveBeneficiaryRows = effectiveAllocations.filter(
     (row) => row.role === "beneficiary",
@@ -560,101 +751,42 @@ export async function loadExpenseProvenance(
               sourceRef: null,
             };
 
+  const { soloPurchaserSource, notChargedSource } = buildFunderPolicySources(
+    effectiveFunderRows,
+    expenseRow?.purchaseShortcode ?? null,
+  );
+
   const funderRole = buildFunderRole({
     funderShares,
     cardShares: derivedFunderShares,
+    soloPurchaserShares: soloPurchaserFunderShares,
+    soloPurchaserSource,
+    notChargedSource,
     fallbackAccount: soleSettlementAccount,
     explicitSourceRef: subject,
     whyField: "funders",
   });
 
-  const hasUnownedFunder = effectiveFunderRows.some(
-    (row) => row.basis === "unowned_account",
-  );
-  const funderUnsetCandidate = (() => {
-    if (funderRole.shares.length > 0 && !hasUnownedFunder) return [];
-    const hasNotYetPaid = effectiveFunderRows.some(
-      (row) => row.basis === "not_yet_paid",
-    );
-    const isUnpriced = expenseRow?.cost === null;
-    return [
-      makeCandidate({
-        idSeed: `${code}:funder:unset`,
-        layerKey: "bank",
-        sourceLabel: hasUnownedFunder
-          ? soleSettlementAccount
-            ? `Account ${soleSettlementAccount.accountName}`
-            : "Payment account"
-          : expenseRow?.purchaseShortcode
-            ? `Purchase ${expenseRow.purchaseShortcode}`
-            : "Funder attribution",
-        value: isUnpriced
-          ? "Unpriced — add cost to attribute"
-          : hasNotYetPaid
-            ? "Committed, not yet paid"
-            : hasUnownedFunder
-              ? "Paid from an account with no funding owner recorded for this date"
-              : expenseRow?.purchaseShortcode
-                ? "No qualifying bank settlement linked to Purchase"
-                : "Not linked to a Purchase",
-        status: "unset",
-        entityRef: hasUnownedFunder
-          ? soleSettlementAccount
-            ? {
-                entityKind: "financialAccount",
-                entityId: soleSettlementAccount.accountShortcode,
-              }
-            : null
-          : expenseRow?.purchaseShortcode
-            ? {
-                entityKind: "purchase",
-                entityId: expenseRow.purchaseShortcode,
-              }
-            : null,
-      }),
-    ];
-  })();
-
   facts.push(
     makeFactRow({
       id: "funder",
       label: "Funder split",
-      effectiveValue: funderRole.shares.length > 0 ? funderRole.summary : null,
+      effectiveValue: funderRole.state === "unset" ? null : funderRole.summary,
       whyField: "funders",
-      candidates: [
-        ...(funderShares.length > 0
-          ? [
-              makeCandidate({
-                idSeed: `${code}:funder:explicit`,
-                layerKey: "manual",
-                sourceLabel: "ExpenseAttribution (funder)",
-                value: summarizeShares(funderShares),
-                status: "won",
-                entityRef: subject,
-              }),
-            ]
-          : []),
-        ...(derivedFunderShares.length > 0
-          ? [
-              makeCandidate({
-                idSeed: `${code}:funder:card`,
-                layerKey: "bank",
-                sourceLabel: soleSettlementAccount
-                  ? `Account ${soleSettlementAccount.accountName}`
-                  : "Payment accounts",
-                value: summarizeShares(derivedFunderShares),
-                status: funderShares.length === 0 ? "won" : "overridden",
-                entityRef: soleSettlementAccount
-                  ? {
-                      entityKind: "financialAccount",
-                      entityId: soleSettlementAccount.accountShortcode,
-                    }
-                  : null,
-              }),
-            ]
-          : []),
-        ...funderUnsetCandidate,
-      ],
+      candidates: buildFunderFactCandidates({
+        code,
+        subject,
+        funderShares,
+        derivedFunderShares,
+        soloPurchaserFunderShares,
+        soloPurchaserSource,
+        notChargedSource,
+        soleSettlementAccount,
+        funderShareCount: funderRole.shares.length,
+        effectiveFunderRows,
+        purchaseShortcode: expenseRow?.purchaseShortcode ?? null,
+        isUnpriced: expenseRow?.cost === null,
+      }),
     }),
     makeFactRow({
       id: "beneficiary",

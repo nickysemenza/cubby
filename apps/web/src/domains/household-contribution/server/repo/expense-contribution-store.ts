@@ -1,5 +1,5 @@
 import { decisionChannel } from "@cubby/schemas/field-provenance";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type PurchaseId } from "@cubby/schemas/identifiers";
 import { and, gte, isNotNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
@@ -24,7 +24,7 @@ import { derivedSink } from "~/server/generic/derived/repo/compute";
 const BROAD_CONTRIBUTION_TABLES = [
   {
     compute: "table:LedgerParty",
-    columns: ["kind", "name", "shortcode", "deletedAt"],
+    columns: ["kind", "name", "shortcode", "activeFrom", "deletedAt"],
   },
   {
     compute: "table:ImportSourceClaim",
@@ -38,11 +38,16 @@ const BROAD_CONTRIBUTION_TABLES = [
 
 const CONTRIBUTION_EXPENSE_COLUMNS = [
   "costMinor",
+  "date",
   "future",
   "purchaseId",
   "projectId",
   "productId",
+  "productQuantity",
   "lineKind",
+  "economicRole",
+  "bookingTransactionCode",
+  "offsetsExpenseId",
   "deletedAt",
 ] as const;
 
@@ -70,7 +75,9 @@ const broadContributionDirtyConditionSql = (): SQL =>
 
 /**
  * Recompute and materialize `"ExpenseContribution"` rows for the given
- * Expenses. Soft-deleted or unpriced Expenses have their rows removed.
+ * Expenses plus all sibling Expenses sharing their Purchases (because
+ * `not_charged` depends on Purchase-wide cancellation integrity). Soft-deleted
+ * or unpriced Expenses have their rows removed.
  */
 export async function refreshExpenseContributions(
   db: Database | DrizzleTransaction,
@@ -82,13 +89,30 @@ export async function refreshExpenseContributions(
   if (uniqueIds.length === 0) return;
 
   const q = unwrapDb(db);
+  const expanded = await q.execute<{ id: string }>(sql`
+    WITH target_ids AS MATERIALIZED (
+      SELECT unnest(${uuidArrayParam(uniqueIds)}) AS id
+    ), affected_purchases AS MATERIALIZED (
+      SELECT DISTINCT e."purchaseId"
+      FROM "Expense" e
+      WHERE e.id IN (SELECT id FROM target_ids) AND e."purchaseId" IS NOT NULL
+    )
+    SELECT id::text AS id FROM target_ids
+    UNION
+    SELECT sibling.id::text AS id
+    FROM "Expense" sibling
+    WHERE sibling."purchaseId" IN (SELECT "purchaseId" FROM affected_purchases)
+  `);
+  const allIds = expanded.rows.map((r) => parseEntityId("expense", r.id));
+  if (allIds.length === 0) return;
+
   await q.execute(sql`
     DELETE FROM "ExpenseContribution"
-    WHERE "expenseId" = ANY(${uuidArrayParam(uniqueIds)})
+    WHERE "expenseId" = ANY(${uuidArrayParam(allIds)})
   `);
 
   await q.execute(sql`
-    ${expenseAllocationSeedsSql({ expenseIds: uniqueIds, includeFuture: true })},
+    ${expenseAllocationSeedsSql({ expenseIds: allIds, includeFuture: true })},
     weighted AS (
       SELECT
         seeded.*,
@@ -147,6 +171,24 @@ export async function refreshExpenseContributions(
       "amountCents" = EXCLUDED."amountCents",
       "updatedAt" = EXCLUDED."updatedAt"
   `);
+}
+
+/** Refresh `"ExpenseContribution"` rows for every Expense on the given Purchases. */
+export async function refreshExpenseContributionsForPurchases(
+  db: Database | DrizzleTransaction,
+  purchaseIds: readonly PurchaseId[],
+): Promise<void> {
+  const unique = [...new Set(purchaseIds)];
+  if (unique.length === 0) return;
+  const rows = await unwrapDb(db).execute<{ id: string }>(sql`
+    SELECT e.id::text AS id
+    FROM "Expense" e
+    WHERE e."purchaseId" = ANY(${uuidArrayParam(unique)})
+  `);
+  await refreshExpenseContributions(
+    db,
+    rows.rows.map((r) => r.id),
+  );
 }
 
 type RawStoredAllocationRow = Omit<ExpenseAllocationRow, "cents"> & {
@@ -252,6 +294,39 @@ export async function loadStoredOrLiveExpenseAllocations(
       WHERE NOT (SELECT is_broad FROM dirty_broad)
         AND d.compute = 'table:ImportSourceOrder'
         AND iso."purchaseId" IS NOT NULL
+      UNION
+      SELECT e."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "Expense" e ON e.id = d."entityId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Expense'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
+        AND e."purchaseId" IS NOT NULL
+      UNION
+      SELECT NULLIF(val, '')::uuid
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'purchaseId', '[]'::jsonb)) AS val
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:Expense'
+        AND ${dirtyMatchesColumns("d", CONTRIBUTION_EXPENSE_COLUMNS)}
+        AND NULLIF(val, '') IS NOT NULL
+      UNION
+      SELECT e."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      JOIN "ExpenseAttribution" a ON a.id = d."entityId"
+      JOIN "Expense" e ON e.id = a."expenseId"
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ExpenseAttribution'
+        AND e."purchaseId" IS NOT NULL
+      UNION
+      SELECT e."purchaseId"
+      FROM "DerivedDirtyTarget" d
+      CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS val
+      JOIN "Expense" e ON e.id = NULLIF(val, '')::uuid
+      WHERE NOT (SELECT is_broad FROM dirty_broad)
+        AND d.compute = 'table:ExpenseAttribution'
+        AND NULLIF(val, '') IS NOT NULL
+        AND e."purchaseId" IS NOT NULL
       UNION
       SELECT NULLIF(val, '')::uuid
       FROM "DerivedDirtyTarget" d
