@@ -1,3 +1,5 @@
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import {
   type ArtistId,
   type ExpenseId,
@@ -7,6 +9,7 @@ import {
   type PlaceId,
   type ProductId,
   type ProjectId,
+  type PurchaseId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import {
@@ -20,6 +23,7 @@ import type {
   PlotOutingsInput,
   PlotOutingsOutput,
 } from "@cubby/schemas/plot";
+import { allocateProportionalMinor } from "@cubby/schemas/values/money";
 import {
   type SQL,
   and,
@@ -31,15 +35,18 @@ import {
   lte,
   ne,
   or,
+  sql,
 } from "drizzle-orm";
 
+import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   loadOutingTicketCosts,
-  splitCentsByWeights,
   type OutingMemberTicketCost,
 } from "~/domains/outing/server/repo/outing-cost";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   artist,
@@ -62,6 +69,7 @@ import {
   rankingComparison,
   spendingCategory,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -78,6 +86,35 @@ function numericToNumber(value: string | number | null): number | null {
   if (value === null) return null;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function compareOptionalId(a: string | null, b: string | null): number {
+  const left = a ?? "";
+  const right = b ?? "";
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/**
+ * Symmetric signed minor-unit split via `allocateProportionalMinor`, matching
+ * `outing-cost.ts` so refunds cancel tied charges to 0n.
+ */
+function splitSignedMinor(
+  totalMinor: bigint,
+  weights: readonly bigint[],
+): bigint[] {
+  if (weights.length === 0 || totalMinor === 0n) {
+    return weights.map(() => 0n);
+  }
+  const totalWeight = weights.reduce((acc, weight) => acc + weight, 0n);
+  if (totalWeight <= 0n) {
+    return weights.map(() => 0n);
+  }
+  if (totalMinor < 0n) {
+    return allocateProportionalMinor(-totalMinor, weights).map(
+      (share) => -share,
+    );
+  }
+  return allocateProportionalMinor(totalMinor, weights);
 }
 
 /**
@@ -163,6 +200,7 @@ async function loadEntertainmentSpendingData(args: {
     shortcode: string;
     name: string;
     date: string | null;
+    lineKind: string;
     costMinor: bigint | null;
     outingId: OutingId | null;
     projectId: ProjectId | null;
@@ -194,6 +232,7 @@ async function loadEntertainmentSpendingData(args: {
             shortcode: expense.shortcode,
             name: expense.name,
             date: expense.date,
+            lineKind: expense.lineKind,
             costMinor: expense.cost,
             outingId: expense.outingId,
             projectId: expense.projectId,
@@ -205,6 +244,7 @@ async function loadEntertainmentSpendingData(args: {
             and(
               or(...expenseScopeClauses),
               eq(expense.economicRole, "vendor"),
+              actualExpense(expense.future),
               notDeleted(expense),
             ),
           );
@@ -258,8 +298,39 @@ async function loadEntertainmentSpendingData(args: {
   let contributionRows: {
     expenseId: ExpenseId;
     ledgerPartyId: LedgerPartyId | null;
-    amountCents: bigint;
+    weight: bigint;
   }[] = [];
+  let allocatedAdjustments: {
+    principalExpenseId: ExpenseId;
+    attributedCents: bigint;
+  }[] = [];
+
+  const linkedPrincipals = entertainmentExpenseRows.filter(
+    (row) =>
+      row.lineKind === expenseLineKindSchema.enum.principal &&
+      row.purchaseId !== null,
+  );
+  const linkedPrincipalIds = linkedPrincipals.map((row) => row.id);
+  const principalPurchaseIds = [
+    ...new Set(
+      linkedPrincipals
+        .map((row) => row.purchaseId)
+        .filter((id): id is PurchaseId => id !== null),
+    ),
+  ];
+
+  const vendorRole = sqlEnumConstant(
+    expenseEconomicRoleSchema,
+    expenseEconomicRoleSchema.enum.vendor,
+  );
+  const principalKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.principal,
+  );
+  const unclassifiedKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.unclassified,
+  );
 
   await runBounded(
     [
@@ -305,22 +376,68 @@ async function loadEntertainmentSpendingData(args: {
       },
       async () => {
         if (expenseIds.length === 0) return;
-        // Match outing-cost.ts: scope to unprojected beneficiary contributions
-        // (isNull(projectId)) so project allocations are never double-counted.
+        // Match #5428 outing-cost.ts: include project-linked beneficiary
+        // contribution weights without filtering out projectId.
         contributionRows = await queryDb
           .select({
             expenseId: expenseContribution.expenseId,
             ledgerPartyId: expenseContribution.ledgerPartyId,
-            amountCents: expenseContribution.amountCents,
+            weight: expenseContribution.weight,
           })
           .from(expenseContribution)
           .where(
             and(
               inArray(expenseContribution.expenseId, expenseIds),
               eq(expenseContribution.role, "beneficiary"),
-              isNull(expenseContribution.projectId),
             ),
           );
+      },
+      async () => {
+        if (
+          principalPurchaseIds.length === 0 ||
+          linkedPrincipalIds.length === 0
+        ) {
+          return;
+        }
+        // Allocate unlinked shared purchase adjustments onto linked principals
+        // using the same canonical expenseJointAllocationSql helper as outing-cost.ts.
+        const result = await queryDb.execute<{
+          principalExpenseId: ExpenseId;
+          attributedCents: string;
+        }>(sql`
+          SELECT
+            alloc."principalExpenseId",
+            sum(alloc."attributedCents"::bigint)::text AS "attributedCents"
+          FROM (${expenseJointAllocationSql(
+            {
+              select: sql`
+                SELECT adj."id"
+                FROM "Expense" adj
+                WHERE adj."purchaseId" = ANY(${uuidArrayParam(principalPurchaseIds)})
+                  AND adj."id" != ALL(${uuidArrayParam(expenseIds)})
+                  AND adj."economicRole" = ${vendorRole}
+                  AND ${actualExpense(sql`adj."future"`)}
+                  AND ${notDeleted("adj")}
+                  AND adj."lineKind" NOT IN (${principalKind}, ${unclassifiedKind})
+              `,
+            },
+            undefined,
+            {
+              categories: false,
+              productCategories: false,
+              trades: false,
+              projects: false,
+              actualVendorPrincipalsOnly: true,
+            },
+          )}) alloc
+          WHERE alloc."principalExpenseId" = ANY(${uuidArrayParam(linkedPrincipalIds)})
+            AND alloc."attributedCents" IS NOT NULL
+          GROUP BY alloc."principalExpenseId"
+        `);
+        allocatedAdjustments = result.rows.map((row) => ({
+          principalExpenseId: row.principalExpenseId,
+          attributedCents: BigInt(row.attributedCents),
+        }));
       },
     ],
     concurrency,
@@ -330,6 +447,14 @@ async function loadEntertainmentSpendingData(args: {
   const spendingCategoryById = new Map(
     spendingCategoryRows.map((c) => [c.id, c]),
   );
+  const allocatedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
+  for (const row of allocatedAdjustments) {
+    allocatedAdjustmentByExpenseId.set(
+      row.principalExpenseId,
+      (allocatedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
+        row.attributedCents,
+    );
+  }
 
   const explicitByExpense = new Map<
     ExpenseId,
@@ -342,7 +467,7 @@ async function loadEntertainmentSpendingData(args: {
   }
   const contribsByExpense = new Map<
     ExpenseId,
-    { ledgerPartyId: LedgerPartyId | null; amountCents: bigint }[]
+    { ledgerPartyId: LedgerPartyId | null; weight: bigint }[]
   >();
   for (const row of contributionRows) {
     const list = contribsByExpense.get(row.expenseId) ?? [];
@@ -353,16 +478,26 @@ async function loadEntertainmentSpendingData(args: {
   dataset.entertainmentExpenses = entertainmentExpenseRows
     .filter((row) => row.costMinor !== null)
     .map((row): RawEntertainmentExpense => {
-      const totalCents = row.costMinor!;
+      const baseCents = row.costMinor!;
+      const adjustmentCents =
+        row.lineKind === expenseLineKindSchema.enum.principal
+          ? (allocatedAdjustmentByExpenseId.get(row.id) ?? 0n)
+          : 0n;
+      const totalCents = baseCents + adjustmentCents;
+
       const shareMap = new Map<LedgerPartyId, number>();
       const explicit = explicitByExpense.get(row.id);
-      if (explicit && explicit.length > 0) {
-        const ordered = [...explicit].sort((a, b) =>
-          (a.ledgerPartyId ?? "").localeCompare(b.ledgerPartyId ?? ""),
+      const beneficiaries =
+        explicit && explicit.length > 0
+          ? explicit
+          : contribsByExpense.get(row.id);
+      if (beneficiaries && beneficiaries.length > 0) {
+        const ordered = beneficiaries.toSorted((a, b) =>
+          compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
         );
-        const splits = splitCentsByWeights(
+        const splits = splitSignedMinor(
           totalCents,
-          ordered.map((e) => BigInt(Math.max(0, e.weight))),
+          ordered.map((e) => BigInt(e.weight)),
         );
         ordered.forEach((entry, idx) => {
           if (!entry.ledgerPartyId) return;
@@ -372,15 +507,6 @@ async function loadEntertainmentSpendingData(args: {
               Number(splits[idx] ?? 0n),
           );
         });
-      } else {
-        const contribs = contribsByExpense.get(row.id) ?? [];
-        for (const c of contribs) {
-          if (!c.ledgerPartyId) continue;
-          shareMap.set(
-            c.ledgerPartyId,
-            (shareMap.get(c.ledgerPartyId) ?? 0) + Number(c.amountCents),
-          );
-        }
       }
 
       const proj = row.projectId ? projectById.get(row.projectId) : null;
@@ -997,10 +1123,7 @@ export async function executePlotOutings(
         });
       }
       await runBounded(tasks, concurrency);
-      const placeIds = dataset.outings
-        .map((o) => o.placeId)
-        .filter((id): id is PlaceId => id !== null);
-      dataset.places = await loadPlacesByIds(placeIds);
+      dataset.places = await loadAllPlaces();
       break;
     }
 
@@ -1056,9 +1179,6 @@ export async function executePlotOutings(
           dataset.setArtists = await loadAllSetArtists();
         },
         async () => {
-          dataset.outingAttendances = await loadOutingAttendances();
-        },
-        async () => {
           dataset.setAttendances = await loadSetAttendances();
         },
         async () => {
@@ -1085,9 +1205,6 @@ export async function executePlotOutings(
         },
         async () => {
           dataset.artists = await loadAllArtists();
-        },
-        async () => {
-          dataset.outingAttendances = await loadOutingAttendances();
         },
         async () => {
           dataset.setAttendances = await loadSetAttendances();
@@ -1341,6 +1458,45 @@ export async function executePlotOutings(
         ],
         concurrency,
       );
+
+      const loadedOutingIds = new Set(dataset.outings.map((o) => o.id));
+      const missingOutingIds = [
+        ...new Set(
+          dataset.sets
+            .map((s) => s.outingId)
+            .filter((oid) => !loadedOutingIds.has(oid)),
+        ),
+      ];
+      if (missingOutingIds.length > 0) {
+        const extraRows = await queryDb
+          .select({
+            id: outing.id,
+            shortcode: outing.shortcode,
+            name: outing.name,
+            kind: outing.kind,
+            startDate: outing.startDate,
+            endDate: outing.endDate,
+            placeId: outing.placeId,
+            projectId: outing.projectId,
+          })
+          .from(outing)
+          .where(and(inArray(outing.id, missingOutingIds), notDeleted(outing)));
+        dataset.outings = [
+          ...dataset.outings,
+          ...extraRows.map((o) => ({
+            id: o.id,
+            shortcode: parseShortcodeFor("outing", o.shortcode),
+            name: o.name,
+            kind: outingKindSchema.parse(o.kind),
+            startDate: o.startDate,
+            endDate: o.endDate,
+            placeId: o.placeId,
+            projectId: o.projectId,
+            projectShortcode: null,
+            projectName: null,
+          })),
+        ];
+      }
 
       const outingIds = dataset.outings.map((o) => o.id);
       const setIds = dataset.sets.map((s) => s.id);

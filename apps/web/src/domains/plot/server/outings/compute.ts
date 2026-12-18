@@ -15,6 +15,7 @@ import type {
   ProjectId,
   ProjectShortcode,
   PurchaseShortcode,
+  RankingComparisonId,
   SpendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import {
@@ -49,16 +50,12 @@ import type { RankingOutcome } from "@cubby/schemas/ranking";
 
 import type { OutingMemberTicketCost } from "~/domains/outing/server/repo/outing-cost";
 import {
-  fitBradleyTerry,
-  outcomesFromComparisons,
-  type RankingComparison,
-} from "~/domains/ranking/lib/bradley-terry";
+  computeRanking,
+  type StoredComparison,
+} from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
-import {
-  roundStars,
-  seedThetaFromRating,
-  starsFromTheta,
-} from "~/domains/ranking/lib/scale";
+import { roundStars, starsFromTheta } from "~/domains/ranking/lib/scale";
+import { buildShowTargets } from "~/domains/ranking/server/repo/show-targets";
 import { createAppError } from "~/server/errors/app-error";
 
 export const PERSONAL_OUTING_REPORTS: ReadonlySet<OutingReportId> = new Set([
@@ -72,7 +69,6 @@ export interface ComputePlotOutingsOptions {
   currentMemberShortcode?: LedgerPartyShortcode | null;
 }
 
-const SHOW_PRIOR_ALPHA = 2;
 const CLUSTER_RADIUS_DEGREES = 0.05;
 const MS_PER_DAY = 86_400_000;
 
@@ -415,11 +411,23 @@ function resolveSetArtistCredits(
   return credits;
 }
 
-export function classifyEntertainmentExpenseBucket(input: {
+export interface EntertainmentBucketClassification {
+  bucket: EntertainmentSpendBucket;
+  /** True when no explicit bucket or non-ticket keyword matched and the row defaulted to `other_trip`. */
+  ambiguous: boolean;
+}
+
+/**
+ * Classifies an entertainment expense into a spend bucket strictly from
+ * explicit name/category signals. Never guesses `tickets` solely because an
+ * expense is linked to an outing; ambiguous rows land in `other_trip` with
+ * `ambiguous: true` so reports can disclose them explicitly.
+ */
+export function classifyEntertainmentExpense(input: {
   name: string;
   spendingCategoryName: string | null;
-  hasOutingLink: boolean;
-}): EntertainmentSpendBucket {
+  hasOutingLink?: boolean;
+}): EntertainmentBucketClassification {
   const haystack =
     `${input.spendingCategoryName ?? ""} ${input.name}`.toLowerCase();
   if (
@@ -427,31 +435,38 @@ export function classifyEntertainmentExpenseBucket(input: {
       haystack,
     )
   ) {
-    return "lodging";
+    return { bucket: "lodging", ambiguous: false };
   }
   if (
     /\b(flight|airfare|airline|uber|lyft|rideshare|taxi|parking|shuttle|train|amtrak|rail|transit|rental car|gas|fuel|toll|baggage|travel)\b/.test(
       haystack,
     )
   ) {
-    return "travel";
+    return { bucket: "travel", ambiguous: false };
   }
   if (
-    /\b(ticket|tickets|pass|wristband|vip|ga|admission|box office)\b/.test(
+    /\b(ticket|tickets|pass|passes|wristband|vip|ga|admission|box office)\b/.test(
       haystack,
     )
   ) {
-    return "tickets";
+    return { bucket: "tickets", ambiguous: false };
   }
   if (
-    input.hasOutingLink &&
-    !/\b(merch|shirt|tee|hoodie|vinyl|poster|food|drink|dinner|lunch|bar|beer|cocktail)\b/.test(
+    /\b(merch|merchandise|shirt|tee|hoodie|vinyl|poster|food|drink|dinner|lunch|bar|beer|cocktail|concession|snack)\b/.test(
       haystack,
     )
   ) {
-    return "tickets";
+    return { bucket: "other_trip", ambiguous: false };
   }
-  return "other_trip";
+  return { bucket: "other_trip", ambiguous: true };
+}
+
+export function classifyEntertainmentExpenseBucket(input: {
+  name: string;
+  spendingCategoryName: string | null;
+  hasOutingLink: boolean;
+}): EntertainmentSpendBucket {
+  return classifyEntertainmentExpense(input).bucket;
 }
 
 function monthKey(date: string): string {
@@ -487,10 +502,6 @@ function outingOverlapsRange(
 ): boolean {
   const end = o.endDate ?? o.startDate;
   return o.startDate <= dateTo && end >= dateFrom;
-}
-
-function setFitId(s: Pick<RawOutingSet, "id" | "publicSlug">): string {
-  return s.publicSlug ?? s.id;
 }
 
 /**
@@ -677,13 +688,19 @@ export function computePlotOutings(
 
   // Member scoping helpers:
   // - Outing attendance includes set-only attendees (seeing a set proves a visit).
+  //   Household-wide scope still requires at least one actual attendee.
   // - Confirmed set attendance requires an explicit OutingSetAttendance row;
   //   we NEVER infer set attendance from a festival (or outing) visit.
   const memberAttendedOuting = (
     outingId: OutingId,
     partyId: LedgerPartyId | null,
   ): boolean => {
-    if (!partyId) return true;
+    if (!partyId) {
+      return (
+        (outingAttendeeSet.get(outingId)?.size ?? 0) > 0 ||
+        (outingSetAttendeeSet.get(outingId)?.size ?? 0) > 0
+      );
+    }
     return (
       (outingAttendeeSet.get(outingId)?.has(partyId) ?? false) ||
       (outingSetAttendeeSet.get(outingId)?.has(partyId) ?? false)
@@ -739,98 +756,133 @@ export function computePlotOutings(
   };
 
   const computeRankingFits = () => {
-    const activeComparisons = dataset.comparisons
-      .filter((c) => c.voidedAt === null)
-      .sort(
-        (a, b) =>
-          a.createdAt.getTime() - b.createdAt.getTime() ||
-          a.id.localeCompare(b.id),
+    const artistNamesBySet = new Map<string, string[]>();
+    for (const [setId, artistIds] of billedArtistIdsBySet) {
+      artistNamesBySet.set(
+        setId,
+        artistIds
+          .map((id) => artistById.get(id)?.name)
+          .filter((name): name is string => Boolean(name)),
       );
-    const nonSkipComparisons = activeComparisons.filter(
-      (c) => c.outcome !== "skip",
-    );
+    }
+
+    const storedComparisonsByMember = new Map<
+      LedgerPartyId,
+      StoredComparison[]
+    >();
+    for (const c of dataset.comparisons) {
+      const list = storedComparisonsByMember.get(c.ledgerPartyId) ?? [];
+      list.push({
+        id: c.id as RankingComparisonId,
+        aId: c.outingSetAId,
+        bId: c.outingSetBId,
+        outcome: c.outcome,
+        isRecheck: false,
+        idempotencyKey: c.id,
+        createdAt: c.createdAt,
+        updatedAt: c.createdAt,
+        voidedAt: c.voidedAt,
+      });
+      storedComparisonsByMember.set(c.ledgerPartyId, list);
+    }
 
     const fittedStarsByMemberSet = new Map<string, number>();
     const comparisonCountByMemberSet = new Map<string, number>();
-    const eligibleComparisonsByMember = new Map<
-      LedgerPartyId,
-      RawRankingComparison[]
-    >();
-    const rawNonSkipByMember = new Map<LedgerPartyId, RawRankingComparison[]>();
-    for (const c of nonSkipComparisons) {
-      const list = rawNonSkipByMember.get(c.ledgerPartyId) ?? [];
-      list.push(c);
-      rawNonSkipByMember.set(c.ledgerPartyId, list);
-    }
+    const eligibleActiveCountByMember = new Map<LedgerPartyId, number>();
+    const fitIdBySetId = new Map<OutingSetId, string>();
 
     const consensusMemberInputs: {
       memberId: string;
       items: { id: string; seedTheta?: number }[];
-      comparisons: RankingComparison[];
+      comparisons: { a: string; b: string; winner: string | null }[];
     }[] = [];
 
-    for (const member of dataset.members) {
-      // #5421 ranking pool: live, non-placeholder sets on live outings where the
-      // member has OutingAttendance OR OutingSetAttendance, keyed by publicSlug ?? id.
+    // Match rankingConsensus member ordering (sorted by shortcode).
+    const membersByShortcode = [...dataset.members].sort((a, b) =>
+      a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0,
+    );
+
+    for (const member of membersByShortcode) {
+      // Exact #5428 attended-set eligibility (matches loadShowTargets):
+      // live, non-placeholder sets on live outings where the member has an
+      // explicit OutingSetAttendance row. OutingAttendance alone never qualifies.
       const eligibleSets = dataset.sets.filter(
         (s) =>
           outingById.has(s.outingId) &&
           s.placeholderLabel === null &&
-          memberAttendedOuting(s.outingId, member.id),
+          setAttendanceByKey.has(`${s.id}:${member.id}`),
       );
-      const fitIdByInternal = new Map<OutingSetId, string>();
-      const internalByFitId = new Map<string, OutingSetId>();
-      const items = eligibleSets.map((s) => {
-        const fId = setFitId(s);
-        fitIdByInternal.set(s.id, fId);
-        internalByFitId.set(fId, s.id);
-        const sa = setAttendanceByKey.get(`${s.id}:${member.id}`);
-        const seedTheta = seedThetaFromRating(sa?.rating ?? undefined);
-        return { id: fId, seedTheta };
-      });
-      const eligibleFitIds = new Set(items.map((item) => item.id));
-      const memberEligibleRaw: RawRankingComparison[] = [];
-      const memberComparisons: RankingComparison[] = [];
+      const ratingBySet = new Map<string, number | null>(
+        eligibleSets.map((s) => [
+          s.id,
+          setAttendanceByKey.get(`${s.id}:${member.id}`)?.rating ?? null,
+        ]),
+      );
+      const targets = buildShowTargets(
+        eligibleSets.map((s) => {
+          const parentOuting = outingById.get(s.outingId)!;
+          const placeName =
+            (s.placeOverrideId
+              ? (resolvedPlaces.get(s.placeOverrideId)?.place.name ?? null)
+              : null) ??
+            (parentOuting.placeId
+              ? (resolvedPlaces.get(parentOuting.placeId)?.place.name ?? null)
+              : null);
+          return {
+            setId: s.id,
+            date: s.date,
+            setType: s.setType,
+            publicSlug: s.publicSlug,
+            outingName: parentOuting.name,
+            outingShortcode: parentOuting.shortcode,
+            placeName,
+          };
+        }),
+        artistNamesBySet,
+        ratingBySet,
+      );
 
-      for (const c of rawNonSkipByMember.get(member.id) ?? []) {
-        const a = fitIdByInternal.get(c.outingSetAId);
-        const b = fitIdByInternal.get(c.outingSetBId);
-        if (a === undefined || b === undefined || a === b) continue;
-        memberEligibleRaw.push(c);
-        memberComparisons.push({
-          a,
-          b,
-          winner: c.outcome === "a" ? a : c.outcome === "b" ? b : null,
-        });
+      for (const target of targets) {
+        fitIdBySetId.set(target.internalId as OutingSetId, target.fitId);
       }
-      eligibleComparisonsByMember.set(member.id, memberEligibleRaw);
 
-      if (items.length > 0) {
-        const fit = fitBradleyTerry(
-          items,
-          outcomesFromComparisons(memberComparisons, eligibleFitIds).outcomes,
-          { alpha: SHOW_PRIOR_ALPHA },
-        );
-        for (const [fId, entry] of fit.items) {
-          const internalId = internalByFitId.get(fId);
-          if (internalId && entry.comparisons > 0) {
-            fittedStarsByMemberSet.set(
-              `${member.id}:${internalId}`,
-              roundStars(starsFromTheta(entry.theta)),
-            );
-            comparisonCountByMemberSet.set(
-              `${member.id}:${internalId}`,
-              entry.comparisons,
-            );
-          }
+      const computation = computeRanking({
+        targets,
+        comparisons: storedComparisonsByMember.get(member.id) ?? [],
+        rankedFitIds: targets.map((t) => t.fitId),
+        sortKey: (_id, theta) => starsFromTheta(theta),
+      });
+
+      eligibleActiveCountByMember.set(member.id, computation.judged.length);
+
+      for (const target of targets) {
+        const entry = computation.fit.items.get(target.fitId);
+        if (entry && entry.comparisons > 0) {
+          fittedStarsByMemberSet.set(
+            `${member.id}:${target.internalId}`,
+            roundStars(starsFromTheta(entry.theta)),
+          );
+          comparisonCountByMemberSet.set(
+            `${member.id}:${target.internalId}`,
+            entry.comparisons,
+          );
         }
       }
 
-      consensusMemberInputs.push({
-        memberId: member.id,
-        items,
-        comparisons: memberComparisons,
-      });
+      if (computation.judged.length > 0) {
+        consensusMemberInputs.push({
+          memberId: member.shortcode,
+          items: targets.map((t) => ({
+            id: t.fitId,
+            seedTheta: t.seedTheta,
+          })),
+          comparisons: computation.judged.map((j) => ({
+            a: j.a,
+            b: j.b,
+            winner: j.winner,
+          })),
+        });
+      }
     }
 
     const consensusResult = fitConsensus({ members: consensusMemberInputs });
@@ -841,7 +893,8 @@ export function computePlotOutings(
     return {
       fittedStarsByMemberSet,
       comparisonCountByMemberSet,
-      eligibleComparisonsByMember,
+      eligibleActiveCountByMember,
+      fitIdBySetId,
       consensusByFitId,
       consensusPoolCount: consensusResult.entries.length,
       consensusSufficientCount: consensusResult.entries.filter(
@@ -937,7 +990,8 @@ export function computePlotOutings(
       const {
         fittedStarsByMemberSet,
         comparisonCountByMemberSet,
-        eligibleComparisonsByMember,
+        eligibleActiveCountByMember,
+        fitIdBySetId,
         consensusByFitId,
         consensusPoolCount,
         consensusSufficientCount,
@@ -958,7 +1012,8 @@ export function computePlotOutings(
           setAttendanceByKey,
           fittedStarsByMemberSet,
           comparisonCountByMemberSet,
-          eligibleComparisonsByMember,
+          eligibleActiveCountByMember,
+          fitIdBySetId,
           consensusByFitId,
           consensusPoolCount,
           consensusSufficientCount,
@@ -1010,6 +1065,7 @@ export function computePlotOutings(
           memberScopeLabel,
           outingById,
           setById,
+          setAttendanceByKey,
           activeComparisons,
         }),
       };
@@ -1024,6 +1080,7 @@ export function computePlotOutings(
           memberScopeLabel,
           outingById,
           outingRef,
+          warnings,
         }),
       };
     }
@@ -1597,8 +1654,7 @@ function computeArtistHistory(args: {
   const eligibleSets = args.dataset.sets.filter(
     (s) =>
       args.outingById.has(s.outingId) &&
-      (args.selectedPartyId === null ||
-        args.memberConfirmedSetAttendance(s, args.selectedPartyId)),
+      args.memberConfirmedSetAttendance(s, args.selectedPartyId),
   );
 
   // Count direct vs total credited sets per artist for picker & default selection
@@ -1787,14 +1843,12 @@ function computeArtistHistory(args: {
     },
     appearances,
     howCalculated: {
-      formula: `Scoped to ${args.memberScopeLabel}. Counts distinct OutingSet rows credited to the artist. A joint bill (multiple billed artists on one set) counts as one set. Group-member credits are deduplicated per set and prefer direct billing. Fitted stars reuse #5421 Bradley-Terry fits (alpha = 2, non-placeholder sets keyed by publicSlug ?? id).`,
+      formula: `Scoped to ${args.memberScopeLabel}. Counts distinct OutingSet rows with confirmed OutingSetAttendance credited to the artist. A joint bill (multiple billed artists on one set) counts as one set. Group-member credits are deduplicated per set and prefer direct billing. Fitted stars reuse canonical Bradley-Terry show rankings (non-placeholder sets with explicit OutingSetAttendance).`,
       source:
         "OutingSet, OutingSetArtist, EntityLink[artistMember], OutingSetAttendance, RankingComparison",
       dateBasis: "OutingSet civil date across all recorded history.",
       exclusions: [
-        args.selectedPartyId
-          ? "When scoped to a member, only sets with confirmed OutingSetAttendance are counted (festival visits do not imply set attendance)."
-          : "Shows all recorded live sets across the household; unrated sets remain visible with null ratings.",
+        "Only sets with confirmed OutingSetAttendance are counted (festival visits never imply set attendance); unrated attended sets remain visible with null ratings.",
         args.input.creditConvention === "include_group_members"
           ? "Includes sets where an ancestor group was billed, deduplicated per set."
           : "Default billed-acts mode excludes ancestor group sets until toggled.",
@@ -1819,7 +1873,8 @@ function computeOurTaste(args: {
   setAttendanceByKey: Map<string, RawOutingSetAttendance>;
   fittedStarsByMemberSet: Map<string, number>;
   comparisonCountByMemberSet: Map<string, number>;
-  eligibleComparisonsByMember: Map<LedgerPartyId, RawRankingComparison[]>;
+  eligibleActiveCountByMember: Map<LedgerPartyId, number>;
+  fitIdBySetId: Map<OutingSetId, string>;
   consensusByFitId: Map<
     string,
     { rank: number; theta: number; sufficient: boolean }
@@ -1920,7 +1975,9 @@ function computeOurTaste(args: {
     if (directGap !== null) directGaps.push(directGap);
     if (fittedGap !== null) fittedGaps.push(fittedGap);
 
-    const consensus = args.consensusByFitId.get(setFitId(s));
+    const fitId = args.fitIdBySetId.get(s.id);
+    const consensus =
+      fitId !== undefined ? args.consensusByFitId.get(fitId) : undefined;
     const billedIds = args.billedArtistIdsBySet.get(s.id) ?? [];
 
     rows.push({
@@ -1985,23 +2042,23 @@ function computeOurTaste(args: {
       memberAEvidence: {
         directRatingsCount: memberADirectCount,
         activeComparisonsCount:
-          args.eligibleComparisonsByMember.get(memberA.id)?.length ?? 0,
+          args.eligibleActiveCountByMember.get(memberA.id) ?? 0,
       },
       memberBEvidence: {
         directRatingsCount: memberBDirectCount,
         activeComparisonsCount:
-          args.eligibleComparisonsByMember.get(memberB.id)?.length ?? 0,
+          args.eligibleActiveCountByMember.get(memberB.id) ?? 0,
       },
     },
     rows,
     howCalculated: {
-      formula: `Compares ${memberA.name} and ${memberB.name} on sets with confirmed OutingSetAttendance for both. Direct gap = |directRatingA − directRatingB| (1–10 scale). Fitted gap = |fittedStarsA − fittedStarsB| from each member's #5421 Bradley-Terry fit (alpha = 2, non-placeholder sets keyed by publicSlug ?? id). Household consensus uses equal-weight member likelihood mass.`,
+      formula: `Compares ${memberA.name} and ${memberB.name} on sets with confirmed OutingSetAttendance for both. Direct gap = |directRatingA − directRatingB| (1–10 scale). Fitted gap = |fittedStarsA − fittedStarsB| from each member's canonical Bradley-Terry show ranking (explicit OutingSetAttendance, non-placeholder sets). Household consensus uses equal-weight member likelihood mass over sets attended by every participating voter.`,
       source:
         "OutingSetAttendance, RankingComparison (active, non-skip, scope = outing_sets:shows)",
       dateBasis: `OutingSet civil date (${args.input.dateFrom} to ${args.input.dateTo}).`,
       exclusions: [
-        "Voided, skipped, and out-of-pool pairwise comparisons and placeholder sets are excluded from fitted preferences and consensus.",
-        "Outing-level attendance alone never qualifies a set as shared; both members must have confirmed OutingSetAttendance.",
+        "Voided, skipped, placeholder, and unattended-set comparisons are excluded from fitted preferences and consensus.",
+        "Outing-level attendance alone never qualifies a set for ranking or as shared; explicit OutingSetAttendance is required.",
         "Sets with missing direct ratings stay visible with null directGap rather than inferring zero.",
       ],
     },
@@ -2182,8 +2239,7 @@ function computePlaces(args: {
     (s) =>
       args.outingById.has(s.outingId) &&
       inDateRange(s.date, input.dateFrom, input.dateTo) &&
-      (selectedPartyId === null ||
-        args.memberConfirmedSetAttendance(s, selectedPartyId)),
+      args.memberConfirmedSetAttendance(s, selectedPartyId),
   );
 
   // Track direct + ancestor-rolled-up distinct outings and sets per place
@@ -2449,6 +2505,7 @@ function computeTasteOverTime(args: {
   memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   setById: Map<OutingSetId, RawOutingSet>;
+  setAttendanceByKey: Map<string, RawOutingSetAttendance>;
   activeComparisons: readonly RawRankingComparison[];
 }): TasteOverTimeReport {
   const { input, selectedPartyId } = args;
@@ -2531,8 +2588,26 @@ function computeTasteOverTime(args: {
     }
   >();
 
+  const isEligibleShowSetForMember = (
+    setId: OutingSetId,
+    partyId: LedgerPartyId,
+  ): RawOutingSet | null => {
+    const s = args.setById.get(setId);
+    if (!s || !args.outingById.has(s.outingId) || s.placeholderLabel !== null) {
+      return null;
+    }
+    if (!args.setAttendanceByKey.has(`${s.id}:${partyId}`)) {
+      return null;
+    }
+    return s;
+  };
+
   for (const c of args.activeComparisons) {
     if (selectedPartyId && c.ledgerPartyId !== selectedPartyId) continue;
+    if (c.outingSetAId === c.outingSetBId) continue;
+    const setA = isEligibleShowSetForMember(c.outingSetAId, c.ledgerPartyId);
+    const setB = isEligibleShowSetForMember(c.outingSetBId, c.ledgerPartyId);
+    if (!setA || !setB) continue;
     const voteDateStr = c.createdAt.toISOString().slice(0, 10);
     if (!inDateRange(voteDateStr, input.dateFrom, input.dateTo)) continue;
     const period = voteDateStr.slice(0, 7);
@@ -2550,15 +2625,9 @@ function computeTasteOverTime(args: {
     else if (c.outcome === "skip") bucket.skipCount += 1;
 
     const voteMs = c.createdAt.getTime();
-    for (const setId of [c.outingSetAId, c.outingSetBId]) {
-      const s = args.setById.get(setId);
-      if (s) {
-        const age = Math.max(
-          0,
-          (voteMs - parsePlainDateMs(s.date)) / MS_PER_DAY,
-        );
-        bucket.ageDays.push(age);
-      }
+    for (const s of [setA, setB]) {
+      const age = Math.max(0, (voteMs - parsePlainDateMs(s.date)) / MS_PER_DAY);
+      bucket.ageDays.push(age);
     }
     voteBuckets.set(period, bucket);
   }
@@ -2603,6 +2672,7 @@ function computeEntertainmentSpending(args: {
   memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
+  warnings: string[];
 }): EntertainmentSpendingReport {
   const { input, selectedPartyId } = args;
 
@@ -2627,6 +2697,7 @@ function computeEntertainmentSpending(args: {
   let deduplicatedOverlapCount = 0;
   let undatedExcludedCount = 0;
   let unattributedMemberExcludedCount = 0;
+  let ambiguousClassificationCount = 0;
 
   const rows: EntertainmentSpendingReport["rows"] = [];
   const monthBuckets = new Map<
@@ -2698,11 +2769,14 @@ function computeEntertainmentSpending(args: {
       deduplicatedOverlapCount += 1;
     }
 
-    const bucket = classifyEntertainmentExpenseBucket({
+    const { bucket, ambiguous } = classifyEntertainmentExpense({
       name: exp.name,
       spendingCategoryName: exp.spendingCategoryName,
       hasOutingLink: hasOuting,
     });
+    if (ambiguous) {
+      ambiguousClassificationCount += 1;
+    }
 
     const mKey = monthKey(effectiveDate);
     const mb = monthBuckets.get(mKey) ?? {
@@ -2768,6 +2842,12 @@ function computeEntertainmentSpending(args: {
       ? "Outing date (aligned to when the show or trip happened)"
       : "Purchase date (aligned to when the expense was recorded)";
 
+  if (ambiguousClassificationCount > 0) {
+    args.warnings.push(
+      `${ambiguousClassificationCount} expense(s) lacked an explicit ticket, travel, lodging, or merch/food keyword and were placed in Other trip rather than guessed as tickets.`,
+    );
+  }
+
   return {
     dateBasis: input.spendingDateBasis,
     dateBasisLabel,
@@ -2784,13 +2864,18 @@ function computeEntertainmentSpending(args: {
     monthly,
     rows,
     howCalculated: {
-      formula: `Scoped to ${args.memberScopeLabel}. Unions live vendor expenses linked to an Outing or an Outing's Project, deduplicating strictly by Expense ID so dual-linked expenses are counted once. Splits net integer cents into Tickets, Travel, Lodging, and Other trip costs.`,
+      formula: `Scoped to ${args.memberScopeLabel}. Unions confirmed actual vendor expenses (including canonical purchase-adjustment allocations) linked to an Outing or an Outing's Project, deduplicating strictly by Expense ID so dual-linked expenses are counted once. Classifies net integer cents into Tickets, Travel, Lodging, and Other trip strictly from explicit name/category signals (ambiguous expenses are placed in Other trip rather than guessed as tickets).`,
       source:
-        "Expense, Outing, Project, SpendingCategory, ExpenseAttribution, ExpenseContribution",
+        "Expense (actual vendor), Outing, Project, SpendingCategory, ExpenseAttribution, ExpenseContribution",
       dateBasis: dateBasisLabel,
       exclusions: [
-        "Non-vendor economic roles and soft-deleted expenses are excluded.",
+        "Non-vendor economic roles, planned/future expenses, and soft-deleted expenses are excluded.",
         "Expenses without a valid date under the selected date basis are excluded and counted separately.",
+        ...(ambiguousClassificationCount > 0
+          ? [
+              `${ambiguousClassificationCount} expense(s) had ambiguous names/categories without an explicit ticket, travel, lodging, or merch/food keyword and were placed in Other trip rather than guessed as tickets.`,
+            ]
+          : []),
         ...(selectedPartyId && unattributedMemberExcludedCount > 0
           ? [
               `${unattributedMemberExcludedCount} expense(s) without per-member beneficiary attribution were excluded instead of assigning 100% of household cost to ${args.memberScopeLabel}.`,

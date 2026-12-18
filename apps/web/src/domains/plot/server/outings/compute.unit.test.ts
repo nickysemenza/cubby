@@ -19,6 +19,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { computeOutingTicketCosts } from "~/domains/outing/server/repo/outing-cost";
 
 import {
+  classifyEntertainmentExpense,
   classifyEntertainmentExpenseBucket,
   computePlotOutings,
   type OutingsAnalyticsDataset,
@@ -61,7 +62,6 @@ const PROD_SOLO_LP = "00000000-0000-4000-8000-000000000702" as ProductId;
 
 function buildSyntheticDataset(): OutingsAnalyticsDataset {
   const ticketCosts = computeOutingTicketCosts({
-    outingIds: [OUTING_2024, OUTING_FEST_2025, OUTING_CLUB_2025],
     outingExpenses: [
       {
         id: EXP_TICKET_DUAL,
@@ -71,7 +71,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
         costMinor: 40000n,
       },
     ],
-    purchasePeerExpenses: [],
+    allocatedAdjustments: [],
     explicitBeneficiaries: [
       { expenseId: EXP_TICKET_DUAL, ledgerPartyId: PARTY_ALEX, weight: 1 },
       { expenseId: EXP_TICKET_DUAL, ledgerPartyId: PARTY_SAM, weight: 1 },
@@ -731,9 +731,10 @@ describe("computePlotOutings", () => {
     expect(withGroup.artistHistory?.summary.groupCreditSets).toBe(1);
   });
 
-  it("separates direct ratings, fitted preference, and consensus in Our Taste with #5421 pool semantics", () => {
+  it("separates direct ratings, fitted preference, and consensus in Our Taste with #5428 attended-set pool semantics", () => {
     const dataset = buildSyntheticDataset();
-    // Give SET_FEST_D1_DUO a publicSlug and add a placeholder set to verify #5421 fitId & exclusion
+    // Give SET_FEST_D1_DUO a publicSlug, add a placeholder set, and add a comparison
+    // by Sam touching SET_FEST_D1_NEW (which Sam did NOT attend despite attending the festival).
     const PLACEHOLDER_SET =
       "00000000-0000-4000-8000-000000000599" as OutingSetId;
     const withSlugAndPlaceholder: OutingsAnalyticsDataset = {
@@ -767,6 +768,17 @@ describe("computePlotOutings", () => {
           createdAt: new Date("2025-07-05T12:10:00Z"),
           voidedAt: null,
         },
+        // Sam attended OUTING_FEST_2025 but has NO OutingSetAttendance on SET_FEST_D1_NEW.
+        // Under #5428, this comparison must be excluded from Sam's fit and consensus.
+        {
+          id: "cmp-sam-unattended-set",
+          ledgerPartyId: PARTY_SAM,
+          outingSetAId: SET_FEST_D1_DUO,
+          outingSetBId: SET_FEST_D1_NEW,
+          outcome: "a",
+          createdAt: new Date("2025-07-06T12:20:00Z"),
+          voidedAt: null,
+        },
       ],
     };
 
@@ -783,8 +795,12 @@ describe("computePlotOutings", () => {
     const taste = out.ourTaste!;
     expect(taste.overlap.sharedSetsCount).toBe(2);
     expect(taste.overlap.sharedDirectRatingsCount).toBe(1);
+    // Consensus pool only includes sets with explicit OutingSetAttendance for BOTH voters (2, not 3)
+    expect(taste.overlap.consensusPoolCount).toBe(2);
     // Placeholder comparison excluded from Alex's active eligible comparisons (2, not 3)
     expect(taste.overlap.memberAEvidence.activeComparisonsCount).toBe(2);
+    // Unattended-set comparison excluded from Sam's active eligible comparisons (1, not 2)
+    expect(taste.overlap.memberBEvidence.activeComparisonsCount).toBe(1);
     const duoRow = taste.rows.find(
       (r) => r.setKey === testShortcode("outing", "OUT-FEST") + "/1",
     );
@@ -792,6 +808,12 @@ describe("computePlotOutings", () => {
     expect(duoRow?.fittedStarsA).not.toBeNull();
     expect(duoRow?.fittedStarsB).not.toBeNull();
     expect(duoRow?.consensusRank).not.toBeNull();
+    // Opaque setKey never exposes internal OutingSet UUIDs
+    expect(
+      taste.rows.every(
+        (r) => !r.setKey.includes(SET_FEST_D1_DUO) && r.setKey.includes("/"),
+      ),
+    ).toBe(true);
 
     // Joint set has missing direct rating for Sam -> directGap must stay null (never inferred as 0)
     const jointRow = taste.rows.find(
@@ -964,34 +986,219 @@ describe("computePlotOutings", () => {
     expect(taste.votingActivity[0]?.skipCount).toBe(1);
   });
 
-  it("classifies entertainment expense buckets deterministically", () => {
+  it("classifies entertainment expense buckets deterministically without guessing tickets from outing links", () => {
     expect(
-      classifyEntertainmentExpenseBucket({
+      classifyEntertainmentExpense({
         name: "Boutique Hotel Stay",
         spendingCategoryName: null,
         hasOutingLink: false,
       }),
-    ).toBe("lodging");
+    ).toEqual({ bucket: "lodging", ambiguous: false });
     expect(
-      classifyEntertainmentExpenseBucket({
+      classifyEntertainmentExpense({
         name: "Airport Rideshare",
         spendingCategoryName: "Transit",
         hasOutingLink: false,
       }),
-    ).toBe("travel");
+    ).toEqual({ bucket: "travel", ambiguous: false });
     expect(
-      classifyEntertainmentExpenseBucket({
+      classifyEntertainmentExpense({
         name: "GA Floor Pass",
         spendingCategoryName: "Concerts",
         hasOutingLink: true,
       }),
-    ).toBe("tickets");
+    ).toEqual({ bucket: "tickets", ambiguous: false });
     expect(
-      classifyEntertainmentExpenseBucket({
+      classifyEntertainmentExpense({
         name: "Tour Hoodie Merch",
         spendingCategoryName: null,
         hasOutingLink: true,
       }),
+    ).toEqual({ bucket: "other_trip", ambiguous: false });
+    // Ambiguous outing-linked expense must NOT be guessed as tickets
+    expect(
+      classifyEntertainmentExpense({
+        name: "Venue Locker Charge",
+        spendingCategoryName: null,
+        hasOutingLink: true,
+      }),
+    ).toEqual({ bucket: "other_trip", ambiguous: true });
+    expect(
+      classifyEntertainmentExpenseBucket({
+        name: "Venue Locker Charge",
+        spendingCategoryName: null,
+        hasOutingLink: true,
+      }),
     ).toBe("other_trip");
+  });
+
+  it("excludes unattended outings/sets from household totals, discloses ambiguous spend, and handles late imports", () => {
+    const dataset = buildSyntheticDataset();
+    const OUTING_UNATTENDED =
+      "00000000-0000-4000-8000-000000000499" as OutingId;
+    const SET_UNATTENDED =
+      "00000000-0000-4000-8000-000000000598" as OutingSetId;
+    const EXP_AMBIGUOUS = "00000000-0000-4000-8000-000000000698" as ExpenseId;
+    const EXP_LATE_IMPORT = "00000000-0000-4000-8000-000000000699" as ExpenseId;
+
+    const extended: OutingsAnalyticsDataset = {
+      ...dataset,
+      outings: [
+        ...dataset.outings,
+        {
+          id: OUTING_UNATTENDED,
+          shortcode: testShortcode("outing", "OUT-NONE"),
+          name: "Unattended Planned Show",
+          kind: "concert",
+          startDate: "2025-09-10",
+          endDate: null,
+          placeId: PLACE_CLUB,
+          projectId: null,
+          projectShortcode: null,
+          projectName: null,
+        },
+      ],
+      sets: [
+        ...dataset.sets,
+        {
+          id: SET_UNATTENDED,
+          outingId: OUTING_UNATTENDED,
+          date: "2025-09-10",
+          sortOrder: 0,
+          setType: "live",
+          stage: null,
+          placeOverrideId: null,
+          placeholderLabel: null,
+          publicSlug: null,
+        },
+      ],
+      setArtists: [
+        ...dataset.setArtists,
+        { outingSetId: SET_UNATTENDED, artistId: ARTIST_SOLO, position: 0 },
+      ],
+      entertainmentExpenses: [
+        ...dataset.entertainmentExpenses,
+        {
+          id: EXP_AMBIGUOUS,
+          shortcode: testShortcode("expense", "EXP-AMBG"),
+          name: "Solstice Weekend Locker",
+          date: "2025-06-30",
+          costCents: 1500,
+          outingId: OUTING_FEST_2025,
+          projectId: null,
+          projectShortcode: null,
+          projectName: null,
+          purchaseShortcode: null,
+          spendingCategoryShortcode: null,
+          spendingCategoryName: null,
+        },
+        {
+          id: EXP_LATE_IMPORT,
+          shortcode: testShortcode("expense", "EXP-LATE"),
+          name: "Late-Imported Shuttle",
+          date: "2026-01-15",
+          costCents: 2200,
+          outingId: OUTING_FEST_2025,
+          projectId: null,
+          projectShortcode: null,
+          projectName: null,
+          purchaseShortcode: null,
+          spendingCategoryShortcode: null,
+          spendingCategoryName: null,
+        },
+      ],
+    };
+
+    // Household-wide year_in_music, places, and artist_history ignore unattended outings/sets
+    const ym = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "year_in_music",
+      }),
+    ).yearInMusic!;
+    expect(ym.summary.outingsCount).toBe(2);
+    expect(ym.summary.setsCount).toBe(3);
+
+    const places = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2024-01-01",
+        dateTo: "2025-12-31",
+        report: "places",
+      }),
+    ).places!;
+    expect(places.summary.totalVisits).toBe(3);
+    const clubPlace = places.venues.find(
+      (v) => v.place.id === testShortcode("place", "PLC-CLUB"),
+    );
+    expect(clubPlace?.visitCount).toBe(1);
+    expect(clubPlace?.setCount).toBe(1);
+
+    const history = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2024-01-01",
+        dateTo: "2025-12-31",
+        report: "artist_history",
+        artistId: testShortcode("artist", "ART-SOLO"),
+      }),
+    ).artistHistory!;
+    // Only SET_2024_SOLO and SET_FEST_D2_JOINT have confirmed OutingSetAttendance
+    expect(history.summary.totalSets).toBe(2);
+
+    // Ambiguous outing-linked expense lands in other_trip (not tickets) with explicit warning
+    const spendByOuting = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-06-01",
+        dateTo: "2025-07-31",
+        report: "entertainment_spending",
+        spendingDateBasis: "outing",
+      }),
+    );
+    expect(spendByOuting.entertainmentSpending?.summary.ticketsCents).toBe(
+      40000,
+    );
+    expect(spendByOuting.entertainmentSpending?.summary.otherTripCents).toBe(
+      3500 + 1500,
+    );
+    // Late-imported 2026 shuttle aligns to 2025 outing date in outing-date mode
+    expect(spendByOuting.entertainmentSpending?.summary.travelCents).toBe(
+      25000 + 2000 + 2200,
+    );
+    expect(
+      spendByOuting.warnings.some((w) => w.includes("placed in Other trip")),
+    ).toBe(true);
+
+    // In purchase-date mode, late-imported 2026 shuttle appears in 2026, not 2025
+    const spendByPurchase2026 = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2026-01-01",
+        dateTo: "2026-01-31",
+        report: "entertainment_spending",
+        spendingDateBasis: "purchase",
+      }),
+    ).entertainmentSpending!;
+    expect(spendByPurchase2026.summary.travelCents).toBe(2200);
+
+    // Historical prices are never classified as confirmed when fallback is disabled
+    const strictWorthIt = computePlotOutings(
+      extended,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "worth_it",
+        member: testShortcode("ledgerParty", "PTY-ALEX"),
+        includeHistoricalTicketFallback: false,
+      }),
+    ).worthIt!;
+    const strictClub = strictWorthIt.rows.find(
+      (r) => r.outing.id === testShortcode("outing", "OUT-CLUB"),
+    );
+    expect(strictClub?.ticketCostCents).toBeNull();
+    expect(strictClub?.ticketPriceSource).toBe("none");
   });
 });
