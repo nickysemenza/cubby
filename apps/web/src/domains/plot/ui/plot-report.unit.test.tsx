@@ -18,6 +18,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import type { ExploreHighlight, ExploreReportFilter } from "./explore-state";
+import { series } from "./plot-readout.fixtures";
 import { PlotReport } from "./plot-report";
 import type { PlotReportState } from "./plot-report-state";
 
@@ -34,18 +35,15 @@ const SYNTHETIC_HOW_CALCULATED = {
 };
 
 function makeSyntheticSeries(): PlotSeriesOut {
-  return {
+  return series({
     id: "s0",
-    seriesKey: "s0",
-    metric: "expense.total",
+    requestId: "s0",
+    metric: "expense.spending_net",
+    unit: "currency_cents",
     label: "Synthetic series",
-    unit: "currency",
-    aggregation: "sum",
-    breakdownKey: null,
-    role: "primary",
     values: [100],
-    rollup: 100,
-  } as PlotSeriesOut;
+    total: 100,
+  });
 }
 
 describe("PlotReport host", () => {

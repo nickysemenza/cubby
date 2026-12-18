@@ -195,6 +195,9 @@ describe("OUTING_REPORTS and OutingReport", () => {
         rows: [
           {
             setKey: "set-big-gap",
+            artists: [],
+            comparisonsA: 3,
+            comparisonsB: 4,
             date: "2025-06-10",
             outing: {
               id: "OUT-SHW1" as never,
@@ -218,6 +221,9 @@ describe("OUTING_REPORTS and OutingReport", () => {
           },
           {
             setKey: "set-close",
+            artists: [],
+            comparisonsA: 3,
+            comparisonsB: 4,
             date: "2025-06-20",
             outing: {
               id: "OUT-FST1" as never,

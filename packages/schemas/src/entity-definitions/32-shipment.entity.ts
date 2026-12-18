@@ -418,7 +418,6 @@ const { definition, readSchemas } = defineEntityModel({
         output: false,
         label: "Merchant",
         reference: { entity: "vendor" },
-        display: { list: false, detail: false },
       },
       {
         audit: true,

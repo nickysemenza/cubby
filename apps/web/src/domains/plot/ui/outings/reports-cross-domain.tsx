@@ -734,7 +734,7 @@ export function CollectionOverlapView({
                   ? map[event.dataIndex]
                   : undefined;
               if (picked) {
-                setBucketFilter((prev) => (prev === picked ? "all" : picked));
+                setBucketFilter(bucketFilter === picked ? "all" : picked);
               }
             }}
           />

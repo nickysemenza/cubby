@@ -2,6 +2,7 @@ import {
   PLOT_PRESETS,
   PLOT_FORMULA_STARTER_BY_ID,
   plotSeriesRequestSchema,
+  type PlotCatalogOutput,
   type PlotBucket,
   type PlotCompareMode,
   type PlotDomain,
@@ -76,6 +77,7 @@ import {
   evaluatePanelFilters,
   formatMetricMeta,
   getSeriesDimensions,
+  metricDateBasis,
   panelDisplayTitle,
   panelFromPreset,
   parseExploreSearch,
@@ -152,12 +154,7 @@ export interface ExploreSearchChangeOptions {
   replace?: boolean;
 }
 
-export function ExploreWorkbench({
-  search,
-  onSearchChange,
-  slots,
-  renderCanvas,
-}: {
+interface ExploreWorkbenchProps {
   search: ExploreSearch;
   onSearchChange: (
     next: ExploreSearch,
@@ -167,7 +164,21 @@ export function ExploreWorkbench({
   slots?: ExploreWorkbenchSlots;
   /** Optional PlotCanvas renderer override for dependency injection in tests. */
   renderCanvas?: (props: PlotCanvasProps) => ReactNode;
-}) {
+}
+export function ExploreWorkbench(props: ExploreWorkbenchProps) {
+  const catalog = useQuery(plot.catalog.queryOptions(undefined));
+  if (catalog.error)
+    return <QueryErrorSheet label="Chart catalog" error={catalog.error} />;
+  if (!catalog.data) return <Skeleton className="h-64 w-full" />;
+  return <ResolvedWorkbench {...props} catalog={catalog.data} />;
+}
+function ResolvedWorkbench({
+  search,
+  onSearchChange,
+  slots,
+  renderCanvas,
+  catalog,
+}: ExploreWorkbenchProps & { catalog: PlotCatalogOutput }) {
   const evidence = usePlotEvidence();
   const [inspectedPair, setInspectedPair] = useState<
     | (import("./plot-relationship").PlotRelationshipPairInspection & {
@@ -180,13 +191,8 @@ export function ExploreWorkbench({
     setInspectedPair(null);
   }, [search]);
 
-  const catalogQuery = useQuery(plot.catalog.queryOptions(undefined));
-  const metrics = useMemo(
-    () => catalogQuery.data?.metrics ?? [],
-    [catalogQuery.data?.metrics],
-  );
-  const presets: readonly PlotPreset[] =
-    catalogQuery.data?.presets ?? PLOT_PRESETS;
+  const metrics = catalog.metrics;
+  const presets: readonly PlotPreset[] = catalog.presets ?? PLOT_PRESETS;
   const metricById = useMemo(
     () =>
       new Map<PlotMetricId, PlotMetricDescriptor>(
@@ -199,10 +205,10 @@ export function ExploreWorkbench({
   const deskState = useMemo(
     () =>
       parseExploreSearch(search, presets, metrics, {
-        healthAuthorized: catalogQuery.data?.healthAuthorized,
+        healthAuthorized: catalog.healthAuthorized,
         allowedOverlays: new Set(["outings"]),
       }),
-    [metrics, presets, search, catalogQuery.data?.healthAuthorized],
+    [metrics, presets, search, catalog.healthAuthorized],
   );
 
   const resolvedActivePanelId = deskState.activePanelId;
@@ -220,7 +226,29 @@ export function ExploreWorkbench({
   const activePanel = deskState.panels[activePanelIndex]!;
 
   // Transient highlight (never written to URL; Escape clears without clearing filters).
-  const [highlight, setHighlight] = useState<ExploreHighlight | null>(null);
+  const [selection, setSelection] = useState<{
+    highlight: ExploreHighlight;
+    scope: string;
+  } | null>(null);
+  const scope = JSON.stringify([
+    deskState.from,
+    deskState.to,
+    deskState.granularity,
+    deskState.compare,
+    deskState.filters,
+    deskState.panels
+      .map((p) => [p.id, p.series, p.formulas, p.granularity, p.compare])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]);
+  const highlight = selection?.scope === scope ? selection.highlight : null;
+  const setHighlight = useCallback(
+    (next: ExploreHighlight | null) =>
+      setSelection(next ? { highlight: next, scope } : null),
+    [scope],
+  );
+  useEffect(() => {
+    setSelection((current) => (current?.scope === scope ? current : null));
+  }, [scope]);
   const [undoStack, setUndoStack] = useState<ExploreSearch[]>([]);
   const [repairsDismissed, setRepairsDismissed] = useState(false);
   const [editNotice, setEditNotice] = useState("");
@@ -260,7 +288,7 @@ export function ExploreWorkbench({
       if (prev.length === 0) return prev;
       const previous = prev[prev.length - 1]!;
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       onSearchChange(previous, { replace: false });
       return prev.slice(0, -1);
     });
@@ -278,7 +306,7 @@ export function ExploreWorkbench({
     value: { from: deskState.from, to: deskState.to },
     onChange: (next) => {
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       commitState({
         ...deskState,
         from: next.from,
@@ -424,7 +452,7 @@ export function ExploreWorkbench({
   const applyStarterToActive = useCallback(
     (preset: PlotPreset) => {
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       const nextPanel = panelFromPreset(activePanel.id, preset);
       if (deskState.deskLayout === "focus") {
         commitState({
@@ -457,7 +485,7 @@ export function ExploreWorkbench({
 
   const resetToStarter = useCallback(() => {
     evidence.close();
-    setHighlight(null);
+    setSelection(null);
     setPreBrush(null);
     const starter = activePreset ?? presets[0];
     if (!starter) return;
@@ -479,7 +507,7 @@ export function ExploreWorkbench({
   const updateActiveSeries = useCallback(
     (nextSeries: PlotSeriesRequest[], nextGranularity?: PlotGranularity) => {
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       const retained = new Set(nextSeries.map((s) => s.seriesKey));
       const removed = new Set(
         activePanel.series
@@ -531,7 +559,7 @@ export function ExploreWorkbench({
   const addMeasureInSeparatePanel = useCallback(
     (metric: PlotMetricDescriptor) => {
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       if (deskState.panels.length >= 3) return;
       const nextDeskLayout: ExploreDeskLayout =
         deskState.panels.length === 1 ? "pair" : "main-2";
@@ -588,7 +616,7 @@ export function ExploreWorkbench({
       const to = end.end > dateTo ? dateTo : end.end;
       if (from === dateFrom && to === dateTo) return;
       evidence.close();
-      setHighlight(null);
+      setSelection(null);
       setPreBrush(
         (saved) => saved ?? { from: deskState.from, to: deskState.to },
       );
@@ -600,7 +628,7 @@ export function ExploreWorkbench({
   const resetBrushWindow = useCallback(() => {
     if (!preBrush) return;
     evidence.close();
-    setHighlight(null);
+    setSelection(null);
     commitState({ ...deskState, from: preBrush.from, to: preBrush.to });
     setPreBrush(null);
   }, [commitState, deskState, evidence, preBrush]);
@@ -628,7 +656,7 @@ export function ExploreWorkbench({
     if (!candidate) return;
     const alreadyApplied = deskState.filters.some((f) => f.id === candidate.id);
     if (alreadyApplied) return;
-    setHighlight(null);
+    setSelection(null);
     commitState({
       ...deskState,
       filters: [...deskState.filters, candidate],
@@ -686,7 +714,7 @@ export function ExploreWorkbench({
 
       if (event.key === "Escape" && highlight) {
         event.preventDefault();
-        setHighlight(null);
+        setSelection(null);
         return;
       }
       if (
@@ -868,7 +896,14 @@ export function ExploreWorkbench({
     );
 
     const localPeriods = query.data?.buckets.map((b) => b.key) ?? [];
+    const dateBases = new Set(
+      [
+        ...res.effectiveSeries,
+        ...(panelResolutions[0]?.effectiveSeries ?? []),
+      ].map((item) => metricDateBasis(item.metric)),
+    );
     const sharedAxis =
+      (index === 0 || dateBases.size === 1) &&
       localPeriods.length === sharedPeriods.length &&
       localPeriods.every((key, i) => key === sharedPeriods[i]) &&
       panelGranularity ===
@@ -949,7 +984,7 @@ export function ExploreWorkbench({
         key={panel.id}
         aria-label={title}
         onKeyDownCapture={(event) => {
-          if (event.key === "Escape" && highlight) setHighlight(null);
+          if (event.key === "Escape" && highlight) setSelection(null);
         }}
         onFocusCapture={() => {
           if (isMulti && !isActive) setActivePanelId(panel.id);
@@ -1000,7 +1035,7 @@ export function ExploreWorkbench({
             ...reportIdSchema.options
               .filter(
                 (id) =>
-                  catalogQuery.data?.healthAuthorized ||
+                  catalog.healthAuthorized ||
                   !["sleep-after-concerts", "festival-activity"].includes(id),
               )
               .map((id) => ({ value: id, label: reportTitles[id] })),
@@ -1034,7 +1069,7 @@ export function ExploreWorkbench({
             state={deskState.report}
             filters={deskState.filters}
             highlight={highlight}
-            onClearHighlight={() => setHighlight(null)}
+            onClearHighlight={() => setSelection(null)}
             dateFrom={dateFrom}
             dateTo={dateTo}
             onChange={(report) => commitState({ ...deskState, report })}
@@ -1383,7 +1418,7 @@ export function ExploreWorkbench({
               granularity={activeGranularity}
               onStarter={(starter) => {
                 evidence.close();
-                setHighlight(null);
+                setSelection(null);
                 updatePanelAt(
                   activePanelIndex,
                   () => ({
@@ -1581,7 +1616,7 @@ export function ExploreWorkbench({
               filterPreview={filterPreview}
               filters={deskState.filters}
               onApplyHighlightFilter={applyHighlightFilter}
-              onClearHighlight={() => setHighlight(null)}
+              onClearHighlight={() => setSelection(null)}
               onInspectHighlight={inspectHighlight}
               onSelectSeriesRow={(series: PlotSeriesOut) => {
                 setHighlight(
