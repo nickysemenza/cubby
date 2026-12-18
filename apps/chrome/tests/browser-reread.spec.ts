@@ -574,3 +574,47 @@ test("identical visible links keep the correct position after navigation reorder
     ["/docs/92", undefined],
   ]);
 });
+
+test("local diagnostics explain excluded navigation without exposing destinations or changing Pi links", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+ <a href="/orders/1">View order</a>
+ <a href="https://other.example/orders/2">Other store</a>
+ <a href="/detail?private=secret">Sensitive</a>
+ <a href="/orders/3" hidden>Invisible</a>
+ <a href="/orders/4">Delete</a>
+ <a href="/orders/1">Duplicate</a>
+ </main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/history");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(ordinary).not.toHaveProperty("navigationDiagnostics");
+  expect(debug.links).toEqual(ordinary.links);
+  expect(debug.links).toHaveLength(1);
+  expect(debug.navigationDiagnostics).toEqual({
+    anchors: 6,
+    hidden: 1,
+    action: 1,
+    otherOrigin: 1,
+    unsafeUrl: 0,
+    changedQuery: 1,
+    currentPage: 0,
+    unranked: 1,
+    selected: 1,
+  });
+});

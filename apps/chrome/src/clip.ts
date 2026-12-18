@@ -149,7 +149,7 @@ let cachedJsonLdSchema: ReturnType<CaptureWasm["json_ld_schema"]> | null = null;
  */
 export async function readBundle(
   tabId: number,
-  modeOrLight: boolean | BundleReadMode = "evidence",
+  modeOrLight: boolean | BundleReadMode | "diagnostics" = "evidence",
   sectionHint?: string | null,
   documentId?: string,
 ): Promise<PageBundle | null> {
@@ -158,7 +158,9 @@ export async function readBundle(
       ? modeOrLight
         ? "context"
         : "evidence"
-      : modeOrLight;
+      : modeOrLight === "diagnostics"
+        ? "evidence"
+        : modeOrLight;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
   if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
@@ -172,6 +174,7 @@ export async function readBundle(
       mode === "evidence"
         ? {
             ...BUNDLE_LIMITS,
+            ...(modeOrLight === "diagnostics" && { diagnostics: true }),
             ...(sectionHint ? { sectionHint } : {}),
             mode,
             jsonLdSchema,

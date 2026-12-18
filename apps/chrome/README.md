@@ -184,6 +184,17 @@ does not reset the three attempts per page or extend the approval.
   candidates, parsed structure, image candidates and access clues.
   **Copy JSON** also includes Cubby page context. Use synthetic pages for
   shared diagnostics because the snapshot can contain page text and IDs.
+- On Chrome with the native host installed, use
+  `pnpm --dir apps/chrome native-host:call '{"command":"inspectActiveTab"}'`
+  or `{"command":"inspectUrl","payload":{"url":"https://shop.example/orders"}}`
+  for a permitted page. Both use the same local snapshot as Page diagnostics.
+  They require no DevTools connection. The `navigationDiagnostics` counts
+  show where links dropped out, without saving rejected URLs. Compare
+  `selected` with `navigationLinkCount` for further filtering before Pi.
+  A zero count does not prove that an order is absent. On order pages,
+  `accountProof` distinguishes a missing marker, an invalid or conflicting
+  marker, a change during inspection, and recognized profile sources.
+  Recognition alone does not enroll an account.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
   site access. Use **Pause** to stop browser reads temporarily. Use **Disable

@@ -111,7 +111,21 @@ type BundleReadiness = {
 
 export type BundleReadMode = "probe" | "context" | "evidence";
 
+/** Local inspection only. Never retain discarded URLs or labels. */
+export type NavigationDiagnostics = {
+  anchors: number;
+  hidden: number;
+  action: number;
+  otherOrigin: number;
+  unsafeUrl: number;
+  changedQuery: number;
+  currentPage: number;
+  unranked: number;
+  selected: number;
+};
+
 export type PageBundle = {
+  navigationDiagnostics?: NavigationDiagnostics;
   pageUrl: string;
   canonicalUrl?: string;
   title: string;
@@ -165,6 +179,7 @@ export type PageBundle = {
 };
 
 export function compactPageBundle(limits: {
+  diagnostics?: boolean;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -860,6 +875,19 @@ export function compactPageBundle(limits: {
     !!anchor.closest(
       '[inert],[aria-disabled="true"],[download],[role="button"],form',
     ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
+  const counts: NavigationDiagnostics | undefined = limits.diagnostics
+    ? {
+        anchors: 0,
+        hidden: 0,
+        action: 0,
+        otherOrigin: 0,
+        unsafeUrl: 0,
+        changedQuery: 0,
+        currentPage: 0,
+        unranked: 0,
+        selected: 0,
+      }
+    : undefined;
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
@@ -869,6 +897,29 @@ export function compactPageBundle(limits: {
     const pages = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
     const here = safeUrl(location.href);
+    const navigationCandidate = (anchor: HTMLAnchorElement) => {
+      if (!navigationVisible(anchor)) return "hidden";
+      if (
+        inactiveLink(anchor) ||
+        anchor.closest("[onclick]") ||
+        LINK_ACTION.test(anchor.title)
+      )
+        return "action";
+      const rawHref = anchor.getAttribute("href");
+      const href = safeUrl(rawHref);
+      if (!href || href.length > 2000) return "unsafeUrl";
+      const parsed = new URL(href);
+      if (parsed.origin !== location.origin) return "otherOrigin";
+      if (lostNonTrackingQueryParam(rawHref, href)) return "changedQuery";
+      if (href === here) return "currentPage";
+      if (navigation.has(href)) return "unranked";
+      const path = linkPath(parsed);
+      if (!path) return "unsafeUrl";
+      const printed = clean(walkText(anchor, false, navigationVisible));
+      if (LINK_ACTION.test(printed)) return "action";
+      return { href, parsed, path, printed };
+    };
+
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
@@ -880,6 +931,7 @@ export function compactPageBundle(limits: {
         )
       )
         continue;
+      if (counts) counts.anchors++;
       const next =
         anchor.relList.contains("next") || anchor.relList.contains("prev");
       // Some storefronts render account shortcuts directly in the content.
@@ -895,29 +947,13 @@ export function compactPageBundle(limits: {
         (pages.size >= 10 || (!next && !anchor.search))
       )
         continue;
-      if (
-        !navigationVisible(anchor) ||
-        inactiveLink(anchor) ||
-        anchor.closest("[onclick]") ||
-        LINK_ACTION.test(anchor.title)
-      )
+      const candidate = navigationCandidate(anchor);
+      if (typeof candidate === "string") {
+        if (counts && candidate !== "unranked") counts[candidate]++;
         continue;
-      const rawHref = anchor.getAttribute("href");
-      const href = safeUrl(rawHref);
-      if (
-        !href ||
-        href === here ||
-        href.length > 2_000 ||
-        lostNonTrackingQueryParam(rawHref, href)
-      )
-        continue;
-      const parsed = new URL(href);
-      if (parsed.origin !== location.origin || navigation.has(href)) continue;
-      const path = linkPath(parsed);
-      if (!path) continue;
+      }
+      const { href, parsed, path, printed } = candidate;
       const product = productAnchor(anchor);
-      const printed = clean(walkText(anchor, false, navigationVisible));
-      if (LINK_ACTION.test(printed)) continue;
       const label = clean(anchor.getAttribute("aria-label"));
       const text = sliceSafe(
         printed && /\p{L}/u.test(printed) ? printed : label || printed,
@@ -964,6 +1000,18 @@ export function compactPageBundle(limits: {
       50,
     );
     for (const link of ranked) selectedAnchors.set(sources.get(link)!, link);
+    if (counts) {
+      counts.selected = ranked.length;
+      counts.unranked =
+        counts.anchors -
+        counts.hidden -
+        counts.action -
+        counts.otherOrigin -
+        counts.unsafeUrl -
+        counts.changedQuery -
+        counts.currentPage -
+        counts.selected;
+    }
     return ranked;
   };
 
@@ -3306,6 +3354,7 @@ export function compactPageBundle(limits: {
     ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
     headings,
     links,
+    ...(counts && { navigationDiagnostics: counts }),
     candidateImageUrls: imageResult.urls,
     candidateImageDebug: imageResult.debug,
     identifiers,

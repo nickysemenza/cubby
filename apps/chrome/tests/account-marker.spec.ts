@@ -10,6 +10,37 @@ const nav =
 const digest = (origin: string) =>
   sha256Hex(JSON.stringify([origin, "/members/customer-42"]));
 
+test("local inspection distinguishes missing and conflicting accounts without returning profile values", async ({
+  page,
+}) => {
+  const url = "https://studio.example/requests";
+  await page.route("**/*", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main>Orders</main>" }),
+  );
+  await page.goto(url);
+  const read = () =>
+    page.evaluate(
+      `(${readEvidenceDocument.toString()})(${JSON.stringify(url)},{kind:"inspect_order"})`,
+    );
+  expect(await read()).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "missing",
+  });
+  await page.setContent(nav);
+  expect(await read()).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "origin",
+  });
+  await page.setContent(nav + nav.replaceAll("customer-42", "customer-43"));
+  expect(await read()).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "invalid_or_conflicting",
+  });
+});
+
 for (const [scenario, markup, valid] of [
   ["signed account", nav, true],
   [
@@ -302,6 +333,17 @@ test("an older account grant cannot override a conflicting current profile", asy
   ).toEqual({
     kind: "profile",
     identity,
+  });
+  expect(await read({ kind: "inspect_order" })).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "both",
+  });
+  await page.setContent(legacy);
+  expect(await read({ kind: "inspect_order" })).toEqual({
+    kind: "access",
+    badge: false,
+    accountProof: "legacy",
   });
   for (const marker of [
     nav.replaceAll("customer-42", "customer-99"),
