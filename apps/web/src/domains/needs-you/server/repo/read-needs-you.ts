@@ -95,8 +95,18 @@ function toWireQuestion(
         return ref ? [{ ...ref, label: candidate.label ?? null }] : [];
       },
     );
-    // A card must name at least one compared record.
-    if (!secondaryRef && candidateRefs.length === 0) return null;
+    // A card must name at least one compared record unless it is a grouped
+    // duplicate-settlement overflow review (which surfaces ambiguity even when
+    // bounded candidate enumeration returned zero subsets).
+    const isGroupedDuplicateReview =
+      typeof row.metadata?.duplicateSettlementReviewKey === "string" ||
+      row.metadata?.subsetSearchOverflow === true;
+    if (
+      !secondaryRef &&
+      candidateRefs.length === 0 &&
+      !isGroupedDuplicateReview
+    )
+      return null;
     const parsed = needsYouQuestionWireSchema.safeParse({
       ...base,
       kind: "duplicate_or_conflict",

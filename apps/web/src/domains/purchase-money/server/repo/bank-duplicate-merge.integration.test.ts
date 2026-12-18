@@ -519,15 +519,21 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       ],
     });
 
-    // Before the final receipt reconciles: detector flags the pair, and attribution report explains the missing funder.
+    // Before the final receipt reconciles: detector flags the grouped candidate, and attribution report explains the missing funder.
     const beforeProblems = await findUnsettledOrdersWithBankDuplicates(ctx.db);
     expect(beforeProblems).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           orderPurchaseId: orderPurchase.shortcode,
-          bankPurchaseId: bankLumpPurchase.shortcode,
           orderTotalMinor: 2150,
-          bankTotalMinor: 2240,
+          remainingCapacityMinor: 2150,
+          candidates: expect.arrayContaining([
+            expect.objectContaining({
+              bankPurchaseIds: [bankLumpPurchase.shortcode],
+              bankTotalMinor: 2240,
+              signedDeltaMinor: 90,
+            }),
+          ]),
         }),
       ]),
     );

@@ -268,25 +268,31 @@ export const derivedProblemQueries = [
     continuation: {
       kind: "none",
       reason:
-        "Each result pairs an unsettled itemized order Purchase with a nearby bank-booked lump Purchase.",
+        "Each result groups candidate bank-booked lump Purchases (including multi-lump subsets and competing alternatives) for one unsettled or partially settled order Purchase.",
     },
     freshness: { kind: "live" },
     title: "Unsettled orders with nearby bank duplicates",
     description:
-      "Unsettled itemized order Purchases sitting next to a same-vendor bank-booked lump Purchase at a matching or near-matching total (often caused by an estimated confirmation whose final receipt was linked without revising totals).",
+      "Unsettled or partially settled itemized order Purchases with grouped bank-booked lump candidates (signed USD deltas, multi-lump subsets, compact-name or cross-Vendor charges, and delayed postings).",
     emptyMessage:
-      "No unsettled order Purchases with nearby bank-booked duplicates found.",
+      "No unsettled or partially settled order Purchases with nearby bank-booked duplicate candidates found.",
     source: {
       kind: "derived",
       diagnostic: "unsettled-orders-with-bank-duplicates",
       grain: "group",
       operations: [
-        { label: "Find unsettled itemized accepted-order Purchases" },
         {
           label:
-            "Match against nearby same-vendor bank-booked lumps within tolerance",
+            "Find unsettled or partially settled itemized accepted-order Purchases with remaining capacity",
         },
-        { label: "Exclude pairs with explicit distinct decisions" },
+        {
+          label:
+            "Group single- and multi-lump bank duplicate candidates (same-Vendor, compact-name, cross-Vendor, delayed)",
+        },
+        {
+          label:
+            "Exclude pairs with current explicit distinct decisions and flag subset overflow as ambiguity",
+        },
       ],
     },
   }),

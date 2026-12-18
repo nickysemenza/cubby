@@ -1,7 +1,11 @@
 /** Canonical-name collision candidates for explicit Vendor duplicate review. */
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ProblemItem } from "@cubby/schemas/problems-raw-read";
-import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import {
+  compactStatementMerchantKey,
+  MIN_COMPACT_MERCHANT_KEY_LENGTH,
+  statementMerchantKey,
+} from "@cubby/schemas/statement-answers";
 import { sql } from "drizzle-orm";
 
 import { distinctWebsiteDomain } from "~/lib/vendor/domains";
@@ -44,10 +48,14 @@ export const findDuplicateVendors = async (
     else groups.set(key, [index]);
   };
   for (const [index, row] of rows.entries()) {
-    for (const key of new Set(
-      [row.value, ...row.aliases].map(statementMerchantKey),
-    )) {
+    const labels = [row.value, ...row.aliases];
+    for (const key of new Set(labels.map(statementMerchantKey))) {
       if (key) add(`name:${key}`, index);
+    }
+    for (const compact of new Set(labels.map(compactStatementMerchantKey))) {
+      if (compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH) {
+        add(`compact:${compact}`, index);
+      }
     }
     const site = distinctWebsiteDomain(row.website);
     if (site) add(`site:${site}`, index);

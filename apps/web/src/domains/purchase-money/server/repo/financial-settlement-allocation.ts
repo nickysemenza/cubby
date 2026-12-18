@@ -2,16 +2,21 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialSettlementAllocationInput } from "@cubby/schemas/financial-booking";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import { cents } from "@cubby/schemas/values/money";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
 import { readAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
+import {
+  loadMerchantConfirmationContext,
+  resolveAllocationConfirmsMerchant,
+} from "~/domains/purchase-money/server/repo/merchant-confirmation-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { purchase } from "~/server/db/schema";
+import { financialTransaction, purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -61,6 +66,63 @@ const canonicalAllocations = (
       ])
       .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
   );
+
+/**
+ * Applies the centralized merchant-confirmation policy to every outgoing
+ * settlement allocation so portal/cross-Vendor, ambiguous-history, or
+ * unmatched-merchant links never write `confirmsMerchant: true` or leave
+ * `confirmsMerchant` omitted for member-default promotion.
+ */
+async function resolveSettlementMerchantConfirmations(
+  tx: DrizzleTransaction,
+  transactionId: FinancialTransactionId,
+  allocations: FinancialSettlementAllocationInput["allocations"],
+) {
+  if (allocations.length === 0) return allocations;
+  const [[ftRow], context, targetPurchases] = await Promise.all([
+    tx
+      .select({
+        merchant: financialTransaction.merchant,
+        rawDescription: financialTransaction.rawDescription,
+      })
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(financialTransaction.id, transactionId),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .limit(1),
+    loadMerchantConfirmationContext(tx),
+    tx
+      .select({ shortcode: purchase.shortcode, vendorId: purchase.vendorId })
+      .from(purchase)
+      .where(
+        and(
+          inArray(
+            purchase.shortcode,
+            allocations.map((row) => row.purchaseId),
+          ),
+          notDeleted(purchase),
+        ),
+      ),
+  ]);
+  const vendorByCode = new Map(
+    targetPurchases.map((row) => [row.shortcode, row.vendorId]),
+  );
+  return Promise.all(
+    allocations.map(async (row) => {
+      const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
+        merchant: ftRow?.merchant,
+        rawDescription: ftRow?.rawDescription,
+        targetVendorId: vendorByCode.get(row.purchaseId) ?? null,
+        requested: row.confirmsMerchant,
+        context,
+      });
+      return { ...row, confirmsMerchant };
+    }),
+  );
+}
 
 /** Compare the exact graph displayed at selection under the ordinary writer's
  * locks. A stale proposal cannot discard a newly accepted split edge. */
@@ -117,10 +179,15 @@ export async function applyFinancialSettlementAllocation(
       const acknowledged = note
         ? await conflictsToAcknowledge(tx, id, input.allocations, current)
         : [];
+      const guardedAllocations = await resolveSettlementMerchantConfirmations(
+        tx,
+        id,
+        input.allocations,
+      );
       await updateFinancialTransaction(
         txDb,
         input.transactionId,
-        { allocations: input.allocations },
+        { allocations: guardedAllocations },
         actor,
         { acknowledgeSettlementConflicts: note !== undefined },
       );

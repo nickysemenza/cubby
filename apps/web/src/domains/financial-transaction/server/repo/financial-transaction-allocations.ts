@@ -396,14 +396,20 @@ export async function writeAllocationSets(
     );
 }
 
-/** Automation preserves independent confirmation but cannot create it by default. */
+/**
+ * Explicit `row.confirmsMerchant` (including `false` from centralized
+ * merchant-confirmation policy) is authoritative. Only when omitted
+ * (`undefined`) does automation preserve prior independent confirmation
+ * without creating it by default.
+ */
 export function allocationConfirmsMerchant(
   prior: { confirmsMerchant: boolean } | undefined,
   row: { confirmsMerchant?: boolean },
   actor: ActorContext,
 ) {
+  if (row.confirmsMerchant !== undefined) return row.confirmsMerchant;
   const memberDecision = actor.channel !== "system" && actor.runId === null;
-  return prior?.confirmsMerchant || (row.confirmsMerchant ?? memberDecision);
+  return prior?.confirmsMerchant || memberDecision;
 }
 
 /** Resolve caller-supplied `PUR-` codes to ids, preserving order. */

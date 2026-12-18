@@ -248,7 +248,7 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
       group: "coverage",
       title: "Unsettled orders with nearby bank duplicates",
       description:
-        "Unsettled itemized orders sitting next to a same-vendor bank-booked lump purchase (e.g., an estimated confirmation whose final receipt posted at a revised total).",
+        "Unsettled or partially settled itemized orders with grouped bank-booked lump candidates (signed USD deltas, multi-lump subsets, compact-name/cross-Vendor charges, or delayed postings).",
       remediation: { kind: "route", to: "/work", label: "Review in Work" },
     },
     weightSoldProducts: {

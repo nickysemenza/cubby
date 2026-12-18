@@ -1,5 +1,5 @@
 import { testShortcode } from "@cubby/schemas/testing";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { AppError, createAppError } from "~/server/errors/app-error";
 import type { Principal } from "~/server/http/authenticate";
@@ -12,13 +12,26 @@ import {
 
 const attachFilesToEntities = vi.hoisted(() => vi.fn());
 const boundTransaction = vi.hoisted(() => vi.fn());
+const realBoundTransaction = vi.hoisted(() => ({
+  fn: undefined as ((...args: unknown[]) => unknown) | undefined,
+}));
 
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the batch imports storage directly; the spy records each attachment without R2.
 vi.mock("~/domains/image/server/repo/image-storage", () => ({
   attachFilesToEntities,
 }));
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub transaction keeps the batch off a database.
-vi.mock("~/server/db/helpers/core", () => ({ boundTransaction }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub transaction keeps the batch off a database while preserving other exports for shared-worker unit tests.
+vi.mock("~/server/db/helpers/core", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("~/server/db/helpers/core")>();
+  realBoundTransaction.fn = actual.boundTransaction as (
+    ...args: unknown[]
+  ) => unknown;
+  return {
+    ...actual,
+    boundTransaction: (...args: unknown[]) => boundTransaction(...args),
+  };
+});
 
 const product = testShortcode("product", "batch-target");
 const otherProduct = testShortcode("product", "batch-other");
@@ -63,6 +76,12 @@ describe("runAttachFileBatch", () => {
     attachFilesToEntities.mockReset();
     boundTransaction.mockReset();
     boundTransaction.mockReturnValue(undefined);
+  });
+
+  afterAll(() => {
+    boundTransaction.mockImplementation((...args) =>
+      realBoundTransaction.fn?.(...args),
+    );
   });
 
   it("runs every eligible file as one operation and keeps per-index outcomes", async () => {

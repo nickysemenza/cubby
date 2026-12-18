@@ -1,9 +1,15 @@
-import { entityIdSchema, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { buildActorContext } from "@cubby/schemas/context";
+import {
+  entityIdSchema,
+  parseShortcodeFor,
+  userId,
+} from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   type AllocationSnapshot,
   allocationChangeAudits,
+  allocationConfirmsMerchant,
 } from "./financial-transaction-allocations";
 
 const transactionId = entityIdSchema("financialTransaction").parse(
@@ -61,5 +67,39 @@ describe("allocationChangeAudits", () => {
     expect(
       allocationChangeAudits([transactionId], snapshot(rows), snapshot(rows)),
     ).toEqual({ changedTransactionIds: [], audits: [] });
+  });
+});
+
+describe("allocationConfirmsMerchant", () => {
+  const actorUserId = userId.parse("user-1");
+  const member = buildActorContext(actorUserId, "web");
+  const system = buildActorContext(actorUserId, "system");
+
+  it("honors explicit confirmsMerchant: false even when prior allocation was true", () => {
+    expect(
+      allocationConfirmsMerchant(
+        { confirmsMerchant: true },
+        { confirmsMerchant: false },
+        member,
+      ),
+    ).toBe(false);
+    expect(
+      allocationConfirmsMerchant(
+        { confirmsMerchant: true },
+        { confirmsMerchant: false },
+        system,
+      ),
+    ).toBe(false);
+  });
+
+  it("preserves prior true only when confirmsMerchant is omitted (undefined)", () => {
+    expect(
+      allocationConfirmsMerchant({ confirmsMerchant: true }, {}, system),
+    ).toBe(true);
+    expect(
+      allocationConfirmsMerchant({ confirmsMerchant: false }, {}, system),
+    ).toBe(false);
+    expect(allocationConfirmsMerchant(undefined, {}, system)).toBe(false);
+    expect(allocationConfirmsMerchant(undefined, {}, member)).toBe(true);
   });
 });
