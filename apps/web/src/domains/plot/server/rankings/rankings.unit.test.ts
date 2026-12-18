@@ -5,17 +5,29 @@ import {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  computeRanking,
+  rankedTargetsFor,
+  showSortKey,
+  type RankingTarget,
+  type StoredComparison,
+} from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
+import { thetaSortKey } from "~/domains/ranking/lib/insights";
 import { seedThetaFromRating } from "~/domains/ranking/lib/scale";
 import {
   RECIPE_PRIOR_ALPHA,
+  buildRecipeTargets,
+  selectTriedRecipes,
+} from "~/domains/ranking/server/repo/recipe-targets";
+import {
   SHOW_PRIOR_ALPHA,
-  type RankingTarget,
-  type StoredComparison,
-} from "~/domains/ranking/server/repo/ranking";
+  buildShowTargets,
+} from "~/domains/ranking/server/repo/show-targets";
 import { createIntakeClock } from "~/lib/meal-intake";
 
 import {
+  buildFirstEatenDatesByFitId,
   buildFoodFavorites,
   buildForgottenFavorites,
   buildMethodComparison,
@@ -206,6 +218,168 @@ describe("buildRankingEvolution", () => {
     expect(evolution.coverage.skips).toBe(1);
     expect(evolution.coverage.voids).toBe(1);
   });
+
+  it("prevents retrospective leakage from future votes and future-only targets", () => {
+    const sessionOneOnly = buildRankingEvolution({
+      scope: "outing_sets:shows",
+      targets: targets.slice(0, 3),
+      comparisons: comparisons.slice(0, 4),
+      dateFrom: "2026-01-01",
+      dateTo: "2026-05-01",
+      asOf: new Date("2026-05-01T12:00:00.000Z"),
+      includeComedy: false,
+      includeRecency: false,
+      topN: 10,
+    });
+
+    const withFutureSession = buildRankingEvolution({
+      scope: "outing_sets:shows",
+      targets,
+      comparisons,
+      dateFrom: "2026-01-01",
+      dateTo: "2026-05-01",
+      asOf: new Date("2026-05-01T12:00:00.000Z"),
+      includeComedy: false,
+      includeRecency: false,
+      topN: 10,
+    });
+
+    // Session 1 metadata must be invariant to session 2 votes and set-d entering later.
+    expect(withFutureSession.evolution.sessions[0]).toEqual(
+      sessionOneOnly.evolution.sessions[0],
+    );
+
+    // Every target present in session 1 must have the exact same session 1 rank, theta, stars, and counts.
+    for (const baseTrack of sessionOneOnly.evolution.tracks) {
+      const fullTrack = withFutureSession.evolution.tracks.find(
+        (t) => t.target.id === baseTrack.target.id,
+      );
+      expect(fullTrack).toBeDefined();
+      expect(fullTrack!.points[0]).toEqual(baseTrack.points[0]);
+    }
+  });
+
+  it("matches canonical computeRanking for shows with publicSlug fitIds, comedy filtering, and recency", () => {
+    const canonicalTargets = buildShowTargets(
+      [
+        {
+          setId: "set-live-1",
+          date: "2026-01-10",
+          setType: "live",
+          publicSlug: "synthetic-alpha",
+          outingName: "Synthetic Fest",
+          outingShortcode: outingOne,
+          placeName: "Stage One",
+        },
+        {
+          setId: "set-live-2",
+          date: "2026-04-20",
+          setType: "live",
+          publicSlug: "synthetic-beta",
+          outingName: "Synthetic Club",
+          outingShortcode: outingTwo,
+          placeName: "Room Two",
+        },
+        {
+          setId: "set-comedy-1",
+          date: "2026-02-01",
+          setType: "comedy",
+          publicSlug: "synthetic-comic",
+          outingName: "Synthetic Comedy",
+          outingShortcode: outingThree,
+          placeName: null,
+        },
+      ],
+      new Map([
+        ["set-live-1", ["Alpha Band"]],
+        ["set-live-2", ["Beta Band"]],
+        ["set-comedy-1", ["Gamma Comic"]],
+      ]),
+      new Map([
+        ["set-live-1", 8],
+        ["set-live-2", 7.5],
+        ["set-comedy-1", 9],
+      ]),
+    );
+
+    const showComparisons: StoredComparison[] = [
+      comparison(
+        "sc1",
+        "set-live-1",
+        "set-comedy-1",
+        "a",
+        "2026-02-15T18:00:00.000Z",
+      ),
+      comparison(
+        "sc2",
+        "set-live-2",
+        "set-live-1",
+        "a",
+        "2026-04-25T18:00:00.000Z",
+      ),
+      comparison(
+        "sc3",
+        "set-live-2",
+        "set-comedy-1",
+        "b",
+        "2026-04-25T18:05:00.000Z",
+      ),
+    ];
+    const asOf = new Date("2026-05-01T12:00:00.000Z");
+
+    for (const includeComedy of [false, true]) {
+      for (const includeRecency of [false, true]) {
+        const canonicalRanked = rankedTargetsFor(
+          "outing_sets:shows",
+          canonicalTargets,
+          includeComedy,
+        );
+        const canonicalComp = computeRanking({
+          targets: canonicalTargets,
+          comparisons: showComparisons,
+          rankedFitIds: canonicalRanked.map((t) => t.fitId),
+          sortKey: showSortKey(canonicalTargets, asOf, includeRecency),
+        });
+
+        const { evolution } = buildRankingEvolution({
+          scope: "outing_sets:shows",
+          targets: canonicalTargets,
+          comparisons: showComparisons,
+          dateFrom: "2026-01-01",
+          dateTo: "2026-05-01",
+          asOf,
+          includeComedy,
+          includeRecency,
+          topN: 10,
+        });
+
+        expect(evolution.tracks.map((t) => t.target.id)).toEqual(
+          [...canonicalRanked]
+            .toSorted(
+              (a, b) =>
+                (canonicalComp.ranks.get(a.fitId) ?? 0) -
+                (canonicalComp.ranks.get(b.fitId) ?? 0),
+            )
+            .map((t) => t.id),
+        );
+
+        for (const track of evolution.tracks) {
+          const target = canonicalTargets.find(
+            (t) => t.id === track.target.id,
+          )!;
+          expect(track.currentRank).toBe(canonicalComp.ranks.get(target.fitId));
+          expect(track.latestSessionMovement).toBe(
+            canonicalComp.hasPreviousSession
+              ? (canonicalComp.movement.get(target.fitId) ?? 0)
+              : null,
+          );
+          expect(track.comparisons).toBe(
+            canonicalComp.fit.items.get(target.fitId)?.comparisons ?? 0,
+          );
+        }
+      }
+    }
+  });
 });
 
 describe("buildFoodFavorites and buildForgottenFavorites", () => {
@@ -329,6 +503,89 @@ describe("buildFoodFavorites and buildForgottenFavorites", () => {
     expect(forgotten.counts.neverTriedCount).toBe(1);
     expect(forgotten.candidates[0]!.target.id).toBe(recipeOne);
     expect(forgotten.candidates[0]!.bucket).toBe("forgotten");
+  });
+
+  it("excludes skipped and future planned portions from retrospective firstEatenDateByFitId and matches canonical recipe targets", () => {
+    const recipePortionRows = [
+      {
+        recipeId: "rec-1" as Parameters<
+          typeof selectTriedRecipes
+        >[0][number]["recipeId"],
+        recipeShortcode: recipeOne,
+        recipeName: "Synthetic Curry",
+        mealId: "m-skip",
+        mealDate: "2026-01-10",
+        mealType: "dinner" as const,
+        intakeIntent: "skipped" as const,
+        confirmedAt: null,
+      },
+      {
+        recipeId: "rec-1" as Parameters<
+          typeof selectTriedRecipes
+        >[0][number]["recipeId"],
+        recipeShortcode: recipeOne,
+        recipeName: "Synthetic Curry",
+        mealId: "m-actual",
+        mealDate: "2026-04-01",
+        mealType: "dinner" as const,
+        intakeIntent: "logged" as const,
+        confirmedAt: new Date("2026-04-01T19:00:00.000Z"),
+      },
+      {
+        recipeId: "rec-2" as Parameters<
+          typeof selectTriedRecipes
+        >[0][number]["recipeId"],
+        recipeShortcode: recipeTwo,
+        recipeName: "Synthetic Pasta",
+        mealId: "m-future",
+        mealDate: "2026-06-25",
+        mealType: "dinner" as const,
+        intakeIntent: "planned" as const,
+        confirmedAt: null,
+      },
+    ];
+
+    const triedTargets = buildRecipeTargets(
+      selectTriedRecipes(recipePortionRows, clock),
+    );
+    expect(triedTargets.map((t) => t.id)).toEqual([recipeOne]);
+
+    const firstDates = buildFirstEatenDatesByFitId(
+      [
+        ...triedTargets,
+        recipeTarget(recipeTwo, "rec-2", "Synthetic Pasta", null),
+      ],
+      recipePortionRows,
+      clock,
+    );
+    // Skipped 2026-01-10 must NOT leak; earliest actual intake is 2026-04-01.
+    expect(firstDates.get(recipeOne)).toBe("2026-04-01");
+    // Future planned 2026-06-25 must NOT count as eaten.
+    expect(firstDates.get(recipeTwo)).toBeNull();
+
+    // Parity with canonical computeRanking(..., thetaSortKey)
+    const canonicalRecipeComp = computeRanking({
+      targets,
+      comparisons,
+      rankedFitIds: targets.map((t) => t.fitId),
+      sortKey: thetaSortKey,
+    });
+    const food = buildFoodFavorites({
+      recipePool: "all",
+      targets,
+      comparisons,
+      portions,
+      costFacts,
+      dateFrom: "2026-01-01",
+      dateTo: "2026-06-15",
+      clock,
+    });
+    for (const item of food.items) {
+      expect(item.rank).toBe(canonicalRecipeComp.ranks.get(item.target.id));
+      expect(item.comparisons).toBe(
+        canonicalRecipeComp.fit.items.get(item.target.id)?.comparisons ?? 0,
+      );
+    }
   });
 });
 

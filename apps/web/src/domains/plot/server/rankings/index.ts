@@ -1,6 +1,5 @@
 import {
   type LedgerPartyId,
-  type LedgerPartyShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import type { MeasureEstimate } from "@cubby/schemas/nutrition";
@@ -11,40 +10,39 @@ import type {
   PlotRankingsInput,
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
-import type { RankingScope } from "@cubby/schemas/ranking";
-import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
+import type {
+  RankingTarget,
+  StoredComparison,
+} from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
 import {
+  loadComparisonRows,
+  resolveRankingMember,
+  type RankingMember,
+} from "~/domains/ranking/server/repo/comparisons";
+import {
   buildRecipeTargets,
-  buildShowTargets,
+  loadRecipeTargets,
   selectTriedRecipes,
-  type RankingTarget,
-  type StoredComparison,
-} from "~/domains/ranking/server/repo/ranking";
+} from "~/domains/ranking/server/repo/recipe-targets";
+import { loadShowTargets } from "~/domains/ranking/server/repo/show-targets";
 import { createIntakeClock, type IntakeClock } from "~/lib/meal-intake";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
-  artist,
   ledgerParty,
   meal,
   mealRecipe,
   mealRecipePortion,
-  outing,
-  outingAttendance,
-  outingSet,
-  outingSetArtist,
-  outingSetAttendance,
-  place,
-  rankingComparison,
   recipe,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import {
+  buildFirstEatenDatesByFitId,
   buildFoodFavorites,
   buildForgottenFavorites,
   buildMethodComparison,
@@ -53,16 +51,7 @@ import {
   type RecipeMealPortionFact,
 } from "./compute";
 
-interface ResolvedMember {
-  id: LedgerPartyId;
-  shortcode: LedgerPartyShortcode;
-  name: string;
-}
-
-const ratingNumber = (value: string | null): number | null =>
-  value === null ? null : Number(value);
-
-async function loadMemberParties(db: Database): Promise<ResolvedMember[]> {
+async function loadMemberParties(db: Database): Promise<RankingMember[]> {
   const rows = await repositoryQueries(db)
     .select({
       id: ledgerParty.id,
@@ -81,181 +70,6 @@ async function loadMemberParties(db: Database): Promise<ResolvedMember[]> {
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
 
-async function resolvePlotRankingMember(
-  context: AuthenticatedOperationContext,
-  requested: LedgerPartyShortcode | undefined,
-): Promise<ResolvedMember> {
-  const currentParty = await context.currentParty();
-  const shortcode = requested ?? currentParty?.shortcode ?? null;
-  if (!shortcode) {
-    throw createAppError(
-      "HOUSEHOLD_MEMBER_REQUIRED",
-      "Link this login to a household member in Settings, or pass member.",
-    );
-  }
-  const [row] = await repositoryQueries(context.db)
-    .select({
-      id: ledgerParty.id,
-      shortcode: ledgerParty.shortcode,
-      name: ledgerParty.name,
-      kind: ledgerParty.kind,
-    })
-    .from(ledgerParty)
-    .where(and(eq(ledgerParty.shortcode, shortcode), notDeleted(ledgerParty)))
-    .limit(1);
-
-  if (!row) {
-    throw createAppError(
-      "LEDGER_PARTY_NOT_FOUND",
-      `Ledger party not found: ${shortcode}`,
-    );
-  }
-  if (row.kind === "household") {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Rankings are personal: pass a member ledger party, not the household.",
-    );
-  }
-  return {
-    id: row.id,
-    shortcode: parseShortcodeFor("ledgerParty", row.shortcode),
-    name: row.name,
-  };
-}
-
-async function loadShowTargetsForMember(
-  db: Database,
-  memberId: LedgerPartyId,
-): Promise<RankingTarget[]> {
-  const [attendedOutings, setAttendances] = await Promise.all([
-    repositoryQueries(db)
-      .select({ outingId: outingAttendance.outingId })
-      .from(outingAttendance)
-      .where(
-        and(
-          eq(outingAttendance.ledgerPartyId, memberId),
-          notDeleted(outingAttendance),
-        ),
-      ),
-    repositoryQueries(db)
-      .select({
-        outingSetId: outingSetAttendance.outingSetId,
-        rating: outingSetAttendance.rating,
-      })
-      .from(outingSetAttendance)
-      .where(
-        and(
-          eq(outingSetAttendance.ledgerPartyId, memberId),
-          notDeleted(outingSetAttendance),
-        ),
-      ),
-  ]);
-
-  const outingIds = attendedOutings.map((row) => row.outingId);
-  const attendedSetIds = setAttendances.map((row) => row.outingSetId);
-  if (outingIds.length === 0 && attendedSetIds.length === 0) return [];
-
-  const eligibility = [
-    ...(outingIds.length > 0 ? [inArray(outingSet.outingId, outingIds)] : []),
-    ...(attendedSetIds.length > 0
-      ? [inArray(outingSet.id, attendedSetIds)]
-      : []),
-  ];
-
-  const sets = await repositoryQueries(db)
-    .select({
-      setId: outingSet.id,
-      date: outingSet.date,
-      setType: outingSet.setType,
-      publicSlug: outingSet.publicSlug,
-      placeOverrideId: outingSet.placeOverrideId,
-      outingName: outing.name,
-      outingShortcode: outing.shortcode,
-      outingPlaceId: outing.placeId,
-    })
-    .from(outingSet)
-    .innerJoin(
-      outing,
-      and(eq(outing.id, outingSet.outingId), notDeleted(outing)),
-    )
-    .where(
-      and(
-        notDeleted(outingSet),
-        isNull(outingSet.placeholderLabel),
-        or(...eligibility),
-      ),
-    );
-  if (sets.length === 0) return [];
-
-  const setIds = sets.map((set) => set.setId);
-  const placeIds = [
-    ...new Set(
-      sets.flatMap((set) =>
-        [set.placeOverrideId, set.outingPlaceId].filter(
-          (id): id is NonNullable<typeof id> => id !== null,
-        ),
-      ),
-    ),
-  ];
-
-  const [credits, places] = await Promise.all([
-    repositoryQueries(db)
-      .select({
-        outingSetId: outingSetArtist.outingSetId,
-        position: outingSetArtist.position,
-        name: artist.name,
-      })
-      .from(outingSetArtist)
-      .innerJoin(
-        artist,
-        and(eq(artist.id, outingSetArtist.artistId), notDeleted(artist)),
-      )
-      .where(
-        and(
-          inArray(outingSetArtist.outingSetId, setIds),
-          notDeleted(outingSetArtist),
-        ),
-      )
-      .orderBy(asc(outingSetArtist.outingSetId), asc(outingSetArtist.position)),
-    placeIds.length > 0
-      ? repositoryQueries(db)
-          .select({ id: place.id, name: place.name })
-          .from(place)
-          .where(and(inArray(place.id, placeIds), notDeleted(place)))
-      : Promise.resolve([]),
-  ]);
-
-  const placeNames = new Map<string, string>(
-    places.map((row) => [row.id, row.name]),
-  );
-  const artistNamesBySet = new Map<string, string[]>();
-  for (const credit of credits) {
-    const names = artistNamesBySet.get(credit.outingSetId) ?? [];
-    names.push(credit.name);
-    artistNamesBySet.set(credit.outingSetId, names);
-  }
-  const ratingBySet = new Map<string, number | null>(
-    setAttendances.map((row) => [row.outingSetId, ratingNumber(row.rating)]),
-  );
-
-  return buildShowTargets(
-    sets.map((set) => ({
-      setId: set.setId,
-      date: set.date,
-      setType: set.setType,
-      publicSlug: set.publicSlug,
-      outingName: set.outingName,
-      outingShortcode: set.outingShortcode,
-      placeName:
-        (set.placeOverrideId && placeNames.get(set.placeOverrideId)) ??
-        (set.outingPlaceId && placeNames.get(set.outingPlaceId)) ??
-        null,
-    })),
-    artistNamesBySet,
-    ratingBySet,
-  );
-}
-
 interface LoadedRecipeData {
   targets: RankingTarget[];
   portions: RecipeMealPortionFact[];
@@ -269,39 +83,44 @@ async function loadRecipeDataForMember(
   pool: PlotRankingRecipePool,
   clock: IntakeClock,
 ): Promise<LoadedRecipeData> {
-  const portionsRows = await repositoryQueries(db)
-    .select({
-      recipeId: recipe.id,
-      recipeShortcode: recipe.shortcode,
-      recipeName: recipe.name,
-      mealId: meal.id,
-      mealDate: meal.date,
-      mealType: meal.mealType,
-      intakeIntent: mealRecipePortion.intakeIntent,
-      confirmedAt: mealRecipePortion.confirmedAt,
-    })
-    .from(mealRecipePortion)
-    .innerJoin(
-      mealRecipe,
-      and(
-        eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
-        notDeleted(mealRecipe),
+  const [portionsRows, allRecipeTargets] = await Promise.all([
+    repositoryQueries(db)
+      .select({
+        recipeId: recipe.id,
+        recipeShortcode: recipe.shortcode,
+        recipeName: recipe.name,
+        mealId: meal.id,
+        mealDate: meal.date,
+        mealType: meal.mealType,
+        intakeIntent: mealRecipePortion.intakeIntent,
+        confirmedAt: mealRecipePortion.confirmedAt,
+      })
+      .from(mealRecipePortion)
+      .innerJoin(
+        mealRecipe,
+        and(
+          eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
+          notDeleted(mealRecipe),
+        ),
+      )
+      .innerJoin(
+        meal,
+        and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
+      )
+      .innerJoin(
+        recipe,
+        and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
+      )
+      .where(
+        and(
+          eq(mealRecipePortion.ledgerPartyId, memberId),
+          notDeleted(mealRecipePortion),
+        ),
       ),
-    )
-    .innerJoin(
-      meal,
-      and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-    )
-    .innerJoin(
-      recipe,
-      and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
-    )
-    .where(
-      and(
-        eq(mealRecipePortion.ledgerPartyId, memberId),
-        notDeleted(mealRecipePortion),
-      ),
-    );
+    pool === "all"
+      ? loadRecipeTargets(db, memberId, "all", clock)
+      : Promise.resolve(null),
+  ]);
 
   const portions: RecipeMealPortionFact[] = portionsRows.map((row) => ({
     recipeId: row.recipeId,
@@ -312,41 +131,14 @@ async function loadRecipeDataForMember(
     confirmedAt: row.confirmedAt,
   }));
 
-  let targets: RankingTarget[];
-  if (pool === "all") {
-    const allRecipes = await repositoryQueries(db)
-      .select({ id: recipe.id, shortcode: recipe.shortcode, name: recipe.name })
-      .from(recipe)
-      .where(notDeleted(recipe));
-    targets = buildRecipeTargets(
-      allRecipes
-        .map((row) => ({
-          recipeId: row.id,
-          shortcode: row.shortcode,
-          name: row.name,
-          lastEatenDate: null,
-        }))
-        .toSorted((a, b) =>
-          a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0,
-        ),
-    );
-  } else {
-    targets = buildRecipeTargets(selectTriedRecipes(portionsRows, clock));
-  }
+  const targets: RankingTarget[] =
+    allRecipeTargets ??
+    buildRecipeTargets(selectTriedRecipes(portionsRows, clock));
 
-  // Earliest meal date per recipe shortcode for retrospective pool growth.
-  const firstDateByRecipeId = new Map<string, string>();
-  for (const row of portionsRows) {
-    const prev = firstDateByRecipeId.get(row.recipeId);
-    if (!prev || row.mealDate < prev) {
-      firstDateByRecipeId.set(row.recipeId, row.mealDate);
-    }
-  }
-  const firstEatenDateByFitId = new Map<string, string | null>(
-    targets.map((t) => [
-      t.fitId,
-      firstDateByRecipeId.get(t.internalId) ?? null,
-    ]),
+  const firstEatenDateByFitId = buildFirstEatenDatesByFitId(
+    targets,
+    portions,
+    clock,
   );
 
   // Load cost and servings for the target recipes.
@@ -382,46 +174,6 @@ async function loadRecipeDataForMember(
   return { targets, portions, costFacts, firstEatenDateByFitId };
 }
 
-type ComparisonRow = typeof rankingComparison.$inferSelect;
-
-function toStoredComparison(row: ComparisonRow): StoredComparison | null {
-  const aId = row.scope === "recipes" ? row.recipeAId : row.outingSetAId;
-  const bId = row.scope === "recipes" ? row.recipeBId : row.outingSetBId;
-  if (aId === null || bId === null) return null;
-  return {
-    id: row.id,
-    aId,
-    bId,
-    outcome: row.outcome,
-    isRecheck: row.isRecheck,
-    idempotencyKey: row.idempotencyKey,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    voidedAt: row.voidedAt,
-  };
-}
-
-async function loadComparisons(
-  db: Database,
-  memberIds: readonly LedgerPartyId[],
-  scope: RankingScope,
-): Promise<(StoredComparison & { ledgerPartyId: LedgerPartyId })[]> {
-  if (memberIds.length === 0) return [];
-  const rows = await repositoryQueries(db)
-    .select()
-    .from(rankingComparison)
-    .where(
-      and(
-        inArray(rankingComparison.ledgerPartyId, [...memberIds]),
-        eq(rankingComparison.scope, scope),
-      ),
-    );
-  return rows.flatMap((row) => {
-    const stored = toStoredComparison(row);
-    return stored ? [{ ...stored, ledgerPartyId: row.ledgerPartyId }] : [];
-  });
-}
-
 export interface ExecutePlotRankingsOptions {
   /** Injectable clock for deterministic tests; defaults to now. */
   now?: Date;
@@ -430,7 +182,7 @@ export interface ExecutePlotRankingsOptions {
 /**
  * Execute the plot rankings read: Section 3A Reports 7 & 8 (Ranking evolution,
  * Food favorites), Forgotten favorites, and Fitted vs direct/consensus
- * comparison under #5421 authoritative semantics.
+ * comparison using the canonical ranking targets, comparisons, and fit helpers.
  */
 export async function executePlotRankings(
   context: AuthenticatedOperationContext,
@@ -440,10 +192,13 @@ export async function executePlotRankings(
   const asOf = options.now ?? new Date();
   const clock = createIntakeClock(asOf);
 
-  const [member, allMembers] = await Promise.all([
-    resolvePlotRankingMember(context, input.member),
+  const [currentParty, allMembers] = await Promise.all([
+    context.currentParty(),
     loadMemberParties(context.db),
   ]);
+  const member = await resolveRankingMember(context.db, input.member, {
+    actorLedgerPartyShortcode: currentParty?.shortcode ?? null,
+  });
 
   const allMemberIds = allMembers.map((m) => m.id);
 
@@ -452,11 +207,11 @@ export async function executePlotRankings(
   // favorites and Forgotten favorites.
   const [scopeComparisonsAll, recipeData, recipeComparisonsOwn] =
     await Promise.all([
-      loadComparisons(context.db, allMemberIds, input.scope),
+      loadComparisonRows(context.db, allMemberIds, input.scope),
       loadRecipeDataForMember(context.db, member.id, input.recipePool, clock),
       input.scope === "recipes"
         ? Promise.resolve(null)
-        : loadComparisons(context.db, [member.id], "recipes"),
+        : loadComparisonRows(context.db, [member.id], "recipes"),
     ]);
 
   const scopeComparisonsOwn = scopeComparisonsAll.filter(
@@ -464,11 +219,11 @@ export async function executePlotRankings(
   );
   const recipeComparisons = recipeComparisonsOwn ?? scopeComparisonsOwn;
 
-  // Load personal targets for the requested scope.
+  // Load personal targets for the requested scope using canonical target loaders.
   const scopeTargets =
     input.scope === "recipes"
       ? recipeData.targets
-      : await loadShowTargetsForMember(context.db, member.id);
+      : await loadShowTargets(context.db, member.id);
 
   // Build Report 7: Ranking evolution.
   const { evolution, computation } = buildRankingEvolution({
@@ -485,7 +240,7 @@ export async function executePlotRankings(
       input.scope === "recipes" ? recipeData.firstEatenDateByFitId : undefined,
   });
 
-  // Build household consensus for the requested scope (reusing #5421 fitConsensus).
+  // Build household consensus for the requested scope (matching rankingConsensus).
   const activeByMember = new Map<LedgerPartyId, StoredComparison[]>();
   for (const row of scopeComparisonsAll) {
     if (row.voidedAt !== null || row.outcome === "skip") continue;
@@ -493,18 +248,17 @@ export async function executePlotRankings(
     list.push(row);
     activeByMember.set(row.ledgerPartyId, list);
   }
-  const voters = allMembers.filter((m) => activeByMember.has(m.id));
+  const voters = allMembers
+    .filter((m) => activeByMember.has(m.id))
+    .toSorted((a, b) =>
+      a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0,
+    );
   const targetsByVoter = await Promise.all(
     voters.map((voter) => {
       if (voter.id === member.id) return Promise.resolve(scopeTargets);
       return input.scope === "outing_sets:shows"
-        ? loadShowTargetsForMember(context.db, voter.id)
-        : loadRecipeDataForMember(
-            context.db,
-            voter.id,
-            input.recipePool,
-            clock,
-          ).then((data) => data.targets);
+        ? loadShowTargets(context.db, voter.id)
+        : loadRecipeTargets(context.db, voter.id, input.recipePool, clock);
     }),
   );
 

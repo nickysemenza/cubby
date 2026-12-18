@@ -15,7 +15,6 @@ import type {
   PlotRankingMover,
   PlotRankingRecipePool,
   PlotRankingSession,
-  PlotRankingTarget,
   PlotRankingTrack,
 } from "@cubby/schemas/plot";
 import type { RankingScope } from "@cubby/schemas/ranking";
@@ -25,9 +24,18 @@ import {
   fitBradleyTerry,
   outcomesFromComparisons,
 } from "~/domains/ranking/lib/bradley-terry";
+import {
+  computeRanking,
+  concertInstant,
+  rankedTargetsFor,
+  showSortKey,
+  targetSummary,
+  type RankingComputation,
+  type RankingTarget,
+  type StoredComparison,
+} from "~/domains/ranking/lib/compute-ranking";
 import type { ConsensusResult } from "~/domains/ranking/lib/consensus";
 import {
-  concertSortKey,
   ranksFromFit,
   SESSION_GAP_MS,
   splitSessions,
@@ -40,13 +48,6 @@ import {
   roundStars,
   starsFromTheta,
 } from "~/domains/ranking/lib/scale";
-import {
-  computeRanking,
-  rankedTargetsFor,
-  type RankingComputation,
-  type RankingTarget,
-  type StoredComparison,
-} from "~/domains/ranking/server/repo/ranking";
 import { householdLocalDate } from "~/lib/household-date";
 import {
   countsAsActualIntake,
@@ -72,38 +73,15 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-function toPlotTarget(target: RankingTarget): PlotRankingTarget {
-  return {
-    id: target.id,
-    label: target.label,
-    subtitle: target.subtitle,
-    date: target.date,
-    entityRef: target.entityRef,
-    entityKind: target.entityKind,
-    setType: target.setType,
-    seedRating: target.seedRating,
-  };
-}
-
-function concertInstant(date: string): Date {
-  return new Date(`${date}T00:00:00.000Z`);
-}
-
 function makeSortKey(
   scope: RankingScope,
   targets: readonly RankingTarget[],
   asOf: Date,
   includeRecency: boolean,
 ): RankSortKey {
-  if (scope !== "outing_sets:shows") return thetaSortKey;
-  if (!includeRecency) return (_id, theta) => starsFromTheta(theta);
-  const dates = new Map<string, Date>();
-  for (const target of targets) {
-    if (target.date !== null) {
-      dates.set(target.fitId, concertInstant(target.date));
-    }
-  }
-  return concertSortKey(dates, asOf);
+  return scope === "outing_sets:shows"
+    ? showSortKey(targets, asOf, includeRecency)
+    : thetaSortKey;
 }
 
 function displayStarsFor(
@@ -578,7 +556,7 @@ export function buildRankingEvolution(input: BuildRankingEvolutionInput): {
       const beforeCount = before.comparisonsByFitId.get(target.fitId) ?? 0;
       const afterCount = after.comparisonsByFitId.get(target.fitId) ?? 0;
       movers.push({
-        target: toPlotTarget(target),
+        target: targetSummary(target),
         fromRank,
         toRank,
         movement: fromRank - toRank,
@@ -638,7 +616,7 @@ export function buildRankingEvolution(input: BuildRankingEvolutionInput): {
         : null;
 
       return {
-        target: toPlotTarget(target),
+        target: targetSummary(target),
         currentRank,
         previousRank,
         netMovement,
@@ -720,6 +698,40 @@ export interface RecipeCostFact {
   yield: RecipeYield | null;
   servings: number | null;
   cost: MeasureEstimate | null;
+}
+
+/**
+ * Earliest actual-intake meal date per recipe fitId for retrospective pool
+ * growth. Skipped and future planned portions are excluded under the same
+ * intake clock rules as tried-recipe eligibility.
+ */
+export function buildFirstEatenDatesByFitId(
+  targets: readonly RankingTarget[],
+  portions: readonly RecipeMealPortionFact[],
+  clock: IntakeClock,
+): Map<string, string | null> {
+  const firstDateByRecipeId = new Map<string, string>();
+  for (const portion of portions) {
+    const resolved = resolveMealIntake({
+      mealDate: portion.mealDate,
+      mealType: portion.mealType,
+      intakeIntent: portion.intakeIntent,
+      confirmedAt: portion.confirmedAt,
+      asOf: clock.asOf,
+      today: clock.today,
+    });
+    if (!countsAsActualIntake(resolved.state)) continue;
+    const prev = firstDateByRecipeId.get(portion.recipeId);
+    if (!prev || portion.mealDate < prev) {
+      firstDateByRecipeId.set(portion.recipeId, portion.mealDate);
+    }
+  }
+  return new Map(
+    targets.map((target) => [
+      target.fitId,
+      firstDateByRecipeId.get(target.internalId) ?? null,
+    ]),
+  );
 }
 
 export interface BuildFoodFavoritesInput {
@@ -915,7 +927,7 @@ export function buildFoodFavorites(
 
     return {
       rank: computation.ranks.get(target.fitId) ?? 1,
-      target: toPlotTarget(target),
+      target: targetSummary(target),
       theta: round3(theta),
       se: round3(se),
       wins: record.wins,
@@ -1242,7 +1254,7 @@ export function buildMethodComparison(
     }
 
     return {
-      target: toPlotTarget(target),
+      target: targetSummary(target),
       directRating,
       directRank,
       fittedRank,
