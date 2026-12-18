@@ -4,20 +4,25 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import {
   REPAIR_EVIDENCE_GUIDANCE,
+  repairContextRequest,
   repairContextSelection,
   searchRepairProductCandidatesInput,
 } from "@cubby/schemas/purchase-agent-services";
 
 import type { McpToolBindings } from "./tools/tool-registration";
 
-/** Both Run discovery and the server dispatch the same Run-bound queries. */
+/** Only the host transport accepts a seed request. Keep it out of model discovery. */
 export function purchaseRepairReadBinding(
   binding: McpToolBindings[string],
+  surface: "discovery" | "transport" = "discovery",
 ): McpToolBindings[string] {
   const actions: Record<string, McpToolBindings[string]["actions"][string]> =
     {};
   for (const [name, input] of [
-    [PURCHASE_REPAIR_CONTEXT_ACTION, repairContextSelection],
+    [
+      PURCHASE_REPAIR_CONTEXT_ACTION,
+      surface === "transport" ? repairContextRequest : repairContextSelection,
+    ],
     [PURCHASE_REPAIR_PRODUCTS_ACTION, searchRepairProductCandidatesInput],
   ] as const) {
     const action = binding.actions[name];

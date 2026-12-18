@@ -524,8 +524,17 @@ export const repairContextSelection = z.strictObject({
   afterPurchase: purchaseShortcode.optional(),
   evidenceCursor: repairEvidenceCursor.optional(),
 });
+export const repairContextRequest = repairContextSelection.extend({
+  includeInitialPage: z.literal(true).optional(),
+});
 export const purchaseRepairContextMcpResult =
   purchaseRepairContextResult.extend({
+    initialPage: z
+      .object({
+        evidenceRef: z.hash("sha256"),
+        observation: browserCommandObservation,
+      })
+      .optional(),
     nextEvidence: repairEvidenceCursor.optional(),
     purchase: repairPurchaseSnapshot.omit({ id: true }).nullable(),
     vendorAccount: repairVendorAccount

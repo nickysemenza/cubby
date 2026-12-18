@@ -1,4 +1,5 @@
 import {
+  browserEvidenceRef,
   BROWSER_COMMAND_LEASE_MS,
   BROWSER_COMMAND_MAX_OBSERVATIONS,
   BROWSER_COMMAND_TTL_MS,
@@ -889,6 +890,34 @@ async function canDeliverObservation(
       return false;
   }
   return commandStillAllowed(db, loaded, row);
+}
+
+// Never initiate navigation here. A newer command, even a failed reread,
+// makes the original tab an unsafe starting point for a fresh investigation.
+export async function readInitialBrowserPage(
+  db: Database,
+  runId: RunId,
+  generation: string,
+  url: string,
+) {
+  const [latest] = await repositoryQueries(db)
+    .select()
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.runId, runId),
+        eq(browserAgentCommand.generation, generation),
+      ),
+    )
+    .orderBy(desc(browserAgentCommand.createdAt), desc(browserAgentCommand.id))
+    .limit(1);
+  if (latest?.piTaskId !== "seed" || latest.url !== url) return;
+  const cached = reusableObservation(latest, url);
+  if (!cached || !(await canDeliverObservation(db, latest))) return;
+  return {
+    evidenceRef: await browserEvidenceRef(cached.commandId),
+    observation: cached.observation,
+  };
 }
 
 export async function readBrowserCommand(

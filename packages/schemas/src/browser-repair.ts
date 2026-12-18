@@ -1,3 +1,4 @@
+import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
 
 import {
@@ -15,6 +16,10 @@ import {
  * Bounded, typed contracts for the Pi-durable Browser Companion loop and
  * member-approved `purchase_repair` Runs.
  */
+
+// Match the existing canonical JSON digest of the two-string tuple.
+export const browserEvidenceRef = (commandId: string) =>
+  sha256Hex(JSON.stringify(["browserAgentCommand", commandId]));
 
 export const BROWSER_COMMAND_MAX_OBSERVATIONS = 8;
 const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;

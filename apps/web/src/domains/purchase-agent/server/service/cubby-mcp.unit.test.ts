@@ -642,6 +642,9 @@ it("keeps the current Run and generation when inspecting the next evidence page"
   await expect(
     tool.execute({ ...selection, runId: "foreign" }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow(/runId/);
+  await expect(
+    tool.execute({ includeInitialPage: true }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow(/includeInitialPage/);
   await tool.execute(selection, api, BACKGROUND_CONTEXT);
   expect(calls).toMatchObject([
     {

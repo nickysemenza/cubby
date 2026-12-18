@@ -173,14 +173,15 @@ it("uses one scoped initial read across model turns and drops it on the next dis
   const registry = createRegistry();
   let generation = "first";
   const reads: string[] = [];
+  const enqueue = vi.fn(async () => ({
+    status: "refused",
+    reason: "Unavailable",
+  }));
   registry.install(
     browserRepairExtension({
       services: () =>
         fromPartial({
-          enqueueBrowserCommand: async () => ({
-            status: "refused",
-            reason: "Unavailable",
-          }),
+          enqueueBrowserCommand: enqueue,
         }),
       generationFor: async () => generation,
       loadContext: vi.fn(),
@@ -192,6 +193,28 @@ it("uses one scoped initial read across model turns and drops it on the next dis
           return fromPartial({
             targetKind: "purchase",
             mode: "investigate",
+            initialPage: {
+              evidenceRef: "internal-seed-id",
+              observation: fromPartial({
+                url: first,
+                finalUrl: first,
+                origin: new URL(first).origin,
+                kind: "product",
+                title: "Tab marker",
+                links: [
+                  {
+                    href: second,
+                    ref: "details",
+                    label: "Details",
+                    kind: "other",
+                  },
+                ],
+                images: [],
+                text: "From tab",
+                identifiers: {},
+                challenge: { detected: false },
+              }),
+            },
             purchase: fromPartial({
               shortcode: "PUR-TEST1",
               vendorName: "Fictional",
@@ -208,7 +231,11 @@ it("uses one scoped initial read across model turns and drops it on the next dis
     (req) => {
       seen.push(JSON.stringify(req.messages));
       return fauxAssistantMessage(
-        fauxToolCall("browser_read", { url: first, reason: "Check listing" }),
+        fauxToolCall("browser_follow", {
+          pageRef: "p1",
+          linkRef: "details",
+          reason: "Check listing",
+        }),
         { stopReason: "toolUse" },
       );
     },
@@ -240,6 +267,11 @@ it("uses one scoped initial read across model turns and drops it on the next dis
       ).status;
     expect(await run("Inspect listings")).toBe("done");
     expect(reads).toEqual(["first"]);
+    expect(seen[0]).toContain("Tab marker");
+    expect(seen[0]).not.toContain("internal-seed-id");
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: second }),
+    );
     expect(seen[0]).toContain("private fixture marker");
     expect(seen[1]).toContain("private fixture marker");
     const state = projectBrowserLiveState(

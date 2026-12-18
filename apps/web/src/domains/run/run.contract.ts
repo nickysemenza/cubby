@@ -27,7 +27,7 @@ import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
 import {
   purchaseRepairContextMcpResult,
   REPAIR_EVIDENCE_GUIDANCE,
-  repairContextSelection,
+  repairContextRequest,
   searchRepairProductCandidatesInput,
   searchRepairProductCandidatesResult,
 } from "@cubby/schemas/purchase-agent-services";
@@ -380,7 +380,7 @@ export const runContract = defineContract(
       input: z.strictObject({
         runId: runShortcode.optional(),
         purchaseShortcode: purchaseShortcode.optional(),
-        ...repairContextSelection.shape,
+        ...repairContextRequest.shape,
       }),
       output: purchaseRepairContextMcpResult,
     }),

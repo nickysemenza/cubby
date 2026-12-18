@@ -1,7 +1,4 @@
-import { sha256CanonicalJson } from "~/server/lib/canonical-json";
-
-export const browserEvidenceRef = (commandId: string) =>
-  sha256CanonicalJson(["browserAgentCommand", commandId]);
+import { browserEvidenceRef } from "@cubby/schemas/browser-repair";
 
 // A staging reservation belongs to one observed page. Never pick between
 // competing pages by database order or publish a member's private page URL.

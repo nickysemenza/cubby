@@ -34,6 +34,7 @@ import {
   enqueueBrowserCommand,
   readBrowserCommand,
   startPurchaseRepairRun,
+  readInitialBrowserPage,
   readBrowserRunStatusForGrant,
   readBrowserRepairProposal,
   saveBrowserRepairProposal,
@@ -2629,6 +2630,65 @@ describe("non-agent host service authority", () => {
     const seeds = await commands();
     expect(seeds).toHaveLength(1);
     const seed = seeds[0]!;
+    const host = runServicesFor(env, testExecutionCtx, runId);
+    const invoke = runMcpClient(
+      () => host,
+      () => "synthetic-model",
+    );
+    const context = (selection = {}) =>
+      loadPurchaseRepairMcpContext(
+        invoke,
+        runId,
+        async () => seed.generation,
+        undefined,
+        selection,
+      );
+    expect((await context()).initialPage).toBeUndefined();
+    expect(
+      (await context({ includeInitialPage: true })).initialPage,
+    ).toMatchObject({
+      evidenceRef: await sha256CanonicalJson(["browserAgentCommand", seed.id]),
+      observation: { text: "Original" },
+    });
+    const memberResult = await memberClient()("run_read", {
+      action: "repair_context",
+      input: { runId: first.runShortcode, includeInitialPage: true },
+    });
+    expect(memberResult.structuredContent).toMatchObject({
+      targetKind: "product",
+    });
+    expect(memberResult.structuredContent).not.toHaveProperty("initialPage");
+    const initial = () =>
+      readInitialBrowserPage(ctx.db, runId, seed.generation, url);
+    expect(await initial()).toMatchObject({
+      evidenceRef: await sha256CanonicalJson(["browserAgentCommand", seed.id]),
+      observation: { text: "Original" },
+    });
+    expect(
+      await readInitialBrowserPage(ctx.db, runId, crypto.randomUUID(), url),
+    ).toBeUndefined();
+    for (const patch of [
+      { challenge: { detected: true } },
+      { observedAt: new Date(0).toISOString() },
+      {
+        incomplete: {
+          reason: "loading",
+          textChars: 0,
+          linkCount: 0,
+          retryable: true,
+        },
+      },
+    ]) {
+      await db
+        .update(browserAgentCommand)
+        .set({ observation: { ...observation, ...patch } })
+        .where(eq(browserAgentCommand.id, seed.id));
+      expect(await initial()).toBeUndefined();
+    }
+    await db
+      .update(browserAgentCommand)
+      .set({ observation })
+      .where(eq(browserAgentCommand.id, seed.id));
     const status = await withCfEnv(bindings, () =>
       readBrowserRunStatusForGrant(
         ctx.db,
@@ -2687,6 +2747,7 @@ describe("non-agent host service authority", () => {
     const fresh = await read("reread");
     if (fresh.status !== "queued")
       throw new Error("Expected an explicit new observation");
+    expect(await initial()).toBeUndefined();
     const complete = (patch: Partial<typeof observation>) =>
       db
         .update(browserAgentCommand)

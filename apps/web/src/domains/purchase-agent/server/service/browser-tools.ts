@@ -1,4 +1,5 @@
 import {
+  browserEvidenceRef,
   BROWSER_COMMAND_MAX_OBSERVATIONS,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
@@ -99,6 +100,7 @@ export const MemberApprovalSignal = defineSignal({
 type StoredPageRecord = {
   requestedUrl?: string;
   commandId?: string;
+  evidenceRef?: string;
   pageRef: string;
   url: string;
   origin: string;
@@ -283,39 +285,51 @@ async function recordObservationPage(
   observation: BrowserCommandObservation,
   commandId: string,
 ): Promise<string> {
+  const evidenceRef = await browserEvidenceRef(commandId);
   return api.commit(async (tx) => {
     const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
-    const existing = doc.pageOrder.find(
-      (ref) => doc.pages[ref]?.commandId === commandId,
-    );
-    if (existing) return existing;
-    const pageRef = `p${doc.pageOrder.length + 1}`;
-    const links: Record<string, BrowserCommandLink> = {};
-    for (const link of observation.links) {
-      links[link.ref] = link;
-    }
-    const images: Record<string, BrowserCommandImage> = {};
-    for (const img of observation.images) {
-      images[img.ref] = img;
-    }
-    doc.pages[pageRef] = {
-      commandId,
-      pageRef,
-      requestedUrl: observation.url,
-      url: observation.finalUrl,
-      origin: observation.origin,
-      title: observation.title,
-      kind: observation.kind,
-      links,
-      images,
-    };
-    doc.pageOrder.push(pageRef);
-    doc.observationsUsed += 1;
-    doc.stage = "analyzing";
-    doc.stageLabel = `Analyzed ${observation.title || observation.finalUrl}`;
-    doc.activeUrl = observation.finalUrl;
-    return pageRef;
+    return registerPage(doc, observation, evidenceRef, commandId);
   }, context);
+}
+
+function registerPage(
+  doc: BrowserInvestigationDocState,
+  observation: BrowserCommandObservation,
+  evidenceRef: string,
+  commandId?: string,
+) {
+  const existing = doc.pageOrder.find(
+    (ref) =>
+      doc.pages[ref]?.evidenceRef === evidenceRef ||
+      (commandId && doc.pages[ref]?.commandId === commandId),
+  );
+  if (existing) return existing;
+  const pageRef = `p${doc.pageOrder.length + 1}`;
+  const links: Record<string, BrowserCommandLink> = {};
+  for (const link of observation.links) {
+    links[link.ref] = link;
+  }
+  const images: Record<string, BrowserCommandImage> = {};
+  for (const img of observation.images) {
+    images[img.ref] = img;
+  }
+  doc.pages[pageRef] = {
+    evidenceRef,
+    pageRef,
+    requestedUrl: observation.url,
+    url: observation.finalUrl,
+    origin: observation.origin,
+    title: observation.title,
+    kind: observation.kind,
+    links,
+    images,
+  };
+  doc.pageOrder.push(pageRef);
+  doc.observationsUsed += 1;
+  doc.stage = "analyzing";
+  doc.stageLabel = `Analyzed ${observation.title || observation.finalUrl}`;
+  doc.activeUrl = observation.finalUrl;
+  return pageRef;
 }
 
 const PAGE_PREVIEW_BYTES = 8000;
@@ -947,13 +961,24 @@ export function initialInspectionHook(input: {
       let saved = doc?.initialRead;
       if (!saved) {
         if (doc?.mode || messages.length !== index + 1) return;
-        const data = await input.read(generation, context);
-        const json = JSON.stringify(data);
+        const { initialPage: page, ...data } = await input.read(
+          generation,
+          context,
+        );
         saved = await root.commit(async (tx) => {
           const current = await tx.doc(BrowserInvestigationDoc, root.id);
           if (!current.mode) {
             recordInspection(current, data);
-            current.initialRead = { generation, json };
+            const initialPage =
+              page &&
+              summarizeObservationForModel(
+                registerPage(current, page.observation, page.evidenceRef),
+                page.observation,
+              );
+            current.initialRead = {
+              generation,
+              json: JSON.stringify({ ...data, initialPage }),
+            };
           }
           return current.initialRead ? { ...current.initialRead } : undefined;
         }, context);

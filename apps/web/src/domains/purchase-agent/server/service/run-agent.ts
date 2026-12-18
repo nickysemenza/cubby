@@ -1247,6 +1247,7 @@ export class PurchaseImportRunAgent
                 runId,
                 async () => generation,
                 ctx.abortSignal,
+                { includeInitialPage: true },
               ),
           }),
           loadContext: (api, context, selection) =>
