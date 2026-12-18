@@ -28,7 +28,10 @@ import {
   requestMemberPage,
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
-import { readRepairReceipt } from "~/domains/retailer-capture/server/repo/repair-receipt";
+import {
+  repairReceiptSource,
+  readRepairReceipt,
+} from "~/domains/retailer-capture/server/repo/repair-receipt";
 import { runContract } from "~/domains/run/run.contract";
 import { configuredPublicManualRunner } from "~/domains/run/server/operations/research-pickup-handler";
 import { joinActiveManualRun } from "~/domains/run/server/repo/active-manual-run";
@@ -341,15 +344,25 @@ export const runHandlers = implementOperationDomain(runContract, {
     );
   },
   repairReceipt: async (context, { runId, ...request }) =>
-    withPrivateRepair(context, runId, async (tx, id, dispatch) => {
-      const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
-      if (!active || active.input.targetKind === "product")
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "An active private order repair is required.",
-        );
-      return readRepairReceipt(tx, active.member, active.input, request);
-    }),
+    readRepairReceipt(request, () =>
+      withPrivateRepair(context, runId, async (tx, id, dispatch) => {
+        const active = dispatch && (await loadActivePurchaseRepairRun(tx, id));
+        if (!dispatch || !active || active.input.targetKind === "product")
+          throw createAppError(
+            "RUN_CONTROL_REFUSED",
+            "An active private order repair is required.",
+          );
+        return {
+          dispatch,
+          ...(await repairReceiptSource(
+            tx,
+            active.member,
+            active.input,
+            request,
+          )),
+        };
+      }),
+    ),
   repairProducts: async (context, { runId, items }) =>
     withPrivateRepair(context, runId, (tx, id) =>
       searchRepairProductCandidates(tx, id, { items }),

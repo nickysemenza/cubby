@@ -261,7 +261,9 @@ If a saved order lacks a fact, Pi can use `run_read.repair_receipt` with
 the purchase and Email shortcodes from the same order. A member must also
 supply the active private Run shortcode. Each page checks the order selection,
 current link, ownership and retained checksum. The response contains compact
-text and a continuation for longer messages. A missing or truncated receipt
+text and a continuation for longer messages. Existing Run transcripts and tool traces
+can retain returned text after the source is cleared. Clearing a receipt
+blocks new reads. A missing or truncated receipt
 leaves the fact open. Reading it grants no authority to change an order.
 
 When several receipt lines already have authorized listings, Pi can pass up

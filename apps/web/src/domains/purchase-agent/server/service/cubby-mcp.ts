@@ -10,6 +10,7 @@ import {
   mailResolveOut,
 } from "@cubby/schemas/mailbox-research";
 import {
+  REPAIR_CONTEXT_MAX_BYTES,
   purchaseRepairContextMcpResult,
   repairContextRequest,
 } from "@cubby/schemas/purchase-agent-services";
@@ -771,7 +772,9 @@ export function cubbyMcpExtension(
           : {}),
         ...(tool.name === "purchase_import_read"
           ? { outputLimits: EMAIL_READ_OUTPUT_LIMITS }
-          : {}),
+          : tool.name === PURCHASE_REPAIR_READ_TOOL && tools.length === 1
+            ? { outputLimits: { maxBytes: REPAIR_CONTEXT_MAX_BYTES } }
+            : {}),
         execute: async (raw, api, context) => {
           // pi validated `raw` against the object schema above.
           if (!isJsonObject(raw))

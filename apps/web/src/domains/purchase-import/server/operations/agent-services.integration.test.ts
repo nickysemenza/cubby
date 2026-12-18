@@ -45,6 +45,7 @@ import { z } from "zod";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { createOrReuseAttachedImage } from "~/domains/image/server/repo/image";
+import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   cubbyMcpExtension,
   loadPurchaseRepairMcpContext,
@@ -3699,6 +3700,39 @@ describe("non-agent host service authority", () => {
       "Other member receipt",
     );
     expect((await direct({ emailShortcode: privateMail })).isError).toBe(true);
+    const retained = await repairMail(party.id, vendor.id, "TEST-495");
+    const [changedMail] = await db
+      .update(emailTable)
+      .set({ classification: "related", status: "completed" })
+      .where(eq(emailTable.id, retained.emailId))
+      .returning();
+    if (!changedMail) throw Error("Missing original");
+    await db.insert(sourceOrderObservation).values({
+      orderKey: vendor.id + "/order/TEST-495",
+      purchaseId: order.id,
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+      emailId: changedMail.id,
+      sourceKind: "mail_message",
+      sourceExternalKey: "gmail:repair-test:prior",
+      checksum: "b".repeat(64),
+      contentFingerprint: "b".repeat(64),
+      productBindings: [],
+      extraction: {
+        status: "ready",
+        candidate: {
+          merchant: vendor.name,
+          orderedAt: "2026-10-01",
+          currency: "USD",
+          orderId: "TEST-495",
+          printedGrandTotal: 12,
+          lines: [{ title: "Cup", amount: 12, lineKind: "principal" }],
+          payments: [{ amount: 12, tender: "unknown" }],
+        },
+      },
+    });
+    const changed = changedMail.shortcode;
+    expect((await direct({ emailShortcode: changed })).isError).toBe(true);
     const long = "Café ☕ ".repeat(14000) + "end";
     const longEmail = await linked(party.id, "long", long);
     const first = z
@@ -3799,6 +3833,28 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({ status: "running", endedAt: null, input: target })
       .where(eq(run.id, owned.id));
+    expect((await direct()).structuredContent).toEqual(expected);
+    const storage = productionOrderMailContentStorage;
+    const get = storage.get.bind(storage);
+    const change = vi
+      .spyOn(storage, "get")
+      .mockImplementationOnce(async (key) => {
+        const bytes = await get(key);
+        await db
+          .update(run)
+          .set({ dispatchEventId: crypto.randomUUID() })
+          .where(eq(run.id, owned.id));
+        return bytes;
+      });
+    try {
+      expect((await direct()).isError).toBe(true);
+      expect(change).toHaveBeenCalledOnce();
+    } finally {
+      change.mockRestore();
+    }
+    await expect(read()).rejects.toThrow(
+      /no live originating request generation/,
+    );
     expect((await direct()).structuredContent).toEqual(expected);
     await db
       .update(emailTable)

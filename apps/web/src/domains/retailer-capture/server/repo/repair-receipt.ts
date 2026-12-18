@@ -22,7 +22,7 @@ import { createAppError } from "~/server/errors/app-error";
 import type { CaptureMember } from "./grants";
 import { memberOwnsPurchase, purchaseWindow } from "./purchase-scope";
 
-export async function readRepairReceipt(
+export async function repairReceiptSource(
   db: Database,
   member: CaptureMember,
   target: Exclude<PurchaseRepairRunInput, { targetKind: "product" }>,
@@ -36,14 +36,13 @@ export async function readRepairReceipt(
   const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.shortcode}=${purchaseShortcode} AND ${scope} AND ${memberOwnsPurchase(member)} AND ${notDeleted(purchase)}`;
   // A shortcode alone never selects a blob. Recheck the current link and
   // both sides of the retained Mail pointer on every continuation.
-  const source = async () =>
-    (
-      await repositoryQueries(db).execute<{
-        checksum: string;
-        contentObjectKey: string;
-      }>(sql`
+  const row = (
+    await repositoryQueries(db).execute<{
+      checksum: string;
+      contentObjectKey: string;
+    }>(sql`
  SELECT "Email".checksum,m."contentObjectKey"
- FROM (${purchaseEmailSourcesSql(requested)}) source
+ FROM (${purchaseEmailSourcesSql(requested, { currentEvidenceOnly: true })}) source
  JOIN "Email" ON "Email".id=source."emailId"
  JOIN "OrderMail" m ON m.id="Email"."orderMailId" AND m."ledgerPartyId"="Email"."ledgerPartyId" AND m."rawChecksum"="Email".checksum
  JOIN "Purchase" p ON p.id=source."purchaseId"
@@ -52,15 +51,25 @@ export async function readRepairReceipt(
  AND "Email"."contentClearedAt" IS NULL AND ${notDeleted("Email")} AND NOT ${historyHeldEmailSql()}
  AND (m."vendorId" IS NULL OR m."vendorId"=p."vendorId") AND m."contentObjectKey" IS NOT NULL
  `)
-    ).rows[0];
-  const refused = () =>
-    createAppError(
+  ).rows[0];
+  if (!row || (continuation && continuation.checksum !== row.checksum))
+    throw createAppError(
       "RUN_CONTROL_REFUSED",
       "This receipt is unavailable for the current repair.",
     );
+  return row;
+}
+
+// Release the Run lock for object storage. A cancellation, grant revocation
+// or new dispatch during the read must take effect before returning text.
+export async function readRepairReceipt(
+  request: z.output<typeof repairReceiptRequest>,
+  source: () => Promise<
+    Awaited<ReturnType<typeof repairReceiptSource>> & { dispatch: string }
+  >,
+) {
+  const { purchaseShortcode, emailShortcode, continuation } = request;
   const row = await source();
-  if (!row || (continuation && continuation.checksum !== row.checksum))
-    throw refused();
   const content = await resolveOrderMailContent({
     contentObjectKey: row.contentObjectKey,
     headers: null,
@@ -71,10 +80,14 @@ export async function readRepairReceipt(
   const current = await source();
   if (
     !bodyText ||
-    current?.checksum !== row.checksum ||
+    current.dispatch !== row.dispatch ||
+    current.checksum !== row.checksum ||
     current.contentObjectKey !== row.contentObjectKey
   )
-    throw refused();
+    throw createAppError(
+      "RUN_CONTROL_REFUSED",
+      "This receipt is unavailable for the current repair.",
+    );
   return {
     purchaseShortcode,
     emailShortcode,
