@@ -18,17 +18,7 @@ import {
   type RecordShipmentEvidenceInput,
 } from "@cubby/schemas/shipment-evidence";
 import { type ShipmentExtraTrackingNumberRemovals } from "@cubby/schemas/shipment-fields";
-import {
-  and,
-  eq,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  ne,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
@@ -769,6 +759,20 @@ type ParcelItemInput = NonNullable<
   z.infer<typeof associateShipmentInput>["parcelItem"]
 >;
 
+// A whole-line assignment must be possible both when the member sees
+// the proposal and when the writer rechecks under the money lock.
+function claimedByAnotherParcel(target: ShipmentId | typeof shipment.id) {
+  return sql<boolean>`exists (
+    select 1 from "ShipmentItem" item
+    join "Shipment" sibling on sibling.id = item."shipmentId"
+    where sibling.id <> ${target} and ${notDeleted("sibling")}
+      and (item."expenseId" = ${expense.id}
+        or (item."expenseId" is null
+          and sibling."purchaseId" = ${expense.purchaseId}
+          and item."productId" = ${expense.productId}))
+  )`;
+}
+
 async function associateParcelItem(
   db: Database,
   row: typeof shipment.$inferSelect,
@@ -823,7 +827,10 @@ async function associateParcelItem(
     const expenseId = await resolveOrThrow(db, "expense", item.expenseId);
     const productId = await resolveOrThrow(db, "product", item.productId);
     const [line] = await q
-      .select({ purchaseId: expense.purchaseId })
+      .select({
+        purchaseId: expense.purchaseId,
+        claimed: claimedByAnotherParcel(row.id),
+      })
       .from(expense)
       .innerJoin(product, eq(product.id, expense.productId))
       .where(
@@ -842,26 +849,7 @@ async function associateParcelItem(
         "The parcel line must be a live Expense with the exact unit count for the selected Purchase and Product. Read the current line again.",
       );
 
-    const [otherParcel] = await q
-      .select({ id: shipmentItem.id })
-      .from(shipmentItem)
-      .innerJoin(shipment, eq(shipment.id, shipmentItem.shipmentId))
-      .where(
-        and(
-          ne(shipment.id, row.id),
-          notDeleted(shipment),
-          or(
-            eq(shipmentItem.expenseId, expenseId),
-            and(
-              eq(shipment.purchaseId, purchaseId),
-              eq(shipmentItem.productId, productId),
-              isNull(shipmentItem.expenseId),
-            ),
-          ),
-        ),
-      )
-      .limit(1);
-    if (otherParcel)
+    if (line.claimed)
       return constraintViolation(
         "Another Shipment already lists this Expense or an unscoped item for this Product on the same Purchase.",
       );
@@ -928,6 +916,7 @@ export async function validateParcelLines(
         ),
         eq(shipment.purpose, "incoming"),
         eq(expense.lineKind, "principal"),
+        sql`not ${claimedByAnotherParcel(shipment.id)}`,
         isNull(shipmentItem.id),
         notDeleted(shipment),
         notDeleted(purchase),

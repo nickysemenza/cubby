@@ -84,6 +84,7 @@ import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
+import { vendorOrderEvidence } from "@cubby/schemas/vendor-import-fields";
 import {
   and,
   asc,
@@ -959,7 +960,12 @@ export async function startPurchaseRepairRun(
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
 function computePurchaseGaps(snapshot: {
-  shipments: Array<{ purpose: ShipmentPurpose; items: readonly unknown[] }>;
+  orderEvidence: typeof vendor.$inferSelect.orderEvidence;
+  shipments: Array<{
+    purpose: ShipmentPurpose;
+    items: readonly unknown[];
+    itemConflict?: boolean;
+  }>;
   orderId: string | null;
   orderUrl: string | null;
   expenses: Array<{
@@ -978,10 +984,22 @@ function computePurchaseGaps(snapshot: {
     )
   )
     gaps.push("shipment_contents");
+  if (snapshot.shipments.some((s) => s.itemConflict))
+    gaps.push("shipment_item_integrity");
   if (snapshot.shipments.some((s) => s.purpose === "unknown"))
     gaps.push("shipment_purpose");
-  if (!snapshot.orderId) gaps.push("missing_order_id");
-  if (!snapshot.orderUrl) gaps.push("missing_order_url");
+  // A receipt can carry an identifier without an online detail page.
+  // Keep recorded locators visible even when the vendor expects no new ones.
+  if (
+    !snapshot.orderId &&
+    snapshot.orderEvidence !== vendorOrderEvidence.enum.not_expected
+  )
+    gaps.push("missing_order_id");
+  if (
+    !snapshot.orderUrl &&
+    snapshot.orderEvidence === vendorOrderEvidence.enum.online_account
+  )
+    gaps.push("missing_order_url");
   if (
     snapshot.expenses.some(
       (e) =>
@@ -1456,6 +1474,7 @@ async function loadAccountRepairContextBranch(
       .select({
         shortcode: vendor.shortcode,
         name: vendor.name,
+        orderEvidence: vendor.orderEvidence,
         ...accountSiteColumns,
       })
       .from(vendor)
@@ -1544,6 +1563,7 @@ async function loadAccountRepairContextBranch(
       notes: row.notes ?? null,
       locatorDetailUrl: locatorUrl,
       gaps: computePurchaseGaps({
+        orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: row.orderId ?? null,
         orderUrl: locatorUrl,
         shipments: lines.evidence.shipments,
@@ -1721,6 +1741,7 @@ export async function loadSavedOrderContext(
           shortcode: vendor.shortcode,
           name: vendor.name,
           website: vendor.website,
+          orderEvidence: vendor.orderEvidence,
         })
         .from(vendor)
         .where(and(eq(vendor.id, purchaseRow.vendorId), notDeleted(vendor)))
@@ -1777,6 +1798,7 @@ export async function loadSavedOrderContext(
       notes: purchaseRow.notes ?? null,
       locatorDetailUrl,
       gaps: computePurchaseGaps({
+        orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: purchaseRow.orderId ?? null,
         orderUrl,
         shipments: lines.evidence.shipments,

@@ -7,6 +7,7 @@ import {
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
+import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import type { Database } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
@@ -153,6 +154,7 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
     q
       .select({
         purchaseId: purchase.id,
+        shipmentId: shipment.id,
         shortcode: shipment.shortcode,
         purpose: shipment.purpose,
         trackingNumber: shipment.trackingNumber,
@@ -179,6 +181,12 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
     group.push(row);
     shipments.set(row.shortcode, group);
   }
+  // Pass only parcels selected by the ownership query above. The integrity
+  // check counts sibling units on that purchase before we split evidence pages.
+  const problems = await parcelItemProblems(
+    db,
+    [...shipments.values()].map((group) => group[0]!.shipmentId),
+  );
   return (id: PurchaseId) => ({
     linkedTransactions: settlements(id),
     emails: mail.rows
@@ -207,6 +215,9 @@ ORDER BY "Email"."receivedAt" DESC,"Email".shortcode`),
         return {
           shortcode: first.shortcode,
           purpose: first.purpose,
+          ...(problems.has(first.shipmentId) && {
+            itemConflict: true as const,
+          }),
           carrier: first.carrier,
           trackingNumber: first.trackingNumber,
           otherTrackingNumbers: first.extra.map((item) => item.trackingNumber),

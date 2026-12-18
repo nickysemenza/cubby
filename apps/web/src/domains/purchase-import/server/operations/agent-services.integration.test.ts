@@ -1141,7 +1141,7 @@ describe("non-agent host service authority", () => {
         .where(eq(shipment.shortcode, shipmentIds[0]!));
       return row!;
     };
-    await box("TESTTRACKB");
+    const sibling = await box("TESTTRACKB");
     const target = await box("TESTTRACKA");
     const invoke = memberClient();
     async function load() {
@@ -1155,12 +1155,12 @@ describe("non-agent host service authority", () => {
       expect(snapshot.purchase?.orderUrl).toBe(orderUrl);
       return snapshot;
     }
-    return { party, owned, db, order, blue, target, invoke, load };
+    return { party, owned, db, order, blue, target, sibling, invoke, load };
   }
 
   async function reviewedParcelFixture() {
     const url = "https://store.example/orders/TEST-495";
-    const { party, owned, db, order, blue, target, load } =
+    const { party, owned, db, order, blue, target, sibling, load } =
       await parcelFixture(url);
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const member = {
@@ -1220,6 +1220,7 @@ describe("non-agent host service authority", () => {
       db,
       order,
       blue,
+      sibling,
       target,
       load,
       text,
@@ -1342,6 +1343,7 @@ describe("non-agent host service authority", () => {
       db,
       order,
       blue,
+      sibling,
       target,
       load,
       text,
@@ -1376,6 +1378,21 @@ describe("non-agent host service authority", () => {
       });
     await expect(save(text + " invented")).rejects.toThrow(/exact quote/);
     await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
+    const [cup] = await db
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.shortcode, blue.productId));
+    const [existing] = await db
+      .insert(shipmentItem)
+      .values({
+        shipmentId: sibling.id,
+        productId: cup!.id,
+        expenseId: null,
+        quantity: null,
+      })
+      .returning({ id: shipmentItem.id });
+    await expect(save(text)).rejects.toThrow(/complete purchase line/);
+    await db.delete(shipmentItem).where(eq(shipmentItem.id, existing!.id));
     expect(await save(text)).toMatchObject({ status: "proposed" });
     const contents = async () =>
       (await load()).purchase?.shipments.find(
@@ -1520,6 +1537,41 @@ describe("non-agent host service authority", () => {
     180000,
   );
 
+  it.each(["not_expected", "receipt_only", "online_account", null] as const)(
+    "respects vendor evidence %s when reporting missing online order links",
+    async (orderEvidence) => {
+      const { party } = await services();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic ceramics",
+        orderEvidence,
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: seller.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+      });
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const { purchase } = z
+        .object({
+          purchase: z.object({ gaps: z.array(z.string()) }),
+        })
+        .parse(result.structuredContent);
+      expect(purchase.gaps.includes("missing_order_url")).toBe(
+        orderEvidence === "online_account",
+      );
+      expect(purchase.gaps.includes("missing_order_id")).toBe(
+        orderEvidence !== "not_expected",
+      );
+    },
+  );
+
   it("reads, corrects and replays Shop parcels through member MCP without touching siblings", async () => {
     const { party } = await services();
     const db = getDb(ctx.db);
@@ -1580,7 +1632,11 @@ describe("non-agent host service authority", () => {
           purchase: z.object({
             gaps: z.array(z.string()),
             shipments: z.array(
-              z.object({ shortcode: z.string(), items: z.array(z.unknown()) }),
+              z.object({
+                shortcode: z.string(),
+                items: z.array(z.unknown()),
+                itemConflict: z.boolean().optional(),
+              }),
             ),
           }),
         })
@@ -1630,11 +1686,20 @@ describe("non-agent host service authority", () => {
       .update(shipmentItem)
       .set({ quantity: 2 })
       .where(eq(shipmentItem.shipmentId, first.id));
+    const conflicting = await read();
+    expect(conflicting.gaps).toContain("shipment_item_integrity");
+    expect(
+      conflicting.shipments
+        .filter((s) => s.itemConflict)
+        .map((s) => s.shortcode),
+    ).toEqual([first.shortcode]);
     expect((await undo(first.shortcode)).isError).toBe(true);
     await db
       .update(shipmentItem)
       .set({ quantity: 1 })
       .where(eq(shipmentItem.shipmentId, first.id));
+    expect(await read()).toEqual(before);
+    expect(before.gaps).not.toContain("shipment_item_integrity");
     for (let i = 0; i < 2; i++)
       expect((await undo(first.shortcode)).isError).not.toBe(true);
     expect(await replay()).toBe(0);
@@ -1663,6 +1728,7 @@ describe("non-agent host service authority", () => {
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic account check",
+      orderEvidence: "online_account",
       website: "https://shop.example.com/orders",
     });
     const account = await insertWithShortcode(ctx.db, "vendorAccount", {
@@ -2037,6 +2103,10 @@ describe("non-agent host service authority", () => {
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
     const traversed = [...first.purchases, ...last.purchases];
+    for (const row of traversed) {
+      expect(row.gaps).toContain("missing_order_url");
+      expect(row.gaps).not.toContain("missing_order_id");
+    }
     expect(traversed.flatMap((row) => row.products)).toHaveLength(2);
     expect(traversed.flatMap((row) => row.products)).toEqual(
       expect.arrayContaining([

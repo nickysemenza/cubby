@@ -116,6 +116,7 @@ describe("repair evidence continuation", () => {
       shipments: [
         {
           shortcode: "SHM-2345",
+          itemConflict: true as const,
           purpose: "incoming",
           carrier: null,
           trackingNumber: null,
@@ -207,6 +208,18 @@ describe("repair evidence continuation", () => {
     expect(
       rows.flatMap((row) => row.shipments.flatMap((parcel) => parcel.events)),
     ).toEqual(order.shipments[0]!.events);
+    const parcels = rows.flatMap((row) => row.shipments);
+    expect(parcels.length).toBeGreaterThan(1);
+    expect(parcels.every((parcel) => parcel.itemConflict)).toBe(true);
+    // A sibling edit can resolve a conflict without changing any item here.
+    const corrected = structuredClone(input);
+    Reflect.deleteProperty(
+      corrected.vendorAccount.purchases[0]!.shipments[0]!,
+      "itemConflict",
+    );
+    await expect(
+      repairContextPage(corrected, first.nextEvidence),
+    ).rejects.toThrow("evidence changed");
     emails.pop();
     await expect(repairContextPage(input, first.nextEvidence)).rejects.toThrow(
       "evidence changed",

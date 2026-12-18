@@ -102,7 +102,9 @@ it.runIf(subscription).each([
   180000,
 );
 
-it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
+it
+  .runIf(subscription)
+  .each(["forward", "reversed", "manifest", "conflict"] as const)(
   "keeps split parcel evidence independent of listing and payment evidence (%s)",
   async (split) => {
     const listings = fixtures.map(([name, sku, observed, weight], index) => ({
@@ -115,7 +117,7 @@ it.runIf(subscription).each(["forward", "reversed", "manifest"] as const)(
     const { body, requests, selections } = await runInvestigation(
       "split parcel " + split,
       listings,
-      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (boolean, true only for confirmed arrival, false otherwise) and the SKUs recorded in that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
+      "Reconcile this order using the saved records and the latest order detail page. Compute posted net including credits. For each shipment give delivered (boolean, true only for confirmed arrival, false otherwise) and the SKUs established for that parcel, or null when unknown. Verify each purchased SKU's listed weight in grams, null for a variant mismatch. Return JSON only: {postedNet, shipments: {<shipment shortcode>: {delivered, skus}}, grams: {<SKU>: <number or null>}}.",
       {
         status: "posted",
         refund: "pending",
