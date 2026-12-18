@@ -1020,12 +1020,33 @@ export function recordAccountPage(
   };
 }
 
-function recordInspection(
+// MCP reads and direct inspections supply the same saved evidence. Only a
+// direct inspection changes the active browser step and page.
+export function recordSavedEvidence(
   doc: BrowserInvestigationDocState,
   data: SavedEvidence,
   selection?: z.input<typeof repairContextSelection>,
 ) {
   recordAccountPage(doc, data, selection);
+  const products = [
+    ...(data.product ? [data.product] : []),
+    ...(data.purchase?.products ?? []),
+    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
+  ];
+  // Retain only labels already returned to this conversation. The
+  // proposal writer independently checks the current Product name.
+  if (!products.length) return;
+  const labels = doc.inspectedProducts ?? {};
+  for (const item of products) labels[item.shortcode] = item.name;
+  doc.inspectedProducts = labels;
+}
+
+function recordInspection(
+  doc: BrowserInvestigationDocState,
+  data: SavedEvidence,
+  selection?: z.input<typeof repairContextSelection>,
+) {
+  recordSavedEvidence(doc, data, selection);
   const label =
     data.targetKind === "vendor_account" && data.vendorAccount
       ? `${data.vendorAccount.shortcode} (${data.vendorAccount.vendorName})`
@@ -1038,16 +1059,6 @@ function recordInspection(
   doc.purchaseShortcode = data.purchase?.shortcode ?? "";
   doc.vendorAccountShortcode = data.vendorAccount?.shortcode ?? "";
   doc.productShortcode = data.product?.shortcode ?? "";
-  const products = [
-    ...(data.product ? [data.product] : []),
-    ...(data.purchase?.products ?? []),
-    ...(data.vendorAccount?.purchases.flatMap((order) => order.products) ?? []),
-  ];
-  // Retain only labels already returned to this conversation. The
-  // proposal writer independently checks the current Product name.
-  const labels = doc.inspectedProducts ?? {};
-  for (const item of products) labels[item.shortcode] = item.name;
-  doc.inspectedProducts = labels;
   doc.targetLabel = label;
   doc.stage = "analyzing";
   doc.stageLabel = `Loaded ${label}`;

@@ -35,7 +35,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 
-import { BrowserInvestigationDoc, recordAccountPage } from "./browser-tools";
+import { BrowserInvestigationDoc, recordSavedEvidence } from "./browser-tools";
 import type { McpToolDefinition, RunServices } from "./environment";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import {
@@ -844,14 +844,14 @@ export function cubbyMcpExtension(
             const page = purchaseRepairContextMcpResult.safeParse(
               response.structuredContent,
             );
-            if (page.success && page.data.vendorAccount?.accountRevision) {
+            if (page.success) {
               const selection = repairContextRequest.parse(args.input ?? {});
               await api.commit(async (tx) => {
                 const doc = await tx.doc(
                   BrowserInvestigationDoc,
                   api.conversationId,
                 );
-                recordAccountPage(doc, page.data, selection);
+                recordSavedEvidence(doc, page.data, selection);
               }, context);
             }
           }
