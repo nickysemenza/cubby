@@ -189,6 +189,7 @@ tab links stay available for up to 24 hours for carrier checks and 30 minutes
 for order history checks, and only for that exact open page in the same Chrome
 session and active browser grant. Complete any verification, or if the tracking
 page loads normally, choose **Resume** for that carrier to restart checks.
+Resuming clears that verification shortcut and leaves the tab open.
 Restore Chrome site access if needed. Then choose **Retry parcel** in
 **Recent activity** for the selected failed check to retry just that parcel,
 even during quiet hours. The carrier must still be enabled. Automatic checks

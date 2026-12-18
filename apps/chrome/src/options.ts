@@ -58,7 +58,7 @@ import {
   type SessionState,
   verificationTabs,
   evidencePaused,
-  evidencePauseKey,
+  resumeCarrierChecks,
   consumeVerificationTab,
   orderEnrollments,
   type OrderEnrollment,
@@ -1435,9 +1435,7 @@ async function renderEvidenceControls(
               !(await hasHostPermission(origin))
             )
               return;
-            await chrome.storage.local.remove(
-              evidencePauseKey(currentGrantId, origin),
-            );
+            await resumeCarrierChecks(currentGrantId, origin);
             await render();
           })();
         },

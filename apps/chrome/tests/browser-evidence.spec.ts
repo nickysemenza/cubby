@@ -1434,6 +1434,7 @@ for (const interactive of [false, true]) {
           page.getByRole("button", { name: "Resume ups.com" }),
         ).toHaveCount(interactive ? 1 : 0);
         if (interactive) {
+          await expect(page.locator("#open-handoff button")).toBeVisible();
           // A pause on a different grant must not keep this toolbar alert alive.
           await page.evaluate(() =>
             chrome.storage.local.set({
@@ -1441,8 +1442,29 @@ for (const interactive of [false, true]) {
               "evidencePause:other:https://www.ups.com": true,
             }),
           );
+          // A separate account can use the same verification host.
+          await page.evaluate(async () => {
+            const { evidenceHandoff } =
+              await chrome.storage.session.get("evidenceHandoff");
+            if (!Array.isArray(evidenceHandoff))
+              throw new Error("Missing handoff");
+            await chrome.storage.session.set({
+              evidenceHandoff: [
+                ...evidenceHandoff,
+                { ...evidenceHandoff[0], scope: "another-account" },
+              ],
+            });
+          });
           await alert.getByRole("button", { name: "Resume ups.com" }).click();
           await expect(alert).toBeHidden();
+          await expect(page.locator("#open-handoff button")).toHaveCount(0);
+          expect(
+            await page.evaluate(
+              async () =>
+                (await chrome.storage.session.get("evidenceHandoff"))
+                  .evidenceHandoff,
+            ),
+          ).toEqual([expect.objectContaining({ scope: "another-account" })]);
           await expect
             .poll(() => page.evaluate(() => chrome.action.getBadgeText({})))
             .toBe("");

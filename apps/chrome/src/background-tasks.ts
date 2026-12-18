@@ -2581,6 +2581,7 @@ async function executeEvidenceClaim(
           ownedTab,
           tab.url,
           claim.target.kind === "carrier_tracking" ? "carrier" : "order",
+          paused ? scope : undefined,
         );
       }
     }
