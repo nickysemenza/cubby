@@ -1,4 +1,7 @@
-import { purchaseRepairContextMcpResult } from "@cubby/schemas/purchase-agent-services";
+import {
+  purchaseRepairContextMcpResult,
+  type repairContextSelection,
+} from "@cubby/schemas/purchase-agent-services";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -199,12 +202,15 @@ export async function investigateFixture(
   label: string,
   listings: Listings,
   prompt: string,
-  load: () => Promise<typeof purchaseRepairContextMcpResult._output>,
+  load: (
+    selection: typeof repairContextSelection._input,
+  ) => Promise<typeof purchaseRepairContextMcpResult._output>,
   orderPage?: string | { url: string; text: string },
   repair?: Pick<
     RunServices,
     "saveBrowserRepairProposal" | "applyBrowserRepairProposal"
   >,
+  expectedReads = 1,
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
     throw new Error("Local synthetic subscription only");
@@ -246,17 +252,19 @@ export async function investigateFixture(
     }))
       models.setProvider(provider);
     const registry = createRegistry();
-    let reads = 0;
-    const snapshotRead = async () => {
-      reads++;
-      return load();
+    const reads: Array<typeof repairContextSelection._input> = [];
+    const snapshotRead = async (
+      selection: typeof repairContextSelection._input = {},
+    ) => {
+      reads.push(selection);
+      return load(selection);
     };
     const browser = browserRepairExtension({
       initialInspection: preload
         ? initialInspectionHook({
             root: (ctx) => pi.root(ctx),
             generation: () => "fixture",
-            read: snapshotRead,
+            read: () => snapshotRead(),
           })
         : undefined,
       services: () =>
@@ -321,7 +329,7 @@ export async function investigateFixture(
           },
         }),
       generationFor: async () => "fixture",
-      loadContext: snapshotRead,
+      loadContext: (_api, _context, selection) => snapshotRead(selection),
     });
     registry.install({
       ...browser,
@@ -366,7 +374,8 @@ export async function investigateFixture(
         JSON.stringify({
           kind: "browser-investigation",
           fixture: label,
-          reads,
+          reads: reads.length,
+          ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,
           completed: replay.completed(),
           selections: replay.selections(),
@@ -379,7 +388,10 @@ export async function investigateFixture(
       );
       if (settled.status !== "done" || settled.type !== "input")
         throw new Error("Investigation did not finish");
-      if (reads !== 1) throw new Error("Expected exactly one context read");
+      if (reads.length !== expectedReads)
+        throw new Error(
+          `Expected ${expectedReads} context reads, got ${reads.length}`,
+        );
       if (repair)
         return {
           body: "",

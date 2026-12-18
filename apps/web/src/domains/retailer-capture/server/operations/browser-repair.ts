@@ -185,6 +185,7 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
+import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
@@ -665,7 +666,7 @@ async function repairOrderPages(
   account?: { vendorId: VendorId; vendorAccountId: VendorAccountId },
 ) {
   const byPurchase = new Map<PurchaseId, string>();
-  const urls = new Set<string>();
+  const destinations: { purchaseId: PurchaseId; url: string }[] = [];
   if (ids.length) {
     const rows = await repositoryQueries(db)
       .select({
@@ -699,10 +700,10 @@ async function repairOrderPages(
       const url = parseVerifiedBrowserUrl(row.detailUrl)?.toString();
       if (!url) continue;
       if (!byPurchase.has(row.purchaseId)) byPurchase.set(row.purchaseId, url);
-      urls.add(url);
+      if (account) destinations.push({ purchaseId: row.purchaseId, url });
     }
   }
-  return { byPurchase, savedOrderUrls: [...urls] };
+  return { byPurchase, destinations };
 }
 
 // A Vendor resolves to the same account Run as an explicit account start.
@@ -1488,15 +1489,7 @@ async function loadVendorAccountContextPurchases(
     .where(and(scope, after))
     .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
     .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
-  const remainingPurchases = (rows[0]?.remaining ?? 0) - rows.length;
-  return {
-    rows,
-    remainingPurchases,
-    nextAfterPurchase:
-      remainingPurchases > 0
-        ? rows[ACCOUNT_CONTEXT_PAGE_SIZE - 1]!.shortcode
-        : null,
-  };
+  return rows;
 }
 
 async function loadAccountRepairContextBranch(
@@ -1533,28 +1526,16 @@ async function loadAccountRepairContextBranch(
       input.reconciliation,
     ),
   ]);
-  const purchaseRows = accountPage.rows;
-  const purchaseIds = purchaseRows.map((p) => p.id);
-  const [
-    { byPurchase: locatorByPurchase, savedOrderUrls },
-    items,
-    financialAggregates,
-  ] = await Promise.all([
-    repairOrderPages(db, member, purchaseIds, { vendorId, vendorAccountId }),
-    repairPurchaseEvidence(db, member, purchaseIds),
-    loadPurchaseFinancialAggregates(db, purchaseIds, {
-      tenderOwner: member.ledgerPartyId,
-    }),
-  ]);
-
-  const catalogCandidates = await loadRelevantCatalogCandidates(
-    db,
-    items.unlinkedTitles,
-  );
+  const { byPurchase: locatorByPurchase, destinations } =
+    await repairOrderPages(
+      db,
+      member,
+      accountPage.map((row) => row.id),
+      { vendorId, vendorAccountId },
+    );
   const vendorWebsite =
     parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
-  const purchases = purchaseRows.map((row) => {
-    const lines = items.forPurchase(row.id);
+  const headers = accountPage.map((row) => {
     const locatorUrl = locatorByPurchase.get(row.id) ?? null;
     const statedTotal =
       row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
@@ -1572,10 +1553,36 @@ async function loadAccountRepairContextBranch(
       currency: row.sourceCurrency ?? "USD",
       notes: row.notes ?? null,
       locatorDetailUrl: locatorUrl,
+    };
+  });
+  const index = accountIndex(headers, accountPage[0]?.remaining ?? 0);
+  const purchaseIds = index.purchases.map((row) => row.id);
+  const included = new Set(purchaseIds);
+  const savedOrderUrls = [
+    ...new Set(
+      destinations
+        .filter((row) => included.has(row.purchaseId))
+        .map((row) => row.url),
+    ),
+  ];
+  const [items, financialAggregates] = await Promise.all([
+    repairPurchaseEvidence(db, member, purchaseIds),
+    loadPurchaseFinancialAggregates(db, purchaseIds, {
+      tenderOwner: member.ledgerPartyId,
+    }),
+  ]);
+  const catalogCandidates = await loadRelevantCatalogCandidates(
+    db,
+    items.unlinkedTitles,
+  );
+  const purchases = index.purchases.map((row) => {
+    const lines = items.forPurchase(row.id);
+    return {
+      ...row,
       gaps: computePurchaseGaps({
         orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: row.orderId ?? null,
-        orderUrl: locatorUrl,
+        orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
@@ -1598,15 +1605,9 @@ async function loadAccountRepairContextBranch(
       vendorName: vendorRow?.name ?? input.vendorName,
       vendorWebsite,
       savedOrderUrls,
-      knownOrderIds: [
-        ...new Set(
-          purchaseRows.flatMap((row) =>
-            row.orderId?.trim() ? [row.orderId.trim()] : [],
-          ),
-        ),
-      ],
-      nextAfterPurchase: accountPage.nextAfterPurchase,
-      remainingPurchases: accountPage.remainingPurchases,
+      knownOrderIds: index.knownOrderIds,
+      nextAfterPurchase: index.nextAfterPurchase,
+      remainingPurchases: index.remainingPurchases,
       ...(input.focusOrderIds?.length
         ? { focusOrderIds: input.focusOrderIds }
         : {}),

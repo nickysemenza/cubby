@@ -1723,6 +1723,105 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
+  it("keeps each order's alternate destinations on its own account page", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic paper supplier",
+      website: "https://paper.example",
+      orderEvidence: "online_account",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const urls = new Map<string, string[]>();
+    for (let i = 0; i < 7; i++) {
+      const row = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-10-03",
+        orderId: "PAPER-" + i,
+        notes: "茶".repeat(2600),
+      });
+      const pages = ["detail", "receipt"].map(
+        (name) => vendor.website + "/" + name + "/" + i,
+      );
+      urls.set(row.shortcode, pages);
+      await getDb(ctx.db)
+        .insert(browserOrderLocator)
+        .values(
+          pages.map((detailUrl, j) => ({
+            ledgerPartyId: party.id,
+            vendorId: vendor.id,
+            purchaseId: row.id,
+            orderKey: "page:" + i + "-" + j,
+            detailUrl,
+            verifiedAt: new Date(0),
+            updatedAt: new Date(1000 - j),
+          })),
+        );
+    }
+    const invoke = memberClient();
+    const start = await withCfEnv(
+      {
+        ...env,
+        BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+          send: vi.fn(async () => {}),
+        }),
+      },
+      () =>
+        invoke("run", {
+          action: "start_repair",
+          input: { vendorAccountShortcode: account.shortcode, mode: "repair" },
+        }),
+    );
+    const { runId } = z
+      .object({ runId: z.string() })
+      .parse(start.structuredContent);
+    const result = z.object({
+      vendorAccount: z.object({
+        purchases: z.array(
+          z.object({
+            shortcode: z.string(),
+            locatorDetailUrl: z.string(),
+            orderId: z.string(),
+          }),
+        ),
+        savedOrderUrls: z.array(z.string()),
+        knownOrderIds: z.array(z.string()),
+        nextAfterPurchase: z.string().nullable(),
+        remainingPurchases: z.number(),
+      }),
+    });
+    const seen = new Set<string>();
+    let afterPurchase: string | undefined;
+    for (let page = 0; page < urls.size; page++) {
+      const read = await invoke("run_read", {
+        action: "repair_context",
+        input: afterPurchase ? { runId, afterPurchase } : { runId },
+      });
+      const index = result.parse(read.structuredContent).vendorAccount;
+      expect(index.purchases.length).toBeLessThan(urls.size);
+      expect(index.savedOrderUrls.toSorted()).toEqual(
+        index.purchases.flatMap((row) => urls.get(row.shortcode)!).toSorted(),
+      );
+      expect(index.knownOrderIds).toEqual(
+        index.purchases.map((row) => row.orderId),
+      );
+      for (const row of index.purchases) {
+        expect(row.locatorDetailUrl).toBe(urls.get(row.shortcode)![0]);
+        expect(seen.has(row.shortcode)).toBe(false);
+        seen.add(row.shortcode);
+      }
+      expect(index.remainingPurchases).toBe(urls.size - seen.size);
+      if (!index.nextAfterPurchase) break;
+      expect(index.nextAfterPurchase).toBe(index.purchases.at(-1)?.shortcode);
+      afterPurchase = index.nextAfterPurchase;
+    }
+    expect(seen).toEqual(new Set(urls.keys()));
+  });
+
   it("drops account context when a repair target changes owners", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

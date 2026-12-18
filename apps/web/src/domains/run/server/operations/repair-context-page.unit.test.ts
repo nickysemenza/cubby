@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { accountIndex } from "~/domains/retailer-capture/server/policy/repair-account-index";
+
 import { repairContextPage } from "./repair-context-page";
 
 describe("repair evidence continuation", () => {
@@ -168,16 +170,7 @@ describe("repair evidence continuation", () => {
       shipments: [],
       products: [],
     }));
-    const large = await repairContextPage({
-      ...input,
-      vendorAccount: {
-        ...input.vendorAccount,
-        purchases: many,
-        remainingPurchases: 3,
-        knownOrderIds: many.map((row) => row.orderId),
-      },
-    });
-    const index = large.vendorAccount!;
+    const index = accountIndex(many, 28);
     expect(index.purchases.length).toBeGreaterThan(0);
     expect(index.purchases.length).toBeLessThan(many.length);
     expect(index.remainingPurchases).toBe(28 - index.purchases.length);
