@@ -89,7 +89,6 @@ import {
   countRetainedMailAttachments,
   hasUnrecognisedTracking,
   readEmailMailKeys,
-  readEmailStructuredSignals,
   readMailProductCandidates,
   type MailKeys,
   type MailProductEvidence,
@@ -814,7 +813,7 @@ export async function settleClassifiedMailLink(
     receivedAt: mail.receivedAt,
     links: content.links.map((link) => link.href),
     keys,
-    signals: await readEmailStructuredSignals(db, mail),
+    signals: keys.structuredSignals,
     senderVendorId: proof.vendor.id,
     candidates,
     actor: found.actor,
@@ -839,7 +838,7 @@ export async function settleDiscoveredMailFastPath(
   const { email, mail, content, text, ref, actor } = found;
   const keys = await readEmailMailKeys(db, mail);
   if (new Set(keys.orderKeys).size > 1) return false;
-  const signals = await readEmailStructuredSignals(db, mail);
+  const signals = keys.structuredSignals;
   // New line items belong to an import, never to a rule.
   if (
     signals.orders.some(
@@ -939,27 +938,29 @@ async function settleByRule(
   const proof = await senderProofVendor(db, mail.sender);
   const keys = await readEmailMailKeys(db, mail);
   // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
-  const candidates = proof
-    ? await readKeyedOrderTargets(db, {
-        ledgerPartyId: mail.ledgerPartyId,
-        vendorId: proof.vendor.id,
-        orderKeys: keys.orderKeys,
-      })
-    : [];
-  const existingOrders = proof
-    ? await readOrderReviewCandidates(
-        db,
-        {
+  const [candidates, existingOrders] = await Promise.all([
+    proof
+      ? readKeyedOrderTargets(db, {
           ledgerPartyId: mail.ledgerPartyId,
           vendorId: proof.vendor.id,
-          mailboxId: mail.mailboxId,
-          messageId: mail.messageId,
-          threadId: mail.threadId,
-          receivedAt: mail.receivedAt,
-        },
-        { limit: ORDER_REVIEW_CANDIDATES_MAX },
-      )
-    : [];
+          orderKeys: keys.orderKeys,
+        })
+      : [],
+    proof
+      ? readOrderReviewCandidates(
+          db,
+          {
+            ledgerPartyId: mail.ledgerPartyId,
+            vendorId: proof.vendor.id,
+            mailboxId: mail.mailboxId,
+            messageId: mail.messageId,
+            threadId: mail.threadId,
+            receivedAt: mail.receivedAt,
+          },
+          { limit: ORDER_REVIEW_CANDIDATES_MAX },
+        )
+      : [],
+  ]);
   const [newest] = (
     await readMailImportOutcomes(
       db,
@@ -1025,28 +1026,30 @@ async function settleByRule(
       ),
     ...existingOrders.map((candidate) => [candidate.basis, candidate.id]),
   ]);
-  const knownForCoordinator = async (): Promise<KnownForEmail> => ({
-    ...known,
-    // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
-    ...(await readMailClaimContext(db, {
-      mailboxId: mail.mailboxId,
-      emailId: source.email.id,
-      ledgerPartyId: mail.ledgerPartyId,
-      threadId: mail.threadId,
-      sender: mail.sender,
-      receivedAt: mail.receivedAt,
-      orderKeys: keys.orderKeys,
-      trackingNumbers: keys.trackingKeys.map((key) => key.number),
-      vendorId: proof?.vendor.id ?? null,
-      purchaseIds,
-    })),
-    products: await readMailProductCandidates(db, {
-      ledgerPartyId: mail.ledgerPartyId,
-      vendorId: proof?.vendor.id ?? null,
-      purchaseIds,
-      links: content.links,
-    }),
-  });
+  const knownForCoordinator = async (): Promise<KnownForEmail> => {
+    const [context, products] = await Promise.all([
+      // Sibling notices, ShopOrders and Shipments a lifecycle link starts from.
+      readMailClaimContext(db, {
+        mailboxId: mail.mailboxId,
+        emailId: source.email.id,
+        ledgerPartyId: mail.ledgerPartyId,
+        threadId: mail.threadId,
+        sender: mail.sender,
+        receivedAt: mail.receivedAt,
+        orderKeys: keys.orderKeys,
+        trackingNumbers: keys.trackingKeys.map((key) => key.number),
+        vendorId: proof?.vendor.id ?? null,
+        purchaseIds,
+      }),
+      readMailProductCandidates(db, {
+        ledgerPartyId: mail.ledgerPartyId,
+        vendorId: proof?.vendor.id ?? null,
+        purchaseIds,
+        links: content.links,
+      }),
+    ]);
+    return { ...known, ...context, products };
+  };
   // A later page or omitted evidence may reverse an apparent lifecycle notice.
   // The coordinator can page the read; a deterministic link cannot assume it.
   // An Email printing more than one recognised order is the coordinator's
@@ -1116,7 +1119,7 @@ async function settleByRule(
         receivedAt: mail.receivedAt,
         links: content.links.map((link) => link.href),
         keys,
-        signals: await readEmailStructuredSignals(db, mail),
+        signals: keys.structuredSignals,
         senderVendorId: proof?.vendor.id ?? null,
         candidates,
         actor,
@@ -1272,13 +1275,15 @@ export async function claimMailImportWork(db: Database, runId: string) {
         acceptedSources: ruled.attemptContext,
       }),
     );
-    const recovery = await readMailAttemptRecovery(db, {
-      ledgerPartyId: email.ledgerPartyId,
-      orderMailId: source.orderMailId,
-      runId: id,
-      source: { ...ref, checksum: email.checksum, evidenceVersion },
-    });
-    const original = await claimedRead(db, ref, actor);
+    const [recovery, original] = await Promise.all([
+      readMailAttemptRecovery(db, {
+        ledgerPartyId: email.ledgerPartyId,
+        orderMailId: source.orderMailId,
+        runId: id,
+        source: { ...ref, checksum: email.checksum, evidenceVersion },
+      }),
+      claimedRead(db, ref, actor),
+    ]);
     const known = ruled.known;
     // Stored on this claim only. Replaying an older claim cannot gain proof.
     const offerCitation =

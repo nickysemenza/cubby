@@ -201,6 +201,10 @@ describe("subscription replay transport", () => {
 
   it.each([
     [{ name: "unlisted", input: args }, "outside the request"],
+    [
+      { name: lookup.name, input: "{missing" },
+      "invalid JSON in function arguments",
+    ],
     [{ name: lookup.name, input: "[]" }, "must be an object"],
   ])("refuses to emit invalid tool call %j", async (call, message) => {
     await expect(

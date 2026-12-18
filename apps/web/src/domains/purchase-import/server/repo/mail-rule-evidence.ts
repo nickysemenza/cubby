@@ -405,30 +405,14 @@ export function retainedTrackingLinks(
 }
 
 /**
- * The Email's stored keys for this retained checksum. Missing or stale keys
+ * The Email's keys and structured signals for this retained checksum. Missing or stale keys
  * (Emails retained before keys existed, or changed since) are computed and
  * stored here, so existing Emails backfill as they are claimed or rechecked.
  */
-export async function readEmailMailKeys(
-  db: Database,
-  mail: KeyedMail,
-): Promise<MailKeys> {
-  const keys = (await readEmailMailKeysForMails(db, [mail])).get(mail.id);
-  if (!keys) throw new Error("Mail keys were not read");
-  return keys;
-}
-
-/**
- * The Email's stored structured signals for this retained checksum, computed
- * and stored with its mail keys when missing or stale.
- */
-export async function readEmailStructuredSignals(
-  db: Database,
-  mail: KeyedMail,
-): Promise<EmailStructuredSignals> {
+export async function readEmailMailKeys(db: Database, mail: KeyedMail) {
   const evidence = (await readMailEvidenceForMails(db, [mail])).get(mail.id);
-  if (!evidence) throw new Error("Mail structured signals were not read");
-  return evidence.structuredSignals;
+  if (!evidence) throw new Error("Mail evidence was not read");
+  return evidence;
 }
 
 const MAIL_KEYS_REFRESH_PAGE = 50;
@@ -512,7 +496,7 @@ export async function refreshStaleMailKeysPage(
   };
 }
 
-/** `readEmailMailKeys` for a page of originals in one stored-key read. */
+/** Read just the order and tracking keys for a page of originals. */
 export async function readEmailMailKeysForMails(
   db: Database,
   mails: readonly KeyedMail[],

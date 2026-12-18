@@ -6,7 +6,7 @@ Start with a UTC interval, deployment version and affected Run. Keep the investi
 
 Open **Cloudflare traces** in the Run transcript. **Open timeline** uses the full Agent trace ID. A conversation can have several Agent traces. The conversation ID matches Cloudflare’s `gen_ai.conversation.id`. Pi’s local conversation number is meaningful only inside that coordinator.
 
-Use the sampled Workers IDs first when looking for a waterfall. A wake can start another trace, and the active request can change while Pi waits on a model. For older Runs, search Workers logs by the conversation ID in the Run’s time window and group matching records by `$metadata.traceId`. Check the recorded Run ID before attributing any events. Overlapping timestamps alone do not connect a separate summary or extraction to the Run.
+Search Workers logs by trace ID. [Cloudflare selects requests for tracing](https://developers.cloudflare.com/workers/observability/traces/custom-spans/) without exposing that decision to the Worker. A logged ID may have no waterfall. A wake can start another trace, and the active request can change while Pi waits on a model. For a fuller list, search Workers logs by the conversation ID in the Run’s time window and group matching records by `$metadata.traceId`. Check the recorded Run ID before attributing any events. Overlapping timestamps alone do not connect a separate summary or extraction to the Run.
 
 The transcript reads retained Pi trace references and Worker IDs recorded during execution. It does not query Cloudflare or extend trace retention. An ID can outlive the corresponding timeline.
 

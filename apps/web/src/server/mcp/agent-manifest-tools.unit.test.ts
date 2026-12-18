@@ -48,6 +48,27 @@ describe("household action catalog", () => {
       member.tools.map(entry),
     );
   });
+  it("offers the unresolved Email write on the scoped writer without needing describe", () => {
+    const catalog = purchaseAgentToolCatalog("mail_import");
+    const writer = catalog.find((tool) => tool.name === "purchase_import");
+    const reader = catalog.find((tool) => tool.name === "purchase_import_read");
+    expect(writer?.description).toContain(
+      "mcp__cubby__purchase_import, action mail_resolve",
+    );
+    expect(writer?.description).toContain(
+      "{mailboxId, messageId, checksum, disposition}",
+    );
+    expect(writer?.description).toContain("identity_ambiguity");
+    expect(writer?.description).toContain("waitingOn");
+    expect(writer?.description).not.toMatch(
+      /source_held|transient_failure|member_decision|attempt_limit/,
+    );
+    expect(reader?.inputSchema).toMatchObject({
+      properties: {
+        action: { enum: expect.not.arrayContaining(["mail_resolve"]) },
+      },
+    });
+  });
   it("scopes a Run's catalog to the writers its purpose can reach and every local read", () => {
     const bindingByName = new Map(Object.entries(MCP_TOOL_BINDINGS));
     const names = (purpose: "mail_import" | "photo_inventory") =>

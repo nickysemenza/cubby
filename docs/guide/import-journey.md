@@ -209,6 +209,9 @@ household records or paid inference. It cannot tell you which tool a
 model would choose after a prompt edit. To exercise model choice, run
 `pnpm --dir apps/web test:pi-mail:subscription -t "replays case 2"`.
 This uses a signed-in ChatGPT subscription through Codex for each turn.
+The subscription test offers Code Mode according to the Mail manifest.
+Set `MAIL_REPLAY_READ_CODE=0` to measure the same task without it. Compare
+the selected tools and actions in the report to see what Pi actually used.
 Append `-t "hosted receipt"` to test a seller named by a payment platform.
 When neither the sender nor the Run establishes the seller, Pi should
 retain the identity gap in one turn, without public research or an import attempt.

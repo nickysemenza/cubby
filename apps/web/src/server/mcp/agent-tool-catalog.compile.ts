@@ -1,3 +1,4 @@
+import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import {
   type AgentImportRunPurpose,
   PURCHASE_REPAIR_READ_TOOL,
@@ -49,6 +50,18 @@ const writers = {
   CubbyMcpMutationAction[]
 >;
 
+// Give the model the common write shape where it chooses a tool. Fetching
+// the full disposition union costs a model turn and includes member-only paths.
+const mailResolution = [
+  "Write the current Email outcome with mcp__cubby__purchase_import, action mail_resolve. Its input is {mailboxId, messageId, checksum, disposition}. Copy the IDs and checksum from the claim. Cubby supplies _runExecution.",
+  "When the available evidence cannot resolve the Email, use disposition {kind:'unresolved', category, reason}. Name the specific gap. Categories: " +
+    mailImportGapCategory
+      .extract(["missing_evidence", "invalid_extraction", "identity_ambiguity"])
+      .options.join(", ") +
+    ".",
+  "For missing_evidence include waitingOn unless the Email identifies one order. For settlement conflicts, questions, explicit wait targets or more complex dispositions describe mail_resolve here. purchase_import_read only reads evidence.",
+].join(" ");
+
 function delegatedTools(
   purpose: keyof typeof writers,
   tools: readonly AgentCatalogTool[],
@@ -85,13 +98,15 @@ function delegatedTools(
       {
         [name]: {
           description:
-            name === "shipments"
-              ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
-              : name === "run"
-                ? "Only cancel is available through lifecycle on the current Run."
-                : "Cubby " +
-                  name +
-                  " for the current Run. Only the offered records are in scope.",
+            name === "purchase_import" && purpose === "mail_import"
+              ? mailResolution
+              : name === "shipments"
+                ? "Use purchase_import.mail_resolve with disposition.shipments to settle this Email and its packages together. Each package needs printed tracking or a proved open Shipment from known.shipments via order. If neither exists, preserve the gap without inventing a package."
+                : name === "run"
+                  ? "Only cancel is available through lifecycle on the current Run."
+                  : "Cubby " +
+                    name +
+                    " for the current Run. Only the offered records are in scope.",
         },
       },
     );

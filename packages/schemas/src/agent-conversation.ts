@@ -114,7 +114,6 @@ export const agentConversationSchema = z.object({
         z.object({
           traceId: z.string().regex(/^[0-9a-f]{32}$/u),
           stage: z.enum(["coordinator", "dispatch"]),
-          sampled: z.boolean(),
         }),
       ),
     })

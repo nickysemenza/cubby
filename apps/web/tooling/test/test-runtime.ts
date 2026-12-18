@@ -1,6 +1,6 @@
 import { readBuildOutput } from "@cloudflare/build-output-utils";
 import { convertToWranglerConfig, type ModuleType } from "@cloudflare/config";
-import { readdirSync } from "node:fs";
+import { esmGlobs } from "./module-globs.ts";
 import path from "node:path";
 import type { Unstable_RawConfig } from "wrangler";
 
@@ -68,27 +68,8 @@ export async function builtWorkerTestConfig(root: string) {
     const type = moduleRuleTypes[module.type];
     rules.find((rule) => rule.type === type)?.globs.push(name);
   }
-  // Wrangler recompiles every rule glob for every discovered file. Collapse
-  // the JS roster only when the wildcard admits exactly the manifest's ESM
-  // modules; mixed types or stray files retain exact per-module rules.
   const esmRule = rules.find((rule) => rule.type === "ESModule")!;
-  const jsModules = new Set(
-    esmRule.globs.filter((name) => name.endsWith(".js")),
-  );
-  if (jsModules.size > 1) {
-    const jsFiles = readdirSync(built.bundleDir, {
-      recursive: true,
-      encoding: "utf8",
-    }).filter((name) => name.endsWith(".js"));
-    if (
-      jsFiles.length === jsModules.size &&
-      jsFiles.every((name) => jsModules.has(name))
-    )
-      esmRule.globs = [
-        ...esmRule.globs.filter((name) => !jsModules.has(name)),
-        "**/*.js",
-      ];
-  }
+  esmRule.globs = esmGlobs(built.bundleDir, esmRule.globs);
   return {
     ...config,
     compatibility_date: worker.compatibilityDate,
