@@ -1,4 +1,5 @@
 import type { FinanceAnomalies as Anomalies } from "@cubby/schemas/observability";
+import { plotSparklinesInputSchema } from "@cubby/schemas/plot";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
@@ -23,7 +24,11 @@ afterEach(() => {
   restore = undefined;
 });
 
-const sparkReads: Array<{ dimension: string; ids: string[] }> = [];
+const sparkReads: Array<{
+  dimension: string;
+  ids: string[];
+  categoryMode?: "exact";
+}> = [];
 
 function serve(data: Anomalies) {
   harness = createBrowserTestHarness();
@@ -32,8 +37,9 @@ function serve(data: Anomalies) {
     if (operation === "observability.financeAnomalies")
       return { ok: true, data };
     if (operation === "plot.sparklines") {
-      const read = input as { dimension: string; ids: string[] };
-      sparkReads.push({ dimension: read.dimension, ids: read.ids });
+      const { dimension, ids, categoryMode } =
+        plotSparklinesInputSchema.parse(input);
+      sparkReads.push({ dimension, ids, categoryMode });
       return {
         ok: true,
         data: {
@@ -56,7 +62,7 @@ function serve(data: Anomalies) {
           ],
           unit: "currency_cents",
           seriesById: Object.fromEntries(
-            read.ids.map((id) => [
+            ids.map((id) => [
               id,
               {
                 values: [100, 300],
@@ -142,7 +148,11 @@ describe("Finance anomalies", () => {
     // One batched trend read per dimension, never one per row.
     expect(sparkReads).toEqual(
       expect.arrayContaining([
-        { dimension: "spendingCategory", ids: ["SPC-7M4K"] },
+        {
+          dimension: "spendingCategory",
+          ids: ["SPC-7M4K"],
+          categoryMode: "exact",
+        },
         { dimension: "vendor", ids: ["VEN-4K7M"] },
       ]),
     );

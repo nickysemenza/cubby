@@ -117,6 +117,7 @@ function AnomalyGroups({ data }: { data: Anomalies }) {
   const categorySparks = useSparklines({
     metric: "expense.spending_net",
     dimension: "spendingCategory",
+    categoryMode: "exact",
     ids: data.categorySpikes.map((spike) => spike.categoryShortcode),
     ...window,
   }).data;

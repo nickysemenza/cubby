@@ -504,6 +504,7 @@ export function SpendingWorkbench({
     dateFrom: displayedDateFrom,
     dateTo: displayedDateTo,
     granularity,
+    filters: categoryFilters,
     enabled: activeTab === "categories",
   });
   const heroPeriods = useMemo(
@@ -717,7 +718,11 @@ export function SpendingWorkbench({
                   <DailySpendCalendar
                     data={dailyQuery.data}
                     onSelectDay={(date) =>
-                      openLedger({ dateFrom: date, dateTo: date })
+                      openLedger({
+                        dateFrom: date,
+                        dateTo: date,
+                        future: "false",
+                      })
                     }
                   />
                 ) : null}

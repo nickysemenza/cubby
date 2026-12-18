@@ -232,6 +232,8 @@ export const plotSparklinesInputSchema = z
       "purpose",
       "project",
     ]),
+    /** Match the directly recorded category and net spend used by Finance anomalies. */
+    categoryMode: z.literal("exact").optional(),
     ids: z.array(z.string().min(1)).min(1).max(100),
     dateFrom: plainDateSchema,
     dateTo: plainDateSchema,
@@ -246,6 +248,19 @@ export const plotSparklinesInputSchema = z
         code: "custom",
         path: ["dimension"],
         message: "Dimension is unavailable for this metric.",
+      });
+    }
+    if (
+      input.categoryMode === "exact" &&
+      (input.metric !== "expense.spending_net" ||
+        input.dimension !== "spendingCategory" ||
+        Object.values(input.filters ?? {}).some((value) => value !== undefined))
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["categoryMode"],
+        message:
+          "Exact categories require unfiltered net spend by spending category.",
       });
     }
   });

@@ -18,7 +18,10 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 
 import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
 import { readEntitySparklineBuckets } from "./sources/entity-measures";
-import { readExpenseSparklineBuckets } from "./sources/expense";
+import {
+  readExactCategorySparklineBuckets,
+  readExpenseSparklineBuckets,
+} from "./sources/expense";
 import { bucketKeyForDate, buildTimeSpine } from "./spine";
 import { round2, type PlotSourceContext } from "./types";
 
@@ -173,9 +176,11 @@ export async function executePlotSparklines(
     ]),
   );
   const read =
-    descriptor.source === "expense"
-      ? readExpenseSparklineBuckets
-      : readEntitySparklineBuckets;
+    input.categoryMode === "exact"
+      ? readExactCategorySparklineBuckets
+      : descriptor.source === "expense"
+        ? readExpenseSparklineBuckets
+        : readEntitySparklineBuckets;
   const rows = keys.length ? await read(ctx, keys) : [];
   for (const { key, day, value } of rows) {
     const points = values.get(key);

@@ -23,6 +23,7 @@ const MAX_IDS = 100;
 export function useSparklines({
   metric,
   dimension,
+  categoryMode,
   ids,
   dateFrom,
   dateTo,
@@ -32,6 +33,7 @@ export function useSparklines({
 }: {
   metric: PlotSparklinesInput["metric"];
   dimension: PlotSparklinesInput["dimension"];
+  categoryMode?: PlotSparklinesInput["categoryMode"];
   ids: readonly (string | null | undefined)[];
   dateFrom: string;
   dateTo: string;
@@ -50,6 +52,7 @@ export function useSparklines({
     ...plot.sparklines.queryOptions({
       metric,
       dimension,
+      categoryMode,
       ids: sorted.length > 0 ? sorted : ["-"],
       dateFrom,
       dateTo,

@@ -2,6 +2,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { readRunHealthRows } from "~/domains/run/server/repo/run-health";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
@@ -200,6 +201,70 @@ describe("batched plot reads", () => {
       total: 0,
       min: 0,
     });
+  });
+
+  it("batches exact category trends over the same spend as category spikes", async () => {
+    const parent = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Example parent",
+    });
+    const child = await insertFieldsFixture(ctx.db, "spendingCategory", {
+      name: "Example child",
+      parentId: parent.id,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Example vendor",
+    });
+    const charge = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      spendingCategoryId: parent.id,
+      date: "2026-04-06",
+    });
+    for (const values of [
+      { date: "2026-04-06", cost: 3000n },
+      { date: "2026-05-06", cost: 8000n },
+      { date: "2026-05-06", cost: -1000n },
+      { date: "2026-05-06", cost: 9000n, spendingCategoryId: child.id },
+      { date: "2026-05-06", cost: 500n, future: true },
+      { date: "2026-05-06", cost: 500n, deletedAt: new Date() },
+      {
+        date: null,
+        cost: 0n,
+        spendingCategoryId: child.id,
+      },
+    ]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic line",
+        lineKind: "principal",
+        costType: "materials",
+        purchaseId: charge.id,
+        ...values,
+      });
+    }
+    const actor = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const { seriesById } = await executePlotSparklines(actor, {
+      ...dates,
+      metric: "expense.spending_net",
+      dimension: "spendingCategory",
+      categoryMode: "exact",
+      ids: [parent.shortcode, child.id],
+    });
+    expect(seriesById[parent.shortcode]?.values).toEqual([3000, 7000]);
+    expect(seriesById[child.id]?.values).toEqual([0, 9000]);
+
+    const report = await readFinanceAnomalies(
+      ctx.db,
+      new Date("2026-05-31T19:00:00Z"),
+    );
+    expect(report.categorySpikes).toMatchObject([
+      {
+        categoryShortcode: parent.shortcode,
+        current30dCents: seriesById[parent.shortcode]!.latest,
+        trailingAvgCents: 1000,
+      },
+    ]);
   });
 
   it("uses a fixed SQL budget for five and fifty distinct visible vendors", async () => {

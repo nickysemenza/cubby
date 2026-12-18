@@ -564,6 +564,38 @@ export async function readExpenseSparklineBuckets(
   );
 }
 
+export async function readExactCategorySparklineBuckets(
+  ctx: PlotSourceContext,
+  keys: readonly string[],
+) {
+  // Match the category-spike population in the Finance anomalies report.
+  const category = sql`coalesce(${expense.spendingCategoryId}, ${purchase.spendingCategoryId})`;
+  const day = sql`coalesce(${expense.date}, ${purchase.date})`;
+  return getDb(ctx.operationContext.db)
+    .select({
+      key: spendingCategory.shortcode,
+      day: sql<string>`date_trunc(${ctx.granularity}::text, ${day}::timestamp)::date::text`,
+      value: sql<number>`sum(${expense.cost})`.mapWith(Number),
+    })
+    .from(expense)
+    .leftJoin(
+      purchase,
+      and(eq(expense.purchaseId, purchase.id), notDeleted(purchase)),
+    )
+    .innerJoin(spendingCategory, sql`${spendingCategory.id} = ${category}`)
+    .where(
+      and(
+        notDeleted(expense),
+        notDeleted(spendingCategory),
+        actualExpense(),
+        sql`${day} between ${ctx.dateFrom}::date and ${ctx.dateTo}::date`,
+        sql`${spendingCategory.shortcode} = ANY(${textArrayParam(keys)})`,
+      ),
+    )
+    .groupBy(sql`1, 2`)
+    .having(sql`count(${expense.cost}) > 0`);
+}
+
 async function queryPeriodExpenseData(
   db: Database,
   ctx: PlotSourceContext,
