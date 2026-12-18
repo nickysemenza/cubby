@@ -31,9 +31,10 @@ describe("sparkLineOption", () => {
     });
     expect(byId(option, "value")?.data).toEqual([1, null, 3]);
     expect(byId(option, "value")?.connectNulls).toBe(false);
-    expect(byId(option, "dot")?.data).toEqual([
-      { value: [2, 3], symbolSize: 4 },
-    ]);
+    expect(byId(option, "dot")?.data?.at(-1)).toEqual({
+      value: [2, 3],
+      itemStyle: { opacity: 1 },
+    });
   });
 
   it("dashes the partial tail and draws a ghost reference", () => {
@@ -51,14 +52,18 @@ describe("sparkLineOption", () => {
   it("follows the cursor with a hairline and a dot on that bucket", () => {
     const option = sparkLineOption({
       values: [1, 2, 3],
-      activeIndex: 0,
+      scrubbable: true,
       tokens,
     });
-    const dot = byId(option, "dot") as AnySeries & {
-      markLine?: { data: unknown[] };
-    };
-    expect(dot.data).toEqual([{ value: [0, 1], symbolSize: 5 }]);
-    expect(dot.markLine?.data).toEqual([{ xAxis: 0 }]);
+    expect(series(option)[0]).toMatchObject({
+      id: "dot",
+      emphasis: { itemStyle: { opacity: 1 } },
+    });
+    expect(option.tooltip).toMatchObject({
+      triggerOn: "none",
+      showContent: false,
+      axisPointer: { type: "line" },
+    });
   });
 
   it("colors by direction under a polarity", () => {
@@ -75,7 +80,7 @@ describe("sparkLineOption", () => {
 });
 
 describe("sparkBarsOption", () => {
-  it("emphasises the current bucket, fades the rest and keeps a zero line", () => {
+  it("uses emphasis for the current bucket and keeps a zero line", () => {
     const option = sparkBarsOption({ values: [4, -2, null, 6], tokens });
     const bars = byId(option, "value") as unknown as {
       data: { value: number | null; itemStyle?: Record<string, unknown> }[];
@@ -90,7 +95,7 @@ describe("sparkBarsOption", () => {
     expect(bars.data[1]?.itemStyle?.color).toBe(tokens.positive);
     expect(bars.data[3]?.itemStyle).toEqual({
       color: "var(--chart-1)",
-      opacity: 1,
+      opacity: 0.45,
     });
     expect(bars.markLine.data[0]?.yAxis).toBe(0);
   });
@@ -99,7 +104,6 @@ describe("sparkBarsOption", () => {
     const option = sparkBarsOption({
       values: [4, 5, 6],
       partialIndex: 2,
-      activeIndex: 0,
       p50: 5,
       polarity: "cashflow",
       tokens,
@@ -108,7 +112,7 @@ describe("sparkBarsOption", () => {
       data: { itemStyle?: Record<string, unknown> }[];
       markLine: { data: { yAxis: number }[] };
     };
-    expect(bars.data[0]?.itemStyle?.opacity).toBe(1);
+    expect(bars).toMatchObject({ emphasis: { itemStyle: { opacity: 1 } } });
     expect(bars.data[2]?.itemStyle).toMatchObject({
       color: tokens.card,
       borderColor: "var(--chart-1)",

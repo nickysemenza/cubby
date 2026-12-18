@@ -12,11 +12,11 @@ import {
 
 const PERIODS = ["2026-01", "2026-02", "2026-03"];
 
-type Option = {
-  series: { id: string; data: unknown[]; markLine?: { data: unknown[] } }[];
+type ChartProps = {
+  option: unknown;
+  renderer?: string;
+  activeBucketIndex?: number | null;
 };
-
-type ChartProps = { option: Option; renderer?: string };
 
 function lastOptions(spy: {
   mock: { calls: readonly (readonly unknown[])[] };
@@ -50,9 +50,8 @@ describe("ECharts micro-charts", () => {
     const line = screen.getByRole("button", { name: /^Synthetic line, / });
     expect(line.getAttribute("aria-label")).toBe("Synthetic line, 2026-01, 1");
     const calls = lastOptions(spy);
-    const lineOption = calls.at(-1)?.option;
-    const dot = lineOption?.series.find((entry) => entry.id === "dot");
-    expect(dot?.markLine?.data).toEqual([{ xAxis: 0 }]);
+    expect(calls.at(-1)?.activeBucketIndex).toBe(0);
+    expect(calls.at(-1)?.option).toBe(calls[1]?.option);
     fireEvent.keyDown(bars, { key: "ArrowRight" });
     expect(line.getAttribute("aria-label")).toBe(
       "Synthetic line, 2026-02, no observation",

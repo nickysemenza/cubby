@@ -6,7 +6,7 @@ import { userEvent } from "vite-plus/test/browser";
 import { EChart } from "./echarts";
 import { PeriodChart } from "./period-chart";
 import { SeriesCursorProvider } from "./series-cursor";
-import { EChartSparkBars } from "./spark-echarts";
+import { EChartSparkBars, EChartSparkLine } from "./spark-echarts";
 
 it("locks a canvas reading from an SVG peer and releases it on Escape", async () => {
   const periods = ["May", "June", "July"];
@@ -27,6 +27,12 @@ it("locks a canvas reading from an SVG peer and releases it on Escape", async ()
         />
       </div>
       <EChartSparkBars label="Orders" values={[1, 2, 3]} periods={periods} />
+      <EChartSparkLine
+        label="Trend"
+        values={[3, 2, 1]}
+        periods={periods}
+        partialLast
+      />
     </SeriesCursorProvider>,
   );
   const plot = await screen.findByRole("img", { name: "Volume" });
@@ -47,6 +53,10 @@ it("locks a canvas reading from an SVG peer and releases it on Escape", async ()
   await waitFor(() =>
     expect(spark.getAttribute("aria-label")).toContain("June"),
   );
+  const line = screen.getByRole("button", { name: /Trend/ });
+  const hairline = () => line.querySelector('svg path[stroke-opacity="0.4"]');
+  await waitFor(() => expect(hairline()).toBeTruthy());
+  const middle = hairline()?.getAttribute("d");
   spark.focus();
   await userEvent.keyboard("{Home}{Enter}");
   await waitFor(() =>
@@ -59,12 +69,16 @@ it("locks a canvas reading from an SVG peer and releases it on Escape", async ()
       { triggerOn: "none" },
     ]),
   );
+  await waitFor(() =>
+    expect(hairline()?.getAttribute("d")).not.toEqual(middle),
+  );
   move();
   expect(spark.getAttribute("aria-label")).toContain("May");
   await userEvent.keyboard("{Escape}");
   await waitFor(() =>
     expect(spark.getAttribute("aria-label")).toContain("July"),
   );
+  await waitFor(() => expect(hairline()).toBeNull());
   move();
   await waitFor(() =>
     expect(spark.getAttribute("aria-label")).toContain("June"),

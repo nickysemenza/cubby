@@ -181,6 +181,7 @@ export function EChartSparkLine({
   const tokens = useChartTokens();
   const partial = partialAt(values, partialIndex, partialLast);
   const { selection, active } = useSparkCursor(periods);
+  const scrubbable = Boolean(periods);
   const option = useMemo(
     () =>
       sparkLineOption({
@@ -191,9 +192,9 @@ export function EChartSparkLine({
         partialIndex: partial,
         reference,
         polarity,
-        activeIndex: active,
+        scrubbable,
       }),
-    [values, tokens, color, area, partial, reference, polarity, active],
+    [values, tokens, color, area, partial, reference, polarity, scrubbable],
   );
   return (
     <ScrubFrame
@@ -208,7 +209,7 @@ export function EChartSparkLine({
       style={box(width, height)}
       className={className}
     >
-      <EChart renderer="svg" option={option} />
+      <EChart renderer="svg" option={option} activeBucketIndex={active} />
     </ScrubFrame>
   );
 }
@@ -253,11 +254,10 @@ export function EChartSparkBars({
         tokens,
         polarity,
         partialIndex: partial,
-        activeIndex: active,
         p50,
         color,
       }),
-    [values, tokens, polarity, partial, active, p50, color],
+    [values, tokens, polarity, partial, p50, color],
   );
   return (
     <ScrubFrame
@@ -272,7 +272,11 @@ export function EChartSparkBars({
       style={box(width, height)}
       className={className}
     >
-      <EChart renderer="svg" option={option} />
+      <EChart
+        renderer="svg"
+        option={option}
+        activeBucketIndex={active ?? values.length - 1}
+      />
     </ScrubFrame>
   );
 }

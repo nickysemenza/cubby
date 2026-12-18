@@ -2,6 +2,7 @@ import type { EChartsCoreOption } from "echarts/core";
 
 import {
   PARTIAL_LINE_DASH,
+  orchardAxisPointer,
   patternedItemStyle,
   type ChartTokens,
 } from "~/lib/chart-theme";
@@ -84,8 +85,8 @@ export interface SparkLineOptionInput {
   reference?: number | readonly (number | null)[] | null;
   /** Color the line by direction under a polarity. */
   polarity?: ValuePolarity;
-  /** Cursor bucket; draws a hairline and a dot there. */
-  activeIndex?: number | null;
+  /** Enable a programmatically controlled crosshair. */
+  scrubbable?: boolean;
 }
 
 /**
@@ -101,7 +102,7 @@ export function sparkLineOption({
   partialIndex,
   reference,
   polarity,
-  activeIndex,
+  scrubbable,
 }: SparkLineOptionInput): EChartsCoreOption {
   const base = tokens.resolveColor(color ?? "var(--chart-1)");
   const stroke = trendColor(values, polarity, tokens, base);
@@ -183,47 +184,39 @@ export function sparkLineOption({
   }
 
   const lastIndex = lastFiniteIndex(values);
-  const active =
-    activeIndex != null && activeIndex >= 0 && activeIndex < n
-      ? activeIndex
-      : null;
-  const dots: { value: [number, number]; symbolSize: number }[] = [];
-  if (lastIndex >= 0 && active === null) {
-    dots.push({
-      value: [lastIndex, values[lastIndex] as number],
-      symbolSize: 4,
-    });
-  }
-  if (active !== null && finite(values[active])) {
-    dots.push({ value: [active, values[active]], symbolSize: 5 });
-  }
-  series.push({
+  // Bucket-aligned data lets showTip target the partial tail as well as the
+  // settled line. Each scrub only changes emphasis, never the series layout.
+  series.unshift({
     id: "dot",
     type: "scatter",
-    data: dots,
+    data: values.map((value, index) => ({
+      value: [index, value],
+      itemStyle: { opacity: index === lastIndex ? 1 : 0 },
+    })),
     silent: true,
+    symbolSize: 5,
     itemStyle: { color: stroke, borderColor: tokens.card, borderWidth: 1 },
+    emphasis: { scale: false, itemStyle: { opacity: 1 } },
     z: 3,
-    ...(active !== null
-      ? {
-          markLine: {
-            silent: true,
-            symbol: "none",
-            label: { show: false },
-            lineStyle: {
-              color: tokens.foregroundStrong,
-              opacity: 0.4,
-              width: 1,
-              type: "solid",
-            },
-            data: [{ xAxis: active }],
-          },
-        }
-      : {}),
   });
 
   return {
     ...microBase(),
+    ...(scrubbable
+      ? {
+          tooltip: {
+            trigger: "axis",
+            showContent: false,
+            triggerOn: "none",
+            axisPointer: {
+              ...orchardAxisPointer(tokens),
+              label: { show: false },
+              animation: false,
+            },
+          },
+          axisPointer: { triggerOn: "none" },
+        }
+      : {}),
     grid: MICRO_GRID,
     xAxis: hiddenCategoryAxis(n, false),
     yAxis: hiddenValueAxis({ scale: true }),
@@ -239,8 +232,6 @@ export interface SparkBarsOptionInput {
   /** Index of an in-progress bucket: faded with a dashed outline. A bar
    * sparkline's `values` are bucket-aligned, so this also marks the bucket. */
   partialIndex?: number | null;
-  /** Cursor bucket: full strength while the rest fade. */
-  activeIndex?: number | null;
   /** Optional horizontal median tick. */
   p50?: number | null;
   color?: string;
@@ -256,7 +247,6 @@ export function sparkBarsOption({
   tokens,
   polarity = "expense",
   partialIndex,
-  activeIndex,
   p50,
   color,
 }: SparkBarsOptionInput): EChartsCoreOption {
@@ -264,15 +254,9 @@ export function sparkBarsOption({
   const negative =
     polarity === "cashflow" ? tokens.destructive : tokens.positive;
   const n = values.length;
-  const active =
-    activeIndex != null && activeIndex >= 0 && activeIndex < n
-      ? activeIndex
-      : null;
-  const emphasised = active ?? n - 1;
   const data = values.map((value, index) => {
     if (!finite(value)) return { value: null };
     const hue = value < 0 ? negative : fill;
-    const strong = index === emphasised;
     if (index === partialIndex) {
       return {
         value,
@@ -281,13 +265,13 @@ export function sparkBarsOption({
           borderColor: hue,
           borderWidth: 1,
           borderType: [2, 1.5],
-          opacity: strong ? 0.9 : 0.55,
+          opacity: 0.55,
         },
       };
     }
     return {
       value,
-      itemStyle: { color: hue, opacity: strong ? 1 : 0.45 },
+      itemStyle: { color: hue, opacity: 0.45 },
     };
   });
   const lines: Record<string, unknown>[] = [
@@ -317,6 +301,7 @@ export function sparkBarsOption({
         type: "bar",
         data,
         silent: true,
+        emphasis: { itemStyle: { opacity: 1 } },
         barCategoryGap: "20%",
         barMinHeight: 1,
         markLine: {

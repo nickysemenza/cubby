@@ -40,7 +40,8 @@ export function SparkBars({
     >
       <EChart
         renderer="svg"
-        option={sparkBarsOption({ values, tokens, polarity, activeIndex })}
+        activeBucketIndex={activeIndex ?? values.length - 1}
+        option={sparkBarsOption({ values, tokens, polarity })}
       />
     </span>
   );
