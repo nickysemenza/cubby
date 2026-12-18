@@ -1,11 +1,23 @@
-import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import {
+  PLOT_METRICS,
+  PLOT_PRESETS,
+  type PlotQueryOutput,
+  type PlotSeriesOut,
+} from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
+
+import { parseExploreSearch } from "~/domains/plot/ui/explore-link";
+import { exploreSearchSchema } from "~/domains/plot/ui/explore-search";
 
 import {
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
+  buildShippingExploreSearch,
   buildShippingTakeaway,
+  clampAppliedDateRange,
+  clampDateRangeToBounds,
   describeCarrierTiming,
   describeReportFilterCompatibility,
   entityInitials,
@@ -13,7 +25,10 @@ import {
   formatExclusionReason,
   hasTimingSpecData,
   isNamedCarrierKey,
+  normalizeCarrierKey,
+  OTHER_ACTIVITY_CARRIER_KEY,
   OTHER_CARRIER_KEY,
+  OTHER_DELIVERY_CARRIER_KEY,
   resolveOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEWS,
   sliceTimingTrendQuery,
@@ -530,5 +545,359 @@ describe("shipment-timing-model", () => {
         page: 1,
       }),
     ).toEqual({});
+
+    expect(parseShipmentsInsightsSearch({ carrier: FILTER_NONE })).toEqual({
+      carrier: UNKNOWN_CARRIER_KEY,
+    });
+  });
+
+  it("normalizes __none__ (volume) and __unknown_carrier__ (timing) into one unresolved carrier row", () => {
+    const carrierA = testShortcode("vendor", "VND-A");
+    const volumeData: PlotQueryOutput = {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      granularity: "month",
+      compare: "none",
+      compareRange: null,
+      buckets: [],
+      warnings: [],
+      series: [
+        makeSeries({
+          id: `v:${carrierA}`,
+          metric: "shipment.count",
+          unit: "count",
+          additive: true,
+          breakdownKey: carrierA,
+          breakdownLabel: "Carrier A",
+          label: "Carrier A",
+          total: 12,
+          role: "named",
+        }),
+        makeSeries({
+          id: `v:${FILTER_NONE}`,
+          metric: "shipment.count",
+          unit: "count",
+          additive: true,
+          breakdownKey: FILTER_NONE,
+          breakdownLabel: "No carrier",
+          label: "No carrier",
+          total: 4,
+          role: "unresolved",
+        }),
+        makeSeries({
+          id: "v:__rollup__",
+          metric: "shipment.count",
+          unit: "count",
+          additive: true,
+          breakdownKey: "__rollup__",
+          breakdownLabel: "Total",
+          label: "Total",
+          total: 16,
+          role: "rollup",
+        }),
+      ],
+    };
+
+    const timingByCarrier = new Map([
+      [
+        carrierA,
+        {
+          key: carrierA,
+          label: "Carrier A",
+          role: "named" as const,
+          p50: 3,
+          p90: 6,
+          sampleCount: 10,
+          cohortCount: 12,
+          coverageShare: 10 / 12,
+          exclusions: [],
+        },
+      ],
+      [
+        UNKNOWN_CARRIER_KEY,
+        {
+          key: UNKNOWN_CARRIER_KEY,
+          label: "Unknown carrier",
+          role: "unresolved" as const,
+          p50: 5,
+          p90: 9,
+          sampleCount: 2,
+          cohortCount: 4,
+          coverageShare: 0.5,
+          exclusions: [],
+        },
+      ],
+    ]);
+
+    const ranked = buildRankedCarrierRows({
+      volumeData,
+      timingByCarrier,
+      resolveColor: () => "#b85c38",
+      fallbackColor: "#7a7a7a",
+    });
+
+    const unresolvedRows = ranked.rows.filter((r) => r.role === "unresolved");
+    expect(unresolvedRows).toHaveLength(1);
+    expect(unresolvedRows[0]).toMatchObject({
+      key: UNKNOWN_CARRIER_KEY,
+      label: "Unknown carrier",
+      volumeCount: 4,
+      volumeShare: 0.25,
+      p50: 5,
+      p90: 9,
+      timingSampleCount: 2,
+      timingCohortCount: 4,
+    });
+    expect(normalizeCarrierKey(FILTER_NONE, "unresolved")).toBe(
+      UNKNOWN_CARRIER_KEY,
+    );
+  });
+
+  it("keeps unavailable volume distinct from zero and separates incompatible Other cohorts", () => {
+    const carriers = Array.from({ length: 8 }, (_, idx) =>
+      testShortcode("vendor", `VND-C${idx + 1}`),
+    );
+    // Volume retains C1..C7 and folds C8 into Other.
+    const volumeData: PlotQueryOutput = {
+      dateFrom: "2026-04-01",
+      dateTo: "2026-04-30",
+      granularity: "month",
+      compare: "none",
+      compareRange: null,
+      buckets: [],
+      warnings: [],
+      series: [
+        ...carriers.slice(0, 7).map((key, idx) =>
+          makeSeries({
+            id: `v:${key}`,
+            metric: "shipment.count",
+            unit: "count",
+            additive: true,
+            breakdownKey: key,
+            breakdownLabel: `Carrier ${idx + 1}`,
+            label: `Carrier ${idx + 1}`,
+            total: 20 - idx,
+            role: "named",
+          }),
+        ),
+        makeSeries({
+          id: "v:__other__",
+          metric: "shipment.count",
+          unit: "count",
+          additive: true,
+          breakdownKey: OTHER_CARRIER_KEY,
+          breakdownLabel: "Other (1)",
+          label: "Other (1)",
+          total: 5,
+          role: "other",
+        }),
+      ],
+    };
+
+    // Timing retains C2..C8 and folds C1 into Other.
+    const timingByCarrier = new Map([
+      ...carriers.slice(1).map((key, idx) => [
+        key,
+        {
+          key,
+          label: `Carrier ${idx + 2}`,
+          role: "named" as const,
+          p50: 3 + idx,
+          p90: 6 + idx,
+          sampleCount: 15 - idx,
+          cohortCount: 16 - idx,
+          coverageShare: (15 - idx) / (16 - idx),
+          exclusions: [],
+        },
+      ]),
+      [
+        OTHER_CARRIER_KEY,
+        {
+          key: OTHER_CARRIER_KEY,
+          label: "Other (1)",
+          role: "other" as const,
+          p50: 8,
+          p90: 12,
+          sampleCount: 4,
+          cohortCount: 5,
+          coverageShare: 0.8,
+          exclusions: [],
+        },
+      ],
+    ] as const);
+
+    const ranked = buildRankedCarrierRows({
+      volumeData,
+      timingByCarrier,
+      resolveColor: () => "#b85c38",
+      fallbackColor: "#7a7a7a",
+    });
+
+    expect(ranked.hasIncompatibleOther).toBe(true);
+    // C8 was folded into volume Other -> volume must be null (unavailable), NEVER 0.
+    const c8 = ranked.rows.find((r) => r.key === carriers[7]);
+    expect(c8?.volumeCount).toBeNull();
+    expect(c8?.volumeShare).toBeNull();
+    expect(c8?.p50).toBe(9);
+    expect(c8?.timingAvailable).toBe(true);
+
+    // C1 was folded into timing Other -> timingAvailable must be false.
+    const c1 = ranked.rows.find((r) => r.key === carriers[0]);
+    expect(c1?.volumeCount).toBe(20);
+    expect(c1?.timingAvailable).toBe(false);
+    expect(c1?.p50).toBeNull();
+
+    // Two incompatible Other cohorts are NOT merged into one row.
+    const otherRows = ranked.rows.filter((r) => r.role === "other");
+    expect(otherRows.map((r) => r.key)).toEqual([
+      OTHER_ACTIVITY_CARRIER_KEY,
+      OTHER_DELIVERY_CARRIER_KEY,
+    ]);
+    expect(otherRows[0]).toMatchObject({
+      volumeCount: 5,
+      timingAvailable: false,
+      cohortScope: "activity",
+    });
+    expect(otherRows[1]).toMatchObject({
+      volumeCount: null,
+      volumeShare: null,
+      p50: 8,
+      timingAvailable: true,
+      cohortScope: "delivery",
+    });
+  });
+
+  it("clamps partial boundary buckets and applied date filters to originating query bounds", () => {
+    const queryBounds = { from: "2026-03-04", to: "2026-05-15" };
+
+    // First weekly bucket starts Monday 2026-03-02, before midweek query start 2026-03-04.
+    expect(
+      clampDateRangeToBounds(
+        { start: "2026-03-02", end: "2026-03-08" },
+        queryBounds,
+      ),
+    ).toEqual({ start: "2026-03-04", end: "2026-03-08" });
+
+    // Last weekly bucket extends past query end 2026-05-15.
+    expect(
+      clampDateRangeToBounds(
+        { start: "2026-05-11", end: "2026-05-17" },
+        queryBounds,
+      ),
+    ).toEqual({ start: "2026-05-11", end: "2026-05-15" });
+
+    // Disjoint bucket returns null.
+    expect(
+      clampDateRangeToBounds(
+        { start: "2026-02-01", end: "2026-02-07" },
+        queryBounds,
+      ),
+    ).toBeNull();
+
+    // Applied URL filter wider than active window is clamped.
+    expect(
+      clampAppliedDateRange(
+        { from: "2026-03-02", to: "2026-03-08" },
+        queryBounds,
+      ),
+    ).toEqual({ from: "2026-03-04", to: "2026-03-08" });
+    expect(
+      clampAppliedDateRange(
+        { from: "2026-01-01", to: "2026-01-10" },
+        queryBounds,
+      ),
+    ).toBeNull();
+  });
+
+  it("carries timing, activity volume, date-basis filters, breakdown layout, and carrier scope into Explore", () => {
+    const carrierA = testShortcode("vendor", "VND-AAA");
+    const namedSearch = buildShippingExploreSearch({
+      from: "2026-01-01",
+      to: "2026-04-30",
+      granularity: "week",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.notice,
+      breakdownMode: "trends",
+      appliedCarrier: carrierA,
+      appliedCarrierLabel: "Carrier A",
+      appliedDeliveryRange: { from: "2026-03-04", to: "2026-03-08" },
+      appliedActivityRange: { from: "2026-04-01", to: "2026-04-07" },
+    });
+
+    const parsedNamed = parseExploreSearch(
+      exploreSearchSchema.parse(namedSearch),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(parsedNamed.repairs).toEqual([]);
+    expect(parsedNamed.deskLayout).toBe("pair");
+    expect(parsedNamed.panels).toHaveLength(2);
+    expect(parsedNamed.panels[0]?.series.map((s) => s.metric)).toEqual([
+      "shipment.notice_to_delivery_p50_days",
+      "shipment.notice_to_delivery_p90_days",
+    ]);
+    expect(parsedNamed.panels[1]).toMatchObject({
+      layout: "overlay",
+      compare: "previous_period",
+      series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],
+    });
+    expect(parsedNamed.filters).toEqual([
+      {
+        id: `carrier:${carrierA}`,
+        filterKey: "carrier",
+        value: carrierA,
+        label: "Carrier: Carrier A",
+      },
+      expect.objectContaining({
+        dateSpan: expect.objectContaining({
+          from: "2026-03-04",
+          to: "2026-03-08",
+          basis: "shipment_delivery",
+        }),
+      }),
+      expect.objectContaining({
+        dateSpan: expect.objectContaining({
+          from: "2026-04-01",
+          to: "2026-04-07",
+          basis: "shipment_activity",
+        }),
+      }),
+    ]);
+
+    // Other / Unknown carrier selection groups timing by carrier so the bucket
+    // stays inspectable without injecting an invalid vendorShortcode filter.
+    const unknownSearch = buildShippingExploreSearch({
+      from: "2026-01-01",
+      to: "2026-04-30",
+      granularity: "month",
+      isAllTime: false,
+      timingSpec: SHIPMENT_TIMING_VIEWS.order,
+      breakdownMode: "amount",
+      appliedCarrier: UNKNOWN_CARRIER_KEY,
+      appliedCarrierLabel: "Unknown carrier",
+      appliedDeliveryRange: null,
+      appliedActivityRange: { from: "2026-04-01", to: "2026-04-30" },
+    });
+    const parsedUnknown = parseExploreSearch(
+      exploreSearchSchema.parse(unknownSearch),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(parsedUnknown.repairs).toEqual([]);
+    expect(parsedUnknown.panels[0]?.series).toEqual([
+      expect.objectContaining({
+        metric: "shipment.order_to_delivery_p50_days",
+        groupBy: "carrier",
+        topN: 7,
+      }),
+      expect.objectContaining({
+        metric: "shipment.order_to_delivery_p90_days",
+        groupBy: "carrier",
+        topN: 7,
+      }),
+    ]);
+    expect(parsedUnknown.panels[1]?.layout).toBe("breakdown");
+    expect(parsedUnknown.filters).toHaveLength(1);
+    expect(parsedUnknown.filters[0]?.dateSpan?.basis).toBe("shipment_activity");
   });
 });

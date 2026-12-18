@@ -5,9 +5,13 @@ import type {
 } from "@cubby/schemas/plot";
 import { humanize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
+import { useState } from "react";
 
 import { QueryErrorSheet } from "~/domains/plot/ui/analytics-chrome";
-import { formatPlotValue } from "~/domains/plot/ui/plot-format";
+import {
+  formatHumanDateRange,
+  formatPlotValue,
+} from "~/domains/plot/ui/plot-format";
 import { PlotSeriesRoleBadge } from "~/domains/plot/ui/plot-legend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
@@ -36,13 +40,13 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { isNamedCarrierKey } from "./shipment-timing-model";
 import {
   describeCarrierTiming,
   entityInitials,
   formatExclusionReason,
-  OTHER_CARRIER_KEY,
-  UNKNOWN_CARRIER_KEY,
+  isNamedCarrierKey,
+  isOtherCarrierKey,
+  isUnknownCarrierKey,
   type RankedCarrierRow,
   type ShipmentTimingExclusionReason,
   type ShipmentTimingInclusion,
@@ -136,12 +140,17 @@ function TimingRangePill({
   );
 }
 
+const DEFAULT_VISIBLE_NAMED_CARRIERS = 8;
+
 export interface CarrierBreakdownTableProps {
   rows: readonly RankedCarrierRow[];
   timingSpec: ShipmentTimingViewSpec;
   timingScale: number;
   highlightedCarrier: string | null;
   carrierLogosByKey?: ReadonlyMap<string, string | null>;
+  activityDateRange?: { from: string; to: string };
+  deliveryDateRange?: { from: string; to: string };
+  hasIncompatibleOther?: boolean;
   unfilteredLabel?: string | null;
   isUpdating?: boolean;
   onSelectCarrier: (row: RankedCarrierRow) => void;
@@ -149,8 +158,9 @@ export interface CarrierBreakdownTableProps {
 }
 
 /**
- * Ranked carrier breakdown table combining volume, share, period change, and
- * sample-backed timing on one shared scale. Preserves Other and Unassigned separately.
+ * Ranked carrier breakdown table combining activity-date volume/share/change
+ * and delivery-date sample-backed timing on one shared scale. Preserves Other
+ * and Unassigned separately and never displays unavailable volume as zero.
  */
 export function CarrierBreakdownTable({
   rows,
@@ -158,12 +168,45 @@ export function CarrierBreakdownTable({
   timingScale,
   highlightedCarrier,
   carrierLogosByKey,
+  activityDateRange,
+  deliveryDateRange,
+  hasIncompatibleOther = false,
   unfilteredLabel,
   isUpdating = false,
   onSelectCarrier,
   onInspectCarrier,
 }: CarrierBreakdownTableProps) {
+  const [showAllNamed, setShowAllNamed] = useState(false);
+
   if (rows.length === 0) return null;
+
+  const namedRows = rows.filter((r) => r.role === "named");
+  const tailRows = rows.filter((r) => r.role !== "named");
+  const hasOverflowNamed = namedRows.length > DEFAULT_VISIBLE_NAMED_CARRIERS;
+  const visibleNamedRows =
+    showAllNamed || !hasOverflowNamed
+      ? namedRows
+      : (() => {
+          const top = namedRows.slice(0, DEFAULT_VISIBLE_NAMED_CARRIERS);
+          if (
+            highlightedCarrier &&
+            !top.some((r) => r.key === highlightedCarrier)
+          ) {
+            const selected = namedRows.find(
+              (r) => r.key === highlightedCarrier,
+            );
+            if (selected) return [...top, selected];
+          }
+          return top;
+        })();
+  const visibleRows = [...visibleNamedRows, ...tailRows];
+
+  const activityRangeText = activityDateRange
+    ? formatHumanDateRange(activityDateRange.from, activityDateRange.to)
+    : null;
+  const deliveryRangeText = deliveryDateRange
+    ? formatHumanDateRange(deliveryDateRange.from, deliveryDateRange.to)
+    : null;
 
   return (
     <Panel
@@ -193,24 +236,47 @@ export function CarrierBreakdownTable({
             ) : null}
           </Row>
           <p className="text-xs text-muted-foreground">
-            Volume (activity date), share, prior-period change, and{" "}
-            {timingSpec.shortLabel.toLowerCase()} (delivery date,{" "}
-            {timingSpec.unit}) on one shared scale. Select a row to highlight
+            Activity volume
+            {activityRangeText ? ` (${activityRangeText})` : " (activity date)"}
+            , share, and prior-period change alongside{" "}
+            {timingSpec.shortLabel.toLowerCase()}
+            {deliveryRangeText
+              ? ` (${deliveryRangeText})`
+              : " (delivery date)"}{" "}
+            in {timingSpec.unit} on one shared scale. Select a row to highlight
             without changing totals.
+            {hasIncompatibleOther
+              ? " Other rows are shown separately by cohort because activity and delivery folded different carriers."
+              : ""}
           </p>
         </div>
-        {highlightedCarrier ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              const current = rows.find((r) => r.key === highlightedCarrier);
-              if (current) onSelectCarrier(current);
-            }}
-          >
-            Clear highlight
-          </Button>
-        ) : null}
+        <Row gap="xs" align="center">
+          {hasOverflowNamed ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setShowAllNamed((prev) => !prev)}
+            >
+              {showAllNamed
+                ? `Show top ${DEFAULT_VISIBLE_NAMED_CARRIERS}`
+                : `Show all ${formatCount(namedRows.length)} carriers`}
+            </Button>
+          ) : null}
+          {highlightedCarrier ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                const current = rows.find((r) => r.key === highlightedCarrier);
+                if (current) onSelectCarrier(current);
+              }}
+            >
+              Clear highlight
+            </Button>
+          ) : null}
+        </Row>
       </div>
 
       <Table aria-label="Carrier volume, share, change, and timing breakdown">
@@ -220,7 +286,7 @@ export function CarrierBreakdownTable({
               Carrier
             </TableHead>
             <TableHead scope="col" className="text-right">
-              Shipments
+              Shipments (activity)
             </TableHead>
             <TableHead scope="col" className="text-right">
               Share
@@ -229,15 +295,15 @@ export function CarrierBreakdownTable({
               Change
             </TableHead>
             <TableHead scope="col" className="text-right">
-              {timingSpec.shortLabel} (p50 · p90)
+              {timingSpec.shortLabel} (delivery)
             </TableHead>
             <TableHead scope="col" className="text-right">
-              Coverage
+              Coverage (delivery)
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => {
+          {visibleRows.map((row) => {
             const isHighlighted = highlightedCarrier === row.key;
             const isDimmed =
               highlightedCarrier !== null && highlightedCarrier !== row.key;
@@ -321,10 +387,23 @@ export function CarrierBreakdownTable({
                   </div>
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
-                  {formatCount(row.volumeCount)}
+                  {row.volumeCount !== null ? (
+                    formatCount(row.volumeCount)
+                  ) : (
+                    <span
+                      className="text-muted-foreground"
+                      title="Activity volume unavailable or folded into activity Other"
+                    >
+                      —
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                  {formatPercent(row.volumeShare, { maximumFractionDigits: 1 })}
+                  {row.volumeShare !== null
+                    ? formatPercent(row.volumeShare, {
+                        maximumFractionDigits: 1,
+                      })
+                    : "—"}
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
                   {row.volumeDeltaText ? (
@@ -348,7 +427,14 @@ export function CarrierBreakdownTable({
                   )}
                 </TableCell>
                 <TableCell className="text-right">
-                  {row.p50 !== null ? (
+                  {!row.timingAvailable ? (
+                    <span
+                      className="text-muted-foreground"
+                      title="Delivery timing unavailable or folded into delivery Other"
+                    >
+                      —
+                    </span>
+                  ) : row.p50 !== null ? (
                     <div
                       className="inline-flex items-center justify-end gap-2"
                       aria-label={timingDescription}
@@ -380,7 +466,7 @@ export function CarrierBreakdownTable({
                   )}
                 </TableCell>
                 <TableCell className="text-right font-mono text-muted-foreground tabular-nums">
-                  {row.timingCohortCount > 0 ? (
+                  {row.timingAvailable && row.timingCohortCount > 0 ? (
                     <span>
                       {formatCount(row.timingSampleCount)}/
                       {formatCount(row.timingCohortCount)}
@@ -451,10 +537,10 @@ function matchesHighlightedCarrier(
   excludeCarriers?: readonly string[],
 ): boolean {
   if (!highlightedCarrier) return false;
-  if (highlightedCarrier === UNKNOWN_CARRIER_KEY) {
+  if (isUnknownCarrierKey(highlightedCarrier)) {
     return row.carrierId === null;
   }
-  if (highlightedCarrier === OTHER_CARRIER_KEY) {
+  if (isOtherCarrierKey(highlightedCarrier)) {
     return (
       row.carrierId !== null && !(excludeCarriers ?? []).includes(row.carrierId)
     );

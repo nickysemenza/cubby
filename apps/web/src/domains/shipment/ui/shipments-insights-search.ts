@@ -1,3 +1,4 @@
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import { vendorShortcode } from "@cubby/schemas/identifiers";
 import type { PlotShipmentRowsInput } from "@cubby/schemas/plot";
 import { z } from "zod";
@@ -56,9 +57,11 @@ const optionalCarrier = z
   .refine(
     (v) =>
       v === "__unknown_carrier__" ||
+      v === FILTER_NONE ||
       v === "__other__" ||
       vendorShortcode.safeParse(v).success,
   )
+  .transform((v) => (v === FILTER_NONE ? "__unknown_carrier__" : v))
   .optional()
   .catch(undefined);
 
@@ -147,7 +150,10 @@ export function compactShipmentsInsightsSearch(
   if (search.breakdown && search.breakdown !== "amount") {
     next.breakdown = search.breakdown;
   }
-  if (search.carrier) next.carrier = search.carrier;
+  if (search.carrier) {
+    next.carrier =
+      search.carrier === FILTER_NONE ? "__unknown_carrier__" : search.carrier;
+  }
 
   if (
     search.deliveryFrom &&

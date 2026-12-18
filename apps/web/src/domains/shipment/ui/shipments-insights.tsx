@@ -22,10 +22,7 @@ import {
   PlotEvidenceInspector,
   usePlotEvidence,
 } from "~/domains/plot/ui/plot-evidence-inspector";
-import {
-  buildExploreSearch,
-  formatHumanDateRange,
-} from "~/domains/plot/ui/plot-format";
+import { formatHumanDateRange } from "~/domains/plot/ui/plot-format";
 import { splitRollupSeries } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { PIVOT_VIEW_ID } from "~/entity/entity-list/list-grouping";
@@ -50,12 +47,17 @@ import { Stack } from "~/ui/surfaces/stack";
 import {
   buildRankedCarrierRows,
   buildShipmentRowsQueryInput,
+  buildShippingExploreSearch,
   buildShippingTakeaway,
+  clampAppliedDateRange,
+  clampDateRangeToBounds,
   describeReportFilterCompatibility,
   extractTimingSummary,
   formatExclusionReason,
   hasTimingSpecData,
   isNamedCarrierKey,
+  isOtherCarrierKey,
+  isUnknownCarrierKey,
   OTHER_CARRIER_KEY,
   resolveOtherExcludeCarriers,
   SHIPMENT_TIMING_VIEW_ORDER,
@@ -662,7 +664,8 @@ function ActivityPlotsSection({
   displayedActivityTo,
   onInspectVolume,
   onInspectStatus,
-  onHighlightActivityBucket,
+  onHighlightVolumeBucket,
+  onHighlightStatusBucket,
 }: {
   volumeData: PlotQueryOutput | undefined;
   volumeError: unknown;
@@ -678,7 +681,8 @@ function ActivityPlotsSection({
   displayedActivityTo: string;
   onInspectVolume: (target: PlotInspectTarget) => void;
   onInspectStatus: (target: PlotInspectTarget) => void;
-  onHighlightActivityBucket: (bucket: PlotBucket) => void;
+  onHighlightVolumeBucket: (bucket: PlotBucket) => void;
+  onHighlightStatusBucket: (bucket: PlotBucket) => void;
 }) {
   const { plotted: statusPlotted } = splitRollupSeries(
     statusData?.series ?? [],
@@ -703,7 +707,7 @@ function ActivityPlotsSection({
             subtitle="Activity date · top 7 named carriers · Other and Unknown carrier shown separately · click a bar to inspect or highlight period"
             height={300}
             onInspect={onInspectVolume}
-            onBucketClick={(_idx, bucket) => onHighlightActivityBucket(bucket)}
+            onBucketClick={(_idx, bucket) => onHighlightVolumeBucket(bucket)}
             headerControls={
               <PanelStatusBadges
                 unfilteredLabel={unfilteredLabel}
@@ -728,7 +732,7 @@ function ActivityPlotsSection({
             subtitle="Latest status per shipment, by activity date · click a bar to inspect or highlight period"
             height={240}
             onInspect={onInspectStatus}
-            onBucketClick={(_idx, bucket) => onHighlightActivityBucket(bucket)}
+            onBucketClick={(_idx, bucket) => onHighlightStatusBucket(bucket)}
             headerControls={
               <PanelStatusBadges
                 unfilteredLabel={unfilteredLabel}
@@ -771,10 +775,11 @@ function resolveCarrierDisplayLabel(
   rows: readonly { carrierId: string | null; carrierName: string }[],
 ): string | null {
   if (!carrierKey) return null;
-  if (carrierKey === UNKNOWN_CARRIER_KEY) return "Unknown carrier";
-  if (carrierKey === OTHER_CARRIER_KEY) {
+  if (isUnknownCarrierKey(carrierKey)) return "Unknown carrier";
+  if (isOtherCarrierKey(carrierKey)) {
     return (
-      rankedRows.find((r) => r.key === OTHER_CARRIER_KEY)?.label ??
+      rankedRows.find((r) => r.key === carrierKey)?.label ??
+      rankedRows.find((r) => isOtherCarrierKey(r.key))?.label ??
       "Other carriers"
     );
   }
@@ -814,6 +819,87 @@ function parseSearchState(search: ShipmentsInsightsSearch) {
     sortDir: search.sortDir ?? "desc",
     page: search.page ?? 1,
   };
+}
+
+function resolveInsightsQueryScopes(
+  dateFrom: string,
+  dateTo: string,
+  isAllTime: boolean,
+  appliedDeliveryFrom: string | undefined,
+  appliedDeliveryTo: string | undefined,
+  appliedActivityFrom: string | undefined,
+  appliedActivityTo: string | undefined,
+) {
+  const outerWindowBounds = isAllTime ? null : { from: dateFrom, to: dateTo };
+  const clampedDelivery = clampAppliedDateRange(
+    appliedDeliveryFrom && appliedDeliveryTo
+      ? { from: appliedDeliveryFrom, to: appliedDeliveryTo }
+      : null,
+    outerWindowBounds,
+  );
+  const clampedActivity = clampAppliedDateRange(
+    appliedActivityFrom && appliedActivityTo
+      ? { from: appliedActivityFrom, to: appliedActivityTo }
+      : null,
+    outerWindowBounds,
+  );
+  return {
+    clampedDelivery,
+    clampedActivity,
+    effectiveDeliveryFrom: clampedDelivery?.from ?? dateFrom,
+    effectiveDeliveryTo: clampedDelivery?.to ?? dateTo,
+    effectiveActivityFrom: clampedActivity?.from ?? dateFrom,
+    effectiveActivityTo: clampedActivity?.to ?? dateTo,
+    trimDelivery: isAllTime && !clampedDelivery ? true : undefined,
+    trimActivity: isAllTime && !clampedActivity ? true : undefined,
+    activityCompare:
+      isAllTime && !clampedActivity
+        ? ("none" as const)
+        : ("previous_period" as const),
+  };
+}
+
+function mergeHighlightIntoSearch(params: {
+  prev: ShipmentsInsightsSearch;
+  highlightedCarrier: string | null;
+  highlightedBucket: HighlightedBucket | null;
+  deliveryBounds: { from: string; to: string };
+  activityBounds: { from: string; to: string };
+}): ShipmentsInsightsSearch {
+  const next: ShipmentsInsightsSearch = { ...params.prev, page: 1 };
+  if (params.highlightedCarrier) {
+    next.carrier = isUnknownCarrierKey(params.highlightedCarrier)
+      ? UNKNOWN_CARRIER_KEY
+      : isOtherCarrierKey(params.highlightedCarrier)
+        ? OTHER_CARRIER_KEY
+        : params.highlightedCarrier;
+  }
+  if (params.highlightedBucket?.dateBasis === "delivery") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.deliveryBounds,
+    );
+    if (clamped) {
+      next.deliveryFrom = clamped.start;
+      next.deliveryTo = clamped.end;
+    }
+  } else if (params.highlightedBucket?.dateBasis === "activity") {
+    const clamped = clampDateRangeToBounds(
+      {
+        start: params.highlightedBucket.start,
+        end: params.highlightedBucket.end,
+      },
+      params.activityBounds,
+    );
+    if (clamped) {
+      next.activityFrom = clamped.start;
+      next.activityTo = clamped.end;
+    }
+  }
+  return next;
 }
 
 interface ShipmentsInsightsProps {
@@ -883,8 +969,6 @@ function ShipmentsInsights({
     sortDir,
     page,
   } = parseSearchState(search);
-  const appliedDeliveryFrom = appliedDeliveryRange?.from;
-  const appliedDeliveryTo = appliedDeliveryRange?.to;
 
   // Transient highlight state: never alters totals/axes/denominators, never written to URL.
   const [highlightedCarrier, setHighlightedCarrier] = useState<string | null>(
@@ -917,18 +1001,32 @@ function ShipmentsInsights({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [highlightedCarrier, highlightedBucket]);
 
-  const effectiveDeliveryFrom = appliedDeliveryRange?.from ?? dateFrom;
-  const effectiveDeliveryTo = appliedDeliveryRange?.to ?? dateTo;
-  const effectiveActivityFrom = appliedActivityRange?.from ?? dateFrom;
-  const effectiveActivityTo = appliedActivityRange?.to ?? dateTo;
+  const {
+    clampedDelivery: clampedAppliedDeliveryRange,
+    clampedActivity: clampedAppliedActivityRange,
+    effectiveDeliveryFrom,
+    effectiveDeliveryTo,
+    effectiveActivityFrom,
+    effectiveActivityTo,
+    trimDelivery,
+    trimActivity,
+    activityCompare,
+  } = resolveInsightsQueryScopes(
+    dateFrom,
+    dateTo,
+    isAllTime,
+    appliedDeliveryRange?.from,
+    appliedDeliveryRange?.to,
+    appliedActivityRange?.from,
+    appliedActivityRange?.to,
+  );
 
   const namedCarrierFilter = isNamedCarrierKey(appliedCarrier)
     ? appliedCarrier
     : undefined;
-  const plotCarrierFilters = useMemo(
-    () => (namedCarrierFilter ? { carrier: namedCarrierFilter } : undefined),
-    [namedCarrierFilter],
-  );
+  const plotCarrierFilters = namedCarrierFilter
+    ? { carrier: namedCarrierFilter }
+    : undefined;
 
   const timingQuery = useQuery({
     ...plot.query.queryOptions({
@@ -936,7 +1034,8 @@ function ShipmentsInsights({
       dateTo: effectiveDeliveryTo,
       granularity,
       compare: "none",
-      trimLeadingEmpty: isAllTime && !appliedDeliveryRange ? true : undefined,
+      trimLeadingEmpty: trimDelivery,
+      exactPivot: true,
       series: [
         {
           seriesKey: "trend-p50",
@@ -952,14 +1051,31 @@ function ShipmentsInsights({
           seriesKey: "carrier-p50",
           metric: timingSpec.p50Metric,
           groupBy: "carrier",
-          topN: 7,
           filters: plotCarrierFilters,
         },
         {
           seriesKey: "carrier-p90",
           metric: timingSpec.p90Metric,
           groupBy: "carrier",
-          topN: 7,
+          filters: plotCarrierFilters,
+        },
+      ],
+    }),
+    placeholderData: (prev) => prev,
+  });
+
+  const carrierVolumeQuery = useQuery({
+    ...plot.query.queryOptions({
+      dateFrom: effectiveActivityFrom,
+      dateTo: effectiveActivityTo,
+      granularity,
+      compare: activityCompare,
+      trimLeadingEmpty: trimActivity,
+      exactPivot: true,
+      series: [
+        {
+          metric: "shipment.count",
+          groupBy: "carrier",
           filters: plotCarrierFilters,
         },
       ],
@@ -972,8 +1088,8 @@ function ShipmentsInsights({
       dateFrom: effectiveActivityFrom,
       dateTo: effectiveActivityTo,
       granularity,
-      compare: isAllTime && !appliedActivityRange ? "none" : "previous_period",
-      trimLeadingEmpty: isAllTime && !appliedActivityRange ? true : undefined,
+      compare: activityCompare,
+      trimLeadingEmpty: trimActivity,
       series: [
         {
           metric: "shipment.count",
@@ -992,7 +1108,7 @@ function ShipmentsInsights({
       dateTo: effectiveActivityTo,
       granularity,
       compare: "none",
-      trimLeadingEmpty: isAllTime && !appliedActivityRange ? true : undefined,
+      trimLeadingEmpty: trimActivity,
       series: [
         {
           metric: "shipment.count",
@@ -1011,6 +1127,10 @@ function ShipmentsInsights({
     matchedTimingData &&
     (timingQuery.isPlaceholderData || timingQuery.isFetching),
   );
+  const carrierVolumeIsUpdating = Boolean(
+    carrierVolumeQuery.data &&
+    (carrierVolumeQuery.isPlaceholderData || carrierVolumeQuery.isFetching),
+  );
   const volumeIsUpdating = Boolean(
     volumeQuery.data &&
     (volumeQuery.isPlaceholderData || volumeQuery.isFetching),
@@ -1023,7 +1143,7 @@ function ShipmentsInsights({
   const { from: displayedDeliveryFrom, to: displayedDeliveryTo } =
     resolveDisplayedBounds({
       isAllTime,
-      hasAppliedRange: Boolean(appliedDeliveryRange),
+      hasAppliedRange: Boolean(clampedAppliedDeliveryRange),
       fallbackFrom: effectiveDeliveryFrom,
       fallbackTo: effectiveDeliveryTo,
       queryData: matchedTimingData,
@@ -1032,11 +1152,14 @@ function ShipmentsInsights({
   const { from: displayedActivityFrom, to: displayedActivityTo } =
     resolveDisplayedBounds({
       isAllTime,
-      hasAppliedRange: Boolean(appliedActivityRange),
+      hasAppliedRange: Boolean(clampedAppliedActivityRange),
       fallbackFrom: effectiveActivityFrom,
       fallbackTo: effectiveActivityTo,
-      queryData: volumeQuery.data,
-      isPlaceholderData: volumeQuery.isPlaceholderData,
+      queryData: volumeQuery.data ?? carrierVolumeQuery.data,
+      isPlaceholderData:
+        volumeQuery.data !== undefined
+          ? volumeQuery.isPlaceholderData
+          : carrierVolumeQuery.isPlaceholderData,
     });
 
   const timingSummary = useMemo(
@@ -1050,12 +1173,12 @@ function ShipmentsInsights({
   const rankedCarriers = useMemo(
     () =>
       buildRankedCarrierRows({
-        volumeData: volumeQuery.data,
+        volumeData: carrierVolumeQuery.data,
         timingByCarrier: timingSummary.byCarrier,
         resolveColor: (s) => resolvePlotSeriesStyle(s, tokens).color,
         fallbackColor: tokens.palette[0] ?? tokens.foreground,
       }),
-    [volumeQuery.data, timingSummary.byCarrier, tokens],
+    [carrierVolumeQuery.data, timingSummary.byCarrier, tokens],
   );
   const otherExcludeCarriers = useMemo(
     () =>
@@ -1063,37 +1186,20 @@ function ShipmentsInsights({
     [timingSummary.byCarrier, rankedCarriers.rows],
   );
 
-  const rowsInput = useMemo(
-    () =>
-      buildShipmentRowsQueryInput({
-        dateFrom: displayedDeliveryFrom,
-        dateTo: displayedDeliveryTo,
-        basis: timingView,
-        carrier: appliedCarrier,
-        excludeCarriers:
-          appliedCarrier === OTHER_CARRIER_KEY
-            ? otherExcludeCarriers
-            : undefined,
-        inclusion,
-        exclusionReason: exclusionFilter,
-        sortBy,
-        sortDir,
-        page,
-        pageSize: ROWS_PAGE_SIZE,
-      }),
-    [
-      displayedDeliveryFrom,
-      displayedDeliveryTo,
-      timingView,
-      appliedCarrier,
-      otherExcludeCarriers,
-      inclusion,
-      exclusionFilter,
-      sortBy,
-      sortDir,
-      page,
-    ],
-  );
+  const rowsInput = buildShipmentRowsQueryInput({
+    dateFrom: displayedDeliveryFrom,
+    dateTo: displayedDeliveryTo,
+    basis: timingView,
+    carrier: appliedCarrier,
+    excludeCarriers:
+      appliedCarrier === OTHER_CARRIER_KEY ? otherExcludeCarriers : undefined,
+    inclusion,
+    exclusionReason: exclusionFilter,
+    sortBy,
+    sortDir,
+    page,
+    pageSize: ROWS_PAGE_SIZE,
+  });
 
   const rowsQuery = useQuery({
     ...plot.shipmentRows.queryOptions(rowsInput),
@@ -1161,23 +1267,26 @@ function ShipmentsInsights({
 
   const unfiltered = resolveUnfilteredLabels({
     appliedCarrier,
-    hasDeliveryFilter: Boolean(appliedDeliveryRange),
-    hasActivityFilter: Boolean(appliedActivityRange),
+    hasDeliveryFilter: Boolean(clampedAppliedDeliveryRange),
+    hasActivityFilter: Boolean(clampedAppliedActivityRange),
   });
 
   const applyHighlightedFilters = () => {
-    commitSearch((prev) => {
-      const next: ShipmentsInsightsSearch = { ...prev, page: 1 };
-      if (highlightedCarrier) next.carrier = highlightedCarrier;
-      if (highlightedBucket?.dateBasis === "delivery") {
-        next.deliveryFrom = highlightedBucket.start;
-        next.deliveryTo = highlightedBucket.end;
-      } else if (highlightedBucket?.dateBasis === "activity") {
-        next.activityFrom = highlightedBucket.start;
-        next.activityTo = highlightedBucket.end;
-      }
-      return next;
-    });
+    commitSearch((prev) =>
+      mergeHighlightIntoSearch({
+        prev,
+        highlightedCarrier,
+        highlightedBucket,
+        deliveryBounds: {
+          from: displayedDeliveryFrom,
+          to: displayedDeliveryTo,
+        },
+        activityBounds: {
+          from: displayedActivityFrom,
+          to: displayedActivityTo,
+        },
+      }),
+    );
     clearHighlight();
   };
 
@@ -1209,31 +1318,18 @@ function ShipmentsInsights({
     }
   };
 
-  const exploreSearch = useMemo(() => {
-    const filters = namedCarrierFilter
-      ? { carrier: namedCarrierFilter }
-      : undefined;
-    return buildExploreSearch({
-      from: appliedDeliveryFrom ?? analyticsWindow.storedFrom,
-      to: appliedDeliveryTo ?? (isAllTime ? undefined : dateTo),
-      granularity,
-      layout: "overlay",
-      series: [
-        { metric: timingSpec.p50Metric, filters },
-        { metric: timingSpec.p90Metric, filters },
-      ],
-    });
-  }, [
-    appliedDeliveryFrom,
-    appliedDeliveryTo,
-    analyticsWindow.storedFrom,
-    dateTo,
+  const exploreSearch = buildShippingExploreSearch({
+    from: analyticsWindow.storedFrom,
+    to: isAllTime ? undefined : dateTo,
     granularity,
     isAllTime,
-    timingSpec.p50Metric,
-    timingSpec.p90Metric,
-    namedCarrierFilter,
-  ]);
+    timingSpec,
+    breakdownMode,
+    appliedCarrier,
+    appliedCarrierLabel,
+    appliedDeliveryRange: clampedAppliedDeliveryRange,
+    appliedActivityRange: clampedAppliedActivityRange,
+  });
 
   const inspectVolume = (target: PlotInspectTarget) =>
     volumeQuery.data && evidence.inspect(target, volumeQuery.data);
@@ -1247,31 +1343,46 @@ function ShipmentsInsights({
   const handleHighlightBucket = (
     bucket: PlotBucket,
     dateBasis: ShipmentDateBasis,
+    originatingBounds: { from: string; to: string },
   ) => {
+    const clamped = clampDateRangeToBounds(
+      { start: bucket.start, end: bucket.end },
+      originatingBounds,
+    );
+    if (!clamped) return;
+    const isClamped =
+      clamped.start !== bucket.start || clamped.end !== bucket.end;
+    const label = isClamped
+      ? formatHumanDateRange(clamped.start, clamped.end)
+      : bucket.label;
     setHighlightedBucket((prev) =>
-      prev?.key === bucket.key && prev.dateBasis === dateBasis
+      prev?.key === bucket.key &&
+      prev.dateBasis === dateBasis &&
+      prev.start === clamped.start &&
+      prev.end === clamped.end
         ? null
         : {
             key: bucket.key,
-            label: bucket.label,
-            start: bucket.start,
-            end: bucket.end,
+            label,
+            start: clamped.start,
+            end: clamped.end,
             dateBasis,
           },
     );
   };
 
   const handleInspectCarrier = (row: RankedCarrierRow) => {
-    if (!row.volumeSeries || !volumeQuery.data) return;
+    const sourceData = carrierVolumeQuery.data ?? volumeQuery.data;
+    if (!row.volumeSeries || !sourceData) return;
     evidence.inspect(
       {
         series: row.volumeSeries,
         bucketIndex: null,
         bucket: null,
         value: row.volumeCount,
-        buckets: volumeQuery.data.buckets,
+        buckets: sourceData.buckets,
       },
-      volumeQuery.data,
+      sourceData,
     );
   };
 
@@ -1326,8 +1437,8 @@ function ShipmentsInsights({
           <AppliedFilterChips
             appliedCarrier={appliedCarrier}
             appliedCarrierLabel={appliedCarrierLabel}
-            appliedDeliveryRange={appliedDeliveryRange}
-            appliedActivityRange={appliedActivityRange}
+            appliedDeliveryRange={clampedAppliedDeliveryRange}
+            appliedActivityRange={clampedAppliedActivityRange}
             exclusionFilter={exclusionFilter}
             onClearCarrier={() =>
               commitSearch((prev) => ({ ...prev, carrier: undefined, page: 1 }))
@@ -1405,7 +1516,10 @@ function ShipmentsInsights({
             displayedDeliveryTo={displayedDeliveryTo}
             highlightedBucket={highlightedBucket}
             onHighlightBucket={(bucket) =>
-              handleHighlightBucket(bucket, "delivery")
+              handleHighlightBucket(bucket, "delivery", {
+                from: timingTrendData?.dateFrom ?? displayedDeliveryFrom,
+                to: timingTrendData?.dateTo ?? displayedDeliveryTo,
+              })
             }
           />
 
@@ -1415,8 +1529,17 @@ function ShipmentsInsights({
             timingScale={timingScale}
             highlightedCarrier={highlightedCarrier}
             carrierLogosByKey={carrierLogosByKey}
+            activityDateRange={{
+              from: displayedActivityFrom,
+              to: displayedActivityTo,
+            }}
+            deliveryDateRange={{
+              from: displayedDeliveryFrom,
+              to: displayedDeliveryTo,
+            }}
+            hasIncompatibleOther={rankedCarriers.hasIncompatibleOther}
             unfilteredLabel={unfiltered.carrierBreakdown}
-            isUpdating={volumeIsUpdating || timingIsUpdating}
+            isUpdating={carrierVolumeIsUpdating || timingIsUpdating}
             onSelectCarrier={handleSelectCarrier}
             onInspectCarrier={handleInspectCarrier}
           />
@@ -1440,8 +1563,17 @@ function ShipmentsInsights({
             displayedActivityTo={displayedActivityTo}
             onInspectVolume={inspectVolume}
             onInspectStatus={inspectStatus}
-            onHighlightActivityBucket={(bucket) =>
-              handleHighlightBucket(bucket, "activity")
+            onHighlightVolumeBucket={(bucket) =>
+              handleHighlightBucket(bucket, "activity", {
+                from: volumeQuery.data?.dateFrom ?? displayedActivityFrom,
+                to: volumeQuery.data?.dateTo ?? displayedActivityTo,
+              })
+            }
+            onHighlightStatusBucket={(bucket) =>
+              handleHighlightBucket(bucket, "activity", {
+                from: statusQuery.data?.dateFrom ?? displayedActivityFrom,
+                to: statusQuery.data?.dateTo ?? displayedActivityTo,
+              })
             }
           />
 
