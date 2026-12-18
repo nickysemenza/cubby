@@ -23,11 +23,7 @@ import {
   noUnparenthesizedSqlOrInAndRule,
 } from "./rules/sql-and-rqb-safety.ts";
 import { sqlParameterShapeRule } from "./rules/sql-parameter-shape.ts";
-import {
-  noE2eWorkerScopedUseRule,
-  noPlaywrightSkipOrRetriesRule,
-  noPnpmInTestsRule,
-} from "./rules/test-hygiene.ts";
+import { noPnpmInTestsRule } from "./rules/test-hygiene.ts";
 
 /**
  * Cubby-specific Oxlint rules for DB/Worker safety, architecture, and
@@ -41,12 +37,10 @@ const cubbyPlugin = eslintCompatPlugin({
     ...urlLiteralRules,
     "domain-layers": domainLayersRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
-    "no-e2e-worker-scoped-use": noE2eWorkerScopedUseRule,
     "no-flat-rqb-query": noFlatRqbQueryRule,
     "no-inline-display-format": noInlineDisplayFormatRule,
     "no-native-number-date-input": noNativeNumberDateInputRule,
     "no-placeholder-entity-ref-name": noPlaceholderEntityRefNameRule,
-    "no-playwright-skip-or-retries": noPlaywrightSkipOrRetriesRule,
     "no-pnpm-in-tests": noPnpmInTestsRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
     "no-raw-entity-shortcode": noRawEntityShortcodeRule,

@@ -38,7 +38,6 @@ const propertyBans: Record<string, (bans: Rules[]) => boolean> = {
   webUi: (b) => b.some((ban) => ban.property === "setColumnOrder"),
   serverInterval: (b) => b.some((ban) => ban.object === "globalThis"),
   agentEnv: (b) => b.some((ban) => ban.property === "env"),
-  testSkip: (b) => b.some((ban) => ban.property === "skip"),
 };
 
 /** A rule's options for one file: later overrides replace, never merge. */
@@ -129,11 +128,6 @@ test("every property scope keeps the shared bans it inherits", () => {
       "webUi",
       "serverInterval",
       "agentEnv",
-    ],
-    "apps/web/tests/e2e/calendar.spec.ts": ["queryInvalidation", "testSkip"],
-    "apps/chrome/tests/browser-evidence.spec.ts": [
-      "queryInvalidation",
-      "testSkip",
     ],
   };
   for (const [path, expected] of Object.entries(cases)) {

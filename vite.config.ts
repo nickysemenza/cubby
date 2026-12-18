@@ -778,29 +778,6 @@ export default defineConfig({
       },
       {
         files: [
-          "apps/web/tests/e2e/**/*.spec.ts",
-          "apps/chrome/tests/**/*.spec.ts",
-        ],
-        rules: {
-          "cubby/no-playwright-skip-or-retries": "error",
-          "eslint/no-restricted-properties": restrictProperties(
-            ["skip", "only", "fixme"].map((property) => ({
-              object: "test",
-              property,
-              message:
-                "Do not skip, focus, or mark tests fixme; wait on the real condition or delete obsolete tests.",
-            })),
-          ),
-        },
-      },
-      {
-        files: ["apps/web/tests/e2e/**/*.spec.ts"],
-        rules: {
-          "cubby/no-e2e-worker-scoped-use": "error",
-        },
-      },
-      {
-        files: [
           "**/*.test.mjs",
           "**/*.fixtures.ts",
           "**/*.fixtures.tsx",

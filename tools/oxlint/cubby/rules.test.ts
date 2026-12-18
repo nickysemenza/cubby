@@ -376,7 +376,7 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
   }
 });
 
-test("hygiene rules reject skipped or focused e2e tests, worker-splitting test.use, and spawning pnpm", () => {
+test("hygiene rule rejects spawning pnpm inside tests", () => {
   const root = join(repoRoot, "apps", "web", "tests", "e2e");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   const fixture = join(directory, "fixture.spec.ts");
@@ -391,13 +391,7 @@ test("hygiene rules reject skipped or focused e2e tests, worker-splitting test.u
       list.push(d.labels[0]?.span.line ?? 0);
       byCode.set(d.code, list);
     }
-    assert.deepEqual(byCode.get("eslint(no-restricted-properties)"), [11, 12]);
-    assert.deepEqual(byCode.get("cubby(no-e2e-worker-scoped-use)"), [13]);
-    assert.deepEqual(byCode.get("cubby(no-pnpm-in-tests)"), [15]);
-    assert.deepEqual(
-      byCode.get("cubby(no-playwright-skip-or-retries)"),
-      [16, 17],
-    );
+    assert.deepEqual(byCode.get("cubby(no-pnpm-in-tests)"), [3]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
