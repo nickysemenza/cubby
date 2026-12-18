@@ -2870,6 +2870,17 @@ export function compactPageBundle(limits: {
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
+    // Exact cross-host references can sit under several layout wrappers.
+    // Stop at the page boundary or the first ID-bearing ancestor. Read
+    // shared ancestors only once and never use hidden or private labels.
+    const siblingText = new WeakMap<Element, string>();
+    const visibleRowText = (element: Element) => {
+      const saved = siblingText.get(element);
+      if (saved !== undefined) return saved;
+      const text = clean(walkText(element, false, navigationVisible));
+      siblingText.set(element, text);
+      return text;
+    };
     const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
     for (const anchor of [
@@ -2882,11 +2893,20 @@ export function compactPageBundle(limits: {
       const pathId = onListPath && !sibling ? detailPathOrderId(url) : null;
       let matched = false;
       let row: Element | null = anchor;
-      for (let depth = 0; row && depth < 9; depth++, row = row.parentElement) {
-        if (row === document.body || row.matches("main, html, body")) {
+      const depthLimit = sibling ? Infinity : 9;
+      for (
+        let depth = 0;
+        row && depth < depthLimit;
+        depth++, row = row.parentElement
+      ) {
+        if (
+          row.matches(
+            sibling ? "main, [role=main], html, body" : "main, html, body",
+          )
+        ) {
           break;
         }
-        const rowText = elementText(row);
+        const rowText = sibling ? visibleRowText(row) : elementText(row);
         const labeled = labeledOrderIds(rowText);
         const ids =
           labeled.length > 0
