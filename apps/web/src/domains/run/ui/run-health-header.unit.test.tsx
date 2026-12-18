@@ -159,7 +159,7 @@ beforeEach(() => {
   controls.length = 0;
   restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "run.work") return { ok: true, data: detailRun };
-    if (operation.startsWith("entityDetail."))
+    if (operation === "entity.detail" || operation.startsWith("entityDetail."))
       return { ok: true, data: record };
     if (operation === "run.control") {
       controls.push(input);
@@ -223,7 +223,9 @@ describe("Run health header", () => {
   it("draws holds apart from compute and opens the raw pass rows", async () => {
     render(<RunDiagnostics record={record} />, { wrapper: harness.wrapper });
     const waterfall = await screen.findByTestId("run-phase-waterfall");
-    const lanes = within(waterfall).getByRole("list", { name: "Run phases" });
+    const lanes = within(waterfall).getByRole("list", {
+      name: "Run phases, steps and public operations",
+    });
     expect(lanes).toHaveTextContent("Listing");
     expect(lanes).toHaveTextContent("10m 0s");
     expect(lanes).toHaveTextContent("held");

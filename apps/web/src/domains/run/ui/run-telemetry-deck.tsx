@@ -792,6 +792,8 @@ function RunTelemetryDeckBody({
 
   const { run, annunciator, conversation, messages, settlements } = data;
   const { health } = run;
+  const steps = health.debug.passes.filter((pass) => "source" in pass);
+  const claims = health.debug.passes.filter((pass) => "stage" in pass);
   const commands = unifiedRunCommands(run, data.active && data.hasAgent);
   const armedCommand = commands.find((cmd) => cmd.id === armedId) ?? null;
   const errorReport = formatRunErrorReport(run);
@@ -1040,7 +1042,7 @@ function RunTelemetryDeckBody({
             </div>
           ) : null}
 
-          {health.debug.stepDurations?.length ? (
+          {steps.length ? (
             <section className="grid gap-1.5 border-t border-border pt-2.5">
               <h3 className="font-semibold text-foreground-strong">
                 Step timings
@@ -1049,62 +1051,56 @@ function RunTelemetryDeckBody({
                 Elapsed wall time, including pauses
               </p>
               <ul className="grid gap-1">
-                {health.debug.stepDurations.map((step) => (
-                  <li
-                    key={step.key}
-                    className="flex min-w-0 items-center justify-between gap-1 border-b border-border py-1"
-                  >
-                    <div className="min-w-0">
-                      <p
-                        className="truncate text-xs font-medium"
-                        title={step.label}
-                      >
-                        {step.label}
-                      </p>
-                      <p className="font-mono text-2xs text-muted-foreground tabular-nums">
-                        {formatDuration(step.lastDurationMs)} last ·{" "}
-                        {formatDuration(step.p50DurationMs)} p50 ·{" "}
-                        {formatCount(step.sampleCount)} samples
-                      </p>
-                    </div>
-                    <DurationSpark
-                      durations={step.durationHistory}
-                      p50={step.p50DurationMs}
-                      label={`${step.label} recent elapsed durations`}
-                    />
+                {steps.map((step) => (
+                  <li key={step.key}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelection({ kind: "pass", pass: step });
+                        setInspectorTab("details");
+                      }}
+                      aria-pressed={
+                        selection?.kind === "pass" &&
+                        "source" in selection.pass &&
+                        selection.pass.key === step.key
+                      }
+                      className="aria-pressed:bg-row-selected flex w-full min-w-0 items-center justify-between gap-1 border-b border-border py-1 text-left hover:bg-well"
+                    >
+                      <span className="min-w-0">
+                        <span
+                          className="block truncate text-xs font-medium"
+                          title={step.label}
+                        >
+                          {step.label}
+                        </span>
+                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                          {formatDuration(step.lastDurationMs)} last ·{" "}
+                          {formatDuration(step.p50DurationMs)} p50 ·{" "}
+                          {formatCount(step.sampleCount)}{" "}
+                          {step.sampleCount === 1 ? "sample" : "samples"}
+                        </span>
+                      </span>
+                      <DurationSpark
+                        durations={step.durationHistory}
+                        p50={step.p50DurationMs}
+                        label={`${step.label} recent elapsed durations`}
+                      />
+                    </button>
                   </li>
                 ))}
               </ul>
             </section>
           ) : null}
-          {health.debug.passes.length ? (
+          {claims.length ? (
             <div className="grid gap-1.5 border-t border-border pt-2.5">
               <div className="flex items-center justify-between gap-1">
                 <h3 className="font-semibold text-foreground-strong">Passes</h3>
                 <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {formatCount(health.debug.passes.length)}
+                  {formatCount(claims.length)}
                 </span>
               </div>
               <ul className="grid gap-1">
-                {health.debug.passes.map((pass) => {
-                  if ("source" in pass)
-                    return (
-                      <li key={pass.key}>
-                        <button
-                          type="button"
-                          className="flex w-full justify-between gap-2 py-1"
-                          onClick={() => {
-                            setSelection({ kind: "pass", pass });
-                            setInspectorTab("details");
-                          }}
-                        >
-                          <span>
-                            {pass.label} · {formatDuration(pass.lastDurationMs)}
-                          </span>
-                          <PassSparkline durations={pass.durationHistory} />
-                        </button>
-                      </li>
-                    );
+                {claims.map((pass) => {
                   const exhausted =
                     pass.stage === "stuck" || pass.attempts >= pass.maxAttempts;
                   const activePass =
