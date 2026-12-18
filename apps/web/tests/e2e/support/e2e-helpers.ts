@@ -77,6 +77,15 @@ export function uniqueName(testInfo: TestInfo, label: string): string {
   return `${label} ${token}`;
 }
 
+const loadFaker = () => import("#web/tooling/factories/faker.ts");
+const eagerFaker =
+  process.env.TEST_WORKER_INDEX !== undefined ||
+  process.argv.some(
+    (arg) => arg === "--only-changed" || arg.startsWith("--only-changed="),
+  )
+    ? await loadFaker()
+    : undefined;
+
 const testFakers = new WeakMap<TestInfo, Promise<Faker>>();
 /**
  * The running test's seeded Faker, for filler fields no assertion reads. Seeded
@@ -88,7 +97,7 @@ export async function e2eFaker(): Promise<Faker> {
   const info = test.info();
   let pending = testFakers.get(info);
   if (!pending) {
-    pending = import("#web/tooling/factories/faker.ts")
+    pending = (eagerFaker ? Promise.resolve(eagerFaker) : loadFaker())
       .then(({ fakerFromSeed }) => {
         const seed = hashSeed(info.project.name, ...info.titlePath);
         info.annotations.push({

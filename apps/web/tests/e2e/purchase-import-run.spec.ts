@@ -50,6 +50,16 @@ import { expect, test } from "./support/e2e-test";
 // and the writer run in the Worker.
 test.use({ workerdProfile: "purchase-agent" });
 
+const loadRunDetailModule = () =>
+  import("~/domains/run/server/repo/run-detail");
+const eagerRunDetail =
+  process.env.TEST_WORKER_INDEX !== undefined ||
+  process.argv.some(
+    (arg) => arg === "--only-changed" || arg.startsWith("--only-changed="),
+  )
+    ? await loadRunDetailModule()
+    : undefined;
+
 type Seed = Awaited<ReturnType<typeof seedUnimportedOrderMail>>;
 
 type Source = { mailboxId: string; messageId: string; orderId: string };
@@ -353,8 +363,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
       .from(schema.email)
       .where(eq(schema.email.orderMailId, source.id)),
   ).toEqual([{ runId: run.id, status: "completed", checksum }]);
-  const { loadRunDetail } =
-    await import("~/domains/run/server/repo/run-detail");
+  const { loadRunDetail } = eagerRunDetail ?? (await loadRunDetailModule());
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(
       ({ state }) => ({
@@ -436,8 +445,7 @@ test("admits several retained confirmations as separate tasks in the same Run", 
   const runShortcode = runIds[0]!;
   const run = await runByShortcode(runShortcode);
   const db = getDb(getFixtureDb());
-  const { loadRunDetail } =
-    await import("~/domains/run/server/repo/run-detail");
+  const { loadRunDetail } = eagerRunDetail ?? (await loadRunDetailModule());
   // The frozen admission roster preserves every Email independently.
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(

@@ -24,6 +24,15 @@ import {
 
 type Db = TestDbContext["db"];
 
+const loadAgentAuth = () => import("~/domains/run/server/repo/agent-auth");
+const eagerAgentAuth =
+  process.env.TEST_WORKER_INDEX !== undefined ||
+  process.argv.some(
+    (arg) => arg === "--only-changed" || arg.startsWith("--only-changed="),
+  )
+    ? await loadAgentAuth()
+    : undefined;
+
 /** Poll a database predicate; a scenario never sleeps a fixed interval. */
 export async function waitFor(
   predicate: () => Promise<boolean>,
@@ -68,7 +77,7 @@ export async function enableSyntheticMailImport(
 /** The member's active Purchase Agent grant, which MCP delegation requires. */
 export async function authorizePurchaseAgent(db: Db, userId: string) {
   const { ensurePurchaseAgentOAuthClient, PURCHASE_AGENT_OAUTH_CLIENT_ID } =
-    await import("~/domains/run/server/repo/agent-auth");
+    eagerAgentAuth ?? (await loadAgentAuth());
   await ensurePurchaseAgentOAuthClient(db);
   const now = new Date();
   const sessionId = `purchase-agent-workerd-${crypto.randomUUID()}`;
