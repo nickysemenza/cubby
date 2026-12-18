@@ -591,7 +591,11 @@ of unsupported order numbers or receipt links. For automatic repair, require
 a complete detail page with the same printed number as the Purchase or its
 verified saved receipt. An exact history row still supports discovery.
 Check the saved binding again during apply. Test undo both before and after
-a subsequent edit. Live repair and undo remain unverified.
+a subsequent edit. A matching Mail event can reopen a missing original
+or change an Email link. Hold those number changes for review and check
+again before undo. PostgreSQL tests cover a changed Vendor, a later
+Mail event and an independent note edit. Live repair and undo remain
+unverified.
 
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact

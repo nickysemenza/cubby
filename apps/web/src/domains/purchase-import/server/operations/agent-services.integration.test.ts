@@ -87,6 +87,7 @@ import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import {
+  email as emailTable,
   sourceOrderObservation,
   entityLink,
   orderMailEvent,
@@ -1316,30 +1317,34 @@ describe("non-agent host service authority", () => {
   }
 
   it.each([
-    "unsupported",
-    "different",
-    "truncated",
-    "unbound",
-    "matched",
-    "unverified",
-    "edited",
-    "other purchase",
-    "matching detail",
-    "matching locator",
-    "wrong locator",
-    "wrong detail",
+    ["unsupported", "number", "review"],
+    ["different", "number", "review"],
+    ["truncated", "number", "review"],
+    ["unbound", "number", "review"],
+    ["unverified", "number", "review"],
+    ["mail before", "number", "review"],
+    ["deleted original", "number", "review"],
+    ["vendorless", "number", "review"],
+    ["other purchase", "locator", "review"],
+    ["wrong locator", "locator", "review"],
+    ["wrong detail", "detail", "review"],
+    ["matched", "number", "undo"],
+    ["notes edited", "number", "undo"],
+    ["unrelated mail", "number", "undo"],
+    ["matching detail", "detail", "undo"],
+    ["matching locator", "locator", "undo"],
+    ["edited", "number", "preserve"],
+    ["vendor changed", "number", "preserve"],
+    ["mail after", "number", "preserve"],
+    ["detail order edited", "detail", "preserve"],
+    ["locator order edited", "locator", "preserve"],
   ] as const)(
     "checks the observed order against the purchase before automatic repair (%s)",
-    async (scenario) => {
+    async (scenario, field, outcome) => {
       const { db, vendor, order, owned, generation, url, member } =
         await reviewedParcelFixture("primary");
       const orderId = "TEST-495";
-      const locator =
-        scenario === "matching detail" ||
-        scenario === "matching locator" ||
-        scenario === "wrong locator" ||
-        scenario === "wrong detail" ||
-        scenario === "other purchase";
+      const locator = field !== "number";
       if (!locator)
         await db
           .update(purchase)
@@ -1384,6 +1389,41 @@ describe("non-agent host service authority", () => {
           })
           .where(eq(browserAgentCommand.runId, owned.id));
       }
+      const addMail = async (number: string) => {
+        const mail = await syntheticRetainedMail(ctx.db, {
+          ledgerPartyId: member.id,
+          mailboxId: "repair-test",
+          messageId: "synthetic-order",
+          vendorId: scenario === "vendorless" ? null : vendor.id,
+          sender: "receipt@example.test",
+          subject: "Synthetic order",
+          receivedAt: new Date(),
+          rawChecksum: "a".repeat(64),
+          content: {
+            bodyText: "Order " + number,
+            bodyHtml: null,
+            snippet: null,
+          },
+        });
+        if (scenario === "deleted original")
+          await db
+            .update(emailTable)
+            .set({ status: "deleted" })
+            .where(eq(emailTable.orderMailId, mail.id));
+        await insertAndReturn(ctx.db, orderMailEvent, {
+          orderMailId: mail.id,
+          event: "placed",
+          orderId: number,
+          sourceKey: "order-repair-test",
+        });
+      };
+      if (
+        scenario === "mail before" ||
+        scenario === "vendorless" ||
+        scenario === "deleted original"
+      )
+        await addMail(orderId);
+      if (scenario === "unrelated mail") await addMail("UNRELATED-1");
       const proposalId = crypto.randomUUID();
       const base = {
         id: "repair",
@@ -1399,7 +1439,7 @@ describe("non-agent host service authority", () => {
           summary: "Check number",
           findings: [],
           actions: [
-            scenario === "wrong detail" || scenario === "matching detail"
+            field === "detail"
               ? {
                   ...base,
                   kind: "record_browser_evidence",
@@ -1413,11 +1453,11 @@ describe("non-agent host service authority", () => {
           ],
         },
       });
-      const matched =
-        scenario === "matched" ||
+      const numberChanged =
         scenario === "edited" ||
-        scenario === "matching locator" ||
-        scenario === "matching detail";
+        scenario === "locator order edited" ||
+        scenario === "detail order edited";
+      const matched = outcome !== "review";
       expect(result.autoApprovedActionIds).toEqual(matched ? ["repair"] : []);
       expect(result.pendingReviewActionIds).toEqual(matched ? [] : ["repair"]);
       const current = async () =>
@@ -1429,11 +1469,30 @@ describe("non-agent host service authority", () => {
         )[0]?.orderId;
       expect(await current()).toBe(matched || locator ? orderId : null);
       if (!matched) return;
-      if (scenario === "edited")
+      if (numberChanged)
         await db
           .update(purchase)
           .set({ orderId: "MEMBER-123" })
           .where(eq(purchase.id, order.id));
+      if (scenario === "notes edited")
+        await db
+          .update(purchase)
+          .set({ notes: "Keep this note" })
+          .where(eq(purchase.id, order.id));
+      if (scenario === "vendor changed") {
+        const replacement = await insertWithShortcode(ctx.db, "vendor", {
+          name: "Replacement",
+        });
+        const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+          vendorId: replacement.id,
+          ledgerPartyId: member.id,
+        });
+        await db
+          .update(purchase)
+          .set({ vendorId: replacement.id, vendorAccountId: account.id })
+          .where(eq(purchase.id, order.id));
+      }
+      if (scenario === "mail after") await addMail(orderId);
       const undo = await undoBrowserRepairProposal(
         ctx.db,
         ctx.actor,
@@ -1441,9 +1500,17 @@ describe("non-agent host service authority", () => {
         owned.shortcode,
         { proposalId },
       );
-      expect(undo.undoneCount).toBe(scenario === "edited" ? 0 : 1);
+      const held = outcome === "preserve";
+      expect(undo.undoneCount).toBe(held ? 0 : 1);
+      const [row] = await db
+        .select({ notes: purchase.notes })
+        .from(purchase)
+        .where(eq(purchase.id, order.id));
+      expect(row?.notes).toBe(
+        scenario === "notes edited" ? "Keep this note" : null,
+      );
       expect(await current()).toBe(
-        scenario === "edited" ? "MEMBER-123" : locator ? orderId : null,
+        numberChanged ? "MEMBER-123" : locator || held ? orderId : null,
       );
       const [saved] = await db
         .select({ detailUrl: browserOrderLocator.detailUrl })

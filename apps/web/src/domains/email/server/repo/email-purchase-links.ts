@@ -48,6 +48,33 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 
 /**
+ * A number change can reconcile an exact Email or reopen a missing original.
+ * Include deleted-original searches and vendorless events. Neither effect is
+ * part of a browser metadata receipt, so keep those changes in review.
+ */
+export async function orderNumberTouchesMail(
+  db: Database,
+  partyId: LedgerPartyId,
+  vendorId: VendorId,
+  numbers: readonly string[],
+): Promise<boolean> {
+  if (!numbers.length) return false;
+  const result = await unwrapDb(db).execute(
+    sql`
+    SELECT 1 FROM "OrderMailEvent" event
+    JOIN "OrderMail" original ON original.id=event."orderMailId"
+    JOIN "Email" mail ON mail."orderMailId"=original.id
+    WHERE event."orderId" = ANY(${textArrayParam(numbers)})
+      AND event."supersededAt" IS NULL AND ${notDeleted("mail")}
+      AND mail."ledgerPartyId"=${partyId}
+      AND (original."vendorId"=${vendorId} OR original."vendorId" IS NULL)
+    LIMIT 1`,
+    "objects",
+  );
+  return result.length > 0;
+}
+
+/**
  * The record an Emails section or filter is scoped to. A Vendor scope also
  * keeps the Vendor's sender-proof mail with no Purchase match; an account
  * scope is its Vendor's scope narrowed to the account owner's mail. A

@@ -99,6 +99,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { orderNumberTouchesMail } from "~/domains/email/server/repo/email-purchase-links";
 import { calculateFinancialReconciliation } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
 import {
   bindStagedImageUpload,
@@ -3181,7 +3182,7 @@ async function supportsAutomaticOrderRepair(
   if (!number && !destination) return true;
   if (
     !target?.vendorId ||
-    (number && target.orderId && number !== target.orderId)
+    (number && target.orderId !== null && number !== target.orderId)
   )
     return false;
   if (target.orderId && !destination) return true;
@@ -3197,7 +3198,19 @@ async function supportsAutomaticOrderRepair(
   });
   return (
     !!source &&
-    supportsOrderFinding(observations, source, { orderId }, "complete_detail")
+    supportsOrderFinding(
+      observations,
+      source,
+      { orderId },
+      "complete_detail",
+    ) &&
+    (target.orderId === orderId ||
+      !(await orderNumberTouchesMail(
+        db,
+        member.ledgerPartyId,
+        target.vendorId,
+        [orderId],
+      )))
   );
 }
 
@@ -5554,6 +5567,23 @@ async function applyUpdateProductMetadataAction(
   };
 }
 
+// Purchase edits can reconcile Mail inside the writer. Check again after it
+// runs so a dependency that appeared mid-write rolls back with the savepoint.
+async function checkRepairMailEffects(
+  db: Database,
+  partyId: LedgerPartyId,
+  vendorId: VendorId | null,
+  numbers: readonly string[],
+) {
+  if (
+    !vendorId ||
+    (await orderNumberTouchesMail(db, partyId, vendorId, numbers))
+  )
+    throw new Error(
+      "Review the linked mail before changing this order number.",
+    );
+}
+
 async function applyUpdatePurchaseMetadataAction(
   ctx: ApplyRepairContext,
   action: Extract<BrowserRepairAction, { kind: "update_purchase_metadata" }>,
@@ -5612,6 +5642,17 @@ async function applyUpdatePurchaseMetadataAction(
         data: patch,
       }),
     );
+    if (
+      ctx.decisionSource === "auto" &&
+      action.orderId &&
+      action.orderId !== beforeOrderId
+    )
+      await checkRepairMailEffects(
+        ctx.db,
+        ctx.member.ledgerPartyId,
+        ctx.vendorId,
+        [action.orderId],
+      );
     changed = true;
   }
   if (action.orderLocatorUrl && ctx.vendorId) {
@@ -6926,22 +6967,38 @@ async function undoPurchaseMetadataInTx(
   );
   if (!purUuid) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
   const [cur] = await repositoryQueries(txDb)
-    .select({ orderId: purchase.orderId, notes: purchase.notes })
+    .select({
+      vendorId: purchase.vendorId,
+      orderId: purchase.orderId,
+      notes: purchase.notes,
+    })
     .from(purchase)
     .where(eq(purchase.id, parseEntityId("purchase", purUuid)))
     .for("no key update")
     .limit(1);
   if (!cur) throw new Error(`${undo.purchaseShortcode} no longer exists.`);
   const patch: Record<string, unknown> = {};
-  if (undo.before?.orderId !== undefined) {
+  let numbers: string[] = [];
+  // Receipts snapshot both fields. Only restore what the action changed.
+  if (
+    undo.before?.orderId !== undefined &&
+    undo.before.orderId !== undo.after?.orderId
+  ) {
     if ((cur.orderId ?? null) !== (undo.after?.orderId ?? null)) {
       throw new Error(
         `${undo.purchaseShortcode} orderId was modified after Pi updated it; undo skipped.`,
       );
     }
+    numbers = [cur.orderId, undo.before.orderId].filter(
+      (value): value is string => !!value,
+    );
+    await checkRepairMailEffects(txDb, partyId, cur.vendorId, numbers);
     patch.orderId = undo.before.orderId;
   }
-  if (undo.before?.notes !== undefined) {
+  if (
+    undo.before?.notes !== undefined &&
+    undo.before.notes !== undo.after?.notes
+  ) {
     if ((cur.notes ?? null) !== (undo.after?.notes ?? null)) {
       throw new Error(
         `${undo.purchaseShortcode} notes were modified after Pi updated them; undo skipped.`,
@@ -6959,6 +7016,8 @@ async function undoPurchaseMetadataInTx(
         data: patch,
       }),
     );
+    if (numbers.length)
+      await checkRepairMailEffects(txDb, partyId, cur.vendorId, numbers);
   }
   if (undo.vendorId && undo.orderKey) {
     await restoreOrderLocatorInTx(tx, partyId, undo);
@@ -7127,11 +7186,16 @@ async function undoSingleActionInTx(
     (undo.kind === "link_expense_product" && undo.expenseShortcode)
   ) {
     const [target] = await repositoryQueries(txDb)
-      .select({ id: purchase.id })
+      .select({ id: purchase.id, orderId: purchase.orderId })
       .from(purchase)
       .where(
         and(
           order ? eq(purchase.shortcode, order) : undefined,
+          undo.vendorId &&
+            (undo.kind === "update_purchase_metadata" ||
+              undo.kind === "record_browser_evidence")
+            ? eq(purchase.vendorId, parseEntityId("vendor", undo.vendorId))
+            : undefined,
           undo.kind === "link_expense_product" && undo.expenseShortcode
             ? exists(
                 repositoryQueries(txDb)
@@ -7160,6 +7224,8 @@ async function undoSingleActionInTx(
         "RUN_CONTROL_REFUSED",
         "The purchase is no longer available to this member.",
       );
+    if (undo.orderKey && orderMemoryKey(target.orderId ?? "") !== undo.orderKey)
+      throw new Error("The order changed after the receipt link was saved.");
   }
   if (undo.kind === "attach_parcel_line") {
     if (!undo.parcel)
