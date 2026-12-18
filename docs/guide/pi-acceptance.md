@@ -441,8 +441,49 @@ the sender Vendor and the expected lines. Require one empty claim after
 commit. Multiple orders, duplicate choices and missing decisions must
 stop before the writer. A conflict must leave the Email in place.
 
+Scripted case 7 adds a second Email. Check two reads of the first
+revision, one claim for the next Email and one empty claim. Verify both
+dispositions. A crash between the commit and the next claim remains
+untested. A compact commit that echoes its preparation ID must use the
+same key as an omitted ID. Preserve a distinct commit ID on retry.
+
+Subscription case 6 seeds two Products in reverse order with the brand,
+model, size and color printed on the receipt. Check both saved Expense
+links and reject duplicate Products. A correct total alone cannot pass.
+Record the number of explicit order IDs and the source of the commit ID
+to distinguish repeated keys from an unsupported Product decision.
+
+One Luna run failed after repeated operation conflicts and an unproven
+Product decision. After separating the preparation and commit keys,
+Luna echoed the preparation ID and omitted both order IDs. The host
+bound the receipt, reused both Products and created none. Settlement
+took 18.58 s in two model turns. This single synthetic success does
+not establish reliability or a production latency improvement.
+
 With Code Mode available, one subscription-backed Luna replay of case 2
 settled in 11.05 s using one extraction call. The earlier sample took
 30.36 s to settle in three turns. Luna chose the ordinary path, so this
 comparison cannot establish a speedup from deferred decisions. Measure
 receipt reuse on a naturally deferred order before claiming a live gain.
+
+### Queue and coordinator memory
+
+J1, J14 · Separate the Worker that calls Pi from the Durable Object that
+runs it. A canceled RPC can follow a memory failure in the caller. Join
+the two using the Workers trace ID. Check the invocation outcome on each
+side and measure the gap until the next model admission.
+
+Run `pnpm --dir apps/web build:cf` first. From the repo root, use
+`node apps/web/tooling/workerd/memory-bench.ts --cases queue-dispatch,queue-dispatch-derived --runs 2`.
+The queue cases load modules without executing jobs. Loading the drivers
+only for the relevant Run purpose reduced retained heap from 92.8 to
+86.0 MiB. Loading derived computations too reduced the saving to 1.9 MiB
+(93.1 to 91.2 MiB).
+
+With `--cases mail-long,mail-retry,mail-long-traced,mail-retry-traced --runs 3`,
+each local coordinator completed 80 turns and reached the usage stub
+and recorded checkpoint on every turn. The retry cases include 30 refused
+receipt reads in groups of three. Median retained heap was 82.0 and
+81.8 MiB without tracing, 82.4 and 82.2 MiB with local trace export.
+These cases omit the production database and concurrent queue traffic.
+A hosted memory fix remains unproven.

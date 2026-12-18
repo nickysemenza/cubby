@@ -51,6 +51,11 @@ const MODULES = {
     init: "init_tool_bindings",
   },
   bg: { file: "assets/server/workflows/background-tasks/dispatch-v4.js" },
+  runStep: { file: "assets/server/workflows/runs/run-step-executor.js" },
+  dispatch: {
+    file: "assets/domains/purchase-agent/server/service/dispatch.js",
+  },
+  computes: { file: "assets/server/workflows/derived-computes.js" },
   browser: {
     file: "assets/server/operation-runtime/browser-operation-dispatch.js",
   },
@@ -80,6 +85,12 @@ const CASES: Record<string, string> = {
   "mail-routing": "routing",
   "mail-long": "long",
   "mail-long-traced": "long-traced",
+  // A placed queue Worker dispatches a coordinator while other deliveries
+  // may initialize derived work. Load the same modules without running jobs.
+  "queue-dispatch": "bg,db,runStep,dispatch,services",
+  "queue-dispatch-derived": "bg,db,runStep,dispatch,services,computes",
+  "mail-retry": "retry",
+  "mail-retry-traced": "retry-traced",
   "mail-x3": "turn,turn,turn",
   "call-entity-read": "call:entity_read.get",
   "call-purchase-import-read": "call:purchase_import_read.mail_read",
@@ -162,7 +173,10 @@ function routingClaim(turn,turns){
       bodyText:turns===3?'Synthetic order':'Synthetic order '+turn+' A'.repeat(5500),truncated:false,nextByteOffset:null,bodyShortened:false,
       headersOmitted:false,linksOmitted:turn===1?2:0,imagesOmitted:0,structuredDataOmitted:0}}}
 }
-function scriptedModel(calls,routing,turns){
+// After two handoffs, send three malformed receipt reads on the same Email.
+// Each eight-turn block repeats this pattern. The request omits the
+// operation ID, so the real tool refuses before any network request.
+function scriptedModel(calls,routing,turns,retry){
   return async req=>{
     const i=++calls.n
     calls.bodies.push(req.request.body.length)
@@ -174,7 +188,15 @@ function scriptedModel(calls,routing,turns){
       if(!names.has('mcp__cubby__purchase_import')||names.has('import_extracted_order')!==(i>=3))
         throw Error('Incorrect import tools after synthetic Email claim '+(i-1))
     }
-    const item=i<turns
+    const refusal=retry&&i%8>=3&&i%8<=5
+    if(retry&&i%8>=4&&i%8<=6){
+      const results=JSON.parse(req.request.body).input.filter(item=>item.type==='function_call_output')
+      if(!JSON.stringify(results.at(-1)??null).includes('Supply one original operationId'))throw Error('Expected a receipt refusal at '+i)
+      calls.refusals++
+    }
+    const item=refusal
+      ?{type:'function_call',id:'fc_'+i,call_id:'call_'+i,name:'mcp__cubby__purchase_import_read',arguments:JSON.stringify({action:'operation_status',input:{}}),status:'completed'}
+      :i<turns
       ?{type:'function_call',id:'fc_'+i,call_id:'call_'+i,name:routing?'claim_next_import_work':'tool_search',arguments:JSON.stringify(routing?{}:{query:i===1?'mail purchase':'shipments',limit:3}),status:'completed'}
       :{type:'message',role:'assistant',id:'msg_'+i,content:[{type:'output_text',text:'Done',annotations:[]}],status:'completed'}
     const response={id:'resp_'+i,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}
@@ -218,8 +240,9 @@ export class Probe extends PurchaseImportRunAgent{
       return Response.json({step,count:agent.attachmentImages.size})
     }
     if(step==='catalog'){const tools=await agent.agentEnv.mcpTools('mail_import');return Response.json({step,tools:tools.length,...await digest(tools)})}
-    const traced=step==='long-traced'
-    const long=traced||step==='long'
+    const traced=step==='long-traced'||step==='retry-traced'
+    const retry=step==='retry'||step==='retry-traced'
+    const long=traced||retry||step==='long'
     if(step==='turn'||step==='routing'||long){
       const routing=step==='routing'||long
       const turns=long?80:3
@@ -230,10 +253,17 @@ export class Probe extends PurchaseImportRunAgent{
         exportBytes+=new TextEncoder().encode(JSON.stringify(data)).length
         return new Response(null,{status:200})
       }}
-      const calls={n:0,bodies:[]}
+      const calls={n:0,bodies:[],refusals:0}
+      let recorded=0,usage=0
+      if(long)agent.agentEnv.memoryCheckpoint=stage=>{if(stage==='model.recorded')recorded++}
       const generation=crypto.randomUUID()
-      agent.agentEnv.services=new Proxy({},{get(_,k){return async()=>{if(k==='loadScope')return {generation,purpose:'mail_import'};if(k==='claimNextWork')return routing?routingClaim(calls.n,turns):{kind:'done'};if(k==='updateAgentProgress')return {recorded:true}}}})
-      agent.agentEnv.modelTurn=scriptedModel(calls,routing,turns)
+      agent.agentEnv.services=new Proxy({},{get(_,k){return async()=>{
+        if(k==='recordAgentUsage'){usage++;return}
+        if(k==='loadScope')return {generation,purpose:'mail_import'}
+        if(k==='claimNextWork')return routing?routingClaim(calls.n,turns):{kind:'done'}
+        if(k==='updateAgentProgress')return {recorded:true}
+      }}})
+      agent.agentEnv.modelTurn=scriptedModel(calls,routing,turns,retry)
       await agent.__unsafe_ensureInitialized()
       await agent.dispatch({identity:{runId:new URL(req.url).searchParams.get('id')??RUN_ID,purpose:'mail_import'},operationId:generation,generation,signal:{type:'purchase-import.start_or_resume',attributes:{eventId:generation},body:'synthetic'}})
       await agent.alarm()
@@ -243,7 +273,8 @@ export class Probe extends PurchaseImportRunAgent{
         if(!exportsCount)throw Error('No synthetic traces emitted')
       }
       if(calls.n!==turns||agent.readState('last_failure'))throw Error('Synthetic model turn did not complete')
-      return Response.json({step,isolate:isolate??=crypto.randomUUID(),calls:calls.n,exportsCount,exportBytes,bodies:calls.bodies,failure:agent.readState('last_failure')??null})
+      if(long&&(recorded!==turns||usage!==turns||calls.refusals!==(retry?3*turns/8:0)))throw Error('Unexpected turn accounting '+JSON.stringify({recorded,usage,refusals:calls.refusals}))
+      return Response.json({step,isolate:isolate??=crypto.randomUUID(),calls:calls.n,recorded,usage,refusals:calls.refusals,exportsCount,exportBytes,bodies:calls.bodies,failure:agent.readState('last_failure')??null})
     }
     return new Response('unknown step '+step,{status:404})
   }catch(e){return new Response(String(e?.stack??e),{status:500})}}

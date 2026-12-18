@@ -1294,6 +1294,7 @@ export class PurchaseImportRunAgent
             ? []
             : undefined,
         this.attachmentImages,
+        attempts?.source,
       ),
     );
     this.registry.install(createToolSearchExtension());

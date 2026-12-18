@@ -417,7 +417,11 @@ it.each([false, true])(
 describe("Mail decisions on one prepared order", () => {
   const order = {
     stableOrderId: "mail:" + "a".repeat(64),
-    source: { kind: "mail_message" },
+    source: {
+      kind: "mail_message",
+      externalKey: "gmail:box:original",
+      checksum: "a".repeat(64),
+    },
     lines: ["line-1", "line-2"].map((stableLineId) => ({
       stableLineId,
       requiresProductResolution: true,
@@ -430,7 +434,12 @@ describe("Mail decisions on one prepared order", () => {
       resolution: { kind: "existing", productId: "PRD-2222" },
     })),
   };
-  function peer(orders = [order], outcome = "updated", resultRun = "RUN-2222") {
+  function peer(
+    orders = [order],
+    outcome = "updated",
+    resultRun = "RUN-2222",
+    readError = false,
+  ) {
     const calls: unknown[] = [];
     const next = vi.fn(async () =>
       fromPartial({ isError: false, structuredOutput: { kind: "none" } }),
@@ -452,6 +461,17 @@ describe("Mail decisions on one prepared order", () => {
         const { operationId } = z
           .object({ operationId: z.string() })
           .parse(args._runExecution);
+        if (readError)
+          return {
+            content: [],
+            isError: true,
+            _meta: {
+              "cubby/error": {
+                message: "Temporary receipt failure",
+                code: "SERVICE_UNAVAILABLE",
+              },
+            },
+          };
         const runId = "RUN-2222";
         return {
           content: [],
@@ -487,15 +507,26 @@ describe("Mail decisions on one prepared order", () => {
       async () => "current-generation",
       "current-run",
       true,
+      undefined,
+      undefined,
+      () => ({
+        mailboxId: "box",
+        messageId: "original",
+        checksum: "a".repeat(64),
+      }),
     );
     const tool = extension.tools?.[0];
     if (!tool) throw Error("Missing purchase_import");
     return {
       calls,
       next,
-      commit: (payload = input) =>
+      commit: (payload = input, envelope?: Record<string, string>) =>
         tool.execute(
-          { action: "commit", input: payload },
+          {
+            action: "commit",
+            input: payload,
+            ...(envelope ? { _runExecution: envelope } : {}),
+          },
           api,
           BACKGROUND_CONTEXT,
         ),
@@ -533,8 +564,39 @@ describe("Mail decisions on one prepared order", () => {
       },
     });
     expect(next).toHaveBeenCalledOnce();
-    await commit();
+    await commit({
+      resolutions: input.resolutions,
+      prepareOperationId: input.prepareOperationId,
+    });
     expect(calls[3]).toEqual(calls[1]);
+    await commit(input, { operationId: input.prepareOperationId });
+    expect(calls[5]).toEqual(calls[1]);
+    await commit(input, { operationId: "distinct-commit" });
+    expect(calls[7]).toMatchObject({
+      args: { _runExecution: { operationId: "distinct-commit" } },
+    });
+  });
+  it("holds another Email and a stale checksum before the writer", async () => {
+    for (const patch of [
+      { externalKey: "gmail:box:other" },
+      { checksum: "b".repeat(64) },
+    ]) {
+      const { commit, calls, next } = peer([
+        { ...order, source: { ...order.source, ...patch } },
+      ]);
+      await expect(commit()).rejects.toThrow("current Email");
+      expect(calls).toHaveLength(1);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+  it("preserves retry diagnostics without writing or advancing", async () => {
+    const { commit, calls, next } = peer([order], "updated", "RUN-2222", true);
+    expect(await commit()).toMatchObject({
+      isError: true,
+      diagnostics: [{ code: "cubby:SERVICE_UNAVAILABLE" }],
+    });
+    expect(calls).toHaveLength(1);
+    expect(next).not.toHaveBeenCalled();
   });
   it("refuses an inconsistent receipt before committing", async () => {
     const { calls, next, commit } = peer([order], "updated", "RUN-3333");

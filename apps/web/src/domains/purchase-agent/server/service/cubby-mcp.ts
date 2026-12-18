@@ -469,7 +469,11 @@ const receiptKeys = z.object({
     orders: z.tuple([
       z.object({
         stableOrderId: preparedOrder.stableOrderId,
-        source: z.object({ kind: z.literal("mail_message") }),
+        source: z.object({
+          kind: z.literal("mail_message"),
+          externalKey: z.string(),
+          checksum: z.string(),
+        }),
         lines: z.array(
           preparedOrder.lines.element.pick({
             stableLineId: true,
@@ -481,14 +485,38 @@ const receiptKeys = z.object({
   }),
 });
 
+// Zod emits the declared field order. Stamp that normalized request so a
+// replay with different JSON key order keeps its original operation ID.
+function compactCommit(tool: string, args: JsonObject) {
+  if (tool !== "purchase_import" || args.action !== "commit") return;
+  if (!isJsonObject(args.input)) return;
+  const { _runExecution: nested, ...payload } = args.input;
+  const input = lineDecisions.safeParse(payload).data;
+  if (!input) return;
+  const { action, input: _raw, ...rest } = args;
+  // A preparation ID already names a different immutable operation. Treat
+  // that exact echo as omitted, preserving every distinct commit retry ID.
+  const envelope =
+    args._runExecution === undefined ? nested : args._runExecution;
+  if (
+    isJsonObject(envelope) &&
+    envelope.operationId === input.prepareOperationId
+  )
+    delete rest._runExecution;
+  else if (envelope !== undefined) rest._runExecution = envelope;
+  return { input, args: { action, input, ...rest } };
+}
+
 async function bindLineDecisions(
   invoke: ReturnType<typeof runMcpClient>,
   stamped: JsonObject,
+  decisions: z.infer<typeof lineDecisions>,
+  claimed: MailAttemptEvidence | undefined,
   signal?: AbortSignal,
 ) {
-  const parsed = lineDecisions.safeParse(stamped.input);
-  if (!parsed.success) return;
-  const { prepareOperationId, resolutions } = parsed.data;
+  const { prepareOperationId, resolutions } = decisions;
+  if (!claimed)
+    throw Error("Claim the Email before supplying Product decisions.");
   const execution = z
     .object({
       runId: z.string(),
@@ -505,9 +533,10 @@ async function bindLineDecisions(
     },
     signal,
   );
+  if (receipt.isError)
+    return { refused: cubbyToolResult(receipt, false, false) };
   const keys = receiptKeys.safeParse(receipt.structuredContent);
   if (
-    receipt.isError ||
     !keys.success ||
     keys.data.runId !== keys.data.result.runId ||
     keys.data.operationId !== prepareOperationId ||
@@ -515,6 +544,12 @@ async function bindLineDecisions(
   )
     throw Error("Use one completed prepared Mail order from the current Run.");
   const [order] = keys.data.result.orders;
+  if (
+    order.source.externalKey !==
+      `${claimed.provider ?? "gmail"}:${claimed.mailboxId}:${claimed.messageId}` ||
+    order.source.checksum !== claimed.checksum
+  )
+    throw Error("Use the preparation for the current Email and checksum.");
   const required = new Set(
     order.lines
       .filter((l) => l.requiresProductResolution)
@@ -524,7 +559,9 @@ async function bindLineDecisions(
     resolutions.some((r) => !required.delete(r.stableLineId)) ||
     required.size
   )
-    throw Error("Supply exactly one decision per required prepared line.");
+    throw Error(
+      "Supply exactly one decision per required prepared line. Use the full commit form with stableOrderId for other lines.",
+    );
   return {
     runId: keys.data.runId,
     orderId: order.stableOrderId,
@@ -532,7 +569,7 @@ async function bindLineDecisions(
     args: {
       ...stamped,
       input: {
-        ...parsed.data,
+        ...decisions,
         resolutions: resolutions.map((r) => ({
           ...r,
           stableOrderId: order.stableOrderId,
@@ -540,6 +577,26 @@ async function bindLineDecisions(
       },
     },
   };
+}
+
+function confirmedPurchase(
+  bound: { runId: string; operationId: string; orderId: string },
+  content: unknown,
+) {
+  const commit = commitPurchaseImportOut.safeParse(content).data;
+  if (
+    !commit ||
+    commit.runId !== bound.runId ||
+    commit.operationId !== bound.operationId ||
+    commit.items.length !== 1
+  )
+    return false;
+  const [item] = commit.items;
+  return (
+    item?.stableOrderId === bound.orderId &&
+    item.outcome !== "conflict" &&
+    !!item.purchaseId
+  );
 }
 
 /**
@@ -567,6 +624,7 @@ export function cubbyMcpExtension(
   ],
   /** Where attachment media waits for the next request, outside durable results. */
   images?: Pick<AttachmentImages, "hold">,
+  currentMail?: () => MailAttemptEvidence | undefined,
 ): Extension {
   // import_extracted_order needs its writer receipt even without a Worker Loader.
   const structured = (name: string) =>
@@ -655,19 +713,24 @@ export function cubbyMcpExtension(
               },
             };
           }
+          const compact =
+            currentMail && !script ? compactCommit(tool.name, args) : undefined;
           const stamped = await stampGeneration(
-            args,
+            compact?.args ?? args,
             () => generationFor?.(api, context),
             runId,
           );
           const mcpStartMs = Date.now();
-          const bound =
-            runId &&
-            !script &&
-            tool.name === "purchase_import" &&
-            args.action === "commit"
-              ? await bindLineDecisions(invoke, stamped, context.abortSignal)
-              : undefined;
+          const bound = compact
+            ? await bindLineDecisions(
+                invoke,
+                stamped,
+                compact.input,
+                currentMail?.(),
+                context.abortSignal,
+              )
+            : undefined;
+          if (bound?.refused) return bound.refused;
           const response = await invoke(
             tool.name,
             bound?.args ?? stamped,
@@ -707,18 +770,7 @@ export function cubbyMcpExtension(
             return result;
           if (args.action !== "mail_resolve") {
             if (!bound) return result;
-            const commit = commitPurchaseImportOut.safeParse(
-              response.structuredContent,
-            );
-            if (
-              !commit.success ||
-              commit.data.runId !== bound.runId ||
-              commit.data.operationId !== bound.operationId ||
-              commit.data.items.length !== 1 ||
-              commit.data.items[0]?.stableOrderId !== bound.orderId ||
-              commit.data.items[0].outcome === "conflict" ||
-              !commit.data.items[0].purchaseId
-            )
+            if (!confirmedPurchase(bound, response.structuredContent))
               return result;
           }
           const next = await api.executeTool(
