@@ -266,7 +266,7 @@ export function ChartRows({
                   onClick={row.onSelect}
                   className={cn(
                     grid,
-                    "w-full rounded-well py-1.5 text-sm transition-colors hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    "w-full rounded-well py-1.5 text-sm transition-colors hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset",
                   )}
                 >
                   {contents}
@@ -370,7 +370,7 @@ export function ChartCard({
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 sm:flex-nowrap">
         {eyebrow != null || hero != null || title != null || meta != null ? (
-          <div className="min-w-[200px] flex-1">
+          <div className="min-w-0 flex-1">
             {eyebrow != null ? (
               <div className="text-xs font-medium text-muted-foreground">
                 {eyebrow}
@@ -394,7 +394,7 @@ export function ChartCard({
           <span aria-hidden="true" />
         )}
         {controls != null || !hideRowsToggle ? (
-          <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
             {controls}
             {!hideRowsToggle ? (
               /* The button names the view it switches to. */

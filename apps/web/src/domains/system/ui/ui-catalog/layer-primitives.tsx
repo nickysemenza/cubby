@@ -5,10 +5,9 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { use, useId, useRef, useState } from "react";
+import { use, useId, useState } from "react";
 import { toast } from "sonner";
 
-import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Picker } from "~/ui/forms/picker";
 import { CopyIcon } from "~/ui/icons/copy.gen";
@@ -18,19 +17,8 @@ import { ErrorIcon } from "~/ui/icons/error.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { NotificationIcon } from "~/ui/icons/notification.gen";
-import { SearchIcon } from "~/ui/icons/search.gen";
 import { SuccessIcon } from "~/ui/icons/success.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
 import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
 import {
   BackgroundRefreshStatus,
@@ -101,10 +89,8 @@ import {
   HighlightMatch,
   splitHighlightTerms,
 } from "~/ui/primitives/highlight-match";
-import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
 import { InlineTextDiff } from "~/ui/primitives/inline-text-diff";
 import { Input } from "~/ui/primitives/input";
-import { InputGroup, InputGroupAddon } from "~/ui/primitives/input-group";
 import JsonRenderer from "~/ui/primitives/json-renderer";
 import { Kbd, KbdGroup, KeyHint } from "~/ui/primitives/kbd";
 import { Label } from "~/ui/primitives/label";
@@ -117,6 +103,8 @@ import {
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Pill } from "~/ui/primitives/pill";
 import {
+  HoverCard,
+  HoverCardContent,
   LazyPopover,
   Popover,
   PopoverContent,
@@ -125,7 +113,6 @@ import {
   PopoverTrigger,
 } from "~/ui/primitives/popover";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
-import { ProgressStepStrip } from "~/ui/primitives/progress-step-strip";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 import { RouteNotFound } from "~/ui/primitives/route-not-found";
@@ -536,60 +523,6 @@ function InputSpecimen() {
   );
 }
 
-function InputGroupSpecimen() {
-  const priceRef = useRef<HTMLInputElement>(null);
-  return (
-    <Demo label="Addons" stack className="max-w-sm">
-      <InputGroup>
-        <InputGroupAddon>
-          <SearchIcon />
-        </InputGroupAddon>
-        <input
-          data-slot="input-group-control"
-          className="w-full min-w-0 bg-transparent text-sm outline-none"
-          aria-label="Search pantry"
-          placeholder="Search…"
-        />
-        <InputGroupAddon align="inline-end">
-          <Kbd>⌘K</Kbd>
-        </InputGroupAddon>
-      </InputGroup>
-      <InputGroup>
-        <InputGroupAddon>$</InputGroupAddon>
-        <input
-          data-slot="input-group-control"
-          className="w-full min-w-0 bg-transparent text-sm outline-none"
-          aria-label="Price"
-          ref={priceRef}
-          defaultValue="18.49"
-        />
-        <InputGroupAddon align="inline-end">
-          <Button
-            variant="ghost"
-            aria-label="Copy price"
-            size="icon-xs"
-            onClick={() => {
-              const price = priceRef.current?.value;
-              if (price) void copyTextWithToast(price, "Copied price");
-            }}
-          >
-            <CopyIcon />
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
-      <InputGroup>
-        <textarea
-          data-slot="input-group-control"
-          className="w-full min-w-0 bg-transparent px-2 pt-2 text-sm outline-none"
-          aria-label="Note"
-          placeholder="Write a note…"
-        />
-        <InputGroupAddon align="block-end">Optional</InputGroupAddon>
-      </InputGroup>
-    </Demo>
-  );
-}
-
 function TextareaSpecimen() {
   const f = useFixture();
   return (
@@ -944,19 +877,6 @@ function ProgressMeterSpecimen() {
   );
 }
 
-function ProgressStepStripSpecimen() {
-  return (
-    <ProgressStepStrip
-      steps={[
-        { key: "read", label: "Read", state: "completed" },
-        { key: "match", label: "Match", state: "active", detail: "3 of 8" },
-        { key: "price", label: "Price", state: "error" },
-        { key: "file", label: "File", state: "pending" },
-      ]}
-    />
-  );
-}
-
 function EmptyStateSpecimen() {
   return (
     <div className="grid gap-4 md:grid-cols-2">
@@ -1195,37 +1115,21 @@ function PopoverSpecimen() {
             trigger={<Button variant="outline">Lazy popover</Button>}
             content={() => <p className="text-sm">Loaded on open.</p>}
           />
+          <HoverCard>
+            <PreviewCard.Trigger
+              href="#ui-specimen-popover"
+              className="text-sm text-link underline"
+            >
+              Hover vendor
+            </PreviewCard.Trigger>
+            <HoverCardContent>
+              <p className="font-medium">{f.vendorName}</p>
+              <p className="text-sm text-muted-foreground">
+                12 orders, last in October
+              </p>
+            </HoverCardContent>
+          </HoverCard>
         </>
-      }
-    />
-  );
-}
-
-function HoverCardSpecimen() {
-  const f = useFixture();
-  return (
-    <OverlayDemo
-      preview={
-        <StaticOverlay className="max-w-80 gap-1 p-3 text-xs">
-          <p className="font-medium">{f.vendorName}</p>
-          <p className="text-muted-foreground">12 orders, last in October</p>
-        </StaticOverlay>
-      }
-      trigger={
-        <HoverCard>
-          <PreviewCard.Trigger
-            href="#ui-specimen-hover-card"
-            className="text-sm text-link underline"
-          >
-            Hover vendor
-          </PreviewCard.Trigger>
-          <HoverCardContent>
-            <p className="font-medium">{f.vendorName}</p>
-            <p className="text-sm text-muted-foreground">
-              12 orders, last in October
-            </p>
-          </HoverCardContent>
-        </HoverCard>
       }
     />
   );
@@ -1329,57 +1233,6 @@ function DialogSpecimen() {
           >
             <Input aria-label="Name" defaultValue={f.productShort} />
           </Overlay>
-        </>
-      }
-    />
-  );
-}
-
-function AlertDialogSpecimen() {
-  const [open, setOpen] = useState(false);
-  return (
-    <OverlayDemo
-      preview={
-        <StaticOverlay
-          className="max-w-sm"
-          title="Delete this shelf?"
-          description="Its 12 items move to the parent location."
-          footer={
-            <>
-              <Button variant="outline" tabIndex={-1}>
-                Cancel
-              </Button>
-              <Button variant="destructive" tabIndex={-1}>
-                Delete
-              </Button>
-            </>
-          }
-        />
-      }
-      trigger={
-        <>
-          <Button variant="outline" onClick={() => setOpen(true)}>
-            Open alert dialog
-          </Button>
-          <AlertDialog open={open} onOpenChange={setOpen}>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete this shelf?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Its 12 items move to the parent location.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction
-                  variant="destructive"
-                  onClick={() => setOpen(false)}
-                >
-                  Delete
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
         </>
       }
     />
@@ -1508,7 +1361,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   checkbox: CheckboxSpecimen,
   label: LabelSpecimen,
   input: InputSpecimen,
-  "input-group": InputGroupSpecimen,
   textarea: TextareaSpecimen,
   field: FieldSpecimen,
   kbd: KbdSpecimen,
@@ -1530,7 +1382,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   "loading-line": LoadingLineSpecimen,
   "loading-skeletons": LoadingSkeletonsSpecimen,
   "progress-meter": ProgressMeterSpecimen,
-  "progress-step-strip": ProgressStepStripSpecimen,
   "empty-state": EmptyStateSpecimen,
   "error-display": ErrorDisplaySpecimen,
   "error-details": ErrorDetailsSpecimen,
@@ -1546,10 +1397,8 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   toaster: ToasterSpecimen,
   tooltip: TooltipSpecimen,
   popover: PopoverSpecimen,
-  "hover-card": HoverCardSpecimen,
   "dropdown-menu": DropdownMenuSpecimen,
   dialog: DialogSpecimen,
-  "alert-dialog": AlertDialogSpecimen,
   sheet: SheetSpecimen,
   command: CommandSpecimen,
   "error-details-dialog": ErrorDetailsDialogSpecimen,

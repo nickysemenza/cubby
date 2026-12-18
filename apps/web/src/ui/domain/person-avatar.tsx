@@ -4,16 +4,16 @@ import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import { Avatar, AvatarFallback, AvatarImage } from "~/ui/primitives/avatar";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-/** Rich Orchard radial gradient orbs so avatars carry tactile color without harsh borders. */
+/** Rich Orchard radial gradient orbs so avatars carry tactile depth with strong contrast in both themes. */
 const AVATAR_TONES = [
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-1)_68%,white),var(--brand-series-1)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-2)_68%,white),var(--brand-series-2)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-3)_68%,white),var(--brand-series-3)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-4)_68%,white),var(--brand-series-4)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-5)_68%,white),var(--brand-series-5)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-series-6)_68%,white),var(--brand-series-6)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-domain-pantry)_68%,white),var(--brand-domain-pantry)_76%)] text-primary-foreground",
-  "bg-[radial-gradient(circle_at_30%_28%,color-mix(in_srgb,var(--brand-slate)_68%,white),var(--brand-slate)_76%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-1)_24%,color-mix(in_srgb,var(--brand-series-1)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-2)_24%,color-mix(in_srgb,var(--brand-series-2)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-3)_24%,color-mix(in_srgb,var(--brand-series-3)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-4)_24%,color-mix(in_srgb,var(--brand-series-4)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-5)_24%,color-mix(in_srgb,var(--brand-series-5)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-series-6)_24%,color-mix(in_srgb,var(--brand-series-6)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-domain-pantry)_24%,color-mix(in_srgb,var(--brand-domain-pantry)_82%,black)_100%)] text-primary-foreground",
+  "bg-[radial-gradient(circle_at_30%_28%,var(--brand-slate)_24%,color-mix(in_srgb,var(--brand-slate)_82%,black)_100%)] text-primary-foreground",
 ] as const;
 
 /**

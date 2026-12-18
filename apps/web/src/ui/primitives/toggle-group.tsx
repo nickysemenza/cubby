@@ -7,13 +7,13 @@ import { cn } from "cn";
 import * as React from "react";
 
 const toggleVariants = cva(
-  "text-muted-foreground aria-pressed:text-foreground data-[state=on]:text-foreground group/toggle inline-flex items-center justify-center gap-1.5 rounded-control text-xs font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy outline-none hover:bg-fill-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-[2px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/25 aria-pressed:bg-fill-2 data-[state=on]:bg-fill-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+  "text-muted-foreground aria-pressed:text-foreground data-[state=on]:text-foreground group/toggle inline-flex items-center justify-center gap-1.5 rounded-control text-xs font-medium whitespace-nowrap transition-colors duration-(--brand-motion-fast) ease-cozy outline-none hover:bg-fill-2 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/25 aria-pressed:bg-fill-2 data-[state=on]:bg-fill-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
   {
     variants: {
       variant: {
         default: "bg-transparent",
         outline: "border border-input bg-transparent hover:bg-fill-2",
-        pill: "rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-sheet aria-pressed:text-foreground-strong aria-pressed:shadow-xs data-[state=on]:bg-sheet data-[state=on]:text-foreground-strong data-[state=on]:shadow-xs",
+        pill: "rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-foreground aria-pressed:bg-sheet aria-pressed:text-foreground-strong aria-pressed:shadow-sheet data-[state=on]:bg-sheet data-[state=on]:text-foreground-strong data-[state=on]:shadow-sheet",
       },
       size: {
         default:
@@ -130,7 +130,7 @@ function ToggleGroup({
       data-orientation={orientation}
       style={{ "--gap": spacing } as React.CSSProperties}
       className={cn(
-        "group/toggle-group relative flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-[spacing=0]:rounded-control data-[spacing=0]:data-[variant=outline]:border data-[spacing=0]:data-[variant=outline]:border-border data-[variant=pill]:gap-0.5 data-[variant=pill]:rounded-full data-[variant=pill]:bg-fill-2 data-[variant=pill]:p-0.5 data-vertical:flex-col data-vertical:items-stretch",
+        "group/toggle-group relative flex w-fit max-w-full flex-row items-center gap-[--spacing(var(--gap))] overflow-x-auto [scrollbar-width:none] data-[spacing=0]:rounded-control data-[spacing=0]:data-[variant=outline]:border data-[spacing=0]:data-[variant=outline]:border-border data-[variant=pill]:gap-0.5 data-[variant=pill]:rounded-full data-[variant=pill]:bg-fill-2 data-[variant=pill]:p-0.5 data-vertical:flex-col data-vertical:items-stretch",
         className,
       )}
       {...props}
@@ -140,7 +140,7 @@ function ToggleGroup({
           aria-hidden="true"
           data-slot="toggle-group-indicator"
           className={cn(
-            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 rounded-full bg-sheet shadow-xs",
+            "pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 rounded-full bg-sheet shadow-sheet",
             indicator.animate &&
               "transition-[transform,width] duration-(--brand-motion-standard) ease-cozy",
           )}

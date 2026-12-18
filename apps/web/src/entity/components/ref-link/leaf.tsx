@@ -47,7 +47,7 @@ import {
 import { FilterIcon } from "~/ui/icons/filter.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { ExternalLinkIcon } from "~/ui/primitives/external-link";
-import { HoverCard, HoverCardContent } from "~/ui/primitives/hover-card";
+import { HoverCard, HoverCardContent } from "~/ui/primitives/popover";
 import { Spinner } from "~/ui/primitives/spinner";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 

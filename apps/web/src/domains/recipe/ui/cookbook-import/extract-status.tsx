@@ -1,28 +1,123 @@
 import type { RunShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { cn } from "cn";
+import type { ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMinutesSeconds } from "~/lib/format-duration";
 import { formatSmallCurrency } from "~/lib/number-format";
 import { BlockedIcon } from "~/ui/icons/blocked.gen";
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { ErrorIcon } from "~/ui/icons/error.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { Pill } from "~/ui/primitives/pill";
 import {
   formatCountedProgressNote,
   type CountedProgressState,
 } from "~/ui/primitives/progress-eta";
-import {
-  ProgressStepStrip,
-  type ProgressStepItem,
-  type ProgressStepState,
-} from "~/ui/primitives/progress-step-strip";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { formatMinuteRange } from "./import-helpers";
 import type { Book, ExtractLiveState, ExtractStageKey } from "./types";
+
+type ProgressStepState = "pending" | "active" | "completed" | "error";
+
+type ProgressStepItem = {
+  readonly key: string;
+  readonly label: string;
+  readonly state: ProgressStepState;
+  readonly detail?: string;
+};
+
+const STEP_PILL_CLASS: Record<ProgressStepState, string> = {
+  pending: "border-border bg-muted/40 text-muted-foreground",
+  active: "border-info/30 bg-info-surface text-info",
+  completed: "border-positive/30 bg-positive-surface text-positive",
+  error: "border-destructive/40 bg-destructive-surface text-destructive",
+};
+
+function ProgressStepStrip({
+  steps,
+  ariaLabel = "Progress steps",
+  trailing,
+  testId,
+  className,
+}: {
+  steps: readonly ProgressStepItem[];
+  ariaLabel?: string;
+  trailing?: ReactNode;
+  testId?: string;
+  className?: string;
+}) {
+  if (steps.length === 0) return null;
+  return (
+    <Row
+      align="center"
+      justify="between"
+      gap="sm"
+      wrap
+      className={cn(
+        "rounded-well border border-border bg-muted/20 px-2.5 py-1.5",
+        className,
+      )}
+      data-testid={testId}
+    >
+      <ol
+        aria-label={ariaLabel}
+        className="flex min-w-0 flex-wrap items-center gap-1"
+      >
+        {steps.map((step, index) => (
+          <li
+            key={step.key}
+            className="inline-flex items-center gap-1"
+            data-stage={step.key}
+            data-stage-state={step.state}
+          >
+            {index > 0 && (
+              <ChevronRightIcon
+                aria-hidden
+                className="size-3 shrink-0 text-muted-foreground/50"
+              />
+            )}
+            <Pill className={cn("shrink-0", STEP_PILL_CLASS[step.state])}>
+              {step.state === "active" ? (
+                <Spinner className="size-2.5 shrink-0" />
+              ) : step.state === "completed" ? (
+                <CheckIcon
+                  weight="bold"
+                  className="size-2.5 shrink-0"
+                  aria-hidden
+                />
+              ) : step.state === "error" ? (
+                <ErrorIcon
+                  weight="bold"
+                  className="size-2.5 shrink-0"
+                  aria-hidden
+                />
+              ) : (
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+                />
+              )}
+              <span>{step.label}</span>
+              {step.detail ? (
+                <span className="font-mono text-2xs tabular-nums opacity-85">
+                  {step.detail}
+                </span>
+              ) : null}
+            </Pill>
+          </li>
+        ))}
+      </ol>
+      {trailing ?? null}
+    </Row>
+  );
+}
 
 type ExtractStageState = ProgressStepState;
 
