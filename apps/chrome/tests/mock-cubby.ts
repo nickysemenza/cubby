@@ -478,13 +478,21 @@ export async function startMockCubby(): Promise<MockCubby> {
           : accept(
               path,
               legacyEvidence
-                ? evidenceClaimRequest.omit({ pendingOnly: true })
+                ? evidenceClaimRequest.omit({
+                    pendingOnly: true,
+                    checkHistory: true,
+                  })
                 : evidenceClaimRequest,
               evidence,
               send,
             );
       if (evidence !== undefined && !request) return;
-      const command = request?.resumeParcel ? undefined : commands.shift();
+      const command =
+        request &&
+        (("checkHistory" in request && request.checkHistory) ||
+          request.resumeParcel)
+          ? undefined
+          : commands.shift();
       if (command)
         return reply(
           path,

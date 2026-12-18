@@ -951,6 +951,36 @@ async function discoverEvidence(
   canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
+  if (request.checkHistory) {
+    // No fallback to a different profile, a manual lease or a carrier when
+    // this account is idle. Reuse the automatic source and grant checks.
+    const { resume, ...profile } = request.checkHistory;
+    const none = {
+      action: request.action,
+      version: request.version,
+      claim: null,
+    };
+    if (quiet || request.resumeParcel || request.pendingOnly) return none;
+    const scope = and(
+      owner,
+      grantScope,
+      sql`${run.input}->>'automatic' = 'true'`,
+      sql`${run.input}->'approval' @> ${JSON.stringify(profile)}::jsonb`,
+      resume ? eq(run.shortcode, resume) : undefined,
+    );
+    const claim = () =>
+      claimBrowserEvidence(tx, grant, scope, now, false, false);
+    const pending = await claim();
+    if (resume || pending.claim) return pending;
+    const [selected] = await orderDiscoveries(tx, grant.member, {
+      action: request.action,
+      version: request.version,
+      histories: [profile],
+    });
+    return selected && (await discoverOrders(selected, tx, grant, now))
+      ? claim()
+      : none;
+  }
   if (request.pendingOnly && request.resumeParcel)
     return { action: request.action, version: request.version, claim: null };
   if (request.resumeParcel) {

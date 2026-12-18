@@ -78,8 +78,51 @@ test("generic order history requires the original store account to resume", asyn
     expect(JSON.stringify(harness.mock.callsTo("context"))).not.toContain(
       LIST_URL,
     );
+    const check = section.getByRole("button", { name: "Check this account" });
+    const lastKey = "lastTracking:" + grant;
+    const before = await stored(lastKey);
+    harness.mock.setEvidence((request) => {
+      if (request.action !== "claim") throw new Error("Unexpected report");
+      return { action: "claim", version: 1, claim: null };
+    });
+    await check.click();
+    await expect(status).toHaveText("No new check started for this account.");
+    const selected = harness.mock.callsTo("commands/next").at(-1)?.body;
+    expect(selected).toMatchObject({
+      evidence: {
+        action: "claim",
+        checkHistory: {
+          vendorAccount: shopAccount.vendorAccountId,
+          history: { origin: ACCOUNT, key: await sha256Hex(LIST_URL) },
+          accountIdentityDigest: digest,
+        },
+      },
+    });
+    expect(selected).not.toHaveProperty("histories");
+    expect(JSON.stringify(selected)).not.toContain(LIST_URL);
+    expect(await stored(lastKey)).toEqual(before);
     await section.getByRole("button", { name: "Pause checks" }).click();
+    await expect(check).toHaveCount(0);
     await expect.poll(() => stored(pauseKey)).toBe(true);
+    // An already rendered button cannot start a check after pause.
+    const stale = await options.evaluate(
+      ({ grantId, history }) =>
+        chrome.runtime.sendMessage({ type: "check-now", grantId, history }),
+      {
+        grantId: grant,
+        history: {
+          vendorAccount: shopAccount.vendorAccountId,
+          historyUrl: LIST_URL,
+          accountIdentityDigest: digest,
+        },
+      },
+    );
+    expect(stale).toBe(0);
+    expect(
+      harness.mock
+        .callsTo("commands/next")
+        .filter((call) => JSON.stringify(call.body).includes('"checkHistory"')),
+    ).toHaveLength(1);
 
     const setAccount = (id: string) =>
       history.evaluate((id) => {
@@ -108,6 +151,7 @@ test("generic order history requires the original store account to resume", asyn
 
 for (const [suffix, scenario] of [
   ["?page=2", "observed"],
+  ["?page=2", "selected"],
   ["/page/2", "observed"],
   ["?pageNumber=2", "observed"],
   ["?p=2", "observed"],
@@ -169,7 +213,17 @@ for (const [suffix, scenario] of [
         let issued = 0;
         mock.setEvidence((request) => {
           if (request.action === "claim") {
-            const enabled = request.histories?.some(
+            if (scenario === "selected" && request.checkHistory) {
+              expect(request.checkHistory.resume).toBe(
+                issued ? "RUN-AAAA" : undefined,
+              );
+              expect(request.histories).toBeUndefined();
+            }
+            const enabled = (
+              scenario === "selected"
+                ? request.checkHistory && [request.checkHistory]
+                : request.histories
+            )?.some(
               (p) =>
                 p.history.key === binding.key &&
                 p.history.origin === ACCOUNT &&
@@ -240,8 +294,19 @@ for (const [suffix, scenario] of [
             prior,
           );
         }
-        await fireAlarm(harness, "cubby-tasks");
-        if (scenario !== "observed") {
+        if (scenario === "selected") {
+          const count = await options.evaluate(
+            ({ grantId, history }) =>
+              chrome.runtime.sendMessage({
+                type: "check-now",
+                grantId,
+                history,
+              }),
+            { grantId: mock.config.grant.id, history: profile },
+          );
+          expect(count).toBe(2);
+        } else await fireAlarm(harness, "cubby-tasks");
+        if (scenario !== "observed" && scenario !== "selected") {
           await expect
             .poll(() => results.at(-1), { timeout: 10000 })
             .toMatchObject({
@@ -278,7 +343,7 @@ for (const [suffix, scenario] of [
         expect(await fingerprints()).toEqual([
           expect.stringMatching(/^[a-f0-9]{64}$/u),
         ]);
-        expect(drains).toEqual([false, true]);
+        expect(drains).toEqual([false, scenario !== "selected"]);
         expect(visits).toEqual([LIST_URL, nextUrl]);
         expect(JSON.stringify(results)).not.toContain(LIST_URL);
         expect(JSON.stringify(mock.calls)).not.toContain(nextUrl);

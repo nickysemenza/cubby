@@ -1167,6 +1167,31 @@ async function renderOrderHistoryControls(
         );
       }
     } else {
+      if (!previous && ready) {
+        row.append(
+          button("Check this account", async () => {
+            const status = byId("order-history-message");
+            const progress = document.createTextNode("Checking this account…");
+            status.replaceChildren(progress);
+            const result = await sendToWorker<number | null>({
+              type: "check-now",
+              grantId,
+              history: profile,
+            });
+            if (
+              (await readState()).config?.config.grant.id !== grantId ||
+              status.firstChild !== progress
+            )
+              return;
+            status.textContent =
+              result === null
+                ? "Couldn’t confirm this check. Try again."
+                : result
+                  ? "See Recent activity for the result."
+                  : "No new check started for this account.";
+          }),
+        );
+      }
       row.append(button("Pause checks", () => change("pause")));
     }
     row.append(button("Stop checking", () => change("revoke")));

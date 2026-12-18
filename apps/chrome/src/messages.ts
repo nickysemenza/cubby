@@ -1,4 +1,7 @@
-import type { AccountReconciliationRequest } from "@cubby/schemas/browser-repair";
+import type {
+  AccountReconciliationRequest,
+  BrowserHistoryProfile,
+} from "@cubby/schemas/browser-repair";
 /**
  * Requests the popup sends the worker. Only the extension's own pages may
  * send them; the worker checks the sender before acting.
@@ -165,7 +168,12 @@ export type WorkerRequest =
   | { type: "dismiss-active-run"; runShortcode?: string }
   | { type: "select-active-run"; runShortcode: string }
   | { type: "sync-config" }
-  | { type: "check-now"; grantId: string; resumeParcel?: string }
+  | {
+      type: "check-now";
+      grantId: string;
+      resumeParcel?: string;
+      history?: BrowserHistoryProfile;
+    }
   | { type: "re-enable-browser"; origin?: string }
   | { type: "set-dev-origin"; origin: string }
   | { type: "updater-status" }

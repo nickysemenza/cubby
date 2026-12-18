@@ -116,6 +116,13 @@ page with the original account and choose **Verify this account**.
 20 account enrollments. Sites without a verifiable account marker require
 manual review.
 
+**Check this account** looks for one eligible order on the selected
+enrollment. It follows verified pages for that Run only. It leaves other
+accounts, parcels, Pi commands and the regular discovery schedule alone.
+The same pause, permission, quiet-hour and signed-in account checks apply
+on every page. Use **Reconcile now** on the Vendor Account to review a
+wider period.
+
 Older enrollments stay tied to their original browser grant and signed-in
 account. Manage them in **Order history**. To resume a paused check, open
 the original store account and choose **Verify this account**. Stopping a

@@ -1774,9 +1774,7 @@ async function handle(
       return true;
     case "check-now":
       await runnerReady;
-      return request.grantId
-        ? runAgentCommands(1, request.grantId, request.resumeParcel)
-        : null;
+      return request.grantId ? runAgentCommands(1, request) : null;
     case "sync-config":
       return refreshConfig();
     case "re-enable-browser": {

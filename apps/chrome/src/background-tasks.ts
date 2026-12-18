@@ -13,6 +13,7 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import type { WorkerRequest } from "./messages.ts";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -25,6 +26,7 @@ import {
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
+  type BrowserHistoryProfile,
   type BrowserEvidenceClaim,
   type BrowserEvidenceRequest,
   type BrowserEvidenceResult,
@@ -2436,7 +2438,12 @@ async function executeEvidenceClaim(
       stillOwnsTab()
     );
   };
-  const outcome = { acknowledged: false, verified: false, localNotice: false };
+  const outcome = {
+    acknowledged: false,
+    verified: false,
+    localNotice: false,
+    moreHistory: false,
+  };
   let paused = false;
   const report = async (
     result: Exclude<BrowserEvidenceResult, { kind: "carrier_tracking" }>,
@@ -2483,6 +2490,8 @@ async function executeEvidenceClaim(
       result.hasNextPage &&
       claim.target.kind === "missing_order" &&
       claim.target.page >= BROWSER_EVIDENCE_MAX_PAGE;
+    outcome.moreHistory =
+      result.kind === "missing_order" && result.hasNextPage && !scanLimit;
     outcome.verified =
       !scanLimit &&
       result.kind !== "refused" &&
@@ -2939,12 +2948,26 @@ async function executeEvidenceClaim(
 async function evidenceScope(
   grantId: string,
   state: Awaited<ReturnType<typeof readState>>,
+  selected?: BrowserHistoryProfile,
 ) {
   const previous: Partial<
     Record<`${Parameters<typeof orderProfile>[1]}Profile`, string>
   > = {};
   const histories = [];
-  for (const entry of await orderEnrollments(grantId)) {
+  // Resolve the exact saved profile again on every page. A stale Settings
+  // button cannot follow a changed enrollment or enable other origins.
+  const entries = selected
+    ? await orderHistoryProfiles(grantId)
+    : await orderEnrollments(grantId);
+  for (const entry of entries) {
+    if (
+      selected &&
+      ("site" in entry ||
+        entry.vendorAccount !== selected.vendorAccount ||
+        entry.accountIdentityDigest !== selected.accountIdentityDigest ||
+        entry.historyUrl !== selected.historyUrl)
+    )
+      continue;
     const url = "site" in entry ? entry.origin : entry.historyUrl;
     if (
       isDenied(url, state) ||
@@ -2962,7 +2985,7 @@ async function evidenceScope(
       history: { origin: new URL(url).origin, key: await sha256Hex(url) },
     });
   }
-  const enabled = await enabledCarriers(grantId);
+  const enabled = selected ? [] : await enabledCarriers(grantId);
   const carriers = [];
   for (const site of enabled) {
     const origin = browserCarrierOrigins[site];
@@ -3005,6 +3028,61 @@ function dispatchEvidence(
     });
 }
 
+type EvidenceScope = Awaited<ReturnType<typeof evidenceScope>>;
+
+function evidencePoll(
+  scope: EvidenceScope | undefined,
+  checkHistory: EvidenceScope["histories"][number] | undefined,
+  resumeHistory: BrowserEvidenceClaim["run"] | undefined,
+  resumeParcel: string | undefined,
+  discoveryDue: boolean,
+  draining: boolean,
+) {
+  const authorized =
+    !!scope &&
+    Boolean(
+      scope.histories.length ||
+      scope.carriers.length ||
+      Object.keys(scope.previous).length,
+    );
+  const discover = discoveryDue && authorized;
+  const evidenceRequest = {
+    version: BROWSER_EVIDENCE_VERSION,
+    action: "claim",
+    ...(checkHistory
+      ? { checkHistory: { ...checkHistory, resume: resumeHistory } }
+      : resumeParcel
+        ? { resumeParcel, carriers: scope?.carriers }
+        : authorized &&
+          scope && {
+            carriers: scope.carriers,
+            ...scope.previous,
+          }),
+  };
+  const pendingOnly =
+    !checkHistory && !resumeParcel && !discover && (authorized || draining);
+  return {
+    discover,
+    body: {
+      canonicalTracking: true,
+      parcelLinks: true,
+      parcelReview: true,
+      receiptCharges: true,
+      profilePause: true,
+      // Older Workers ignore this outer field without losing Pi commands.
+      ...(!checkHistory &&
+        !resumeParcel &&
+        scope?.histories.length && {
+          histories: scope.histories,
+        }),
+      // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
+      ...(pendingOnly
+        ? { pendingEvidence: evidenceRequest }
+        : { evidence: evidenceRequest }),
+    },
+  };
+}
+
 /**
  * Poll and run pending Pi commands under the interactive lock. Evidence
  * uses its own slots, so independent observations can continue while Pi
@@ -3012,13 +3090,18 @@ function dispatchEvidence(
  */
 export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
-  requestedGrant?: string,
-  resumeParcel?: string,
+  requested?: Extract<WorkerRequest, { type: "check-now" }>,
   poll: "normal" | "continuation" = "normal",
 ): Promise<number> {
+  const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
+  if (history && resumeParcel) return 0;
   await recoverEvidenceTabs();
   const limit =
-    BROWSER_TARGET === "safari" ? Math.min(maxCommands, 1) : maxCommands;
+    BROWSER_TARGET === "safari"
+      ? Math.min(maxCommands, 1)
+      : history
+        ? BROWSER_EVIDENCE_MAX_PAGE
+        : maxCommands;
   const state = await readState();
   const connection = state.connection;
   if (!connection) return 0;
@@ -3030,6 +3113,7 @@ export async function runAgentCommands(
   let discoveryDue =
     requestedGrant === grantId || Date.now() - last >= 15 * 60_000;
   let reported = 0;
+  let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
 
   for (let i = 0; i < limit; i += 1) {
     const next = await navigator.locks.request(
@@ -3058,62 +3142,37 @@ export async function runAgentCommands(
         const scope =
           slot !== undefined &&
           !isQuietHoursNow(current.config?.config.quietHours)
-            ? await evidenceScope(grantId, current)
+            ? await evidenceScope(grantId, current, history)
             : undefined;
         if (resumeParcel && !scope?.carriers.length) return;
-        const authorized =
-          !!scope &&
-          Boolean(
-            scope.histories.length ||
-            scope.carriers.length ||
-            Object.keys(scope.previous).length,
-          );
-        const discover = discoveryDue && authorized;
+        const checkHistory = history && scope?.histories[0];
+        if (history && !checkHistory) return;
+        const { discover, body } = evidencePoll(
+          scope,
+          checkHistory,
+          resumeHistory,
+          resumeParcel,
+          discoveryDue,
+          i > 0,
+        );
         if (slot !== undefined) busyEvidenceSlots.add(slot);
         let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
-          const evidenceRequest = {
-            version: BROWSER_EVIDENCE_VERSION,
-            action: "claim",
-            ...(resumeParcel
-              ? { resumeParcel, carriers: scope?.carriers }
-              : authorized &&
-                scope && {
-                  carriers: scope.carriers,
-                  ...scope.previous,
-                }),
-          };
-          const pendingOnly =
-            !resumeParcel && !discover && (authorized || i > 0);
           const res = await cubby<AgentCommandClaimResponse>(
             connection,
             "commands/next",
             {
               method: "POST",
-              body:
-                slot === undefined
-                  ? {}
-                  : {
-                      canonicalTracking: true,
-                      parcelLinks: true,
-                      parcelReview: true,
-                      receiptCharges: true,
-                      profilePause: true,
-                      // Older Workers ignore this outer field without losing Pi commands.
-                      ...(!resumeParcel &&
-                        scope?.histories.length && {
-                          histories: scope.histories,
-                        }),
-                      // A rolled-back Worker strips pendingEvidence and can still claim Pi commands.
-                      ...(pendingOnly
-                        ? { pendingEvidence: evidenceRequest }
-                        : { evidence: evidenceRequest }),
-                    },
+              body: slot === undefined ? {} : body,
               expectedGrantId: grantId,
             },
           ).catch(() => null);
-          if (!res?.ok) return;
+          if (!res?.ok) {
+            if (checkHistory) throw new Error("Account check unavailable");
+            return;
+          }
           if (res.body.command) {
+            if (checkHistory) return;
             const acknowledged = await executeClaimedAgentCommand(
               connection,
               res.body.command,
@@ -3129,9 +3188,21 @@ export async function runAgentCommands(
           const evidence = browserEvidenceResponse.safeParse(res.body.evidence);
           if (!evidence.success || evidence.data.action !== "claim") return;
           const claim = evidence.data.claim;
-          if (discover && !resumeParcel && !claim)
+          if (discover && !resumeParcel && !checkHistory && !claim)
             await chrome.storage.local.set({ [lastKey]: Date.now() });
           if (!claim) return;
+          if (
+            checkHistory &&
+            (!claim.automatic ||
+              (resumeHistory && resumeHistory !== claim.run) ||
+              claim.target.kind !== "missing_order" ||
+              claim.target.vendorAccount !== checkHistory.vendorAccount ||
+              claim.target.accountIdentityDigest !==
+                checkHistory.accountIdentityDigest ||
+              claim.target.history?.key !== checkHistory.history.key ||
+              claim.target.history.origin !== checkHistory.history.origin)
+          )
+            return;
           // Carry the reservation through observation and tab cleanup after
           // releasing the interactive lock.
           done = dispatchEvidence(
@@ -3141,13 +3212,17 @@ export async function runAgentCommands(
             claim,
             res.body,
           ).finally(() => busyEvidenceSlots.delete(slot));
-          return { kind: "evidence" as const, done, discover };
+          return { kind: "evidence" as const, done, discover, run: claim.run };
         } finally {
           if (slot !== undefined && !done) busyEvidenceSlots.delete(slot);
         }
       },
     );
-    if (!next) break;
+    if (!next) {
+      if (resumeHistory)
+        throw new Error("Order history continuation unconfirmed");
+      break;
+    }
     if (next.kind === "command") {
       if (next.acknowledged) {
         reported += 1;
@@ -3164,7 +3239,13 @@ export async function runAgentCommands(
     }
     const outcome = await next.done;
     if (outcome?.acknowledged || outcome?.localNotice) reported += 1;
+    else if (history) throw new Error("Order history report unconfirmed");
     if (!outcome?.verified || resumeParcel) break;
+    if (history) {
+      if (!outcome.moreHistory) break;
+      resumeHistory = next.run;
+      continue;
+    }
     if (next.discover)
       await chrome.storage.local.set({ [lastKey]: Date.now() });
     discoveryDue = false;
@@ -3180,9 +3261,7 @@ function scheduleFollowUp() {
   if (followUpTimer !== undefined) clearTimeout(followUpTimer);
   followUpTimer = setTimeout(() => {
     followUpTimer = undefined;
-    void runAgentCommands(3, undefined, undefined, "continuation").catch(
-      () => 0,
-    );
+    void runAgentCommands(3, undefined, "continuation").catch(() => 0);
   }, 350);
 }
 
@@ -3209,7 +3288,6 @@ function scheduleAgentBurst(
       burstTimer = setTimeout(() => void tick(), 2_500);
     const ran = await runAgentCommands(
       BROWSER_TARGET === "safari" ? 1 : 3,
-      undefined,
       undefined,
       poll,
     ).catch(() => 0);
