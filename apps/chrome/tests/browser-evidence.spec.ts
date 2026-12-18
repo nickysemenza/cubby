@@ -1023,7 +1023,12 @@ for (const accepted of [false, true]) {
     const harness = await launch("consented");
     try {
       harness.mock.setConfig((config) => {
-        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        const hour = new Date().getUTCHours();
+        config.quietHours = {
+          timeZone: "UTC",
+          startHour: hour,
+          endHour: (hour + 2) % 24,
+        };
       });
       await harness.context.route(
         browserEvidenceDestination(target)!.href,
@@ -1044,6 +1049,7 @@ for (const accepted of [false, true]) {
               claim: request.resumeParcel
                 ? {
                     run: request.resumeParcel,
+                    automatic: true,
                     lease: crypto.randomUUID(),
                     expiresAt: new Date(Date.now() + 90_000).toISOString(),
                     target,

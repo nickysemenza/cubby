@@ -693,6 +693,8 @@ async function approveBrowserEvidence(
   };
 }
 
+type EvidenceSelection = "parcel" | "history";
+
 // Give Chrome a random v4 lease. Persist a v8 UUID derived from the
 // lease and the exact saved link when one was used. The dispatch ID
 // cannot itself authorize a report.
@@ -700,14 +702,18 @@ async function approveBrowserEvidence(
 async function evidenceDispatchId(
   lease: string,
   target?: BrowserEvidenceTarget,
-  selectedHistory = false,
+  selection?: EvidenceSelection,
 ) {
   const source =
     target?.kind === "carrier_tracking" ? target.sourceUrl : undefined;
   const hash = await sha256Hex(
     JSON.stringify([
       lease,
-      selectedHistory ? "selected-history" : (source ?? null),
+      selection === "history"
+        ? "selected-history"
+        : selection === "parcel"
+          ? ["selected-parcel", source ?? null]
+          : (source ?? null),
     ]),
   );
   return [
@@ -717,6 +723,32 @@ async function evidenceDispatchId(
     "a" + hash.slice(17, 20),
     hash.slice(20, 32),
   ].join("-");
+}
+
+// A member click applies only to its own lease, including the handoff to
+// parcel inference. Background retries must still observe quiet hours.
+async function matchEvidenceLease(
+  lease: string,
+  dispatchId: string,
+  input: BrowserEvidenceRunInput,
+  target?: BrowserEvidenceTarget,
+): Promise<EvidenceSelection | "ordinary" | null> {
+  if (dispatchId[14] === "4") return dispatchId === lease ? "ordinary" : null;
+  if ((await evidenceDispatchId(lease, target)) === dispatchId)
+    return "ordinary";
+  if (!input.automatic) return null;
+  const selection =
+    input.approval.kind === "carrier_tracking"
+      ? "parcel"
+      : input.approval.history
+        ? "history"
+        : null;
+  if (
+    selection &&
+    (await evidenceDispatchId(lease, target, selection)) === dispatchId
+  )
+    return selection;
+  return null;
 }
 
 // The grant lock spans discovery and leasing. Use the same live scope
@@ -755,7 +787,7 @@ async function claimBrowserEvidence(
   now: Date,
   parcelReview: boolean,
   parcelLinks = false,
-  selectedHistory = false,
+  selection?: EvidenceSelection,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "claim" }>> {
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
@@ -824,11 +856,7 @@ async function claimBrowserEvidence(
           leaseUntil: expiresAt,
           retryAfter: null,
         },
-        dispatchEventId: await evidenceDispatchId(
-          lease,
-          target,
-          selectedHistory,
-        ),
+        dispatchEventId: await evidenceDispatchId(lease, target, selection),
         updatedAt: now,
       })
       .where(eq(run.id, row.id));
@@ -1001,7 +1029,7 @@ async function discoverEvidence(
       resume ? eq(run.shortcode, resume) : undefined,
     );
     const claim = () =>
-      claimBrowserEvidence(tx, grant, scope, now, false, false, true);
+      claimBrowserEvidence(tx, grant, scope, now, false, false, "history");
     const pending = await claim();
     if (resume || pending.claim) return pending;
     if (
@@ -1027,7 +1055,7 @@ async function discoverEvidence(
       version: request.version,
       claim: null,
     };
-    if (!parcelReview || quiet) return none;
+    if (!parcelReview) return none;
     // An explicit retry is bound to the failed attempt, never the next item in
     // discovery. Re-resolve the current parcel and require its original client key.
     const [prior] = await repositoryQueries(tx)
@@ -1085,6 +1113,7 @@ async function discoverEvidence(
       now,
       true,
       request.parcelLinks,
+      "parcel",
     );
   }
   // Explicit wakes may continue an approved case overnight. Never discover
@@ -1386,35 +1415,30 @@ async function transition(
       elapsed(input.leaseUntil, now)
     )
       return { action, version, accepted: false };
-    // Only a pre-upgrade claim stores the v4 lease directly. New claims
-    // without saved links can validate without any Shop lookup.
-    const legacy = row.dispatchEventId[14] === "4";
-    if (legacy && row.dispatchEventId !== request.lease)
-      return { action, version, accepted: false };
-    // Bind the member click to this lease only. The next background
-    // attempt on the same Run must still observe quiet hours.
-    const selectedHistory =
-      !legacy &&
-      input.automatic &&
-      input.approval.kind === "missing_order" &&
-      input.approval.history &&
-      (await evidenceDispatchId(request.lease, undefined, true)) ===
-        row.dispatchEventId;
-    if (quiet && input.automatic && !selectedHistory)
-      return { action, version, accepted: false };
-    const sourceLease =
-      !legacy &&
-      !selectedHistory &&
-      (await evidenceDispatchId(request.lease)) !== row.dispatchEventId;
-    if (sourceLease && input.approval.kind !== "carrier_tracking")
-      return { action, version, accepted: false };
-    const target = await authorizedTarget(tx, grant, input, sourceLease);
+    // Only a source-bound lease needs to look up the exact saved link.
+    const direct = await matchEvidenceLease(
+      request.lease,
+      row.dispatchEventId,
+      input,
+    );
     if (
-      sourceLease &&
-      (!target ||
-        (await evidenceDispatchId(request.lease, target)) !==
-          row.dispatchEventId)
+      !direct &&
+      (row.dispatchEventId[14] === "4" ||
+        input.approval.kind !== "carrier_tracking")
     )
+      return { action, version, accepted: false };
+    const target = await authorizedTarget(tx, grant, input, !direct);
+    const binding =
+      direct ??
+      (target?.kind === "carrier_tracking" && target.sourceUrl
+        ? await matchEvidenceLease(
+            request.lease,
+            row.dispatchEventId,
+            input,
+            target,
+          )
+        : null);
+    if (!binding || (quiet && input.automatic && binding === "ordinary"))
       return { action, version, accepted: false };
     if (!target) {
       await endAttempt(tx, row, input, now, {
@@ -1488,7 +1512,11 @@ async function transition(
         await q
           .update(run)
           .set({
-            dispatchEventId: await evidenceDispatchId(internal.lease, target),
+            dispatchEventId: await evidenceDispatchId(
+              internal.lease,
+              target,
+              binding === "ordinary" ? undefined : binding,
+            ),
             updatedAt: now,
           })
           .where(eq(run.id, row.id));

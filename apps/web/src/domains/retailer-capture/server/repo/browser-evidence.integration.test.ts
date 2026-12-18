@@ -1148,7 +1148,7 @@ describe("browser evidence acquisition", () => {
   it.each(["unavailable", "redirect"] as const)(
     "checks saved links on the owned Shop order and retries %s on the canonical route",
     async (reason) => {
-      const { db, vendor, account, send, party, now } = await setup();
+      const { db, vendor, account, send, party, now, primary } = await setup();
       const buy = await insert(db, "purchase", {
         displayLabel: "Fixture order",
         date: householdLocalDate(),
@@ -1264,6 +1264,50 @@ describe("browser evidence acquisition", () => {
       expect(
         await send({ ...check, lease: retry.claim.lease }, later),
       ).toMatchObject({ accepted: true });
+      expect(
+        await send(
+          {
+            ...check,
+            action: "report",
+            lease: retry.claim.lease,
+            result: { kind: "refused", reason: "challenge" },
+          },
+          later,
+        ),
+      ).toMatchObject({ accepted: true });
+      const overnight = at("2026-12-16T08:00:00Z");
+      const selected = await handleBrowserEvidence(
+        db,
+        primary,
+        {
+          action: "claim",
+          version,
+          carriers: ["ups"],
+          parcelLinks: true,
+          resumeParcel: check.run,
+        },
+        overnight,
+        true,
+        true,
+      );
+      if (selected.action !== "claim" || !selected.claim)
+        throw new Error("Expected explicit parcel lease");
+      expect(selected.claim.target).toMatchObject({ sourceUrl: url });
+      const selectedCheck = {
+        ...check,
+        run: selected.claim.run,
+        lease: selected.claim.lease,
+      };
+      expect(await send(selectedCheck, overnight)).toMatchObject({
+        accepted: true,
+      });
+      await repositoryQueries(db)
+        .update(shopOrder)
+        .set({ rawPayload: payload(url + "&token=hidden") })
+        .where(eq(shopOrder.id, source.id));
+      expect(await send(selectedCheck, overnight)).toMatchObject({
+        accepted: false,
+      });
     },
   );
   it("retains matching carrier evidence without changing shipments or money", async () => {
@@ -1605,7 +1649,9 @@ describe("browser evidence acquisition", () => {
     expect(await review(at("2026-12-16T23:00:00Z"))).toMatchObject({
       claim: null,
     });
-    const reenabledAt = at("2026-12-16T23:01:00Z");
+    // A retry from Recent activity can run overnight without waking discovery.
+    const reenabledAt = at("2026-12-17T08:01:00Z");
+    expect(await review(reenabledAt)).toMatchObject({ claim: null });
     const resume = (
       carriers: ("ups" | "usps")[],
       resumeParcel: typeof runCode,
@@ -1636,11 +1682,11 @@ describe("browser evidence acquisition", () => {
     if (fresh.action !== "claim" || !fresh.claim)
       throw new Error("Expected parcel review after carrier re-enable");
     expect(fresh.claim.target).toMatchObject({ trackingNumber: reviewNumber });
-    expect(await refuse(fresh.claim, reenabledAt, "unavailable")).toMatchObject(
-      {
-        accepted: true,
-      },
-    );
+    expect(
+      await parcelPage(fresh.claim, reenabledAt, "delivered", "No quote"),
+    ).toMatchObject({
+      accepted: true,
+    });
     expect(await review(reenabledAt)).toMatchObject({ claim: null });
     const manual = await resume(["ups"], fresh.claim.run);
     if (manual.action !== "claim" || !manual.claim)
