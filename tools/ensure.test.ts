@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -17,18 +18,30 @@ import {
   sourceInputs,
 } from "./rust-fingerprint.ts";
 
-test("offline startup ignores inherited Rust logging but preserves compiler flag freshness", () => {
+test("offline startup ignores inherited Rust logging but preserves compiler flag freshness", (t) => {
   const script = fileURLToPath(new URL("./ensure.ts", import.meta.url));
-  const key = (env: NodeJS.ProcessEnv) =>
-    execFileSync(process.execPath, [script, "wasm", "--fingerprint"], {
-      env,
-      encoding: "utf8",
-    }).trim();
+  const keysDir = mkdtempSync(join(tmpdir(), "cubby-wasm-keys-"));
+  t.onTestFinished(() =>
+    rmSync(keysDir, { recursive: true, force: true, maxRetries: 5 }),
+  );
+  const keys = (env: NodeJS.ProcessEnv) => {
+    execFileSync(process.execPath, [script, "wasm", "--keys"], {
+      env: { ...env, CUBBY_TASKS_DIR: keysDir },
+      stdio: "pipe",
+    });
+    return {
+      wasm: readFileSync(join(keysDir, "wasm.key"), "utf8").trim(),
+      captureWeb: readFileSync(join(keysDir, "capture-web.key"), "utf8").trim(),
+    };
+  };
   const offline = { ...process.env };
   delete offline.RUST_LOG;
-  const original = key(offline);
-  assert.equal(key({ ...offline, RUST_LOG: "debug" }), original);
-  assert.notEqual(key({ ...offline, RUSTFLAGS: "-C debuginfo=1" }), original);
+  delete offline.RUSTFLAGS;
+  const original = keys(offline);
+  assert.deepEqual(keys({ ...offline, RUST_LOG: "debug" }), original);
+  const withDebugInfo = keys({ ...offline, RUSTFLAGS: "-C debuginfo=1" });
+  assert.notEqual(withDebugInfo.wasm, original.wasm);
+  assert.notEqual(withDebugInfo.captureWeb, original.captureWeb);
 });
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {

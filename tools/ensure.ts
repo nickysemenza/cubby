@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { ROOT } from "./rust-fingerprint.ts";
 
 const usage =
-  "Usage: ensure.ts web | generate [--force] | wasm [--build [artifact]|--fingerprint [artifact]|--validate] | capture-web [--build|--fingerprint] | apple-ffi [--build|--fingerprint|--bindgen-fingerprint] | safari-extension";
+  "Usage: ensure.ts web | generate [--force] | wasm [--keys|--build|--validate] | capture-web [--build] | apple-ffi [--build|--bindgen-fingerprint] | safari-extension";
 
 function runTarget(name: string, force = false) {
   if (process.env.CUBBY_TASK) return false;
@@ -29,54 +29,50 @@ export function prepareWebArtifacts(
 }
 
 if (import.meta.main) {
-  const [target, mode, artifact, ...extra] = process.argv.slice(2);
-  if (target === "wasm" && mode === "--keys") {
+  const [target, mode, ...extra] = process.argv.slice(2);
+  if (extra.length > 0) throw new Error(usage);
+
+  if (target === "web" && mode === undefined) {
+    prepareWebArtifacts();
+  } else if (
+    target === "generate" &&
+    (mode === undefined || mode === "--force")
+  ) {
+    runTarget("contracts", mode === "--force");
+  } else if (target === "wasm" && mode === "--keys") {
     const { wasmFingerprint } = await import("./wasm.ts");
-    mkdirSync(join(ROOT, ".cubby-tasks"), { recursive: true });
-    for (const artifact of ["capture-web", "wasm"]) {
-      const key = join(ROOT, ".cubby-tasks", artifact + ".key");
-      const temp = key + "." + process.pid;
+    const keysDir = process.env.CUBBY_TASKS_DIR || join(ROOT, ".cubby-tasks");
+    mkdirSync(keysDir, { recursive: true });
+    for (const artifact of ["capture-web", "wasm"] as const) {
+      const key = join(keysDir, `${artifact}.key`);
+      const temp = `${key}.${process.pid}`;
       writeFileSync(temp, wasmFingerprint(artifact));
       renameSync(temp, key);
     }
-    process.exit(0);
-  }
-  const validMode =
-    target === "generate"
-      ? mode === undefined || mode === "--force"
-      : ((target === "web" || target === "safari-extension") &&
-          mode === undefined) ||
-        ((target === "wasm" ||
-          target === "capture-web" ||
-          target === "apple-ffi") &&
-          [undefined, "--build", "--fingerprint"].includes(mode)) ||
-        (target === "wasm" && mode === "--validate") ||
-        (target === "apple-ffi" && mode === "--bindgen-fingerprint");
-  if (
-    !validMode ||
-    extra.length > 0 ||
-    (artifact !== undefined &&
-      (target !== "wasm" || mode === undefined || mode === "--validate"))
-  )
-    throw new Error(usage);
-
-  if (target === "web") {
-    prepareWebArtifacts();
-  } else if (target === "generate") {
-    runTarget("contracts", mode === "--force");
-  } else if (target === "wasm" || target === "capture-web") {
+  } else if (
+    (target === "wasm" &&
+      (mode === undefined || mode === "--build" || mode === "--validate")) ||
+    (target === "capture-web" && (mode === undefined || mode === "--build"))
+  ) {
     if (mode === undefined) runTarget(target === "wasm" ? "modules" : target);
     else {
       const { prepareWasm } = await import("./wasm.ts");
-      prepareWasm(mode, artifact ?? target);
+      prepareWasm(mode, target);
     }
-  } else if (target === "safari-extension") {
+  } else if (target === "safari-extension" && mode === undefined) {
     execFileSync("pnpm", ["run", "safari-extension"], {
       cwd: ROOT,
       stdio: "inherit",
     });
-  } else {
+  } else if (
+    target === "apple-ffi" &&
+    (mode === undefined ||
+      mode === "--build" ||
+      mode === "--bindgen-fingerprint")
+  ) {
     const { prepareAppleFfi } = await import("./apple-ffi.ts");
     prepareAppleFfi(mode);
+  } else {
+    throw new Error(usage);
   }
 }

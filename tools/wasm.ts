@@ -30,15 +30,13 @@ const WASM_BUILDS: readonly {
   },
 ];
 
-/** `wasm` is every module the web app loads; the others name one output. */
-const selectBuilds = (artifact: string) => {
-  const builds = WASM_BUILDS.filter(({ output }) =>
-    artifact === "wasm" ? output !== "capture-web" : output === artifact,
+type WasmArtifact = "wasm" | "capture-web";
+
+/** `wasm` is every module the web app loads; `capture-web` is the extension module. */
+const selectBuilds = (artifact: WasmArtifact) =>
+  WASM_BUILDS.filter(({ output }) =>
+    artifact === "wasm" ? output !== "capture-web" : output === "capture-web",
   );
-  if (builds.length === 0)
-    throw new Error(`Unknown WASM artifact: ${artifact}`);
-  return builds;
-};
 
 // Fingerprinting and building use these same settings.
 function applyBuildSettings() {
@@ -56,7 +54,7 @@ function applyBuildSettings() {
 }
 
 /** Everything a build reads outside the checkout; tools/ensure.ts keys each cached build with it. */
-export function wasmFingerprint(artifact: string): string {
+export function wasmFingerprint(artifact: WasmArtifact): string {
   const builds = selectBuilds(artifact);
   applyBuildSettings();
   const tools = [command("wasm-pack", ["--version"])];
@@ -65,10 +63,10 @@ export function wasmFingerprint(artifact: string): string {
   } catch {
     tools.push("wasm-pack-managed optimizer");
   }
-  const member = builds.length === 1 ? builds[0] : undefined;
-  const manifest = member
-    ? join(ROOT, "crates", member.directory ?? member.crate, "Cargo.toml")
-    : join(ROOT, "Cargo.toml");
+  const manifest =
+    artifact === "capture-web"
+      ? join(ROOT, "crates/cubby-capture/Cargo.toml")
+      : join(ROOT, "Cargo.toml");
   return rustFingerprint(
     manifest,
     builds.map(({ crate }) => crate),
@@ -140,8 +138,10 @@ function validateWasm() {
   buildWasm(broken);
 }
 
-export function prepareWasm(mode: string, artifact: string) {
-  if (mode === "--fingerprint") console.log(wasmFingerprint(artifact));
-  else if (mode === "--build") buildWasm(selectBuilds(artifact));
-  else if (mode === "--validate") validateWasm();
+export function prepareWasm(
+  mode: "--build" | "--validate",
+  artifact: WasmArtifact,
+) {
+  if (mode === "--build") buildWasm(selectBuilds(artifact));
+  else validateWasm();
 }
