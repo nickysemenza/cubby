@@ -1,12 +1,11 @@
 import type { Database } from "~/server/db";
+import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 
 /** Local browser runtimes settle the frontier without the scheduled dispatcher. */
 export async function withDerivedRefresh<T>(
   db: Database,
   run: () => Promise<T>,
 ): Promise<T> {
-  const { drainDerivedRefreshFrontier } =
-    await import("~/server/testing/derived-refresh");
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | undefined;

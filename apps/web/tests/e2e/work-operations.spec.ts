@@ -1,7 +1,7 @@
+import { buildEntity } from "#web/tooling/factories/build.ts";
 import { ingredientShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
-import { buildEntityFixture } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
@@ -16,7 +16,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   const name = `Synthetic repair flour ${suffix}`;
   const ingredient = await api.create(
     "ingredient",
-    await buildEntityFixture("ingredient", { name }),
+    buildEntity("ingredient", { name }),
   );
   expect(ingredient.status(), await ingredient.text()).toBe(200);
   const ingredientId = ingredientShortcode.parse(
@@ -24,7 +24,7 @@ test("understand maintenance, preview a manual recipe repair, and verify its sto
   );
   const recipe = await api.create(
     "recipe",
-    await buildEntityFixture("recipe", {
+    buildEntity("recipe", {
       name: `Synthetic repair tart ${suffix}`,
       sections: [
         {
@@ -134,7 +134,7 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
   const api = entityApi(page.request);
   const mobileIng = await api.create(
     "ingredient",
-    await buildEntityFixture("ingredient", {
+    buildEntity("ingredient", {
       name: `Synthetic mobile ledger ${Date.now()}`,
     }),
   );

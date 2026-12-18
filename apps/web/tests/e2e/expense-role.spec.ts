@@ -1,7 +1,9 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+const expenseOut = entityFieldEnvelopeSchemas.expense.detail;
 import { z } from "zod";
+import { buildEntity } from "tooling/factories/build";
 
-import { buildEntityFixture } from "./fixtures/core";
 import { entityApi } from "./support/entity-api";
 import {
   gotoAuthenticatedPage,
@@ -16,14 +18,11 @@ import { expect, test } from "./support/e2e-test";
 test("capture keeps pending role controls available and saves an explicitly selected Product", async ({
   page,
 }) => {
-  const { entityFieldEnvelopeSchemas } =
-    await import("@cubby/schemas/entity-field-envelopes");
-  const expenseOut = entityFieldEnvelopeSchemas.expense.detail;
   const name = uniqueName(test.info(), "Captured principal item");
   const productName = uniqueName(test.info(), "Synthetic capture product");
   const created = await entityApi(page.request).create(
     "product",
-    await buildEntityFixture("product", { name: productName }),
+    buildEntity("product", { name: productName }),
   );
   expect(created.ok(), await created.text()).toBe(true);
   const product = z

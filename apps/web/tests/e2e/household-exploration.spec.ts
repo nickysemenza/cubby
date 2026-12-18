@@ -7,10 +7,15 @@ import {
   showDetailSection,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
-import { seedHouseholdRuntime } from "./fixtures/household";
+import { deferredImport } from "./support/deferred-import";
+
+const householdFixtures = await deferredImport(
+  () => import("./fixtures/household"),
+);
 
 test.beforeAll(async ({ e2eRuntime }) => {
   test.setTimeout(120_000);
+  const { seedHouseholdRuntime } = await householdFixtures();
   await seedHouseholdRuntime(e2eRuntime);
 });
 

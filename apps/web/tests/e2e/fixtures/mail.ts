@@ -1,7 +1,15 @@
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { Page } from "@playwright/test";
-import type * as schemaTypes from "~/server/db/schema";
-import type { OrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
-import { openFixtureDb, ensureMemberParty } from "./core";
+import * as schema from "~/server/db/schema";
+import { getDb } from "~/server/db/helpers/core";
+import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import {
+  compactOrderMailHeaders,
+  orderMailContentKey,
+  putOrderMailContent,
+  type OrderMailContentStorage,
+} from "~/domains/mail/server/repo/order-mail-content-storage";
+import { getFixtureDb, ensureMemberParty } from "./core";
 
 export function e2eMailContentStorage(
   objectStorageUrl: string,
@@ -45,23 +53,8 @@ export async function seedVendorMailReviewPrerequisite(
   name: string,
   objectStorageUrl: string,
 ) {
-  const [
-    db,
-    member,
-    { sha256Hex },
-    schema,
-    { getDb },
-    { insertFieldsFixture: insertWithShortcode },
-    { orderMailContentKey, putOrderMailContent },
-  ] = await Promise.all([
-    openFixtureDb(),
-    ensureMemberParty(page, name),
-    import("@cubby/schemas/values/sha256"),
-    import("~/server/db/schema"),
-    import("~/server/db/helpers/core"),
-    import("~/server/ai/fields/fields.fixtures"),
-    import("~/domains/mail/server/repo/order-mail-content-storage"),
-  ]);
+  const db = getFixtureDb();
+  const member = await ensureMemberParty(page, name);
   const vendor = await insertWithShortcode(db, "vendor", { name });
   const purchase = await insertWithShortcode(db, "purchase", {
     vendorId: vendor.id,
@@ -144,24 +137,9 @@ export async function seedUnimportedOrderMail(
   objectStorageUrl: string,
   count = 1,
 ) {
-  const [
-    db,
-    member,
-    { sha256Hex },
-    schema,
-    { getDb },
-    { insertFieldsFixture: insertWithShortcode },
-    { compactOrderMailHeaders, orderMailContentKey, putOrderMailContent },
-  ] = await Promise.all([
-    openFixtureDb(),
-    ensureMemberParty(page, name),
-    import("@cubby/schemas/values/sha256"),
-    import("~/server/db/schema"),
-    import("~/server/db/helpers/core"),
-    import("~/server/ai/fields/fields.fixtures"),
-    import("~/domains/mail/server/repo/order-mail-content-storage"),
-  ]);
+  const db = getFixtureDb();
   const storage = e2eMailContentStorage(objectStorageUrl);
+  const member = await ensureMemberParty(page, name);
   const domain = `herbs-${crypto.randomUUID()}.test`;
   const vendor = await insertWithShortcode(db, "vendor", {
     name,
@@ -172,7 +150,7 @@ export async function seedUnimportedOrderMail(
   const itemTitle = `Synthetic herb packet from ${name}`;
   const events: Array<{
     eventId: string;
-    orderMailId: typeof schemaTypes.orderMail.$inferSelect.id;
+    orderMailId: typeof schema.orderMail.$inferSelect.id;
     /** The Email's EML- code, the identity purchase_import.email_import selects by. */
     emailId: string;
     checksum: string;

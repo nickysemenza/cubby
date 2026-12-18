@@ -19,7 +19,7 @@ import {
   WORKERD_LOGS_ATTACHMENT,
 } from "#web/tooling/e2e/e2e-workerd-logs.ts";
 
-import type { HmrSession } from "./hmr-session";
+import { discoverHmrSession } from "./hmr-session";
 
 /** `lane: "hmr"` (playwright.dev.config.ts) tests the live dev session, not dist. */
 type ReporterOptions = { lane?: "built" | "hmr" };
@@ -40,27 +40,20 @@ class E2EHarnessReporter implements Reporter {
   private runStatus = "interrupted";
   private testMs = 0;
   private started?: E2ERunIdentity;
-  private hmrStarted?: Promise<
-    E2ERunIdentity & {
-      session: HmrSession["session"];
-    }
-  >;
+  private hmrStarted?: E2ERunIdentity & {
+    session: ReturnType<typeof discoverHmrSession>["session"];
+  };
 
   constructor(private readonly options: ReporterOptions = {}) {}
 
   onBegin(): void {
     const repoRoot = path.resolve(import.meta.dirname, "../../../../..");
-    if (this.options.lane === "hmr") {
-      const identity = captureE2ERunIdentity(repoRoot);
-      this.hmrStarted = import("./hmr-session").then(
-        ({ discoverHmrSession }) => ({
-          ...identity,
-          session: discoverHmrSession().session,
-        }),
-      );
-      // Avoid unhandled rejection before `onExit()` awaits and reports it.
-      void this.hmrStarted.catch(() => {});
-    } else this.started = captureE2ERunIdentity(repoRoot);
+    if (this.options.lane === "hmr")
+      this.hmrStarted = {
+        ...captureE2ERunIdentity(repoRoot),
+        session: discoverHmrSession().session,
+      };
+    else this.started = captureE2ERunIdentity(repoRoot);
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
@@ -88,7 +81,7 @@ class E2EHarnessReporter implements Reporter {
     this.runStatus = result.status;
   }
 
-  async onExit(): Promise<void> {
+  onExit(): Promise<void> {
     const webRoot = path.resolve(import.meta.dirname, "../../..");
     const repoRoot = path.resolve(webRoot, "../..");
     const hmr = this.options.lane === "hmr";
@@ -118,14 +111,13 @@ class E2EHarnessReporter implements Reporter {
       .filter(
         (argument) => argument !== "test" && !argument.startsWith("--config"),
       );
-    const hmrBundle = hmr ? await this.hmrBundle() : undefined;
     const manifest = writeE2ERunBundle({
       repoRoot,
       outputDir: reportDir,
       evidence: [resultsPath, logsDir],
       kind: "browser",
-      ...(hmrBundle
-        ? hmrBundle
+      ...(hmr
+        ? this.hmrBundle()
         : { status: this.runStatus, started: this.started }),
       command: [
         "pnpm",
@@ -159,13 +151,12 @@ class E2EHarnessReporter implements Reporter {
       },
     });
     console.log(`[E2E artifact] ${manifest}`);
+    return Promise.resolve();
   }
 
   /** The tested runtime is the session's live source, not a built Worker. */
-  private async hmrBundle(): Promise<
-    Pick<E2ERunBundleInput, "status" | "started" | "build">
-  > {
-    const started = await this.hmrStarted;
+  private hmrBundle(): Pick<E2ERunBundleInput, "status" | "started" | "build"> {
+    const started = this.hmrStarted;
     if (!started) throw new Error("HMR lane ended without a start identity");
     const { session, ...source } = started;
     return {

@@ -1,5 +1,8 @@
+import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
+
 import type { EntityOverrides } from "#web/tooling/factories/build.ts";
-import type { TaskStatus } from "@cubby/schemas/project";
+import { taxonomyShortcode } from "#web/tooling/test/product-category-fixtures.ts";
+import { type TaskStatus } from "@cubby/schemas/project";
 import type { Page } from "@playwright/test";
 
 import { createFixtureGraph, createEntityFixture } from "./core";
@@ -76,9 +79,7 @@ export const seedProductPrerequisite = (
     const reference =
       brandId !== undefined
         ? brandId
-        : await (
-            await import("~/domains/vendor/server/repo/product-brand")
-          ).resolveProductBrandName(db, brandName ?? "E2E fixture");
+        : await resolveProductBrandName(db, brandName ?? "E2E fixture");
     return create("product", { ...product, brandId: reference });
   });
 
@@ -104,8 +105,6 @@ export const seedInventoryPrerequisites = (
   },
 ) =>
   createFixtureGraph(page, async (create, db) => {
-    const { resolveProductBrandName } =
-      await import("~/domains/vendor/server/repo/product-brand");
     const location = await create("location", {
       name: opts.locationName,
       type: "room",
@@ -137,11 +136,6 @@ export async function seedToolFlowPrerequisite(
   }>,
 ) {
   return createFixtureGraph(page, async (create, db) => {
-    const [{ resolveProductBrandName }, { taxonomyShortcode }] =
-      await Promise.all([
-        import("~/domains/vendor/server/repo/product-brand"),
-        import("#web/tooling/test/product-category-fixtures.ts"),
-      ]);
     const brandId = await resolveProductBrandName(db, "Flow fixture maker");
     const located = [];
     for (const group of groups) {
@@ -179,11 +173,6 @@ export const seedPlantPrerequisite = (page: Page, name: string) =>
 /** One catalog garment, two independently owned quantities in different places. */
 export async function seedWardrobePrerequisites(page: Page, name: string) {
   return createFixtureGraph(page, async (create, db) => {
-    const [{ resolveProductBrandName }, { taxonomyShortcode }] =
-      await Promise.all([
-        import("~/domains/vendor/server/repo/product-brand"),
-        import("#web/tooling/test/product-category-fixtures.ts"),
-      ]);
     const owner = await create("ledgerParty", {
       name: `${name} owner`,
       kind: "member",

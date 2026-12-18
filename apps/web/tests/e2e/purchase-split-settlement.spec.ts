@@ -5,9 +5,13 @@ import { sql } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
 
 import { createEvidenceHarnessContext } from "./fixtures/core";
-import { seedSplitSettlementPrerequisite } from "./fixtures/finance";
 import { gotoDetailActions } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const financeFixtures = await deferredImport(
+  () => import("./fixtures/finance"),
+);
 
 // Review preserves accepted residual allocations and writes only the chosen split.
 // The SQL candidate owner covers ranking, exclusions and the broad population cap.
@@ -16,6 +20,7 @@ test("preserves residual allocations and saves a reviewed split without booking 
 }) => {
   test.setTimeout(60_000);
   const merchant = `Synthetic Outfitters ${Date.now()}`;
+  const { seedSplitSettlementPrerequisite } = await financeFixtures();
   const seed = await seedSplitSettlementPrerequisite(page, merchant);
   const { db } = await createEvidenceHarnessContext(page);
   const partial = await insertFieldsFixture(db, "financialTransaction", {

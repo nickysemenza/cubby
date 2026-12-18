@@ -2,13 +2,11 @@ import { fileURLToPath } from "node:url";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { operationCall } from "./support/operation";
 import type { Fixture as TestGatewayFixture } from "./harness-services/purchase-import-test-gateway";
-import { seedInventoryPrerequisites } from "./fixtures/catalog";
 import { eq } from "drizzle-orm";
 import type { TestHarness } from "wrangler";
 import { getDb } from "~/server/db/helpers/core";
 import * as schema from "~/server/db/schema";
 import { createEvidenceHarnessContext } from "./fixtures/core";
-import { seedPhotoGroupReviewRun } from "./fixtures/photos";
 import {
   chooseOption,
   gotoAuthenticatedPage,
@@ -17,6 +15,12 @@ import {
   waitForFormHydration,
 } from "./support/e2e-helpers";
 import { expect, recordingVideo, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
+const photosFixtures = await deferredImport(() => import("./fixtures/photos"));
 
 async function configureVariantDecisions(
   harness: TestHarness,
@@ -47,6 +51,7 @@ test("reviews, approves, and discards proposed photo groups on the photo-invento
   // Includes upload seeding, lazy hydration, and several persisted edits.
   test.setTimeout(Math.max(test.info().timeout, 60_000));
   const name = `Photo run ${Date.now()}`;
+  const { seedPhotoGroupReviewRun } = await photosFixtures();
   const seed = await seedPhotoGroupReviewRun(
     page,
     name,
@@ -191,6 +196,7 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
 }) => {
   const name = `Photo decision ${Date.now()}`;
   const existingName = `Gray crew t-shirt M ${name}`;
+  const { seedInventoryPrerequisites } = await catalogFixtures();
   const stock = await seedInventoryPrerequisites(page, {
     locationName: `${name} shelf`,
     products: [{ name: existingName, quantity: 2, unit: "each" }],
@@ -210,6 +216,7 @@ test("reviews an occupied location and adds the photo count to its chosen stock 
   const before = await stockRows();
   expect(before).toHaveLength(1);
   expect(before[0]).toMatchObject({ amountValue: 2, amountUnit: "each" });
+  const { seedPhotoGroupReviewRun } = await photosFixtures();
   const seed = await seedPhotoGroupReviewRun(
     page,
     name,

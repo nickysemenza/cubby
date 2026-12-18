@@ -7,7 +7,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { fixtureUserId, getFixtureDb } from "./fixtures/core";
 import { expect, test } from "./support/e2e-test";
-import { seedProductPrerequisite } from "./fixtures/catalog";
+import { deferredImport } from "./support/deferred-import";
+
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
 
 // A local cast keeps this spec a module; `declare global` would make tsc
 // re-check every file that reaches the ambient `Window`. Optional: only the
@@ -41,6 +45,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
     entry.name.endsWith("session_token"),
   );
   expect(cookie).toBeDefined();
+  const { seedProductPrerequisite } = await catalogFixtures();
   const product = await seedProductPrerequisite(authenticatedPage, {
     name: "Workspace drill",
   });

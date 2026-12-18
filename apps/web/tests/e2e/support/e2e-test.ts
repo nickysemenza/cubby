@@ -1,6 +1,6 @@
 import { test as base, expect } from "@playwright/test";
-import { withDerivedRefresh } from "./derived-refresh";
 import { disableBrowserSentry } from "./browser-bootstrap";
+import { deferredImport } from "./deferred-import";
 import { closeFixtureDb, openFixtureDb } from "../fixtures/core";
 
 import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
@@ -9,11 +9,13 @@ import {
   WORKERD_LOGS_ATTACHMENT,
 } from "#web/tooling/e2e/e2e-workerd-logs.ts";
 import type { WorkerdProfile } from "#web/tooling/workerd/workerd-harness.ts";
-import {
-  createE2EWorkerRuntime,
-  type E2EWorkerRuntime,
-} from "./e2e-worker-runtime";
-import { buildWorkerForRun } from "./e2e-global-setup";
+import type { E2EWorkerRuntime } from "./e2e-worker-runtime";
+
+const workerRuntime = await deferredImport(
+  () => import("./e2e-worker-runtime"),
+);
+const globalSetup = await deferredImport(() => import("./e2e-global-setup"));
+const derivedRefresh = await deferredImport(() => import("./derived-refresh"));
 
 type TestFixtures = {
   e2eFailureDiagnostics: void;
@@ -45,6 +47,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   e2eWorkerBuild: [
     // eslint-disable-next-line no-empty-pattern
     async ({}, provide) => {
+      const { buildWorkerForRun } = await globalSetup();
       await buildWorkerForRun();
       await provide();
     },
@@ -56,6 +59,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
       provide,
       workerInfo,
     ) => {
+      const { createE2EWorkerRuntime } = await workerRuntime();
       const runtime = await createE2EWorkerRuntime({
         authenticated: true,
         parallelIndex: workerInfo.parallelIndex,
@@ -95,8 +99,8 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   },
   page: async ({ page }, provide, testInfo) => {
     if (!recordingVideo) return provide(page);
-    const { attachRecorder } = await import("playwright-recorder-plus");
     const videoPath = testInfo.outputPath("video.mp4");
+    const { attachRecorder } = await import("playwright-recorder-plus");
     const recorder = await attachRecorder(page, { path: videoPath });
     try {
       await provide(page);
@@ -117,6 +121,7 @@ const test = base.extend<TestFixtures, WorkerFixtures>({
   // Every profile settles projections through the real paged frontier.
   e2eDerivedRefresh: [
     async ({ e2eRuntime: _e2eRuntime }, provide) => {
+      const { withDerivedRefresh } = await derivedRefresh();
       await withDerivedRefresh(await openFixtureDb(), provide);
     },
     { auto: true },

@@ -1,4 +1,10 @@
-import type { DatabaseLease } from "#web/tooling/test/test-database-lease.ts";
+import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
+import { seedBaseWorld } from "#web/tooling/factories/base-world.ts";
+import {
+  type DatabaseLease,
+  leaseDatabase,
+} from "#web/tooling/test/test-database-lease.ts";
+import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
 
 /**
  * Check out one seeded browser-worker database after global setup has
@@ -6,17 +12,6 @@ import type { DatabaseLease } from "#web/tooling/test/test-database-lease.ts";
  */
 export async function createE2EDatabase(): Promise<DatabaseLease> {
   console.log("[E2E Worker] Cloning PostgreSQL test database...");
-  const [
-    { createPostgresPool },
-    { seedBaseWorld },
-    { leaseDatabase },
-    { drizzle: drizzleNodePostgres },
-  ] = await Promise.all([
-    import("#web/tooling/db/postgres-pool.ts"),
-    import("#web/tooling/factories/base-world.ts"),
-    import("#web/tooling/test/test-database-lease.ts"),
-    import("drizzle-orm/node-postgres"),
-  ]);
   const { lease } = await leaseDatabase("browser", async ({ databaseUrl }) => {
     const seedPool = createPostgresPool({ connectionString: databaseUrl });
     try {
