@@ -138,7 +138,9 @@ function HouseholdContributionLedgerReport({
             label: "Whole-group cost",
             value: formatCurrency(data.checks.expenseTotal),
             money: true,
-            context: `Through ${data.asOf}`,
+            context: data.since
+              ? `${data.since} – ${data.asOf}`
+              : `Through ${data.asOf}`,
           },
           {
             label: "Attributed consumption",
@@ -305,7 +307,9 @@ function HouseholdContributionLedgerReport({
             <SuccessIcon className="size-3.5 text-positive" />
             <AlertTitle>Nothing needs reconciliation</AlertTitle>
             <AlertDescription>
-              Every recorded gap category is clear as of {data.asOf}.
+              {data.since
+                ? `Every recorded gap category is clear from ${data.since} through ${data.asOf}.`
+                : `Every recorded gap category is clear as of ${data.asOf}.`}
             </AlertDescription>
           </Alert>
         ) : (
@@ -316,23 +320,78 @@ function HouseholdContributionLedgerReport({
   );
 }
 
-/** The household-wide report, streamed beneath its as-of control. */
-export function HouseholdContributionLedger() {
+/** The household-wide report, streamed beneath its date-range controls. */
+export function HouseholdContributionLedger({
+  since: controlledSince,
+  asOf: controlledAsOf,
+  onRangeChange,
+}: {
+  since?: string | null;
+  asOf?: string | null;
+  onRangeChange?: (next: {
+    since?: string | null;
+    asOf?: string | null;
+  }) => void;
+} = {}) {
+  const sinceId = useId();
   const asOfId = useId();
-  const [asOf, setAsOf] = useState<string | null>(null);
-  const options = householdContribution.ledger.queryOptions(
-    asOf ? { asOf } : {},
-  );
+  const [localSince, setLocalSince] = useState<string | null>(null);
+  const [localAsOf, setLocalAsOf] = useState<string | null>(null);
+  const since = onRangeChange ? (controlledSince ?? null) : localSince;
+  const asOf = onRangeChange ? (controlledAsOf ?? null) : localAsOf;
+
+  const updateRange = (next: {
+    since?: string | null;
+    asOf?: string | null;
+  }) => {
+    if (onRangeChange) {
+      onRangeChange(next);
+      return;
+    }
+    if (next.since !== undefined) setLocalSince(next.since);
+    if (next.asOf !== undefined) setLocalAsOf(next.asOf);
+  };
+
+  const handleSinceChange = (nextSince: string | null) => {
+    if (nextSince && asOf && nextSince > asOf) {
+      updateRange({ since: nextSince, asOf: nextSince });
+    } else {
+      updateRange({ since: nextSince });
+    }
+  };
+
+  const handleAsOfChange = (nextAsOf: string | null) => {
+    if (nextAsOf && since && nextAsOf < since) {
+      updateRange({ since: nextAsOf, asOf: nextAsOf });
+    } else {
+      updateRange({ asOf: nextAsOf });
+    }
+  };
+
+  const options = householdContribution.ledger.queryOptions({
+    ...(since ? { since } : {}),
+    ...(asOf ? { asOf } : {}),
+  });
 
   return (
     <Stack gap="lg" className={FRAME}>
       <Row align="end" wrap gap="sm" className="border-b border-border pb-3">
+        <label className="grid gap-1 text-xs" htmlFor={sinceId}>
+          <span className="text-muted-foreground">From</span>
+          <DatePickerInput
+            id={sinceId}
+            value={since}
+            onChange={handleSinceChange}
+            clearable
+            placeholder="All time"
+          />
+        </label>
         <label className="grid gap-1 text-xs" htmlFor={asOfId}>
           <span className="text-muted-foreground">As of</span>
           <DatePickerInput
             id={asOfId}
             value={asOf}
-            onChange={setAsOf}
+            onChange={handleAsOfChange}
             clearable={false}
             placeholder="Today"
           />
@@ -341,7 +400,16 @@ export function HouseholdContributionLedger() {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => setAsOf(null)}
+          onClick={() => updateRange({ since: null })}
+          disabled={since === null}
+        >
+          All time
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => updateRange({ asOf: null })}
           disabled={asOf === null}
         >
           <TransferIcon className="size-3" />

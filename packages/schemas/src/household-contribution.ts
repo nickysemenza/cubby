@@ -16,9 +16,15 @@ const ledgerReportPartyOut = z.object({
   name: z.string(),
 });
 
-export const householdContributionLedgerInput = z.object({
-  asOf: plainDate.optional(),
-});
+export const householdContributionLedgerInput = z
+  .object({
+    since: plainDate.optional(),
+    asOf: plainDate.optional(),
+  })
+  .refine((value) => !value.since || !value.asOf || value.since <= value.asOf, {
+    message: "Start date must be on or before as-of date.",
+    path: ["since"],
+  });
 export type HouseholdContributionLedgerInput = z.infer<
   typeof householdContributionLedgerInput
 >;
@@ -81,6 +87,7 @@ const projectContributionGapOut = z.object({
 });
 
 export const householdContributionLedgerOut = z.object({
+  since: plainDate.nullable(),
   asOf: plainDate,
   parties: z.array(
     z.object({
