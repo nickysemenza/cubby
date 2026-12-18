@@ -873,23 +873,28 @@ describe("shipment.count vendor multiple-merchants grouping, drills, and timing 
       s6.shortcode,
     ]);
 
-    expect(
-      buildFiltersFromManifest(
-        generatedEntityFilterCodecs.shipment,
-        filterGetterFromColumnFilters([
-          { id: "vendorId", value: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
-        ]),
-      ),
-    ).toEqual({
+    // List input parsing checks the entity discriminator. The filter manifest
+    // resolves invalid references, and the read owner must return no rows.
+    const invalidVendorFilters = buildFiltersFromManifest(
+      generatedEntityFilterCodecs.shipment,
+      filterGetterFromColumnFilters([
+        { id: "vendorId", value: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
+      ]),
+    );
+    expect(invalidVendorFilters).toEqual({
       vendorId: [UNRESOLVABLE_ENTITY_FILTER],
     });
-    expect(() =>
-      parseEntityListInput("shipment", {
+    const invalidVendor = await shipmentScaffold.read(ctx.db, {
+      filters: parseEntityListInput("shipment", {
         entity: "shipment",
-        filters: { vendorId: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
-        pagination: { pageIndex: 0, pageSize: 50 },
-      }),
-    ).toThrow();
+        filters: invalidVendorFilters,
+      }).filters,
+      pagination: { pageIndex: 0, pageSize: 50 },
+      sorts: [],
+      readIntent: "page",
+    });
+    expect(invalidVendor.count).toBe(0);
+    expect(invalidVendor.data).toEqual([]);
 
     // 5. Timing rows drill-through reuses the same live-vendor union, including
     //    single item-only merchant label/ID/logo, capture-inferred + item multi-merchant,
