@@ -1,9 +1,20 @@
-import { render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import type { AiUsageSummaryRow } from "@cubby/schemas/ai";
+import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { entityPreviewQueryOptions } from "~/entity/entity-query";
+import { householdLocalDate } from "~/lib/household-date";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import * as echart from "~/ui/data-ink/echarts";
 
+import { AiUsageChart } from "./ai-usage-chart";
 import { aiUsageSummaryRowId, UsageEntityLink } from "./ai-usage-page";
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
@@ -86,4 +97,102 @@ it("keeps distinct SQL job groups separate in the table row model", () => {
     aiUsageSummaryRowId({ ...common, jobId }),
   );
   expect(new Set(ids).size).toBe(2);
+});
+
+describe("AiUsageChart", () => {
+  it("renders rounded gapped stacked bars, hero KPI readout, and inline legend in charged and standard modes", () => {
+    const today = householdLocalDate();
+    const row: AiUsageSummaryRow = {
+      day: today,
+      feature: "receipt-parse",
+      provider: "openai",
+      model: "gpt-5",
+      transport: "gateway",
+      operation: "receipt.parse",
+      jobKind: null,
+      jobId: null,
+      cacheStatus: null,
+      applicationCacheStatus: null,
+      count: 4,
+      inputTokens: 12_000,
+      outputTokens: 1_500,
+      cacheReadTokens: 8_000,
+      cacheWriteTokens: 0,
+      durationMs: 2_400,
+      chargedCost: 0.42,
+      standardCost: 0.75,
+      chargedUnpricedCount: 0,
+      standardUnpricedCount: 0,
+      failedWithoutUsageCount: 0,
+      standardCostSplit: {
+        input: 0.45,
+        cacheWrite: 0,
+        cacheRead: 0.1,
+        output: 0.2,
+        unsplitCost: 0,
+        unsplitCount: 0,
+      },
+      savings: 0.33,
+      savingsByReason: {
+        plan: 0.2,
+        subscriberCredit: 0,
+        cache: 0.13,
+        discount: 0,
+      },
+      comparedCalls: 4,
+    };
+
+    const chartSpy = vi.spyOn(echart, "EChart");
+    const onSelect = vi.fn();
+    try {
+      const { rerender } = render(
+        <AiUsageChart
+          rows={[row]}
+          days={14}
+          dimension="feature"
+          onDimensionChange={vi.fn()}
+          measure="charged"
+          onMeasureChange={vi.fn()}
+          selection={null}
+          onSelect={onSelect}
+        />,
+        { wrapper: harness.wrapper },
+      );
+
+      expect(screen.getByText("Charged AI cost")).toBeInTheDocument();
+      expect(screen.getByText("Window total")).toBeInTheDocument();
+      const series = (chartSpy.mock.lastCall?.[0].option.series ??
+        []) as Array<{
+        type?: string;
+        itemStyle?: { borderRadius?: number[]; borderWidth?: number };
+      }>;
+      const barSeries = series.find((entry) => entry.type === "bar");
+      expect(barSeries?.itemStyle?.borderRadius).toEqual([4, 4, 4, 4]);
+      expect(barSeries?.itemStyle?.borderWidth).toBe(1.5);
+
+      fireEvent.click(screen.getByRole("button", { name: /receipt-parse/ }));
+      expect(onSelect).toHaveBeenCalledWith({
+        dimension: "feature",
+        value: "receipt-parse",
+      });
+
+      rerender(
+        <AiUsageChart
+          rows={[row]}
+          days={14}
+          dimension="feature"
+          onDimensionChange={vi.fn()}
+          measure="standard"
+          onMeasureChange={vi.fn()}
+          selection={null}
+          onSelect={onSelect}
+        />,
+      );
+      expect(screen.getByText("Standard AI cost")).toBeInTheDocument();
+      expect(screen.getByText("Plan covered")).toBeInTheDocument();
+      expect(screen.getByText("Cache")).toBeInTheDocument();
+    } finally {
+      chartSpy.mockRestore();
+    }
+  });
 });

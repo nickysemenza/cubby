@@ -17,8 +17,15 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import {
   formatAiCost,
   formatAiCostSubtotal,
+  formatCount,
   formatPercent,
 } from "~/lib/number-format";
+import {
+  ChartInlineLegend,
+  type ChartInlineLegendItem,
+  ChartSwatch,
+  LineSwatch,
+} from "~/ui/data-ink/chart-card";
 import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
 import {
@@ -201,7 +208,7 @@ function UsageReadout({
   today: string;
   measure: UsageChartMeasure;
 }) {
-  const { cursor } = useSeriesCursor((day) => periods.includes(day));
+  const { cursor, clear } = useSeriesCursor((day) => periods.includes(day));
   const day = cursor?.period;
   const active = day ? byDay.get(day) : undefined;
   const prior = day ? byDay.get(shiftPlainDate(day, -1)) : undefined;
@@ -222,31 +229,161 @@ function UsageReadout({
     prior.missing === 0
       ? (active.cost - prior.cost) / prior.cost
       : null;
+  const context = day
+    ? [
+        day === today ? "partial" : null,
+        active && active.input > 0
+          ? `${formatPercent(active.cacheRead / active.input)} cache read share`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || undefined
+    : total.calls > 0
+      ? `${formatCount(total.calls)} ${total.calls === 1 ? "call" : "calls"}`
+      : undefined;
   return (
     <LiveReadout
       title={measure === "charged" ? "Charged AI cost" : "Standard AI cost"}
-      size="compact"
+      size="hero"
       state={cursor ? (cursor.locked ? "locked" : "scrub") : "idle"}
+      status={
+        day
+          ? `${cursor.locked ? "Locked" : "Scrub"} · ${formatCalendarDay(day, "dateShort")}`
+          : "Window total"
+      }
+      onUnlock={clear}
       value={formatAiCostSubtotal(value.cost, value.missing, value.calls)}
       delta={
         delta === null
           ? undefined
           : `${delta > 0 ? "+" : ""}${formatPercent(delta)} vs prior day`
       }
-      context={
-        day
-          ? [
-              formatCalendarDay(day, "dateShort"),
-              day === today ? "partial" : null,
-              active && active.input > 0
-                ? `${formatPercent(active.cacheRead / active.input)} cache read share`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : "Window total"
-      }
+      context={context}
     />
+  );
+}
+
+function UsageLegend({
+  periods,
+  data,
+  keys,
+  colors,
+  hasCache,
+  selectable,
+  dimension,
+  selection,
+  label,
+  dimmed,
+  onSelectKey,
+}: {
+  periods: string[];
+  data: readonly DayDatum[];
+  keys: readonly string[];
+  colors: Record<string, string>;
+  hasCache: boolean;
+  selectable: boolean;
+  dimension: UsageChartDimension;
+  selection: UsageChartSelection | null;
+  label: (key: string) => string;
+  dimmed: (key: string) => boolean;
+  onSelectKey: (key: string) => void;
+}) {
+  const { cursor } = useSeriesCursor((day) => periods.includes(day));
+  const activeDatum = cursor
+    ? data.find((datum) => datum.day === cursor.period)
+    : undefined;
+  const totalsByKey = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const key of keys) {
+      if (activeDatum) {
+        totals.set(key, Number(activeDatum[key] ?? 0));
+      } else {
+        let sum = 0;
+        for (const datum of data) sum += Number(datum[key] ?? 0);
+        totals.set(key, sum);
+      }
+    }
+    return totals;
+  }, [activeDatum, data, keys]);
+
+  if (!selectable) {
+    const items: ChartInlineLegendItem[] = keys.map((key) => {
+      const amount = totalsByKey.get(key) ?? 0;
+      return {
+        key,
+        label: label(key),
+        value: amount > 0 ? formatAiCost(amount) : undefined,
+        color: colors[key] ?? "var(--chart-neutral)",
+      };
+    });
+    return (
+      <div
+        className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs"
+        style={{ minHeight: LEGEND_HEIGHT }}
+      >
+        {hasCache ? (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <LineSwatch color="var(--chart-6)" />
+            Cache read share
+          </span>
+        ) : null}
+        <ChartInlineLegend items={items} className="pt-0" />
+      </div>
+    );
+  }
+
+  return (
+    <ul
+      data-slot="chart-inline-legend"
+      className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs"
+      style={{ minHeight: LEGEND_HEIGHT }}
+    >
+      {hasCache ? (
+        <li className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <LineSwatch color="var(--chart-6)" />
+          Cache read share
+        </li>
+      ) : null}
+      {keys.map((key) => {
+        const amount = totalsByKey.get(key) ?? 0;
+        const swatch = (
+          <ChartSwatch color={colors[key] ?? "var(--chart-neutral)"} />
+        );
+        const valueNode =
+          amount > 0 ? (
+            <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+              {formatAiCost(amount)}
+            </span>
+          ) : null;
+        return (
+          <li key={key}>
+            {key !== OTHER ? (
+              <button
+                type="button"
+                aria-pressed={
+                  selection?.dimension === dimension && selection.value === key
+                }
+                onClick={() => onSelectKey(key)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                  dimmed(key) && "opacity-50",
+                )}
+              >
+                {swatch}
+                <span>{label(key)}</span>
+                {valueNode}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                {swatch}
+                <span>{label(key)}</span>
+                {valueNode}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -376,8 +513,8 @@ export function AiUsageChart({
               color: tokens.resolveColor(cssColor),
               opacity: dimmed(key) ? 0.25 : 1,
               borderColor: tokens.card,
-              borderWidth: 1,
-              borderRadius: 1,
+              borderWidth: 1.5,
+              borderRadius: [4, 4, 4, 4],
             },
             markLine: seriesIndex === 0 ? zeroLine(tokens) : undefined,
             data: data.map((datum, index) => {
@@ -387,7 +524,10 @@ export function AiUsageChart({
                     value,
                     itemStyle: {
                       opacity: dimmed(key) ? 0.2 : 0.5,
+                      borderColor: tokens.resolveColor(cssColor),
+                      borderWidth: 1,
                       borderType: "dashed",
+                      borderRadius: [4, 4, 4, 4],
                     },
                   }
                 : value;
@@ -419,49 +559,53 @@ export function AiUsageChart({
   ]);
 
   return (
-    <div className="flex flex-col gap-3">
-      <Row justify="between" align="center" gap="sm" wrap>
-        <Picker
-          mode="segmented"
-          label="Measure"
-          options={[
-            { value: "charged", label: "Charged" },
-            { value: "standard", label: "Standard" },
-          ]}
-          value={measure}
-          onValueChange={(value) => {
-            if (value === "charged" || value === "standard")
-              onMeasureChange(value);
-          }}
-        />
-        {selectable ? (
-          <Row gap="xs" align="center" wrap>
-            <span className="text-sm text-muted-foreground">Group by</span>
+    <SeriesCursorProvider periods={periods}>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <UsageReadout
+            periods={periods}
+            byDay={byDay}
+            today={today}
+            measure={measure}
+          />
+          <Row align="center" gap="sm" wrap>
             <Picker
               mode="segmented"
-              label="Group by"
-              options={recordKeys(usageChartDimensions).map((value) => ({
-                value,
-                label: usageChartDimensions[value],
-              }))}
-              value={dimension}
+              compact
+              label="Measure"
+              options={[
+                { value: "charged", label: "Charged" },
+                { value: "standard", label: "Standard" },
+              ]}
+              value={measure}
               onValueChange={(value) => {
-                const next = recordKeys(usageChartDimensions).find(
-                  (key) => key === value,
-                );
-                if (next) onDimensionChange(next);
+                if (value === "charged" || value === "standard")
+                  onMeasureChange(value);
               }}
             />
+            {selectable ? (
+              <Row gap="xs" align="center" wrap>
+                <span className="text-xs text-muted-foreground">Group by</span>
+                <Picker
+                  mode="segmented"
+                  compact
+                  label="Group by"
+                  options={recordKeys(usageChartDimensions).map((value) => ({
+                    value,
+                    label: usageChartDimensions[value],
+                  }))}
+                  value={dimension}
+                  onValueChange={(value) => {
+                    const next = recordKeys(usageChartDimensions).find(
+                      (key) => key === value,
+                    );
+                    if (next) onDimensionChange(next);
+                  }}
+                />
+              </Row>
+            ) : null}
           </Row>
-        ) : null}
-      </Row>
-      <SeriesCursorProvider periods={periods}>
-        <UsageReadout
-          periods={periods}
-          byDay={byDay}
-          today={today}
-          measure={measure}
-        />
+        </div>
         {keys.length === 0 && !hasCache ? (
           <Visualization
             state={{ status: "empty" }}
@@ -519,55 +663,22 @@ export function AiUsageChart({
                 }`}
               />
             </div>
-            <ul
-              className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
-              style={{ minHeight: LEGEND_HEIGHT }}
-            >
-              {hasCache ? (
-                <li className="inline-flex items-center gap-1.5">
-                  <span aria-hidden className="h-px w-3 bg-chart-6" />
-                  Cache read share
-                </li>
-              ) : null}
-              {keys.map((key) => {
-                const swatch = (
-                  <span
-                    aria-hidden
-                    className="size-2.5 shrink-0 rounded-[2px]"
-                    style={{ background: colors[key] }}
-                  />
-                );
-                return (
-                  <li key={key}>
-                    {selectable && key !== OTHER ? (
-                      <button
-                        type="button"
-                        aria-pressed={
-                          selection?.dimension === dimension &&
-                          selection.value === key
-                        }
-                        onClick={() => select(key)}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                          dimmed(key) && "text-muted-foreground",
-                        )}
-                      >
-                        {swatch}
-                        {label(key)}
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5">
-                        {swatch}
-                        {label(key)}
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+            <UsageLegend
+              periods={periods}
+              data={data}
+              keys={keys}
+              colors={colors}
+              hasCache={hasCache}
+              selectable={selectable}
+              dimension={dimension}
+              selection={selection}
+              label={label}
+              dimmed={dimmed}
+              onSelectKey={select}
+            />
           </>
         )}
-      </SeriesCursorProvider>
-    </div>
+      </div>
+    </SeriesCursorProvider>
   );
 }

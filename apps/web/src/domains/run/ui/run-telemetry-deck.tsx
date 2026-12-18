@@ -82,6 +82,7 @@ import {
   DeckTelemetryReadings,
   RunModelBreakdown,
   RunTelemetryCharts,
+  RunTokenMixWaffle,
 } from "./run-telemetry-charts";
 import {
   clockBucket,
@@ -407,7 +408,33 @@ function DeckInspector({
           <Stack gap="sm">
             {aiUsage.data?.tokensByModel.length ? (
               <RunModelBreakdown rows={aiUsage.data.tokensByModel} />
-            ) : null}
+            ) : (
+              (() => {
+                const sources =
+                  conversation?.modelUsage && conversation.modelUsage.length > 0
+                    ? conversation.modelUsage
+                    : messages.flatMap((message) =>
+                        message.metadata?.usage ? [message.metadata.usage] : [],
+                      );
+                const fallbackTotals = sources.reduce(
+                  (acc, usage) => ({
+                    inputTokens: acc.inputTokens + (usage.inputTokens ?? 0),
+                    cacheReadTokens:
+                      acc.cacheReadTokens + (usage.cacheReadTokens ?? 0),
+                    cacheWriteTokens:
+                      acc.cacheWriteTokens + (usage.cacheWriteTokens ?? 0),
+                    outputTokens: acc.outputTokens + (usage.outputTokens ?? 0),
+                  }),
+                  {
+                    inputTokens: 0,
+                    cacheReadTokens: 0,
+                    cacheWriteTokens: 0,
+                    outputTokens: 0,
+                  },
+                );
+                return <RunTokenMixWaffle {...fallbackTotals} />;
+              })()
+            )}
             {messages.length > 0 ? (
               <>
                 <AgentContextPerCall messages={messages} />
