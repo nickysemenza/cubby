@@ -970,6 +970,7 @@ export function buildShippingExploreSearch(params: {
   const activityPanel: ExplorePanelState = {
     id: "p2",
     title: "Shipment volume by carrier",
+    breakdown: params.breakdownMode,
     layout: params.breakdownMode === "trends" ? "overlay" : "breakdown",
     trendline: "none",
     compare:

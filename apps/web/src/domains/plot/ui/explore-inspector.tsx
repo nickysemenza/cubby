@@ -386,6 +386,24 @@ export function ExploreInspector({
     (s) => s.role !== "rollup",
   );
 
+  const selectedRows = new Set(
+    activeData && highlight
+      ? resolvePlotHighlight({
+          highlight,
+          data: activeData,
+          plotted: activeSeries,
+          layout: resolveEffectiveLayout(activePanel.layout, activeSeries),
+          breakdownMode: activePanel.breakdown ?? "amount",
+        })
+          .matches.filter(
+            (match) =>
+              match.seriesMatched ||
+              (activePanel.id === highlight.sourcePanelId &&
+                match.series === highlight.series),
+          )
+          .map((match) => match.series)
+      : [],
+  );
   // Cross-panel highlight matches (totals/axes unchanged; read-only inspection).
   const crossPanelMatches = resolveInspectorCrossPanelMatches({
     highlight,
@@ -690,8 +708,7 @@ export function ExploreInspector({
             series={activeSeries}
             data={activeData}
             tokens={tokens}
-            highlightKey={highlight?.key}
-            highlightSeriesId={highlight?.series.id}
+            selectedRows={selectedRows}
             onSelectRow={onSelectSeriesRow}
             onInspectTarget={onInspectTarget}
           />
@@ -700,7 +717,7 @@ export function ExploreInspector({
             series={activeSeries}
             data={activeData}
             tokens={tokens}
-            highlightId={highlight?.series.id}
+            selectedRows={selectedRows}
             onSelectRow={onSelectSeriesRow}
           />
         )}
@@ -713,13 +730,13 @@ function SummaryGrid({
   series,
   data,
   tokens,
-  highlightId,
+  selectedRows,
   onSelectRow,
 }: {
   series: readonly PlotSeriesOut[];
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
-  highlightId?: string;
+  selectedRows: ReadonlySet<PlotSeriesOut>;
   onSelectRow: (series: PlotSeriesOut) => void;
 }) {
   if (!data || series.length === 0) {
@@ -735,7 +752,7 @@ function SummaryGrid({
     <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
       {series.slice(0, 12).map((s) => {
         const style = resolvePlotSeriesStyle(s, tokens);
-        const selected = s.id === highlightId;
+        const selected = selectedRows.has(s);
         const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
         return (
           <button
@@ -789,16 +806,14 @@ function RowsLedger({
   series,
   data,
   tokens,
-  highlightKey,
-  highlightSeriesId,
+  selectedRows,
   onSelectRow,
   onInspectTarget,
 }: {
   series: readonly PlotSeriesOut[];
   data: PlotQueryOutput | undefined;
   tokens: ReturnType<typeof useChartTokens>;
-  highlightKey?: string;
-  highlightSeriesId?: string;
+  selectedRows: ReadonlySet<PlotSeriesOut>;
   onSelectRow: (series: PlotSeriesOut) => void;
   onInspectTarget: (target: PlotInspectTarget, data: PlotQueryOutput) => void;
 }) {
@@ -827,11 +842,7 @@ function RowsLedger({
         <ul className="divide-y divide-hairline">
           {series.map((s) => {
             const style = resolvePlotSeriesStyle(s, tokens);
-            const highlighted =
-              s.id === highlightSeriesId ||
-              (Boolean(highlightKey) &&
-                (s.breakdownKey === highlightKey ||
-                  s.path?.some((step) => step.key === highlightKey)));
+            const highlighted = selectedRows.has(s);
             const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
             const samples = s.meta?.sampleCount ?? s.count;
 

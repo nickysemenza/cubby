@@ -170,7 +170,11 @@ export function ExploreWorkbench({
 }) {
   const evidence = usePlotEvidence();
   const [inspectedPair, setInspectedPair] = useState<
-    import("./plot-relationship").PlotRelationshipPairInspection | null
+    | (import("./plot-relationship").PlotRelationshipPairInspection & {
+        source: PlotQueryOutput;
+        requests: readonly PlotSeriesRequest[];
+      })
+    | null
   >(null);
   useEffect(() => {
     setInspectedPair(null);
@@ -603,8 +607,20 @@ export function ExploreWorkbench({
 
   // Highlight-first filter preview & explicit "Filter report" application.
   const filterPreview = useMemo(
-    () => previewHighlightAsFilter(highlight, deskState.panels, metricById),
-    [deskState.panels, highlight, metricById],
+    () =>
+      previewHighlightAsFilter(highlight, deskState.panels, metricById, {
+        filters: deskState.filters,
+        dateFrom,
+        dateTo,
+      }),
+    [
+      dateFrom,
+      dateTo,
+      deskState.filters,
+      deskState.panels,
+      highlight,
+      metricById,
+    ],
   );
 
   const applyHighlightFilter = useCallback(() => {
@@ -872,10 +888,19 @@ export function ExploreWorkbench({
           gapMode: panel.gapMode,
           onGapModeChange: (gapMode) =>
             updatePanelAt(index, (p) => ({ ...p, gapMode })),
+          seriesDisplay: panel.seriesDisplay,
+          relationshipContext: {
+            requests: panelResolutions[index]!.effectiveSeries,
+          },
           relationship: panel.relationship,
           onRelationshipChange: (relationship) =>
             updatePanelAt(index, (p) => ({ ...p, relationship })),
-          onInspectPair: (pair) => setInspectedPair(pair),
+          onInspectPair: (pair) =>
+            setInspectedPair({
+              ...pair,
+              source: query.data,
+              requests: panelResolutions[index]!.effectiveSeries,
+            }),
           trendline: panel.trendline,
           onTrendlineChange: (next) =>
             updatePanelAt(index, (p) => ({ ...p, trendline: next })),
@@ -1454,16 +1479,16 @@ export function ExploreWorkbench({
                 variant="outline"
                 size="xs"
                 onClick={() =>
-                  activePanelData &&
-                  inspectActive(
+                  evidence.inspect(
                     {
                       series,
                       bucket,
                       bucketIndex,
-                      buckets: activePanelData.buckets,
+                      buckets: inspectedPair.source.buckets,
                       value: series.values[bucketIndex] ?? null,
                     },
-                    activePanelData,
+                    inspectedPair.source,
+                    { requests: inspectedPair.requests },
                   )
                 }
               >
@@ -1491,6 +1516,9 @@ export function ExploreWorkbench({
             presets={presets}
             metricById={metricById}
             domainStarters={domainStarters}
+            onDisplayChange={(seriesDisplay) =>
+              updatePanelAt(activePanelIndex, (p) => ({ ...p, seriesDisplay }))
+            }
             onSelectPanel={(id) => setActivePanelId(id)}
             onSwapPanelWithMain={(panelIndex) =>
               commitState({

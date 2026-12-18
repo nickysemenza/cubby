@@ -976,7 +976,7 @@ describe("expense pivot engine", () => {
     }
     const denseRows = aggregateSyntheticShares(denseShares, dimensions);
 
-    // 1. Exceeds bounded Other lookups (topN=7 -> 1 + 7 + 49 = 57 > 50).
+    // 1. Exceeds an explicitly bounded Other lookups (topN=7 -> 1 + 7 + 49 = 57 > 50).
     let otherErr: unknown;
     try {
       planExpensePivotTree({
@@ -985,6 +985,7 @@ describe("expense pivot engine", () => {
         topN: 7,
         spine,
         compareSpine: null,
+        bounds: { maxOtherLookups: 50 },
         currentRows: denseRows,
         previousRows: null,
       });

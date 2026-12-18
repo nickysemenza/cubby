@@ -38,6 +38,10 @@ import {
 } from "./explore-state";
 import { formatPlotDelta, formatPlotValue } from "./plot-format";
 import { PLOT_METRIC_ICONS } from "./plot-icons";
+import { isBarSeriesForPlot } from "./plot-options";
+import { isModeledTrendMetric, isGapBridgeEligible } from "./plot-scale";
+import type { SeriesDisplay } from "./series-display";
+import { SeriesDisplayControls } from "./series-display-controls";
 
 export interface ExploreWatchlistProps {
   panels: readonly ExplorePanelState[];
@@ -48,6 +52,7 @@ export interface ExploreWatchlistProps {
   presets: readonly PlotPreset[];
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>;
   domainStarters: readonly ExploreStarterItem[];
+  onDisplayChange?: (display: SeriesDisplay) => void;
   onSelectPanel: (panelId: string) => void;
   onSwapPanelWithMain: (panelIndex: number) => void;
   onRemoveSeries: (seriesIndex: number) => void;
@@ -75,6 +80,7 @@ export function ExploreWatchlist({
   presets,
   metricById,
   domainStarters,
+  onDisplayChange,
   onSelectPanel,
   onSwapPanelWithMain,
   onRemoveSeries,
@@ -128,7 +134,12 @@ export function ExploreWatchlist({
           {activePanel.series.map((req, idx) => {
             const desc = metricById.get(req.metric);
             const MetricIcon = PLOT_METRIC_ICONS[req.metric];
-            const summary = summaryByRequest.get(req.seriesKey ?? "s" + idx);
+            const requestId = req.seriesKey ?? "s" + idx;
+            const summary = summaryByRequest.get(requestId);
+            const source = activePanelData?.series.find(
+              (s) => s.requestId === requestId,
+            );
+            const bar = isBarSeriesForPlot(req);
             const swatch =
               summary?.swatch ??
               tokens.palette[idx % tokens.palette.length] ??
@@ -203,6 +214,31 @@ export function ExploreWatchlist({
                   </div>
                 </div>
 
+                {onDisplayChange && (
+                  <SeriesDisplayControls
+                    requestId={requestId}
+                    display={activePanel.seriesDisplay}
+                    seriesLabel={desc?.shortLabel}
+                    onChange={onDisplayChange}
+                    layout={activePanel.layout}
+                    sharedOverlayAxis={
+                      activePanel.layout === "overlay" &&
+                      activePanel.series.length > 1
+                    }
+                    compareAvailable={source?.compareValues != null}
+                    panelDefaults={{
+                      trendline: activePanel.trendline,
+                      scaleMode: activePanel.scaleMode,
+                      gapMode: activePanel.gapMode,
+                      compareMode: activePanelData?.compare,
+                    }}
+                    isBarSeries={bar}
+                    isModeledTrend={isModeledTrendMetric(req.metric)}
+                    gapBridgeEligible={
+                      source && isGapBridgeEligible(source, bar)
+                    }
+                  />
+                )}
                 {/* Ordered breakdown dimensions (up to 3) */}
                 {supportedGroups.length > 0 ? (
                   <div className="mt-2 flex flex-wrap items-center gap-1">

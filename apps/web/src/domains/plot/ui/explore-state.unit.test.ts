@@ -1609,6 +1609,7 @@ describe("scope after unrelated desk edits", () => {
       {
         view: "pivot",
         ledger,
+        seriesDisplay: { s0: { trendline: "linear", showCompare: false } },
         facets: { display: "volume", choiceKey: "synthetic" },
         breakdown: "percent",
       },
@@ -1629,6 +1630,7 @@ describe("scope after unrelated desk edits", () => {
       );
       expect(reparsed.panels[0]).toMatchObject({
         ledger,
+        seriesDisplay: { s0: { trendline: "linear", showCompare: false } },
         facets: { display: "volume", choiceKey: "synthetic" },
         breakdown: "percent",
       });

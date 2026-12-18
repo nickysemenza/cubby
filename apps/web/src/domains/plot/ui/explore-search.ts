@@ -8,6 +8,7 @@ import { z } from "zod";
 import { plotFacetStateSchema } from "./plot-facets-state";
 import { plotGapModeSchema, plotScaleModeSchema } from "./plot-scale";
 import { plotTrendlineModeSchema } from "./plot-trendline";
+import { seriesDisplaySchema } from "./series-display";
 
 export const EXPLORE_URL_VERSION = 2;
 
@@ -46,6 +47,7 @@ export const plotRelationshipStateSchema = z.object({
  * can repair the URL cleanly.
  */
 export const exploreSearchSchema = z.object({
+  seriesDisplay: seriesDisplaySchema.optional().catch(undefined),
   facets: plotFacetStateSchema.optional().catch(undefined),
   breakdown: z
     .enum(["amount", "percent", "trends"])

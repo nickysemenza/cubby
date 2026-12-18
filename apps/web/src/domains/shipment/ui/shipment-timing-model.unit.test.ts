@@ -837,6 +837,7 @@ describe("shipment-timing-model", () => {
       "shipment.notice_to_delivery_p90_days",
     ]);
     expect(parsedNamed.panels[1]).toMatchObject({
+      breakdown: "trends",
       layout: "overlay",
       compare: "previous_period",
       series: [{ metric: "shipment.count", groupBy: "carrier", topN: 7 }],

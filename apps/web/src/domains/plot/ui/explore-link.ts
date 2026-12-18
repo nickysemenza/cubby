@@ -87,6 +87,7 @@ export interface ExplorePanelState {
   scaleMode?: PlotScaleMode;
   gapMode?: PlotGapMode;
   relationship?: PlotRelationshipState;
+  seriesDisplay?: ExploreSearch["seriesDisplay"];
   facets?: ExploreSearch["facets"];
   ledger?: ExploreSearch["ledger"];
   breakdown?: ExploreSearch["breakdown"];
@@ -567,6 +568,7 @@ const serializedPanelSchema = z.object({
   scaleMode: plotScaleModeSchema.optional(),
   gapMode: plotGapModeSchema.optional(),
   relationship: z.unknown().optional(),
+  seriesDisplay: exploreSearchSchema.shape.seriesDisplay,
   facets: exploreSearchSchema.shape.facets,
   ledger: exploreSearchSchema.shape.ledger,
   breakdown: exploreSearchSchema.shape.breakdown,
@@ -1175,6 +1177,7 @@ function parsePanelsParam(
 
       return {
         id: panelId,
+        seriesDisplay: rawPanel.seriesDisplay,
         facets: rawPanel.facets,
         ledger: rawPanel.ledger,
         breakdown: rawPanel.breakdown,
@@ -1529,6 +1532,7 @@ function buildSinglePanelFromSearch(params: {
         ? { presetId: matchedPreset.id }
         : {}),
     series: primarySeries,
+    seriesDisplay: search.seriesDisplay,
     facets: search.facets,
     ledger: search.ledger,
     breakdown: search.breakdown,
@@ -1754,6 +1758,7 @@ function serializeMultiPanelEntry(
 
   return {
     id: p.id,
+    seriesDisplay: p.seriesDisplay,
     facets: p.facets,
     ledger: p.ledger,
     breakdown: p.breakdown,
@@ -1927,6 +1932,7 @@ export function serializeExploreState(
       scale: scaleMode,
       gap: gapMode,
       rel: serializedRel,
+      seriesDisplay: primary.seriesDisplay,
       facets: primary.facets,
       ledger: primary.ledger,
       breakdown: primary.breakdown,
@@ -1969,6 +1975,7 @@ export function serializeExploreState(
     scale: scaleMode,
     gap: gapMode,
     rel: serializedRel,
+    seriesDisplay: primary.seriesDisplay,
     facets: primary.facets,
     ledger: primary.ledger,
     breakdown: primary.breakdown,
@@ -2023,7 +2030,7 @@ export function parseExploreQueryString(
   const params = new URLSearchParams(normalized);
   const raw: Record<string, unknown> = {};
   for (const [key, value] of params.entries()) {
-    if (key === "ledger" || key === "facets") {
+    if (key === "ledger" || key === "facets" || key === "seriesDisplay") {
       try {
         raw[key] = JSON.parse(value);
       } catch {
