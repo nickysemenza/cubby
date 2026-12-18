@@ -1,6 +1,5 @@
-import type { PlotDomain } from "@cubby/schemas/plot";
+import type { PlotDomain, PlotMetricDescriptor } from "@cubby/schemas/plot";
 import {
-  SHIPPED_PLOT_STARTERS,
   encodeStarterUrlState,
   filterPlotStarters,
   formatFormulaExpression,
@@ -28,7 +27,9 @@ import { PLOT_DOMAIN_ICONS } from "./plot-icons";
 
 export interface FormulaStartersPanelProps {
   readonly activeStarterId?: string | null;
-  readonly healthAuthorized: boolean;
+  /** Authorized metric catalog for the current member; filters out starters referencing unavailable metrics. */
+  readonly metrics?: readonly PlotMetricDescriptor[];
+  readonly healthAuthorized?: boolean;
   readonly onSelectStarter: (starter: PlotFormulaStarter) => void;
   readonly onEditCopy: (starter: PlotFormulaStarter) => void;
   readonly onCopyStarterLink?: (
@@ -36,6 +37,60 @@ export interface FormulaStartersPanelProps {
     params: StarterUrlSearchParams,
   ) => void;
   readonly className?: string;
+}
+
+export function hasAuthorizedHealthMetrics(
+  metrics: readonly PlotMetricDescriptor[],
+): boolean {
+  return metrics.some(
+    (m) =>
+      m.requiresHealthAccess ||
+      m.domain === "health" ||
+      m.domain === "coaching",
+  );
+}
+
+/**
+ * Filter shipped starters by domain, search query, health authorization, and
+ * the caller's authorized metric catalog.
+ */
+export function filterAuthorizedPlotStarters(params: {
+  readonly metrics?: readonly PlotMetricDescriptor[];
+  readonly healthAuthorized?: boolean;
+  readonly domain?: PlotDomain | "all";
+  readonly query?: string;
+}): PlotFormulaStarter[] {
+  const effectiveHealthAuthorized =
+    params.metrics !== undefined
+      ? params.healthAuthorized !== false &&
+        hasAuthorizedHealthMetrics(params.metrics)
+      : params.healthAuthorized !== false;
+
+  const candidates = filterPlotStarters({
+    domain: params.domain,
+    query: params.query,
+    healthAuthorized: effectiveHealthAuthorized,
+  });
+
+  if (!params.metrics) {
+    return candidates;
+  }
+
+  const metricById = new Map(params.metrics.map((m) => [m.id, m]));
+  return candidates.filter((starter) =>
+    starter.series.every((req) => {
+      const desc = metricById.get(req.metric as PlotMetricDescriptor["id"]);
+      if (!desc) return false;
+      if (desc.requiresHealthAccess && !effectiveHealthAuthorized) return false;
+      if (req.groupBy && !desc.supportedGroupBys.includes(req.groupBy)) {
+        return false;
+      }
+      if (!desc.supportedGranularities.includes(starter.granularity)) {
+        return false;
+      }
+      return true;
+    }),
+  );
 }
 
 const DOMAIN_TABS: ReadonlyArray<{ id: PlotDomain | "all"; label: string }> = [
@@ -52,6 +107,7 @@ const DOMAIN_TABS: ReadonlyArray<{ id: PlotDomain | "all"; label: string }> = [
 
 export function FormulaStartersPanel({
   activeStarterId,
+  metrics,
   healthAuthorized,
   onSelectStarter,
   onEditCopy,
@@ -65,29 +121,58 @@ export function FormulaStartersPanel({
   const [expandedCalcId, setExpandedCalcId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const effectiveHealthAuthorized = useMemo(
+    () =>
+      metrics !== undefined
+        ? healthAuthorized !== false && hasAuthorizedHealthMetrics(metrics)
+        : healthAuthorized !== false,
+    [metrics, healthAuthorized],
+  );
+
+  const totalAuthorizedCount = useMemo(
+    () =>
+      filterAuthorizedPlotStarters({
+        metrics,
+        healthAuthorized: effectiveHealthAuthorized,
+        domain: "all",
+      }).length,
+    [metrics, effectiveHealthAuthorized],
+  );
+
   const visibleTabs = useMemo(() => {
     return DOMAIN_TABS.filter((tab) => {
-      if (!healthAuthorized && (tab.id === "health" || tab.id === "coaching")) {
+      if (
+        !effectiveHealthAuthorized &&
+        (tab.id === "health" || tab.id === "coaching")
+      ) {
         return false;
       }
       return true;
-    }).map((tab) => {
-      const count = filterPlotStarters({
-        domain: tab.id,
-        healthAuthorized,
-      }).length;
-      return { ...tab, count };
-    });
-  }, [healthAuthorized]);
+    })
+      .map((tab) => {
+        const count = filterAuthorizedPlotStarters({
+          metrics,
+          healthAuthorized: effectiveHealthAuthorized,
+          domain: tab.id,
+        }).length;
+        return { ...tab, count };
+      })
+      .filter((tab) => tab.id === "all" || !metrics || tab.count > 0);
+  }, [metrics, effectiveHealthAuthorized]);
+
+  const activeDomain = visibleTabs.some((t) => t.id === selectedDomain)
+    ? selectedDomain
+    : "all";
 
   const starters = useMemo(
     () =>
-      filterPlotStarters({
-        domain: selectedDomain,
+      filterAuthorizedPlotStarters({
+        metrics,
+        healthAuthorized: effectiveHealthAuthorized,
+        domain: activeDomain,
         query: searchQuery,
-        healthAuthorized,
       }),
-    [selectedDomain, searchQuery, healthAuthorized],
+    [metrics, effectiveHealthAuthorized, activeDomain, searchQuery],
   );
 
   const handleCopyLink = (starter: PlotFormulaStarter) => {
@@ -121,7 +206,7 @@ export function FormulaStartersPanel({
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Search ${formatCount(SHIPPED_PLOT_STARTERS.length)} starter recipes…`}
+              placeholder={`Search ${formatCount(totalAuthorizedCount)} starter recipes…`}
               aria-label="Search starter recipes"
               className="pl-8"
             />
@@ -129,7 +214,7 @@ export function FormulaStartersPanel({
         </Row>
 
         <Tabs
-          value={selectedDomain}
+          value={activeDomain}
           onValueChange={(value) =>
             setSelectedDomain(value as PlotDomain | "all")
           }
@@ -145,8 +230,9 @@ export function FormulaStartersPanel({
 
         {starters.length === 0 ? (
           <div className="rounded-well border border-border bg-well px-3 py-4 text-xs text-foreground-secondary">
-            No starters match "{searchQuery}". Clear the search or switch to All
-            domains.
+            {searchQuery.trim().length > 0
+              ? `No starters match "${searchQuery}". Clear the search or switch to All domains.`
+              : "No authorized starters are available for the current metric catalog."}
           </div>
         ) : (
           <ul className="divide-y divide-border">
