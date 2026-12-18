@@ -9,25 +9,29 @@ import {
 } from "vite-plus/test";
 import { z } from "zod";
 
+import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { AI_CACHE_TTL_SECONDS } from "~/server/ai/gateway";
+import * as cfEnv from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
-let embedTexts: typeof import("./embeddings").embedTexts;
-beforeEach(async () => {
+import {
+  embedTexts,
+  embedImages,
+  embedQuery,
+  semanticEmbeddingsConfigured,
+} from "./embeddings";
+
+beforeEach(() => {
   vi.stubEnv("CI", "");
-  vi.resetModules();
-  (await import("~/server/cf-env")).setCfEnv(
-    fromPartial<Env>(gatewayEgressEnv("test-gateway-key")),
-  );
-  // Cold module setup must finish before a test owns a fetch response or starts its timers.
-  ({ embedTexts } = await import("./embeddings"));
+  cfEnv.setCfEnv(fromPartial<Env>(gatewayEgressEnv("test-gateway-key")));
 });
 
 afterEach(() => {
+  cfEnv.setCfEnv(undefined);
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
-  vi.resetModules();
 });
 
 function embedding(dimensions = 512): number[] {
@@ -41,9 +45,7 @@ interface WorkersAiEmbeddingsResponse {
   };
 }
 
-async function embedTextsOverFakeGateway(
-  response: WorkersAiEmbeddingsResponse,
-) {
+function stubEmbeddingGateway(response: WorkersAiEmbeddingsResponse) {
   const sent: Array<{ url: string; init: RequestInit | undefined }> = [];
   vi.stubGlobal("fetch", (url: string | URL, init?: RequestInit) => {
     sent.push({ url: String(url), init });
@@ -54,7 +56,7 @@ async function embedTextsOverFakeGateway(
       }),
     );
   });
-  return { embedTexts, sent };
+  return { sent };
 }
 
 const workersAiEmbeddingsResponse = (
@@ -72,9 +74,6 @@ const workersAiEmbeddingsResponse = (
 
 describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   it("reports the embedding model and operation when the gateway rejects a request", async () => {
-    const { embedTexts } = await embedTextsOverFakeGateway(
-      workersAiEmbeddingsResponse(1),
-    );
     vi.stubGlobal(
       "fetch",
       async () => new Response('{"error":"rate limited"}', { status: 429 }),
@@ -94,11 +93,9 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   });
 
   it("sends one request carrying every text, 512 dimensions, and gateway metadata", async () => {
-    const { embedTexts, sent } = await embedTextsOverFakeGateway(
-      workersAiEmbeddingsResponse(3),
-    );
+    const { sent } = stubEmbeddingGateway(workersAiEmbeddingsResponse(3));
 
-    const vectors = await embedTexts(["eggs", "flour", "butter"], {
+    const vectors = await embedTexts(["rice", "beans", "salt"], {
       feature: "entity-embedding",
       operation: "embeddingSync",
     });
@@ -111,7 +108,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     );
     expect(JSON.parse(String(call?.init?.body))).toMatchObject({
       dimensions: 512,
-      input: ["eggs", "flour", "butter"],
+      input: ["rice", "beans", "salt"],
     });
     const headers = new Headers(call?.init?.headers);
     expect(headers.get("cf-aig-skip-cache")).toBeNull();
@@ -124,9 +121,6 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   });
 
   it("embeds only the texts missing from the response cache", async () => {
-    const { embedTexts } = await embedTextsOverFakeGateway(
-      workersAiEmbeddingsResponse(1),
-    );
     const inputs: string[][] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const { input } = z
@@ -141,7 +135,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   });
 
   it("returns vectors in input order even when the provider reorders them", async () => {
-    const { embedTexts } = await embedTextsOverFakeGateway({
+    stubEmbeddingGateway({
       result: {
         data: [
           { object: "embedding", index: 1, embedding: embedding().fill(0.5) },
@@ -158,16 +152,10 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   });
 
   it("makes no provider call for a cold query inside provider-free preparation", async () => {
-    const { sent } = await embedTextsOverFakeGateway(
-      workersAiEmbeddingsResponse(1),
-    );
-    const cfEnv = await import("~/server/cf-env");
+    const { sent } = stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
     vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
       fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
     );
-    const { embedQuery, semanticEmbeddingsConfigured } =
-      await import("./embeddings");
-    const { withAiInputs } = await import("~/server/ai/evaluation-inputs");
     expect(semanticEmbeddingsConfigured()).toBe(true);
 
     const prepared = await withAiInputs(
@@ -182,7 +170,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   });
 
   it("sends EmbeddingGemma 2 multimodal messages payload for embedImages and preserves order", async () => {
-    const { sent } = await embedTextsOverFakeGateway({
+    const { sent } = stubEmbeddingGateway({
       result: {
         data: [
           { object: "embedding", index: 1, embedding: embedding().fill(0.75) },
@@ -191,7 +179,6 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
         usage: { prompt_tokens: 516, total_tokens: 516 },
       },
     });
-    const { embedImages } = await import("./embeddings");
 
     const vectors = await embedImages(
       [
