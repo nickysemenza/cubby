@@ -18,6 +18,13 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
   await db.execute(
     sql`insert into "ShipmentReadSnapshot" ("entityId","eventSummary") values (${parcel.id},'{"eventCount":0}') on conflict ("entityId") do update set "eventSummary"=excluded."eventSummary"`,
   );
+  const missing = await insertFieldsFixture(ctx.db, "shipment", {
+    name: "Unprojected parcel",
+    purpose: "incoming",
+  });
+  await db.execute(
+    sql`delete from "ShipmentReadSnapshot" where "entityId"=${missing.id}`,
+  );
   await refreshShipmentActivity(db);
   const version = async () =>
     (
@@ -43,6 +50,12 @@ it("refreshes an old shipment summary without a new carrier event", async () => 
   const { rows } = await db.execute<{ eventSummary: unknown }>(
     sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${parcel.id}`,
   );
+  const rebuilt = await db.execute(
+    sql`select "eventSummary" from "ShipmentReadSnapshot" where "entityId"=${missing.id}`,
+  );
+  expect(rebuilt.rows[0]?.eventSummary).toMatchObject({
+    shipmentStatus: "created",
+  });
   const refreshed = await version();
   await refreshShipmentActivity(db);
   expect(await version()).toEqual(refreshed);

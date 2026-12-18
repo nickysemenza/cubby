@@ -645,10 +645,10 @@ export async function refreshShipmentActivity(
     SELECT 'sweep:shipment.eventSummary', '00000000-0000-0000-0000-000000000000'::uuid,
       ${derivedWriteOpSchema.enum.sweep}, clock_timestamp() - interval '15 minutes'
     WHERE EXISTS (
-      SELECT 1 FROM "ShipmentReadSnapshot" s
-      JOIN "Shipment" p ON p.id = s."entityId"
-      WHERE p."deletedAt" IS NULL AND s."eventSummary" IS NOT NULL
-        AND s."eventSummary"->>'activityDate' IS NULL
+      SELECT 1 FROM "Shipment" p
+      LEFT JOIN "ShipmentReadSnapshot" s ON p.id = s."entityId"
+      WHERE p."deletedAt" IS NULL AND (s."eventSummary"->>'activityDate' IS NULL
+        OR s."eventSummary"->>'shipmentStatus' IS NULL)
     )
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       op = EXCLUDED.op, version = DEFAULT, "dirtyAt" = EXCLUDED."dirtyAt"`);
