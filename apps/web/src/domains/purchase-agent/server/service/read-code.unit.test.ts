@@ -65,7 +65,11 @@ it("recovers private call references and storage limits when Pi replays a journa
     if (!tool) throw new Error("Missing script tool");
     return tool.execute({ code: "text(1)" }, fromPartial(api), fromPartial({}));
   }
+  const startedAt = Date.now();
   const first = await attempt();
+  expect(vm.mock.calls.at(-1)?.[0].code).toContain('"timeout_ms":20000');
+  expect(state.deadline).toBeGreaterThanOrEqual(startedAt + 20_000);
+  const originalDeadline = state.deadline;
   expect(first).toMatchObject({
     details: {
       calls: [
@@ -76,6 +80,7 @@ it("recovers private call references and storage limits when Pi replays a journa
   });
   expect(JSON.stringify(first)).not.toContain("Synthetic lamp");
   expect(await attempt()).toEqual(first);
+  expect(state.deadline).toBe(originalDeadline);
   expect(save).toHaveBeenCalledTimes(2);
   expect(executeTool).toHaveBeenCalledTimes(2);
 });

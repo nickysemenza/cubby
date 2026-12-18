@@ -29,10 +29,13 @@ import {
 } from "./tool-protocol";
 
 const concurrentReads = 3;
-const limits = {
-  mail_import: { calls: 32, wallMs: 20_000 },
-  photo_inventory: { calls: 24, wallMs: 20_000 },
-  purchase_repair: { calls: 4, wallMs: 5_000 },
+// Dependent account cursors can spend most of a script waiting on reads.
+// Share the elapsed-time ceiling while keeping per-purpose call budgets.
+const scriptWallMs = 20_000;
+const callLimits = {
+  mail_import: 32,
+  photo_inventory: 24,
+  purchase_repair: 4,
 } as const;
 
 const codeInput = z.object({ code: z.string().min(1).max(32_000) });
@@ -104,7 +107,7 @@ function boundedReadCodeTool(
     // A private repair has one read tool. Searching for it and Code Mode
     // first cost a full model turn in both linked receipt comparisons.
     deferred: purpose === "purchase_repair" ? undefined : true,
-    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls.${purpose === "purchase_repair" ? ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.' : ""} Limits: ${limits[purpose].calls} calls, ${limits[purpose].wallMs / 1000} seconds and 2,000 output tokens.`,
+    description: `Use top-level await and text(value) to read from the scoped Cubby catalog. Call await tools.<name>(args) directly. For unknown signatures return await api({query:"keywords"}) or return await api("tool name"). Use Promise.allSettled for independent reads (up to ${concurrentReads} at once). Await dependent cursors in order. Keep only the evidence you need. A failed script retains completed calls.${purpose === "purchase_repair" ? ' For unfiltered account scans, load("accountScan") returns {loaded,total,nextSelection} from prior reads, if any. Pass nextSelection to run_read repair_context as input. Loaded pages may still need review. Restart with {} on drift or lost findings.' : ""} Limits: ${callLimits[purpose]} calls, ${scriptWallMs / 1000} seconds and 2,000 output tokens.`,
     execute: async (raw, api, context) => {
       const failTool = (code: string): ToolExecutionResult => ({
         isError: true,
@@ -137,11 +140,10 @@ function boundedReadCodeTool(
           return failTool("script_invalid_source");
         throw error;
       }
-      const budget = limits[purpose];
       const options = {
         timeout_ms: Math.min(
-          source.options.timeoutMs ?? budget.wallMs,
-          budget.wallMs,
+          source.options.timeoutMs ?? scriptWallMs,
+          scriptWallMs,
         ),
         max_output_tokens: Math.min(
           source.options.maxOutputTokens ?? 2000,
@@ -243,7 +245,7 @@ function boundedReadCodeTool(
               return state.calls[key] === fingerprint
                 ? ""
                 : "script_replay_conflict";
-            if (Object.keys(state.calls).length >= budget.calls)
+            if (Object.keys(state.calls).length >= callLimits[purpose])
               return (state.stopped = "script_call_limit");
             state.calls[key] = fingerprint;
             return "";
