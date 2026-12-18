@@ -278,6 +278,7 @@ export const qualityOverviewData = z.object({
       satisfied: count,
       open: count,
       excepted: count,
+      notApplicable: count,
       unassessed: count,
       completeRecords: count,
       unavailableRecords: count,

@@ -129,6 +129,11 @@ assessment makes coverage partial. Opening a record evaluates its checks
 directly. Daily maintenance revisits missing and outdated assessments after
 search indexing. The weekly rebuild still checks the full collection.
 
+In the quality scorecard, **Not applicable** means a rule excludes the check.
+**Unassessed** means the current publication lacks the result. Both stay
+outside the pass rate. A record with missing scored results cannot count as
+complete. **Unavailable** counts records without a current publication.
+
 Owner represents current source authority. Member sessions can work shared
 and ownerless records within that authority. Private originals, account work and writes follow their
 source access. Apply that fence before counts or paging. **Me** includes shared

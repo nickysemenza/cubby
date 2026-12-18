@@ -140,8 +140,11 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
             />
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
-              {formatCount(item.excepted)} exempt ·{" "}
-              {formatCount(item.unassessed)} n/a
+              {formatCount(item.excepted)} exempt
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {formatCount(item.notApplicable)} not applicable ·{" "}
+              {formatCount(item.unassessed)} unassessed
             </span>
           </div>
         );

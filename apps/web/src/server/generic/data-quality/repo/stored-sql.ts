@@ -22,6 +22,10 @@ export const heldHistoryChecks = [
   "email_original_missing",
 ] as const;
 
+// Keep the keys so comparison and scorecards can distinguish an explicit
+// policy exclusion from a check with no published result.
+export const heldHistoryStatesSql = sql`${JSON.stringify(Object.fromEntries(heldHistoryChecks.map((key) => [key, entityQualityCheckState.enum.not_applicable])))}::jsonb`;
+
 /** A settings change also applies to Email quality published before the switch. */
 export function visibleQualityChecksSql(
   kind: ScoredEntity,
@@ -30,7 +34,7 @@ export function visibleQualityChecksSql(
 ) {
   return kind === "email"
     ? sql`(CASE WHEN ${historyHeldEmailSql(getTableName(t))}
-        THEN ${checks} - ${heldHistoryChecks[0]} - ${heldHistoryChecks[1]} ELSE ${checks} END)`
+        THEN ${checks} || ${heldHistoryStatesSql} ELSE ${checks} END)`
     : checks;
 }
 
