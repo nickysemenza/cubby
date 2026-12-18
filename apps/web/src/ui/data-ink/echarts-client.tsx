@@ -35,11 +35,25 @@ import type {
 } from "echarts/core";
 import { LabelLayout } from "echarts/features";
 import { CanvasRenderer, SVGRenderer } from "echarts/renderers";
-import { useEffect, useRef } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from "react";
 
 import { useChartTokens, type ChartTokens } from "~/lib/chart-theme";
 
-import { BucketSync, brushRange, normalizeBucket } from "./echarts-sync";
+import {
+  BucketSync,
+  brushRange,
+  extractAxisPointerTriggerOn,
+  normalizeBucket,
+  stepBucketIndex,
+} from "./echarts-sync";
 
 echarts.use([
   LabelLayout,
@@ -74,14 +88,42 @@ echarts.use([
 
 export type EChartClickEvent = ECElementEvent;
 
+export interface EChartKeyboardNavigation {
+  /** Total selectable buckets along the primary axis. */
+  bucketCount: number;
+  /** Accessible label for the keyboard scrubber; defaults to `ariaLabel`. */
+  label?: string;
+  /** Screen-reader text for the focused bucket index. */
+  describeBucket?: (index: number) => string;
+  /** Invoked on Enter/Space for the focused bucket. */
+  onSelectBucket?: (index: number) => void;
+  /** Invoked on Escape; falls back to `onBucketLeave`. */
+  onClear?: () => void;
+}
+
 export interface EChartProps {
   option: EChartsCoreOption;
   className?: string;
   /** Accessible label for screen readers. */
   ariaLabel?: string;
+  /** Accessible summary/description linked via `aria-describedby`. */
+  ariaDescription?: string;
+  /** Opt-in ECharts aria decal patterns for color-independent differentiation. */
+  decal?: boolean;
   /** `canvas` (default) for full-size charts; `svg` for frameless micro-charts
    * so table rows never allocate Canvas backing stores. Fixed per mount. */
   renderer?: "canvas" | "svg";
+  /**
+   * Enable ZRender dirty-rectangle rendering for canvas charts (default true
+   * for `canvas`, ignored for `svg`). Fixed per mount.
+   */
+  useDirtyRect?: boolean;
+  /**
+   * Defer initialization until the chart approaches the viewport and pause
+   * option/resize updates while offscreen or in a hidden tab (default true).
+   * Safely reactivates without reinitializing once visible again.
+   */
+  deferOffscreen?: boolean;
   /** Invoked when a chart mark (bar, slice, node, link, point) is clicked. */
   onClick?: (event: EChartClickEvent) => void;
   /** Category under the pointer, including buckets without a visible mark. */
@@ -96,6 +138,8 @@ export interface EChartProps {
   activeBucketIndex?: number | null;
   /** Keep ECharts' own mouse listener from moving a locked crosshair. */
   cursorLocked?: boolean;
+  /** Optional built-in keyboard navigation for charts without an external ScrubRange. */
+  keyboardNavigation?: EChartKeyboardNavigation;
   /** A series mark under the pointer, or null when it leaves the mark. */
   onMarkHover?: (event: EChartClickEvent | null) => void;
   /** Invoked when a dataZoom window changes. */
@@ -111,6 +155,8 @@ export interface EChartProps {
   onBrushRange?: (startIndex: number, endIndex: number) => void;
   /** Render pointer cursor over interactive marks. */
   interactive?: boolean;
+  /** Optional chart initializer override for testing or custom ZRender hooks. */
+  initChart?: typeof echarts.init;
 }
 
 const BRUSH_CURSOR = {
@@ -119,10 +165,56 @@ const BRUSH_CURSOR = {
   brushOption: { brushType: "lineX", brushMode: "single" },
 } as const;
 
-function withMotionAndBrush(
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function subscribeReducedMotion(onChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const media = window.matchMedia?.(REDUCED_MOTION_QUERY);
+  media?.addEventListener?.("change", onChange);
+  return () => media?.removeEventListener?.("change", onChange);
+}
+
+function usePrefersReducedMotion() {
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    () =>
+      typeof window !== "undefined" &&
+      (window.matchMedia?.(REDUCED_MOTION_QUERY).matches ?? false),
+    () => false,
+  );
+}
+
+function subscribeDocumentHidden(onChange: () => void) {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+function useDocumentHidden() {
+  return useSyncExternalStore(
+    subscribeDocumentHidden,
+    () =>
+      typeof document !== "undefined" && document.visibilityState === "hidden",
+    () => false,
+  );
+}
+
+function withMotionBrushAndAria(
   option: EChartsCoreOption,
   tokens: ChartTokens,
-  { reducedMotion, brush }: { reducedMotion: boolean; brush: boolean },
+  {
+    reducedMotion,
+    brush,
+    cursorLocked,
+    decal,
+    enableAutoAriaLabel,
+  }: {
+    reducedMotion: boolean;
+    brush: boolean;
+    cursorLocked: boolean;
+    decal: boolean;
+    enableAutoAriaLabel: boolean;
+  },
 ): EChartsCoreOption {
   let next = option;
   if (reducedMotion) {
@@ -170,29 +262,113 @@ function withMotionAndBrush(
       },
     };
   }
+  if (cursorLocked) {
+    next = {
+      ...next,
+      axisPointer: {
+        ...(typeof next.axisPointer === "object" && next.axisPointer !== null
+          ? next.axisPointer
+          : {}),
+        triggerOn: "none",
+      },
+    };
+  }
+  if (decal || (enableAutoAriaLabel && next.aria === undefined)) {
+    const existingAria =
+      typeof next.aria === "object" && next.aria !== null
+        ? (next.aria as Record<string, unknown>)
+        : {};
+    const existingLabel =
+      typeof existingAria.label === "object" && existingAria.label !== null
+        ? (existingAria.label as Record<string, unknown>)
+        : {};
+    const existingDecal =
+      typeof existingAria.decal === "object" && existingAria.decal !== null
+        ? (existingAria.decal as Record<string, unknown>)
+        : {};
+    next = {
+      ...next,
+      aria: {
+        ...existingAria,
+        enabled: true,
+        label: {
+          enabled: enableAutoAriaLabel,
+          ...existingLabel,
+        },
+        ...(decal
+          ? {
+              decal: {
+                ...existingDecal,
+                show: true,
+              },
+            }
+          : {}),
+      },
+    };
+  }
   return next;
+}
+
+interface AppliedStructuralInputs {
+  option: EChartsCoreOption;
+  brushSelect: boolean;
+  tokens: ChartTokens;
+  reducedMotion: boolean;
+  decal: boolean;
+  enableAutoAriaLabel: boolean;
 }
 
 export default function EChartClient({
   option,
   className,
   ariaLabel,
+  ariaDescription,
+  decal = false,
   renderer = "canvas",
+  useDirtyRect,
+  deferOffscreen = true,
   onClick,
   onDataZoom,
   onBucketFocus,
   onBucketLeave,
   activeBucketIndex,
   cursorLocked = false,
+  keyboardNavigation,
   onMarkHover,
   brushSelect = false,
   onBrushRange,
   interactive,
+  initChart = echarts.init,
 }: EChartProps) {
   const tokens = useChartTokens();
+  const reducedMotion = usePrefersReducedMotion();
+  const documentHidden = useDocumentHidden();
+  const descriptionId = useId();
+  const dirtyRect = useDirtyRect ?? renderer === "canvas";
+
+  const supportsIO = typeof IntersectionObserver !== "undefined";
+  const shouldObserve = deferOffscreen && supportsIO;
+  const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
+  const [hasEnteredViewport, setHasEnteredViewport] = useState(!shouldObserve);
+  const isActive = hasEnteredViewport && isIntersecting && !documentHidden;
+
   const containerRef = useRef<HTMLSpanElement>(null);
   const instanceRef = useRef<EChartsType | null>(null);
   const previousOption = useRef<EChartsCoreOption | null>(null);
+  const appliedInputsRef = useRef<AppliedStructuralInputs | null>(null);
+  const appliedCursorLockedRef = useRef<boolean | null>(null);
+  const pendingResizeRef = useRef<{ width: number; height: number } | null>(
+    null,
+  );
+  const optionRef = useRef(option);
+  optionRef.current = option;
+  const cursorLockedRef = useRef(cursorLocked);
+  cursorLockedRef.current = cursorLocked;
+  const activeBucketRef = useRef(activeBucketIndex);
+  activeBucketRef.current = activeBucketIndex;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+
   const focusRef = useRef(onBucketFocus);
   focusRef.current = onBucketFocus;
   const leaveRef = useRef(onBucketLeave);
@@ -210,10 +386,36 @@ export default function EChartClient({
   const sync = syncRef.current;
 
   useEffect(() => {
+    if (!shouldObserve) {
+      setIsIntersecting(true);
+      setHasEnteredViewport(true);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const visible = entry.isIntersecting;
+        setIsIntersecting(visible);
+        if (visible) setHasEnteredViewport(true);
+      },
+      { rootMargin: "200px 0px", threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldObserve]);
+
+  useEffect(() => {
+    if (!hasEnteredViewport) return;
     const el = containerRef.current;
     if (!el) return;
 
-    const chart = echarts.init(el, undefined, { renderer });
+    const chart = initChart(el, undefined, {
+      renderer,
+      useDirtyRect: dirtyRect,
+    });
     instanceRef.current = chart;
 
     const handleClick = (params: ECElementEvent) => {
@@ -261,6 +463,11 @@ export default function EChartClient({
             if (!entry) return;
             const { width, height } = entry.contentRect;
             if (width <= 0 || height <= 0) return;
+            if (!isActiveRef.current) {
+              pendingResizeRef.current = { width, height };
+              return;
+            }
+            pendingResizeRef.current = null;
             if (rafId) cancelAnimationFrame(rafId);
             rafId = requestAnimationFrame(() => {
               rafId = 0;
@@ -288,42 +495,82 @@ export default function EChartClient({
       }
       instanceRef.current = null;
       previousOption.current = null;
+      appliedInputsRef.current = null;
+      appliedCursorLockedRef.current = null;
+      pendingResizeRef.current = null;
       sync.reset();
     };
-  }, [renderer, sync]);
+  }, [renderer, dirtyRect, sync, hasEnteredViewport, initChart]);
 
+  // Structural option updates: never re-runs on cursor/pin changes, and defers
+  // while offscreen or hidden until safely reactivated.
   useEffect(() => {
+    if (!isActive) return;
     const chart = instanceRef.current;
     if (!chart || chart.isDisposed()) return;
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ??
-        false);
-    const next = withMotionAndBrush(option, tokens, {
+
+    const enableAutoAriaLabel = !ariaLabel;
+    const prevApplied = appliedInputsRef.current;
+    const structuralChanged =
+      !prevApplied ||
+      prevApplied.option !== option ||
+      prevApplied.brushSelect !== brushSelect ||
+      prevApplied.tokens !== tokens ||
+      prevApplied.reducedMotion !== reducedMotion ||
+      prevApplied.decal !== decal ||
+      prevApplied.enableAutoAriaLabel !== enableAutoAriaLabel;
+
+    const el = containerRef.current;
+    if (!structuralChanged) {
+      // Reactivated with no structural change: flush any deferred resize only.
+      const pending = pendingResizeRef.current;
+      pendingResizeRef.current = null;
+      if (pending) {
+        chart.resize(pending);
+      } else if (
+        el &&
+        el.clientWidth > 0 &&
+        el.clientHeight > 0 &&
+        (chart.getWidth() !== el.clientWidth ||
+          chart.getHeight() !== el.clientHeight)
+      ) {
+        chart.resize({ width: el.clientWidth, height: el.clientHeight });
+      }
+      return;
+    }
+
+    const next = withMotionBrushAndAria(option, tokens, {
       reducedMotion,
       brush: brushSelect,
+      cursorLocked: cursorLockedRef.current,
+      decal,
+      enableAutoAriaLabel,
     });
     chart.setOption(
-      cursorLocked
-        ? {
-            ...next,
-            axisPointer: {
-              ...(typeof next.axisPointer === "object" ? next.axisPointer : {}),
-              triggerOn: "none",
-            },
-          }
-        : next,
+      next,
       // A lazy replacement leaves the previous marks mounted while their data
       // is gone. Opening an inspector then throws on the outgoing mouseout.
       { notMerge: true },
     );
-    // A fresh option drops the previous tip; the sync effect re-applies it.
+    appliedInputsRef.current = {
+      option,
+      brushSelect,
+      tokens,
+      reducedMotion,
+      decal,
+      enableAutoAriaLabel,
+    };
+    appliedCursorLockedRef.current = cursorLockedRef.current;
+    // A fresh option drops the previous tip; restore immediately if pinned/active.
     sync.reset();
     if (brushSelect) chart.dispatchAction(BRUSH_CURSOR);
     // If the container just became visible after initial mount (e.g. tab switch),
     // ensure dimensions match before painting.
-    const el = containerRef.current;
-    if (
+    const pending = pendingResizeRef.current;
+    pendingResizeRef.current = null;
+    if (pending) {
+      chart.resize(pending);
+    } else if (
       el &&
       el.clientWidth > 0 &&
       el.clientHeight > 0 &&
@@ -331,6 +578,9 @@ export default function EChartClient({
         chart.getHeight() !== el.clientHeight)
     ) {
       chart.resize({ width: el.clientWidth, height: el.clientHeight });
+    }
+    if (activeBucketRef.current !== undefined) {
+      sync.apply(chart, normalizeBucket(activeBucketRef.current));
     }
     // Fade the new plot as one layer. Historical values are never tweened
     // and pointer events do not schedule a new animation.
@@ -350,35 +600,124 @@ export default function EChartClient({
       easing: "ease-out",
     });
     return () => transition.cancel();
-  }, [option, brushSelect, renderer, sync, tokens, cursorLocked]);
-
-  // A changed option resets the axis pointer, so restore it after setOption.
-  useEffect(() => {
-    if (activeBucketIndex === undefined) return;
-    const chart = instanceRef.current;
-    if (chart) sync.apply(chart, normalizeBucket(activeBucketIndex));
   }, [
-    activeBucketIndex,
     option,
+    brushSelect,
     renderer,
     sync,
     tokens,
-    brushSelect,
-    cursorLocked,
+    reducedMotion,
+    decal,
+    ariaLabel,
+    hasEnteredViewport,
+    isActive,
   ]);
 
+  // Pin / unpin updates ONLY `axisPointer.triggerOn` via a lightweight merge,
+  // avoiding full option replacement or chart reinitialization.
+  useEffect(() => {
+    if (!isActive) return;
+    const chart = instanceRef.current;
+    if (!chart || chart.isDisposed()) return;
+    if (appliedCursorLockedRef.current === cursorLocked) return;
+    const unlockedTriggerOn =
+      extractAxisPointerTriggerOn(optionRef.current) ?? "mousemove|click";
+    chart.setOption({
+      axisPointer: {
+        triggerOn: cursorLocked ? "none" : unlockedTriggerOn,
+      },
+    });
+    appliedCursorLockedRef.current = cursorLocked;
+  }, [cursorLocked, isActive, hasEnteredViewport]);
+
+  // Sync programmatic bucket selection without touching the chart option.
+  useEffect(() => {
+    if (!isActive || activeBucketIndex === undefined) return;
+    const chart = instanceRef.current;
+    if (chart) sync.apply(chart, normalizeBucket(activeBucketIndex));
+  }, [activeBucketIndex, isActive, hasEnteredViewport, sync]);
+
+  const normalizedActive = normalizeBucket(activeBucketIndex);
+  const keyboardBucketCount = keyboardNavigation?.bucketCount ?? 0;
+  const keyboardValue =
+    normalizedActive !== null
+      ? Math.min(
+          Math.max(0, normalizedActive),
+          Math.max(0, keyboardBucketCount - 1),
+        )
+      : Math.max(0, keyboardBucketCount - 1);
+  const keyboardValueText =
+    keyboardNavigation && keyboardBucketCount > 0
+      ? (keyboardNavigation.describeBucket?.(keyboardValue) ??
+        `Point ${keyboardValue + 1} of ${keyboardBucketCount}`)
+      : undefined;
+
+  const handleKeyboardKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (!keyboardNavigation || keyboardBucketCount <= 0) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      keyboardNavigation.onSelectBucket?.(keyboardValue);
+      return;
+    }
+    const next = stepBucketIndex(
+      normalizedActive,
+      keyboardBucketCount,
+      event.key,
+    );
+    if (next === undefined) return;
+    event.preventDefault();
+    if (next === null) {
+      if (keyboardNavigation.onClear) keyboardNavigation.onClear();
+      else leaveRef.current?.();
+    } else {
+      focusRef.current?.(next);
+    }
+  };
+
+  const handleKeyboardChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = event.currentTarget.valueAsNumber;
+    if (Number.isInteger(next) && next >= 0 && next < keyboardBucketCount) {
+      focusRef.current?.(next);
+    }
+  };
+
   return (
-    <span
-      ref={containerRef}
-      role={ariaLabel ? "img" : undefined}
-      aria-label={ariaLabel}
-      className={className}
-      style={{
-        display: "block",
-        width: "100%",
-        height: "100%",
-        cursor: interactive ? "pointer" : undefined,
-      }}
-    />
+    <>
+      {ariaDescription ? (
+        <span id={descriptionId} className="sr-only">
+          {ariaDescription}
+        </span>
+      ) : null}
+      {keyboardNavigation && keyboardBucketCount > 0 ? (
+        <input
+          type="range"
+          className="sr-only"
+          min={0}
+          max={keyboardBucketCount - 1}
+          step={1}
+          value={keyboardValue}
+          aria-label={keyboardNavigation.label ?? ariaLabel ?? "Chart"}
+          aria-valuetext={keyboardValueText}
+          aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter Escape"
+          onKeyDown={handleKeyboardKeyDown}
+          onChange={handleKeyboardChange}
+          onBlur={() => leaveRef.current?.()}
+        />
+      ) : null}
+      <span
+        ref={containerRef}
+        role={ariaLabel ? "img" : undefined}
+        aria-label={ariaLabel}
+        aria-describedby={ariaDescription ? descriptionId : undefined}
+        data-echart-deferred={!hasEnteredViewport ? "true" : undefined}
+        className={className}
+        style={{
+          display: "block",
+          width: "100%",
+          height: "100%",
+          cursor: interactive ? "pointer" : undefined,
+        }}
+      />
+    </>
   );
 }

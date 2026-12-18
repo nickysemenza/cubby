@@ -37,6 +37,43 @@ export function normalizeBucket(index: number | null | undefined) {
 }
 
 /**
+ * Compute the next bucket index for keyboard navigation.
+ * Returns `undefined` when the key is unhandled or `count <= 0`, `null` on Escape.
+ */
+export function stepBucketIndex(
+  current: number | null,
+  count: number,
+  key: string,
+): number | null | undefined {
+  if (count <= 0) return undefined;
+  switch (key) {
+    case "ArrowLeft":
+      return current === null ? count - 1 : Math.max(0, current - 1);
+    case "ArrowRight":
+      return current === null ? 0 : Math.min(count - 1, current + 1);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    case "Escape":
+      return null;
+    default:
+      return undefined;
+  }
+}
+
+/** Read an explicit `axisPointer.triggerOn` from an ECharts option, if any. */
+export function extractAxisPointerTriggerOn(
+  option: unknown,
+): string | undefined {
+  if (!option || typeof option !== "object") return undefined;
+  const ap = (option as { axisPointer?: unknown }).axisPointer;
+  if (!ap || typeof ap !== "object" || Array.isArray(ap)) return undefined;
+  const triggerOn = (ap as { triggerOn?: unknown }).triggerOn;
+  return typeof triggerOn === "string" ? triggerOn : undefined;
+}
+
+/**
  * Makes one ECharts instance follow a React-owned cursor without feedback:
  * `apply` drives `showTip`/`highlight` (or `hideTip`) and remembers what it
  * showed; `report` filters axis-pointer events so the chart's echo of a
@@ -45,6 +82,11 @@ export function normalizeBucket(index: number | null | undefined) {
 export class BucketSync {
   private synced: number | null = null;
   private syncing = false;
+
+  /** The currently synced bucket index, or null when cleared. */
+  current(): number | null {
+    return this.synced;
+  }
 
   /** Forget the shown bucket (a new option dropped the tip). */
   reset() {
@@ -67,12 +109,22 @@ export class BucketSync {
         });
         chart.dispatchAction({ type: "hideTip" });
       } else {
-        chart.dispatchAction({
-          type: "showTip",
-          // A gap on the first series has no y coordinate. Anchor to the axis.
-          x: chart.convertToPixel({ xAxisIndex: 0 }, next),
-          y: chart.getHeight() / 2,
-        });
+        const height = chart.getHeight();
+        const x = chart.convertToPixel({ xAxisIndex: 0 }, next);
+        if (height > 0 && Number.isFinite(x)) {
+          chart.dispatchAction({
+            type: "showTip",
+            // A gap on the first series has no y coordinate. Anchor to the axis.
+            x,
+            y: height / 2,
+          });
+        } else if (height > 0) {
+          chart.dispatchAction({
+            type: "showTip",
+            seriesIndex: 0,
+            dataIndex: next,
+          });
+        }
         chart.dispatchAction({ type: "highlight", dataIndex: next });
       }
     } finally {
