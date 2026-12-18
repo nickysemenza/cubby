@@ -119,15 +119,14 @@ export function RunTracing({
               >
                 Workers logs
               </a>{" "}
-              by trace ID. Only sampled requests have waterfalls.
+              by trace ID. Cloudflare keeps a waterfall for a sample of
+              requests. Other invocations can appear under the conversation ID.
             </p>
-            {tracing.workers.map(({ traceId, stage, sampled }) => (
+            {tracing.workers.map(({ traceId, stage }) => (
               <Identifier
                 key={traceId}
                 label={
-                  (stage === "dispatch"
-                    ? "Dispatch trace ID"
-                    : "Worker trace ID") + (sampled ? " (sampled)" : "")
+                  stage === "dispatch" ? "Dispatch trace ID" : "Worker trace ID"
                 }
                 value={traceId}
               />

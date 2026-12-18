@@ -41,6 +41,15 @@ type Decide = (
 ) => Promise<unknown>;
 const maxRequestBytes = 2 * 1024 * 1024;
 
+// JSON.parse errors can quote the input. Report only the failing boundary.
+function parseReplayJson(value: string, boundary: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error("Subscription replay invalid JSON in " + boundary);
+  }
+}
+
 function route(path: string) {
   if (path.endsWith("/responses")) return "responses";
   if (path.endsWith("/messages")) return "messages";
@@ -95,13 +104,16 @@ export async function subscriptionReplayTurn(
     "Only these exact tool names are available this turn: " +
       JSON.stringify(tools.map((tool) => tool.name)),
   ].join("\n");
-  const result = decision.parse(
+  const parsedDecision = decision.safeParse(
     await decide(
       prompt,
       signal,
       tools.map((tool) => tool.name),
     ),
   );
+  if (!parsedDecision.success)
+    throw new Error("Replay model returned an invalid turn shape");
+  const result = parsedDecision.data;
   if (sequential && result.calls.length > 1)
     throw new Error(
       "Replay model returned parallel calls on a sequential turn",
@@ -111,7 +123,7 @@ export async function subscriptionReplayTurn(
     if (!tool) throw new Error("Replay model chose a tool outside the request");
     const custom = wire === "responses" && tool.type === "custom";
     if (!custom) {
-      const args: unknown = JSON.parse(input);
+      const args = parseReplayJson(input, "function arguments");
       if (!args || typeof args !== "object" || Array.isArray(args))
         throw new Error("Replay model tool arguments must be an object");
     }
@@ -374,7 +386,7 @@ export async function startSubscriptionReplay({
     let last: string | undefined;
     let callsTool = false;
     for (const line of stdout.trim().split("\n")) {
-      const event = JSON.parse(line) as {
+      const event = parseReplayJson(line, "CLI event") as {
         type?: string;
         item?: { type: string; text?: string };
       };
@@ -386,7 +398,7 @@ export async function startSubscriptionReplay({
     }
     if (callsTool || !last)
       throw new Error("Codex did not complete one model-only turn");
-    return JSON.parse(last) as unknown;
+    return parseReplayJson(last, "model response");
   };
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
     if (

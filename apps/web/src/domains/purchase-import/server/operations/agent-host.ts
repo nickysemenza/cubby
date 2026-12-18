@@ -830,11 +830,12 @@ class PurchaseImportRunAgentHost
           return parked;
         }
         const page = this.turns.startPage();
+        let pageTrace: string | undefined;
         try {
           this.turns.resume();
           const agent = await this.loaded();
           await agent.__unsafe_ensureInitialized();
-          recordWorkerTrace(
+          pageTrace = recordWorkerTrace(
             this.ctx.storage.sql,
             "coordinator",
             activeWorkerTrace,
@@ -984,6 +985,12 @@ class PurchaseImportRunAgentHost
               ),
             );
           }
+          recordWorkerTrace(
+            this.ctx.storage.sql,
+            "coordinator",
+            activeWorkerTrace,
+            pageTrace,
+          );
           this.turns.finishPage(page);
         }
       },
@@ -1020,18 +1027,27 @@ class PurchaseImportRunAgentHost
             memoryCheckpoint("agent.dispatch.start");
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
-            recordWorkerTrace(
+            const dispatchTrace = recordWorkerTrace(
               this.ctx.storage.sql,
               "dispatch",
               activeWorkerTrace,
             );
             memoryCheckpoint("agent.dispatch.initialized");
-            const result = await agent.dispatch(input);
-            memoryCheckpoint("agent.dispatch.submitted");
-            if (!result.accepted && !(await agent.working()))
-              await this.clearAdmission(claim.token);
-            this.ctx.waitUntil(agent.flushTracing());
-            return result;
+            try {
+              const result = await agent.dispatch(input);
+              memoryCheckpoint("agent.dispatch.submitted");
+              if (!result.accepted && !(await agent.working()))
+                await this.clearAdmission(claim.token);
+              return result;
+            } finally {
+              recordWorkerTrace(
+                this.ctx.storage.sql,
+                "dispatch",
+                activeWorkerTrace,
+                dispatchTrace,
+              );
+              this.ctx.waitUntil(agent.flushTracing());
+            }
           },
           { accepted: false },
         ),

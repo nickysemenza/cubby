@@ -27,7 +27,7 @@ import {
   retainedMailFixture,
 } from "../operations/order-import.fixtures";
 import { recoverMailTracking } from "../operations/recover-mail-tracking";
-import { readEmailStructuredSignals } from "./mail-rule-evidence";
+import { readEmailMailKeys } from "./mail-rule-evidence";
 
 const MONTHS = [
   "January",
@@ -143,7 +143,7 @@ describe("carrier-feed recovery", () => {
       "synthetic-feed-read-before",
       tracking,
     );
-    await readEmailStructuredSignals(ctx.db, mail);
+    await readEmailMailKeys(ctx.db, mail);
     const [row] = await getDb(ctx.db)
       .select({ shortcode: email.shortcode })
       .from(email)

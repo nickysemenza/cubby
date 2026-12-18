@@ -7,7 +7,7 @@ const hexId = /^(?!0+$)[0-9a-f]{32}$/u;
 export function recordWorkerTrace(
   sql: SqlStorage,
   stage: "dispatch" | "coordinator",
-  activeWorkerTrace?: () => { traceId: string; sampled: boolean } | undefined,
+  activeWorkerTrace?: () => { traceId: string } | undefined,
   previous?: string,
 ) {
   try {
@@ -18,7 +18,7 @@ export function recordWorkerTrace(
     sql.exec(
       "INSERT OR IGNORE INTO cubby_state (key,value) VALUES (?,?)",
       "worker_trace:" + id,
-      trace.sampled ? "sampled:" + stage : stage,
+      stage,
     );
     return id;
   } catch {
@@ -71,19 +71,19 @@ export function readRunTracing(sql: SqlStorage): AgentConversation["tracing"] {
     .toArray().length
     ? sql
         .exec<{ key: string; value: string }>(
-          "SELECT key,value FROM cubby_state WHERE key GLOB 'worker_trace:*' ORDER BY value LIKE 'sampled:%' DESC, rowid",
+          "SELECT key,value FROM cubby_state WHERE key GLOB 'worker_trace:*' ORDER BY rowid",
         )
         .toArray()
         .flatMap(({ key, value }) => {
-          const sampled = value.startsWith("sampled:");
-          const stage = sampled ? value.slice(8) : value;
+          // Early entries used the runtime recording flag as a sampling hint.
+          const stage = value.startsWith("sampled:") ? value.slice(8) : value;
           const traceId = key.slice("worker_trace:".length);
           if (
             !hexId.test(traceId) ||
             (stage !== "coordinator" && stage !== "dispatch")
           )
             return [];
-          return [{ traceId, stage, sampled }];
+          return [{ traceId, stage }];
         })
     : [];
   return traces.size || workers.length

@@ -35,7 +35,7 @@ import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-captu
 
 import { mailReadContent } from "./gmail/read-content";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
-import { readEmailStructuredSignals } from "./mail-rule-evidence";
+import { readEmailMailKeys } from "./mail-rule-evidence";
 import { applyRecognizedCarriers } from "./recognized-carriers";
 
 const QUOTE_PROOF_EXCEPTION =
@@ -484,7 +484,7 @@ export async function readCarrierFeedMail(db: Database, row: CarrierFeedEmail) {
     orderMailIds: [row.orderMailId],
   });
   if (!mail) return null;
-  await readEmailStructuredSignals(db, mail);
+  await readEmailMailKeys(db, mail);
   const content = mailReadContent(mail.content, {});
   return {
     sender: mail.sender,

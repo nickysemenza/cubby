@@ -129,13 +129,17 @@ const replayCases = z
   .min(1)
   .max(100);
 const scripted = process.env.MAIL_REPLAY_SCRIPTED === "1";
-const subscriptionModel = "gpt-6.3-astra";
 const subscription = process.env.MAIL_REPLAY_SUBSCRIPTION === "1";
 if (scripted && subscription)
   throw new Error("Choose a single local model peer");
 if (subscription && (process.env.MAIL_REPLAY_INPUT_URL || process.env.CI))
   throw new Error("Subscription replay is local and synthetic only");
-const readCode = process.env.MAIL_REPLAY_READ_CODE === "1";
+// Match the tool choices offered to the deployed Mail model. Scripted and
+// Gateway comparisons keep their explicit control and treatment settings.
+const readCode =
+  subscription && process.env.MAIL_REPLAY_READ_CODE === undefined
+    ? importRunAgentManifest.mail_import.readCode
+    : process.env.MAIL_REPLAY_READ_CODE === "1";
 const bulkReads = process.env.MAIL_REPLAY_BULK_READS === "1";
 // Shared two-read workload; Code Mode also verifies ordinary recovery after an error.
 async function transcriptTools(harness: TestHarness, runId: string) {
@@ -423,6 +427,11 @@ const cases = parsed.data;
 const primary = supportedChatModelSchema.parse(
   process.env.MAIL_REPLAY_MODEL ?? importRunAgentManifest.mail_import.model,
 );
+// The subscription peer uses the local Codex login, never Gateway fallback.
+const subscriptionModel =
+  subscription && process.env.MAIL_REPLAY_MODEL ? primary : "gpt-6.3-astra";
+if (subscription && !subscriptionModel.startsWith("gpt-"))
+  throw new Error("Subscription replay needs a Codex model");
 const escalation = supportedChatModelSchema.parse(
   process.env.MAIL_REPLAY_ESCALATION_MODEL ??
     importRunAgentManifest.mail_import.escalationModel,
@@ -1257,6 +1266,18 @@ describe("isolated Mail coordinator replay", () => {
                     "Subscription turns: " + peer.turns(),
                     "Selected tools by turn: " +
                       JSON.stringify(peer.selections()),
+                    "Actions and outcomes: " +
+                      JSON.stringify(
+                        (await transcriptTools(harness, runId)).toolParts.map(
+                          (part) => ({
+                            tool: part.toolName,
+                            action: z
+                              .object({ action: z.string() })
+                              .safeParse(part.input).data?.action,
+                            state: part.state,
+                          }),
+                        ),
+                      ),
                     ...harness
                       .getLogs()
                       .filter((log) => log.level === "error")

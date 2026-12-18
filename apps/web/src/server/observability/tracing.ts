@@ -57,7 +57,8 @@ let cfTracing: CfTracing | undefined;
 export function activeWorkerTrace() {
   const span = cfTracing?.getActiveSpan?.();
   const traceId = span?.spanContext?.().traceId;
-  return span && traceId ? { traceId, sampled: span.isTraced } : undefined;
+  // Neither isTraced nor traceFlags reports the head sampling decision.
+  return traceId ? { traceId } : undefined;
 }
 
 const getCfTracing = async (): Promise<CfTracing> => {

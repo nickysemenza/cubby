@@ -15,6 +15,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { recordWorkerTrace } from "~/domains/purchase-agent/server/service/run-tracing";
+
 import { readStoredAgentConversation } from "../service/agent-transcript";
 
 describe("purchase agent host observation", () => {
@@ -95,6 +97,15 @@ describe("purchase agent host observation", () => {
         sql.exec("CREATE TABLE cubby_state (key TEXT PRIMARY KEY, value TEXT)");
         sql.exec(
           "INSERT INTO cubby_state VALUES ('worker_trace:33333333333333333333333333333333','sampled:coordinator')",
+        );
+        const trace = () => ({ traceId: "4".repeat(32) });
+        const previous = recordWorkerTrace(sql, "dispatch", trace);
+        recordWorkerTrace(sql, "dispatch", trace, previous);
+        recordWorkerTrace(
+          sql,
+          "dispatch",
+          () => ({ traceId: "5".repeat(32) }),
+          previous,
         );
         sql.exec(
           "INSERT INTO cubby_state VALUES ('identity', ?)",
@@ -177,8 +188,9 @@ describe("purchase agent host observation", () => {
           {
             traceId: "33333333333333333333333333333333",
             stage: "coordinator",
-            sampled: true,
           },
+          { traceId: "4".repeat(32), stage: "dispatch" },
+          { traceId: "5".repeat(32), stage: "dispatch" },
         ],
       });
       expect(conversation).toMatchObject({

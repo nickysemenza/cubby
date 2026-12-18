@@ -267,7 +267,7 @@ it("links the full Agent trace and keeps the invocation IDs separate", async () 
               conversationId: "synthetic-conversation",
             },
           ],
-          workers: [{ traceId: worker, stage: "coordinator", sampled: true }],
+          workers: [{ traceId: worker, stage: "coordinator" }],
         }}
       />
     </QueryClientProvider>,
@@ -280,5 +280,6 @@ it("links the full Agent trace and keeps the invocation IDs separate", async () 
     "/agents/cubby/traces/" + traceId + "?tab=timeline",
   );
   expect(screen.getByText(worker)).toBeTruthy();
+  expect(screen.queryByText(/\(sampled\)/)).toBeNull();
   expect(screen.getByText("synthetic-conversation")).toBeTruthy();
 });

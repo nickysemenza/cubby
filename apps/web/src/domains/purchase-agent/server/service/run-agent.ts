@@ -1069,6 +1069,7 @@ export class PurchaseImportRunAgent
                 `request-generation:${api.taskId}`,
                 z.object({ generation: z.string() }).parse(memo).generation,
               );
+              const mailTimings = {};
               const initial =
                 attempts &&
                 input?.requestId &&
@@ -1076,6 +1077,7 @@ export class PurchaseImportRunAgent
                 input.requestId ===
                   this.readState(STATE_KEYS.firstMailSubmission)
                   ? await initialMailEvidence({
+                      timings: mailTimings,
                       messages: request.messages,
                       generation: this.requestGeneration,
                       requestId: input.requestId,
@@ -1176,7 +1178,10 @@ export class PurchaseImportRunAgent
                 settlementNotices.push(
                   "This Email reached its per-Email request limit and was settled unresolved for review. Claim the next Email; do not work on this source again.",
                 );
-              checkpoint("model.ready", { messages: messages.length });
+              checkpoint("model.ready", {
+                messages: messages.length,
+                ...mailTimings,
+              });
               if (settlementNotices.length)
                 return {
                   messages: [

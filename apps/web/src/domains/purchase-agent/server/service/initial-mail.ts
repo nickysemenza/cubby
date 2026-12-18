@@ -9,6 +9,11 @@ import { parseSignal } from "./signals";
  * ordinary claim operation owns admission and replay. A tool claim clears
  * this copy before another Email can enter the conversation. */
 export async function initialMailEvidence(input: {
+  timings: {
+    mailScopeMs?: number;
+    mailClaimMs?: number;
+    mailProgressMs?: number;
+  };
   messages: readonly Message[];
   generation: string;
   requestId: string;
@@ -32,14 +37,15 @@ export async function initialMailEvidence(input: {
     input.messages.indexOf(first) !== input.messages.length - 1
   )
     return;
-  if (
-    (await input.services.loadScope()).generation !== input.generation ||
-    !input.current()
-  )
-    return;
+  const started = Date.now();
+  const scope = await input.services.loadScope();
+  input.timings.mailScopeMs = Date.now() - started;
+  if (scope.generation !== input.generation || !input.current()) return;
   if (input.saved) return input.saved;
   const operationId = `claim:${await sha256Hex(JSON.stringify([input.generation, input.requestId]))}`;
+  const claimStart = Date.now();
   const work = await input.services.claimNextWork({ operationId });
+  input.timings.mailClaimMs = Date.now() - claimStart;
   if (!input.current()) return;
   if (
     !work ||
@@ -50,7 +56,9 @@ export async function initialMailEvidence(input: {
     input.save("");
     return;
   }
+  const progressStart = Date.now();
   await input.progress(operationId, work);
+  input.timings.mailProgressMs = Date.now() - progressStart;
   if (!input.current()) return;
   if (!input.observe(work)) {
     input.save("");

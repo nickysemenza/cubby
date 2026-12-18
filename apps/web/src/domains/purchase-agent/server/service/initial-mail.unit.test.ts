@@ -42,6 +42,7 @@ function setup() {
     },
   });
   const args = {
+    timings: {},
     requestId: "queue-event",
     generation: "gen1",
     messages: [signal],
@@ -77,7 +78,16 @@ it("keeps the first complete claim on follow-up requests without adding a model 
   expect(first).toContain("Fictional receipt");
   expect(attempts.ordinaryEvidence()?.messageId).toBe("first");
   const next = [signal, { ...signal, content: "Additional instructions" }];
-  expect(await initialMailEvidence({ ...args, messages: next })).toBe(first);
+  expect(args.timings).toEqual({
+    mailScopeMs: expect.any(Number),
+    mailClaimMs: expect.any(Number),
+    mailProgressMs: expect.any(Number),
+  });
+  const timings = {};
+  expect(await initialMailEvidence({ ...args, timings, messages: next })).toBe(
+    first,
+  );
+  expect(timings).toEqual({ mailScopeMs: expect.any(Number) });
   expect(
     await initialMailEvidence({ ...args, generation: "stale" }),
   ).toBeUndefined();

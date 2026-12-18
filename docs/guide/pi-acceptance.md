@@ -366,3 +366,38 @@ seconds. Both outcomes matched semantically. Only the reason wording
 differed. The held receipt took one turn, one resolution, no research
 and no purchase writes. Local startup added 30 and 31 seconds respectively.
 This single pair measures no production speedup.
+
+### Mail resolution and local Worker startup
+
+J1, J14 · The paired subscription check above now records the tool, action
+and outcome. Set `MAIL_REPLAY_MODEL=gpt-6-luna` for the Luna comparison.
+The first trials below used `MAIL_REPLAY_READ_CODE=0`.
+
+| Model                                         | Verified order | Unverified seller                                     |
+| --------------------------------------------- | -------------- | ----------------------------------------------------- |
+| Astra before the change                       | 21.53 s        | 19.03 s                                               |
+| Astra with the write instructions on the tool | 16.76 s        | 9.62 s                                                |
+| Luna with the same instructions               | 14.64 s        | HTTP 422 before tool execution, then 27.11 s on retry |
+
+Each successful case used one turn. The verified order went through
+`import_extracted_order`. The hosted receipt went directly to
+`purchase_import.mail_resolve` with an identity gap and no Purchase.
+The first Luna failure predates separate diagnostics for malformed
+CLI events, model responses and function arguments. Its cause is unknown.
+
+With Code Mode available by default, both models still chose the direct
+write in one turn. Each claim already included all the evidence. Luna
+settled the order in 10.55 s and the hold in 6.05 s. Astra took 13.68 s
+and 8.88 s. All four outcomes matched semantically. The five scripted
+cases passed in both modes. With Code Mode enabled, the script ran two
+overlapping MCP reads in every case and recovered from a script error.
+
+These are individual settlement times. Startup, dispatch, readback and
+the failed attempt count separately toward end-to-end time. The test
+adapter cannot measure subscription tokens or provider charges.
+
+G10 · Two vendor directories ending in `.js` made the harness check 2,632
+individual JavaScript patterns. Counting files restored one glob for the
+same manifest. The Luna hosted case spent 86.69 s starting workerd on
+the failed run and 13.36 s on the retry. Host load varied. This measures
+neither production latency nor the full engineering cycle.

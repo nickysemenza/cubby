@@ -339,6 +339,7 @@ export default defineConfig({
           input: [
             "apps/web/{generator,src,tooling}/**",
             "apps/web/*.{ts,json}",
+            "!apps/web/{tsconfig.vitest-temp.json,.vitest-results.json}",
             "packages/schemas/**",
             "packages/design-tokens/tokens.json",
             "package.json",
