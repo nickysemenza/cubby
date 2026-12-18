@@ -376,6 +376,29 @@ const { definition, readSchemas } = defineEntityModel({
           "Immutable extraction history retains its original subject UUID and tombstone without being repointed.",
       },
     }),
+    fkEdge({
+      column: "WishlistItem.ledgerPartyId",
+      from: "wishlistItem",
+      to: "ledgerParty",
+      toEnd: {
+        role: "association",
+        label: "wishlist items",
+        description: "Products saved to this party's wishlist.",
+      },
+      order: 98,
+      onDelete: {
+        code: "soft-delete-wishlist-item",
+        effect: "soft-delete",
+        description:
+          "Deleting a ledger party soft-deletes its wishlist items; the Products remain.",
+      },
+      onMerge: {
+        code: "preserve-wishlist-item",
+        effect: "preserve",
+        description:
+          "Wishlist items stay with the party they were saved under.",
+      },
+    }),
 
     fkEdge({
       column: "InventoryEntry.ownerLedgerPartyId",

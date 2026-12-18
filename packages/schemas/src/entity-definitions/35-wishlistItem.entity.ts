@@ -1,0 +1,372 @@
+import { z } from "zod";
+import { dateTime } from "../codec";
+import {
+  ledgerPartyShortcode,
+  productShortcode,
+  purchaseShortcode,
+  wishlistItemShortcode,
+} from "../identifier-fields.js";
+import { defineEntity, defineEntityModel } from "./definition.js";
+import {
+  entitySelect,
+  optionalVal,
+  readOnly,
+  recordBaseFields,
+  requiredVal,
+} from "./field-policy";
+import { presenceOptions } from "./filter-helpers";
+import { borrowedImagesField } from "./image-fields";
+
+const { definition, readSchemas } = defineEntityModel({
+  key: "wishlistItem",
+  names: { singular: "Wishlist Item", plural: "Wishlist" },
+  route: {
+    basePath: "wishlist",
+  },
+  table: "WishlistItem",
+  identifiers: { brand: "WishlistItemId", shortcode: "WSH-" },
+  presentation: {
+    titleField: "displayName",
+    domain: "purchases",
+    description: "Products saved to a member or household wishlist.",
+    emptyState: {
+      title: "Your wishlist is empty",
+      description:
+        "Save any Product to a member or household wishlist from Cubby or Chrome Capture.",
+      actionLabel: "Add to Wishlist",
+    },
+    detail: {
+      summary: [
+        {
+          kind: "records",
+          id: "product",
+          title: "Product",
+          viewKey: "relation:product",
+        },
+        {
+          kind: "records",
+          id: "party",
+          title: "For",
+          viewKey: "relation:party",
+        },
+        {
+          kind: "fields",
+          id: "price",
+          title: "Price",
+          fields: ["price"],
+        },
+        {
+          kind: "fields",
+          id: "note",
+          title: "Note",
+          fields: ["note"],
+        },
+        {
+          kind: "fields",
+          id: "bought",
+          title: "Bought",
+          fields: ["boughtAt"],
+        },
+      ],
+      sections: [
+        {
+          kind: "fields",
+          id: "overview",
+          title: "Record",
+          fields: ["productId", "ledgerPartyId", "note", "boughtAt"],
+        },
+        {
+          kind: "fields",
+          id: "status",
+          title: "Product & purchase",
+          fields: [
+            "brandName",
+            "price",
+            "latestPurchaseId",
+            "effectiveBought",
+            "createdAt",
+            "updatedAt",
+          ],
+        },
+      ],
+    },
+    list: {
+      rail: [{ field: "price" }],
+      savedViews: [
+        {
+          id: "wanted",
+          label: "Wanted",
+          description: "Open items not yet bought",
+          filters: [{ id: "boughtAt", value: "none" }],
+          view: "shelf",
+        },
+        {
+          id: "mine",
+          label: "Mine",
+          description: "Items on your personal wishlist",
+          filters: [{ id: "ledgerPartyId", value: "@me" }],
+          view: "shelf",
+        },
+      ],
+    },
+  },
+  model: {
+    fields: [
+      {
+        key: "productId",
+        column: true,
+        kind: "identifier",
+        reference: { entity: "product" },
+        control: entitySelect(),
+        display: {
+          list: false,
+          labelPath: "productName",
+        },
+        validation: requiredVal(productShortcode),
+      },
+      {
+        key: "ledgerPartyId",
+        column: true,
+        kind: "identifier",
+        label: "For",
+        reference: { entity: "ledgerParty" },
+        control: entitySelect(),
+        display: {
+          mobile: { slot: "subtitle", priority: 20 },
+          columnGroup: "Wishlist",
+          labelPath: "ledgerPartyName",
+        },
+        validation: requiredVal(ledgerPartyShortcode),
+      },
+      {
+        key: "note",
+        column: true,
+        kind: "text",
+        nullable: true,
+        control: {
+          kind: "textarea",
+          placeholder: "Size, color, variant, or occasion…",
+        },
+        display: {
+          mobile: { slot: "meta", priority: 30 },
+          columnGroup: "Wishlist",
+        },
+        validation: optionalVal(z.string().trim().max(500).nullable()),
+      },
+      {
+        key: "boughtAt",
+        column: true,
+        kind: "timestamp",
+        label: "Bought",
+        nullable: true,
+        control: { kind: "date" },
+        display: {
+          columnGroup: "Status",
+          format: "timestamp",
+        },
+        validation: optionalVal(dateTime.nullable()),
+      },
+      {
+        key: "displayName",
+        kind: "text",
+        label: "Product",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Product" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.displayName",
+          description: "The linked Product's name.",
+        },
+        display: { detail: false },
+        validation: readOnly(z.string().min(1)),
+      },
+      {
+        key: "productName",
+        kind: "text",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Product" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.productName",
+          description: "The current name of the linked Product.",
+        },
+        validation: readOnly(z.string().nullable()),
+      },
+      {
+        key: "ledgerPartyName",
+        kind: "text",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Party" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.ledgerPartyName",
+          description: "The member or household name this item is saved for.",
+        },
+        validation: readOnly(z.string().nullable()),
+      },
+      {
+        key: "brandName",
+        kind: "text",
+        label: "Brand",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Product" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.brandName",
+          description: "The linked Product's brand, if recorded.",
+        },
+        display: {
+          mobile: { slot: "subtitle", priority: 10 },
+          columnGroup: "Product",
+        },
+        validation: readOnly(z.string().nullable()),
+      },
+      {
+        key: "price",
+        kind: "number",
+        nullable: true,
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Product" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.price",
+          description: "The linked Product's price in dollars.",
+        },
+        display: {
+          columnGroup: "Product",
+          format: "currency",
+        },
+        validation: readOnly(z.number().nullable()),
+      },
+      {
+        key: "latestPurchaseId",
+        kind: "identifier",
+        label: "Purchase",
+        nullable: true,
+        reference: { entity: "purchase" },
+        display: {
+          columnGroup: "Status",
+          listHidden: true,
+        },
+        validation: readOnly(purchaseShortcode.nullable()),
+      },
+      {
+        key: "effectiveBought",
+        kind: "boolean",
+        label: "Acquired",
+        provenance: {
+          kind: "derived",
+          sources: [{ label: "Bought" }, { label: "Expense" }],
+        },
+        explanation: {
+          ruleId: "wishlistItem.effectiveBought",
+          description:
+            "True when manually marked bought or when a positive vendor Expense exists for the Product.",
+        },
+        display: {
+          columnGroup: "Status",
+        },
+        validation: readOnly(z.boolean().default(false)),
+      },
+      borrowedImagesField([{ entity: "product", relation: "product" }]),
+      ...recordBaseFields(wishlistItemShortcode),
+    ],
+    sort: {
+      fields: ["createdAt", "updatedAt", "boughtAt"],
+    },
+    intents: {
+      fields: {
+        capture: ["productId", "ledgerPartyId", "note"],
+        full: ["productId", "ledgerPartyId", "note", "boughtAt"],
+        identity: ["productId", "ledgerPartyId"],
+      },
+      create: ["capture", "full"],
+      update: ["full", "identity"],
+    },
+  },
+  storage: {
+    indexes: [
+      {
+        on: ["ledgerPartyId", "productId"],
+        unique: true,
+        where: "{deletedAt} IS NULL",
+      },
+    ],
+  },
+  filters: {
+    audit: true,
+    descriptors: [
+      {
+        columnId: "ledgerPartyId",
+        kind: "idMulti",
+        placeholder: "Filter by person...",
+        brandRef: { entity: "ledgerParty" },
+        currentMember: true,
+        deriveSchema: true,
+      },
+      {
+        columnId: "productId",
+        kind: "idMulti",
+        placeholder: "Filter by product...",
+        brandRef: { entity: "product" },
+        deriveSchema: true,
+      },
+      {
+        columnId: "boughtAt",
+        label: "Bought",
+        kind: "range",
+        deriveSchema: true,
+        stored: true,
+        wire: {
+          kind: "range",
+          from: "boughtAtFrom",
+          to: "boughtAtTo",
+          presence: "boughtAtPresenceFilter",
+        },
+        placeholder: "Filter by bought...",
+        options: presenceOptions("Bought"),
+      },
+    ],
+  },
+  search: false,
+  capabilities: {
+    images: {
+      storage: false,
+      displaySources: [
+        {
+          relationPath: ["product"],
+          sourceClass: "catalog-reference",
+          galleryEligible: true,
+        },
+        {
+          relationPath: ["product", "brand"],
+          sourceClass: "brand-mark",
+        },
+      ],
+    },
+    delete: { mode: "soft", bulk: true },
+    merge: false,
+  },
+  extensions: {
+    ports: {
+      repository: "~/domains/wishlist-item/server/repo/wishlist-item",
+    },
+  },
+});
+
+export default defineEntity(
+  definition,
+  (r) => [
+    r.field("productId").named("product", "Product"),
+    r.field("ledgerPartyId").named("party", "For"),
+  ],
+  readSchemas,
+);

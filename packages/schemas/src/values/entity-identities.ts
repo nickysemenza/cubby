@@ -189,6 +189,12 @@ export const ENTITY_IDENTITIES = [
     basePath: "shop-orders",
     imageStorage: null,
   },
+  {
+    key: "wishlistItem",
+    shortcode: "WSH-",
+    basePath: "wishlist",
+    imageStorage: null,
+  },
 ] as const satisfies readonly EntityIdentitySpec[];
 
 type Identity = (typeof ENTITY_IDENTITIES)[number];

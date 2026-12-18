@@ -33,6 +33,9 @@
 }
 
 /* A painted hairline preserves the fixed cell frame's height. */
+[data-slot="table"] tr[data-cell-row] {
+  transition: background-color var(--brand-motion-fast);
+}
 [data-slot="table"] tr[data-cell-row] > td {
   background-image: linear-gradient(var(--hairline-soft), var(--hairline-soft));
   background-size: 100% 1px;
@@ -146,6 +149,11 @@
 
 [data-slot="table"] th {
   --table-header-surface: var(--card);
+  color: var(--foreground-secondary);
+  font-weight: 500;
+}
+[data-slot="table"] thead th {
+  box-shadow: inset 0 -1px var(--hairline);
 }
 [data-slot="table"] th[data-sorted] {
   --table-header-surface: color-mix(in srgb, var(--foreground) 4%, var(--card));
@@ -181,7 +189,7 @@
   transform: translateX(var(--resize-delta));
 }
 [data-scroll-top] thead th {
-  border-bottom: 1px solid var(--hairline-strong);
+  box-shadow: inset 0 -1px var(--hairline-strong);
 }
 /* Sticky pane fades remain stationary while the table scrolls beneath them. */
 [data-slot="table-pane"]::before,

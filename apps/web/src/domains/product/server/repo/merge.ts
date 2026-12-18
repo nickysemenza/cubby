@@ -80,6 +80,7 @@ import {
   productConversionCoverage,
   productUnitMappings,
   task,
+  wishlistItem,
 } from "~/server/db/schema";
 import {
   impact,
@@ -2303,6 +2304,61 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         now,
       });
       summary.purchaseLinksMoved = result.moved;
+    },
+    moveWishlistItems: async () => {
+      if (plan.loserIds.length === 0) return;
+      const survivorRows = await tx
+        .select({
+          id: wishlistItem.id,
+          ledgerPartyId: wishlistItem.ledgerPartyId,
+          note: wishlistItem.note,
+        })
+        .from(wishlistItem)
+        .where(
+          and(eq(wishlistItem.productId, keepId), notDeleted(wishlistItem)),
+        );
+      const survivorByParty = new Map(
+        survivorRows.map((row) => [row.ledgerPartyId, row]),
+      );
+      const loserRows = await tx
+        .select({
+          id: wishlistItem.id,
+          ledgerPartyId: wishlistItem.ledgerPartyId,
+          note: wishlistItem.note,
+        })
+        .from(wishlistItem)
+        .where(
+          and(
+            inArray(wishlistItem.productId, plan.loserIds),
+            notDeleted(wishlistItem),
+          ),
+        );
+      for (const row of loserRows) {
+        const existing = survivorByParty.get(row.ledgerPartyId);
+        if (existing) {
+          if (!existing.note && row.note) {
+            await tx
+              .update(wishlistItem)
+              .set({ note: row.note, updatedAt: now })
+              .where(eq(wishlistItem.id, existing.id));
+            existing.note = row.note;
+          }
+          await tx
+            .update(wishlistItem)
+            .set({ deletedAt: now, updatedAt: now })
+            .where(eq(wishlistItem.id, row.id));
+        } else {
+          await tx
+            .update(wishlistItem)
+            .set({ productId: keepId, updatedAt: now })
+            .where(eq(wishlistItem.id, row.id));
+          survivorByParty.set(row.ledgerPartyId, {
+            id: row.id,
+            ledgerPartyId: row.ledgerPartyId,
+            note: row.note,
+          });
+        }
+      }
     },
     moveKitComponents: async () => {
       if (componentPlan.kit.repoint.length > 0) {

@@ -1,0 +1,255 @@
+import type { ActorContext } from "@cubby/schemas/context";
+import type { WishlistItemCreateInput } from "@cubby/schemas/entities/wishlistItem";
+import { wishlistItemRawOut as rawWishlistItemOut } from "@cubby/schemas/entity-contracts/wishlistItem";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type PurchaseShortcode,
+} from "@cubby/schemas/identifiers";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+
+import {
+  wishlistItemRepositoryReadSchema,
+  wishlistItemSchemaBindings,
+} from "~/entity/generated/entity-schema-bindings.wishlistItem.gen";
+import type { Database } from "~/server/db";
+import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
+import {
+  expense,
+  ledgerParty,
+  product,
+  purchase,
+  vendor,
+  wishlistItem,
+} from "~/server/db/schema";
+import {
+  asActor,
+  createEntityCrud,
+  defineMutationWriter,
+  defineRepository,
+  type MutationReceipt,
+  readMutationById,
+  writerResult,
+} from "~/server/entity-kernel/repo/repository";
+import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
+import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { listScaffold } from "~/server/generic/list/repo/list";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+
+const wishlistProductAlias = alias(product, "p");
+const wishlistItemTitleSql = sql`COALESCE(
+  (SELECT p."name" FROM "Product" p WHERE p."id" = ${wishlistItem.productId} AND ${notDeleted(wishlistProductAlias)}),
+  ${wishlistItem.shortcode}
+)`;
+
+export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
+  readSchema: wishlistItemRepositoryReadSchema,
+  read: {
+    title: wishlistItemTitleSql,
+    bindings: (bind) => {
+      const details = bind.batch(async ({ db, rows }) => {
+        const client = unwrapDb(db);
+        const productIds = [...new Set(rows.map((row) => row.productId))];
+        const partyIds = [...new Set(rows.map((row) => row.ledgerPartyId))];
+
+        const [productRows, partyRows, purchaseRows] = await Promise.all([
+          productIds.length
+            ? client
+                .select({
+                  id: product.id,
+                  name: product.name,
+                  price: product.price,
+                  brandName: vendor.name,
+                })
+                .from(product)
+                .leftJoin(
+                  vendor,
+                  and(eq(product.brandId, vendor.id), notDeleted(vendor)),
+                )
+                .where(
+                  and(inArray(product.id, productIds), notDeleted(product)),
+                )
+            : [],
+          partyIds.length
+            ? client
+                .select({ id: ledgerParty.id, name: ledgerParty.name })
+                .from(ledgerParty)
+                .where(
+                  and(
+                    inArray(ledgerParty.id, partyIds),
+                    notDeleted(ledgerParty),
+                  ),
+                )
+            : [],
+          productIds.length
+            ? client
+                .select({
+                  productId: expense.productId,
+                  purchaseShortcode: purchase.shortcode,
+                })
+                .from(expense)
+                .innerJoin(
+                  purchase,
+                  and(
+                    eq(expense.purchaseId, purchase.id),
+                    notDeleted(purchase),
+                  ),
+                )
+                .where(
+                  and(
+                    inArray(expense.productId, productIds),
+                    notDeleted(expense),
+                    eq(expense.economicRole, "vendor"),
+                    gt(expense.cost, 0n),
+                  ),
+                )
+                .orderBy(desc(expense.date), desc(expense.createdAt))
+            : [],
+        ]);
+
+        const byProduct = new Map(productRows.map((row) => [row.id, row]));
+        const byParty = new Map(partyRows.map((row) => [row.id, row.name]));
+        const latestPurchaseByProduct = new Map<string, PurchaseShortcode>();
+        for (const row of purchaseRows) {
+          if (!row.productId || latestPurchaseByProduct.has(row.productId))
+            continue;
+          latestPurchaseByProduct.set(
+            row.productId,
+            parseShortcodeFor("purchase", row.purchaseShortcode),
+          );
+        }
+
+        return { byProduct, byParty, latestPurchaseByProduct };
+      });
+
+      return [
+        details.fields(
+          rawWishlistItemOut.pick({
+            displayName: true,
+            productName: true,
+            ledgerPartyName: true,
+            brandName: true,
+            price: true,
+            latestPurchaseId: true,
+            effectiveBought: true,
+          }),
+          (row, { byProduct, byParty, latestPurchaseByProduct }) => {
+            const prod = byProduct.get(row.productId);
+            const latestPurchaseId =
+              latestPurchaseByProduct.get(row.productId) ?? null;
+            const productName = prod?.name ?? null;
+            return {
+              displayName: productName ?? row.shortcode,
+              productName,
+              ledgerPartyName: byParty.get(row.ledgerPartyId) ?? null,
+              brandName: prod?.brandName ?? null,
+              price: prod?.price ?? null,
+              latestPurchaseId,
+              effectiveBought: row.boughtAt != null || latestPurchaseId != null,
+            };
+          },
+        ),
+      ];
+    },
+  },
+});
+
+const wishlistItemCrud = createEntityCrud({
+  table: wishlistItem,
+  entity: "wishlistItem",
+  scaffold: wishlistItemScaffold,
+  output: rawWishlistItemOut,
+  toUpdate: (
+    data: Awaited<
+      ReturnType<typeof ENTITY_STORED_WRITES.wishlistItem.update>
+    >["data"],
+  ) => buildPartialUpdateValues(data),
+});
+
+export const readWishlistItemById = wishlistItemCrud.getByID;
+
+export const createWishlistItem = defineMutationWriter({
+  entity: "wishlistItem",
+  read: async (
+    receipt: MutationReceipt<"wishlistItem">,
+    db: Database,
+    _data: WishlistItemCreateInput,
+    _actor: ActorContext,
+  ) => readMutationById(wishlistItemCrud.getByID, db, receipt.entityId),
+  write: async (
+    readOutput,
+    db: Database,
+    data: WishlistItemCreateInput,
+    actor: ActorContext,
+  ) => {
+    const id = await withTransaction(db, async (tx) => {
+      const productId = await resolveOrThrow(tx, "product", data.productId);
+      const ledgerPartyId = await resolveOrThrow(
+        tx,
+        "ledgerParty",
+        data.ledgerPartyId,
+      );
+
+      const normalizedNote =
+        data.note !== undefined ? data.note?.trim() || null : undefined;
+
+      const [existing] = await tx
+        .select({ id: wishlistItem.id, note: wishlistItem.note })
+        .from(wishlistItem)
+        .where(
+          and(
+            eq(wishlistItem.ledgerPartyId, ledgerPartyId),
+            eq(wishlistItem.productId, productId),
+            isNull(wishlistItem.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        if (normalizedNote !== undefined && normalizedNote !== existing.note) {
+          await tx
+            .update(wishlistItem)
+            .set({ note: normalizedNote, updatedAt: new Date() })
+            .where(eq(wishlistItem.id, existing.id));
+          await logAuditEntry(tx, actor, {
+            entityKind: "wishlistItem",
+            entityId: existing.id,
+            action: "update",
+            changes: { note: { from: existing.note, to: normalizedNote } },
+          });
+        }
+        return parseEntityId("wishlistItem", existing.id);
+      }
+
+      const row = await insertWithShortcode(tx, "wishlistItem", {
+        productId,
+        ledgerPartyId,
+        note: normalizedNote ?? null,
+        boughtAt: data.boughtAt ?? null,
+      });
+      await logAuditEntry(tx, actor, {
+        entityKind: "wishlistItem",
+        entityId: row.id,
+        action: "create",
+      });
+      return parseEntityId("wishlistItem", row.id);
+    });
+    return readOutput({ entityId: id });
+  },
+});
+
+export const updateWishlistItem = wishlistItemCrud.updateWriter(
+  ENTITY_STORED_WRITES.wishlistItem.update,
+  writerResult,
+);
+
+export const wishlistItemRepository = defineRepository("wishlistItem", {
+  schemas: wishlistItemSchemaBindings,
+  scaffold: wishlistItemScaffold,
+  create: asActor(createWishlistItem.read),
+  update: asActor(updateWishlistItem.read),
+});

@@ -92,6 +92,7 @@ export type RippleKey =
   | "sourceTransactionRecord"
   | "shipment"
   | "device"
+  | "wishlistItem"
   | "browserCompanion"
   | "problems";
 

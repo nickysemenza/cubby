@@ -222,6 +222,11 @@ export type ClipPorts = {
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  saveToWishlist?(input: {
+    productShortcode: string;
+    partyShortcode: string;
+    note?: string;
+  }): Promise<{ shortcode: string; partyName: string }>;
   reviewProductLabel?(
     shortcode: string,
     jsonLd: readonly unknown[],
@@ -1641,6 +1646,20 @@ async function reviewClipLabel(
   return false;
 }
 
+async function maybeSaveClipToWishlist(
+  ports: ClipPorts,
+  productShortcode: string,
+  input: BrowserClipInput,
+): Promise<string | null> {
+  if (!input.wishlistPartyId || !ports.saveToWishlist) return null;
+  const saved = await ports.saveToWishlist({
+    productShortcode,
+    partyShortcode: input.wishlistPartyId,
+    ...(input.wishlistNote ? { note: input.wishlistNote } : {}),
+  });
+  return `Saved to ${saved.partyName} wishlist`;
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1746,6 +1765,16 @@ async function clipProduct(
     });
   }
   const review = await reviewClipLabel(ports, input, existing?.shortcode);
+  const wishlistNote = await maybeSaveClipToWishlist(
+    ports,
+    productRef.shortcode,
+    input,
+  );
+  const summaryParts = [
+    summary,
+    wishlistNote,
+    review ? "Check nutrition in Work" : null,
+  ].filter(Boolean);
   return {
     stage: existing ? "updated" : "created",
     entity: {
@@ -1754,7 +1783,7 @@ async function clipProduct(
       title: productRef.name,
     },
     preview: {
-      summary: review ? summary + " · Check nutrition in Work" : summary,
+      summary: summaryParts.join(" · "),
     },
     attachedMedia: await attachSelectedCover(
       ports,

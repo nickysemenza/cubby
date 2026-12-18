@@ -232,7 +232,7 @@ export function EntityShelf<TRow extends ShelfRow>({
             queryClient,
             entity,
             record,
-            compact ? 1 : 3,
+            compact ? 1 : 5,
           );
           const showQualityBadge =
             cardMeta.quality != null && cardMeta.quality.missing > 0;

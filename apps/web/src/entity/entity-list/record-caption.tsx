@@ -42,6 +42,7 @@ interface RecordCardFact {
   label: string;
   node: ReactNode;
   isFigure: boolean;
+  isNote?: boolean;
 }
 
 interface RecordCardMetadata {
@@ -64,13 +65,33 @@ function tryEntityMetadata(queryClient: QueryClient, entity: Entity) {
   }
 }
 
-function isEmptyCardValue(value: unknown): boolean {
-  return (
+function isEmptyCardValue(value: unknown, format?: string | null): boolean {
+  if (
     value == null ||
     value === "" ||
     value === false ||
     (Array.isArray(value) && value.length === 0)
-  );
+  ) {
+    return true;
+  }
+  // Skip zero counts (e.g. 0 expenses) so cards prioritize real recorded facts.
+  if (value === 0 && (format === "count" || format === "arrayCount")) {
+    return true;
+  }
+  // Skip resolvedList rollups that only carry placeholder "Unknown" entries.
+  if (format === "resolvedList" && Array.isArray(value)) {
+    const hasKnown = value.some((item) => {
+      if (!item || typeof item !== "object") return true;
+      const entry = item as { label?: unknown; ref?: unknown };
+      if (entry.ref != null) return true;
+      return (
+        typeof entry.label === "string" &&
+        entry.label.trim().toLowerCase() !== "unknown"
+      );
+    });
+    if (!hasKnown) return true;
+  }
+  return false;
 }
 
 /**
@@ -104,7 +125,7 @@ export function recordCardMetadata(
         !field.display.standard &&
         field.key !== titleField &&
         !SKIPPED_CARD_FIELD_KEYS.has(field.key) &&
-        field.control?.kind !== "textarea",
+        (field.control?.kind !== "textarea" || field.key === "note"),
     )
     .sort(
       (a, b) =>
@@ -133,25 +154,40 @@ export function recordCardMetadata(
     if (!figure && facts.length >= maxFacts + 1) break;
     const field = fieldsByKey.get(key);
     if (!field) continue;
-    if (field.kind === "json" && field.display.format === null) continue;
+    if (
+      field.kind === "json" &&
+      field.display.format === null &&
+      !field.display.readPath &&
+      !field.display.labelPath
+    ) {
+      continue;
+    }
 
     // Never surface pending "Waiting for Cubby" placeholders on cards or hover popups.
     const resolution = fieldResolutionFor(row, field.key);
     if (resolution?.result.kind === "missing") continue;
 
+    let jsonTextValue: string | null = null;
     const reference = readDisplayReferenceField(row, field);
     if (reference) {
       if (reference.items.length === 0) continue;
     } else {
       const resolvedValue = resolution ? fieldValueOf(resolution) : undefined;
       const rawValue =
-        resolvedValue !== undefined
-          ? resolvedValue
-          : readPathValue(
-              row,
-              field.display.readPath ?? field.readKey ?? field.key,
-            );
-      if (isEmptyCardValue(rawValue)) continue;
+        field.display.labelPath != null
+          ? readPathValue(row, field.display.labelPath)
+          : field.display.readPath != null
+            ? readPathValue(row, field.display.readPath)
+            : resolvedValue !== undefined
+              ? resolvedValue
+              : readPathValue(row, field.readKey ?? field.key);
+      if (isEmptyCardValue(rawValue, field.display.format)) continue;
+      if (field.kind === "number" && rawValue === 0) continue;
+      if (field.kind === "json" && field.display.format === null) {
+        if (typeof rawValue !== "string" || rawValue.trim().length === 0)
+          continue;
+        jsonTextValue = rawValue;
+      }
     }
 
     const isFigure =
@@ -163,14 +199,22 @@ export function recordCardMetadata(
     if (isFigure && figure) continue;
     if (!isFigure && facts.length >= maxFacts) continue;
 
-    const node = renderCompactFieldValue(queryClient, entity, row, field, {
-      singleLine: true,
-    });
+    const node =
+      jsonTextValue !== null
+        ? jsonTextValue
+        : renderCompactFieldValue(queryClient, entity, row, field, {
+            singleLine: true,
+          });
+    const label =
+      field.display.columnLabel && field.display.columnLabel.length >= 3
+        ? field.display.columnLabel
+        : field.label;
     const fact: RecordCardFact = {
       key: field.key,
-      label: field.label,
+      label,
       node,
       isFigure,
+      isNote: field.key === "note",
     };
     if (isFigure) figure = fact;
     else facts.push(fact);

@@ -483,6 +483,47 @@ test("an unseen product attaches to a Project with a note and an order list laun
   }
 });
 
+test("an unseen product saves to a chosen member wishlist with a note", async () => {
+  const harness = await launch("consented");
+  try {
+    await serveFixtures(harness);
+    harness.mock.contexts.set(PRODUCT_URL, {
+      recentProjects: [],
+      wishlistParties: [
+        { shortcode: "LPY-SYN2", name: "Alex" },
+        { shortcode: "LPY-SYN3", name: "Jamie" },
+        { shortcode: "LPY-SYN4", name: "Household" },
+      ],
+      currentPartyId: "LPY-SYN2",
+    });
+    const options = await connect(harness);
+    const product = await visit(harness, PRODUCT_URL);
+    await popupFor(options, product);
+    await expect(options.locator("#clip-kind")).toHaveText("Product");
+    await options.getByLabel("Save to Wishlist").check();
+    const save = options.getByRole("button", { name: "Save to wishlist" });
+    await expect(save).toBeEnabled();
+    await options.getByLabel("Jamie").check();
+    await options.getByLabel("Variant or note").fill("Sage green, medium");
+    await save.click();
+    await expect(options.locator("#clip-result")).toContainText(
+      "Saved product",
+    );
+    const body = harness.mock.callsTo("clip")[0]!.body as Record<
+      string,
+      unknown
+    >;
+    expect(body).toMatchObject({
+      destination: "product",
+      wishlistPartyId: "LPY-SYN3",
+      wishlistNote: "Sage green, medium",
+      canonicalUrl: PRODUCT_URL,
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 // Config refresh also wakes the command pump. No page or profile data
 // may ride along on its capability announcement.
 function pageIndependent(call: Call) {

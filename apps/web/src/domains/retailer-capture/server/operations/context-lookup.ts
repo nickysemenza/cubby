@@ -51,11 +51,13 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   inventoryEntry,
+  ledgerParty,
   location,
   meal,
   project,
   purchase,
   task,
+  wishlistItem,
 } from "~/server/generated/entity-table-definitions.gen";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
@@ -411,6 +413,7 @@ async function hydrateProductMemory(
     stockRows,
     maintenanceTaskRows,
     projectToolRows,
+    wishlistRows,
   ] = await Promise.all([
     q
       .select({
@@ -503,6 +506,17 @@ async function hydrateProductMemory(
       )
       .orderBy(desc(project.updatedAt))
       .limit(6),
+    q
+      .select({ partyShortcode: ledgerParty.shortcode })
+      .from(wishlistItem)
+      .innerJoin(ledgerParty, eq(ledgerParty.id, wishlistItem.ledgerPartyId))
+      .where(
+        and(
+          eq(wishlistItem.productId, productId),
+          isNull(wishlistItem.deletedAt),
+          isNull(ledgerParty.deletedAt),
+        ),
+      ),
   ]);
   const primary = stockRows[0] ?? null;
   const primaryUnits = primary
@@ -627,6 +641,13 @@ async function hydrateProductMemory(
       projectName: row.projectName,
       projectStatus: row.projectStatus,
     })),
+    wishlistPartyIds: [
+      ...new Set(
+        wishlistRows.map((row) =>
+          parseShortcodeFor("ledgerParty", row.partyShortcode),
+        ),
+      ),
+    ],
     hasCover: found.hasCover,
   };
 }
@@ -1057,15 +1078,46 @@ async function computeOrderListDiff(
   };
 }
 
-async function recentTargets(db: Database) {
+async function recentTargets(db: Database, member: CaptureMember) {
   const q = repositoryQueries(db);
-  const projects = await q
-    .select({ shortcode: project.shortcode, name: project.name })
-    .from(project)
-    .where(isNull(project.deletedAt))
-    .orderBy(desc(project.updatedAt))
-    .limit(RECENT_LIMIT);
-  return { recentProjects: projects };
+  const [projects, parties] = await Promise.all([
+    q
+      .select({ shortcode: project.shortcode, name: project.name })
+      .from(project)
+      .where(isNull(project.deletedAt))
+      .orderBy(desc(project.updatedAt))
+      .limit(RECENT_LIMIT),
+    q
+      .select({
+        id: ledgerParty.id,
+        shortcode: ledgerParty.shortcode,
+        name: ledgerParty.name,
+        kind: ledgerParty.kind,
+      })
+      .from(ledgerParty)
+      .where(
+        and(
+          isNull(ledgerParty.deletedAt),
+          inArray(ledgerParty.kind, ["member", "household"]),
+        ),
+      )
+      .orderBy(asc(ledgerParty.name)),
+  ]);
+  const sortedParties = [...parties].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  const currentParty = sortedParties.find((p) => p.id === member.ledgerPartyId);
+  return {
+    recentProjects: projects,
+    wishlistParties: sortedParties.map((p) => ({
+      shortcode: p.shortcode,
+      name: p.name,
+    })),
+    currentPartyId: currentParty
+      ? parseShortcodeFor("ledgerParty", currentParty.shortcode)
+      : null,
+  };
 }
 
 /**
@@ -1114,7 +1166,7 @@ export async function lookupContext(
       }),
       matchRecipe(db, input, options),
       computeOrderListDiff(db, member, vendorIds, input.visibleOrderIds),
-      recentTargets(db),
+      recentTargets(db, member),
     ]);
 
   const shouldFuzzy =

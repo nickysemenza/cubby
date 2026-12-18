@@ -16,6 +16,7 @@ import {
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
+  ledgerPartyShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -389,6 +390,10 @@ export const browserClipInput = z
     targetProjectId: projectShortcode.optional(),
     targetPurchaseId: purchaseShortcode.optional(),
     targetRecipeId: recipeShortcode.optional(),
+    /** When set on a product clip, also saves the created/matched Product to this party's wishlist. */
+    wishlistPartyId: ledgerPartyShortcode.optional(),
+    /** Optional wishlist note recorded alongside `wishlistPartyId`. */
+    wishlistNote: z.string().trim().max(500).optional(),
     /**
      * Explicit create-only intent (e.g. clicking "Save as new" on a fuzzy popup
      * match): skips existing-record matching so a rejected match is never
@@ -619,6 +624,7 @@ const browserMatchedProduct = z.object({
   stockLocations: z.array(browserStockLocation).max(8),
   maintenanceHistory: z.array(browserProductMaintenance).max(6),
   projectTools: z.array(browserProductProjectTool).max(6),
+  wishlistPartyIds: z.array(ledgerPartyShortcode).optional(),
   hasCover: z.boolean(),
 });
 
@@ -726,6 +732,10 @@ export const browserContextOut = z.object({
     })
     .nullable(),
   recentProjects: z.array(pickerTarget),
+  /** Live member + household parties the user can save a product wishlist item to. */
+  wishlistParties: z.array(pickerTarget).optional(),
+  /** Signed-in member's own LedgerParty shortcode, used to preselect the wishlist picker. */
+  currentPartyId: ledgerPartyShortcode.nullable().optional(),
 });
 export type BrowserContextOut = z.infer<typeof browserContextOut>;
 
@@ -1002,6 +1012,12 @@ export const browserQuickActionInput = z.discriminatedUnion("action", [
     note: z.string().trim().max(500).optional(),
     productShortcode: productShortcode.optional(),
     stagedMediaKeys: z.array(imageShortcode).max(4).optional(),
+  }),
+  z.strictObject({
+    action: z.literal("save_product_to_wishlist"),
+    productShortcode,
+    ledgerPartyId: ledgerPartyShortcode,
+    note: z.string().trim().max(500).optional(),
   }),
 ]);
 export type BrowserQuickActionInput = z.infer<typeof browserQuickActionInput>;
