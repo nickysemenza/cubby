@@ -94,11 +94,13 @@ it("preserves attention rows and the inspector after resolution while arrivals w
     view.rerender(
       <Ledger rows={[arrival, { ...first, status: "applied" }, blockedRow]} />,
     );
-    expect(
-      await within(
-        screen.getByRole("complementary", { name: "Decision evidence" }),
-      ).findByText("Stored applied evidence"),
-    ).toBeVisible();
+    await expect
+      .element(
+        await within(
+          screen.getByRole("complementary", { name: "Decision evidence" }),
+        ).findByText("Stored applied evidence"),
+      )
+      .toBeVisible();
     expect(
       screen.getByRole("row", { name: new RegExp(first.id) }),
     ).toBeVisible();
