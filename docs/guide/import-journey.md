@@ -181,11 +181,11 @@ The purchase import service owns the admission, settlement, retry and coverage c
 ### Replay synthetic mail locally
 
 Run `pnpm --dir apps/web test:pi-mail` from the repository root. To try
-the indexed receipt, append `-t "replays case 2"`. Case 5 checks a receipt
+the indexed receipt, append `-t "replays case 2"`. The scripted fifth case (fourth with real inference) checks a receipt
 whose ID Pi cites from a sender-written preheader and the visible body. A mailbox
 snippet can repeat the body and cannot supply this proof. Use
 `-t "parcel lifecycle"` for an order-only notice followed by a tracked
-delivery and a duplicate. Both commands accept the same filters. The build uses
+delivery and a duplicate. Only scripted replay inserts the forced attempt-limit case at position three. The build uses
 the local cache. Each case starts Cubby in workerd with a disposable
 Postgres database and delivers the Run step captured at admission.
 
@@ -212,7 +212,24 @@ This uses a signed-in ChatGPT subscription through Codex for each turn.
 Pi executes the selected tools against the same local fixtures. The replay command
 rejects private inputs and has no paid fallback. Its timings include CLI
 startup and its token usage is unknown. The separate `eval:mail-replay`
-command can use live inference and requires an evaluation budget.
+command uses native Gateway inference with an evaluation budget.
+
+For a paired comparison, use the same authorized credit ledger and pricing
+snapshot for every model. Set `MAIL_REPLAY_BUDGET_FILE` and
+`MAIL_REPLAY_PRICING_FILE` to their absolute paths. Run one model at a time.
+
+```sh
+unset MAIL_REPLAY_INPUT_URL MAIL_REPLAY_SUBSCRIPTION MAIL_REPLAY_SCRIPTED MAIL_REPLAY_ESCALATION_MODEL
+MAIL_REPLAY_ALLOW_PAID=0 MAIL_REPLAY_READ_CODE=1 MAIL_REPLAY_MODEL=gpt-6-luna \
+  pnpm --dir apps/web eval:mail-replay -t 'replays case (2|4)'
+```
+
+Check the actual model on every usage receipt and keep failed attempts in
+the comparison. Stop on missing receipts or outstanding reservations.
+Both receipt cases verify the saved order ID and Vendor in Postgres.
+On the first Mail submission, the host can supply a complete admitted
+Email with the first request. Partial reads and pending questions still
+use the ordinary claim tool. A new claim ends reuse of the first read.
 
 ## Chrome Capture and Pi
 

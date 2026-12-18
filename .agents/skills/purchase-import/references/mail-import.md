@@ -20,7 +20,7 @@ resolve candidate Products, then inspect the competing variants), discover
 IDs, decisive facts and conflicts. Use ordinary tools for media, writes, and
 recovery when Code Mode is unavailable.
 
-1. Call `claim_next_import_work`. It names the next admitted Email by
+1. Use the initial claim when supplied. Otherwise call `claim_next_import_work`. It names the next admitted Email by
    `mailboxId` and `messageId` with its `read`, or returns `none` when every
    Email is settled. It takes no arguments. The host gives each call a durable
    identity; a new call observes current work, while retrying that same call

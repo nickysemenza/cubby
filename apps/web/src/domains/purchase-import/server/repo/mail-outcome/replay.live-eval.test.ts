@@ -272,8 +272,10 @@ const syntheticAttemptLimit = {
   subject: "Synthetic malformed extraction limit",
   bodyText: "Synthetic inquiry: no order id, itemization or amount.",
   baseline: {
-    ...syntheticInquiry.baseline,
+    kind: "unresolved",
     category: "attempt_limit",
+    reason:
+      "The bounded extraction and repair attempts could not establish a safe import. Retained evidence needs review.",
   },
 };
 const parcelOrder = "SYN-4021";
@@ -360,7 +362,8 @@ const synthetic = [
   },
   syntheticOwnOrder,
   ...(scripted ? [syntheticAttemptLimit] : []),
-  ...(scripted || subscription ? [parcelCase, citedOrder] : []),
+  parcelCase,
+  citedOrder,
 ];
 async function readInput() {
   if (!inputUrl) return synthetic;
@@ -545,12 +548,12 @@ describe("isolated Mail coordinator replay", () => {
         try {
           const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor, {
             memberName: sample.owner?.name,
-            ...((scripted || subscription) && {
+            ...(!inputUrl && {
               vendor: { name: "Synthetic Shop" },
             }),
           });
           const parcelTarget =
-            (scripted || subscription) && sample.subject === parcelCase.subject
+            !inputUrl && sample.subject === parcelCase.subject
               ? await createPurchaseEventRecord(ctx.db, "purchase", {
                   vendorId: vendor.id,
                   orderId: parcelOrder,
@@ -721,35 +724,38 @@ describe("isolated Mail coordinator replay", () => {
                 );
                 if (
                   !inputUrl &&
-                  sample.subject === citedOrder.subject &&
+                  (sample.subject === citedOrder.subject ||
+                    sample.subject === syntheticOwnOrder.subject) &&
                   status === "completed"
                 ) {
                   const db = getDb(ctx.db);
-                  const claims = await db
-                    .select({ result: runOperation.result })
-                    .from(runOperation)
-                    .where(
-                      and(
-                        eq(runOperation.runId, runId),
-                        eq(runOperation.kind, "claim_next_work"),
-                      ),
-                    );
-                  // The cited order must reach the writer without an indexed key.
-                  const citation = z.object({
-                    kind: z.literal("email"),
-                    orderIdProof: z.literal("preheader_and_body"),
-                    known: z.object({
-                      orderIds: z.array(z.string()).length(0),
-                    }),
-                  });
-                  if (
-                    !claims.some(
-                      (row) => citation.safeParse(row.result).success,
+                  if (sample.subject === citedOrder.subject) {
+                    const claims = await db
+                      .select({ result: runOperation.result })
+                      .from(runOperation)
+                      .where(
+                        and(
+                          eq(runOperation.runId, runId),
+                          eq(runOperation.kind, "claim_next_work"),
+                        ),
+                      );
+                    // The cited order must reach the writer without an indexed key.
+                    const citation = z.object({
+                      kind: z.literal("email"),
+                      orderIdProof: z.literal("preheader_and_body"),
+                      known: z.object({
+                        orderIds: z.array(z.string()).length(0),
+                      }),
+                    });
+                    if (
+                      !claims.some(
+                        (row) => citation.safeParse(row.result).success,
+                      )
                     )
-                  )
-                    throw new Error(
-                      "Expected citation proof with an empty order index",
-                    );
+                      throw new Error(
+                        "Expected citation proof with an empty order index",
+                      );
+                  }
                   const orders = await db
                     .select({
                       orderId: purchase.orderId,
@@ -763,7 +769,7 @@ describe("isolated Mail coordinator replay", () => {
                     orders[0].vendorId !== vendor.id
                   )
                     throw new Error(
-                      "The cited ID and sender Vendor must persist on exactly one Purchase",
+                      "The order ID and sender Vendor must persist on exactly one Purchase",
                     );
                 }
                 if (parcelTarget && status === "completed") {
@@ -1143,6 +1149,29 @@ describe("isolated Mail coordinator replay", () => {
                       eq(runOperation.kind, "claim_next_work"),
                     ),
                   );
+                if (sample.baseline.kind === "imported") {
+                  // The host supplies the first claim. This script deliberately
+                  // claims again, as a model may do after interruption.
+                  const emailClaim = z.object({
+                    kind: z.literal("email"),
+                    email: z.object({
+                      messageId: z.string(),
+                      checksum: z.string(),
+                    }),
+                  });
+                  const reads = claims.flatMap(({ result }) => {
+                    const parsed = emailClaim.safeParse(result);
+                    return parsed.success ? [parsed.data.email] : [];
+                  });
+                  if (
+                    reads.length !== 2 ||
+                    reads[0]?.messageId !== reads[1]?.messageId ||
+                    reads[0]?.checksum !== reads[1]?.checksum
+                  )
+                    throw new Error(
+                      "The initial and repeated claims must agree on the original Email and checksum",
+                    );
+                }
                 const empty = z.strictObject({ kind: z.literal("none") });
                 const exhausted = claims.filter(
                   (claim) => empty.safeParse(claim.result).success,
@@ -1467,7 +1496,10 @@ describe("isolated Mail coordinator replay", () => {
             inputUrl && !sample.readFanout
               ? []
               : mailReplayDisagreement(sample.baseline, observedOutcome).filter(
-                  (field) => field !== "reason" && field !== "lines",
+                  (field) =>
+                    (scripted &&
+                      sample.subject === syntheticAttemptLimit.subject) ||
+                    (field !== "reason" && field !== "lines"),
                 );
           expect(requiredDisagreements).toEqual([]);
         } catch (error) {

@@ -204,3 +204,19 @@ Baseline `be50802e01`. The [memory investigation](../runbooks/worker-memory.md) 
 | Paired mail  |         79.2 |                 79.2 |
 
 The retained heap stayed level at the displayed precision. The probe bypasses the hosted RPC and durable answer store. It cannot measure production peaks. Live acceptance requires correlating the caller with a coordinator page by Run, identifying the isolate and overlapping handlers, and distinguishing a new provider response from a stored answer. Keep the cause open until a controlled reproduction or equivalent trace isolates the allocation.
+
+### Native Mail receipts · J1
+
+On 2026-12-17, the coordinator from `cc196121e3` ran the [paired synthetic receipts](import-journey.md#replay-synthetic-mail-locally) in local workerd with real Gateway inference. Each model processed one indexed receipt and one receipt with an unindexed ID cited from the preheader and body. All ten runs saved the expected Vendor, order ID, lines and money in disposable Postgres without intervention.
+
+| Model  | Indexed |   Cited | Calls per receipt | Standard cost for pair |
+| ------ | ------: | ------: | ----------------: | ---------------------: |
+| Luna   |  6.82 s |  6.77 s |                 2 |                $0.0084 |
+| Terra  |  8.40 s |  7.99 s |                 2 |                $0.0791 |
+| Sol    |  9.62 s |  8.84 s |                 2 |                $0.1592 |
+| Haiku  | 11.26 s | 12.82 s |                 3 |                $0.0138 |
+| Sonnet |  6.43 s |  7.21 s |                 2 |                $0.1587 |
+
+Times measure settlement after dispatch. The private experiment records startup separately. Standard cost estimates use the frozen pricing snapshot. Existing credits covered inference. One observation per model and receipt cannot establish tail latency or rank performance on ambiguous orders. Keep Luna as the default until harder cases show a benefit.
+
+Supplying the first complete Email up front took Luna from two calls to one on each receipt in both trials. Settlement took 6.343 and 4.317 seconds in the pilot. With progress reporting and a generation check on saved evidence it took 7.195 and 6.392 seconds. The final pair totals 13.587 seconds against 13.594 seconds before the change. The repeat supports fewer calls. A latency win remains unproven.

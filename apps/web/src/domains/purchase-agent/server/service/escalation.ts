@@ -64,7 +64,14 @@ export function claimedWorkItem(
     // SILENT: an unparseable claim result keys the item by its call.
   }
   const email = claimedEmail.safeParse(claimed).data?.email;
-  return email ? `email:${email.mailboxId}:${email.messageId}` : call.id;
+  return email ? emailWorkItemKey(email) : call.id;
+}
+
+export function emailWorkItemKey(email: {
+  mailboxId: string;
+  messageId: string;
+}) {
+  return `email:${email.mailboxId}:${email.messageId}`;
 }
 
 /** The stronger model's reply to one escalated question. */
@@ -149,8 +156,13 @@ export function coordinatorEscalation(input: {
     return { answered: true, model, answer: reply.text };
   }
 
+  function observeEmail(key: string) {
+    if (item() !== key) store.write(KEYS.item, key);
+  }
+
   return {
     active,
+    observeEmail,
     /** Whether the current Email has received a stronger model's answer. */
     escalated: () => answers().length > 0,
     escalate,
@@ -163,8 +175,7 @@ export function coordinatorEscalation(input: {
       result: ToolExecutionResult,
     ): Promise<undefined> {
       if (!active || call.name !== CLAIM_TOOL) return undefined;
-      const key = claimedWorkItem(call, result);
-      if (item() !== key) store.write(KEYS.item, key);
+      observeEmail(claimedWorkItem(call, result));
       return undefined;
     },
   };
