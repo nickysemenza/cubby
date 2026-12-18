@@ -329,8 +329,10 @@ function StatCell({
 }
 
 function SleepAfterConcertsView({
+  highlightedRowKeys,
   analysis,
 }: {
+  highlightedRowKeys?: ReadonlySet<string>;
   analysis: SleepAfterConcertsAnalysis;
 }) {
   const takeaway =
@@ -484,7 +486,13 @@ function SleepAfterConcertsView({
           </TableHeader>
           <TableBody>
             {analysis.nights.map((night) => (
-              <TableRow key={night.showDate}>
+              <TableRow
+                key={night.showDate}
+                aria-selected={night.events.some((event) =>
+                  highlightedRowKeys?.has(event.outingId),
+                )}
+                className="aria-selected:bg-well"
+              >
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {night.events.map((event) => (
@@ -563,8 +571,10 @@ function phaseCoverageDetail(phase: FestivalPhaseMetrics): string {
 }
 
 function FestivalActivityView({
+  highlightedRowKeys,
   analysis,
 }: {
+  highlightedRowKeys?: ReadonlySet<string>;
   analysis: FestivalActivityAnalysis;
 }) {
   const takeaway =
@@ -790,7 +800,11 @@ function FestivalActivityView({
         </TableHeader>
         <TableBody>
           {analysis.festivals.map((row) => (
-            <TableRow key={row.event.outingId}>
+            <TableRow
+              key={row.event.outingId}
+              aria-selected={highlightedRowKeys?.has(row.event.outingId)}
+              className="aria-selected:bg-well"
+            >
               <TableCell>
                 <EntityRefLink
                   entity="outing"
@@ -875,12 +889,14 @@ function FestivalActivityView({
  * member-scoped `PlotEventsOutput` provided by the parent.
  */
 export function EventWellness({
+  highlightedRowKeys,
   data,
   report,
   member,
   dateFrom,
   dateTo,
 }: {
+  highlightedRowKeys?: ReadonlySet<string>;
   data: PlotEventsOutput;
   report: EventWellnessReport;
   member?: LedgerPartyShortcode;
@@ -993,11 +1009,21 @@ export function EventWellness({
   }
 
   if (report === "sleep-after-concerts" && sleepAnalysis) {
-    return <SleepAfterConcertsView analysis={sleepAnalysis} />;
+    return (
+      <SleepAfterConcertsView
+        highlightedRowKeys={highlightedRowKeys}
+        analysis={sleepAnalysis}
+      />
+    );
   }
 
   if (report === "festival-activity" && festivalAnalysis) {
-    return <FestivalActivityView analysis={festivalAnalysis} />;
+    return (
+      <FestivalActivityView
+        highlightedRowKeys={highlightedRowKeys}
+        analysis={festivalAnalysis}
+      />
+    );
   }
 
   return null;

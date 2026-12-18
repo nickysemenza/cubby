@@ -339,6 +339,7 @@ export function PlotReport({
 
         {wellness && events.data ? (
           <Wellness
+            highlightedRowKeys={highlightResolution.matchedRowKeys}
             data={events.data}
             report={id}
             member={effectiveMember}
@@ -360,6 +361,7 @@ export function PlotReport({
           />
         ) : rankings.data ? (
           <Rankings
+            highlightedRowKeys={highlightResolution.matchedRowKeys}
             data={rankings.data}
             criteria={state}
             onChangeCriteria={(criteria) => onChange({ ...state, ...criteria })}

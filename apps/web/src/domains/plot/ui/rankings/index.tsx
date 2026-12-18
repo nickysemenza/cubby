@@ -62,6 +62,7 @@ type RankingReportId = (typeof RANKING_REPORTS)[number]["id"];
 
 export interface RankingReportProps extends CriteriaControls {
   data: PlotRankingsOutput;
+  highlightedRowKeys?: ReadonlySet<string>;
   report: string;
   onChangeReport: (id: string) => void;
   /** Optional scope switcher wired by parent hosts (Live shows vs Recipes). */
@@ -85,6 +86,7 @@ const RECIPE_ONLY_REPORTS = new Set<RankingReportId>([
  * - Fitted vs direct & household consensus comparison
  */
 export function RankingReport({
+  highlightedRowKeys,
   data,
   report,
   onChangeReport,
@@ -207,17 +209,27 @@ export function RankingReport({
       ) : null}
 
       {activeReport.id === "ranking-evolution" ? (
-        <RankingEvolutionView data={data} />
+        <RankingEvolutionView
+          highlightedRowKeys={highlightedRowKeys}
+          data={data}
+        />
       ) : activeReport.id === "food-favorites" ? (
-        <FoodFavoritesView data={data} />
+        <FoodFavoritesView
+          highlightedRowKeys={highlightedRowKeys}
+          data={data}
+        />
       ) : activeReport.id === "forgotten-favorites" ? (
         <ForgottenFavoritesView
+          highlightedRowKeys={highlightedRowKeys}
           data={data}
           criteria={criteria}
           onChangeCriteria={onChangeCriteria}
         />
       ) : (
-        <MethodComparisonView data={data} />
+        <MethodComparisonView
+          highlightedRowKeys={highlightedRowKeys}
+          data={data}
+        />
       )}
     </Stack>
   );

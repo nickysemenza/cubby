@@ -143,7 +143,13 @@ function comparisonTakeaway(data: PlotRankingsOutput): string {
  * Separates direct gut ratings, personal fitted preference, and equal-weight
  * household consensus, displaying overlap and evidence counts.
  */
-export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
+export function MethodComparisonView({
+  data,
+  highlightedRowKeys,
+}: {
+  data: PlotRankingsOutput;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const tokens = useChartTokens();
   const [sort, setSort] = useState<SortState<MethodSortKey>>({
     key: "fittedRank",
@@ -545,7 +551,12 @@ export function MethodComparisonView({ data }: { data: PlotRankingsOutput }) {
                   return (
                     <TableRow
                       key={row.target.id}
-                      className={isSelected ? "bg-well/60" : undefined}
+                      className={
+                        isSelected || highlightedRowKeys?.has(row.target.id)
+                          ? "bg-well/60"
+                          : undefined
+                      }
+                      aria-selected={highlightedRowKeys?.has(row.target.id)}
                     >
                       <TableCell className="font-mono font-medium tabular-nums">
                         <button

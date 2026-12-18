@@ -47,7 +47,13 @@ function evolutionTakeaway(data: PlotRankingsOutput): string {
 }
 
 /** Report 7: Ranking evolution — retrospective bump chart, movers, session activity, and head-to-head matrix. */
-export function RankingEvolutionView({ data }: { data: PlotRankingsOutput }) {
+export function RankingEvolutionView({
+  data,
+  highlightedRowKeys,
+}: {
+  data: PlotRankingsOutput;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
     null,
@@ -286,12 +292,13 @@ export function RankingEvolutionView({ data }: { data: PlotRankingsOutput }) {
                       <TableRow
                         key={session.id}
                         className={
-                          isSelected
+                          isSelected || highlightedRowKeys?.has(session.id)
                             ? "bg-well/60"
                             : !session.inWindow
                               ? "opacity-65"
                               : undefined
                         }
+                        aria-selected={highlightedRowKeys?.has(session.id)}
                       >
                         <TableCell className="font-mono text-xs">
                           <button

@@ -111,10 +111,14 @@ export interface CriteriaControls {
   onChangeCriteria?: (criteria: Criteria) => void;
 }
 export function ForgottenFavoritesView({
+  highlightedRowKeys,
   data,
   criteria,
   onChangeCriteria,
-}: { data: PlotRankingsOutput } & CriteriaControls) {
+}: {
+  data: PlotRankingsOutput;
+  highlightedRowKeys?: ReadonlySet<string>;
+} & CriteriaControls) {
   const initial = data.forgottenFavorites.criteria;
   const [local, setLocal] = useState(initial);
   const current = onChangeCriteria ? { ...initial, ...criteria } : local;
@@ -327,7 +331,11 @@ export function ForgottenFavoritesView({
                       Math.round((days / maxDaysBar) * 100),
                     );
                     return (
-                      <TableRow key={item.target.id}>
+                      <TableRow
+                        key={item.target.id}
+                        className="aria-selected:bg-well"
+                        aria-selected={highlightedRowKeys?.has(item.target.id)}
+                      >
                         <TableCell className="font-mono font-medium tabular-nums">
                           #{item.rank}
                         </TableCell>

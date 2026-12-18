@@ -130,7 +130,13 @@ function foodTakeaway(data: PlotRankingsOutput): string {
 type FoodHistoryFilter = "all" | "dated" | "unknown_history" | "never_tried";
 
 /** Report 8: Food favorites — recipe preference vs meal frequency, cost per serving, and time since last eaten. */
-export function FoodFavoritesView({ data }: { data: PlotRankingsOutput }) {
+export function FoodFavoritesView({
+  data,
+  highlightedRowKeys,
+}: {
+  data: PlotRankingsOutput;
+  highlightedRowKeys?: ReadonlySet<string>;
+}) {
   const tokens = useChartTokens();
   const [sort, setSort] = useState<SortState<FoodSortKey>>({
     key: "rank",
@@ -485,7 +491,12 @@ export function FoodFavoritesView({ data }: { data: PlotRankingsOutput }) {
                   return (
                     <TableRow
                       key={item.target.id}
-                      className={isSelected ? "bg-well/60" : undefined}
+                      className={
+                        isSelected || highlightedRowKeys?.has(item.target.id)
+                          ? "bg-well/60"
+                          : undefined
+                      }
+                      aria-selected={highlightedRowKeys?.has(item.target.id)}
                     >
                       <TableCell className="font-mono font-medium tabular-nums">
                         <button
