@@ -23,14 +23,6 @@ import {
   TasteOverTimeView,
 } from "./reports-cross-domain";
 
-export { DumbbellChart, type DumbbellChartProps, type DumbbellItem } from "./dumbbell-chart";
-export {
-  MatrixHeatmapChart,
-  type MatrixHeatmapCell,
-  type MatrixHeatmapChartProps,
-} from "./matrix-heatmap-chart";
-export { VenueMapChart, type VenueMapChartProps } from "./venue-map-chart";
-
 export interface OutingReportDescriptor {
   id: OutingReportId;
   title: string;
@@ -49,37 +41,44 @@ export const OUTING_REPORTS: readonly OutingReportDescriptor[] = [
   {
     id: "festival_recap",
     title: "Festival recap",
-    subtitle: "Day × stage heatmap, recorded set order, favorites, and discoveries",
+    subtitle:
+      "Day × stage heatmap, recorded set order, favorites, and discoveries",
   },
   {
     id: "artist_history",
     title: "Artist history",
-    subtitle: "Appearance timeline, solo vs joint bills, live vs DJ, group credits",
+    subtitle:
+      "Appearance timeline, solo vs joint bills, live vs DJ, group credits",
   },
   {
     id: "our_taste",
     title: "Our taste",
-    subtitle: "Paired set ratings, agreement vs gap, fitted preference, and consensus",
+    subtitle:
+      "Paired set ratings, agreement vs gap, fitted preference, and consensus",
   },
   {
     id: "worth_it",
     title: "Was it worth it?",
-    subtitle: "Net ticket cost vs rating, GA/VIP filters, and cost per attended set",
+    subtitle:
+      "Net ticket cost vs rating, GA/VIP filters, and cost per attended set",
   },
   {
     id: "places",
     title: "Places we’ve been",
-    subtitle: "Offline venue map, city & venue rankings, repeat visits, and rollups",
+    subtitle:
+      "Offline venue map, city & venue rankings, repeat visits, and rollups",
   },
   {
     id: "taste_over_time",
     title: "Taste over time",
-    subtitle: "Retrospective rating distributions by year & set type vs voting activity",
+    subtitle:
+      "Retrospective rating distributions by year & set type vs voting activity",
   },
   {
     id: "entertainment_spending",
     title: "Entertainment spending",
-    subtitle: "Deduplicated tickets, travel, lodging, and trip costs by date basis",
+    subtitle:
+      "Deduplicated tickets, travel, lodging, and trip costs by date basis",
   },
   {
     id: "collection_overlap",
@@ -129,7 +128,9 @@ export function OutingReport({
               {formatCalendarDay(data.dateFrom, "dateShort")} –{" "}
               {formatCalendarDay(data.dateTo, "dateShort")}
             </span>
-            {data.member ? ` · ${data.member.name}` : " · All household members"}
+            {data.member
+              ? ` · ${data.member.name}`
+              : " · All household members"}
           </p>
         </div>
 
@@ -157,7 +158,11 @@ export function OutingReport({
       </div>
 
       {data.warnings.length > 0 ? (
-        <Panel tone="warning" flush className="flex flex-wrap items-center gap-2 p-2.5 text-xs">
+        <Panel
+          tone="warning"
+          flush
+          className="flex flex-wrap items-center gap-2 p-2.5 text-xs"
+        >
           <Badge variant="warning" size="xs">
             Notice
           </Badge>
@@ -166,24 +171,66 @@ export function OutingReport({
       ) : null}
 
       {activeId === "year_in_music" ? (
-        <YearInMusicView report={data.yearInMusic} />
+        data.yearInMusic ? (
+          <YearInMusicView report={data.yearInMusic} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "festival_recap" ? (
-        <FestivalRecapView report={data.festivalRecap} />
+        data.festivalRecap ? (
+          <FestivalRecapView report={data.festivalRecap} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "artist_history" ? (
-        <ArtistHistoryView report={data.artistHistory} />
+        data.artistHistory ? (
+          <ArtistHistoryView report={data.artistHistory} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "our_taste" ? (
-        <OurTasteView report={data.ourTaste} />
+        data.ourTaste ? (
+          <OurTasteView report={data.ourTaste} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "worth_it" ? (
-        <WorthItView report={data.worthIt} />
+        data.worthIt ? (
+          <WorthItView report={data.worthIt} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "places" ? (
-        <PlacesView report={data.places} />
+        data.places ? (
+          <PlacesView report={data.places} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "taste_over_time" ? (
-        <TasteOverTimeView report={data.tasteOverTime} />
+        data.tasteOverTime ? (
+          <TasteOverTimeView report={data.tasteOverTime} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
       ) : activeId === "entertainment_spending" ? (
-        <EntertainmentSpendingView report={data.entertainmentSpending} />
-      ) : (
+        data.entertainmentSpending ? (
+          <EntertainmentSpendingView report={data.entertainmentSpending} />
+        ) : (
+          <ReportPendingPanel title={activeDescriptor.title} />
+        )
+      ) : data.collectionOverlap ? (
         <CollectionOverlapView report={data.collectionOverlap} />
+      ) : (
+        <ReportPendingPanel title={activeDescriptor.title} />
       )}
     </section>
+  );
+}
+
+function ReportPendingPanel({ title }: { title: string }) {
+  return (
+    <Panel tone="muted" flush className="p-6 text-center">
+      <p className="text-sm text-muted-foreground">Loading {title}…</p>
+    </Panel>
   );
 }

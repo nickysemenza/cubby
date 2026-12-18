@@ -8,6 +8,13 @@ import { formatCount } from "~/lib/number-format";
 import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { Badge } from "~/ui/primitives/badge";
+import { Button } from "~/ui/primitives/button";
+
+function formatCoords(lat: number, lng: number, precision = 3): string {
+  const ns = lat >= 0 ? "N" : "S";
+  const ew = lng >= 0 ? "E" : "W";
+  return `${Math.abs(lat).toFixed(precision)}°${ns}, ${Math.abs(lng).toFixed(precision)}°${ew}`;
+}
 
 export interface VenueMapChartProps {
   clusters: PlacesReport["clusters"];
@@ -46,8 +53,12 @@ export function VenueMapChart({
     const maxLat = lats.length > 0 ? Math.max(...lats) : 50;
     const minLng = lngs.length > 0 ? Math.min(...lngs) : -125;
     const maxLng = lngs.length > 0 ? Math.max(...lngs) : -66;
-    const latPad = Math.max(1.5, (maxLat - minLat) * 0.15);
-    const lngPad = Math.max(2.5, (maxLng - minLng) * 0.15);
+    const meanLatRad = (((minLat + maxLat) / 2) * Math.PI) / 180;
+    const cosLat = Math.max(0.25, Math.cos(meanLatRad));
+    const latSpan = maxLat - minLat;
+    const lngSpan = maxLng - minLng;
+    const latPad = Math.max(1.2, latSpan * 0.16);
+    const lngPad = Math.max(1.2 / cosLat, lngSpan * 0.16);
     const maxVisits = Math.max(1, ...clusters.map((c) => c.visitCount));
 
     return {
@@ -62,10 +73,18 @@ export function VenueMapChart({
           fontFamily: tokens.fontSans,
           fontSize: 12,
         },
-        formatter: (params: { data?: { name?: string; visits?: number; sets?: number; lat?: number; lng?: number } }) => {
+        formatter: (params: {
+          data?: {
+            name?: string;
+            visits?: number;
+            sets?: number;
+            lat?: number;
+            lng?: number;
+          };
+        }) => {
           const d = params.data;
           if (!d) return "";
-          return `${d.name ?? ""}<br/>${formatCount(d.visits ?? 0)} visits · ${formatCount(d.sets ?? 0)} sets<br/>${(d.lat ?? 0).toFixed(3)}, ${(d.lng ?? 0).toFixed(3)}`;
+          return `${d.name ?? ""}<br/>${formatCount(d.visits ?? 0)} visits · ${formatCount(d.sets ?? 0)} sets<br/>${formatCoords(d.lat ?? 0, d.lng ?? 0, 3)}`;
         },
       },
       xAxis: {
@@ -141,7 +160,7 @@ export function VenueMapChart({
         key: cluster.clusterId,
         label: cluster.label,
         value: cluster.visitCount,
-        detail: `${cluster.latitude.toFixed(3)}, ${cluster.longitude.toFixed(3)} · ${formatCount(cluster.setCount)} sets`,
+        detail: `${formatCoords(cluster.latitude, cluster.longitude, 3)} · ${formatCount(cluster.setCount)} sets`,
         color: tokens.palette[0],
         onSelect: () => setSelectedClusterId(cluster.clusterId),
       })),
@@ -190,10 +209,23 @@ export function VenueMapChart({
                 <p className="text-xs font-semibold text-foreground-strong">
                   {selectedCluster.label}
                 </p>
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  {selectedCluster.latitude.toFixed(4)},{" "}
-                  {selectedCluster.longitude.toFixed(4)}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    {formatCoords(
+                      selectedCluster.latitude,
+                      selectedCluster.longitude,
+                      4,
+                    )}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setSelectedClusterId(null)}
+                  >
+                    Clear
+                  </Button>
+                </div>
               </div>
               <ul className="mt-2 space-y-1.5">
                 {selectedCluster.places.map((p) => (
@@ -214,6 +246,7 @@ export function VenueMapChart({
                       ) : null}
                     </span>
                     <span className="font-mono text-muted-foreground tabular-nums">
+                      {formatCoords(p.latitude, p.longitude, 3)} ·{" "}
                       {formatCount(p.visitCount)} visits ·{" "}
                       {formatCount(p.setCount)} sets
                     </span>

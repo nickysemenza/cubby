@@ -36,6 +36,7 @@ import type {
   OutingArtistRef,
   OutingMemberRef,
   OutingPlaceRef,
+  OutingReportId,
   OutingSummaryRef,
   PlacesReport,
   PlotOutingsInput,
@@ -58,6 +59,18 @@ import {
   seedThetaFromRating,
   starsFromTheta,
 } from "~/domains/ranking/lib/scale";
+import { createAppError } from "~/server/errors/app-error";
+
+export const PERSONAL_OUTING_REPORTS: ReadonlySet<OutingReportId> = new Set([
+  "year_in_music",
+  "worth_it",
+  "taste_over_time",
+]);
+
+export interface ComputePlotOutingsOptions {
+  /** Signed-in member's shortcode, used as the default for personal reports. */
+  currentMemberShortcode?: LedgerPartyShortcode | null;
+}
 
 const SHOW_PRIOR_ALPHA = 2;
 const CLUSTER_RADIUS_DEGREES = 0.05;
@@ -467,13 +480,29 @@ function inDateRange(date: string, dateFrom: string, dateTo: string): boolean {
   return date >= dateFrom && date <= dateTo;
 }
 
+function outingOverlapsRange(
+  o: Pick<RawOuting, "startDate" | "endDate">,
+  dateFrom: string,
+  dateTo: string,
+): boolean {
+  const end = o.endDate ?? o.startDate;
+  return o.startDate <= dateTo && end >= dateFrom;
+}
+
+function setFitId(s: Pick<RawOutingSet, "id" | "publicSlug">): string {
+  return s.publicSlug ?? s.id;
+}
+
 /**
- * Pure, zero-I/O computation of all Section 3A Outings reports & cross-domain analyses.
+ * Pure, zero-I/O computation of the selected Section 3A Outings report or
+ * cross-domain analysis. Only computes the requested report.
  */
 export function computePlotOutings(
   dataset: OutingsAnalyticsDataset,
   input: PlotOutingsInput,
+  options: ComputePlotOutingsOptions = {},
 ): PlotOutingsOutput {
+  const report: OutingReportId = input.report ?? "year_in_music";
   const warnings: string[] = [];
   const memberById = new Map<LedgerPartyId, RawMember>(
     dataset.members.map((m) => [m.id, m]),
@@ -489,12 +518,50 @@ export function computePlotOutings(
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((m) => ({ id: m.shortcode, name: m.name }));
 
+  // Reject unknown member shortcodes instead of widening to the full household.
+  if (input.member && !memberByShortcode.has(input.member)) {
+    throw createAppError(
+      "LEDGER_PARTY_NOT_FOUND",
+      `Ledger party not found: ${input.member}`,
+    );
+  }
+  if (input.compareMemberA && !memberByShortcode.has(input.compareMemberA)) {
+    throw createAppError(
+      "LEDGER_PARTY_NOT_FOUND",
+      `Ledger party not found: ${input.compareMemberA}`,
+    );
+  }
+  if (input.compareMemberB && !memberByShortcode.has(input.compareMemberB)) {
+    throw createAppError(
+      "LEDGER_PARTY_NOT_FOUND",
+      `Ledger party not found: ${input.compareMemberB}`,
+    );
+  }
+  if (
+    input.compareMemberA &&
+    input.compareMemberB &&
+    input.compareMemberA === input.compareMemberB
+  ) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose two different household members to compare.",
+    );
+  }
+
+  const currentMember = options.currentMemberShortcode
+    ? (memberByShortcode.get(options.currentMemberShortcode) ?? null)
+    : null;
+
   const selectedMember = input.member
     ? (memberByShortcode.get(input.member) ?? null)
-    : null;
-  if (input.member && !selectedMember) {
-    warnings.push(`Unknown member filter: ${input.member}`);
-  }
+    : PERSONAL_OUTING_REPORTS.has(report)
+      ? currentMember
+      : null;
+
+  const selectedPartyId = selectedMember?.id ?? null;
+  const memberScopeLabel = selectedMember
+    ? selectedMember.name
+    : "All household members";
 
   const resolvedPlaces = resolvePlaces(dataset.places);
   const artistById = new Map<ArtistId, RawArtist>(
@@ -577,293 +644,199 @@ export function computePlotOutings(
 
   const setAttendancesBySet = new Map<OutingSetId, RawOutingSetAttendance[]>();
   const setAttendanceByKey = new Map<string, RawOutingSetAttendance>();
+  const outingSetAttendeeSet = new Map<OutingId, Set<LedgerPartyId>>();
   for (const sa of dataset.setAttendances) {
     if (!memberById.has(sa.ledgerPartyId)) continue;
     const list = setAttendancesBySet.get(sa.outingSetId) ?? [];
     list.push(sa);
     setAttendancesBySet.set(sa.outingSetId, list);
     setAttendanceByKey.set(`${sa.outingSetId}:${sa.ledgerPartyId}`, sa);
+    const s = setById.get(sa.outingSetId);
+    if (s) {
+      const attendees =
+        outingSetAttendeeSet.get(s.outingId) ?? new Set<LedgerPartyId>();
+      attendees.add(sa.ledgerPartyId);
+      outingSetAttendeeSet.set(s.outingId, attendees);
+    }
   }
 
-  // Member scoping helpers
+  // Member scoping helpers:
+  // - Outing attendance includes set-only attendees (seeing a set proves a visit).
+  // - Confirmed set attendance requires an explicit OutingSetAttendance row;
+  //   we NEVER infer set attendance from a festival (or outing) visit.
   const memberAttendedOuting = (
     outingId: OutingId,
     partyId: LedgerPartyId | null,
   ): boolean => {
     if (!partyId) return true;
-    return outingAttendeeSet.get(outingId)?.has(partyId) ?? false;
+    return (
+      (outingAttendeeSet.get(outingId)?.has(partyId) ?? false) ||
+      (outingSetAttendeeSet.get(outingId)?.has(partyId) ?? false)
+    );
   };
 
-  const memberAttendedSet = (
+  const memberConfirmedSetAttendance = (
     s: RawOutingSet,
     partyId: LedgerPartyId | null,
   ): boolean => {
-    if (!partyId) return true;
-    if (setAttendanceByKey.has(`${s.id}:${partyId}`)) return true;
-    // If no set-level attendances exist on this outing at all, fall back to outing-level attendance.
-    const outingSets = setsByOuting.get(s.outingId) ?? [];
-    const anySetAttendanceOnOuting = outingSets.some(
-      (os) => (setAttendancesBySet.get(os.id)?.length ?? 0) > 0,
-    );
-    if (!anySetAttendanceOnOuting) {
-      return outingAttendeeSet.get(s.outingId)?.has(partyId) ?? false;
+    if (!partyId) {
+      return (setAttendancesBySet.get(s.id)?.length ?? 0) > 0;
     }
-    return false;
+    return setAttendanceByKey.has(`${s.id}:${partyId}`);
   };
 
-  const selectedPartyId = selectedMember?.id ?? null;
-
-  // ─── Precompute Bradley-Terry fitted preferences per member & consensus ───
-  const activeComparisons = dataset.comparisons.filter(
-    (c) => c.voidedAt === null,
-  );
-  const nonSkipComparisons = activeComparisons.filter(
-    (c) => c.outcome !== "skip",
-  );
-
-  const fittedStarsByMemberSet = new Map<string, number>();
-  const comparisonCountByMemberSet = new Map<string, number>();
-  const activeComparisonsByMember = new Map<
-    LedgerPartyId,
-    RawRankingComparison[]
-  >();
-  for (const c of nonSkipComparisons) {
-    const list = activeComparisonsByMember.get(c.ledgerPartyId) ?? [];
-    list.push(c);
-    activeComparisonsByMember.set(c.ledgerPartyId, list);
-  }
-
-  const consensusMemberInputs: {
-    memberId: string;
-    items: { id: string; seedTheta?: number }[];
-    comparisons: RankingComparison[];
-  }[] = [];
-
-  for (const member of dataset.members) {
-    const memberSets = dataset.sets.filter((s) =>
-      memberAttendedSet(s, member.id),
-    );
-    const items = memberSets.map((s) => {
-      const sa = setAttendanceByKey.get(`${s.id}:${member.id}`);
-      const seedTheta = seedThetaFromRating(sa?.rating ?? undefined);
-      return { id: s.id, seedTheta };
-    });
-    const eligibleIds = new Set(items.map((item) => item.id));
-    const memberComparisons: RankingComparison[] = (
-      activeComparisonsByMember.get(member.id) ?? []
-    )
+  const computeFirstSightings = () => {
+    const allHistorySets = dataset.sets
       .filter(
-        (c) =>
-          eligibleIds.has(c.outingSetAId) && eligibleIds.has(c.outingSetBId),
+        (s) =>
+          outingById.has(s.outingId) &&
+          memberConfirmedSetAttendance(s, selectedPartyId),
       )
-      .map((c) => ({
-        a: c.outingSetAId,
-        b: c.outingSetBId,
-        winner:
-          c.outcome === "a"
-            ? c.outingSetAId
-            : c.outcome === "b"
-              ? c.outingSetBId
-              : null,
-      }));
-
-    if (items.length > 0) {
-      const fit = fitBradleyTerry(
-        items,
-        outcomesFromComparisons(memberComparisons, eligibleIds).outcomes,
-        { alpha: SHOW_PRIOR_ALPHA },
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          a.sortOrder - b.sortOrder ||
+          a.id.localeCompare(b.id),
       );
-      for (const [setId, entry] of fit.items) {
-        if (entry.comparisons > 0) {
-          fittedStarsByMemberSet.set(
-            `${member.id}:${setId}`,
-            roundStars(starsFromTheta(entry.theta)),
-          );
-          comparisonCountByMemberSet.set(
-            `${member.id}:${setId}`,
-            entry.comparisons,
-          );
+
+    const firstSeenDateByArtist = new Map<ArtistId, string>();
+    const totalSetsEverByArtist = new Map<ArtistId, number>();
+
+    for (const s of allHistorySets) {
+      const billed = billedArtistIdsBySet.get(s.id) ?? [];
+      const credits = resolveSetArtistCredits(
+        billed,
+        input.creditConvention,
+        creditGraph,
+      );
+      for (const artistId of credits.keys()) {
+        const prev = firstSeenDateByArtist.get(artistId);
+        if (!prev || s.date < prev) {
+          firstSeenDateByArtist.set(artistId, s.date);
+        }
+        totalSetsEverByArtist.set(
+          artistId,
+          (totalSetsEverByArtist.get(artistId) ?? 0) + 1,
+        );
+      }
+    }
+    return { firstSeenDateByArtist, totalSetsEverByArtist };
+  };
+
+  const computeRankingFits = () => {
+    const activeComparisons = dataset.comparisons
+      .filter((c) => c.voidedAt === null)
+      .sort(
+        (a, b) =>
+          a.createdAt.getTime() - b.createdAt.getTime() ||
+          a.id.localeCompare(b.id),
+      );
+    const nonSkipComparisons = activeComparisons.filter(
+      (c) => c.outcome !== "skip",
+    );
+
+    const fittedStarsByMemberSet = new Map<string, number>();
+    const comparisonCountByMemberSet = new Map<string, number>();
+    const eligibleComparisonsByMember = new Map<
+      LedgerPartyId,
+      RawRankingComparison[]
+    >();
+    const rawNonSkipByMember = new Map<LedgerPartyId, RawRankingComparison[]>();
+    for (const c of nonSkipComparisons) {
+      const list = rawNonSkipByMember.get(c.ledgerPartyId) ?? [];
+      list.push(c);
+      rawNonSkipByMember.set(c.ledgerPartyId, list);
+    }
+
+    const consensusMemberInputs: {
+      memberId: string;
+      items: { id: string; seedTheta?: number }[];
+      comparisons: RankingComparison[];
+    }[] = [];
+
+    for (const member of dataset.members) {
+      // #5421 ranking pool: live, non-placeholder sets on live outings where the
+      // member has OutingAttendance OR OutingSetAttendance, keyed by publicSlug ?? id.
+      const eligibleSets = dataset.sets.filter(
+        (s) =>
+          outingById.has(s.outingId) &&
+          s.placeholderLabel === null &&
+          memberAttendedOuting(s.outingId, member.id),
+      );
+      const fitIdByInternal = new Map<OutingSetId, string>();
+      const internalByFitId = new Map<string, OutingSetId>();
+      const items = eligibleSets.map((s) => {
+        const fId = setFitId(s);
+        fitIdByInternal.set(s.id, fId);
+        internalByFitId.set(fId, s.id);
+        const sa = setAttendanceByKey.get(`${s.id}:${member.id}`);
+        const seedTheta = seedThetaFromRating(sa?.rating ?? undefined);
+        return { id: fId, seedTheta };
+      });
+      const eligibleFitIds = new Set(items.map((item) => item.id));
+      const memberEligibleRaw: RawRankingComparison[] = [];
+      const memberComparisons: RankingComparison[] = [];
+
+      for (const c of rawNonSkipByMember.get(member.id) ?? []) {
+        const a = fitIdByInternal.get(c.outingSetAId);
+        const b = fitIdByInternal.get(c.outingSetBId);
+        if (a === undefined || b === undefined || a === b) continue;
+        memberEligibleRaw.push(c);
+        memberComparisons.push({
+          a,
+          b,
+          winner: c.outcome === "a" ? a : c.outcome === "b" ? b : null,
+        });
+      }
+      eligibleComparisonsByMember.set(member.id, memberEligibleRaw);
+
+      if (items.length > 0) {
+        const fit = fitBradleyTerry(
+          items,
+          outcomesFromComparisons(memberComparisons, eligibleFitIds).outcomes,
+          { alpha: SHOW_PRIOR_ALPHA },
+        );
+        for (const [fId, entry] of fit.items) {
+          const internalId = internalByFitId.get(fId);
+          if (internalId && entry.comparisons > 0) {
+            fittedStarsByMemberSet.set(
+              `${member.id}:${internalId}`,
+              roundStars(starsFromTheta(entry.theta)),
+            );
+            comparisonCountByMemberSet.set(
+              `${member.id}:${internalId}`,
+              entry.comparisons,
+            );
+          }
         }
       }
+
+      consensusMemberInputs.push({
+        memberId: member.id,
+        items,
+        comparisons: memberComparisons,
+      });
     }
 
-    consensusMemberInputs.push({
-      memberId: member.id,
-      items,
-      comparisons: memberComparisons,
-    });
-  }
-
-  const consensusResult = fitConsensus({ members: consensusMemberInputs });
-  const consensusBySetId = new Map(
-    consensusResult.entries.map((e) => [e.id, e]),
-  );
-
-  // ─── All-history first sightings (BEFORE filtering by dateFrom..dateTo) ───
-  const allHistorySets = dataset.sets
-    .filter(
-      (s) =>
-        outingById.has(s.outingId) && memberAttendedSet(s, selectedPartyId),
-    )
-    .sort(
-      (a, b) =>
-        a.date.localeCompare(b.date) ||
-        a.sortOrder - b.sortOrder ||
-        a.id.localeCompare(b.id),
+    const consensusResult = fitConsensus({ members: consensusMemberInputs });
+    const consensusByFitId = new Map(
+      consensusResult.entries.map((e) => [e.id, e]),
     );
 
-  const firstSeenDateByArtist = new Map<ArtistId, string>();
-  const totalSetsEverByArtist = new Map<ArtistId, number>();
+    return {
+      fittedStarsByMemberSet,
+      comparisonCountByMemberSet,
+      eligibleComparisonsByMember,
+      consensusByFitId,
+      consensusPoolCount: consensusResult.entries.length,
+      consensusSufficientCount: consensusResult.entries.filter(
+        (e) => e.sufficient,
+      ).length,
+    };
+  };
 
-  for (const s of allHistorySets) {
-    const billed = billedArtistIdsBySet.get(s.id) ?? [];
-    const credits = resolveSetArtistCredits(
-      billed,
-      input.creditConvention,
-      creditGraph,
-    );
-    for (const artistId of credits.keys()) {
-      const prev = firstSeenDateByArtist.get(artistId);
-      if (!prev || s.date < prev) {
-        firstSeenDateByArtist.set(artistId, s.date);
-      }
-      totalSetsEverByArtist.set(
-        artistId,
-        (totalSetsEverByArtist.get(artistId) ?? 0) + 1,
-      );
-    }
-  }
-
-  // ─── 1. My year in music ──────────────────────────────────────────────────
-  const yearInMusic = computeYearInMusic({
-    dataset,
-    input,
-    selectedPartyId,
-    outingById,
-    outingRef,
-    artistRef,
-    billedArtistIdsBySet,
-    creditGraph,
-    firstSeenDateByArtist,
-    totalSetsEverByArtist,
-    memberAttendedOuting,
-    memberAttendedSet,
-  });
-
-  // ─── 2. Festival recap ────────────────────────────────────────────────────
-  const festivalRecap = computeFestivalRecap({
-    dataset,
-    input,
-    outingByShortcode,
-    outingRef,
-    setsByOuting,
-    billedArtistIdsBySet,
-    setLabel,
-    attendancesByOuting,
-    setAttendancesBySet,
-    memberRef,
-    artistRef,
-    creditGraph,
-    firstSeenDateByArtist,
-  });
-
-  // ─── 3. Artist history ────────────────────────────────────────────────────
-  const artistHistory = computeArtistHistory({
-    dataset,
-    input,
-    selectedPartyId,
-    artistById,
-    artistByShortcode,
-    artistRef,
-    outingById,
-    outingRef,
-    resolvedPlaces,
-    billedArtistIdsBySet,
-    setAttendancesBySet,
-    fittedStarsByMemberSet,
-    memberRef,
-    creditGraph,
-    memberAttendedSet,
-  });
-
-  // ─── 4. Our taste (paired set ratings) ────────────────────────────────────
-  const ourTaste = computeOurTaste({
-    dataset,
-    input,
-    memberByShortcode,
-    memberRef,
-    outingById,
-    outingRef,
-    billedArtistIdsBySet,
-    artistRef,
-    setLabel,
-    setAttendanceByKey,
-    outingAttendeeSet,
-    fittedStarsByMemberSet,
-    comparisonCountByMemberSet,
-    activeComparisonsByMember,
-    consensusBySetId,
-    consensusPoolCount: consensusResult.entries.length,
-    consensusSufficientCount: consensusResult.entries.filter(
-      (e) => e.sufficient,
-    ).length,
-  });
-
-  // ─── 5. Was it worth it? ──────────────────────────────────────────────────
-  const worthIt = computeWorthIt({
-    dataset,
-    input,
-    selectedPartyId,
-    outingRef,
-    memberRef,
-    setsByOuting,
-    attendancesByOuting,
-    setAttendanceByKey,
-  });
-
-  // ─── 6. Places we've been ─────────────────────────────────────────────────
-  const places = computePlaces({
-    dataset,
-    input,
-    selectedPartyId,
-    outingById,
-    resolvedPlaces,
-    memberAttendedOuting,
-    memberAttendedSet,
-  });
-
-  // ─── 7. Taste over time ───────────────────────────────────────────────────
-  const tasteOverTime = computeTasteOverTime({
-    dataset,
-    input,
-    selectedPartyId,
-    setById,
-    activeComparisons,
-  });
-
-  // ─── 8. Entertainment spending ────────────────────────────────────────────
-  const entertainmentSpending = computeEntertainmentSpending({
-    dataset,
-    input,
-    selectedPartyId,
-    outingById,
-    outingRef,
-  });
-
-  // ─── 9. Collection overlap ────────────────────────────────────────────────
-  const collectionOverlap = computeCollectionOverlap({
-    dataset,
-    input,
-    selectedPartyId,
-    outingById,
-    artistById,
-    artistRef,
-    billedArtistIdsBySet,
-    creditGraph,
-    memberAttendedSet,
-  });
-
-  return {
+  const baseOutput: PlotOutingsOutput = {
+    report,
     dateFrom: input.dateFrom,
     dateTo: input.dateTo,
     member: selectedMember
@@ -871,16 +844,189 @@ export function computePlotOutings(
       : null,
     members: allMemberRefs,
     warnings,
-    yearInMusic,
-    festivalRecap,
-    artistHistory,
-    ourTaste,
-    worthIt,
-    places,
-    tasteOverTime,
-    entertainmentSpending,
-    collectionOverlap,
   };
+
+  switch (report) {
+    case "year_in_music": {
+      const { firstSeenDateByArtist, totalSetsEverByArtist } =
+        computeFirstSightings();
+      return {
+        ...baseOutput,
+        yearInMusic: computeYearInMusic({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingById,
+          outingRef,
+          artistRef,
+          billedArtistIdsBySet,
+          creditGraph,
+          firstSeenDateByArtist,
+          totalSetsEverByArtist,
+          memberAttendedOuting,
+          memberConfirmedSetAttendance,
+        }),
+      };
+    }
+    case "festival_recap": {
+      const { firstSeenDateByArtist } = computeFirstSightings();
+      return {
+        ...baseOutput,
+        festivalRecap: computeFestivalRecap({
+          dataset,
+          input,
+          memberScopeLabel,
+          outingByShortcode,
+          outingRef,
+          setsByOuting,
+          billedArtistIdsBySet,
+          setLabel,
+          attendancesByOuting,
+          setAttendancesBySet,
+          outingSetAttendeeSet,
+          memberRef,
+          artistRef,
+          creditGraph,
+          firstSeenDateByArtist,
+        }),
+      };
+    }
+    case "artist_history": {
+      const { fittedStarsByMemberSet } = computeRankingFits();
+      return {
+        ...baseOutput,
+        artistHistory: computeArtistHistory({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          artistById,
+          artistByShortcode,
+          artistRef,
+          outingById,
+          outingRef,
+          resolvedPlaces,
+          billedArtistIdsBySet,
+          setAttendancesBySet,
+          fittedStarsByMemberSet,
+          memberRef,
+          creditGraph,
+          memberConfirmedSetAttendance,
+        }),
+      };
+    }
+    case "our_taste": {
+      const {
+        fittedStarsByMemberSet,
+        comparisonCountByMemberSet,
+        eligibleComparisonsByMember,
+        consensusByFitId,
+        consensusPoolCount,
+        consensusSufficientCount,
+      } = computeRankingFits();
+      return {
+        ...baseOutput,
+        ourTaste: computeOurTaste({
+          dataset,
+          input,
+          currentMember,
+          memberByShortcode,
+          outingById,
+          outingRef,
+          billedArtistIdsBySet,
+          artistRef,
+          setLabel,
+          setAttendanceByKey,
+          fittedStarsByMemberSet,
+          comparisonCountByMemberSet,
+          eligibleComparisonsByMember,
+          consensusByFitId,
+          consensusPoolCount,
+          consensusSufficientCount,
+        }),
+      };
+    }
+    case "worth_it": {
+      return {
+        ...baseOutput,
+        worthIt: computeWorthIt({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingRef,
+          memberRef,
+          setsByOuting,
+          attendancesByOuting,
+          outingSetAttendeeSet,
+          setAttendanceByKey,
+        }),
+      };
+    }
+    case "places": {
+      return {
+        ...baseOutput,
+        places: computePlaces({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingById,
+          resolvedPlaces,
+          memberAttendedOuting,
+          memberConfirmedSetAttendance,
+        }),
+      };
+    }
+    case "taste_over_time": {
+      const activeComparisons = dataset.comparisons.filter(
+        (c) => c.voidedAt === null,
+      );
+      return {
+        ...baseOutput,
+        tasteOverTime: computeTasteOverTime({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingById,
+          setById,
+          activeComparisons,
+        }),
+      };
+    }
+    case "entertainment_spending": {
+      return {
+        ...baseOutput,
+        entertainmentSpending: computeEntertainmentSpending({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingById,
+          outingRef,
+        }),
+      };
+    }
+    case "collection_overlap": {
+      return {
+        ...baseOutput,
+        collectionOverlap: computeCollectionOverlap({
+          dataset,
+          input,
+          selectedPartyId,
+          memberScopeLabel,
+          outingById,
+          artistById,
+          artistRef,
+          billedArtistIdsBySet,
+          creditGraph,
+          memberConfirmedSetAttendance,
+        }),
+      };
+    }
+  }
 }
 
 // ─── Report 1: My year in music ──────────────────────────────────────────────
@@ -889,6 +1035,7 @@ function computeYearInMusic(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
   artistRef: (id: ArtistId) => OutingArtistRef | null;
@@ -900,7 +1047,7 @@ function computeYearInMusic(args: {
     outingId: OutingId,
     partyId: LedgerPartyId | null,
   ) => boolean;
-  memberAttendedSet: (
+  memberConfirmedSetAttendance: (
     s: RawOutingSet,
     partyId: LedgerPartyId | null,
   ) => boolean;
@@ -915,7 +1062,14 @@ function computeYearInMusic(args: {
     (s) =>
       args.outingById.has(s.outingId) &&
       inDateRange(s.date, input.dateFrom, input.dateTo) &&
-      args.memberAttendedSet(s, selectedPartyId),
+      args.memberConfirmedSetAttendance(s, selectedPartyId),
+  );
+  const unconfirmedWindowSets = args.dataset.sets.filter(
+    (s) =>
+      args.outingById.has(s.outingId) &&
+      inDateRange(s.date, input.dateFrom, input.dateTo) &&
+      !args.memberConfirmedSetAttendance(s, selectedPartyId) &&
+      args.memberAttendedOuting(s.outingId, selectedPartyId),
   );
 
   const months = listMonthsInRange(input.dateFrom, input.dateTo);
@@ -1093,6 +1247,7 @@ function computeYearInMusic(args: {
       showsCount,
       festivalsCount,
       setsCount: windowSets.length,
+      unconfirmedSetsCount: unconfirmedWindowSets.length,
       uniqueActsCount: windowUniqueActs.size,
       firstSightingsCount: windowFirstSightings.size,
       repeatsCount: windowRepeats.size,
@@ -1101,13 +1256,15 @@ function computeYearInMusic(args: {
     artists,
     outings,
     howCalculated: {
-      formula:
-        "Counts distinct outings (each multi-day festival counted once on its start month) and distinct sets seen in the window. First sightings are determined across all recorded history before filtering to the selected period.",
+      formula: `Scoped to ${args.memberScopeLabel}. Counts distinct attended outings (via OutingAttendance or OutingSetAttendance; each multi-day festival counted once on its start month) and confirmed sets seen (OutingSetAttendance only; festival visits never imply set attendance). First sightings are resolved across all recorded history before filtering to the selected period.`,
       source:
         "Outing, OutingSet, OutingSetArtist, OutingAttendance, OutingSetAttendance",
-      dateBasis: `Outing startDate for shows/festivals; OutingSet date for sets (${input.dateFrom} to ${input.dateTo}).`,
+      dateBasis: `Outing startDate for shows/festivals; OutingSet civil date for confirmed sets (${input.dateFrom} to ${input.dateTo}).`,
       exclusions: [
         "Soft-deleted outings, sets, and artist credits are excluded.",
+        unconfirmedWindowSets.length > 0
+          ? `${unconfirmedWindowSets.length} set(s) on attended outings lack recorded OutingSetAttendance and are tracked separately as unconfirmed rather than assumed attended.`
+          : "Only sets with explicit OutingSetAttendance are counted as confirmed sets seen.",
         input.creditConvention === "include_group_members"
           ? "Group-member credits are included and deduplicated per set."
           : "Only directly billed acts are counted (switch credit convention to include group members).",
@@ -1121,6 +1278,7 @@ function computeYearInMusic(args: {
 function computeFestivalRecap(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
+  memberScopeLabel: string;
   outingByShortcode: Map<OutingShortcode, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
   setsByOuting: Map<OutingId, RawOutingSet[]>;
@@ -1128,6 +1286,7 @@ function computeFestivalRecap(args: {
   setLabel: (s: RawOutingSet) => string;
   attendancesByOuting: Map<OutingId, RawOutingAttendance[]>;
   setAttendancesBySet: Map<OutingSetId, RawOutingSetAttendance[]>;
+  outingSetAttendeeSet: Map<OutingId, Set<LedgerPartyId>>;
   memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
   artistRef: (id: ArtistId) => OutingArtistRef | null;
   creditGraph: ReturnType<typeof buildArtistCreditGraph>;
@@ -1141,7 +1300,7 @@ function computeFestivalRecap(args: {
     );
 
   const windowFestivals = allFestivals.filter((o) =>
-    inDateRange(o.startDate, args.input.dateFrom, args.input.dateTo),
+    outingOverlapsRange(o, args.input.dateFrom, args.input.dateTo),
   );
 
   const selected =
@@ -1185,8 +1344,12 @@ function computeFestivalRecap(args: {
 
   const festivalSets = args.setsByOuting.get(selected.id) ?? [];
   const festivalAttendances = args.attendancesByOuting.get(selected.id) ?? [];
-  const festivalAttendees = festivalAttendances
-    .map((a) => args.memberRef(a.ledgerPartyId))
+  const festivalAttendeeIds = new Set<LedgerPartyId>([
+    ...festivalAttendances.map((a) => a.ledgerPartyId),
+    ...(args.outingSetAttendeeSet.get(selected.id) ?? []),
+  ]);
+  const festivalAttendees = [...festivalAttendeeIds]
+    .map((id) => args.memberRef(id))
     .filter((m): m is OutingMemberRef => m !== null)
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1232,9 +1395,9 @@ function computeFestivalRecap(args: {
     const setAtts = args.setAttendancesBySet.get(s.id) ?? [];
     const setAttByParty = new Map(setAtts.map((a) => [a.ledgerPartyId, a]));
 
-    // Union of festival attendees and anyone with explicit set attendance
+    // Union of all festival attendees (outing + set-only) and explicit set attendees
     const participantPartyIds = new Set<LedgerPartyId>([
-      ...festivalAttendances.map((a) => a.ledgerPartyId),
+      ...festivalAttendeeIds,
       ...setAtts.map((a) => a.ledgerPartyId),
     ]);
 
@@ -1394,6 +1557,7 @@ function computeArtistHistory(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   artistById: Map<ArtistId, RawArtist>;
   artistByShortcode: Map<ArtistShortcode, RawArtist>;
   artistRef: (id: ArtistId) => OutingArtistRef | null;
@@ -1405,7 +1569,7 @@ function computeArtistHistory(args: {
   fittedStarsByMemberSet: Map<string, number>;
   memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
   creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  memberAttendedSet: (
+  memberConfirmedSetAttendance: (
     s: RawOutingSet,
     partyId: LedgerPartyId | null,
   ) => boolean;
@@ -1413,7 +1577,8 @@ function computeArtistHistory(args: {
   const eligibleSets = args.dataset.sets.filter(
     (s) =>
       args.outingById.has(s.outingId) &&
-      args.memberAttendedSet(s, args.selectedPartyId),
+      (args.selectedPartyId === null ||
+        args.memberConfirmedSetAttendance(s, args.selectedPartyId)),
   );
 
   // Count direct vs total credited sets per artist for picker & default selection
@@ -1602,12 +1767,14 @@ function computeArtistHistory(args: {
     },
     appearances,
     howCalculated: {
-      formula:
-        "Counts distinct OutingSet rows credited to the artist. A joint bill (multiple billed artists on one set) counts as one set. Group-member credits are deduplicated per set and prefer direct billing.",
+      formula: `Scoped to ${args.memberScopeLabel}. Counts distinct OutingSet rows credited to the artist. A joint bill (multiple billed artists on one set) counts as one set. Group-member credits are deduplicated per set and prefer direct billing. Fitted stars reuse #5421 Bradley-Terry fits (alpha = 2, non-placeholder sets keyed by publicSlug ?? id).`,
       source:
         "OutingSet, OutingSetArtist, EntityLink[artistMember], OutingSetAttendance, RankingComparison",
       dateBasis: "OutingSet civil date across all recorded history.",
       exclusions: [
+        args.selectedPartyId
+          ? "When scoped to a member, only sets with confirmed OutingSetAttendance are counted (festival visits do not imply set attendance)."
+          : "Shows all recorded live sets across the household; unrated sets remain visible with null ratings.",
         args.input.creditConvention === "include_group_members"
           ? "Includes sets where an ancestor group was billed, deduplicated per set."
           : "Default billed-acts mode excludes ancestor group sets until toggled.",
@@ -1621,19 +1788,18 @@ function computeArtistHistory(args: {
 function computeOurTaste(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
+  currentMember: RawMember | null;
   memberByShortcode: Map<LedgerPartyShortcode, RawMember>;
-  memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
   outingById: Map<OutingId, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
   billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
   artistRef: (id: ArtistId) => OutingArtistRef | null;
   setLabel: (s: RawOutingSet) => string;
   setAttendanceByKey: Map<string, RawOutingSetAttendance>;
-  outingAttendeeSet: Map<OutingId, Set<LedgerPartyId>>;
   fittedStarsByMemberSet: Map<string, number>;
   comparisonCountByMemberSet: Map<string, number>;
-  activeComparisonsByMember: Map<LedgerPartyId, RawRankingComparison[]>;
-  consensusBySetId: Map<
+  eligibleComparisonsByMember: Map<LedgerPartyId, RawRankingComparison[]>;
+  consensusByFitId: Map<
     string,
     { rank: number; theta: number; sufficient: boolean }
   >;
@@ -1643,18 +1809,21 @@ function computeOurTaste(args: {
   const sortedMembers = [...args.dataset.members].sort((a, b) =>
     a.name.localeCompare(b.name),
   );
+  const requestedB = args.input.compareMemberB
+    ? (args.memberByShortcode.get(args.input.compareMemberB) ?? null)
+    : null;
   const memberA =
     (args.input.compareMemberA
       ? args.memberByShortcode.get(args.input.compareMemberA)
       : null) ??
+    (args.currentMember && args.currentMember.id !== requestedB?.id
+      ? args.currentMember
+      : null) ??
+    sortedMembers.find((m) => m.id !== requestedB?.id) ??
     sortedMembers[0] ??
     null;
   const memberB =
-    (args.input.compareMemberB
-      ? args.memberByShortcode.get(args.input.compareMemberB)
-      : null) ??
-    sortedMembers.find((m) => m.id !== memberA?.id) ??
-    null;
+    requestedB ?? sortedMembers.find((m) => m.id !== memberA?.id) ?? null;
 
   if (!memberA || !memberB) {
     return {
@@ -1730,7 +1899,7 @@ function computeOurTaste(args: {
     if (directGap !== null) directGaps.push(directGap);
     if (fittedGap !== null) fittedGaps.push(fittedGap);
 
-    const consensus = args.consensusBySetId.get(s.id);
+    const consensus = args.consensusByFitId.get(setFitId(s));
     const billedIds = args.billedArtistIdsBySet.get(s.id) ?? [];
 
     rows.push({
@@ -1795,23 +1964,23 @@ function computeOurTaste(args: {
       memberAEvidence: {
         directRatingsCount: memberADirectCount,
         activeComparisonsCount:
-          args.activeComparisonsByMember.get(memberA.id)?.length ?? 0,
+          args.eligibleComparisonsByMember.get(memberA.id)?.length ?? 0,
       },
       memberBEvidence: {
         directRatingsCount: memberBDirectCount,
         activeComparisonsCount:
-          args.activeComparisonsByMember.get(memberB.id)?.length ?? 0,
+          args.eligibleComparisonsByMember.get(memberB.id)?.length ?? 0,
       },
     },
     rows,
     howCalculated: {
-      formula:
-        "Compares two members on shared sets. Direct gap = |directRatingA − directRatingB| (1–10 scale). Fitted gap = |fittedStarsA − fittedStarsB| from each member's Bradley-Terry ranking fit (alpha = 2). Household consensus uses equal-weight member likelihood mass.",
+      formula: `Compares ${memberA.name} and ${memberB.name} on sets with confirmed OutingSetAttendance for both. Direct gap = |directRatingA − directRatingB| (1–10 scale). Fitted gap = |fittedStarsA − fittedStarsB| from each member's #5421 Bradley-Terry fit (alpha = 2, non-placeholder sets keyed by publicSlug ?? id). Household consensus uses equal-weight member likelihood mass.`,
       source:
         "OutingSetAttendance, RankingComparison (active, non-skip, scope = outing_sets:shows)",
       dateBasis: `OutingSet civil date (${args.input.dateFrom} to ${args.input.dateTo}).`,
       exclusions: [
-        "Voided and skipped pairwise comparisons are excluded from fitted preferences and consensus.",
+        "Voided, skipped, and out-of-pool pairwise comparisons and placeholder sets are excluded from fitted preferences and consensus.",
+        "Outing-level attendance alone never qualifies a set as shared; both members must have confirmed OutingSetAttendance.",
         "Sets with missing direct ratings stay visible with null directGap rather than inferring zero.",
       ],
     },
@@ -1824,10 +1993,12 @@ function computeWorthIt(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   outingRef: (o: RawOuting) => OutingSummaryRef;
   memberRef: (id: LedgerPartyId) => OutingMemberRef | null;
   setsByOuting: Map<OutingId, RawOutingSet[]>;
   attendancesByOuting: Map<OutingId, RawOutingAttendance[]>;
+  outingSetAttendeeSet: Map<OutingId, Set<LedgerPartyId>>;
   setAttendanceByKey: Map<string, RawOutingSetAttendance>;
 }): WorthItReport {
   const { input, selectedPartyId } = args;
@@ -1840,16 +2011,24 @@ function computeWorthIt(args: {
   });
 
   for (const o of filteredOutings) {
-    const attendances = (args.attendancesByOuting.get(o.id) ?? []).filter(
-      (a) => !selectedPartyId || a.ledgerPartyId === selectedPartyId,
+    const outingAttByParty = new Map(
+      (args.attendancesByOuting.get(o.id) ?? []).map((a) => [
+        a.ledgerPartyId,
+        a,
+      ]),
     );
+    const partyIds = new Set<LedgerPartyId>([
+      ...outingAttByParty.keys(),
+      ...(args.outingSetAttendeeSet.get(o.id) ?? []),
+    ]);
     const outingSets = args.setsByOuting.get(o.id) ?? [];
 
-    for (const att of attendances) {
-      if (input.tier && att.tier !== input.tier) continue;
-      const costInfo = args.dataset.ticketCosts.get(
-        `${o.id}:${att.ledgerPartyId}`,
-      );
+    for (const partyId of partyIds) {
+      if (selectedPartyId && partyId !== selectedPartyId) continue;
+      const att = outingAttByParty.get(partyId);
+      const tier = att?.tier ?? null;
+      if (input.tier && tier !== input.tier) continue;
+      const costInfo = args.dataset.ticketCosts.get(`${o.id}:${partyId}`);
 
       let ticketCostCents: number | null = null;
       let ticketPriceSource: "expense" | "historical" | "none" = "none";
@@ -1866,14 +2045,15 @@ function computeWorthIt(args: {
         }
       } else if (
         input.includeHistoricalTicketFallback &&
-        att.historicalTicketPriceCents !== null
+        att?.historicalTicketPriceCents !== null &&
+        att?.historicalTicketPriceCents !== undefined
       ) {
         ticketCostCents = att.historicalTicketPriceCents;
         ticketPriceSource = "historical";
       }
 
       const attendedSetCount = outingSets.filter((s) =>
-        args.setAttendanceByKey.has(`${s.id}:${att.ledgerPartyId}`),
+        args.setAttendanceByKey.has(`${s.id}:${partyId}`),
       ).length;
       const attendanceIncomplete =
         outingSets.length === 0 || attendedSetCount === 0;
@@ -1884,9 +2064,9 @@ function computeWorthIt(args: {
 
       rows.push({
         outing: args.outingRef(o),
-        member: args.memberRef(att.ledgerPartyId),
-        tier: att.tier,
-        rating: att.rating,
+        member: args.memberRef(partyId),
+        tier,
+        rating: att?.rating ?? null,
         ticketCostCents,
         ticketPriceSource,
         hasDualTicketPrice: costInfo?.hasDualTicketPrice ?? false,
@@ -1939,8 +2119,7 @@ function computeWorthIt(args: {
     },
     rows,
     howCalculated: {
-      formula:
-        "Pairs each attendee's net attributed ticket cost (ExpenseAttribution / ExpenseContribution, never multiplied by artist credits) against their OutingAttendance rating. Cost per attended set divides ticket cost by recorded OutingSetAttendance count.",
+      formula: `Scoped to ${args.memberScopeLabel}. Pairs each attendee's net attributed ticket cost (ExpenseAttribution / ExpenseContribution, never multiplied by artist credits) against their OutingAttendance rating. Includes set-only attendees with null rating/tier. Cost per attended set divides ticket cost by recorded OutingSetAttendance count.`,
       source:
         "Outing, OutingAttendance, OutingSetAttendance, Expense, ExpenseAttribution, ExpenseContribution",
       dateBasis: `Outing startDate (${input.dateFrom} to ${input.dateTo}).`,
@@ -1960,13 +2139,14 @@ function computePlaces(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   resolvedPlaces: Map<PlaceId, ResolvedPlace>;
   memberAttendedOuting: (
     outingId: OutingId,
     partyId: LedgerPartyId | null,
   ) => boolean;
-  memberAttendedSet: (
+  memberConfirmedSetAttendance: (
     s: RawOutingSet,
     partyId: LedgerPartyId | null,
   ) => boolean;
@@ -1974,14 +2154,15 @@ function computePlaces(args: {
   const { input, selectedPartyId } = args;
   const windowOutings = args.dataset.outings.filter(
     (o) =>
-      inDateRange(o.startDate, input.dateFrom, input.dateTo) &&
+      outingOverlapsRange(o, input.dateFrom, input.dateTo) &&
       args.memberAttendedOuting(o.id, selectedPartyId),
   );
   const windowSets = args.dataset.sets.filter(
     (s) =>
       args.outingById.has(s.outingId) &&
       inDateRange(s.date, input.dateFrom, input.dateTo) &&
-      args.memberAttendedSet(s, selectedPartyId),
+      (selectedPartyId === null ||
+        args.memberConfirmedSetAttendance(s, selectedPartyId)),
   );
 
   // Track direct + ancestor-rolled-up distinct outings and sets per place
@@ -2093,6 +2274,10 @@ function computePlaces(args: {
     (v) => v.latitude === null || v.longitude === null,
   );
 
+  const placeIdByShortcode = new Map<PlaceShortcode, PlaceId>(
+    args.dataset.places.map((p) => [p.shortcode, p.id]),
+  );
+
   // Cluster colocated mapped venues within CLUSTER_RADIUS_DEGREES
   const clusters: PlacesReport["clusters"] = [];
   const assigned = new Set<PlaceShortcode>();
@@ -2113,8 +2298,22 @@ function computePlaces(args: {
       group.reduce((sum, item) => sum + item.latitude!, 0) / group.length;
     const avgLng =
       group.reduce((sum, item) => sum + item.longitude!, 0) / group.length;
-    const visitCount = group.reduce((sum, item) => sum + item.visitCount, 0);
-    const setCount = group.reduce((sum, item) => sum + item.setCount, 0);
+    // Deduplicate cluster visits and sets by distinct IDs so a parent place and
+    // its colocated child stage are never double-counted in the cluster total.
+    const clusterOutingIds = new Set<OutingId>();
+    const clusterSetIds = new Set<OutingSetId>();
+    for (const item of group) {
+      const pid = placeIdByShortcode.get(item.place.id);
+      if (!pid) continue;
+      for (const oid of placeOutingIds.get(pid) ?? []) {
+        clusterOutingIds.add(oid);
+      }
+      for (const sid of placeSetIds.get(pid) ?? []) {
+        clusterSetIds.add(sid);
+      }
+    }
+    const visitCount = clusterOutingIds.size;
+    const setCount = clusterSetIds.size;
     const primaryLabel =
       group.length === 1
         ? group[0]!.place.name
@@ -2206,14 +2405,15 @@ function computePlaces(args: {
     unmappedPlaces,
     cities,
     howCalculated: {
-      formula:
-        "Counts distinct outings per venue (including OutingSet placeOverrideId) with parent-place rollups deduplicated by outingId. Colocated venues within ~5.5 km are clustered on the map while preserving exact coordinates in the accessible list.",
+      formula: `Scoped to ${args.memberScopeLabel}. Counts distinct outings per venue (including set-only attendees and OutingSet placeOverrideId) with parent-place rollups and map cluster totals deduplicated by distinct outingId/setId. Colocated venues within ~5.5 km are clustered on the map while preserving exact coordinates in the accessible list.`,
       source:
-        "Place (recorded latitude/longitude and hierarchy), Outing, OutingSet",
-      dateBasis: `Outing startDate / OutingSet date (${input.dateFrom} to ${input.dateTo}).`,
+        "Place (recorded latitude/longitude and hierarchy), Outing, OutingSet, OutingAttendance, OutingSetAttendance",
+      dateBasis: `Outing date overlap (startDate..endDate) and OutingSet civil date (${input.dateFrom} to ${input.dateTo}).`,
       exclusions: [
         "Uses recorded Place coordinates only; household locations are never sent to an external geocoder.",
-        "Places without recorded or inherited coordinates are listed explicitly under Unmapped places.",
+        unmappedPlaces.length > 0
+          ? `${unmappedPlaces.length} visited place(s) have no recorded or inherited coordinates and are listed under Unmapped places.`
+          : "Places without recorded or inherited coordinates are listed explicitly under Unmapped places.",
       ],
     },
   };
@@ -2225,6 +2425,8 @@ function computeTasteOverTime(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
+  outingById: Map<OutingId, RawOuting>;
   setById: Map<OutingSetId, RawOutingSet>;
   activeComparisons: readonly RawRankingComparison[];
 }): TasteOverTimeReport {
@@ -2241,7 +2443,7 @@ function computeTasteOverTime(args: {
     if (selectedPartyId && sa.ledgerPartyId !== selectedPartyId) continue;
     if (sa.rating === null) continue;
     const s = args.setById.get(sa.outingSetId);
-    if (!s) continue;
+    if (!s || !args.outingById.has(s.outingId)) continue;
     if (!inDateRange(s.date, input.dateFrom, input.dateTo)) continue;
 
     const year = s.date.slice(0, 4);
@@ -2359,13 +2561,12 @@ function computeTasteOverTime(args: {
     retrospectiveNotice:
       "Ratings grouped by attendance year are retrospective preferences about shows from that year, not a historical snapshot of what you thought at the time. Voting activity below tracks when pairwise comparisons were actually recorded.",
     howCalculated: {
-      formula:
-        "Computes min, quartiles (p25/median/p75), max, and mean of 1–10 set ratings by attendance year and set type, separately from pairwise comparison counts grouped by comparison createdAt month.",
+      formula: `Scoped to ${args.memberScopeLabel}. Computes min, quartiles (p25/median/p75), max, and mean of 1–10 set ratings by attendance year and set type, separately from pairwise comparison counts grouped by comparison createdAt month.`,
       source: "OutingSetAttendance, OutingSet, RankingComparison",
       dateBasis:
         "Attendance year uses OutingSet civil date; voting activity uses RankingComparison.createdAt.",
       exclusions: [
-        "Voided comparisons are excluded from voting activity.",
+        "Voided comparisons and sets on deleted outings are excluded.",
         "Unrated sets are excluded from rating distributions.",
       ],
     },
@@ -2378,6 +2579,7 @@ function computeEntertainmentSpending(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
 }): EntertainmentSpendingReport {
@@ -2403,6 +2605,7 @@ function computeEntertainmentSpending(args: {
 
   let deduplicatedOverlapCount = 0;
   let undatedExcludedCount = 0;
+  let unattributedMemberExcludedCount = 0;
 
   const rows: EntertainmentSpendingReport["rows"] = [];
   const monthBuckets = new Map<
@@ -2460,7 +2663,11 @@ function computeEntertainmentSpending(args: {
     if (!inDateRange(effectiveDate, input.dateFrom, input.dateTo)) continue;
 
     let costCents = exp.costCents;
-    if (selectedPartyId && exp.memberShareCentsByParty) {
+    if (selectedPartyId) {
+      if (!exp.memberShareCentsByParty) {
+        unattributedMemberExcludedCount += 1;
+        continue;
+      }
       const share = exp.memberShareCentsByParty.get(selectedPartyId);
       if (share === undefined) continue;
       costCents = share;
@@ -2556,14 +2763,18 @@ function computeEntertainmentSpending(args: {
     monthly,
     rows,
     howCalculated: {
-      formula:
-        "Unions live vendor expenses linked to an Outing or an Outing's Project, deduplicating strictly by Expense ID so dual-linked expenses are counted once. Splits net integer cents into Tickets, Travel, Lodging, and Other trip costs.",
+      formula: `Scoped to ${args.memberScopeLabel}. Unions live vendor expenses linked to an Outing or an Outing's Project, deduplicating strictly by Expense ID so dual-linked expenses are counted once. Splits net integer cents into Tickets, Travel, Lodging, and Other trip costs.`,
       source:
         "Expense, Outing, Project, SpendingCategory, ExpenseAttribution, ExpenseContribution",
       dateBasis: dateBasisLabel,
       exclusions: [
         "Non-vendor economic roles and soft-deleted expenses are excluded.",
         "Expenses without a valid date under the selected date basis are excluded and counted separately.",
+        ...(selectedPartyId && unattributedMemberExcludedCount > 0
+          ? [
+              `${unattributedMemberExcludedCount} expense(s) without per-member beneficiary attribution were excluded instead of assigning 100% of household cost to ${args.memberScopeLabel}.`,
+            ]
+          : []),
       ],
     },
   };
@@ -2575,12 +2786,13 @@ function computeCollectionOverlap(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
+  memberScopeLabel: string;
   outingById: Map<OutingId, RawOuting>;
   artistById: Map<ArtistId, RawArtist>;
   artistRef: (id: ArtistId) => OutingArtistRef | null;
   billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
   creditGraph: ReturnType<typeof buildArtistCreditGraph>;
-  memberAttendedSet: (
+  memberConfirmedSetAttendance: (
     s: RawOutingSet,
     partyId: LedgerPartyId | null,
   ) => boolean;
@@ -2593,7 +2805,7 @@ function computeCollectionOverlap(args: {
   for (const s of args.dataset.sets) {
     if (!args.outingById.has(s.outingId)) continue;
     if (!inDateRange(s.date, input.dateFrom, input.dateTo)) continue;
-    if (!args.memberAttendedSet(s, selectedPartyId)) continue;
+    if (!args.memberConfirmedSetAttendance(s, selectedPartyId)) continue;
 
     const billed = args.billedArtistIdsBySet.get(s.id) ?? [];
     const credits = resolveSetArtistCredits(
@@ -2722,14 +2934,14 @@ function computeCollectionOverlap(args: {
     },
     rows,
     howCalculated: {
-      formula:
-        "Intersects artists seen live in the selected window (respecting the chosen artist credit convention) with artists linked to currently owned Products (live InventoryEntry with quantity > 0). Compilations linked to multiple artists are counted once in totalOwnedMediaProducts and flagged on product badges.",
+      formula: `Scoped to ${args.memberScopeLabel}. Intersects artists seen live in confirmed sets (OutingSetAttendance, respecting the chosen artist credit convention) with artists linked to currently owned Products (live InventoryEntry with quantity > 0). Compilations linked to multiple artists are counted once in totalOwnedMediaProducts and flagged on product badges.`,
       source:
-        "OutingSet, OutingSetArtist, EntityLink[artistMember], EntityLink[productArtist], Product, InventoryEntry",
+        "OutingSet, OutingSetArtist, OutingSetAttendance, EntityLink[artistMember], EntityLink[productArtist], Product, InventoryEntry",
       dateBasis: `Live sets in ${input.dateFrom} to ${input.dateTo} vs current owned inventory.`,
       exclusions: [
         "Depleted or soft-deleted inventory entries are excluded from owned media.",
         "Compilations linked to multiple artists are deduplicated in the total product count.",
+        "Only sets with confirmed OutingSetAttendance are counted as seen live (festival visits never imply set attendance).",
       ],
     },
   };

@@ -91,8 +91,16 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
 
   return {
     members: [
-      { id: PARTY_ALEX, shortcode: "PTY-ALEX" as LedgerPartyShortcode, name: "Alex" },
-      { id: PARTY_SAM, shortcode: "PTY-SAMS" as LedgerPartyShortcode, name: "Sam" },
+      {
+        id: PARTY_ALEX,
+        shortcode: "PTY-ALEX" as LedgerPartyShortcode,
+        name: "Alex",
+      },
+      {
+        id: PARTY_SAM,
+        shortcode: "PTY-SAMS" as LedgerPartyShortcode,
+        name: "Sam",
+      },
     ],
     places: [
       {
@@ -321,8 +329,16 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       // Individual set: only Alex recorded (Sam is unknown_set_attendance, NOT absent)
       { outingSetId: SET_FEST_D1_NEW, ledgerPartyId: PARTY_ALEX, rating: 8.5 },
       // Shared set with one missing rating
-      { outingSetId: SET_FEST_D2_JOINT, ledgerPartyId: PARTY_ALEX, rating: 9.0 },
-      { outingSetId: SET_FEST_D2_JOINT, ledgerPartyId: PARTY_SAM, rating: null },
+      {
+        outingSetId: SET_FEST_D2_JOINT,
+        ledgerPartyId: PARTY_ALEX,
+        rating: 9.0,
+      },
+      {
+        outingSetId: SET_FEST_D2_JOINT,
+        ledgerPartyId: PARTY_SAM,
+        rating: null,
+      },
       // Club night has NO set-level attendance -> incomplete attendance flag in Worth It
     ],
     comparisons: [
@@ -485,37 +501,182 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
 }
 
 describe("computePlotOutings", () => {
-  it("computes all 9 reports and passes strict Zod output validation", () => {
+  it("scopes output to the requested report and passes strict Zod validation", () => {
     const dataset = buildSyntheticDataset();
-    const input = plotOutingsInputSchema.parse({
+    const ymInput = plotOutingsInputSchema.parse({
       dateFrom: "2025-01-01",
       dateTo: "2025-12-31",
+      report: "year_in_music",
     });
 
-    const out = computePlotOutings(dataset, input);
-    expect(() => plotOutingsOutputSchema.parse(out)).not.toThrow();
+    const ymOut = computePlotOutings(dataset, ymInput);
+    expect(() => plotOutingsOutputSchema.parse(ymOut)).not.toThrow();
+    expect(ymOut.report).toBe("year_in_music");
+    expect(ymOut.yearInMusic).toBeDefined();
+    expect(ymOut.festivalRecap).toBeUndefined();
+    expect(ymOut.artistHistory).toBeUndefined();
+    expect(ymOut.ourTaste).toBeUndefined();
+    expect(ymOut.worthIt).toBeUndefined();
+    expect(ymOut.places).toBeUndefined();
+    expect(ymOut.tasteOverTime).toBeUndefined();
+    expect(ymOut.entertainmentSpending).toBeUndefined();
+    expect(ymOut.collectionOverlap).toBeUndefined();
 
-    // 1. Year in music: multi-day festival counted ONCE; Harbor Echo seen in 2024 is a REPEAT, not a first sighting
-    expect(out.yearInMusic.summary.festivalsCount).toBe(1);
-    expect(out.yearInMusic.summary.showsCount).toBe(1);
-    expect(out.yearInMusic.summary.setsCount).toBe(4);
-    const soloRow = out.yearInMusic.artists.find((a) => a.artist.id === "ART-SOLO");
+    // 1. Year in music: multi-day festival counted ONCE; confirmed sets (3) distinct from unconfirmed club set (1);
+    // Harbor Echo seen in 2024 is a REPEAT, not a first sighting
+    const ym = ymOut.yearInMusic!;
+    expect(ym.summary.festivalsCount).toBe(1);
+    expect(ym.summary.showsCount).toBe(1);
+    expect(ym.summary.setsCount).toBe(3);
+    expect(ym.summary.unconfirmedSetsCount).toBe(1);
+    const soloRow = ym.artists.find((a) => a.artist.id === "ART-SOLO");
     expect(soloRow?.isFirstSightingInWindow).toBe(false);
     expect(soloRow?.firstSeenDate).toBe("2024-10-12");
-    expect(soloRow?.totalSetsEver).toBe(3);
-    const newRow = out.yearInMusic.artists.find((a) => a.artist.id === "ART-NEW1");
+    expect(soloRow?.totalSetsEver).toBe(2); // SET_2024_SOLO + SET_FEST_D2_JOINT (SET_CLUB_SOLO is unconfirmed)
+    const newRow = ym.artists.find((a) => a.artist.id === "ART-NEW1");
     expect(newRow?.isFirstSightingInWindow).toBe(true);
     expect(newRow?.firstSeenDate).toBe("2025-06-30");
 
     // 2. Festival recap: split attendance marks missing set attendance as unknown_set_attendance (not absent)
-    expect(out.festivalRecap.selectedFestival?.id).toBe("OUT-FEST");
-    expect(out.festivalRecap.days).toEqual(["2025-06-30", "2025-07-01"]);
-    expect(out.festivalRecap.attendanceSummary.sharedSetsCount).toBe(2);
-    expect(out.festivalRecap.attendanceSummary.individualSetsCount).toBe(1);
-    const individualSet = out.festivalRecap.sets.find((s) => s.setId === SET_FEST_D1_NEW);
-    const samStatus = individualSet?.attendees.find((a) => a.member.id === "PTY-SAMS");
+    const frOut = computePlotOutings(
+      dataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "festival_recap",
+      }),
+    );
+    expect(() => plotOutingsOutputSchema.parse(frOut)).not.toThrow();
+    expect(frOut.yearInMusic).toBeUndefined();
+    const fr = frOut.festivalRecap!;
+    expect(fr.selectedFestival?.id).toBe("OUT-FEST");
+    expect(fr.days).toEqual(["2025-06-30", "2025-07-01"]);
+    expect(fr.attendanceSummary.sharedSetsCount).toBe(2);
+    expect(fr.attendanceSummary.individualSetsCount).toBe(1);
+    const individualSet = fr.sets.find((s) => s.setId === SET_FEST_D1_NEW);
+    const samStatus = individualSet?.attendees.find(
+      (a) => a.member.id === "PTY-SAMS",
+    );
     expect(samStatus?.status).toBe("unknown_set_attendance");
-    expect(out.festivalRecap.discoveries.some((d) => d.artist.id === "ART-NEW1")).toBe(true);
+    expect(fr.discoveries.some((d) => d.artist.id === "ART-NEW1")).toBe(true);
+  });
+
+  it("rejects unknown members instead of widening and defaults personal reports to current member", () => {
+    const dataset = buildSyntheticDataset();
+
+    expect(() =>
+      computePlotOutings(
+        dataset,
+        plotOutingsInputSchema.parse({
+          dateFrom: "2025-01-01",
+          dateTo: "2025-12-31",
+          report: "year_in_music",
+          member: "PTY-NOPE" as LedgerPartyShortcode,
+        }),
+      ),
+    ).toThrow(/Ledger party not found/);
+
+    expect(() =>
+      computePlotOutings(
+        dataset,
+        plotOutingsInputSchema.parse({
+          dateFrom: "2025-01-01",
+          dateTo: "2025-12-31",
+          report: "our_taste",
+          compareMemberA: "PTY-ALEX" as LedgerPartyShortcode,
+          compareMemberB: "PTY-ALEX" as LedgerPartyShortcode,
+        }),
+      ),
+    ).toThrow(/two different/i);
+
+    // Personal report defaults to currentMemberShortcode
+    const personal = computePlotOutings(
+      dataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "worth_it",
+      }),
+      { currentMemberShortcode: "PTY-SAMS" as LedgerPartyShortcode },
+    );
+    expect(personal.member?.id).toBe("PTY-SAMS");
+    expect(
+      personal.worthIt?.rows.every((r) => r.member?.id === "PTY-SAMS"),
+    ).toBe(true);
+
+    // Household report stays household-wide when member is omitted
+    const household = computePlotOutings(
+      dataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "places",
+      }),
+      { currentMemberShortcode: "PTY-SAMS" as LedgerPartyShortcode },
+    );
+    expect(household.member).toBeNull();
+  });
+
+  it("never infers set attendance from a festival visit and counts set-only attendees", () => {
+    const dataset = buildSyntheticDataset();
+    // Remove all set attendances from the festival, leaving only OutingAttendance for Alex & Sam
+    const noFestivalSetAtts: OutingsAnalyticsDataset = {
+      ...dataset,
+      setAttendances: dataset.setAttendances.filter(
+        (sa) =>
+          sa.outingSetId !== SET_FEST_D1_DUO &&
+          sa.outingSetId !== SET_FEST_D1_NEW &&
+          sa.outingSetId !== SET_FEST_D2_JOINT,
+      ),
+    };
+
+    const ym = computePlotOutings(
+      noFestivalSetAtts,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "year_in_music",
+        member: "PTY-ALEX" as LedgerPartyShortcode,
+      }),
+    ).yearInMusic!;
+    expect(ym.summary.festivalsCount).toBe(1);
+    expect(ym.summary.setsCount).toBe(0);
+    expect(ym.summary.unconfirmedSetsCount).toBe(4); // 3 festival sets + 1 club set
+
+    // Set-only attendee: remove Sam's OutingAttendance for OUTING_FEST_2025, keep Sam's set attendance
+    const setOnlyDataset: OutingsAnalyticsDataset = {
+      ...dataset,
+      outingAttendances: dataset.outingAttendances.filter(
+        (oa) =>
+          !(oa.outingId === OUTING_FEST_2025 && oa.ledgerPartyId === PARTY_SAM),
+      ),
+    };
+    const samYm = computePlotOutings(
+      setOnlyDataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "year_in_music",
+        member: "PTY-SAMS" as LedgerPartyShortcode,
+      }),
+    ).yearInMusic!;
+    expect(samYm.summary.festivalsCount).toBe(1);
+    expect(samYm.summary.setsCount).toBe(2);
+    expect(samYm.summary.unconfirmedSetsCount).toBe(1);
+
+    const samWorthIt = computePlotOutings(
+      setOnlyDataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-01-01",
+        dateTo: "2025-12-31",
+        report: "worth_it",
+        member: "PTY-SAMS" as LedgerPartyShortcode,
+      }),
+    ).worthIt!;
+    expect(samWorthIt.rows).toHaveLength(1);
+    expect(samWorthIt.rows[0]?.outing.id).toBe("OUT-FEST");
+    expect(samWorthIt.rows[0]?.attendedSetCount).toBe(2);
+    expect(samWorthIt.rows[0]?.ticketCostCents).toBe(20000);
   });
 
   it("handles artist credit conventions and counts joint bills as one set", () => {
@@ -526,49 +687,92 @@ describe("computePlotOutings", () => {
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
+        report: "artist_history",
         artistId: "ART-MEMB",
         creditConvention: "billed",
       }),
     );
-    expect(billedOnly.artistHistory.summary.totalSets).toBe(1);
-    expect(billedOnly.artistHistory.summary.jointBillSets).toBe(1);
-    expect(billedOnly.artistHistory.summary.groupCreditSets).toBe(0);
+    expect(billedOnly.artistHistory?.summary.totalSets).toBe(1);
+    expect(billedOnly.artistHistory?.summary.jointBillSets).toBe(1);
+    expect(billedOnly.artistHistory?.summary.groupCreditSets).toBe(0);
 
     const withGroup = computePlotOutings(
       dataset,
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
+        report: "artist_history",
         artistId: "ART-MEMB",
         creditConvention: "include_group_members",
       }),
     );
-    expect(withGroup.artistHistory.summary.totalSets).toBe(2);
-    expect(withGroup.artistHistory.summary.directSets).toBe(1);
-    expect(withGroup.artistHistory.summary.groupCreditSets).toBe(1);
+    expect(withGroup.artistHistory?.summary.totalSets).toBe(2);
+    expect(withGroup.artistHistory?.summary.directSets).toBe(1);
+    expect(withGroup.artistHistory?.summary.groupCreditSets).toBe(1);
   });
 
-  it("separates direct ratings, fitted preference, and consensus in Our Taste", () => {
+  it("separates direct ratings, fitted preference, and consensus in Our Taste with #5421 pool semantics", () => {
     const dataset = buildSyntheticDataset();
+    // Give SET_FEST_D1_DUO a publicSlug and add a placeholder set to verify #5421 fitId & exclusion
+    const PLACEHOLDER_SET =
+      "00000000-0000-4000-8000-000000000599" as OutingSetId;
+    const withSlugAndPlaceholder: OutingsAnalyticsDataset = {
+      ...dataset,
+      sets: [
+        ...dataset.sets.map((s) =>
+          s.id === SET_FEST_D1_DUO
+            ? { ...s, publicSlug: "twin-pines-2025" }
+            : s,
+        ),
+        {
+          id: PLACEHOLDER_SET,
+          outingId: OUTING_FEST_2025,
+          date: "2025-07-01",
+          sortOrder: 9,
+          setType: "live",
+          stage: "Main Field",
+          placeOverrideId: null,
+          placeholderLabel: "Surprise Guest",
+          publicSlug: null,
+        },
+      ],
+      comparisons: [
+        ...dataset.comparisons,
+        {
+          id: "cmp-placeholder",
+          ledgerPartyId: PARTY_ALEX,
+          outingSetAId: SET_FEST_D1_DUO,
+          outingSetBId: PLACEHOLDER_SET,
+          outcome: "a",
+          createdAt: new Date("2025-07-05T12:10:00Z"),
+          voidedAt: null,
+        },
+      ],
+    };
+
     const out = computePlotOutings(
-      dataset,
+      withSlugAndPlaceholder,
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
+        report: "our_taste",
         tasteSort: "gap",
       }),
     );
 
-    expect(out.ourTaste.overlap.sharedSetsCount).toBe(2);
-    expect(out.ourTaste.overlap.sharedDirectRatingsCount).toBe(1);
-    const duoRow = out.ourTaste.rows.find((r) => r.setId === SET_FEST_D1_DUO);
+    const taste = out.ourTaste!;
+    expect(taste.overlap.sharedSetsCount).toBe(2);
+    expect(taste.overlap.sharedDirectRatingsCount).toBe(1);
+    // Placeholder comparison excluded from Alex's active eligible comparisons (2, not 3)
+    expect(taste.overlap.memberAEvidence.activeComparisonsCount).toBe(2);
+    const duoRow = taste.rows.find((r) => r.setId === SET_FEST_D1_DUO);
     expect(duoRow?.directGap).toBe(2.5);
     expect(duoRow?.fittedStarsA).not.toBeNull();
     expect(duoRow?.fittedStarsB).not.toBeNull();
     expect(duoRow?.consensusRank).not.toBeNull();
 
     // Joint set has missing direct rating for Sam -> directGap must stay null (never inferred as 0)
-    const jointRow = out.ourTaste.rows.find((r) => r.setId === SET_FEST_D2_JOINT);
+    const jointRow = taste.rows.find((r) => r.setId === SET_FEST_D2_JOINT);
     expect(jointRow?.directGap).toBeNull();
   });
 
@@ -579,48 +783,55 @@ describe("computePlotOutings", () => {
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
+        report: "worth_it",
         member: "PTY-ALEX",
       }),
     );
 
-    const festRow = out.worthIt.rows.find((r) => r.outing.id === "OUT-FEST");
+    const worthIt = out.worthIt!;
+    const festRow = worthIt.rows.find((r) => r.outing.id === "OUT-FEST");
     // $400 split evenly between Alex & Sam = $200 (20000 cents), divided by 3 attended sets = 6667 cents/set
     expect(festRow?.ticketCostCents).toBe(20000);
     expect(festRow?.ticketPriceSource).toBe("expense");
     expect(festRow?.attendedSetCount).toBe(3);
     expect(festRow?.costPerAttendedSetCents).toBe(6667);
 
-    const clubRow = out.worthIt.rows.find((r) => r.outing.id === "OUT-CLUB");
+    const clubRow = worthIt.rows.find((r) => r.outing.id === "OUT-CLUB");
     expect(clubRow?.ticketCostCents).toBe(4500);
     expect(clubRow?.ticketPriceSource).toBe("historical");
     expect(clubRow?.attendanceIncomplete).toBe(true);
     expect(clubRow?.costPerAttendedSetCents).toBeNull();
   });
 
-  it("rolls up parent places, clusters colocated venues, and lists unmapped places separately", () => {
+  it("rolls up parent places, deduplicates colocated clusters, and lists unmapped places separately", () => {
     const dataset = buildSyntheticDataset();
     const out = computePlotOutings(
       dataset,
       plotOutingsInputSchema.parse({
         dateFrom: "2024-01-01",
         dateTo: "2025-12-31",
+        report: "places",
       }),
     );
 
-    const parkRow = out.places.venues.find((v) => v.place.id === "PLC-PARK");
+    const places = out.places!;
+    const parkRow = places.venues.find((v) => v.place.id === "PLC-PARK");
     expect(parkRow?.visitCount).toBe(1); // deduplicated even though stage override also rolled up
     expect(parkRow?.childVenueCount).toBe(1);
 
-    const stageRow = out.places.venues.find((v) => v.place.id === "PLC-STGA");
+    const stageRow = places.venues.find((v) => v.place.id === "PLC-STGA");
     expect(stageRow?.coordinatesInherited).toBe(true);
     expect(stageRow?.stageOverrideSetCount).toBe(1);
 
     // Meadow Grounds, North Lawn Stage (inherited), and Cedar Hall are within 0.05° -> clustered together
-    expect(out.places.clusters.length).toBe(1);
-    expect(out.places.unmappedPlaces.map((u) => u.place.id)).toEqual(["PLC-UNMP"]);
+    // Cluster visitCount must deduplicate Meadow Grounds + North Lawn Stage (2 distinct outings, NOT 3)
+    expect(places.clusters.length).toBe(1);
+    expect(places.clusters[0]?.visitCount).toBe(2);
+    expect(places.clusters[0]?.setCount).toBe(4);
+    expect(places.unmappedPlaces.map((u) => u.place.id)).toEqual(["PLC-UNMP"]);
   });
 
-  it("deduplicates dual-linked expenses and respects outing vs purchase date basis", () => {
+  it("deduplicates dual-linked expenses, respects date basis, and excludes unattributed expenses for member scope", () => {
     const dataset = buildSyntheticDataset();
 
     const byOutingDate = computePlotOutings(
@@ -628,29 +839,48 @@ describe("computePlotOutings", () => {
       plotOutingsInputSchema.parse({
         dateFrom: "2025-06-01",
         dateTo: "2025-07-31",
+        report: "entertainment_spending",
         spendingDateBasis: "outing",
       }),
-    );
+    ).entertainmentSpending!;
     // All 4 dated trip expenses align to outing date 2025-06-30 / 2025-07-01; EXP_TICKET_DUAL counted ONCE
-    expect(byOutingDate.entertainmentSpending.summary.deduplicatedOverlapCount).toBe(1);
-    expect(byOutingDate.entertainmentSpending.summary.ticketsCents).toBe(40000);
-    expect(byOutingDate.entertainmentSpending.summary.lodgingCents).toBe(32000);
-    expect(byOutingDate.entertainmentSpending.summary.travelCents).toBe(25000);
-    expect(byOutingDate.entertainmentSpending.summary.otherTripCents).toBe(3500 + 2000);
+    expect(byOutingDate.summary.deduplicatedOverlapCount).toBe(1);
+    expect(byOutingDate.summary.ticketsCents).toBe(40000);
+    expect(byOutingDate.summary.lodgingCents).toBe(32000);
+    expect(byOutingDate.summary.travelCents).toBe(25000);
+    expect(byOutingDate.summary.otherTripCents).toBe(3500 + 2000);
 
     const byPurchaseDate = computePlotOutings(
       dataset,
       plotOutingsInputSchema.parse({
         dateFrom: "2025-06-01",
         dateTo: "2025-07-31",
+        report: "entertainment_spending",
         spendingDateBasis: "purchase",
       }),
-    );
+    ).entertainmentSpending!;
     // In purchase-date mode, March ticket and April flight fall outside Jun-Jul, and undated parking is excluded
-    expect(byPurchaseDate.entertainmentSpending.summary.ticketsCents).toBe(0);
-    expect(byPurchaseDate.entertainmentSpending.summary.lodgingCents).toBe(32000);
-    expect(byPurchaseDate.entertainmentSpending.summary.otherTripCents).toBe(3500);
-    expect(byPurchaseDate.entertainmentSpending.summary.undatedExcludedCount).toBe(1);
+    expect(byPurchaseDate.summary.ticketsCents).toBe(0);
+    expect(byPurchaseDate.summary.lodgingCents).toBe(32000);
+    expect(byPurchaseDate.summary.otherTripCents).toBe(3500);
+    expect(byPurchaseDate.summary.undatedExcludedCount).toBe(1);
+
+    // Member-scoped spending must NOT assign unattributed household expenses 100% to one member
+    const memberScoped = computePlotOutings(
+      dataset,
+      plotOutingsInputSchema.parse({
+        dateFrom: "2025-06-01",
+        dateTo: "2025-07-31",
+        report: "entertainment_spending",
+        member: "PTY-ALEX" as LedgerPartyShortcode,
+      }),
+    ).entertainmentSpending!;
+    expect(memberScoped.summary.totalCents).toBe(0);
+    expect(
+      memberScoped.howCalculated.exclusions.some((e) =>
+        e.includes("without per-member beneficiary attribution"),
+      ),
+    ).toBe(true);
   });
 
   it("deduplicates compilations and respects credit convention in Collection Overlap", () => {
@@ -660,17 +890,19 @@ describe("computePlotOutings", () => {
       plotOutingsInputSchema.parse({
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
+        report: "collection_overlap",
         creditConvention: "billed",
       }),
     );
 
-    expect(out.collectionOverlap.summary.totalOwnedMediaProducts).toBe(2);
-    expect(out.collectionOverlap.summary.compilationProductCount).toBe(1);
-    expect(out.collectionOverlap.summary.bothCount).toBe(2); // ART-SOLO + ART-MEMB
-    expect(out.collectionOverlap.summary.ownedOnlyCount).toBe(1); // ART-VYNL
-    expect(out.collectionOverlap.summary.seenOnlyCount).toBe(2); // ART-DUOS + ART-NEW1
+    const overlap = out.collectionOverlap!;
+    expect(overlap.summary.totalOwnedMediaProducts).toBe(2);
+    expect(overlap.summary.compilationProductCount).toBe(1);
+    expect(overlap.summary.bothCount).toBe(2); // ART-SOLO + ART-MEMB
+    expect(overlap.summary.ownedOnlyCount).toBe(1); // ART-VYNL
+    expect(overlap.summary.seenOnlyCount).toBe(2); // ART-DUOS + ART-NEW1
 
-    const memberRow = out.collectionOverlap.rows.find((r) => r.artist.id === "ART-MEMB");
+    const memberRow = overlap.rows.find((r) => r.artist.id === "ART-MEMB");
     expect(memberRow?.products[0]?.isCompilation).toBe(true);
     expect(memberRow?.products[0]?.linkedArtistCount).toBe(2);
   });
@@ -682,16 +914,18 @@ describe("computePlotOutings", () => {
       plotOutingsInputSchema.parse({
         dateFrom: "2024-01-01",
         dateTo: "2025-12-31",
+        report: "taste_over_time",
       }),
     );
 
-    expect(out.tasteOverTime.byAttendanceYear.map((b) => b.key)).toEqual(["2024", "2025"]);
-    expect(out.tasteOverTime.byAttendanceYear.every((b) => b.retrospective)).toBe(true);
+    const taste = out.tasteOverTime!;
+    expect(taste.byAttendanceYear.map((b) => b.key)).toEqual(["2024", "2025"]);
+    expect(taste.byAttendanceYear.every((b) => b.retrospective)).toBe(true);
     // Voided comparison excluded; 3 decisive + 1 skip = 4 active comparisons in 2025-07
-    expect(out.tasteOverTime.votingActivity).toHaveLength(1);
-    expect(out.tasteOverTime.votingActivity[0]?.period).toBe("2025-07");
-    expect(out.tasteOverTime.votingActivity[0]?.decisiveCount).toBe(3);
-    expect(out.tasteOverTime.votingActivity[0]?.skipCount).toBe(1);
+    expect(taste.votingActivity).toHaveLength(1);
+    expect(taste.votingActivity[0]?.period).toBe("2025-07");
+    expect(taste.votingActivity[0]?.decisiveCount).toBe(3);
+    expect(taste.votingActivity[0]?.skipCount).toBe(1);
   });
 
   it("classifies entertainment expense buckets deterministically", () => {

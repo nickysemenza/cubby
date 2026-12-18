@@ -8,11 +8,7 @@ import { Panel } from "~/ui/surfaces/panel";
  * Accessible Orchard "How calculated" disclosure (uses Button + aria-expanded
  * instead of native `<details>` per Cubby UI rules).
  */
-export function HowCalculatedDisclosure({
-  info,
-}: {
-  info: HowCalculated;
-}) {
+export function HowCalculatedDisclosure({ info }: { info: HowCalculated }) {
   const [open, setOpen] = useState(false);
   const contentId = useId();
 

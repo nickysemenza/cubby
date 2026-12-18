@@ -63,7 +63,7 @@ export const plotOutingsInputSchema = z
     dateFrom: plainDate,
     dateTo: plainDate,
     member: ledgerPartyShortcode.optional(),
-    report: outingReportIdSchema.optional(),
+    report: outingReportIdSchema.default("year_in_music"),
     festivalId: outingShortcode.optional(),
     artistId: artistShortcode.optional(),
     creditConvention: artistCreditConventionSchema.default("billed"),
@@ -155,6 +155,7 @@ export const yearInMusicReportSchema = z.object({
     showsCount: z.number().int().min(0),
     festivalsCount: z.number().int().min(0),
     setsCount: z.number().int().min(0),
+    unconfirmedSetsCount: z.number().int().min(0),
     uniqueActsCount: z.number().int().min(0),
     firstSightingsCount: z.number().int().min(0),
     repeatsCount: z.number().int().min(0),
@@ -503,9 +504,7 @@ export const entertainmentExpenseRowSchema = z.object({
     "both_outing_and_project",
   ]),
   outing: outingSummaryRefSchema.nullable(),
-  project: z
-    .object({ id: projectShortcode, name: z.string() })
-    .nullable(),
+  project: z.object({ id: projectShortcode, name: z.string() }).nullable(),
   purchaseId: purchaseShortcode.nullable(),
   spendingCategory: z
     .object({ id: spendingCategoryShortcode, name: z.string() })
@@ -583,19 +582,20 @@ export type CollectionOverlapReport = z.infer<
 // ─── Combined PlotOutingsOutput ─────────────────────────────────────────────
 
 export const plotOutingsOutputSchema = z.object({
+  report: outingReportIdSchema,
   dateFrom: plainDate,
   dateTo: plainDate,
   member: outingMemberRefSchema.nullable(),
   members: z.array(outingMemberRefSchema),
   warnings: z.array(z.string()),
-  yearInMusic: yearInMusicReportSchema,
-  festivalRecap: festivalRecapReportSchema,
-  artistHistory: artistHistoryReportSchema,
-  ourTaste: ourTasteReportSchema,
-  worthIt: worthItReportSchema,
-  places: placesReportSchema,
-  tasteOverTime: tasteOverTimeReportSchema,
-  entertainmentSpending: entertainmentSpendingReportSchema,
-  collectionOverlap: collectionOverlapReportSchema,
+  yearInMusic: yearInMusicReportSchema.optional(),
+  festivalRecap: festivalRecapReportSchema.optional(),
+  artistHistory: artistHistoryReportSchema.optional(),
+  ourTaste: ourTasteReportSchema.optional(),
+  worthIt: worthItReportSchema.optional(),
+  places: placesReportSchema.optional(),
+  tasteOverTime: tasteOverTimeReportSchema.optional(),
+  entertainmentSpending: entertainmentSpendingReportSchema.optional(),
+  collectionOverlap: collectionOverlapReportSchema.optional(),
 });
 export type PlotOutingsOutput = z.infer<typeof plotOutingsOutputSchema>;

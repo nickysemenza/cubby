@@ -33,11 +33,7 @@ import {
 
 // ─── 7. Taste over time ─────────────────────────────────────────────────────
 
-export function TasteOverTimeView({
-  report,
-}: {
-  report: TasteOverTimeReport;
-}) {
+export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
   const tokens = useChartTokens();
 
   const boxplotOption = useMemo<EChartsCoreOption>(() => {
@@ -264,7 +260,8 @@ export function TasteOverTimeView({
                   n={formatCount(bucket.count)} · median{" "}
                   {bucket.median?.toFixed(1) ?? "—"} · mean{" "}
                   {bucket.mean?.toFixed(1) ?? "—"} · range{" "}
-                  {bucket.min?.toFixed(1) ?? "—"}–{bucket.max?.toFixed(1) ?? "—"}
+                  {bucket.min?.toFixed(1) ?? "—"}–
+                  {bucket.max?.toFixed(1) ?? "—"}
                 </span>
               </li>
             ))}
@@ -377,7 +374,9 @@ export function EntertainmentSpendingView({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge variant="info" size="xs">
-          {report.dateBasis === "outing" ? "Outing-date view" : "Purchase-date view"}
+          {report.dateBasis === "outing"
+            ? "Outing-date view"
+            : "Purchase-date view"}
         </Badge>
         <span>{report.dateBasisLabel}</span>
         {summary.deduplicatedOverlapCount > 0 ? (

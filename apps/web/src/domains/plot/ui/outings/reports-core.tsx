@@ -124,7 +124,14 @@ export function YearInMusicView({ report }: { report: YearInMusicReport }) {
             value: formatCount(summary.festivalsCount),
             detail: "Counted once each",
           },
-          { label: "Sets seen", value: formatCount(summary.setsCount) },
+          {
+            label: "Sets seen",
+            value: formatCount(summary.setsCount),
+            detail:
+              summary.unconfirmedSetsCount > 0
+                ? `${formatCount(summary.unconfirmedSetsCount)} unconfirmed`
+                : "Confirmed attendance",
+          },
           { label: "Unique acts", value: formatCount(summary.uniqueActsCount) },
           {
             label: "First sightings",
@@ -335,7 +342,14 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
 
       <OutingStatStrip
         items={[
-          { label: "Sets recorded", value: formatCount(report.sets.length) },
+          {
+            label: "Sets recorded",
+            value: formatCount(report.sets.length),
+            detail:
+              report.attendanceSummary.unrecordedSetsCount > 0
+                ? `${formatCount(report.attendanceSummary.unrecordedSetsCount)} unrecorded`
+                : undefined,
+          },
           { label: "Days", value: formatCount(report.days.length) },
           { label: "Stages", value: formatCount(report.stages.length) },
           {
@@ -826,12 +840,16 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
           },
           {
             label: `${labelA} evidence`,
-            value: formatCount(report.overlap.memberAEvidence.activeComparisonsCount),
+            value: formatCount(
+              report.overlap.memberAEvidence.activeComparisonsCount,
+            ),
             detail: `${formatCount(report.overlap.memberAEvidence.directRatingsCount)} direct ratings`,
           },
           {
             label: `${labelB} evidence`,
-            value: formatCount(report.overlap.memberBEvidence.activeComparisonsCount),
+            value: formatCount(
+              report.overlap.memberBEvidence.activeComparisonsCount,
+            ),
             detail: `${formatCount(report.overlap.memberBEvidence.directRatingsCount)} direct ratings`,
           },
         ]}
@@ -915,19 +933,33 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
                 </div>
                 <div className="font-mono text-2xs text-foreground tabular-nums">
                   <span className="text-muted-foreground">Direct: </span>
-                  {row.directRatingA !== null ? row.directRatingA.toFixed(1) : "—"} /{" "}
-                  {row.directRatingB !== null ? row.directRatingB.toFixed(1) : "—"}
-                  {row.directGap !== null ? ` (Δ ${row.directGap.toFixed(1)})` : ""}
+                  {row.directRatingA !== null
+                    ? row.directRatingA.toFixed(1)
+                    : "—"}{" "}
+                  /{" "}
+                  {row.directRatingB !== null
+                    ? row.directRatingB.toFixed(1)
+                    : "—"}
+                  {row.directGap !== null
+                    ? ` (Δ ${row.directGap.toFixed(1)})`
+                    : ""}
                 </div>
                 <div className="font-mono text-2xs text-foreground tabular-nums">
                   <span className="text-muted-foreground">Fitted: </span>
-                  {row.fittedStarsA !== null ? row.fittedStarsA.toFixed(1) : "—"} /{" "}
-                  {row.fittedStarsB !== null ? row.fittedStarsB.toFixed(1) : "—"}
+                  {row.fittedStarsA !== null
+                    ? row.fittedStarsA.toFixed(1)
+                    : "—"}{" "}
+                  /{" "}
+                  {row.fittedStarsB !== null
+                    ? row.fittedStarsB.toFixed(1)
+                    : "—"}
                 </div>
                 <div className="flex items-center justify-end gap-1.5 font-mono text-2xs tabular-nums">
                   {row.consensusRank !== null ? (
                     <Badge
-                      variant={row.consensusSufficient ? "positive" : "secondary"}
+                      variant={
+                        row.consensusSufficient ? "positive" : "secondary"
+                      }
                       size="xs"
                     >
                       #{row.consensusRank}
@@ -1004,7 +1036,9 @@ export function WorthItView({ report }: { report: WorthItReport }) {
           fontFamily: tokens.fontSans,
           fontSize: 12,
         },
-        formatter: (params: { data?: { name?: string; value?: [number, number] } }) => {
+        formatter: (params: {
+          data?: { name?: string; value?: [number, number] };
+        }) => {
           const d = params.data;
           if (!d?.value) return "";
           return `${d.name ?? ""}<br/>Ticket: ${formatCurrency(d.value[0])}<br/>Rating: ${d.value[1].toFixed(1)}/10`;
@@ -1067,44 +1101,86 @@ export function WorthItView({ report }: { report: WorthItReport }) {
     [filteredRows, tokens.palette],
   );
 
+  const filteredSummary = useMemo(() => {
+    const pricedAndRated = filteredRows.filter(
+      (r) => r.ticketCostCents !== null && r.rating !== null,
+    );
+    const ticketCosts = filteredRows
+      .map((r) => r.ticketCostCents)
+      .filter((c): c is number => c !== null)
+      .sort((a, b) => a - b);
+    const perSetCosts = filteredRows
+      .map((r) => r.costPerAttendedSetCents)
+      .filter((c): c is number => c !== null)
+      .sort((a, b) => a - b);
+    const ratings = filteredRows
+      .map((r) => r.rating)
+      .filter((r): r is number => r !== null);
+    const medianOf = (sorted: number[]) => {
+      if (sorted.length === 0) return null;
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1
+        ? sorted[mid]!
+        : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+    };
+    return {
+      outingsCount: filteredRows.length,
+      pricedAndRatedCount: pricedAndRated.length,
+      missingPriceCount: filteredRows.filter((r) => r.ticketCostCents === null)
+        .length,
+      historicalFallbackCount: filteredRows.filter(
+        (r) => r.ticketPriceSource === "historical",
+      ).length,
+      incompleteAttendanceCount: filteredRows.filter(
+        (r) => r.attendanceIncomplete,
+      ).length,
+      medianTicketCostCents: medianOf(ticketCosts),
+      medianCostPerSetCents: medianOf(perSetCosts),
+      averageRating:
+        ratings.length > 0
+          ? ratings.reduce((sum, v) => sum + v, 0) / ratings.length
+          : null,
+    };
+  }, [filteredRows]);
+
   return (
     <div className="space-y-4">
       <OutingStatStrip
         items={[
           {
             label: "Priced & rated",
-            value: formatCount(report.summary.pricedAndRatedCount),
-            detail: `of ${formatCount(report.summary.outingsCount)} attendances`,
+            value: formatCount(filteredSummary.pricedAndRatedCount),
+            detail: `of ${formatCount(filteredSummary.outingsCount)} attendances`,
           },
           {
             label: "Median ticket",
             value:
-              report.summary.medianTicketCostCents !== null
-                ? formatCurrency(report.summary.medianTicketCostCents / 100)
+              filteredSummary.medianTicketCostCents !== null
+                ? formatCurrency(filteredSummary.medianTicketCostCents / 100)
                 : "—",
           },
           {
             label: "Median / set",
             value:
-              report.summary.medianCostPerSetCents !== null
-                ? formatCurrency(report.summary.medianCostPerSetCents / 100)
+              filteredSummary.medianCostPerSetCents !== null
+                ? formatCurrency(filteredSummary.medianCostPerSetCents / 100)
                 : "—",
           },
           {
             label: "Avg rating",
             value:
-              report.summary.averageRating !== null
-                ? report.summary.averageRating.toFixed(1)
+              filteredSummary.averageRating !== null
+                ? filteredSummary.averageRating.toFixed(1)
                 : "—",
           },
           {
             label: "Missing price",
-            value: formatCount(report.summary.missingPriceCount),
-            detail: `${formatCount(report.summary.historicalFallbackCount)} historical fallback`,
+            value: formatCount(filteredSummary.missingPriceCount),
+            detail: `${formatCount(filteredSummary.historicalFallbackCount)} historical fallback`,
           },
           {
             label: "Incomplete sets",
-            value: formatCount(report.summary.incompleteAttendanceCount),
+            value: formatCount(filteredSummary.incompleteAttendanceCount),
           },
         ]}
       />

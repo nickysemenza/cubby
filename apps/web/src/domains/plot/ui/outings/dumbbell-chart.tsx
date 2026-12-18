@@ -67,12 +67,24 @@ export function DumbbellChart({
       item.valueA,
       item.valueB,
     ]);
-    const dataA = reversed.map((item, idx) =>
-      item.valueA !== null ? [item.valueA, idx] : null,
-    );
-    const dataB = reversed.map((item, idx) =>
-      item.valueB !== null ? [item.valueB, idx] : null,
-    );
+    const dataA = reversed
+      .map((item, idx) =>
+        item.valueA !== null
+          ? { value: [item.valueA, idx], itemId: item.id }
+          : null,
+      )
+      .filter(
+        (d): d is { value: [number, number]; itemId: string } => d !== null,
+      );
+    const dataB = reversed
+      .map((item, idx) =>
+        item.valueB !== null
+          ? { value: [item.valueB, idx], itemId: item.id }
+          : null,
+      )
+      .filter(
+        (d): d is { value: [number, number]; itemId: string } => d !== null,
+      );
 
     return {
       animation: false,
@@ -82,7 +94,11 @@ export function DumbbellChart({
         axisPointer: { type: "shadow" },
         backgroundColor: tokens.card,
         borderColor: tokens.border,
-        textStyle: { color: tokens.foreground, fontFamily: tokens.fontSans, fontSize: 12 },
+        textStyle: {
+          color: tokens.foreground,
+          fontFamily: tokens.fontSans,
+          fontSize: 12,
+        },
       },
       xAxis: {
         type: "value",
@@ -114,10 +130,13 @@ export function DumbbellChart({
           name: "Gap",
           type: "custom",
           silent: true,
-          renderItem: (_params: unknown, api: {
-            value: (idx: number) => number | null;
-            coord: (val: [number, number]) => [number, number];
-          }) => {
+          renderItem: (
+            _params: unknown,
+            api: {
+              value: (idx: number) => number | null;
+              coord: (val: [number, number]) => [number, number];
+            },
+          ) => {
             const yIdx = api.value(0);
             const vA = api.value(1);
             const vB = api.value(2);
@@ -138,7 +157,7 @@ export function DumbbellChart({
           type: "scatter",
           symbolSize: 10,
           itemStyle: { color: colorA },
-          data: dataA.filter((d): d is [number, number] => d !== null),
+          data: dataA,
           z: 2,
         },
         {
@@ -146,7 +165,7 @@ export function DumbbellChart({
           type: "scatter",
           symbolSize: 10,
           itemStyle: { color: colorB },
-          data: dataB.filter((d): d is [number, number] => d !== null),
+          data: dataB,
           z: 3,
         },
       ],
@@ -166,9 +185,13 @@ export function DumbbellChart({
           value: gap,
           formatValue: () => {
             const aText =
-              item.valueA !== null ? `${item.valueA.toFixed(1)}${unitSuffix}` : "—";
+              item.valueA !== null
+                ? `${item.valueA.toFixed(1)}${unitSuffix}`
+                : "—";
             const bText =
-              item.valueB !== null ? `${item.valueB.toFixed(1)}${unitSuffix}` : "—";
+              item.valueB !== null
+                ? `${item.valueB.toFixed(1)}${unitSuffix}`
+                : "—";
             const gapText = gap !== null ? ` (Δ ${gap.toFixed(1)})` : "";
             return `${aText} / ${bText}${gapText}`;
           },
@@ -195,8 +218,16 @@ export function DumbbellChart({
         items.length > 0 ? (
           <ChartInlineLegend
             items={[
-              { key: "a", label: labelA, color: tokens.palette[0] ?? "var(--chart-1)" },
-              { key: "b", label: labelB, color: tokens.palette[1] ?? "var(--chart-2)" },
+              {
+                key: "a",
+                label: labelA,
+                color: tokens.palette[0] ?? "var(--chart-1)",
+              },
+              {
+                key: "b",
+                label: labelB,
+                color: tokens.palette[1] ?? "var(--chart-2)",
+              },
             ]}
           />
         ) : undefined
@@ -215,10 +246,10 @@ export function DumbbellChart({
             interactive={Boolean(onSelectItem)}
             onClick={(event) => {
               if (!onSelectItem) return;
-              const reversed = [...visibleItems].reverse();
-              const idx =
-                typeof event.dataIndex === "number" ? event.dataIndex : -1;
-              const picked = reversed[idx];
+              const datum = event.data as { itemId?: string } | undefined;
+              const picked = datum?.itemId
+                ? visibleItems.find((item) => item.id === datum.itemId)
+                : undefined;
               if (picked) onSelectItem(picked);
             }}
           />
