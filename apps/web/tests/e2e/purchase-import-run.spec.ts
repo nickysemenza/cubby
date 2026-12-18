@@ -1,5 +1,4 @@
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
-import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
 import { CHAT_TIER_MODELS } from "@cubby/schemas/values/ai/models";
@@ -354,6 +353,8 @@ test("imports saved order mail from its Email page and follows the live Run to t
       .from(schema.email)
       .where(eq(schema.email.orderMailId, source.id)),
   ).toEqual([{ runId: run.id, status: "completed", checksum }]);
+  const { loadRunDetail } =
+    await import("~/domains/run/server/repo/run-detail");
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(
       ({ state }) => ({
@@ -435,6 +436,8 @@ test("admits several retained confirmations as separate tasks in the same Run", 
   const runShortcode = runIds[0]!;
   const run = await runByShortcode(runShortcode);
   const db = getDb(getFixtureDb());
+  const { loadRunDetail } =
+    await import("~/domains/run/server/repo/run-detail");
   // The frozen admission roster preserves every Email independently.
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(

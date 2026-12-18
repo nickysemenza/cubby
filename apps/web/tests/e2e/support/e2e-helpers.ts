@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { AUTHENTICATED_SHELL_READY } from "./browser-bootstrap";
 import { entityApi } from "./entity-api";
 import { SHORTCODE_BODY_PATTERN } from "@cubby/schemas/values/shortcode";
@@ -11,6 +10,12 @@ import {
 } from "@playwright/test";
 import type { Faker } from "@faker-js/faker";
 import { z } from "zod";
+
+import {
+  deterministicToken,
+  FAKER_SEED_ANNOTATION,
+  hashSeed,
+} from "#web/tooling/factories/seed.ts";
 
 import {
   NAVIGATION_ANNOTATION,
@@ -61,23 +66,18 @@ export function uniqueName(testInfo: TestInfo, label: string): string {
   uniqueNameCalls.set(testInfo, calls);
   const call = calls.get(label) ?? 0;
   calls.set(label, call + 1);
-  const digest = createHash("sha256")
-    .update(
-      [
-        testInfo.project.name,
-        ...testInfo.titlePath,
-        testInfo.repeatEachIndex,
-        testInfo.retry,
-        label,
-        call,
-      ].join("\u0000"),
-    )
-    .digest();
-  const token = digest.readUInt32BE(0).toString(36).padStart(7, "0").slice(-6);
+  const token = deterministicToken(
+    testInfo.project.name,
+    ...testInfo.titlePath,
+    testInfo.repeatEachIndex,
+    testInfo.retry,
+    label,
+    call,
+  );
   return `${label} ${token}`;
 }
 
-const testFakers = new WeakMap<TestInfo, Faker>();
+const testFakers = new WeakMap<TestInfo, Promise<Faker>>();
 /**
  * The running test's seeded Faker, for filler fields no assertion reads. Seeded
  * from the test's title path, so it replays; one instance per test, so
@@ -86,18 +86,24 @@ const testFakers = new WeakMap<TestInfo, Faker>();
  */
 export async function e2eFaker(): Promise<Faker> {
   const info = test.info();
-  const existing = testFakers.get(info);
-  if (existing) return existing;
-  const { FAKER_SEED_ANNOTATION, fakerFromSeed, hashSeed } =
-    await import("#web/tooling/factories/faker.ts");
-  const seed = hashSeed(info.project.name, ...info.titlePath);
-  info.annotations.push({
-    type: FAKER_SEED_ANNOTATION,
-    description: String(seed),
-  });
-  const faker = fakerFromSeed(seed);
-  testFakers.set(info, faker);
-  return faker;
+  let pending = testFakers.get(info);
+  if (!pending) {
+    pending = import("#web/tooling/factories/faker.ts")
+      .then(({ fakerFromSeed }) => {
+        const seed = hashSeed(info.project.name, ...info.titlePath);
+        info.annotations.push({
+          type: FAKER_SEED_ANNOTATION,
+          description: String(seed),
+        });
+        return fakerFromSeed(seed);
+      })
+      .catch((error: unknown) => {
+        testFakers.delete(info);
+        throw error;
+      });
+    testFakers.set(info, pending);
+  }
+  return pending;
 }
 
 /** Read an expense through the public API, for `expect.poll` after a UI write. */

@@ -5,17 +5,10 @@ import {
   scenarioControls,
 } from "tooling/e2e/purchase-agent-workerd-harness";
 import type { TestDbContext } from "tooling/test/test-setup";
-import {
-  openWorkerdRuntime,
-  type WorkerdRuntimeOptions,
-} from "tooling/workerd/workerd-runtime";
+import type { WorkerdRuntimeOptions } from "tooling/workerd/workerd-runtime";
 import type { TestHarness } from "wrangler";
 
 import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import {
-  ensurePurchaseAgentOAuthClient,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
 import { importReviewGap as runFinding } from "~/domains/run/server/repo/import-review-read";
 import { sleep } from "~/lib/retry";
 import { account } from "~/server/db/auth.schema";
@@ -74,6 +67,8 @@ export async function enableSyntheticMailImport(
 
 /** The member's active Purchase Agent grant, which MCP delegation requires. */
 export async function authorizePurchaseAgent(db: Db, userId: string) {
+  const { ensurePurchaseAgentOAuthClient, PURCHASE_AGENT_OAUTH_CLIENT_ID } =
+    await import("~/domains/run/server/repo/agent-auth");
   await ensurePurchaseAgentOAuthClient(db);
   const now = new Date();
   const sessionId = `purchase-agent-workerd-${crypto.randomUUID()}`;
@@ -178,6 +173,8 @@ export async function startScenarioHarness(
     "coordinatorModels" | "objectStorage" | "readCode" | "onPhase"
   > = {},
 ) {
+  const { openWorkerdRuntime } =
+    await import("tooling/workerd/workerd-runtime");
   const { runtime, prepared: controls } = await openWorkerdRuntime(
     {
       profile,
