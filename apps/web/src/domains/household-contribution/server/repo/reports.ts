@@ -2,11 +2,18 @@ import {
   type HouseholdContributionLedgerInput,
   type HouseholdContributionLedgerOut,
   householdContributionLedgerOut,
+  type HouseholdContributionTermEvidenceInput,
+  type HouseholdContributionTermEvidenceOut,
+  householdContributionTermEvidenceOut,
   type ProjectContributionInput,
   type ProjectContributionOut,
   projectContributionOut,
 } from "@cubby/schemas/household-contribution";
-import type { LedgerPartyId, ProjectId } from "@cubby/schemas/identifiers";
+import type {
+  ExpenseId,
+  LedgerPartyId,
+  ProjectId,
+} from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney as money } from "@cubby/schemas/values/money";
 import { and, gte, lte, sql } from "drizzle-orm";
@@ -18,11 +25,13 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   expense,
   financialTransaction,
   ledgerParty,
   ledgerTransfer,
+  purchase,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -204,9 +213,11 @@ function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
 
 type TransferRow = {
   shortcode: string;
+  date: string;
   fromPartyId: LedgerPartyId;
   toPartyId: LedgerPartyId;
   cents: string;
+  notes: string | null;
   evidenceCount: number;
 };
 
@@ -218,9 +229,11 @@ async function loadTransfers(
   const result = await unwrapDb(db).execute<TransferRow>(sql`
     SELECT
       t.shortcode,
+      t.date,
       t."fromPartyId",
       t."toPartyId",
       t."amountMinor"::text AS cents,
+      t.notes,
       count(e.id)::int AS "evidenceCount"
     FROM ${ledgerTransfer} t
     LEFT JOIN ${financialTransaction} e
@@ -523,5 +536,253 @@ export async function projectContribution(
     funders,
     gaps: gaps.slice(0, gapLimit),
     gapsTruncated: gaps.length > gapLimit,
+  });
+}
+
+type ExpenseEvidenceMetaRow = {
+  expenseId: ExpenseId;
+  name: string;
+  date: string;
+  costCents: string | null;
+  purchaseShortcode: string | null;
+  purchaseLabel: string | null;
+};
+
+async function loadExpenseEvidenceMeta(
+  db: Database | DrizzleTransaction,
+  expenseIds: readonly ExpenseId[],
+): Promise<Map<ExpenseId, ExpenseEvidenceMetaRow>> {
+  if (expenseIds.length === 0) return new Map();
+  const result = await unwrapDb(db).execute<ExpenseEvidenceMetaRow>(sql`
+    SELECT
+      ${expense.id} AS "expenseId",
+      ${expense.name} AS name,
+      ${expense.date} AS date,
+      ${expense.cost}::text AS "costCents",
+      ${purchase.shortcode} AS "purchaseShortcode",
+      ${purchase.displayLabel} AS "purchaseLabel"
+    FROM ${expense}
+    LEFT JOIN ${purchase}
+      ON ${purchase.id} = ${expense.purchaseId} AND ${notDeleted(purchase)}
+    WHERE ${expense.id} = ANY(${uuidArrayParam(expenseIds)})
+      AND ${notDeleted(expense)}
+  `);
+  return new Map(result.rows.map((row) => [row.expenseId, row]));
+}
+
+async function loadFallbackParties(
+  db: Database | DrizzleTransaction,
+  partyIds: readonly LedgerPartyId[],
+): Promise<Map<LedgerPartyId, Party>> {
+  if (partyIds.length === 0) return new Map();
+  const result = await unwrapDb(db).execute<{
+    id: LedgerPartyId;
+    shortcode: string;
+    name: string;
+    kind: Party["kind"];
+  }>(sql`
+    SELECT
+      ${ledgerParty.id} AS id,
+      ${ledgerParty.shortcode} AS shortcode,
+      ${ledgerParty.name} AS name,
+      ${ledgerParty.kind} AS kind
+    FROM ${ledgerParty}
+    WHERE ${ledgerParty.id} = ANY(${uuidArrayParam(partyIds)})
+  `);
+  const out = new Map<LedgerPartyId, Party>();
+  for (const row of result.rows) {
+    out.set(row.id, {
+      id: parseShortcodeFor("ledgerParty", row.shortcode),
+      name: row.name,
+      kind: row.kind,
+    });
+  }
+  return out;
+}
+
+/**
+ * Authoritative role-scoped evidence rows for one term of a party's household
+ * contribution equation (`funded`, `consumed`, `transfers_sent`, or
+ * `transfers_received`) over `[since, asOf]`.
+ *
+ * Uses the exact same allocation and transfer loaders as
+ * {@link householdContributionLedger} so `totalCents` reconciles to the party's
+ * ledger figure to the exact cent.
+ */
+export async function householdContributionTermEvidence(
+  db: Database,
+  input: HouseholdContributionTermEvidenceInput,
+): Promise<HouseholdContributionTermEvidenceOut> {
+  const since = input.since;
+  const asOf = input.asOf ?? householdLocalDate();
+  if (since && since > asOf) {
+    throw createAppError(
+      "INVALID_INPUT",
+      "Start date must be on or before as-of date.",
+    );
+  }
+  const limit = input.limit ?? 200;
+  const offset = input.offset ?? 0;
+
+  const [partyId, directory] = await Promise.all([
+    resolveOrThrow(db, "ledgerParty", input.partyId),
+    loadPartyDirectory(db),
+  ]);
+  const party = directory.parties.get(partyId);
+  if (!party) {
+    throw createAppError(
+      "LEDGER_PARTY_NOT_FOUND",
+      `Ledger party not found: ${input.partyId}`,
+    );
+  }
+
+  if (input.term === "funded" || input.term === "consumed") {
+    const targetRole = input.term === "funded" ? "funder" : "beneficiary";
+    const scope = {
+      since,
+      asOf,
+      includeFuture: false,
+    } satisfies ExpenseAllocationScope;
+    const allocations = await loadExpenseAllocations(db, scope);
+
+    const roleRowCounts = new Map<ExpenseId, number>();
+    const matching: ExpenseAllocationRow[] = [];
+    for (const row of allocations) {
+      if (row.role !== targetRole) continue;
+      roleRowCounts.set(
+        row.expenseId,
+        (roleRowCounts.get(row.expenseId) ?? 0) + 1,
+      );
+      if (row.ledgerPartyId === partyId) {
+        matching.push(row);
+      }
+    }
+
+    const totalCents = sum(matching.map((row) => row.cents));
+    const distinctExpenseIds = [...new Set(matching.map((r) => r.expenseId))];
+    const metaByExpense = await loadExpenseEvidenceMeta(db, distinctExpenseIds);
+
+    const allRows = matching.map((row) => {
+      const meta = metaByExpense.get(row.expenseId);
+      const expenseTotalCents =
+        meta?.costCents != null ? BigInt(meta.costCents) : row.cents;
+      const isSplit =
+        row.cents !== expenseTotalCents ||
+        (roleRowCounts.get(row.expenseId) ?? 1) > 1;
+      const expenseId = parseShortcodeFor("expense", row.expenseShortcode);
+      return {
+        kind: "expense" as const,
+        expenseId,
+        expenseName: meta?.name ?? expenseId,
+        date: meta?.date ?? asOf,
+        allocatedCents: Number(row.cents),
+        allocatedAmount: money(row.cents),
+        expenseTotalCents: Number(expenseTotalCents),
+        expenseTotal: money(expenseTotalCents),
+        isSplit,
+        basis: row.basis,
+        purchaseId: meta?.purchaseShortcode
+          ? parseShortcodeFor("purchase", meta.purchaseShortcode)
+          : null,
+        purchaseLabel: meta?.purchaseLabel ?? null,
+      };
+    });
+
+    allRows.sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        Math.abs(b.allocatedCents) - Math.abs(a.allocatedCents) ||
+        a.expenseId.localeCompare(b.expenseId),
+    );
+
+    const pagedRows = allRows.slice(offset, offset + limit);
+    return householdContributionTermEvidenceOut.parse({
+      party,
+      term: input.term,
+      since: since ?? null,
+      asOf,
+      totalCents: Number(totalCents),
+      totalAmount: money(totalCents),
+      rowCount: allRows.length,
+      distinctRecordCount: distinctExpenseIds.length,
+      offset,
+      limit,
+      hasMore: offset + pagedRows.length < allRows.length,
+      rows: pagedRows,
+    });
+  }
+
+  const transfers = await loadTransfers(db, asOf, since);
+  const matchingTransfers = transfers.filter((transfer) => {
+    if (transfer.fromPartyId === transfer.toPartyId) return false;
+    return input.term === "transfers_sent"
+      ? transfer.fromPartyId === partyId
+      : transfer.toPartyId === partyId;
+  });
+
+  const missingPartyIds = [
+    ...new Set(
+      matchingTransfers.flatMap((transfer) => [
+        ...(!directory.parties.has(transfer.fromPartyId)
+          ? [transfer.fromPartyId]
+          : []),
+        ...(!directory.parties.has(transfer.toPartyId)
+          ? [transfer.toPartyId]
+          : []),
+      ]),
+    ),
+  ];
+  const fallbackParties = await loadFallbackParties(db, missingPartyIds);
+  const partyById = (id: LedgerPartyId): Party => {
+    const found = directory.parties.get(id) ?? fallbackParties.get(id);
+    if (!found) {
+      throw new Error(`Transfer references missing ledger party ${id}`);
+    }
+    return found;
+  };
+
+  const totalCents = sum(
+    matchingTransfers.map((transfer) => BigInt(transfer.cents)),
+  );
+  const allRows = matchingTransfers.map((transfer) => {
+    const cents = BigInt(transfer.cents);
+    const fromParty = partyById(transfer.fromPartyId);
+    const toParty = partyById(transfer.toPartyId);
+    const counterparty = input.term === "transfers_sent" ? toParty : fromParty;
+    return {
+      kind: "transfer" as const,
+      transferId: parseShortcodeFor("ledgerTransfer", transfer.shortcode),
+      date: transfer.date,
+      amountCents: Number(cents),
+      amount: money(cents),
+      fromParty,
+      toParty,
+      counterparty,
+      notes: transfer.notes,
+      evidenceCount: Number(transfer.evidenceCount),
+    };
+  });
+
+  allRows.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      Math.abs(b.amountCents) - Math.abs(a.amountCents) ||
+      a.transferId.localeCompare(b.transferId),
+  );
+
+  const pagedRows = allRows.slice(offset, offset + limit);
+  return householdContributionTermEvidenceOut.parse({
+    party,
+    term: input.term,
+    since: since ?? null,
+    asOf,
+    totalCents: Number(totalCents),
+    totalAmount: money(totalCents),
+    rowCount: allRows.length,
+    distinctRecordCount: allRows.length,
+    offset,
+    limit,
+    hasMore: offset + pagedRows.length < allRows.length,
+    rows: pagedRows,
   });
 }

@@ -1,17 +1,28 @@
-import { type HouseholdContributionLedgerOut } from "@cubby/schemas/household-contribution";
+import {
+  type HouseholdContributionLedgerOut,
+  type HouseholdContributionTerm,
+} from "@cubby/schemas/household-contribution";
 import type { LedgerPartyKind } from "@cubby/schemas/ledger-party";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { hashKey, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  hashKey,
+  useQuery,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { Fragment, useId, useState } from "react";
 
 import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
 import {
+  ContributionTermEvidenceTable,
+  PartyEquationBreakdown,
+} from "~/domains/finance/ui/household-contribution-evidence";
+import {
   ContributionGapsTable,
   groupContributionGaps,
 } from "~/domains/finance/ui/household-contribution-format";
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
@@ -328,156 +339,78 @@ function DivergingPartyPositions({
   );
 }
 
-/** Expandable equation breakdown for one party with direct record links. */
-function PartyEquationBreakdown({
-  row,
+const DEFAULT_EVIDENCE_LIMIT = 50;
+const EVIDENCE_PAGE_STEP = 100;
+const MAX_EVIDENCE_LIMIT = 500;
+
+/** Loads and renders role-scoped evidence for one party contribution term. */
+function ContributionTermEvidencePanel({
+  partyId,
+  term,
   since,
   asOf,
+  expectedAmountCents,
+  onClose,
 }: {
-  row: HouseholdContributionLedgerOut["parties"][number];
+  partyId: string;
+  term: HouseholdContributionTerm;
   since: string | null;
   asOf: string;
+  expectedAmountCents: number;
+  onClose: () => void;
 }) {
-  const expenseSearch = {
-    ledgerPartyId: row.party.id,
-    ...(since ? { dateFrom: since } : {}),
-    dateTo: asOf,
-    future: "false",
-    view: "table" as const,
-  };
+  const [limit, setLimit] = useState(DEFAULT_EVIDENCE_LIMIT);
+
+  const query = useQuery({
+    ...householdContribution.termEvidence.queryOptions({
+      partyId,
+      term,
+      ...(since ? { since } : {}),
+      asOf,
+      limit,
+      offset: 0,
+    }),
+    placeholderData: keepPreviousData,
+  });
+
+  if (query.isPending) {
+    return (
+      <Panel tone="default" flush className="space-y-2 p-3.5" aria-busy="true">
+        <Skeleton className="h-3.5 w-48" />
+        <Skeleton className="h-3 w-full" />
+        <Skeleton className="h-3 w-5/6" />
+        <Skeleton className="h-3 w-4/5" />
+      </Panel>
+    );
+  }
+
+  if (query.isError) {
+    return (
+      <ErrorDisplay
+        error={query.error}
+        title="contribution evidence"
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
+
+  const canLoadMore = query.data.hasMore && limit < MAX_EVIDENCE_LIMIT;
 
   return (
-    <div className="space-y-2.5 bg-well/40 px-4 py-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium text-foreground-strong">
-          How {row.party.name}&apos;s position is derived
-        </span>
-        <EntityRefLink
-          entity="ledgerParty"
-          id={row.party.id}
-          name={`Open ${row.party.name}`}
-          bare
-          className="text-xs font-medium text-link hover:underline"
-        />
-      </div>
-
-      <dl className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">Initial funding</span>
-            <Link
-              to="/finance/expenses"
-              search={expenseSearch}
-              className="text-2xs font-medium text-link hover:underline"
-            >
-              Funded expenses ›
-            </Link>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.initiallyOutlaid, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">
-              + Transfers sent
-            </span>
-            <Link
-              to="/ledger-transfers"
-              search={{ fromPartyId: row.party.id, view: "table" }}
-              className="text-2xs font-medium text-link hover:underline"
-            >
-              Sent transfers ›
-            </Link>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.transfersSent, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">
-              − Transfers received
-            </span>
-            <Link
-              to="/ledger-transfers"
-              search={{ toPartyId: row.party.id, view: "table" }}
-              className="text-2xs font-medium text-link hover:underline"
-            >
-              Received transfers ›
-            </Link>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.transfersReceived, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block font-medium text-foreground-strong">
-              = Net contribution
-            </span>
-            <span className="text-2xs text-muted-foreground">
-              Funding + sent − received
-            </span>
-          </dt>
-          <dd className="font-mono font-semibold text-foreground-strong tabular-nums">
-            {formatCurrency(row.netContribution, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block text-muted-foreground">− Consumption</span>
-            <Link
-              to="/finance/expenses"
-              search={expenseSearch}
-              className="text-2xs font-medium text-link hover:underline"
-            >
-              Consumed expenses ›
-            </Link>
-          </dt>
-          <dd className="font-mono font-medium tabular-nums">
-            {formatCurrency(row.consumed, 2, { fixedCents: true })}
-          </dd>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 rounded-control border border-border bg-sheet px-3 py-2">
-          <dt className="space-y-0.5">
-            <span className="block font-medium text-foreground-strong">
-              = Position
-            </span>
-            <span className="text-2xs text-muted-foreground">
-              Contribution − consumption
-            </span>
-          </dt>
-          <dd className="font-mono font-semibold tabular-nums">
-            {signedPositionCell(row.position)}
-          </dd>
-        </div>
-      </dl>
-
-      {row.internalMoves.count > 0 ? (
-        <p className="my-0 text-2xs text-muted-foreground">
-          Excludes {countLabel(row.internalMoves.count, "internal move")} (
-          {formatCurrency(row.internalMoves.amount, 2, { fixedCents: true })})
-          between {row.party.name}&apos;s own accounts.{" "}
-          <Link
-            to="/ledger-transfers"
-            search={{
-              fromPartyId: row.party.id,
-              toPartyId: row.party.id,
-              view: "table",
-            }}
-            className="font-medium text-link hover:underline"
-          >
-            View internal moves ›
-          </Link>
-        </p>
-      ) : null}
-    </div>
+    <ContributionTermEvidenceTable
+      evidence={query.data}
+      expectedAmountCents={expectedAmountCents}
+      onClose={onClose}
+      onLoadMore={
+        canLoadMore
+          ? () =>
+              setLimit((prev) =>
+                Math.min(MAX_EVIDENCE_LIMIT, prev + EVIDENCE_PAGE_STEP),
+              )
+          : undefined
+      }
+      isFetchingMore={query.isFetching}
+    />
   );
 }
 
@@ -904,6 +837,12 @@ function HouseholdContributionLedgerReport({
                               row={row}
                               since={data.since}
                               asOf={data.asOf}
+                              renderEvidence={(props) => (
+                                <ContributionTermEvidencePanel
+                                  key={`${props.partyId}:${props.term}`}
+                                  {...props}
+                                />
+                              )}
                             />
                           </TableCell>
                         </TableRow>

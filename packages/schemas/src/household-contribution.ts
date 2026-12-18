@@ -6,6 +6,7 @@ import {
   ledgerPartyShortcode,
   ledgerTransferShortcode,
   projectShortcode,
+  purchaseShortcode,
 } from "./identifiers";
 import { ledgerPartyKind } from "./ledger-party";
 import { money } from "./money";
@@ -118,6 +119,115 @@ export const householdContributionLedgerOut = z.object({
 });
 export type HouseholdContributionLedgerOut = z.infer<
   typeof householdContributionLedgerOut
+>;
+
+export const householdContributionTerm = z.enum([
+  "funded",
+  "consumed",
+  "transfers_sent",
+  "transfers_received",
+]);
+export type HouseholdContributionTerm = z.infer<
+  typeof householdContributionTerm
+>;
+
+export const householdContributionAllocationBasis = z.enum([
+  "recorded",
+  "derived_from_payment",
+  "derived_from_purchaser",
+  "assumed_solo_purchaser",
+  "assumed_household",
+  "unowned_account",
+  "not_yet_paid",
+  "not_charged",
+  "unknown",
+]);
+export type HouseholdContributionAllocationBasis = z.infer<
+  typeof householdContributionAllocationBasis
+>;
+
+export const householdContributionTermEvidenceInput = z
+  .object({
+    partyId: ledgerPartyShortcode,
+    term: householdContributionTerm,
+    since: plainDate.optional(),
+    asOf: plainDate.optional(),
+    limit: z.number().int().min(1).max(500).default(200),
+    offset: z.number().int().min(0).default(0),
+  })
+  .refine((value) => !value.since || !value.asOf || value.since <= value.asOf, {
+    message: "Start date must be on or before as-of date.",
+    path: ["since"],
+  });
+export type HouseholdContributionTermEvidenceInput = z.infer<
+  typeof householdContributionTermEvidenceInput
+>;
+
+export const householdContributionExpenseEvidenceRowOut = z.object({
+  kind: z.literal("expense"),
+  expenseId: expenseShortcode,
+  expenseName: z.string(),
+  date: plainDate,
+  /** Authoritative allocated integer cents for this party in this role (signed for credits). */
+  allocatedCents: z.number().int(),
+  allocatedAmount: money,
+  /** Full expense cost in integer cents (signed for credits). */
+  expenseTotalCents: z.number().int(),
+  expenseTotal: money,
+  /** True when the expense is split across multiple allocation rows or parties for this role. */
+  isSplit: z.boolean(),
+  basis: householdContributionAllocationBasis,
+  purchaseId: purchaseShortcode.nullable(),
+  purchaseLabel: z.string().nullable(),
+});
+export type HouseholdContributionExpenseEvidenceRowOut = z.infer<
+  typeof householdContributionExpenseEvidenceRowOut
+>;
+
+export const householdContributionTransferEvidenceRowOut = z.object({
+  kind: z.literal("transfer"),
+  transferId: ledgerTransferShortcode,
+  date: plainDate,
+  amountCents: z.number().int(),
+  amount: money,
+  fromParty: ledgerReportPartyOut,
+  toParty: ledgerReportPartyOut,
+  counterparty: ledgerReportPartyOut,
+  notes: z.string().nullable(),
+  evidenceCount: z.number().int().nonnegative(),
+});
+export type HouseholdContributionTransferEvidenceRowOut = z.infer<
+  typeof householdContributionTransferEvidenceRowOut
+>;
+
+export const householdContributionEvidenceRowOut = z.discriminatedUnion(
+  "kind",
+  [
+    householdContributionExpenseEvidenceRowOut,
+    householdContributionTransferEvidenceRowOut,
+  ],
+);
+export type HouseholdContributionEvidenceRowOut = z.infer<
+  typeof householdContributionEvidenceRowOut
+>;
+
+export const householdContributionTermEvidenceOut = z.object({
+  party: ledgerReportPartyOut,
+  term: householdContributionTerm,
+  since: plainDate.nullable(),
+  asOf: plainDate,
+  /** Authoritative integer-cent sum across all matching rows in [since, asOf]. */
+  totalCents: z.number().int(),
+  totalAmount: money,
+  rowCount: z.number().int().nonnegative(),
+  distinctRecordCount: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  hasMore: z.boolean(),
+  rows: z.array(householdContributionEvidenceRowOut),
+});
+export type HouseholdContributionTermEvidenceOut = z.infer<
+  typeof householdContributionTermEvidenceOut
 >;
 
 export const projectContributionInput = z.object({
