@@ -22,11 +22,11 @@ Avoid wrapping rounded cards inside rounded outer Trays. Group sections directly
 | Surface    | Light     | Dark      | Radius               | Tailwind                        | Use                                                                   |
 | ---------- | --------- | --------- | -------------------- | ------------------------------- | --------------------------------------------------------------------- |
 | **Canvas** | `#F4F3EF` | `#101110` | —                    | `bg-canvas` / `bg-background`   | Sunlit warm-white ground behind everything (`≥1.10:1` vs Sheet)       |
-| **Tray**   | `#EAE8E2` | `#161715` | 10px `rounded-tray`  | `bg-tray`                       | App sidebar & floating edge sheets only (darker than Sheet in dark)   |
-| **Sheet**  | `#FFFFFF` | `#1C1D1B` | 10px `rounded-sheet` | `bg-sheet` / `bg-card`, `Panel` | Working surface: record pages, dialogs, popovers, tables, cards       |
-| **Well**   | `#EFEEEA` | `#252624` | 6px `rounded-well`   | `bg-well` / `bg-fill-2`         | Inset inside a Sheet: entity pills, disabled inputs, tab tracks, code |
+| **Tray**   | `#EAE8E2` | `#161715` | 14px `rounded-tray`  | `bg-tray`                       | App sidebar & floating edge sheets only (darker than Sheet in dark)   |
+| **Sheet**  | `#FFFFFF` | `#1C1D1B` | 14px `rounded-sheet` | `bg-sheet` / `bg-card`, `Panel` | Working surface: record pages, dialogs, popovers, tables, cards       |
+| **Well**   | `#EFEEEA` | `#252624` | 8px `rounded-well`   | `bg-well` / `bg-fill-2`         | Inset inside a Sheet: entity pills, disabled inputs, tab tracks, code |
 
-Hairlines use warm neutrals (`border-border` / `border-hairline-strong` / `shadow-sheet` inset 1px edge) and interactive fills step through `--fill-1` (4%), `--fill-2` (6.5%), and `--fill-3` (11%) alpha ink. Controls use `rounded-control` (6px), chips use `rounded-chip` (4px), and cards/sheets/overlays use `rounded-sheet` (10px).
+Hairlines use warm neutrals (`border-border` / `border-hairline-strong` / `shadow-sheet` inset 1px edge) and interactive fills step through `--fill-1` (4%), `--fill-2` (6.5%), and `--fill-3` (11%) alpha ink. Controls use `rounded-control` (8px, inner 6px), chips use `rounded-chip` (4px), segmented controls use `rounded-full` pills, and cards/sheets/overlays use `rounded-sheet` (14px).
 
 ### Colour grammar
 
@@ -34,7 +34,8 @@ Each role has one job and domain hues stay ≥15° OKLCH apart from state hues:
 
 - **Domain = Place.** Plan (vivid violet `domain-plan`), Cook (tangerine `domain-cook`), Pantry/Inventory (cerulean `domain-pantry`), Garden (bright emerald `domain-garden`), House (warm saffron `domain-house`), Purchases (flamingo rose `domain-purchases`), Finance (cobalt blue `domain-finance`). Never encodes condition.
 - **Condition = State.** Positive (emerald `positive`), Warning (gold `warning` / `warning-ink`), Destructive (crimson `destructive`), Running (azure `running` / `info`). Always a glyph plus a label (`StateBadge`), never colour alone.
-- **Attention = Citron.** `bg-signal text-signal-ink` (`#DDF542` light, `#D9F24A` dark, always with dark ink or visible hairline border — never an inkless shape) marks Needs You badges and live counts only.
+- **Attention = Persimmon.** `bg-signal text-signal-ink` (`#CE4907` with white text in light mode, `#FF7D38` with dark ink in dark mode) marks Needs You badges and live counts only.
+- **Data-ink series.** `series-1` through `series-6` (Cobalt, Persimmon, Orchid, Forest, Crimson, Marigold) supply Rich Orchard graphical fills (`≥3:1` non-text contrast on Sheet) for charts, waffles, solid domain tiles, and avatar orbs while text labels stay in crisp ink (`≥4.5:1`).
 - **Urgency = Persimmon.** `text-urgency` / `bg-urgency-surface` (`#C73E08` / `#FF7640`) marks low-stock countdowns, overdue tasks/cells (`inset 2px` shadow, never shifting cell text), and the telemetry "now" line.
 - **Primary action.** Use one filled primary action per view (`bg-primary text-primary-foreground hover:bg-primary-hover`). Cubby uses crisp white on vivid emerald `#0D7D45` in light mode and `#0A140E` on `#34D38B` in dark mode. Links use `text-link`. The current navigation row uses the primary fill, and inactive icons keep their domain colors.
 - **Unconfirmed proposals.** Quiet `1px` tinted border and fill (`border-proposal-border bg-proposal-surface`) with a plain `"Suggested"` label — no rainbow conic borders, no decorative `✦` sparkles.
@@ -114,7 +115,7 @@ Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two r
 ### Don't
 
 - **Don't** use `dark:` variants, hardcoded palette or hex colour classes, or inline `rgba` shadows. Bind semantic tokens instead.
-- **Don't** spend citron on anything except attention, or the iridescent hairline on anything except an unconfirmed proposal.
+- **Don't** spend persimmon signal on anything except attention, or the iridescent hairline on anything except an unconfirmed proposal.
 - **Don't** add decorative cards, invented metrics, placeholder illustrations or per-screen chart SVGs. Tiny time series use shared data-ink primitives.
 - **Don't** pull visual skins from shadcn/ReUI registries, or bring back the retired pre-Sunroom token aliases and 12px/22px cramped defaults.
 

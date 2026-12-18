@@ -447,17 +447,25 @@ function IconTileSpecimen() {
   return (
     <div className="space-y-3">
       <Demo label="Sizes">
-        {(["sm", "md", "lg"] as const).map((size) => (
+        {(["xs", "sm", "md", "lg"] as const).map((size) => (
           <IconTile key={size} size={size}>
             <ItemIcon />
           </IconTile>
         ))}
       </Demo>
-      <Demo label="DomainDot and MonogramTile">
+      <Demo label="Solid Rich Orchard domain tiles">
+        {ICON_TILE_DOMAINS.map((domain) => (
+          <IconTile key={domain} size="sm" domain={domain} variant="solid">
+            <ItemIcon />
+          </IconTile>
+        ))}
+      </Demo>
+      <Demo label="DomainDot and MonogramTile (tinted + solid)">
         {ICON_TILE_DOMAINS.map((domain) => (
           <span key={domain} className="inline-flex items-center gap-1.5">
             <DomainDot domain={domain} />
             <MonogramTile label={domain} domain={domain} />
+            <MonogramTile label={domain} domain={domain} variant="solid" />
           </span>
         ))}
       </Demo>

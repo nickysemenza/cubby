@@ -7,7 +7,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Orchard asset roles emitted to Apple Assets.xcassets.
 // AccentColor is the primary CTA fill (`interaction`); Interaction is the shared
-// selection/link color (`link`); Signal is citron attention (`signal`).
+// selection/link color (`link`); Signal is persimmon attention (`signal`).
 const assetRoles = {
   AccentColor: "interaction",
   Interaction: "link",
@@ -68,6 +68,12 @@ const assetRoles = {
   Category6: "category-6",
   Category7: "category-7",
   Category8: "category-8",
+  Series1: "series-1",
+  Series2: "series-2",
+  Series3: "series-3",
+  Series4: "series-4",
+  Series5: "series-5",
+  Series6: "series-6",
   WorkNeedsInk: "work-needs-ink",
   WorkRunning: "work-running",
   WorkDone: "work-done",
@@ -155,7 +161,7 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   },
   {
     id: "attention",
-    label: "Attention = Citron",
+    label: "Attention = Persimmon",
     rule: "Needs You badges and live counts only.",
     roles: ["signal", "signal-ink"],
   },
@@ -202,7 +208,7 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
   {
     id: "categories",
     label: "Categories",
-    rule: "Chart series and category tints, in order.",
+    rule: "Text-safe category inks and tints (4.5:1 AA).",
     roles: [
       "category-1",
       "category-2",
@@ -212,6 +218,19 @@ const TOKEN_COLOR_GROUPS: readonly TokenColorGroupDef[] = [
       "category-6",
       "category-7",
       "category-8",
+    ],
+  },
+  {
+    id: "series",
+    label: "Data-ink series",
+    rule: "Rich Orchard graphical fills for bars, donuts, waffles, and dots (3:1 non-text AA).",
+    roles: [
+      "series-1",
+      "series-2",
+      "series-3",
+      "series-4",
+      "series-5",
+      "series-6",
     ],
   },
 ];
@@ -348,8 +367,8 @@ export function renderBrandCss(
         : declaration;
     }),
     ...heatDeclarations(heat.light),
-    "  --brand-radius-inner-control: 4px;",
-    "  --brand-radius-inner-chip: 2px;",
+    "  --brand-radius-inner-control: 6px;",
+    "  --brand-radius-inner-chip: 3px;",
     "  --brand-elevation-sheet: inset 0 0 0 1px\n    color-mix(in srgb, var(--brand-foreground) 7%, transparent);",
     "  --brand-elevation-popover:\n    0 12px 36px rgb(20 18 14 / 0.14), 0 2px 8px rgb(20 18 14 / 0.06);",
     "}",
@@ -391,6 +410,11 @@ export function renderBrandCss(
       { length: 8 },
       (_, index) =>
         `  --category-${index + 1}: var(--brand-category-${index + 1});`,
+    ),
+    ...Array.from(
+      { length: 6 },
+      (_, index) =>
+        `  --series-${index + 1}: var(--brand-series-${index + 1});`,
     ),
     "  --brand-fill-1: color-mix(in srgb, var(--brand-foreground) 4%, transparent);",
     "  --brand-fill-2: color-mix(in srgb, var(--brand-foreground) 6.5%, transparent);",
@@ -542,6 +566,7 @@ export function renderMetricsSwift(
         ([, role]) =>
           !role.startsWith("action-") &&
           !role.startsWith("domain-") &&
+          !role.startsWith("series-") &&
           !role.startsWith("work-") &&
           role !== "link" &&
           role !== "link-surface" &&
@@ -721,6 +746,13 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
     ["category-6", "surface", 4.5],
     ["category-7", "surface", 4.5],
     ["category-8", "surface", 4.5],
+    // Rich Orchard graphic series fills (WCAG 2.2 AA 1.4.11 non-text contrast).
+    ["series-1", "surface", 3.0],
+    ["series-2", "surface", 3.0],
+    ["series-3", "surface", 3.0],
+    ["series-4", "surface", 3.0],
+    ["series-5", "surface", 3.0],
+    ["series-6", "surface", 3.0],
   ];
   for (const [fg, bg, minimum] of pairs) {
     const fgRole = colors[fg];

@@ -325,13 +325,13 @@
   --ingredient-name: var(--brand-foreground);
   --ingredient-modifier: var(--brand-graphite-secondary);
 
-  /* Chart series & sequential ramp */
-  --chart-1: var(--category-1);
-  --chart-2: var(--category-2);
-  --chart-3: var(--category-3);
-  --chart-4: var(--category-4);
-  --chart-5: var(--category-5);
-  --chart-6: var(--category-6);
+  /* Chart series (Rich Orchard 3:1 graphic fills) & sequential ramp */
+  --chart-1: var(--series-1);
+  --chart-2: var(--series-2);
+  --chart-3: var(--series-3);
+  --chart-4: var(--series-4);
+  --chart-5: var(--series-5);
+  --chart-6: var(--series-6);
   --chart-7: var(--category-7);
   --chart-8: var(--category-8);
   --chart-seq-1: color-mix(in oklab, var(--chart-1) 14%, var(--card));
@@ -582,6 +582,13 @@
   --color-category-7: var(--category-7);
   --color-category-8: var(--category-8);
 
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+
   --color-phase-structure: var(--phase-structure);
   --color-phase-mep: var(--phase-mep);
   --color-phase-surfaces: var(--phase-surfaces);
@@ -621,7 +628,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* Concentric Radius Ladder (3 steps: 4px chip, 6px control/well, 10px card/sheet/tray) */
+  /* Concentric Radius Ladder (4px chip, 8px control/well, 14px card/sheet/tray, 999px pill) */
   --radius-inner-chip: var(--brand-radius-inner-chip);
   --radius-inner-control: var(--brand-radius-inner-control);
   --radius-chip: var(--brand-radius-chip);

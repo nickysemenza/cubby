@@ -2,11 +2,11 @@
 import SwiftUI
 
 package enum CubbyMetrics {
-    static let radiusTray: CGFloat = 10
-    static let radiusSheet: CGFloat = 10
-    static let radiusWell: CGFloat = 6
-    static let radiusControl: CGFloat = 6
-    static let radiusPanel: CGFloat = 10
+    static let radiusTray: CGFloat = 14
+    static let radiusSheet: CGFloat = 14
+    static let radiusWell: CGFloat = 8
+    static let radiusControl: CGFloat = 8
+    static let radiusPanel: CGFloat = 14
     static let radiusChip: CGFloat = 4
     static let radiusPill: CGFloat = 999
     static let space1: CGFloat = 4
@@ -176,7 +176,7 @@ package enum CubbyMetrics {
         ),
         ColorGroupDescriptor(
             id: "attention",
-            label: "Attention = Citron",
+            label: "Attention = Persimmon",
             rule: "Needs You badges and live counts only.",
             roles: [
                 ColorRoleDescriptor(id: "signal", assetName: "Signal"),
@@ -228,7 +228,7 @@ package enum CubbyMetrics {
         ColorGroupDescriptor(
             id: "categories",
             label: "Categories",
-            rule: "Chart series and category tints, in order.",
+            rule: "Text-safe category inks and tints (4.5:1 AA).",
             roles: [
                 ColorRoleDescriptor(id: "category-1", assetName: "Category1"),
                 ColorRoleDescriptor(id: "category-2", assetName: "Category2"),
@@ -238,6 +238,19 @@ package enum CubbyMetrics {
                 ColorRoleDescriptor(id: "category-6", assetName: "Category6"),
                 ColorRoleDescriptor(id: "category-7", assetName: "Category7"),
                 ColorRoleDescriptor(id: "category-8", assetName: "Category8"),
+            ]
+        ),
+        ColorGroupDescriptor(
+            id: "series",
+            label: "Data-ink series",
+            rule: "Rich Orchard graphical fills for bars, donuts, waffles, and dots (3:1 non-text AA).",
+            roles: [
+                ColorRoleDescriptor(id: "series-1", assetName: "Series1"),
+                ColorRoleDescriptor(id: "series-2", assetName: "Series2"),
+                ColorRoleDescriptor(id: "series-3", assetName: "Series3"),
+                ColorRoleDescriptor(id: "series-4", assetName: "Series4"),
+                ColorRoleDescriptor(id: "series-5", assetName: "Series5"),
+                ColorRoleDescriptor(id: "series-6", assetName: "Series6"),
             ]
         ),
     ]

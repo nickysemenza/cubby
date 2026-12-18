@@ -172,6 +172,18 @@ const CONTRAST_PAIRS: readonly ContrastPair[] = [
   },
   { label: "Input border on sheet", fg: "input-border", bg: "surface", min: 3 },
   {
+    label: "Data-ink series 2 (Persimmon) on sheet",
+    fg: "series-2",
+    bg: "surface",
+    min: 3,
+  },
+  {
+    label: "Data-ink series 6 (Marigold) on sheet",
+    fg: "series-6",
+    bg: "surface",
+    min: 3,
+  },
+  {
     label: "Proposal border on sheet",
     fg: "proposal-border",
     bg: "surface",
