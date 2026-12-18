@@ -5,6 +5,7 @@ import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/rep
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
 import {
   BROWSER_REVIEW_HOLD,
+  CANCELLED_ORDER_WITHOUT_PURCHASE,
   reconcilePurchaseOrder,
   type OrderReconcileGap,
   type OrderRelatedPaymentOutcome,
@@ -124,6 +125,34 @@ function outcomesFromResult(
       };
       break;
     case "noop":
+      if (result.reason === CANCELLED_ORDER_WITHOUT_PURCHASE) {
+        const orderId = order.extraction.candidate?.orderId?.trim() || null;
+        primary = {
+          scope,
+          observationId: order.id,
+          purchaseId: null,
+          status: "waiting",
+          gaps: [
+            {
+              kind: "evidence",
+              input: orderId
+                ? `Waiting for the Purchase for order ${orderId} before applying cancellation.`
+                : "Waiting for the order's Purchase before applying cancellation.",
+              actor: "system",
+              workClass: "evidence_wait",
+              holdKind: null,
+              cause: "purchaseEvent.order.cancelled_order_without_purchase",
+              roster: "missing_evidence",
+              since: new Date().toISOString(),
+              until: null,
+              actions: [],
+              inputHash: null,
+            },
+          ],
+          result,
+        };
+        break;
+      }
       primary = {
         scope,
         observationId: order.id,
@@ -191,7 +220,8 @@ export async function settleOrderEvidence(
         ENRICHABLE_RESULTS.has(reconciled.kind) &&
         !(
           reconciled.kind === "noop" &&
-          reconciled.reason === BROWSER_REVIEW_HOLD
+          (reconciled.reason === BROWSER_REVIEW_HOLD ||
+            reconciled.reason === CANCELLED_ORDER_WITHOUT_PURCHASE)
         )
       )
         await requestOrderLineEnrichment(tx, {

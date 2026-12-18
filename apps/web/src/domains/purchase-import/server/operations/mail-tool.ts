@@ -98,6 +98,7 @@ import {
   storedMailOutcome,
   writeMailOutcomeReceipt,
 } from "~/domains/purchase-money/server/repo/mail-outcome";
+import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { lockOrderLinkTargets } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import {
@@ -105,7 +106,9 @@ import {
   previewBankPaymentNotice,
   publishBankPaymentNotice,
 } from "~/domains/purchase-money/server/repo/payment-notice";
+import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
+import { senderProofVendor } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   insertOperation,
@@ -155,6 +158,7 @@ import { memoryCheckpoint } from "~/server/observability/isolate-activity";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
+import { evaluateWholeOrderCancellationMailProof } from "../policy/mail-cancellation-proof";
 import { loadMailAttachmentOriginal } from "../repo/gmail/attachment-original";
 import {
   productionOrderMailAttachmentStorage,
@@ -2363,77 +2367,18 @@ export async function resolveMail(
             actorUserId: actor.userId,
           });
       }
-      if (disposition.shipments?.length) {
-        const message = await mailboxRow(tdb, mail);
-        if (!message)
-          throw createAppError(
-            "EMAIL_NOT_FOUND",
-            "The reviewed Email no longer exists.",
-          );
-        for (const packet of disposition.shipments) {
-          const recorded = await recordShipmentEvidence(
-            tdb,
-            {
-              source: {
-                kind: "email",
-                emailId: parseShortcodeFor("email", message.shortcode),
-                checksum: input.checksum,
-              },
-              purchaseId: packet.purchaseId,
-              shipments: packet.shipments,
-            },
-            actor,
-            discovery ? "discovery" : undefined,
-          );
-          assertShipmentsRecorded(Boolean(rule), packet.shipments, recorded);
-        }
-      } else if (disposition.event === "delivered" && targets.length === 1) {
-        const [onlyTarget] = targets;
-        if (onlyTarget)
-          await convergeResolvedDelivery(tdb, {
-            mail,
-            purchaseId: onlyTarget.id,
-            actor,
-            discovery,
-          });
-      }
-      if (disposition.event === "refunded") {
-        const message = await mailboxRow(tdb, mail);
-        if (!message)
-          throw createAppError(
-            "EMAIL_NOT_FOUND",
-            "The reviewed Email no longer exists.",
-          );
-        // The reviewed refund set explains every refunded Purchase this
-        // Email/checksum links, including links from earlier resolutions.
-        const refunded = await getDb(tdb)
-          .selectDistinct({ purchaseId: emailPurchaseDecision.purchaseId })
-          .from(emailPurchaseDecision)
-          .innerJoin(
-            orderMailEvent,
-            eq(orderMailEvent.id, emailPurchaseDecision.eventId),
-          )
-          .where(
-            and(
-              eq(orderMailEvent.orderMailId, mail.id),
-              eq(orderMailEvent.event, "refunded"),
-              isNull(orderMailEvent.supersededAt),
-              eq(emailPurchaseDecision.decision, "linked"),
-              eq(emailPurchaseDecision.active, true),
-              eq(emailPurchaseDecision.evidenceChecksum, input.checksum),
-            ),
-          );
-        await reconcileMailRefundReview(
-          tdb,
-          {
-            emailId: parseEntityId("email", message.id),
-            checksum: input.checksum,
-            purchaseIds: refunded.map((row) => row.purchaseId),
-            review: disposition.settlement,
-          },
-          actor,
-        );
-      }
+      await applyLinkedMailEffects(tdb, {
+        mail,
+        targets,
+        proofs,
+        disposition,
+        checksum: input.checksum,
+        importRunId,
+        receiptRunId: receiptMetadata.receiptRunId ?? null,
+        rule: Boolean(rule),
+        discovery,
+        actor,
+      });
       await settleMail(
         tdb,
         {
@@ -3014,6 +2959,119 @@ export async function searchMail(
   }
 }
 
+async function applyLinkedMailEffects(
+  tdb: Database,
+  input: {
+    mail: RetainedMail;
+    targets: Awaited<ReturnType<typeof lockOrderLinkTargets>>;
+    proofs: Map<string, Awaited<ReturnType<typeof readPurchaserProof>>>;
+    disposition: Extract<MailResolveInput["disposition"], { kind: "linked" }>;
+    checksum: string;
+    importRunId: RunId | null;
+    receiptRunId: RunId | null;
+    rule: boolean;
+    discovery?: boolean;
+    actor: ActorContext;
+  },
+) {
+  const {
+    mail,
+    targets,
+    proofs,
+    disposition,
+    checksum,
+    importRunId,
+    receiptRunId,
+    rule,
+    discovery,
+    actor,
+  } = input;
+  if (disposition.shipments?.length) {
+    const message = await mailboxRow(tdb, mail);
+    if (!message)
+      throw createAppError(
+        "EMAIL_NOT_FOUND",
+        "The reviewed Email no longer exists.",
+      );
+    for (const packet of disposition.shipments) {
+      const recorded = await recordShipmentEvidence(
+        tdb,
+        {
+          source: {
+            kind: "email",
+            emailId: parseShortcodeFor("email", message.shortcode),
+            checksum,
+          },
+          purchaseId: packet.purchaseId,
+          shipments: packet.shipments,
+        },
+        actor,
+        discovery ? "discovery" : undefined,
+      );
+      assertShipmentsRecorded(rule, packet.shipments, recorded);
+    }
+  } else if (disposition.event === "delivered" && targets.length === 1) {
+    const [onlyTarget] = targets;
+    if (onlyTarget)
+      await convergeResolvedDelivery(tdb, {
+        mail,
+        purchaseId: onlyTarget.id,
+        actor,
+        discovery,
+      });
+  }
+  if (disposition.event === "cancelled") {
+    await convergeResolvedCancellation(tdb, {
+      mail,
+      targets,
+      proofs,
+      checksum,
+      runId: importRunId ?? receiptRunId,
+      actor,
+    });
+  }
+  if (disposition.event === "refunded") {
+    const message = await mailboxRow(tdb, mail);
+    if (!message)
+      throw createAppError(
+        "EMAIL_NOT_FOUND",
+        "The reviewed Email no longer exists.",
+      );
+    const emailPurchaseDecision = emailLinkDecisionsReadForOrderMail(
+      sql`${mail.id}::uuid`,
+    );
+    // The reviewed refund set explains every refunded Purchase this
+    // Email/checksum links, including links from earlier resolutions.
+    const refunded = await getDb(tdb)
+      .selectDistinct({ purchaseId: emailPurchaseDecision.purchaseId })
+      .from(emailPurchaseDecision)
+      .innerJoin(
+        orderMailEvent,
+        eq(orderMailEvent.id, emailPurchaseDecision.eventId),
+      )
+      .where(
+        and(
+          eq(orderMailEvent.orderMailId, mail.id),
+          eq(orderMailEvent.event, "refunded"),
+          isNull(orderMailEvent.supersededAt),
+          eq(emailPurchaseDecision.decision, "linked"),
+          eq(emailPurchaseDecision.active, true),
+          eq(emailPurchaseDecision.evidenceChecksum, checksum),
+        ),
+      );
+    await reconcileMailRefundReview(
+      tdb,
+      {
+        emailId: parseEntityId("email", message.id),
+        checksum,
+        purchaseIds: refunded.map((row) => row.purchaseId),
+        review: disposition.settlement,
+      },
+      actor,
+    );
+  }
+}
+
 /**
  * Records a just-resolved `delivered` Email on the one open Shipment of its
  * Purchase; a Shipment that arrives later converges through
@@ -3036,4 +3094,161 @@ async function convergeResolvedDelivery(
     actor: input.actor,
     discovery: input.discovery,
   });
+}
+
+/**
+ * Routes a linked cancellation Email that establishes proved whole-order
+ * cancellation (single Purchase, exact unambiguous order ID, sender-proven
+ * Vendor, proven purchaser, whole-order scope, bound by checksum) through a
+ * checksum-bound `sourceEvent: "cancelled"` observation into
+ * `reconcilePurchaseOrder` (`handleOrderCancellation`).
+ *
+ * Partial or unproved cancellation Emails keep their link without writing
+ * whole-order cancellation accounting; partial cancellations record their
+ * scope on `OrderMailEvent.payload` so integrity checks do not flag them.
+ */
+const MAX_CANCELLATION_PROOF_BODY_PAGES = 24;
+
+function readCompleteMailForCancellationProof(
+  content: RetainedMail["content"],
+): { text: string; links: string[]; truncated: boolean } {
+  const chunks: string[] = [];
+  const links = new Set<string>();
+  let preheader: string | null = null;
+  let byteOffset: number | undefined;
+  let truncated = false;
+  for (
+    let pageIndex = 0;
+    pageIndex < MAX_CANCELLATION_PROOF_BODY_PAGES;
+    pageIndex++
+  ) {
+    const page = mailReadContent(
+      content,
+      byteOffset === undefined ? {} : { byteOffset },
+    );
+    if (pageIndex === 0 && page.preheader) preheader = page.preheader;
+    if (page.bodyText) chunks.push(page.bodyText);
+    for (const link of page.links) links.add(link.href);
+    if (page.nextByteOffset === null) {
+      // On the final page, `truncated: true` means HTML compaction itself
+      // dropped content before paging; fail closed rather than proving on partial text.
+      if (page.truncated) truncated = true;
+      break;
+    }
+    if (pageIndex === MAX_CANCELLATION_PROOF_BODY_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    byteOffset = page.nextByteOffset;
+  }
+  // Concatenate bodyText pages without inserting separators so a 120KB page
+  // boundary cannot split an order identifier across a newline.
+  const body = chunks.join("");
+  const text = [preheader, body].filter(Boolean).join("\n");
+  return { text, links: [...links], truncated };
+}
+
+async function convergeResolvedCancellation(
+  tdb: Database,
+  input: {
+    mail: RetainedMail;
+    targets: Awaited<ReturnType<typeof lockOrderLinkTargets>>;
+    proofs: Map<string, Awaited<ReturnType<typeof readPurchaserProof>>>;
+    checksum: string;
+    runId: RunId | null;
+    actor: ActorContext;
+  },
+) {
+  const { mail, targets, proofs, checksum, runId, actor } = input;
+  const [onlyTarget] = targets;
+  if (!onlyTarget) return;
+  const fullContent = readCompleteMailForCancellationProof(mail.content);
+  const keys = extractMailKeys({
+    subject: mail.subject,
+    text: fullContent.text,
+    links: fullContent.links,
+  });
+  const senderProof = await senderProofVendor(tdb, mail.sender);
+  const purchaserProof = proofs.get(onlyTarget.id);
+  const provenPurchaserPartyId =
+    purchaserProof && "partyId" in purchaserProof
+      ? purchaserProof.partyId
+      : null;
+  const evaluation = evaluateWholeOrderCancellationMailProof({
+    targetCount: targets.length,
+    targetOrderId: onlyTarget.orderId,
+    targetVendorId: onlyTarget.vendorId,
+    targetAccountPartyId: onlyTarget.accountPartyId,
+    orderKeys: keys.orderKeys,
+    provenVendorId: senderProof?.vendor.id ?? null,
+    provenPurchaserPartyId,
+    subject: mail.subject,
+    text: fullContent.text,
+    truncated: fullContent.truncated,
+  });
+  if (!evaluation.proved) {
+    if (evaluation.scope === "partial") {
+      const sourceKeys = await Promise.all(
+        targets.map((target) =>
+          sha256Hex(
+            JSON.stringify({
+              purchaseId: target.id,
+              event: "cancelled",
+              checksum: mail.rawChecksum,
+            }),
+          ),
+        ),
+      );
+      await getDb(tdb)
+        .update(orderMailEvent)
+        .set({
+          payload: sql`coalesce(${orderMailEvent.payload}, '{}'::jsonb) || ${JSON.stringify({ cancellationScope: "partial" })}::jsonb`,
+        })
+        .where(
+          and(
+            eq(orderMailEvent.orderMailId, mail.id),
+            inArray(orderMailEvent.sourceKey, sourceKeys),
+          ),
+        );
+    }
+    return;
+  }
+  const [observation] = await appendOrderEvidence(tdb, [
+    {
+      emailId: mail.emailId,
+      orderKey: onlyTarget.orderId!,
+      input: {
+        ledgerPartyId: evaluation.purchaserPartyId,
+        vendorId: onlyTarget.vendorId,
+        vendorAccountId: null,
+        runId,
+        source: {
+          kind: "mail_message",
+          externalKey: `gmail:${mail.mailboxId}:${mail.messageId}`,
+          checksum,
+        },
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: onlyTarget.orderId!,
+            orderedAt: null,
+            merchant: senderProof?.vendor.name ?? null,
+            currency: "USD",
+            printedGrandTotal: null,
+            lines: [],
+            payments: [],
+            sourceEvent: "cancelled",
+          },
+        },
+        primaryDocumentImageId: null,
+        screenshotImageId: null,
+      },
+    },
+  ]);
+  if (!observation) return;
+  await reconcilePurchaseOrder(
+    tdb,
+    { kind: "order", observationId: observation.id },
+    { actor },
+  );
 }

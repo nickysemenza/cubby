@@ -1259,7 +1259,13 @@ export const commitPurchaseImportOut = z.object({
   items: z.array(
     z.object({
       stableOrderId: stableImportItemId,
-      outcome: z.enum(["created", "updated", "replayed", "conflict"]),
+      outcome: z.enum([
+        "created",
+        "updated",
+        "replayed",
+        "waiting",
+        "conflict",
+      ]),
       purchaseId: purchaseShortcode.nullable(),
       findingCount: z.number().int().nonnegative(),
     }),

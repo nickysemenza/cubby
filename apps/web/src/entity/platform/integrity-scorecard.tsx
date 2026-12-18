@@ -103,6 +103,17 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
         label: "Finance triage",
       },
     },
+    unappliedOrderCancellation: {
+      group: "invariant",
+      title: "Unapplied order cancellations",
+      description:
+        "Active purchases sitting beside current whole-order cancellation evidence.",
+      remediation: {
+        kind: "route",
+        to: "/finance/triage",
+        label: "Finance triage",
+      },
+    },
     invalidFinancialJson: {
       group: "invariant",
       title: "Invalid financial JSON",
@@ -279,6 +290,7 @@ const DISPLAY_ORDER: readonly ProblemKey[] = [
   "referentialLivenessViolations",
   "duplicateSettledMoney",
   "cancellationConservationViolations",
+  "unappliedOrderCancellation",
   "invalidFinancialJson",
   "incompleteTransactionImports",
   "dependencyCycles",
