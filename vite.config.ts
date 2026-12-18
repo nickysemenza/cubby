@@ -393,7 +393,18 @@ export default defineConfig({
           "CUBBY_TASK=1 pnpm knip:all",
         ],
         dependsOn: web,
-        cache: { input: source, env: runtime, output: [] },
+        cache: {
+          input: [
+            ...source,
+            ".gitignore",
+            ".nvmrc",
+            ".claude/workflows/**",
+            "apps/chrome/{native-host,tests}/**",
+            "apps/chrome/playwright.config.ts",
+          ],
+          env: runtime,
+          output: [],
+        },
       },
       // Vite restores archived files but leaves obsolete chunks in place.
       "clean-worker": { command: "rm -rf " + worker.join(" "), cache: false },
