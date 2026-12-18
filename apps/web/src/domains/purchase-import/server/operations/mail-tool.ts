@@ -2618,7 +2618,9 @@ export async function resolveMail(
         prepareMs: prepared - started,
         ...times,
         writeMs,
-        releaseMs: released - callbackEnd,
+        // Both write and commit are included in lockHoldMs. A joined lock
+        // belongs to the outer transaction, whose commit is still pending.
+        ...(times.joined ? {} : { commitMs: released - callbackEnd }),
         disposalMs: associationsStart - released,
         associationsMs: finished - associationsStart,
         elapsedMs: finished - started,

@@ -54,7 +54,7 @@ const writers = {
 // the full disposition union costs a model turn and includes member-only paths.
 const mailResolution = [
   "Write the current Email outcome with mcp__cubby__purchase_import, action mail_resolve. Its input is {mailboxId, messageId, checksum, disposition}. Copy the IDs and checksum from the claim. Cubby supplies _runExecution.",
-  "For a link, choose purchaseIds only from known.linkablePurchaseIds on this claim. An empty list means no proven target. A sibling Email cannot authorize a link. Omit shipments without printed tracking or a proven open Shipment.",
+  "When present, known.linkablePurchaseIds limits link candidates for this claim. An empty list means no proven target. Check ownership and prior dismissals before linking. A sibling Email cannot authorize a link. Omit shipments without printed tracking or a proven open Shipment.",
   "When the available evidence cannot resolve the Email, use disposition {kind:'unresolved', category, reason}. Name the specific gap. Categories: " +
     mailImportGapCategory
       .extract(["missing_evidence", "invalid_extraction", "identity_ambiguity"])

@@ -379,7 +379,7 @@ async function reconcileSettledRunOnce(
         {
           scopeMs: loaded - started,
           preflightMs: requested - loaded,
-          lockMs: lockedAt - requested,
+          lockAndEligibilityMs: lockedAt - requested,
           outcomesMs: readAt - lockedAt,
           completeMs: completedAt - readAt,
           releaseMs: finished - completedAt,

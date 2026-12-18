@@ -705,7 +705,7 @@ describe("purchase import run admission", () => {
     expect(sample?.[2]).toBe(subject.id);
     expect(sample?.[1]).toMatchObject({
       scopeMs: expect.any(Number),
-      lockMs: expect.any(Number),
+      lockAndEligibilityMs: expect.any(Number),
       outcomesMs: expect.any(Number),
       completeMs: expect.any(Number),
       elapsedMs: expect.any(Number),
