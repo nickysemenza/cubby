@@ -1041,3 +1041,53 @@ test("order card spacing distinguishes layout cells from inline number fragments
     "SYN-1012",
   ]);
 });
+
+test("order cards respect block labels and diagnose unpaired numbers without exposing them", async ({
+  page,
+}) => {
+  const link = (id: string, extra = "") =>
+    `<a href="https://orders.store.example/ord/show?orderId=${id}${extra}">Details</a>`;
+  await page.route("https://www.store.example/orders", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+      <article><span>Total $12.34</span><span style="display:block">Order number: SYN-<b>1014</b></span>${link("SYN-1014")}</article>
+      <article><span style="display:inline-block">Total $12.34</span><span>Order number: SYN-1015</span>${link("SYN-1015")}</article>
+      <article><span>Total $12.34</span><span>Order number: SYN-1016</span>${link("SYN-1016")}</article>
+      <article>SYN-1017 ${link("SYN-1017")}</article>
+      <article>${link("SYN-1018", "&amp;purchaseOrderId=SYN-1019")}</article>
+      <article>Order number: SYN-1016</article>
+      <article>Order number: SYN-1017</article>
+      <article>Order number: SYN-1019</article>
+      <article>Delivered #SYN-1020 ${link("SYN-1020")}</article>
+      <article>Order number: SYN-1020</article>
+      </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/orders");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(ordinary.orderRows.map((row) => row.orderId)).toEqual([
+    "SYN-1014",
+    "SYN-1015",
+  ]);
+  expect(debug.orderRows).toEqual(ordinary.orderRows);
+  expect(debug.links).toEqual(ordinary.links);
+  expect(debug.navigationDiagnostics?.unpaired).toEqual({
+    joinedLabel: 1,
+    numberWithoutLabel: 1,
+    alternateReference: 1,
+    hashOnly: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toContain("SYN-");
+});

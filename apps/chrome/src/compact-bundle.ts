@@ -130,6 +130,10 @@ type PairingStop =
   | "unsafe"
   | "action"
   | "noLabel"
+  | "joinedLabel"
+  | "numberWithoutLabel"
+  | "alternateReference"
+  | "hashOnly"
   | "multipleIds"
   | "mismatch"
   | "unselectedRow";
@@ -648,11 +652,24 @@ export function compactPageBundle(limits: {
   };
   // Adjacent cells can print a price immediately before an order label.
   // Separate the cells, keeping inline fragments within a cell together.
-  const separateCells = (previous: Element | null, parent: Element) => {
+  const separateCells = (
+    previous: Element | null,
+    parent: Element,
+    chunk: string,
+  ) => {
     if (!previous || previous === parent) return false;
     let common: Element | null = parent;
     while (common && !common.contains(previous)) common = common.parentElement;
-    return isSeparatedContainer(common);
+    if (isSeparatedContainer(common)) return true;
+    // A styled span can start a new line. Only add this boundary before
+    // a label, never inside a number where it could admit a shorter ID.
+    return (
+      previous.parentElement === parent.parentElement &&
+      /^\s*(?:order|confirmation)\b/iu.test(chunk) &&
+      [previous, parent].some((el) =>
+        /^(?:inline-)?(?:block|flex|grid)$/u.test(getComputedStyle(el).display),
+      )
+    );
   };
   const walkText = (
     root: Element,
@@ -672,7 +689,8 @@ export function compactPageBundle(limits: {
       if (
         text &&
         (block !== lastBlock ||
-          (accept === navigationVisible && separateCells(previous, parent)) ||
+          (accept === navigationVisible &&
+            separateCells(previous, parent, chunk)) ||
           (root.matches("a") &&
             previous !== parent &&
             (isSeparatedContainer(block) ||
@@ -957,11 +975,21 @@ export function compactPageBundle(limits: {
         [...url.searchParams.values()].some(matches)
       ) {
         refs[reason]++;
+        const primary = url.searchParams.get("orderId");
         const stop = pairingStops?.get(anchor);
         if (stop && reason === "otherOrigin") {
           counts.unpaired ??= {};
           const unpaired = counts.unpaired;
-          unpaired[stop] = (unpaired[stop] ?? 0) + 1;
+          const alternate = url.searchParams.get("purchaseOrderId");
+          const reasonKey =
+            stop === "noLabel" &&
+            primary &&
+            !matches(primary) &&
+            alternate &&
+            matches(alternate)
+              ? "alternateReference"
+              : stop;
+          unpaired[reasonKey] = (unpaired[reasonKey] ?? 0) + 1;
         }
       }
     }
@@ -2923,7 +2951,20 @@ export function compactPageBundle(limits: {
             : onListPath || isDetailPath
               ? cardOrderIds(rowText, url)
               : [];
-        if (!ids.length) continue;
+        if (!ids.length) {
+          if (sibling && pairingStops) {
+            const target = url.searchParams.get("orderId");
+            if (target && rowText.includes(target)) {
+              pairingStops.set(
+                anchor,
+                /\w(?:order|confirmation)\b/iu.test(rowText)
+                  ? "joinedLabel"
+                  : "numberWithoutLabel",
+              );
+            }
+          }
+          continue;
+        }
         if (ids.length > 1) {
           if (sibling) pairingStops?.set(anchor, "multipleIds");
           ambiguous.add(row);
@@ -2934,7 +2975,7 @@ export function compactPageBundle(limits: {
           sibling &&
           (!labeled.length || url.searchParams.get("orderId") !== orderId)
         ) {
-          pairingStops?.set(anchor, labeled.length ? "mismatch" : "noLabel");
+          pairingStops?.set(anchor, labeled.length ? "mismatch" : "hashOnly");
           break;
         }
         if (sibling) pairingStops?.set(anchor, "unselectedRow");
