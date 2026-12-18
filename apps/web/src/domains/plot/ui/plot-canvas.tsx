@@ -38,11 +38,17 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import type { ExploreHighlight } from "./explore-state";
 import {
   downloadPlotCsv,
   formatPlotDelta,
   formatPlotValue,
 } from "./plot-format";
+import {
+  resolveLaneHighlight,
+  resolvePlotHighlight,
+  type PlotHighlightResolution,
+} from "./plot-highlight";
 import { PLOT_METRIC_ICONS } from "./plot-icons";
 import {
   canUseShareLayout,
@@ -69,6 +75,7 @@ import {
   buildPlotLaneOptions,
   buildPlotMainOption,
   importHorizonIndex,
+  isBarSeriesForPlot,
   lastNonEmptyLaneIndex,
   resolveNormalizedIndexBase,
   resolveSeriesStyles,
@@ -202,6 +209,8 @@ export interface PlotCanvasProps {
   relationshipContext?: PlotRelationshipContext;
   /** Invoked when the user inspects a paired point in Relationship mode. */
   onInspectPair?: (target: PlotRelationshipPairInspection) => void;
+  /** Optional linked highlight from Explore desk; emphasizes compatible marks without changing axes or totals. */
+  highlight?: ExploreHighlight | null;
 }
 
 function PlotEmptyCard({
@@ -1003,6 +1012,7 @@ function PlotCanvasBody({
   onRelationshipChange,
   relationshipContext,
   onInspectPair,
+  highlight = null,
 }: PlotCanvasProps & { periods: readonly string[] }) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
@@ -1074,6 +1084,19 @@ function PlotCanvasBody({
   const seriesById = useMemo(
     () => new Map(data.series.map((s) => [s.id, s])),
     [data.series],
+  );
+  const highlightResolution = useMemo(
+    () =>
+      resolvePlotHighlight({
+        highlight,
+        data,
+        plotted,
+        layout: effectiveLayout,
+        breakdownMode,
+        negativeKeys: negativeKeySet,
+        isBarSeries: isBarSeriesForPlot,
+      }),
+    [breakdownMode, data, effectiveLayout, highlight, negativeKeySet, plotted],
   );
 
   const { compareTotal, netTotal } = useMemo(
@@ -1333,6 +1356,7 @@ function PlotCanvasBody({
         showPivotTable={showPivotTable}
         selection={selection}
         polarity={deltaPolarity}
+        highlightResolution={highlightResolution}
         onBrush={brush}
         onSelect={interactive ? select : undefined}
       />
@@ -1419,6 +1443,7 @@ function PlotCanvasBody({
       onRelationshipChange={onRelationshipChange}
       relationshipContext={relationshipContext}
       onInspectPair={onInspectPair}
+      highlightResolution={highlightResolution}
       onClick={handleMainClick}
       onBrush={brush}
       canSelect={canSelect}
@@ -1483,6 +1508,7 @@ function PlotSingleCanvasCard({
   onRelationshipChange,
   relationshipContext,
   onInspectPair,
+  highlightResolution,
   onClick,
   onBrush,
   canSelect,
@@ -1539,6 +1565,7 @@ function PlotSingleCanvasCard({
   onRelationshipChange?: (next: PlotRelationshipState) => void;
   relationshipContext?: PlotRelationshipContext;
   onInspectPair?: (target: PlotRelationshipPairInspection) => void;
+  highlightResolution: PlotHighlightResolution;
   onClick: (event: EChartClickEvent) => void;
   onBrush?: (start: number, end: number) => void;
   canSelect: (s: PlotSeriesOut) => boolean;
@@ -1656,6 +1683,7 @@ function PlotSingleCanvasCard({
             sideBreakdown={sideBreakdown}
             importHorizonDate={importHorizonDate}
             deltaPolarity={deltaPolarity}
+            highlightResolution={highlightResolution}
             onClick={onClick}
             onBrush={onBrush}
             canSelect={canSelect}
@@ -1685,6 +1713,7 @@ function PlotMainChart({
   sideBreakdown,
   importHorizonDate,
   deltaPolarity,
+  highlightResolution,
   onClick,
   onBrush,
   canSelect,
@@ -1706,6 +1735,7 @@ function PlotMainChart({
   sideBreakdown: boolean;
   importHorizonDate?: string | null;
   deltaPolarity?: PlotDeltaPolarity;
+  highlightResolution: PlotHighlightResolution;
   onClick: (event: EChartClickEvent) => void;
   onBrush?: (start: number, end: number) => void;
   canSelect: (s: PlotSeriesOut) => boolean;
@@ -1739,23 +1769,42 @@ function PlotMainChart({
         }
       }}
     >
+      {highlightResolution.summary ? (
+        <output aria-live="polite" className="sr-only">
+          {highlightResolution.summary}
+        </output>
+      ) : null}
       {timeAxis ? (
         <ScrubRange
           periods={periods}
           selection={selection}
           label={(title ?? "Chart") + " period"}
-          valueText={bucketValueText(
-            data,
-            readout,
-            primaryTrend,
-            cursorAt < 0 ? periods.length - 1 : cursorAt,
-            locked,
-          )}
+          valueText={
+            highlightResolution.summary
+              ? `${bucketValueText(
+                  data,
+                  readout,
+                  primaryTrend,
+                  cursorAt < 0 ? periods.length - 1 : cursorAt,
+                  locked,
+                )} · ${highlightResolution.summary}`
+              : bucketValueText(
+                  data,
+                  readout,
+                  primaryTrend,
+                  cursorAt < 0 ? periods.length - 1 : cursorAt,
+                  locked,
+                )
+          }
         />
       ) : null}
       <EChart
         option={option}
         ariaLabel={title ?? "Chart"}
+        ariaDescription={highlightResolution.summary ?? undefined}
+        highlightTargets={
+          highlightResolution.hasMatch ? highlightResolution.targets : null
+        }
         interactive={interactive || timeAxis}
         onClick={interactive || timeAxis ? onClick : undefined}
         {...cursorProps}
@@ -1783,6 +1832,7 @@ function PlotMainChart({
           plotted={plotted}
           styles={styles}
           index={cursorAt}
+          highlightedSeriesIds={highlightResolution.matchedSeriesIds}
           canSelect={canSelect}
           select={select}
         >
@@ -1805,6 +1855,7 @@ function SideBreakdown({
   plotted,
   styles,
   index,
+  highlightedSeriesIds,
   canSelect,
   select,
   children,
@@ -1813,6 +1864,7 @@ function SideBreakdown({
   plotted: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   index: number;
+  highlightedSeriesIds: ReadonlySet<string>;
   canSelect: (s: PlotSeriesOut) => boolean;
   select: (s: PlotSeriesOut, i: number | null) => void;
   children: ReactNode;
@@ -1852,10 +1904,15 @@ function SideBreakdown({
                   <span className="truncate">{seriesDisplayLabel(s)}</span>
                 </span>
               );
+              const isHighlighted = highlightedSeriesIds.has(s.id);
               return (
                 <li
                   key={s.id}
-                  className="flex min-h-7 items-center justify-between gap-2 border-b border-border/60"
+                  data-highlighted={isHighlighted ? "true" : undefined}
+                  className={
+                    "flex min-h-7 items-center justify-between gap-2 border-b border-border/60" +
+                    (isHighlighted ? " -mx-1 rounded-xs bg-accent/40 px-1" : "")
+                  }
                 >
                   {canSelect(s) && value != null ? (
                     <button
@@ -1981,6 +2038,7 @@ function PlotLanesView({
   showPivotTable,
   selection,
   polarity,
+  highlightResolution,
   onBrush,
   onSelect,
 }: {
@@ -1995,6 +2053,7 @@ function PlotLanesView({
   showPivotTable: boolean;
   selection: SeriesCursor;
   polarity?: PlotDeltaPolarity;
+  highlightResolution: PlotHighlightResolution;
   onBrush?: (start: number, end: number) => void;
   onSelect?: (series: PlotSeriesOut, bucketIndex: number | null) => void;
 }) {
@@ -2017,7 +2076,8 @@ function PlotLanesView({
           ),
       )
       .join(", ") +
-    (locked ? ", locked" : "");
+    (locked ? ", locked" : "") +
+    (highlightResolution.summary ? ` · ${highlightResolution.summary}` : "");
 
   return (
     <Stack gap="sm">
@@ -2052,6 +2112,11 @@ function PlotLanesView({
         <PlotPivotTable data={data} series={plotted} styles={styles} />
       ) : (
         <div className="relative rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring">
+          {highlightResolution.summary ? (
+            <output aria-live="polite" className="sr-only">
+              {highlightResolution.summary}
+            </output>
+          ) : null}
           <ScrubRange
             periods={periods}
             selection={selection}
@@ -2073,8 +2138,23 @@ function PlotLanesView({
                   </Panel>
                 );
               }
+              const laneHighlight = resolveLaneHighlight({
+                resolution: highlightResolution,
+                series: s,
+                data,
+                isBarSeries: isBarSeriesForPlot(s),
+              });
               return (
-                <Panel tone="default" flush key={s.id} className="px-4 py-3">
+                <Panel
+                  tone="default"
+                  flush
+                  key={s.id}
+                  data-highlighted={laneHighlight.matched ? "true" : undefined}
+                  className={
+                    "px-4 py-3" +
+                    (laneHighlight.matched ? " ring-1 ring-ring/50" : "")
+                  }
+                >
                   <Row
                     justify="between"
                     align="baseline"
@@ -2102,6 +2182,10 @@ function PlotLanesView({
                     <EChart
                       option={laneOptions[idx]!}
                       ariaLabel={`${s.label} timeline lane`}
+                      ariaDescription={laneHighlight.summary ?? undefined}
+                      highlightTargets={
+                        laneHighlight.matched ? laneHighlight.targets : null
+                      }
                       interactive
                       activeBucketIndex={index < 0 ? null : index}
                       cursorLocked={locked}

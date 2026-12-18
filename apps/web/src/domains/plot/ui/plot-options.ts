@@ -90,6 +90,11 @@ function prefersBars(s: Pick<PlotSeriesOut, "metric">): boolean {
   return chart === "bar" || chart === "stacked_bar";
 }
 
+/** True when a series renders as bars rather than a line in overlay/lanes. */
+export function isBarSeriesForPlot(s: Pick<PlotSeriesOut, "metric">): boolean {
+  return prefersBars(s) && !isCumulativeMetric(s);
+}
+
 function chartGrid(opts: {
   left: number;
   right: number;
@@ -364,6 +369,16 @@ function buildSeriesEntries(
             opacity: barOpacity,
             borderRadius: [4, 4, 2, 2],
           },
+          emphasis: {
+            focus: "self",
+            itemStyle: {
+              borderColor: tokens.foregroundStrong,
+              borderWidth: 1.5,
+            },
+          },
+          blur: {
+            itemStyle: { opacity: 0.28 },
+          },
           // The partial bucket fades and outlines, like a dashed line tail.
           data: s.values.map((v, bi) => ({
             value: v,
@@ -396,6 +411,16 @@ function buildSeriesEntries(
           opacity: lineOpacity,
         },
         itemStyle: { color, opacity: dimmed ? 0.18 : softened ? 0.45 : 1 },
+        emphasis: {
+          focus: "self",
+          scale: true,
+          lineStyle: { width: softened ? 2 : 3 },
+        },
+        blur: {
+          lineStyle: { opacity: 0.22 },
+          itemStyle: { opacity: 0.22 },
+          areaStyle: { opacity: 0.03 },
+        },
         areaStyle:
           opts.areaFill || isCumulativeMetric(s)
             ? { color, opacity: dimmed ? 0.02 : softened ? 0.04 : 0.1 }
@@ -656,7 +681,8 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
         itemStyle: { borderRadius: 6 },
         label: { show: false },
         labelLine: { show: false },
-        emphasis: { scale: true, scaleSize: 4 },
+        emphasis: { focus: "self", scale: true, scaleSize: 4 },
+        blur: { itemStyle: { opacity: 0.3 } },
         data: positive,
       },
     ],
@@ -801,6 +827,15 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
       connectNulls: false,
       lineStyle: { color, width: 2, opacity: dimmed ? 0.16 : 1 },
       itemStyle: { color, opacity: dimmed ? 0.18 : 1 },
+      emphasis: {
+        focus: "self",
+        scale: true,
+        lineStyle: { width: 3 },
+      },
+      blur: {
+        lineStyle: { opacity: 0.22 },
+        itemStyle: { opacity: 0.22 },
+      },
       data: indexedValues,
     };
   });
@@ -915,6 +950,15 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
           opacity: dimmed ? 0.16 : 1,
         },
         itemStyle: { color: style.color, opacity: dimmed ? 0.18 : 1 },
+        emphasis: {
+          focus: "self",
+          scale: true,
+          lineStyle: { width: 3 },
+        },
+        blur: {
+          lineStyle: { opacity: 0.22 },
+          itemStyle: { opacity: 0.22 },
+        },
         data: s.values,
       };
     }
@@ -931,6 +975,16 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
           borderRadius: [4, 4, 4, 4],
           borderColor: tokens.card,
           borderWidth: 1.5,
+        },
+        emphasis: {
+          focus: "self",
+          itemStyle: {
+            borderColor: tokens.foregroundStrong,
+            borderWidth: 1.5,
+          },
+        },
+        blur: {
+          itemStyle: { opacity: 0.28 },
         },
         data: s.values.map((v, bi) => {
           if (isNegated) return 0;
@@ -956,6 +1010,16 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         borderRadius: [4, 4, 4, 4],
         borderColor: tokens.card,
         borderWidth: 1.5,
+      },
+      emphasis: {
+        focus: "self",
+        itemStyle: {
+          borderColor: tokens.foregroundStrong,
+          borderWidth: 1.5,
+        },
+      },
+      blur: {
+        itemStyle: { opacity: 0.28 },
       },
       ...(idx === 0 && averageLine
         ? {

@@ -88,6 +88,42 @@ echarts.use([
 
 export type EChartClickEvent = ECElementEvent;
 
+/** Declarative ECharts `dispatchAction({ type: "highlight" | "downplay" })` target. */
+export interface EChartHighlightTarget {
+  seriesId?: string;
+  seriesIndex?: number;
+  dataIndex?: number;
+  name?: string;
+}
+
+function highlightTargetsKey(
+  targets: readonly EChartHighlightTarget[] | null | undefined,
+): string {
+  if (!targets || targets.length === 0) return "";
+  return targets
+    .map(
+      (t) =>
+        `${t.seriesId ?? ""}|${t.seriesIndex ?? ""}|${t.dataIndex ?? ""}|${t.name ?? ""}`,
+    )
+    .join(";");
+}
+
+function dispatchHighlightTargets(
+  chart: EChartsType,
+  type: "highlight" | "downplay",
+  targets: readonly EChartHighlightTarget[],
+) {
+  if (chart.isDisposed() || targets.length === 0) return;
+  if (targets.length === 1) {
+    chart.dispatchAction({ type, ...targets[0] });
+    return;
+  }
+  chart.dispatchAction({
+    type,
+    batch: targets.map((t) => ({ ...t })),
+  });
+}
+
 export interface EChartKeyboardNavigation {
   /** Total selectable buckets along the primary axis. */
   bucketCount: number;
@@ -138,6 +174,12 @@ export interface EChartProps {
   activeBucketIndex?: number | null;
   /** Keep ECharts' own mouse listener from moving a locked crosshair. */
   cursorLocked?: boolean;
+  /**
+   * Programmatic linked-highlight targets driven via ECharts `dispatchAction`
+   * (`highlight` / `downplay`) without reinitializing the chart or replacing
+   * its option. Cleared when null or empty.
+   */
+  highlightTargets?: readonly EChartHighlightTarget[] | null;
   /** Optional built-in keyboard navigation for charts without an external ScrubRange. */
   keyboardNavigation?: EChartKeyboardNavigation;
   /** A series mark under the pointer, or null when it leaves the mark. */
@@ -333,6 +375,7 @@ export default function EChartClient({
   onBucketLeave,
   activeBucketIndex,
   cursorLocked = false,
+  highlightTargets,
   keyboardNavigation,
   onMarkHover,
   brushSelect = false,
@@ -357,6 +400,7 @@ export default function EChartClient({
   const previousOption = useRef<EChartsCoreOption | null>(null);
   const appliedInputsRef = useRef<AppliedStructuralInputs | null>(null);
   const appliedCursorLockedRef = useRef<boolean | null>(null);
+  const appliedHighlightRef = useRef<readonly EChartHighlightTarget[]>([]);
   const pendingResizeRef = useRef<{ width: number; height: number } | null>(
     null,
   );
@@ -366,8 +410,11 @@ export default function EChartClient({
   cursorLockedRef.current = cursorLocked;
   const activeBucketRef = useRef(activeBucketIndex);
   activeBucketRef.current = activeBucketIndex;
+  const highlightTargetsRef = useRef(highlightTargets);
+  highlightTargetsRef.current = highlightTargets;
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
+  const highlightKey = highlightTargetsKey(highlightTargets);
 
   const focusRef = useRef(onBucketFocus);
   focusRef.current = onBucketFocus;
@@ -433,6 +480,16 @@ export default function EChartClient({
     };
     const handleGlobalOut = () => {
       leaveRef.current?.();
+      if (
+        appliedHighlightRef.current.length > 0 &&
+        normalizeBucket(activeBucketRef.current) === null
+      ) {
+        dispatchHighlightTargets(
+          chart,
+          "highlight",
+          appliedHighlightRef.current,
+        );
+      }
     };
     const handleMouseOver = (params: ECElementEvent) => {
       hoverRef.current?.(params);
@@ -497,6 +554,7 @@ export default function EChartClient({
       previousOption.current = null;
       appliedInputsRef.current = null;
       appliedCursorLockedRef.current = null;
+      appliedHighlightRef.current = [];
       pendingResizeRef.current = null;
       sync.reset();
     };
@@ -582,6 +640,12 @@ export default function EChartClient({
     if (activeBucketRef.current !== undefined) {
       sync.apply(chart, normalizeBucket(activeBucketRef.current));
     }
+    appliedHighlightRef.current = [];
+    const currentHighlights = highlightTargetsRef.current ?? [];
+    if (currentHighlights.length > 0) {
+      dispatchHighlightTargets(chart, "highlight", currentHighlights);
+      appliedHighlightRef.current = currentHighlights;
+    }
     // Fade the new plot as one layer. Historical values are never tweened
     // and pointer events do not schedule a new animation.
     const previous = previousOption.current;
@@ -634,8 +698,33 @@ export default function EChartClient({
   useEffect(() => {
     if (!isActive || activeBucketIndex === undefined) return;
     const chart = instanceRef.current;
-    if (chart) sync.apply(chart, normalizeBucket(activeBucketIndex));
+    if (!chart) return;
+    const normalized = normalizeBucket(activeBucketIndex);
+    sync.apply(chart, normalized);
+    if (normalized === null && appliedHighlightRef.current.length > 0) {
+      dispatchHighlightTargets(chart, "highlight", appliedHighlightRef.current);
+    }
   }, [activeBucketIndex, isActive, hasEnteredViewport, sync]);
+
+  // Apply or clear linked-highlight targets via dispatchAction without option replacement.
+  useEffect(() => {
+    if (!isActive) return;
+    const chart = instanceRef.current;
+    if (!chart || chart.isDisposed()) return;
+    if (highlightTargetsKey(appliedHighlightRef.current) === highlightKey) {
+      return;
+    }
+    if (appliedHighlightRef.current.length > 0) {
+      dispatchHighlightTargets(chart, "downplay", appliedHighlightRef.current);
+    }
+    const nextTargets = highlightTargetsRef.current ?? [];
+    if (nextTargets.length > 0) {
+      dispatchHighlightTargets(chart, "highlight", nextTargets);
+      appliedHighlightRef.current = nextTargets;
+    } else {
+      appliedHighlightRef.current = [];
+    }
+  }, [highlightKey, isActive, hasEnteredViewport]);
 
   const normalizedActive = normalizeBucket(activeBucketIndex);
   const keyboardBucketCount = keyboardNavigation?.bucketCount ?? 0;
