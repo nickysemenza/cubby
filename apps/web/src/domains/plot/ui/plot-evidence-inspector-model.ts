@@ -223,6 +223,7 @@ export type PlotEvidencePlan =
         type: string;
         from: string;
         before: string;
+        overlapLabels?: string[];
         limit: number;
       };
       typeLabel: string;
@@ -1110,12 +1111,16 @@ export function resolvePlotEvidencePlan(
           end: householdDateTime(range.end, 18 * 60).toISOString(),
         }
       : null;
-    // Pad the left browse boundary by 2 civil days (matching server `querySleepRange`)
-    // so `health.browse` (which filters `reading.start >= from`) still returns sleep
-    // intervals that started before 18:00 and overlap into `sleepWindow`.
-    const from = isSleep
-      ? householdDateTime(shiftPlainDate(range.start, -2)).toISOString()
-      : householdDateTime(range.start).toISOString();
+    const from =
+      sleepWindow?.start ?? householdDateTime(range.start).toISOString();
+    const stage =
+      series.metric === "health.sleep_stages" ? series.breakdownKey : null;
+    const overlapLabels =
+      series.metric === "health.sleep_duration"
+        ? [...ASLEEP_STAGE_KEYS]
+        : stage
+          ? [stage]
+          : [...VALID_SLEEP_STAGE_KEYS];
     const before = sleepWindow
       ? sleepWindow.end
       : householdDateTime(shiftPlainDate(range.end, 1)).toISOString();
@@ -1127,6 +1132,7 @@ export function resolvePlotEvidencePlan(
         type: hkType,
         from,
         before,
+        ...(isSleep ? { overlapLabels } : {}),
         limit: isSleep ? SLEEP_EVIDENCE_FETCH_LIMIT : EVIDENCE_PAGE_SIZE,
       },
       typeLabel: HEALTH_HK_TYPE_LABELS[hkType] ?? hkType,

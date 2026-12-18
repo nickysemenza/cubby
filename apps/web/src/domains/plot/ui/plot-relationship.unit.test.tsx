@@ -174,20 +174,27 @@ describe("PlotRelationshipView UI", () => {
       },
     ];
 
+    const chooseMember = vi.fn();
+    const change = vi.fn();
     const { rerender } = render(
       <PlotRelationshipView
+        onChange={change}
         data={data}
         plotted={[sleepSeries, weightSeries]}
         tokens={TEST_CHART_TOKENS}
         styles={styles}
         context={{
           requests: mismatchedRequests,
+          onChooseMember: chooseMember,
           memberLabels: { [memberA]: "Alex", [memberB]: "Blake" },
         }}
       />,
     );
 
     expect(screen.getByText("Mismatched member scope")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Pair member"));
+    fireEvent.click(screen.getByText("Alex"));
+    expect(chooseMember).toHaveBeenCalledWith(memberA, ["s0", "s1"]);
     expect(
       screen.queryByRole("region", { name: "Paired observations list" }),
     ).toBeNull();
@@ -208,6 +215,8 @@ describe("PlotRelationshipView UI", () => {
     ];
     rerender(
       <PlotRelationshipView
+        key="matched"
+        onChange={change}
         data={data}
         plotted={[sleepSeries, weightSeries]}
         tokens={TEST_CHART_TOKENS}
@@ -219,6 +228,9 @@ describe("PlotRelationshipView UI", () => {
         onInspectSeries={onInspectSeries}
       />,
     );
+    fireEvent.click(screen.getByLabelText("Align sleep by"));
+    fireEvent.click(screen.getByText("Day before waking"));
+    expect(change).toHaveBeenCalledWith(expect.objectContaining({ lag: -1 }));
 
     const pairList = screen.getByRole("region", {
       name: "Paired observations list",

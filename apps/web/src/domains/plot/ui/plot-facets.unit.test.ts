@@ -592,7 +592,7 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
 
     const data = {
       ...makePlotData([p1Pos, p1Neg, p2Pos]),
-      compare: "prior_period" as const,
+      compare: "previous_period" as const,
     };
 
     const plan = resolveFacetPlan(
@@ -719,7 +719,7 @@ describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
     const data = {
       ...makePlotData([s1, s2, s3]),
       buckets,
-      compare: "prior_period" as const,
+      compare: "previous_period" as const,
     };
 
     const overlayPlan = resolveFacetPlan(

@@ -116,6 +116,7 @@ export const healthStatus = z.object({
   ),
 });
 export const healthBrowse = healthScope.extend({
+  overlapLabels: z.array(z.string().min(1).max(64)).min(1).max(8).optional(),
   type,
   from: instant.optional(),
   before: instant.optional(),

@@ -156,7 +156,9 @@ describe("ShipmentExploreEvidence", () => {
       screen.getAllByText(/Original delivery window · independent of charts/i)
         .length,
     ).toBeGreaterThan(0);
-    expect(screen.getByText(/Carrier: Unknown carrier/i)).toBeTruthy();
+    expect(
+      screen.getAllByText(/Carrier: Unknown carrier/i).length,
+    ).toBeGreaterThan(0);
 
     const reportLink = screen.getByRole("link", {
       name: /Open Shipment insights/i,

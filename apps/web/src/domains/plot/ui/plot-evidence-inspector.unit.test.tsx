@@ -804,6 +804,18 @@ describe("PlotEvidenceInspector", () => {
       drill: null,
     });
 
+    const remQuery = health.browse.queryOptions({
+      ...durationPlan.input,
+      overlapLabels: ["asleepREM"],
+    });
+    harness.queryClient.setQueryDefaults(remQuery.queryKey, {
+      staleTime: Infinity,
+      refetchOnMount: false,
+    });
+    harness.queryClient.setQueryData(
+      remQuery.queryKey,
+      harness.queryClient.getQueryData(healthOpts.queryKey),
+    );
     rerender(
       <PlotEvidenceInspector
         selection={{

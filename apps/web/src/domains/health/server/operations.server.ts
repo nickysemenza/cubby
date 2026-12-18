@@ -4,6 +4,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
 import {
   archiveMember,
   browseHealth,
+  browseOverlappingHealth,
   connectHealth,
   disconnectHealth,
   healthDetail,
@@ -24,12 +25,15 @@ export const healthHandlers = implementOperationDomain(healthContract, {
       (await archiveMember(context, input.member)).id,
       input,
     ),
-  browse: async (context, input) =>
-    browseHealth(
-      context.db,
-      (await archiveMember(context, input.member)).id,
-      input,
-    ),
+  browse: async (context, input) => {
+    const { id } = await archiveMember(context, input.member);
+    return input.overlapLabels
+      ? browseOverlappingHealth(context.db, id, {
+          ...input,
+          labels: input.overlapLabels,
+        })
+      : browseHealth(context.db, id, input);
+  },
   detail: async (context, input) =>
     healthDetail(
       context.db,

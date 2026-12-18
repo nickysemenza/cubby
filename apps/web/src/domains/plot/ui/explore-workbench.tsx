@@ -109,6 +109,10 @@ import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import { shareLayoutUnavailableReason } from "./plot-layout";
 import { reportIdSchema, reportTitles } from "./plot-report-state";
 import { useAnalyticsWindow } from "./use-analytics-window";
+const ShipmentExploreEvidence = lazy(async () => ({
+  default: (await import("~/domains/shipment/ui/shipment-explore-evidence"))
+    .ShipmentExploreEvidence,
+}));
 const PlotReport = lazy(async () => ({
   default: (await import("./plot-report")).PlotReport,
 }));
@@ -168,7 +172,7 @@ interface ExploreWorkbenchProps {
 }
 export function ExploreWorkbench(props: ExploreWorkbenchProps) {
   const catalog = useQuery(plot.catalog.queryOptions(undefined));
-  if (catalog.error)
+  if (catalog.error && !catalog.data)
     return <QueryErrorSheet label="Chart catalog" error={catalog.error} />;
   if (!catalog.data) return <Skeleton className="h-64 w-full" />;
   return <ResolvedWorkbench {...props} catalog={catalog.data} />;
@@ -828,6 +832,7 @@ function ResolvedWorkbench({
         panel,
         target,
         metricById,
+        { effectiveSeries: res.effectiveSeries },
       );
       // Clicking the already-highlighted mark a second time opens records if drillable.
       if (
@@ -923,6 +928,7 @@ function ResolvedWorkbench({
             updatePanelAt(index, (p) => ({ ...p, breakdown })),
           onBrushRange: handleBrushWindow,
           highlight,
+          highlightPanelId: panel.id,
           scaleMode: panel.scaleMode,
           onScaleModeChange: (scaleMode) =>
             updatePanelAt(index, (p) => ({ ...p, scaleMode })),
@@ -1633,6 +1639,16 @@ function ResolvedWorkbench({
             </SeriesCursorProvider>
 
             {/* One synchronized inspector below */}
+            {deskState.shippingRows && (
+              <Suspense fallback={<div>Loading shipment evidence…</div>}>
+                <ShipmentExploreEvidence
+                  encoded={deskState.shippingRows}
+                  onChange={(shippingRows) =>
+                    commitState({ ...deskState, shippingRows })
+                  }
+                />
+              </Suspense>
+            )}
             <ExploreInspector
               view={deskState.view}
               onViewChange={(view) => commitState({ ...deskState, view })}
@@ -1662,6 +1678,7 @@ function ResolvedWorkbench({
                       value: series.total,
                     },
                     metricById,
+                    { effectiveSeries: activeResolution.effectiveSeries },
                   ),
                 );
               }}

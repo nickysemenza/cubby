@@ -212,6 +212,7 @@ export interface PlotCanvasProps {
   onInspectPair?: (target: PlotRelationshipPairInspection) => void;
   /** Optional linked highlight from Explore desk; emphasizes compatible marks without changing axes or totals. */
   highlight?: ExploreHighlight | null;
+  highlightPanelId?: string;
   /** Per-series display overrides keyed by `requestId` (smoothing/fit, gap, scale, comparison). */
   seriesDisplay?: SeriesDisplay;
   /** Optional shared Y-axis bounds applied by synchronized small multiples (`PlotFacets`). */
@@ -1290,6 +1291,7 @@ function PlotCanvasBody({
   relationshipContext,
   onInspectPair,
   highlight = null,
+  highlightPanelId,
   seriesDisplay,
   sharedYExtent = null,
 }: PlotCanvasProps & { periods: readonly string[] }) {
@@ -1371,6 +1373,8 @@ function PlotCanvasBody({
     () =>
       resolvePlotHighlight({
         highlight,
+        panelId: highlightPanelId,
+        requests: relationshipContext?.requests,
         data,
         plotted,
         layout: effectiveLayout,
@@ -1378,7 +1382,16 @@ function PlotCanvasBody({
         negativeKeys: negativeKeySet,
         isBarSeries: isBarSeriesForPlot,
       }),
-    [breakdownMode, data, effectiveLayout, highlight, negativeKeySet, plotted],
+    [
+      breakdownMode,
+      data,
+      effectiveLayout,
+      highlight,
+      highlightPanelId,
+      relationshipContext,
+      negativeKeySet,
+      plotted,
+    ],
   );
 
   const { compareTotal, netTotal } = useMemo(

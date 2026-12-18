@@ -591,11 +591,9 @@ describe("plot-evidence-inspector-model", () => {
       Date.parse(sleepPlan.sleepWindow!.end) -
         Date.parse(sleepPlan.sleepWindow!.start),
     ).toBe(24 * 60 * 60 * 1000);
-    // Browse query pads left before 18:00 so boundary-crossing intervals are fetched,
-    // while preserving the exact right bound.
-    expect(Date.parse(sleepPlan.input.from)).toBeLessThan(
-      Date.parse(sleepPlan.sleepWindow!.start),
-    );
+    expect(sleepPlan.input.from).toBe(sleepPlan.sleepWindow!.start);
+    expect(sleepPlan.input.overlapLabels).toContain("asleepREM");
+    expect(sleepPlan.input.overlapLabels).not.toContain("awake");
     expect(sleepPlan.input.before).toBe(sleepPlan.sleepWindow!.end);
     expect(sleepPlan.timeBasis.label).toContain("Wake date");
     expect(describeActiveScopeChips(sleepSeries, sleepPlan)).toContainEqual(
