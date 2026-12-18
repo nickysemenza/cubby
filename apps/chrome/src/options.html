@@ -28,7 +28,7 @@
               role="switch"
               aria-label="Pause this browser"
             />
-            <span>Pause</span>
+            <span>Pause browser</span>
           </label>
           <a id="manage" target="_blank" rel="noreferrer" hidden>Settings ↗</a>
         </div>
@@ -313,9 +313,11 @@
               and parcel details using your subscription. Sign-in or a challenge
               pauses that carrier.
             </p>
-            <label><input type="checkbox" value="ups" /> UPS</label>
-            <label><input type="checkbox" value="usps" /> USPS</label>
-            <label><input type="checkbox" value="fedex" /> FedEx</label>
+            <div id="tracking-controls" class="actions" hidden></div>
+            <details>
+              <summary>Manage sites</summary>
+              <div id="tracking-site-list" class="actions"></div>
+            </details>
           </li>
           <li id="check-now-row" hidden>
             <button id="check-now" class="secondary" type="button">

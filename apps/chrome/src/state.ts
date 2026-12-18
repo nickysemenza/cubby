@@ -1,4 +1,5 @@
 import {
+  browserCarrierOrigins,
   browserHistoryProfile,
   previousProfileSites,
   BROWSER_EVIDENCE_APPROVAL_MS,
@@ -708,13 +709,38 @@ export function isAllowedCaptureOrigin(origin: string): boolean {
   }
 }
 
-export const carrierSites = ["ups", "usps", "fedex"] as const;
+export const carrierSites = Object.keys(
+  browserCarrierOrigins,
+) as readonly (keyof typeof browserCarrierOrigins)[];
 export async function enabledCarriers(grantId: string) {
   const key = "parcelReview:" + grantId;
   const value: unknown = (await chrome.storage.local.get(key))[key];
   return carrierSites.filter(
     (site) => Array.isArray(value) && value.includes(site),
   );
+}
+const parcelChecksPausedKey = (grantId: string) =>
+  "parcelChecksPaused:" + grantId;
+export async function parcelChecksPaused(grantId: string): Promise<boolean> {
+  const key = parcelChecksPausedKey(grantId);
+  return (await chrome.storage.local.get(key))[key] === true;
+}
+export function setParcelChecksPaused(
+  grantId: string,
+  paused: boolean,
+): Promise<boolean> {
+  return writeInOrder(async () => {
+    if (!isActiveGrant(await readState(), null, grantId)) return false;
+    const key = parcelChecksPausedKey(grantId);
+    if (paused) await chrome.storage.local.set({ [key]: true });
+    else await chrome.storage.local.remove(key);
+    return true;
+  });
+}
+export async function effectiveCarriers(
+  grantId: string,
+): Promise<(typeof carrierSites)[number][]> {
+  return (await parcelChecksPaused(grantId)) ? [] : enabledCarriers(grantId);
 }
 
 export async function orderProfile(
@@ -890,6 +916,9 @@ export function updateOrderHistoryProfile(
   });
 }
 
+const ORDER_VERIFICATION_TTL_MS = 30 * 60_000;
+const CARRIER_VERIFICATION_TTL_MS = 24 * 60 * 60_000;
+type VerificationTabKind = "order" | "carrier";
 type VerificationTab = {
   origin: string;
   tabId: number;
@@ -898,18 +927,28 @@ type VerificationTab = {
   expires: number;
 };
 export async function verificationTabs(grantId: string) {
+  if (!isActiveGrant(await readState(), null, grantId)) return [];
   const { evidenceHandoff } =
     await chrome.storage.session.get("evidenceHandoff");
   const entries: VerificationTab[] = Array.isArray(evidenceHandoff)
     ? evidenceHandoff
     : [];
+  const now = Date.now();
   const live = [];
   for (const entry of entries) {
-    if (entry.grantId !== grantId || entry.expires <= Date.now()) continue;
+    if (
+      entry.grantId !== grantId ||
+      typeof entry.expires !== "number" ||
+      !Number.isFinite(entry.expires) ||
+      entry.expires <= now ||
+      entry.expires > now + CARRIER_VERIFICATION_TTL_MS
+    )
+      continue;
     const tab = await chrome.tabs.get(entry.tabId).catch(() => null);
     if (
       tab?.url &&
       !tab.pendingUrl &&
+      !tab.incognito &&
       URL.parse(tab.url)?.origin === entry.origin &&
       (await sha256Hex(tab.url)) === entry.page
     )
@@ -921,11 +960,16 @@ export function rememberVerificationTab(
   grantId: string,
   tabId: number,
   url: string,
+  kind: VerificationTabKind = "order",
 ) {
   return writeInOrder(async () => {
     if (!isActiveGrant(await readState(), null, grantId)) return;
     const origin = new URL(url).origin;
     const entries = await verificationTabs(grantId);
+    const ttl =
+      kind === "carrier"
+        ? CARRIER_VERIFICATION_TTL_MS
+        : ORDER_VERIFICATION_TTL_MS;
     await chrome.storage.session.set({
       evidenceHandoff: [
         ...entries.filter((t) => t.origin !== origin),
@@ -934,7 +978,7 @@ export function rememberVerificationTab(
           grantId,
           tabId,
           page: await sha256Hex(url),
-          expires: Date.now() + 30 * 60_000,
+          expires: Date.now() + ttl,
         },
       ],
     });
@@ -956,7 +1000,10 @@ export function consumeVerificationTab(target: VerificationTab) {
     const live = await verificationTabs(target.grantId);
     await chrome.storage.session.set({
       evidenceHandoff: live.filter(
-        (t) => t.tabId !== target.tabId || t.page !== target.page,
+        (t) =>
+          t.tabId !== target.tabId ||
+          t.page !== target.page ||
+          t.expires !== target.expires,
       ),
     });
   });

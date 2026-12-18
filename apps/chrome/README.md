@@ -133,7 +133,7 @@ list heading when its printed `orderNumber` appears inside the only link
 in that row and matches the last segment of the same-origin URL. Without
 a recognized heading, Capture leaves a missing match unresolved.
 
-**Pause checks** keeps the enrollment. To resume, open the saved history
+**Pause checks for this account** keeps the enrollment. To resume, open the saved history
 page with the original account and choose **Verify this account**.
 **Stop checking** removes the enrollment. A browser grant can hold up to
 20 account enrollments. Sites without a verifiable account marker require
@@ -146,8 +146,10 @@ Explicit checks can run during quiet hours. Capture checks pause state,
 permissions and the signed-in account on every page. Use **Reconcile now** on the Vendor Account to review a
 wider period.
 
-Older enrollments stay tied to their original browser grant and signed-in
-account. Manage them in **Order history**. To resume a paused check, open
+**Saved sign-in** identifies an older enrollment tied to this browser and
+the original store account. For newer enrollments, Capture shows the vendor
+name when Cubby confirms that the open page matches the saved Vendor Account.
+To resume a paused check, open
 the original store account and choose **Verify this account**. Stopping a
 check removes its enrollment. To enable it again, use the signed-in order
 list and matching Cubby Vendor Account.
@@ -160,7 +162,10 @@ Quantities and unit prices, plus supported explicit charges or discounts,
 must reconcile to the total. An order match can be reported without a
 receipt preview.
 
-Enable UPS, USPS or FedEx separately under **Check incoming packages**.
+Under **Check incoming packages**, expand **Manage sites** to enable UPS,
+USPS or FedEx individually. Once one or more carriers are selected, use
+**Pause package checks** or **Resume package checks** to pause or resume
+parcel checks while preserving your selected sites.
 When your Shop order includes a direct tracking link for that exact package,
 Capture can use it on the approved carrier site. The link must carry only
 the tracking number. Cubby checks the link again before accepting evidence.
@@ -178,12 +183,16 @@ require Chrome.
 **Check now** asks for eligible work. It can return **No new check started**
 when nothing is available. When a carrier pauses tracking, the Capture
 icon shows **!** unless the current page has its own badge. Open Capture
-to see which carrier needs attention. Open the verification tab there if it’s still available, or open
-the carrier’s tracking page in Chrome. Complete verification and choose
-**Resume** for that carrier. Restore Chrome site access if needed.
-Choose **Retry parcel** in **Recent activity** to retry just the failed
-parcel, even during quiet hours. The carrier must still be enabled.
-Automatic checks respect quiet hours.
+to see which carrier needs attention. Open the verification tab there if it’s
+still available, or open the carrier’s tracking page in Chrome. Verification
+tab links stay available for up to 24 hours for carrier checks and 30 minutes
+for order history checks, and only for that exact open page in the same Chrome
+session and active browser grant. Complete any verification, or if the tracking
+page loads normally, choose **Resume** for that carrier to restart checks.
+Restore Chrome site access if needed. Then choose **Retry parcel** in
+**Recent activity** for the selected failed check to retry just that parcel,
+even during quiet hours. The carrier must still be enabled. Automatic checks
+respect quiet hours.
 
 An account mismatch pauses automatic order checks for that profile. Open
 the original account and choose **Verify this account**. If the Run is
@@ -213,7 +222,7 @@ does not reset the three attempts per page or extend the approval.
   alone does not enroll an account.
 - If signed out, sign in to Cubby in the same profile. If config sync fails,
   use **Retry sync**. Check **Chrome access** if the extension reports missing
-  site access. Use **Pause** to stop browser reads temporarily. Use **Disable
+  site access. Use **Pause browser** to stop all browser reads temporarily. Use **Disable
   this browser** to revoke its Cubby grant and **Re-enable this browser** to
   reconnect an explicitly disabled installation.
 - Local extension storage holds the installation ID, connection status,

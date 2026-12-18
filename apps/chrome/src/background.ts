@@ -86,7 +86,7 @@ import {
 import {
   dismissActiveRun,
   evidencePaused,
-  enabledCarriers,
+  effectiveCarriers,
   ensureDefaultConnection,
   isAllowedCaptureOrigin,
   markActiveRunTerminal,
@@ -255,7 +255,7 @@ async function refreshCarrierBadge() {
     grantId &&
     (
       await Promise.all(
-        (await enabledCarriers(grantId)).map((site) =>
+        (await effectiveCarriers(grantId)).map((site) =>
           evidencePaused(grantId, browserCarrierOrigins[site]),
         ),
       )
@@ -273,6 +273,7 @@ if (BROWSER_TARGET === "chrome") {
           key === "connection" ||
           key === "config" ||
           key.startsWith("parcelReview:") ||
+          key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),
       )
     )

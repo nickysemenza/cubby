@@ -1,5 +1,6 @@
 import {
   browserCarrierOrigins,
+  parcelCarrierName,
   browserHistoryProfile,
   type BrowserHistoryProfile,
 } from "@cubby/schemas/browser-repair";
@@ -64,6 +65,8 @@ import {
   updateOrderHistoryProfile,
   carrierSites,
   enabledCarriers,
+  parcelChecksPaused,
+  setParcelChecksPaused,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
 
@@ -872,12 +875,12 @@ function connectionStatusText(options: {
 
 async function renderHandoff(grantId: string | null, signal: AbortSignal) {
   const row = byId("access-handoff");
+  const controls = byId("open-handoff");
   row.hidden = true;
+  controls.replaceChildren();
   if (!grantId) return;
   const targets = await verificationTabs(grantId);
   if (signal.aborted) return;
-  const controls = byId("open-handoff");
-  controls.replaceChildren();
   row.hidden = !targets.length;
   for (const target of targets) {
     const button = element("button", {
@@ -888,24 +891,31 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
     button.addEventListener(
       "click",
       () => {
+        if (button.disabled) return;
+        button.disabled = true;
         void (async () => {
-          const live = (await verificationTabs(grantId)).find(
-            (t) => t.tabId === target.tabId && t.page === target.page,
-          );
-          if (signal.aborted) return;
-          if (live) {
+          try {
+            const live = (await verificationTabs(grantId)).find(
+              (t) =>
+                t.tabId === target.tabId &&
+                t.page === target.page &&
+                t.expires === target.expires,
+            );
+            if (signal.aborted || !live) return;
             const tab = await chrome.tabs
               .update(live.tabId, { active: true })
               .catch(() => null);
-            if (!tab) return;
-            await consumeVerificationTab(live);
-            if (tab.windowId !== undefined)
+            await consumeVerificationTab(live).catch(() => {});
+            if (tab?.windowId !== undefined)
               await chrome.windows
                 .update(tab.windowId, { focused: true })
                 .catch(() => null);
+          } finally {
+            if (!signal.aborted) {
+              button.remove();
+              row.hidden = !controls.childElementCount;
+            }
           }
-          button.remove();
-          row.hidden = !controls.childElementCount;
         })();
       },
       { signal },
@@ -916,6 +926,10 @@ async function renderHandoff(grantId: string | null, signal: AbortSignal) {
 
 let evidenceControls = new AbortController();
 let discoveryCheck: { grantId: string; pending: boolean } | null = null;
+
+function carrierLabel(site: keyof typeof browserCarrierOrigins) {
+  return parcelCarrierName(site) ?? displayDomain(browserCarrierOrigins[site]);
+}
 
 const orderHistoryPage = browserHistoryProfile.omit({
   accountIdentityDigest: true,
@@ -1086,18 +1100,23 @@ async function renderOrderHistoryControls(
   const list = byId("order-history-controls");
   list.replaceChildren();
   const info = page;
-  const candidate =
+  const trustedInfo =
     ready &&
     info &&
     info.grantId === grantId &&
     info.connKey === connectionKeyOf(state.connection, grantId) &&
     !isDenied(info.url, state) &&
-    (info.contextState === "matched" || info.contextState === "unmatched") &&
-    info.context?.vendorAccount &&
-    detectedOrderHistory(info.detected, info.url)
+    (info.contextState === "matched" || info.contextState === "unmatched")
+      ? info
+      : null;
+  const trustedAccount = trustedInfo?.context?.vendorAccount ?? null;
+  const candidate =
+    trustedInfo &&
+    trustedAccount &&
+    detectedOrderHistory(trustedInfo.detected, trustedInfo.url)
       ? orderHistoryPage.safeParse({
-          vendorAccount: info.context.vendorAccount.shortcode,
-          historyUrl: info.url,
+          vendorAccount: trustedAccount.shortcode,
+          historyUrl: trustedInfo.url,
         })
       : null;
   const target = candidate?.success ? candidate.data : null;
@@ -1138,23 +1157,31 @@ async function renderOrderHistoryControls(
         result !== "updated"
           ? "This enrollment changed. Check its current status."
           : action === "pause"
-            ? "Order checks paused."
-            : "Order checks stopped.";
+            ? "Order checks paused for this account."
+            : "Order checks stopped for this account.";
       await render();
     };
     const previous = "origin" in profile;
-    row.append(
-      previous
-        ? element("span", {
-            text: displayDomain(profile.origin) + " order checks",
-          })
-        : link(
-            profile.historyUrl,
-            displayDomain(profile.historyUrl) + " order history",
-          ),
-    );
+    if (previous) {
+      row.append(
+        element("span", {
+          text: displayDomain(profile.origin) + " · Saved sign-in",
+        }),
+      );
+    } else {
+      const vendorName =
+        trustedAccount?.shortcode === profile.vendorAccount
+          ? trustedAccount.vendorName.trim()
+          : "";
+      row.append(
+        link(
+          profile.historyUrl,
+          (vendorName || displayDomain(profile.historyUrl)) + " order history",
+        ),
+      );
+    }
     if (paused[index]) {
-      row.append(element("span", { text: "Paused" }));
+      row.append(element("span", { text: "Order checks paused" }));
       if (previous) {
         row.append(
           button("Verify this account", async () => {
@@ -1208,7 +1235,9 @@ async function renderOrderHistoryControls(
           }),
         );
       }
-      row.append(button("Pause checks", () => change("pause")));
+      row.append(
+        button("Pause checks for this account", () => change("pause")),
+      );
     }
     row.append(button("Stop checking", () => change("revoke")));
     list.append(row);
@@ -1290,13 +1319,90 @@ async function renderEvidenceControls(
   pauses.replaceChildren();
   pauses.hidden = true;
   const tracking = byId("tracking-sites");
+  const trackingControls = byId("tracking-controls");
+  const trackingSiteList = byId("tracking-site-list");
   tracking.hidden = !currentGrantId;
+  trackingControls.replaceChildren();
+  trackingControls.hidden = true;
+  trackingSiteList.replaceChildren();
   if (currentGrantId) {
-    const enabled = await enabledCarriers(currentGrantId);
-    if (version !== revision) return;
-    const boxes = Array.from(tracking.querySelectorAll("input"));
+    const [enabled, packagesPaused] = await Promise.all([
+      enabledCarriers(currentGrantId),
+      parcelChecksPaused(currentGrantId),
+    ]);
+    if (signal.aborted || version !== revision) return;
+    if (enabled.length) {
+      const selected = enabled.map(carrierLabel).join(", ");
+      trackingControls.append(
+        element("span", {
+          className: "muted",
+          text: packagesPaused
+            ? "Package checks paused (" + selected + ")"
+            : "Selected sites · " + selected,
+        }),
+      );
+      const toggle = element("button", {
+        className: "secondary",
+        text: packagesPaused ? "Resume package checks" : "Pause package checks",
+      });
+      toggle.type = "button";
+      signal.addEventListener(
+        "abort",
+        () => {
+          toggle.disabled = true;
+        },
+        { once: true },
+      );
+      toggle.addEventListener(
+        "click",
+        () => {
+          toggle.disabled = true;
+          void setParcelChecksPaused(currentGrantId, !packagesPaused)
+            .then(() => render())
+            .catch(() => {
+              toggle.disabled = signal.aborted;
+            });
+        },
+        { signal },
+      );
+      trackingControls.append(toggle);
+      trackingControls.hidden = false;
+    }
+    const boxes: HTMLInputElement[] = [];
+    for (const site of carrierSites) {
+      const label = element("label");
+      const box = element("input");
+      box.type = "checkbox";
+      box.value = site;
+      box.checked = enabled.includes(site);
+      boxes.push(box);
+      label.append(box, " " + carrierLabel(site));
+      trackingSiteList.append(label);
+    }
+    for (const box of boxes) {
+      signal.addEventListener(
+        "abort",
+        () => {
+          box.disabled = true;
+        },
+        { once: true },
+      );
+      box.addEventListener(
+        "change",
+        () => {
+          void chrome.storage.local
+            .set({
+              ["parcelReview:" + currentGrantId]: boxes
+                .filter((item) => item.checked)
+                .map((item) => item.value),
+            })
+            .then(() => render());
+        },
+        { signal },
+      );
+    }
 
-    for (const site of enabled) {
+    for (const site of packagesPaused ? [] : enabled) {
       const origin = browserCarrierOrigins[site];
       const paused = await evidencePaused(currentGrantId, origin);
       const denied = isDenied(origin, state);
@@ -1337,10 +1443,7 @@ async function renderEvidenceControls(
         },
         { signal },
       );
-      const carrier =
-        boxes
-          .find((box) => box.value === site)
-          ?.labels?.[0]?.textContent?.trim() || host;
+      const carrier = carrierLabel(site);
       const notice = document.createElement("div");
       notice.append(
         element("strong", { text: carrier + " tracking paused" }),
@@ -1349,30 +1452,14 @@ async function renderEvidenceControls(
             ? "This site is blocked in Capture settings."
             : !permitted
               ? "Allow site access to check incoming packages."
-              : "Finish verification on the " +
+              : "Finish any verification on the " +
                 carrier +
-                " tracking page, then resume here. For this package, choose Retry parcel in Recent activity.",
+                " tracking page. If the tracking page loads normally, choose Resume to restart checks, then Retry parcel in Recent activity for the selected failed check.",
         }),
         resume,
       );
       pauses.append(notice);
       pauses.hidden = false;
-    }
-    for (const box of boxes) {
-      box.checked = enabled.some((site) => site === box.value);
-      box.addEventListener(
-        "change",
-        () => {
-          void chrome.storage.local
-            .set({
-              ["parcelReview:" + currentGrantId]: boxes
-                .filter((item) => item.checked)
-                .map((item) => item.value),
-            })
-            .then(() => render());
-        },
-        { signal },
-      );
     }
   }
 }
@@ -3066,6 +3153,12 @@ function activityRow(
       ) {
         feedback.textContent =
           "Resume tracking at the top of Capture before retrying.";
+        retry.disabled = false;
+        return;
+      }
+      if (await parcelChecksPaused(grantId)) {
+        feedback.textContent =
+          "Resume package checks in Capture settings before retrying.";
         retry.disabled = false;
         return;
       }
@@ -6041,6 +6134,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
           ["connection", "config", "paused", "activity"].includes(key) ||
           key.startsWith("orderHistoryProfiles:") ||
           key.startsWith("parcelReview:") ||
+          key.startsWith("parcelChecksPaused:") ||
           key.startsWith("evidencePause:"),
       )) ||
     (area === "session" &&
