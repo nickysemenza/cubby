@@ -4,7 +4,13 @@ import { join } from "node:path";
 
 import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type LedgerPartyId,
+  type PurchaseId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import type { repairContextSelection } from "@cubby/schemas/purchase-agent-services";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -2430,6 +2436,90 @@ describe("non-agent host service authority", () => {
     expect((await selected([])).isError).toBe(true);
   });
 
+  async function linkedSources(
+    partyId: LedgerPartyId,
+    purchaseId: PurchaseId,
+    vendorId: VendorId,
+    marker: string,
+  ) {
+    await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: partyId,
+      linkedPurchaseId: purchaseId,
+      shopOrderId: "synthetic-" + marker,
+      source: "shopify",
+      displayName: marker,
+      rawPayload: { private: "Synthetic private payload" },
+    });
+    const mail = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: partyId,
+      mailboxId: "synthetic-" + marker,
+      messageId: "synthetic-" + marker,
+      vendorId: vendorId,
+      sender: "receipt@example.test",
+      subject: marker,
+      receivedAt: new Date(),
+      rawChecksum: "e".repeat(64),
+      content: {
+        bodyText: "Synthetic private body for SYN-0",
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    const event = await insertAndReturn(ctx.db, orderMailEvent, {
+      orderMailId: mail.id,
+      event: "placed",
+      orderId: "SYN-0",
+      sourceKey: "synthetic-" + marker,
+    });
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event.id,
+      purchaseId: purchaseId,
+      decision: "linked",
+      evidenceChecksum: "e".repeat(64),
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+  }
+
+  it("keeps an unnumbered purchase in full scans without treating linked sources as an order match", async () => {
+    const { party, vendor, account, start } = await paperAccount();
+    const target = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      vendorAccountId: account.id,
+      date: "2026-10-01",
+      orderId: null,
+    });
+    await linkedSources(party.id, target.id, vendor.id, "receipt");
+    const { runId, invoke } = await start();
+    const page = async (orderNumbers?: string[]) =>
+      (
+        await invoke("run_read", {
+          action: "repair_context",
+          input: { runId, ...(orderNumbers && { orderNumbers }) },
+        })
+      ).structuredContent;
+    expect(await page(["SYN-0"])).toMatchObject({
+      vendorAccount: { purchases: [], filteredOrderNumbers: ["SYN-0"] },
+    });
+    const full = await page();
+    expect(full).toMatchObject({
+      vendorAccount: {
+        totalPurchases: 1,
+        knownOrderIds: [],
+        purchases: [
+          {
+            shortcode: target.shortcode,
+            orderId: null,
+            gaps: expect.arrayContaining(["missing_order_id"]),
+            emails: [{ subject: "receipt" }],
+            shopOrders: [{ name: "receipt" }],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(full)).not.toContain("Synthetic private");
+  });
+
   it("drops account context when a repair target changes owners", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -2579,43 +2669,7 @@ describe("non-agent host service authority", () => {
       ]);
     for (const owner of [party, other]) {
       const marker = owner.id === party.id ? "visible" : "unrelated";
-      await insertWithShortcode(ctx.db, "shopOrder", {
-        ledgerPartyId: owner.id,
-        linkedPurchaseId: target.id,
-        shopOrderId: "synthetic-" + marker,
-        source: "shopify",
-        displayName: marker,
-        rawPayload: {},
-      });
-      const mail = await syntheticRetainedMail(ctx.db, {
-        ledgerPartyId: owner.id,
-        mailboxId: "synthetic-" + marker,
-        messageId: "synthetic-" + marker,
-        vendorId: vendor.id,
-        sender: "receipt@example.test",
-        subject: marker,
-        receivedAt: new Date(),
-        rawChecksum: "e".repeat(64),
-        content: {
-          bodyText: "Synthetic private body",
-          bodyHtml: null,
-          snippet: null,
-        },
-      });
-      const event = await insertAndReturn(ctx.db, orderMailEvent, {
-        orderMailId: mail.id,
-        event: "placed",
-        orderId: "SYN-0",
-        sourceKey: "synthetic-" + marker,
-      });
-      await seedEmailLinkDecision(ctx.db, {
-        eventId: event.id,
-        purchaseId: target.id,
-        decision: "linked",
-        evidenceChecksum: "e".repeat(64),
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "member",
-      });
+      await linkedSources(owner.id, target.id, vendor.id, marker);
       const bank = await insertWithShortcode(ctx.db, "financialAccount", {
         name: "Synthetic tender",
         identity: { kind: "bank_account", accountType: "checking" },
