@@ -5,9 +5,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
 import { upsertRecipe } from "~/domains/recipe/server/repo/crud";
+import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  qualitySnapshotCohort,
   googleCalendarSyncReceipt,
   shopSyncWindowReceipt,
 } from "~/server/db/retained-tables";
@@ -28,6 +30,32 @@ import { readSourcesOverview } from "./sources";
 
 describe("observability overview", () => {
   const ctx = withTestDb();
+
+  it("breaks historical gaps down by entity with measured zeros and no invented live history", async () => {
+    const cohortDate = shiftPlainDate(householdLocalDate(), -1);
+    const base = {
+      cohortDate,
+      ruleVersion: "fixture",
+      satisfiedCount: 1,
+      exceptedCount: 0,
+      unassessedCount: 0,
+    };
+    await getDb(ctx.db)
+      .insert(qualitySnapshotCohort)
+      .values([
+        { ...base, entityType: "product", checkKey: "a", openCount: 2 },
+        { ...base, entityType: "product", checkKey: "b", openCount: 3 },
+        { ...base, entityType: "recipe", checkKey: "a", openCount: 0 },
+      ]);
+    const { cohortTrend } = await readQualityOverview(ctx.db);
+    expect(cohortTrend[0]).toMatchObject({
+      cohortDate,
+      totalOpen: 5,
+      totalSatisfied: 3,
+      openByEntity: { product: 5, recipe: 0 },
+    });
+    expect(cohortTrend.at(-1)?.openByEntity).toBeUndefined();
+  });
 
   it("weights checks equally and excludes old rule versions from lists and comparison", async () => {
     const rulesVersion = storedEntryFor("product").rulesVersion;

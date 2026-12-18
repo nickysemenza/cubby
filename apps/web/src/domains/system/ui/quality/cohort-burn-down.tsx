@@ -17,19 +17,14 @@ const SERIES = [
   { key: "totalExcepted", label: "Exempt", color: "var(--muted-foreground)" },
 ] as const;
 
-export function CohortBurnDown({
-  cohorts,
-}: {
-  cohorts: QualityData["cohortTrend"];
-}) {
-  const tokens = useChartTokens();
+export function cohortHistory(cohorts: QualityData["cohortTrend"]) {
   // The current snapshot uses the live checks. Historical snapshots share legacy rules.
   const historical = cohorts
     .toSorted((a, b) => a.cohortDate.localeCompare(b.cohortDate))
     .slice(0, -1);
   const first = historical[0];
   const last = historical.at(-1);
-  if (!first || !last || first === last) return null;
+  if (!first || !last || first === last) return undefined;
   const byDay = new Map(historical.map((row) => [row.cohortDate, row]));
   const periods: string[] = [];
   for (
@@ -38,9 +33,20 @@ export function CohortBurnDown({
     day = shiftPlainDate(day, 1)
   )
     periods.push(day);
+  return { first, last, byDay, periods };
+}
+export function CohortBurnDown({
+  history,
+}: {
+  history: ReturnType<typeof cohortHistory>;
+}) {
+  const tokens = useChartTokens();
+  if (!history) return null;
+  const { first, last, byDay, periods } = history;
   const change = last.totalOpen - first.totalOpen;
   return (
     <TelemetryPeriodChart
+      sharedCursor
       title="Cohort burn-down · legacy rules"
       delta={(index) =>
         telemetryDelta(
