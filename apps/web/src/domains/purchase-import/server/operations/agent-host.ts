@@ -519,12 +519,9 @@ class PurchaseImportRunAgentHost
       return this.admit(
         async () => {
           if (await this.fenced()) return retired();
-          const { readStoredBrowserInvestigationDoc } =
+          const { readStoredBrowserProgress } =
             await import("../service/agent-transcript");
-          const doc = readStoredBrowserInvestigationDoc(this.ctx.storage.sql);
-          return Response.json({
-            pendingIntervention: doc?.pendingIntervention ?? null,
-          });
+          return Response.json(readStoredBrowserProgress(this.ctx.storage.sql));
         },
         Response.json({ pendingIntervention: null }),
       );

@@ -13,6 +13,8 @@ import type {
 } from "@cubby/schemas/browser-companion";
 import {
   browserEvidenceRef,
+  browserInterventionKind,
+  savedOrderProgress,
   BROWSER_COMMAND_TTL_MS,
   browserApprovalDecisionInput,
   browserInterventionDecisionInput,
@@ -406,13 +408,19 @@ async function releaseUnusedRunStagedMedia(
     );
 }
 
-async function readPendingInterventionFromAgent(runId: RunId): Promise<{
-  interventionId: string;
-  taskId: string;
-  kind: "sign_in" | "captcha" | "missing_url" | "clarification";
-  prompt?: string;
-  openUrl?: string | null;
-} | null> {
+const browserProgress = z.object({
+  pendingIntervention: z
+    .object({
+      interventionId: z.string(),
+      taskId: z.string(),
+      kind: browserInterventionKind,
+      prompt: z.string().optional(),
+      openUrl: z.string().nullish(),
+    })
+    .nullish(),
+  savedOrders: savedOrderProgress.optional().catch(undefined),
+});
+async function readBrowserProgressFromAgent(runId: RunId) {
   const agents = getPurchaseImportRunAgentNamespace();
   if (!agents) return null;
   const stub = agents.getByName(
@@ -424,16 +432,8 @@ async function readPendingInterventionFromAgent(runId: RunId): Promise<{
     }),
   );
   if (!response.ok) return null;
-  const body = (await response.json().catch(() => null)) as {
-    pendingIntervention?: {
-      interventionId: string;
-      taskId: string;
-      kind: "sign_in" | "captcha" | "missing_url" | "clarification";
-      prompt?: string;
-      openUrl?: string | null;
-    } | null;
-  } | null;
-  return body?.pendingIntervention ?? null;
+  return browserProgress.safeParse(await response.json().catch(() => null))
+    .data;
 }
 
 // ---- Start a purchase_repair Run -----------------------------------------
@@ -4236,7 +4236,8 @@ export async function respondBrowserIntervention(
   }
 
   // Verify the matching pending intervention BEFORE mutating Run scope or waking Pi.
-  const pending = await readPendingInterventionFromAgent(scope.public.runId);
+  const pending = (await readBrowserProgressFromAgent(scope.public.runId))
+    ?.pendingIntervention;
   if (
     !pending ||
     pending.interventionId !== input.interventionId ||
@@ -7839,6 +7840,7 @@ export async function readBrowserRunStatusForGrant(
   const [row] = await q
     .select({
       id: runTable.id,
+      currentTarget: currentRepairTarget(),
       shortcode: runTable.shortcode,
       status: runTable.status,
       notes: runTable.notes,
@@ -7864,7 +7866,7 @@ export async function readBrowserRunStatusForGrant(
 
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
 
-  const [latestProposal, commands, pendingIntervention, attachedScreenshots] =
+  const [latestProposal, commands, progress, attachedScreenshots] =
     await Promise.all([
       q
         .select({
@@ -7892,7 +7894,7 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(asc(browserAgentCommand.createdAt))
         .limit(12),
       row.status === "running"
-        ? readPendingInterventionFromAgent(row.id)
+        ? readBrowserProgressFromAgent(row.id)
         : Promise.resolve(null),
       q
         .select({
@@ -7907,6 +7909,7 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(desc(browserRunScreenshot.createdAt))
         .limit(10),
     ]);
+  const pendingIntervention = progress?.pendingIntervention;
   let targetShortcode: string | null = null;
   let targetLabel: string | null = null;
   if (parsedInput.success) {
@@ -7995,6 +7998,15 @@ export async function readBrowserRunStatusForGrant(
   return {
     runShortcode: sc,
     status: statusNormalized,
+    ...(row.currentTarget &&
+      parsedInput.success &&
+      parsedInput.data.targetKind !== "product" && {
+        reconciliation: parsedInput.data.reconciliation,
+        savedOrders:
+          parsedInput.data.targetKind === "vendor_account"
+            ? progress?.savedOrders
+            : undefined,
+      }),
     stage,
     summary: latestProposal?.proposal.summary ?? row.notes ?? null,
     targetLabel,

@@ -339,6 +339,22 @@ describe("non-agent host service authority", () => {
       .update(run)
       .set({ purpose: "purchase_repair", dispatchEventId: generation, input })
       .where(eq(run.id, owned.id));
+    const status = () =>
+      readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: crypto.randomUUID(),
+          deviceLabel: "Companion",
+          memberName: party.name,
+          member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+        },
+        owned.shortcode,
+      );
+    let savedOrders: unknown = {
+      loaded: 25,
+      total: 77,
+      afterPurchase: "private cursor",
+    };
     const interventionId = "missing";
     const wake = vi.fn(() => Response.json({ ok: true }));
     setCfEnv({
@@ -349,6 +365,7 @@ describe("non-agent host service authority", () => {
             fetch: async (request: Request) =>
               request.method === "GET"
                 ? Response.json({
+                    savedOrders,
                     pendingIntervention: {
                       interventionId,
                       taskId: "1",
@@ -375,6 +392,7 @@ describe("non-agent host service authority", () => {
           .from(run)
           .where(eq(run.id, owned.id))
       )[0]?.input;
+    expect((await status())?.savedOrders).toBeUndefined();
     await expect(resume("https://another.example.com/item")).rejects.toThrow(
       /origin limit/i,
     );
@@ -405,6 +423,14 @@ describe("non-agent host service authority", () => {
       },
     };
     await db.update(run).set({ input: dated }).where(eq(run.id, owned.id));
+    const active = await status();
+    expect(active?.savedOrders).toEqual({ loaded: 25, total: 77 });
+    expect(active?.reconciliation).toEqual(dated.reconciliation);
+    savedOrders = { loaded: 78, total: 77 };
+    expect((await status())?.savedOrders).toBeUndefined();
+    expect((await status())?.pendingIntervention?.interventionId).toBe(
+      interventionId,
+    );
     await expect(resume("https://shop1.example.com/arbitrary")).rejects.toThrow(
       /order selection/,
     );

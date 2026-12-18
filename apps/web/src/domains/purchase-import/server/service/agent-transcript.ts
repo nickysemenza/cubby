@@ -19,6 +19,7 @@ import {
   BROWSER_INVESTIGATION_DOC_KIND,
   BROWSER_INVESTIGATION_DOC_VERSION,
   projectBrowserLiveState,
+  projectSavedOrders,
   type BrowserInvestigationDocState,
 } from "~/domains/purchase-agent/server/service/browser-tools";
 import { projectConversation } from "~/domains/purchase-agent/server/service/conversation";
@@ -50,6 +51,14 @@ const storedEntry = z.custom<EntryRecord>(
  * Read the persisted `BrowserInvestigationDoc` directly from the version-fenced
  * Pi SQLite tables without opening `PiHarness` (which would resume tasks).
  */
+export function readStoredBrowserProgress(sql: SqlStorage) {
+  const doc = readStoredBrowserInvestigationDoc(sql);
+  return {
+    pendingIntervention: doc?.pendingIntervention ?? null,
+    savedOrders: projectSavedOrders(doc),
+  };
+}
+
 export function readStoredBrowserInvestigationDoc(
   sql: SqlStorage,
   existingTables?: ReadonlySet<string>,
