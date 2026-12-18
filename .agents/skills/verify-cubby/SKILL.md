@@ -1,6 +1,6 @@
 ---
 name: verify-cubby
-description: Drive and verify Cubby across local dev web, live production web, macOS, iOS simulator, and post-deploy telemetry. Use when proving UI or API behavior, verifying a change before shipping, or running post-deploy production checks.
+description: Drive and verify Cubby across local dev web, live production web, macOS, iOS simulator, and post-deploy telemetry. Use when proving UI or API behavior, type-checking web edits, verifying a change before shipping, or running post-deploy production checks.
 ---
 
 # Verify Cubby
@@ -11,11 +11,15 @@ Read [features/README.md](features/README.md) and follow the matching journey.
 
 Start with synthetic component tests. Neither needs a server.
 
-- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits: it reruns affected tests on save, and `r` reruns them all. Never relaunch per edit; a fresh run pays Chromium and Vite startup again. Press `q` when the component is done.
+- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits (`r` reruns all); relaunching pays Chromium and Vite startup again.
 - Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm verify:local` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
 - SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
+
+## Type-check loop
+
+Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`; `pnpm --dir apps/web typecheck` also reruns the generator after each source edit (~20 s CPU). Run `pnpm generate` in a fresh checkout and after route, entity, operation, schema or contract changes. Finish with `pnpm check`.
 
 ## Launch
 
@@ -31,7 +35,7 @@ From the repo root isolate the Worker, database and port with a unique slug (1â€
 CUBBY_DEV_INSTANCE=verify pnpm dev
 ```
 
-`pnpm dev` starts a private PostgreSQL 17 process for this session, opens the checkout database `cubby_dev_<hash>`, ensures WASM and generated contracts, runs Drizzle migrations, starts Vite with Cloudflare workerd on `http://localhost:3000` (or the next free port), checks the synthetic fixtures and restores missing local images via `POST /__dev/seed`, and loads synthetic USDA release `2000-01`.
+`pnpm dev` starts a private PostgreSQL 17 database `cubby_dev_<hash>`, prepares generated inputs, migrates, seeds synthetic fixtures and USDA release `2000-01`, and serves Vite with workerd on port 3000 or the next free port.
 
 Wait until stdout prints `[dev] Startup phases (ms):` and the session file `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`. Read the chosen `origin` URL from that manifest.
 
