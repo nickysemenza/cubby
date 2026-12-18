@@ -119,7 +119,10 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    - **\`vendor_account\`**:
      - Navigate to the store's Orders / Order History page (ask member to sign
        in if needed).
-     - Compare visible orders with \`vendorAccount.purchases\` and
+     - For each history page, pass its printed order numbers together in \`orderNumbers\`
+       to \`inspect_target_purchase\`. Keep the same filter through both cursors.
+       A filtered page cannot prove absence or complete an account scan.
+       Omit the filter for a full scan. Compare visible orders with \`vendorAccount.purchases\` and
        \`vendorAccount.knownOrderIds\` on every page. Both cover just one
        page. Pass \`nextAfterPurchase\` as \`afterPurchase\` without the prior evidence cursor. If history is
        incomplete, report the remaining work and never infer absence.

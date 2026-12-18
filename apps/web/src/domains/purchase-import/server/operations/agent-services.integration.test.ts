@@ -2093,6 +2093,32 @@ describe("non-agent host service authority", () => {
       afterPurchase = index.nextAfterPurchase;
     }
     expect(seen).toEqual(new Set(urls.keys()));
+    // A history page can name orders outside the first saved page.
+    const selected = async (orderNumbers: string[], afterPurchase?: string) =>
+      invoke("run_read", {
+        action: "repair_context",
+        input: { runId, orderNumbers, ...(afterPurchase && { afterPurchase }) },
+      });
+    const matched = result.parse(
+      (await selected(["#paper-0", "PAPER-0", "PAPER-6", "PAPER-0-2"]))
+        .structuredContent,
+    ).vendorAccount;
+    expect(matched.knownOrderIds.toSorted()).toEqual(["PAPER-0", "PAPER-6"]);
+    expect(matched.remainingPurchases).toBe(0);
+    expect(matched.savedOrderUrls.toSorted()).toEqual(
+      matched.purchases.flatMap((row) => urls.get(row.shortcode)!).toSorted(),
+    );
+    expect((await selected(["PAPER-0-2"])).structuredContent).toMatchObject({
+      vendorAccount: {
+        purchases: [],
+        savedOrderUrls: [],
+        remainingPurchases: 0,
+      },
+    });
+    expect(
+      (await selected(["PAPER-3"], matched.purchases[0]!.shortcode)).isError,
+    ).toBe(true);
+    expect((await selected([])).isError).toBe(true);
   });
 
   it("drops account context when a repair target changes owners", async () => {
@@ -2325,6 +2351,7 @@ describe("non-agent host service authority", () => {
     const foreign = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: vendor.id,
       displayLabel: "Other account",
+      orderId: "FOREIGN-42",
       date: "2026-10-01",
     });
     const bindings = {
@@ -2474,6 +2501,22 @@ describe("non-agent host service authority", () => {
     expect(last.nextAfterPurchase).toBeNull();
     expect(last.remainingPurchases).toBe(0);
     expect(last.purchases).toHaveLength(2);
+    // Retrieve a last-page order directly without disclosing another account.
+    const lookup = await invoke("run_read", {
+      ...read,
+      input: {
+        ...read.input,
+        orderNumbers: [last.knownOrderIds[0]!, "FOREIGN-42"],
+      },
+    });
+    expect(lookup.structuredContent).toMatchObject({
+      vendorAccount: {
+        purchases: [{ shortcode: last.purchases[0]!.shortcode }],
+        knownOrderIds: [last.knownOrderIds[0]],
+        remainingPurchases: 0,
+        nextAfterPurchase: null,
+      },
+    });
     const traversed = [...first.purchases, ...last.purchases];
     for (const row of traversed) {
       expect(row.gaps).toContain("missing_order_url");
@@ -2711,6 +2754,13 @@ describe("non-agent host service authority", () => {
     const bounded = await invoke("run_read", {
       action: "repair_context",
       input: { runId: refresh.runId },
+    });
+    const filteredOutside = await invoke("run_read", {
+      action: "repair_context",
+      input: { runId: refresh.runId, orderNumbers: last.knownOrderIds },
+    });
+    expect(filteredOutside.structuredContent).toMatchObject({
+      vendorAccount: { purchases: [], knownOrderIds: [], savedOrderUrls: [] },
     });
     expect(bounded.structuredContent).toMatchObject({
       initialUrl: historyUrl,

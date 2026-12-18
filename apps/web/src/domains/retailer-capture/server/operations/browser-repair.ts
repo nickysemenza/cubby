@@ -110,7 +110,10 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
-import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
+import {
+  normalizeOrderKey,
+  vendorOrderIdsSql,
+} from "~/domains/purchase-money/server/repo/order-identity";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -1459,6 +1462,7 @@ async function loadVendorAccountContextPurchases(
   focusPurchaseShortcodes?: readonly string[],
   afterPurchase?: string,
   reconciliation?: AccountReconciliationRequest,
+  orderNumbers?: readonly string[],
 ) {
   const q = repositoryQueries(db);
   const cols = {
@@ -1471,6 +1475,7 @@ async function loadVendorAccountContextPurchases(
     notes: purchase.notes,
   };
   const scope = and(
+    orderNumbers && vendorOrderIdsSql(purchase.orderId, orderNumbers),
     purchaseWindow(reconciliation),
     eq(purchase.vendorAccountId, vendorAccountId),
     eq(purchase.vendorId, vendorId),
@@ -1517,6 +1522,7 @@ async function loadAccountRepairContextBranch(
   verifiedInitialUrl: string | null,
   hasConnectedBrowser: boolean,
   afterPurchase?: string,
+  orderNumbers?: readonly string[],
 ): Promise<PurchaseRepairContextResult> {
   const q = repositoryQueries(db);
   const vendorId = parseEntityId("vendor", input.vendorId);
@@ -1540,6 +1546,7 @@ async function loadAccountRepairContextBranch(
       input.focusPurchaseShortcodes,
       afterPurchase,
       input.reconciliation,
+      orderNumbers,
     ),
   ]);
   const { byPurchase: locatorByPurchase, destinations } =
@@ -1648,6 +1655,7 @@ export async function loadPurchaseRepairContext(
   db: Database,
   runId: RunId,
   afterPurchase?: string,
+  orderNumbers?: readonly string[],
 ): Promise<PurchaseRepairContextResult> {
   const loaded = await loadActivePurchaseRepairRun(db, runId);
   if (!loaded) {
@@ -1657,7 +1665,7 @@ export async function loadPurchaseRepairContext(
     );
   }
   const { input, member } = loaded;
-  if (afterPurchase && input.targetKind !== "vendor_account")
+  if ((afterPurchase || orderNumbers) && input.targetKind !== "vendor_account")
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "Only Vendor Account investigations have purchase pages.",
@@ -1684,6 +1692,7 @@ export async function loadPurchaseRepairContext(
       verifiedInitialUrl,
       hasConnectedBrowser,
       afterPurchase,
+      orderNumbers,
     );
   }
 

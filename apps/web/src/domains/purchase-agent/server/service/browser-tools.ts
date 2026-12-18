@@ -868,7 +868,7 @@ const askMemberInput = z.strictObject({
   sourcePage: repairContextSelection
     .optional()
     .describe(
-      "When openUrl comes from a later saved page, supply the same afterPurchase and evidenceCursor used to read it.",
+      "When openUrl comes from a later saved page, supply the same orderNumbers, afterPurchase and evidenceCursor used to read it.",
     ),
 });
 const askMemberSchema = z.toJSONSchema(askMemberInput);

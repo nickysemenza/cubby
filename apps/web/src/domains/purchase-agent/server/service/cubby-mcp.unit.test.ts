@@ -896,6 +896,7 @@ describe("Email work-item memory", () => {
 it("keeps the current Run and generation when inspecting the next evidence page", async () => {
   const calls: unknown[] = [];
   const selection = {
+    orderNumbers: ["SYN-123", "SYN-456"],
     afterPurchase: "PUR-2ABC",
     evidenceCursor: { revision: "a".repeat(64), offset: 12 },
   };

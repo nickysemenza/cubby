@@ -341,6 +341,7 @@ export const runHandlers = implementOperationDomain(runContract, {
     if (input.purchaseShortcode) {
       if (
         input.runId ||
+        input.orderNumbers ||
         input.afterPurchase ||
         !isDirectMember(actor) ||
         (actor.channel !== "web" && actor.channel !== "mcp")
@@ -368,12 +369,14 @@ export const runHandlers = implementOperationDomain(runContract, {
           tx,
           id,
           input.afterPurchase,
+          input.orderNumbers,
         );
         const page = await repairContextPage(result, input.evidenceCursor);
         if (
           !input.includeInitialPage ||
           !actor.agentId?.startsWith("pi:") ||
           !generation ||
+          input.orderNumbers ||
           input.afterPurchase ||
           input.evidenceCursor ||
           !result.initialUrl

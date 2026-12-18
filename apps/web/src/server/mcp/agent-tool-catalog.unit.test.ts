@@ -112,6 +112,7 @@ describe("agent tool catalog", () => {
       const description = catalog.find(
         (tool) => tool.name === "run_read",
       )?.description;
+      expect(description).toContain("orderNumbers");
       expect(description).toContain(
         "linkedTransactions covers only accounts owned by this member",
       );

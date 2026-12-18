@@ -540,6 +540,14 @@ It returned all three saved paths in three reads and 14.4 seconds without
 opening a browser page. Earlier trials sent an invalid optional field in
 the test response. They provide no evidence about navigation.
 
+J1 · In a synthetic account with 27 Purchases, looking up an order on the
+second page took two sequential context reads. One filtered `repair_context`
+read now returns that order and excludes a requested number from outside
+the account. Test the same `orderNumbers` selection through Pi and keep
+it across both cursors. A filtered result does not establish absence or
+finish a full reconciliation. Hosted latency and model selection of the
+filter remain unmeasured.
+
 J12 · A Luna replay omitted the commit input wrapper and left two exact
 matches unresolved after 27.2 seconds. With an example of the compact
 commit and guidance on comparing printed variants, Luna reused both
