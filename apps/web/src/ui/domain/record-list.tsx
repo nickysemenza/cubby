@@ -1,5 +1,4 @@
 import type { ReportRowState } from "@cubby/schemas/entity-report";
-import { Link, type LinkProps } from "@tanstack/react-router";
 import { cn } from "cn";
 import {
   createContext,
@@ -322,40 +321,25 @@ export function RecordTotal({ children }: { children: ReactNode }) {
   );
 }
 
-/** The "+N more" row closing a truncated group: a route link or an in-place reveal. */
+/** The "+N more" row closing a truncated group: an in-place reveal. */
 export function RecordMore({
   label,
-  link,
-  href,
   onClick,
 }: {
   label: string;
-  link?: Pick<LinkProps, "to" | "search" | "params" | "hash">;
-  /** A prebuilt list URL (filters and sort encoded) when no typed route fits. */
-  href?: string;
-  onClick?: () => void;
+  onClick: () => void;
 }) {
-  const className =
-    "inline-flex min-h-6 items-center gap-0.5 text-xs/5 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:text-foreground";
   return (
     <LedgerRow data-record-more>
       <LedgerCell slot="group" as="div">
-        {link ? (
-          <Link {...link} className={className}>
-            {label}
-            <ChevronRightIcon aria-hidden className="size-3" />
-          </Link>
-        ) : href ? (
-          <a href={href} className={className}>
-            {label}
-            <ChevronRightIcon aria-hidden className="size-3" />
-          </a>
-        ) : (
-          <button type="button" className={className} onClick={onClick}>
-            {label}
-            <ChevronRightIcon aria-hidden className="size-3" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="inline-flex min-h-6 items-center gap-0.5 text-xs/5 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:text-foreground"
+          onClick={onClick}
+        >
+          {label}
+          <ChevronRightIcon aria-hidden className="size-3" />
+        </button>
       </LedgerCell>
     </LedgerRow>
   );
