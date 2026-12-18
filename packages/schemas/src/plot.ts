@@ -4,11 +4,13 @@ import { entitySchema, type Entity } from "./entity-core";
 import { ENTITY_ANALYTICS_MEASURES } from "./generated/entity-analytics-measures.gen";
 import {
   ledgerPartyShortcode,
+  outingShortcode,
   projectShortcode,
   shortcodeSchema,
   spendingCategoryShortcode,
   vendorShortcode,
 } from "./identifiers";
+import { outingKindSchema } from "./outing-fields";
 import { partyFilter } from "./pagination";
 import {
   plotAggregationSchema,
@@ -187,6 +189,30 @@ function validatePlotDateRange(
     });
   }
 }
+
+/** Outings stay on their own calendar and never become metric samples. */
+export const plotEventsInputSchema = z
+  .strictObject({
+    dateFrom: plainDateSchema,
+    dateTo: plainDateSchema,
+    member: ledgerPartyShortcode.optional(),
+  })
+  .superRefine(validatePlotDateRange);
+export type PlotEventsInput = z.infer<typeof plotEventsInputSchema>;
+
+export const plotEventsOutputSchema = z.object({
+  events: z.array(
+    z.object({
+      outingId: outingShortcode,
+      name: z.string(),
+      kind: outingKindSchema,
+      start: plainDateSchema,
+      end: plainDateSchema,
+      attendedSetDates: z.array(plainDateSchema),
+    }),
+  ),
+});
+export type PlotEventsOutput = z.infer<typeof plotEventsOutputSchema>;
 
 export const plotQueryInputSchema = z
   .object({

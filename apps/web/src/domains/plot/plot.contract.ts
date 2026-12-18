@@ -1,6 +1,8 @@
 import {
   plotCatalogInputSchema,
   plotCatalogOutputSchema,
+  plotEventsInputSchema,
+  plotEventsOutputSchema,
   plotQueryInputSchema,
   plotQueryOutputSchema,
   plotSparklinesInputSchema,
@@ -41,6 +43,13 @@ export const plotContract = defineContract(
         profile: "live-status",
       },
     }),
+    events: query({
+      input: plotEventsInputSchema,
+      output: plotEventsOutputSchema,
+      description:
+        "Read attended outings overlapping the chart window and confirmed set dates for a member. Event labels are separate from measurement values.",
+      cache: { tags: [["outing"], ["ledgerParty"]], profile: "live-status" },
+    }),
     query: query({
       exposure: "capability",
       readPolicy: "strong",
@@ -48,7 +57,7 @@ export const plotContract = defineContract(
       native: { method: "plotQuery" },
       output: plotQueryOutputSchema,
       description:
-        "Query up to 6 aligned time-series or grouped breakdown series across household domains on one canonical time spine. Returns integer cents for spending metrics, conflict-resolved interval unions for sleep, live coaching replay for weight/calories/macros, and evidence-backed carrier transit percentiles for shipments.",
+        "Query up to six measures by day, week or month. Group by up to three compatible dimensions. Spending uses integer cents. Package waits use calendar days and verified carrier transit uses hours.",
       cache: {
         tags: [
           ...metricTags,
