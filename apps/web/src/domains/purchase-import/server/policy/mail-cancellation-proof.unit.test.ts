@@ -191,6 +191,30 @@ describe("evaluateWholeOrderCancellationMailProof", () => {
     expect(
       evaluateWholeOrderCancellationMailProof({
         ...validInput(),
+        subject: "Order SYN-1001 update",
+        text: "We did not confirm that your order SYN-1001 was cancelled.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 policy",
+        text: "Your order SYN-1001 is cancelled if your payment fails.",
+      }),
+    ).toMatchObject({ proved: false, scope: "unproved" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
+        subject: "Order SYN-1001 update",
+        text: "We cancelled your order SYN-1001's out-of-stock item.",
+      }),
+    ).toMatchObject({ proved: false, scope: "partial" });
+
+    expect(
+      evaluateWholeOrderCancellationMailProof({
+        ...validInput(),
         subject: "Order SYN-1001 cancelled",
         text: "Your order SYN-1001 was cancelled. Orders: SYN-1001 and SYN-1002.",
       }),

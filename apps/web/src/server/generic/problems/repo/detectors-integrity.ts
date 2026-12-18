@@ -1227,7 +1227,7 @@ type UnappliedOrderCancellationRow = {
 export async function findUnappliedOrderCancellations(
   db: Database,
 ): Promise<ProblemItem<"unappliedOrderCancellation">[]> {
-  const { emailLinkDecisionsForPurchasesSql } =
+  const { emailLinkDecisionsForPurchasesSql, acceptedOrdersBoundToSql } =
     await loadIntegrityProblemHooks();
   const vendorRole = expenseEconomicRoleSchema.enum.vendor;
   const cancelledDisposition = purchaseLifecycleDisposition.enum.cancelled;
@@ -1277,8 +1277,7 @@ export async function findUnappliedOrderCancellations(
         AND NOT (obs.extraction ? 'browserReviewHold')
         AND coalesce(obs.extraction->>'reason', '') <> ${browserHoldReason}
         AND (
-          obs."purchaseId" IS NOT NULL
-          OR obs."ledgerPartyId" IS NULL
+          obs."ledgerPartyId" IS NULL
           OR (
             (
               p."purchaserOverrideId" IS NULL
@@ -1290,15 +1289,10 @@ export async function findUnappliedOrderCancellations(
             )
             AND NOT EXISTS (
               SELECT 1
-              FROM "SourceOrderObservation" o2
-              LEFT JOIN "Entity" o2_ent ON o2_ent.id = o2."purchaseId"
-              WHERE o2.id <> obs.id
-                AND o2."ledgerPartyId" IS NOT NULL
-                AND o2."ledgerPartyId" <> obs."ledgerPartyId"
-                AND (
-                  o2."purchaseId" = p.id
-                  OR o2_ent."mergedIntoId" = p.id
-                )
+              FROM ${acceptedOrdersBoundToSql((purchaseId) => sql`${purchaseId} = p.id`)} bound_o2
+              WHERE bound_o2.id <> obs.id
+                AND bound_o2."ledgerPartyId" IS NOT NULL
+                AND bound_o2."ledgerPartyId" <> obs."ledgerPartyId"
             )
           )
         )

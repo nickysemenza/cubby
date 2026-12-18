@@ -48,6 +48,7 @@ const PARTIAL_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\bsome\s+(?:of\s+(?:your|the)\s+)?(?:items?|products?|lines?)\b/u,
   /\bone\s+or\s+more\s+(?:items?|products?|lines?)\b/u,
   /\b(?:one|an|a|the|\d+)\s+(?:item|product|line|unit|piece)\b[^.\n]{0,60}\bcancell?ed\b/u,
+  /\border(?:\s+#?[a-z0-9_/-]+)?'s\s+(?:[a-z0-9-]+\s+){0,4}(?:item|items|product|products|line|lines|unit|units|shipment|package|portion)\b/u,
   /\bfollowing\s+(?:item|items|product|products|line|lines)\b[^.\n]{0,60}\bcancell?ed\b/u,
   /\b(?:item|items|product|products|line|lines|unit|units|portion)\b[^.\n]{0,60}\b(?:from|in|on|of)\s+(?:(?:your|this|the)\s+)?order\b/u,
   /\b(?:from|in|on)\s+(?:(?:your|this|the)\s+)?order\b[^.\n]{0,80}\bcancell?ed\b/u,
@@ -68,8 +69,10 @@ const MULTI_ORDER_PATTERNS: readonly RegExp[] = [
 const NON_COMPLETED_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\b(?:could\s+not|couldn't|cannot|can't|unable\s+to|too\s+late\s+to|failed\s+to|fail(?:ed)?\s+to)\s+(?:be\s+)?cancell?/u,
   /\b(?:failed|unable|couldn't|could\s+not|cannot|can't|too\s+late|unsuccessful|denied|declined|rejected)\b[^.\n]{0,60}\bcancell?/u,
+  /\b(?:did\s+not|didn't|do\s+not|don't|cannot|can't|could\s+not|couldn't|will\s+not|won't|not|never)\b[^.\n!?;]{0,40}\bconfirm/u,
   /\b(?:haven't|have\s+not|hasn't|has\s+not|didn't|did\s+not|won't|will\s+not|wasn't|was\s+not|isn't|is\s+not|weren't|were\s+not|never|not)\s+(?:been\s+)?cancell?ed\b/u,
-  /\b(?:if|should|when|in\s+case|once|unless|before|until)\b[^.\n]{0,80}\bcancell?(?:ed|ation)\b/u,
+  /\b(?:if|should|when|in\s+case|once|unless|before|until)\b[^.\n!?;]{0,80}\bcancell?(?:ed|ation)\b/u,
+  /\bcancell?(?:ed|ation)\b[^.\n!?;]{0,80}\b(?:if|unless|when|in\s+case|should|until)\b/u,
   /\bcancell?ation\s+(?:failed|unsuccessful|denied|declined|rejected|request|requested|pending|attempt|error|issue|problem)\b/u,
   /\b(?:received|submitted|reviewing|processing)\s+(?:your\s+)?cancell?ation\s+request\b/u,
   /\brequest(?:ed|ing)?\s+(?:a\s+|to\s+)?cancell?/u,
@@ -77,17 +80,30 @@ const NON_COMPLETED_CANCELLATION_PATTERNS: readonly RegExp[] = [
   /\bpending\s+cancell?ation\b/u,
 ];
 
+const AFFIRMATIVE_CONFIRM_PREFIX =
+  "(?:(?:this\\s+(?:email|message)\\s+(?:is\\s+to\\s+)?|we(?:'re|\\s+are)?\\s+writing\\s+to\\s+|we\\s+)confirm(?:s|ing)?\\s+that\\s+)?";
+const CLAUSE_END =
+  "(?=$|[\\n.!?;,]|\u0020+(?:and|by|on|at|per|as|for|due|because|today|now|with|without|at\\s+your)\\b)";
+
 // Explicit affirmative completed whole-order cancellation signals where the
-// grammatical subject or object is the whole order (bare "order cancellation"
-// without a completion signal, or a prepositional "in/from/on/of order ..."
-// phrase, is not sufficient).
+// grammatical subject or object is the whole order (no possessive item suffix,
+// no negated confirm prefix, no trailing conditional, no bare "order cancellation").
 const WHOLE_ORDER_CANCELLATION_PATTERNS: readonly RegExp[] = [
-  /(?:^|[\n.!?:;]\s*|\bconfirm(?:ing)?\s+that\s+)(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
-  /(?:^|[\n.!?:;]\s*|\bconfirm(?:ing)?\s+that\s+)order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
-  /(?:^|[\n.!?:;]\s*)order\s+#?[a-z0-9_/-]+\s*[:—-]\s*cancell?ed\b/u,
-  /(?:^|[\n.!?:;]\s*)(?:full\s+)?order\s+cancell?ation\s+(?:confirmation|confirmed|complete|completed)\b/u,
-  /(?:^|[\n.!?:;]\s*)cancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:is\s+(?:complete|confirmed)|has\s+been\s+(?:completed|confirmed))\b/u,
-  /(?:^|[\n.!?:;]\s*)(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\b/u,
+  new RegExp(
+    `(?:^|[\\n.!?;]\\s*)${AFFIRMATIVE_CONFIRM_PREFIX}(?:your|this|the|entire|full)\\s+order(?:\\s+#?[a-z0-9_/-]+)?(?!'s\\b)\\s+(?:has\\s+been|was|is)\\s+cancell?ed${CLAUSE_END}`,
+    "u",
+  ),
+  new RegExp(
+    `(?:^|[\\n.!?;]\\s*)${AFFIRMATIVE_CONFIRM_PREFIX}order(?:\\s+#?[a-z0-9_/-]+)?(?!'s\\b)\\s+(?:has\\s+been|was|is)\\s+cancell?ed${CLAUSE_END}`,
+    "u",
+  ),
+  /(?:^|[\n.!?;]\s*)order\s+#?[a-z0-9_/-]+(?!'s\b)\s*[:—-]\s*cancell?ed(?=$|[\n.!?;,])/u,
+  /(?:^|[\n.!?;]\s*)(?:full\s+)?order\s+cancell?ation\s+(?:confirmation|confirmed|complete|completed)(?=$|[\n.!?;,]|\s+(?:for|of)\s+order\b)/u,
+  /(?:^|[\n.!?;]\s*)cancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?(?!'s\b)\s+(?:is\s+(?:complete|confirmed)|has\s+been\s+(?:completed|confirmed))(?=$|[\n.!?;,])/u,
+  new RegExp(
+    `(?:^|[\\n.!?;]\\s*)${AFFIRMATIVE_CONFIRM_PREFIX}(?:we(?:'ve|\\s+have)?\\s+)?cancell?ed\\s+(?:your|this|the|entire|full)\\s+order(?:\\s+#?[a-z0-9_/-]+)?(?!'s\\b)${CLAUSE_END}`,
+    "u",
+  ),
 ];
 
 const EXPLICIT_ORDER_TOKEN_RE =
