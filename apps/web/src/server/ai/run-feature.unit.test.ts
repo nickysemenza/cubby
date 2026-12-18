@@ -947,7 +947,7 @@ describe("queued model request", () => {
       .spyOn(runtime, "runStructuredFeature")
       .mockResolvedValueOnce({ description: "Synthetic shelf" });
     try {
-      await kind.produce!(
+      await kind.produce(
         {
           kind: "structured",
           request,

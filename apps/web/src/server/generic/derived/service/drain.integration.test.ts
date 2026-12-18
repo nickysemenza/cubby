@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import pg from "pg";
+import { Pool } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -89,7 +89,7 @@ describe("derived write drain", () => {
     const item = await project("rollback batch");
     await drainAll();
     const pool = tracePool(
-      new pg.Pool({ connectionString: ctx.databaseUrl }),
+      new Pool({ connectionString: ctx.databaseUrl }),
       "strong",
     );
     try {
@@ -202,8 +202,9 @@ describe("derived write drain", () => {
     await request("synthetic.running", 45);
     await request("synthetic.fresh", 1);
     queue.messages.length = 0;
-    const recovered = await recoverStrandedSweeps(ctx.db, async (target) =>
-      Promise.resolve(target === "synthetic.running"),
+    const recovered = await recoverStrandedSweeps(
+      ctx.db,
+      async (target) => target === "synthetic.running",
     );
     const status = await readDerivedRecomputeStatus(ctx.db, null);
     expect({

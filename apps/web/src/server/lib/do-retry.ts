@@ -8,11 +8,13 @@ const defaultPlatform: DoRetryPlatform = {
   wait: (ms, signal) =>
     new Promise<void>((resolve, reject) => {
       if (signal?.aborted) {
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
         reject(signal.reason);
         return;
       }
       const onAbort = () => {
         clearTimeout(timer);
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
         reject(signal?.reason);
       };
       const timer = setTimeout(() => {

@@ -1349,7 +1349,7 @@ describe("Wave 1 database correctness (#5253, #5293, owner eligibility, #5258)",
           `DELETE FROM "Decision" WHERE id = $1::uuid`,
           [runnerUpId],
         );
-        await new Promise((r) => setTimeout(r, 80));
+        await new Promise((resolve) => setTimeout(resolve, 80));
         await t1.query("COMMIT");
         await t2Delete;
         await t2.query("COMMIT");

@@ -73,6 +73,7 @@ import type {
   SearchHitRef,
   SearchableEntityText,
 } from "~/server/generic/search/repo/search-read-port";
+import { jsonWire } from "~/server/lib/json-wire";
 import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
 export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
@@ -401,7 +402,7 @@ async function loadSearchDocumentProjections(
         const row = rowsByShortcode.get(source.shortcode);
         if (!row) continue;
         const parsed = searchDestinationSchema.shape.fieldFacts.parse(
-          JSON.parse(JSON.stringify(row)),
+          jsonWire(row),
         );
         if (parsed) {
           out.set(entityRefKey(source.entityKind, source.entityId), parsed);

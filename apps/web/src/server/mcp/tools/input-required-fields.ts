@@ -30,10 +30,7 @@ interface WalkDef {
   out?: z.core.$ZodType;
 }
 
-// SAFETY: `_zod.def` is the runtime def; `type` names which child slots it
-// carries, and every read below checks `type` before reading a slot.
-const defOf = (schema: z.core.$ZodType): WalkDef =>
-  schema._zod.def as unknown as WalkDef;
+const defOf = (schema: z.core.$ZodType): WalkDef => schema._zod.def;
 
 function child(schema: z.core.$ZodType | undefined): z.core.$ZodType {
   if (!schema) throw new Error("A Zod wrapper is missing its inner schema");

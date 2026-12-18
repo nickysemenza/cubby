@@ -153,7 +153,7 @@ for (const [key, binding] of Object.entries(ENTITY_BINDINGS)) {
   bound.push({
     entity,
     table,
-    createFields: createInput.shape as Record<string, z.ZodType>,
+    createFields: createInput.shape,
   });
 }
 

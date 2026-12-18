@@ -111,8 +111,9 @@ async function withTimeout<T>(
   try {
     return await Promise.race([
       settled,
-      new Promise<never>((_, reject) => {
+      new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
         onAbort = () => reject(signal?.reason ?? new Error(message));
         if (signal?.aborted) onAbort();
         else signal?.addEventListener("abort", onAbort, { once: true });

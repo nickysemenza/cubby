@@ -652,7 +652,7 @@ export async function approveDetectedInventoryItem(
       ? await resolveOrThrow(txDb, "product", input.productId)
       : null;
     let productShortcode = input.productId ?? null;
-    let productNameForToast = productName;
+    let productNameForToast: string;
     let createdProduct = false;
 
     if (productId) {

@@ -703,7 +703,7 @@ async function placeStructuredCall<T>(args: {
     // shape for `target.model`'s API (it is routed off the same registry
     // row `piCallTarget` resolved `target.model` from); `ModelsApiStreamOptions<Api>`
     // is the untyped dispatch shape `models.complete()` itself declares.
-    options as Parameters<PiCallTarget["complete"]>[1],
+    options,
   );
   args.onResponse(message);
   if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -1139,15 +1139,10 @@ function escalationLadder(
   repairable: boolean,
   minTier?: ChatTier,
 ): AiChatFeature["tier"][] {
-  const top = ESCALATION_TIERS.findIndex((tier) => tier === spec.tier);
+  const top = ESCALATION_TIERS.indexOf(spec.tier);
   const single = repairable ? [spec.tier, spec.tier] : [spec.tier];
   if (top < 1 || spec.model !== MODEL_FOR_TIER[spec.tier]) return single;
-  const start = minTier
-    ? Math.max(
-        0,
-        ESCALATION_TIERS.findIndex((tier) => tier === minTier),
-      )
-    : 0;
+  const start = minTier ? Math.max(0, ESCALATION_TIERS.indexOf(minTier)) : 0;
   if (start >= top) return single;
   return ESCALATION_TIERS.slice(start, top + 1);
 }

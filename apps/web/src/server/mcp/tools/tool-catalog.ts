@@ -23,11 +23,7 @@ export type SdkRegisteredTool = {
 
 type SdkToolRegistry = { [toolName: string]: SdkRegisteredTool };
 type SdkServerWithTools = { _registeredTools: SdkToolRegistry };
-interface SdkServerCandidate {}
-
-function hasRegisteredTools(
-  value: SdkServerCandidate,
-): value is SdkServerWithTools {
+function hasRegisteredTools(value: object): value is SdkServerWithTools {
   return "_registeredTools" in value;
 }
 

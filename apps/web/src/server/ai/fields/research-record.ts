@@ -90,8 +90,7 @@ async function readRow(db: Database, plan: EntityFieldsPlan, id: string) {
     .from(plan.table)
     .where(eq(plan.table.id, id))
     .limit(1);
-  // SAFETY: a fields table's row by column property name.
-  return (row as FieldsRow | undefined) ?? null;
+  return row ?? null;
 }
 
 /** The field and record, or a refusal naming why research does not apply. */

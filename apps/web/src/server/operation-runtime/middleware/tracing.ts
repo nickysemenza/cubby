@@ -17,6 +17,7 @@ import {
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 export const tracingMiddleware: RequestMiddlewareAfterServer<
+  // oxlint-disable-next-line typescript/no-empty-object-type -- createMiddleware fixes TRegister to {}
   {},
   undefined,
   undefined

@@ -354,7 +354,7 @@ export function throwRelationRefusal(opts: {
   codeById: ReadonlyMap<string, string>;
 }): never {
   const codes = opts.ids.map((id) => opts.codeById.get(id) ?? "?");
-  let blockers: PublicImpactItem[] = [];
+  let blockers: PublicImpactItem[];
   try {
     blockers = presentImpacts(opts.items).map((item) =>
       toPublicImpact(item, opts.codeById, "throw"),

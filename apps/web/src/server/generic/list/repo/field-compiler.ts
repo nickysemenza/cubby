@@ -483,7 +483,7 @@ const derivedValueParts = (
       ? entry.read(context.read)
       : isSetValue(entry)
         ? entry.value
-        : (entry as DerivedValue);
+        : entry;
   return isCompound(value) ? value : [value];
 };
 

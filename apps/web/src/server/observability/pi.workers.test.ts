@@ -58,7 +58,7 @@ describe("Pi OTLP completion tracing", () => {
               parameters: {
                 type: "object",
                 properties: { relevant: { type: "boolean" } },
-              } as never,
+              },
             },
           ],
         },

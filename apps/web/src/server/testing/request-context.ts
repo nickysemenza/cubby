@@ -47,7 +47,7 @@ export const createTestRequestContext = (
     },
     auth,
     currentParty: auth.userId
-      ? async () => await currentParty(db, auth.userId!)
+      ? async () => await currentParty(db, auth.userId)
       : null,
     isSystemRequest: false,
     actorContext: auth.userId ? buildActorContext(auth.userId, "web") : null,

@@ -6,6 +6,7 @@ import { formatCurrency } from "~/lib/number-format";
 
 type Records = Extract<ReportBlock, { kind: "records" }>;
 type SectionAction = NonNullable<Records["verbs"]>[number];
+type StatFigure = Extract<ReportBlock, { kind: "stats" }>["figures"][number];
 
 /** What a section composes per row before it is worded as a records row. */
 type SectionItem = {
@@ -100,33 +101,31 @@ const recordRow = (item: SectionItem): RecordRow => {
   return row;
 };
 
+/** A section row as a stats figure. */
+function statFigure({ label, value }: SectionRow): StatFigure {
+  switch (value.type) {
+    case "money":
+      return { label, value: value.amount, format: "money" };
+    case "text":
+      return { label, value: null, format: "text", text: value.text };
+    case "pill":
+      return {
+        label,
+        value: null,
+        format: "text",
+        text: value.text,
+        tone: toneOf(value.color),
+      };
+  }
+}
+
 /** The report blocks for a section: its rows as stats, notes as notes, its list as records. */
 export function sectionBlocks(section: Section): ReportBlock[] {
   const blocks: ReportBlock[] = [];
   if (section.rows.length > 0)
     blocks.push({
       kind: "stats",
-      figures: section.rows.map(({ label, value }) => {
-        switch (value.type) {
-          case "money":
-            return { label, value: value.amount, format: "money" as const };
-          case "text":
-            return {
-              label,
-              value: null,
-              format: "text" as const,
-              text: value.text,
-            };
-          case "pill":
-            return {
-              label,
-              value: null,
-              format: "text" as const,
-              text: value.text,
-              tone: toneOf(value.color),
-            };
-        }
-      }),
+      figures: section.rows.map(statFigure),
     });
   for (const text of section.notes) blocks.push({ kind: "note", text });
   if (section.items !== null || section.actions.length > 0) {

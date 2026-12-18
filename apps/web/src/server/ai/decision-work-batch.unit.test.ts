@@ -16,7 +16,7 @@ describe("finite decision work", () => {
             Promise.reject(new Error("synthetic failed target")),
             gate.promise.then(() => ask(99)),
           ]);
-          return siblings[1]!;
+          return siblings[1];
         }
         const first = await ask(1);
         gate.resolve();
@@ -40,7 +40,7 @@ describe("finite decision work", () => {
       [1, 2, 3, 4, 5, 6],
       async (value, ask) => {
         const pair = await Promise.all([ask(value), ask(value + 10)]);
-        return ask(pair[0]! + pair[1]!);
+        return ask(pair[0] + pair[1]);
       },
       async (questions) =>
         questions.map((value) => ({ status: "fulfilled", value })),

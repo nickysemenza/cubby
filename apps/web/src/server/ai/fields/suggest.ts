@@ -422,6 +422,17 @@ const UNKNOWN_OUTCOME_ERRORS = new Set([
   "AskAbandonedError",
 ]);
 
+/** The target's resolution, or `failedDecision`'s answer when it throws. */
+async function resolveOrFail(
+  resolve: () => Promise<TargetResolution>,
+): Promise<TargetResolution> {
+  try {
+    return await resolve();
+  } catch (error) {
+    return failedDecision(error);
+  }
+}
+
 /**
  * A question with no usable answer fails its own target, so its siblings keep
  * theirs. A background producer propagates instead: its Ask records the error
@@ -1406,8 +1417,7 @@ export async function suggestFields(
               spec.kind !== "prune"
             ? await fieldPrecedents(db, input.entity, target, ports.recordId)
             : null;
-      const { suggestion, rawValue, outcome } =
-        await resolve().catch(failedDecision);
+      const { suggestion, rawValue, outcome } = await resolveOrFail(resolve);
       if (
         suggestion &&
         linkedContext &&

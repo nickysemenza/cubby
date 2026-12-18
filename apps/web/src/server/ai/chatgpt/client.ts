@@ -90,6 +90,7 @@ export async function inferChatGptPlan(
   );
   let rejectAbort = () => {};
   const aborted = new Promise<never>((_resolve, reject) => {
+    // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
     rejectAbort = () => reject(controller.signal.reason);
   });
   const cancel = () => {
@@ -112,17 +113,14 @@ export async function inferChatGptPlan(
     });
     // A remote admission that finishes after caller cancellation must not leave
     // its returned stream running after the caller has stopped waiting.
-    void pending.then(
-      (response) => {
-        if (controller.signal.aborted)
-          void response.body?.cancel().catch(() => {
-            // SILENT: a late response belongs to an already cancelled caller.
-          });
-      },
-      () => {
-        // SILENT: Promise.race below preserves the admission failure.
-      },
-    );
+    void pending
+      .then(async (response) => {
+        if (controller.signal.aborted) await response.body?.cancel();
+      })
+      .catch(() => {
+        // SILENT: Promise.race below preserves the admission failure, and a
+        // late response belongs to an already cancelled caller.
+      });
     const response = await Promise.race([pending, aborted]);
     return chatGptResponseLifetime(response, controller.signal, finish, () => {
       controller.abort(new Error("ChatGPT inference stream cancelled"));

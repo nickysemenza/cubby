@@ -20,11 +20,7 @@ export type WebFetchEgressClient = Remote<WebFetchEgressRpc>;
 export function webFetchEgress(): WebFetchEgressClient | null {
   const namespace = getWebFetchEgressNamespace();
   if (!namespace) return null;
-  // SAFETY: the stub exposes exactly the WebFetchEgressRpc methods over RPC;
-  // every argument and result is structured-cloneable plain data.
-  return namespace.getByName(
-    WEB_FETCH_EGRESS_NAME,
-  ) as unknown as WebFetchEgressClient;
+  return namespace.getByName(WEB_FETCH_EGRESS_NAME);
 }
 
 /**

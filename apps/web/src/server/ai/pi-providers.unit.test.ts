@@ -595,7 +595,7 @@ it("relaxes a forced tool call to auto on the credit attempt", async () => {
     {
       toolChoice: { type: "function", name: "respond" },
       reasoningEffort: "medium",
-    } as never,
+    },
   );
   expect(body).toMatchObject({
     model: "claude-haiku-5-5",

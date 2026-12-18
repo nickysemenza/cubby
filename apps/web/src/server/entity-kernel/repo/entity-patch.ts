@@ -87,11 +87,9 @@ export async function patchEntityRows<T extends PatchTable>(
   return withTransactionOn(db, async (tx) => {
     const { table } = definition;
     const select = () =>
-      // SAFETY: This is the explicit projection of the same generic table.
-      // Drizzle's conditional FROM and driver result unions erase that relation.
       tx
         .select(getTableColumns(table))
-        .from(table as PgTable)
+        .from(table)
         .$dynamic()
         .where(and(inArray(table.id, [...ids]), notDeleted(table)));
     // SAFETY: The query projects getTableColumns(table); PatchTable requires

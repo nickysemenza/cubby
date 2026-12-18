@@ -110,6 +110,7 @@ function createPageLimiter(max: number): PageLimiter {
       promise = fn();
     } catch (error) {
       release();
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- propagates the original rejection unchanged
       return Promise.reject(error);
     }
     const tracked = promise.finally(() => {
@@ -474,11 +475,11 @@ export function listReadPlan<Row>(
   )?.[1];
   const storage = model?.storage ?? [];
   const privateKeys = new Set<string>(
-    storage
-      .filter(
-        (field) => field.reference !== null && field.kind === "identifier",
-      )
-      .flatMap((field) => [field.key, field.column]),
+    storage.flatMap((field) =>
+      field.reference !== null && field.kind === "identifier"
+        ? [field.key, field.column]
+        : [],
+    ),
   );
   const inferred: NonNullable<ListReadOptions<Row>["references"]> = {};
   const derived = derivedFieldsOf(entity);

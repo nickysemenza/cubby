@@ -11,6 +11,7 @@ import { listEntities } from "~/entity/model/list-contracts";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
+import { jsonWire } from "~/server/lib/json-wire";
 
 /** Reuse the canonical selected-field readers for money, quantities, enums, and progress. */
 export async function withGraphPreviews<
@@ -57,7 +58,7 @@ export async function withGraphPreviews<
         // Match the list transport's Date and absent-property serialization.
         const preview = entityGraphNodeSchema.shape.preview
           .unwrap()
-          .parse(JSON.parse(JSON.stringify(row)));
+          .parse(jsonWire(row));
         previews.set(`${entity}:${row.id}`, preview);
       }
     }),

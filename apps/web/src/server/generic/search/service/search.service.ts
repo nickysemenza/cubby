@@ -433,13 +433,14 @@ export function raceWithSignal<T>(
       reject(abortError(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    work.then(
+    void work.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
         resolve(value);
       },
       (error) => {
         signal.removeEventListener("abort", onAbort);
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- propagates the original rejection unchanged
         reject(error);
       },
     );

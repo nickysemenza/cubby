@@ -115,6 +115,7 @@ export function createSingleFlightCache<T>(options: {
       const { signal, cache = true } = runOptions;
       const hit = cache ? cached(key) : null;
       if (hit) return Promise.resolve(hit.value);
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
       if (signal?.aborted) return Promise.reject(abortReason(signal));
       const flights = flightsForCurrentScope();
       const flight = flights.get(key) ?? start(flights, key, load, cache);
@@ -138,14 +139,16 @@ export function createSingleFlightCache<T>(options: {
             if (flights.get(key) === flight) flights.delete(key);
             flight.controller.abort(abortReason(signal));
           }
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
           reject(abortReason(signal));
         };
         signal.addEventListener("abort", onAbort, { once: true });
-        flight.promise.then(
+        void flight.promise.then(
           (value) => {
             if (leave()) resolve(value);
           },
           (error: unknown) => {
+            // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- propagates the original rejection unchanged
             if (leave()) reject(error);
           },
         );

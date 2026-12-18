@@ -55,7 +55,7 @@ async function boundedRpc<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await Promise.race([
       run(),
-      new Promise<never>((_, reject) => {
+      new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () => reject(new Error("Database freshness RPC timed out")),
           DATABASE_FRESHNESS_RPC_TIMEOUT_MS,

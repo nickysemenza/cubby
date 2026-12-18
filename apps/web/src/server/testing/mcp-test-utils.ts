@@ -27,6 +27,7 @@ import {
   principalWithContext,
 } from "~/server/http/authenticate";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import { jsonWire } from "~/server/lib/json-wire";
 import {
   createKernelMcpActions,
   type McpEntityExecutor,
@@ -374,9 +375,7 @@ export async function callMcpTool(
     // In-memory transport retains Dates; an HTTP MCP client validates JSON.
     const content = result.structuredContent;
     const validation = validate?.(
-      content === undefined
-        ? undefined
-        : z.json().parse(JSON.parse(JSON.stringify(content))),
+      content === undefined ? undefined : z.json().parse(jsonWire(content)),
     );
     if (validation && !validation.valid) {
       throw new Error(

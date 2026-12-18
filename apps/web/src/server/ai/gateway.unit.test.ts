@@ -327,7 +327,7 @@ describe("gatewayFetch metadata contract", () => {
     ])
       expect(() =>
         gatewayFetch("openai", {
-          metadata: { ...metadata, ...extra } as typeof metadata,
+          metadata: { ...metadata, ...extra },
         }),
       ).toThrow(/Unrecognized key/);
   });

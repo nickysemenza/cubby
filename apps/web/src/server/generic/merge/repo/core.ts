@@ -136,7 +136,7 @@ export const repointEdge = async <E extends Entity>(
   const column = edgeColumn(entity, edgeKey);
   // SAFETY: Every incoming-edge column is declared on a PostgreSQL table with
   // the `id` and `deletedAt` columns required by merge operations.
-  const table = getColumnTable(column) as MergeableTable;
+  const table = getColumnTable<MergeableTable>(column);
   const columns = getTableColumns(table);
   const property = Object.entries(columns).find(
     ([, candidate]) => candidate === column,

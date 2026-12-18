@@ -735,7 +735,7 @@ describe("inherited values", () => {
       const stock = await createInventoryFixture(
         db(),
         {
-          productId: created.id as never,
+          productId: created.id,
           locationId: shelf.id,
           amount: { value: 1, unit: "each" },
         },

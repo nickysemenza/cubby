@@ -90,7 +90,7 @@ describe("getFilterOptions lookahead slicing and empty-page guards", () => {
     );
     vi.spyOn(plugins, "loadLocationTreeHooks").mockResolvedValue({
       loadLocationAncestors: loadAncestors,
-    } as never);
+    });
 
     // Selection order in loadRows: id, label, details, internalId
     const { db } = createRowReturningDb([

@@ -61,6 +61,7 @@ import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation
 import { inheritedResetPreview } from "~/server/generic/field-explanation/repo/inherited-reset-preview";
 import { loadFieldResolutionEvidence } from "~/server/generic/field-explanation/repo/resolution-contributors";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonWire } from "~/server/lib/json-wire";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { loadEntityProvenanceGraph } from "./entity-provenance-graph";
@@ -123,7 +124,7 @@ const IMAGE_CAPTURE_BASIS_LABELS = {
 
 const asJsonRecord = <Projection extends object>(
   value: Projection,
-): JsonRecord => jsonRecord.parse(JSON.parse(JSON.stringify(value)));
+): JsonRecord => jsonRecord.parse(jsonWire(value));
 
 type ExplanationPathResult = { found: boolean; value: Json };
 const fieldOutcome = fieldDecision(z.json()).shape.outcome;
@@ -927,7 +928,7 @@ export function explainInterpretation(
   const resultLabel = interpretation.result;
   const caveats = interpretation.caveats;
   const nextSteps = interpretation.nextSteps;
-  let summary = interpretation.summary;
+  const summary = interpretation.summary;
   if (resolution) {
     caveats.push(
       resolution.mode === "inherit"

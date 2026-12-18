@@ -579,7 +579,7 @@ async function runDirectTier(run: FetchRun): Promise<boolean> {
   const tierStarted = Date.now();
   let finalUrl = run.url;
   let bytes = 0;
-  let escalate = false;
+  let escalate: boolean;
   try {
     const response = await run.fetchResponse(request.directUrl ?? run.url, {
       method: "GET",
@@ -736,8 +736,12 @@ async function runBrowserTier(
       rejectReason: result.browser.failure,
     });
     return verdict.accepted
-      ? finish(run, "ok", null)
-      : finish(run, verdict.outcome ?? "no_match", result.browser.failure);
+      ? await finish(run, "ok", null)
+      : await finish(
+          run,
+          verdict.outcome ?? "no_match",
+          result.browser.failure,
+        );
   } catch (error) {
     if (isBlockedUrl(error)) throw error;
     result.browser.error = error;

@@ -493,10 +493,9 @@ async function writeFieldValue(
         kind: "field_write_revision",
         revision: String(BigInt(revision) + 1n),
       });
-    // SAFETY: the plan lists only columns of this table.
     await repositoryQueries(tx)
       .update(plan.table)
-      .set({ [field.key]: value } as never)
+      .set({ [field.key]: value })
       .where(eq(plan.table.id, recordId));
     // The audit row's provenance names the Answer, so Why this value
     // (`field-origin.ts`) attributes the value to Cubby.
@@ -551,8 +550,7 @@ export async function runFieldFillJob(
   for (const field of plan.fields) {
     if (wanted && !wanted.has(field.key)) continue;
     if (field.mode !== "fill" || field.apply === "offer") continue;
-    // SAFETY: fill fields are scalar columns (enums, references, text).
-    const current = fieldJson(row[field.key]) as FieldValue;
+    const current = fieldJson(row[field.key]);
     const currentUndecided = undecidedFieldValue(
       plan.entity,
       field.key,

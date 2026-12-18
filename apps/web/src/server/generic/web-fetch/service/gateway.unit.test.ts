@@ -418,8 +418,9 @@ describe("wall-clock budget", () => {
     let seen: AbortSignal | undefined;
     const fetchResponse = vi.fn(
       (_url: string | URL, init?: RequestInit) =>
-        new Promise<Response>((_, reject) => {
+        new Promise<Response>((_resolve, reject) => {
           seen = init?.signal ?? undefined;
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
           seen?.addEventListener("abort", () => reject(seen?.reason), {
             once: true,
           });

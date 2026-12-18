@@ -1,9 +1,4 @@
-import {
-  type ExpenseId,
-  type LedgerPartyId,
-  type PurchaseId,
-  parseShortcodeFor,
-} from "@cubby/schemas/identifiers";
+import { type ExpenseId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import {
   moneyToMinor,
   nullableWholeCentToMinor,
@@ -139,19 +134,19 @@ describe("PR 2 relational projections parity", () => {
       {
         expenseId: itemA.id,
         role: "beneficiary",
-        ledgerPartyId: partyA.id as LedgerPartyId,
+        ledgerPartyId: partyA.id,
         weight: 70,
       },
       {
         expenseId: itemA.id,
         role: "beneficiary",
-        ledgerPartyId: partyB.id as LedgerPartyId,
+        ledgerPartyId: partyB.id,
         weight: 30,
       },
       {
         expenseId: standalone.id,
         role: "beneficiary",
-        ledgerPartyId: partyA.id as LedgerPartyId,
+        ledgerPartyId: partyA.id,
         weight: 100,
       },
     ]);
@@ -272,10 +267,7 @@ describe("PR 2 relational projections parity", () => {
     );
 
     await drainStoredDerived(db);
-    await refreshPurchaseReadSnapshots(db, [
-      matched.id as PurchaseId,
-      waived.id as PurchaseId,
-    ]);
+    await refreshPurchaseReadSnapshots(db, [matched.id, waived.id]);
 
     // Raw table stores the waived sentinel; SQL filter excludes waived mismatches.
     const [waivedSnap] = await q
