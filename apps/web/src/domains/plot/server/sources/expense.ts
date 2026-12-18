@@ -400,36 +400,35 @@ function pivotSourceSubquery(
 function pivotAggFieldsFromSubquery() {
   return {
     grossCents:
-      sql<number>`coalesce(sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true)), 0)::bigint`.mapWith(
-        Number,
-      ),
+      sql<number>`coalesce(sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true)), 0)::bigint`
+        .mapWith(Number)
+        .as("grossCents"),
     creditsCents:
-      sql<number>`coalesce(-sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" < 0), 0)::bigint`.mapWith(
-        Number,
-      ),
-    netCents:
-      sql<number>`coalesce(sum(pivot_src."attributedCents"), 0)::bigint`.mapWith(
-        Number,
-      ),
+      sql<number>`coalesce(-sum(pivot_src."attributedCents") filter (where pivot_src."attributedCents" < 0), 0)::bigint`
+        .mapWith(Number)
+        .as("creditsCents"),
+    netCents: sql<number>`coalesce(sum(pivot_src."attributedCents"), 0)::bigint`
+      .mapWith(Number)
+      .as("netCents"),
     grossCount:
-      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true))::int`.mapWith(
-        Number,
-      ),
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" > 0 and (pivot_src."expenseFuture" = false or pivot_src."expenseFuture" = true))::int`
+        .mapWith(Number)
+        .as("grossCount"),
     creditsCount:
-      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" < 0)::int`.mapWith(
-        Number,
-      ),
-    netCount: sql<number>`count(distinct pivot_src."expenseId")::int`.mapWith(
-      Number,
-    ),
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."attributedCents" < 0)::int`
+        .mapWith(Number)
+        .as("creditsCount"),
+    netCount: sql<number>`count(distinct pivot_src."expenseId")::int`
+      .mapWith(Number)
+      .as("netCount"),
     unpricedCount:
-      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseCost" IS NULL)::int`.mapWith(
-        Number,
-      ),
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseCost" IS NULL)::int`
+        .mapWith(Number)
+        .as("unpricedCount"),
     futureCount:
-      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseFuture" = true)::int`.mapWith(
-        Number,
-      ),
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseFuture" = true)::int`
+        .mapWith(Number)
+        .as("futureCount"),
   };
 }
 
@@ -498,35 +497,37 @@ function buildExpensePivotQuery(
 
   return getDb(db)
     .select({
-      previous: sql<boolean>`${previous}::boolean`,
-      depth: depthExpr,
+      previous: sql<boolean>`${previous}::boolean`.as("previous"),
+      depth: depthExpr.as("depth"),
       bucketKey: sql<
         string | null
-      >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`,
-      k0:
-        dimensions.length > 0
-          ? sql<string | null>`pivot_src."k0"`
-          : sql<null>`null::text`,
-      l0:
-        dimensions.length > 0
-          ? sql<string | null>`pivot_src."l0"`
-          : sql<null>`null::text`,
-      k1:
-        dimensions.length > 1
-          ? sql<string | null>`pivot_src."k1"`
-          : sql<null>`null::text`,
-      l1:
-        dimensions.length > 1
-          ? sql<string | null>`pivot_src."l1"`
-          : sql<null>`null::text`,
-      k2:
-        dimensions.length > 2
-          ? sql<string | null>`pivot_src."k2"`
-          : sql<null>`null::text`,
-      l2:
-        dimensions.length > 2
-          ? sql<string | null>`pivot_src."l2"`
-          : sql<null>`null::text`,
+      >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`.as(
+        "bucketKey",
+      ),
+      k0: (dimensions.length > 0
+        ? sql<string | null>`pivot_src."k0"`
+        : sql<null>`null::text`
+      ).as("k0"),
+      l0: (dimensions.length > 0
+        ? sql<string | null>`pivot_src."l0"`
+        : sql<null>`null::text`
+      ).as("l0"),
+      k1: (dimensions.length > 1
+        ? sql<string | null>`pivot_src."k1"`
+        : sql<null>`null::text`
+      ).as("k1"),
+      l1: (dimensions.length > 1
+        ? sql<string | null>`pivot_src."l1"`
+        : sql<null>`null::text`
+      ).as("l1"),
+      k2: (dimensions.length > 2
+        ? sql<string | null>`pivot_src."k2"`
+        : sql<null>`null::text`
+      ).as("k2"),
+      l2: (dimensions.length > 2
+        ? sql<string | null>`pivot_src."l2"`
+        : sql<null>`null::text`
+      ).as("l2"),
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)
@@ -705,7 +706,9 @@ function buildBatchedOtherCountsQuery(params: {
       otherId: sql<string>`other_spec.other_id`,
       bucketKey: sql<
         string | null
-      >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`,
+      >`CASE WHEN GROUPING(pivot_src."bucketKey") = 1 THEN NULL ELSE pivot_src."bucketKey" END`.as(
+        "bucketKey",
+      ),
       ...pivotAggFieldsFromSubquery(),
     })
     .from(src)
