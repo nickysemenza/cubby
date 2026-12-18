@@ -203,6 +203,13 @@ does not reset the three attempts per page or extend the approval.
 
 ## Diagnostics and recovery
 
+- With the Chrome native host installed, run
+  `pnpm --dir apps/chrome native-host:call '{"command":"inspectChecks"}'`
+  to see which package sites can run on this browser. Browser pause and
+  quiet hours are shown separately. A verification pause records an earlier
+  interruption. The site may already load normally. This local check opens
+  no tabs and returns no tracking numbers, account IDs or page content.
+
 - Use **Page diagnostics → Refresh** to inspect classification, order
   candidates, parsed structure, image candidates and access clues.
   **Copy JSON** also includes Cubby page context. Use synthetic pages for

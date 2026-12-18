@@ -85,11 +85,20 @@ export const passiveClips = (harness: Harness) =>
  */
 export async function launch(
   variant: "restricted" | "consented",
-  options: { activeTab?: boolean; updater?: boolean } = {},
+  options: {
+    activeTab?: boolean;
+    updater?: boolean;
+    nativeProbe?: boolean;
+  } = {},
 ): Promise<Harness> {
   const scratch = await mkdtemp(join(tmpdir(), "cubby-capture-test-"));
   let extensionDir = dist;
-  if (variant === "restricted" || options.activeTab || options.updater) {
+  if (
+    variant === "restricted" ||
+    options.activeTab ||
+    options.updater ||
+    options.nativeProbe
+  ) {
     extensionDir = join(scratch, "extension");
     await cp(dist, extensionDir, { recursive: true });
     const manifestPath = join(extensionDir, "manifest.json");
@@ -116,6 +125,27 @@ export async function launch(
           "UPDATER_ENABLED = false",
           "UPDATER_ENABLED = true",
         ),
+      );
+    }
+    if (options.nativeProbe) {
+      const worker = join(extensionDir, "background.js");
+      await writeFile(
+        worker,
+        `
+        chrome.runtime.connectNative = () => {
+          let respond;
+          return {
+            onDisconnect: {addListener() {}},
+            onMessage: {addListener(receive) {
+              globalThis.inspectChecks = () => new Promise(resolve => {
+                respond = resolve;
+                receive({id: "local", command: "inspectChecks"});
+              });
+            }},
+            postMessage(message) { respond(message); }
+          };
+        };
+      ` + (await readFile(worker, "utf8")),
       );
     }
     await writeFile(manifestPath, JSON.stringify(manifest));

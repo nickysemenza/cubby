@@ -23,7 +23,6 @@ import {
   singleParcelExcerpt,
   parcelIdentifierSource,
   browserReceiptCharges,
-  browserCarrierOrigins,
   browserEvidenceDestination,
   browserEvidenceResponse,
   browserEvidenceUrlMatches,
@@ -58,6 +57,7 @@ import {
   type PageBundle,
 } from "./compact-bundle.ts";
 import {
+  carrierEligibility,
   deniedDomains,
   hasHostPermission,
   isCubbyOrigin,
@@ -91,6 +91,7 @@ import {
   type IdleObservation,
   type RunnerTab,
   type Connection,
+  type ExtensionState,
 } from "./state.ts";
 
 const RUNNER_LOCK = "cubby-runner";
@@ -2915,7 +2916,7 @@ async function executeEvidenceClaim(
 
 async function evidenceScope(
   grantId: string,
-  state: Awaited<ReturnType<typeof readState>>,
+  state: ExtensionState,
   selected?: BrowserHistoryProfile,
 ) {
   const previous: Partial<
@@ -2953,17 +2954,11 @@ async function evidenceScope(
       history: { origin: new URL(url).origin, key: await sha256Hex(url) },
     });
   }
-  const enabled = selected ? [] : await effectiveCarriers(grantId);
-  const carriers = [];
-  for (const site of enabled) {
-    const origin = browserCarrierOrigins[site];
-    if (
-      !isDenied(origin, state) &&
-      !(await evidencePaused(grantId, origin)) &&
-      (await hasHostPermission(origin))
-    )
-      carriers.push(site);
-  }
+  const carriers = selected
+    ? []
+    : (await carrierEligibility(grantId, state)).sites
+        .filter((entry) => entry.status === "eligible")
+        .map((entry) => entry.site);
   return { histories, carriers, previous };
 }
 

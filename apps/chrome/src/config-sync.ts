@@ -8,6 +8,7 @@
  * extension version and the Chrome host permissions this profile actually
  * holds, so Cubby can show policy-versus-Chrome mismatches per browser.
  */
+import { browserCarrierOrigins } from "@cubby/schemas/browser-repair";
 import {
   extractUrlAsin,
   knownIndexHash,
@@ -21,6 +22,10 @@ import {
 } from "./api.ts";
 import { isDeniedUrl } from "./deny-list.ts";
 import {
+  carrierSites,
+  enabledCarriers,
+  parcelChecksPaused,
+  evidencePaused,
   isAllowedCaptureOrigin,
   isCurrentConfig,
   nextConfigSyncSeq,
@@ -227,4 +232,42 @@ export async function isKnownUrlOffline(
   const asin = extractUrlAsin(url);
   if (asin && hashes.has(await knownIndexHash(`asin:${asin}`))) return true;
   return false;
+}
+
+type ParcelSiteStatus =
+  | "disabled"
+  | "package_paused"
+  | "denied"
+  | "verification_paused"
+  | "permission_missing"
+  | "eligible";
+
+type CarrierEligibility = {
+  site: (typeof carrierSites)[number];
+  origin: string;
+  status: ParcelSiteStatus;
+};
+
+export async function carrierEligibility(
+  grantId: string,
+  state: ExtensionState,
+) {
+  const [enabled, packagesPaused] = await Promise.all([
+    enabledCarriers(grantId),
+    parcelChecksPaused(grantId),
+  ]);
+  const entries: CarrierEligibility[] = [];
+  for (const site of carrierSites) {
+    const origin = browserCarrierOrigins[site];
+    let status: ParcelSiteStatus;
+    if (!enabled.includes(site)) status = "disabled";
+    else if (packagesPaused) status = "package_paused";
+    else if (isDenied(origin, state)) status = "denied";
+    else if (!(await hasHostPermission(origin))) status = "permission_missing";
+    else if (await evidencePaused(grantId, origin))
+      status = "verification_paused";
+    else status = "eligible";
+    entries.push({ site, origin, status });
+  }
+  return { enabled, packagesPaused, sites: entries };
 }

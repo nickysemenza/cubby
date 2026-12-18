@@ -36,6 +36,7 @@ import {
 } from "./capture-origins.ts";
 import {
   BROAD_ORIGINS,
+  carrierEligibility,
   hasBroadAccess,
   hasHostPermission,
   isConfigFresh,
@@ -64,8 +65,6 @@ import {
   type OrderEnrollment,
   updateOrderHistoryProfile,
   carrierSites,
-  enabledCarriers,
-  parcelChecksPaused,
   setParcelChecksPaused,
 } from "./state.ts";
 import type { UpdaterStatus } from "./updater.ts";
@@ -1329,10 +1328,10 @@ async function renderEvidenceControls(
     trackingSiteList.dataset.grant = currentGrantId ?? "";
   }
   if (currentGrantId) {
-    const [enabled, packagesPaused] = await Promise.all([
-      enabledCarriers(currentGrantId),
-      parcelChecksPaused(currentGrantId),
-    ]);
+    const { enabled, packagesPaused, sites } = await carrierEligibility(
+      currentGrantId,
+      state,
+    );
     if (signal.aborted || version !== revision) return;
     trackingControls.replaceChildren();
     trackingControls.hidden = !enabled.length && !packagesPaused;
@@ -1402,13 +1401,15 @@ async function renderEvidenceControls(
       box.checked = enabled.includes(site);
     }
 
-    for (const site of packagesPaused ? [] : enabled) {
-      const origin = browserCarrierOrigins[site];
-      const paused = await evidencePaused(currentGrantId, origin);
-      const denied = isDenied(origin, state);
-      const permitted = await hasHostPermission(origin);
-      if (signal.aborted || version !== revision) return;
-      if (!paused && permitted && !denied) continue;
+    for (const { site, origin, status } of sites) {
+      if (
+        status === "disabled" ||
+        status === "package_paused" ||
+        status === "eligible"
+      )
+        continue;
+      const denied = status === "denied";
+      const permitted = status !== "permission_missing";
       const host = displayDomain(origin);
       const resume = element("button", {
         className: "secondary",
@@ -3135,28 +3136,43 @@ function activityRow(
     feedback.setAttribute("role", "status");
     const retryParcel = async () => {
       retry.disabled = true;
-      const enabled = await enabledCarriers(grantId);
+      const current = await readState();
       if (
-        !enabled.length ||
-        (retryCarrier && !enabled.includes(retryCarrier))
+        current.config?.config.grant.id !== grantId ||
+        current.paused ||
+        current.connection?.signedOut ||
+        current.connection?.refusedAt
       ) {
         feedback.textContent =
-          "Enable the carrier in settings after verification.";
+          "Check the current browser connection before retrying.";
         retry.disabled = false;
         return;
       }
-      if (await parcelChecksPaused(grantId)) {
-        feedback.textContent =
-          "Resume package checks in Capture settings before retrying.";
-        retry.disabled = false;
-        return;
-      }
-      if (
-        retryCarrier &&
-        (await evidencePaused(grantId, browserCarrierOrigins[retryCarrier]))
-      ) {
-        feedback.textContent =
-          "Resume tracking at the top of Capture before retrying.";
+      const { sites, enabled, packagesPaused } = await carrierEligibility(
+        grantId,
+        current,
+      );
+      // Older activity may lack a site. Only the server can resolve that Run.
+      const siteStatus = retryCarrier
+        ? sites.find((entry) => entry.site === retryCarrier)?.status
+        : undefined;
+      const problem =
+        !enabled.length || siteStatus === "disabled"
+          ? "disabled"
+          : packagesPaused
+            ? "package_paused"
+            : siteStatus;
+      if (problem && problem !== "eligible") {
+        feedback.textContent = {
+          disabled: "Enable the carrier in settings after verification.",
+          package_paused:
+            "Resume package checks in Capture settings before retrying.",
+          denied: "This site is blocked in Capture settings.",
+          permission_missing:
+            "Allow site access at the top of Capture before retrying.",
+          verification_paused:
+            "Resume tracking at the top of Capture before retrying.",
+        }[problem];
         retry.disabled = false;
         return;
       }
