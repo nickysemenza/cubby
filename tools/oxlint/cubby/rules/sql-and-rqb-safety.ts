@@ -1,5 +1,7 @@
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
 
+import { isSqlTag, sqlTokens } from "../shared/sql-text.ts";
+
 function propertyKeyName(property: ESTree.ObjectProperty): string | undefined {
   if (!property.computed && property.key.type === "Identifier")
     return property.key.name;
@@ -30,34 +32,10 @@ function isRqbQueryCall(callee: ESTree.Expression): boolean {
   return queryProp === "query";
 }
 
-function isSqlTag(tag: ESTree.Expression): boolean {
-  if (tag.type === "Identifier") return tag.name === "sql";
-  return (
-    tag.type === "TSInstantiationExpression" &&
-    tag.expression.type === "Identifier" &&
-    tag.expression.name === "sql"
-  );
-}
-
-/**
- * Joins template quasis around `$` placeholders, strips SQL comments and quoted
- * strings/identifiers, and reports whether `OR` appears at parenthesis depth 0.
- */
+/** Whether `OR` appears at parenthesis depth 0, outside comments and quotes. */
 function hasTopLevelSqlOr(quasis: readonly ESTree.TemplateElement[]): boolean {
-  const joined = quasis
-    .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
-    .join(" $ ");
-  const tokens =
-    /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|''|[^'\\])*'|"(?:""|[^"])*"|\(|\)|\b[A-Za-z_]\w*\b/giu;
   let depth = 0;
-  for (const [token] of joined.matchAll(tokens)) {
-    if (
-      token.startsWith("--") ||
-      token.startsWith("/*") ||
-      token.startsWith("'") ||
-      token.startsWith('"')
-    )
-      continue;
+  for (const { token } of sqlTokens(quasis)) {
     if (token === "(") depth++;
     else if (token === ")") depth = Math.max(0, depth - 1);
     else if (depth === 0 && token.toUpperCase() === "OR") return true;

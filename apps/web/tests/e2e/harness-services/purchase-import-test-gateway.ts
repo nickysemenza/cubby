@@ -267,7 +267,7 @@ export default {
         audit: { findings: [] },
         ...(input as Partial<Fixture>),
         decisions,
-      } as Fixture;
+      };
       calls = [];
       return new Response(null, { status: 204 });
     }

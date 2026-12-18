@@ -189,7 +189,7 @@ export async function financialTransactionOperatorReport(
   if (overAllocated) {
     health = "warning";
     notes.push(
-      `Allocated ${money(Math.abs(allocated!))} of ${money(Math.abs(transaction.amountMinor))}`,
+      `Allocated ${money(Math.abs(allocated))} of ${money(Math.abs(transaction.amountMinor))}`,
     );
   }
   if (unmapped.length) {

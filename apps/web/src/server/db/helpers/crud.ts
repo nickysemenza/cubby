@@ -88,11 +88,9 @@ export const updateAndReturn = async <T extends PgTable>(
     // This handles cases like image-only updates where the main table doesn't change
     if (Object.keys(values).length === 0) {
       span.setAttribute("db.noop", true);
-      // SAFETY: Drizzle's generic `from` conditional cannot see that every
-      // PgTable accepted here has a full selectable projection.
       const result = await client
         .select(getTableColumns(table))
-        .from(table as PgTable)
+        .from(table)
         .where(where);
       // SAFETY: Both Pg drivers execute this explicit full projection as rows;
       // the query-result HKT union cannot retain the shared array container.

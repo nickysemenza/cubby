@@ -30,6 +30,7 @@ export function USDAFoodDetailPage() {
   );
 
   // Loader throws notFound() for null — guaranteed non-null at runtime
+  // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router notFound control flow
   if (!food) throw notFound();
 
   return <USDAFoodDetail id={numericId} food={food} />;

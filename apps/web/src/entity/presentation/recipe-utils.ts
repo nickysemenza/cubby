@@ -204,13 +204,15 @@ export function recipeMacroSegments(
 ): RecipeMacroSegmentList {
   const estimates = estimatesPerRecipeUnit(totals.estimates, basis);
 
-  const parts: string[] = [];
-  if (opts?.includeCost !== false)
-    parts.push(formatEstimate(estimates.cost, "cost"));
-  parts.push(formatEstimate(estimates.nutrition.kcal, "kcal", "kcal"));
-  parts.push(formatEstimate(estimates.nutrition.protein, "macro", "g P"));
-  parts.push(formatEstimate(estimates.nutrition.fat, "macro", "g F"));
-  parts.push(formatEstimate(estimates.nutrition.carbs, "macro", "g C"));
+  const parts: string[] = [
+    ...(opts?.includeCost !== false
+      ? [formatEstimate(estimates.cost, "cost")]
+      : []),
+    formatEstimate(estimates.nutrition.kcal, "kcal", "kcal"),
+    formatEstimate(estimates.nutrition.protein, "macro", "g P"),
+    formatEstimate(estimates.nutrition.fat, "macro", "g F"),
+    formatEstimate(estimates.nutrition.carbs, "macro", "g C"),
+  ];
 
   return { basisLabel: basis ? `per ${basis.noun}` : "total", parts };
 }

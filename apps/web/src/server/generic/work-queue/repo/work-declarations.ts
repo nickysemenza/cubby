@@ -252,7 +252,8 @@ export function qualityPublicationRead(
     },
     // Record detail has live evidence even while the publication is behind.
     admission: admittedChecks.length
-      ? or(...admittedChecks.map(failed))
+      ? // oxlint-disable-next-line cubby/sql-parameter-shape -- admitted checks are declared work checks, not requested records.
+        or(...admittedChecks.map(failed))
       : undefined,
   };
 }

@@ -495,7 +495,7 @@ function clipPorts(
         locatedOrderIds.length === 1 ? locatedOrderIds[0]! : null;
       const effective = orderId ?? locatedOrderId;
       const key = (effective && orderMemoryKey(effective)) || pageKey;
-      let found: KnownPurchase[] = [];
+      let found: KnownPurchase[];
       if (effective)
         found =
           (
@@ -570,7 +570,7 @@ function clipPorts(
               setEntityCoverPreference(tx, {
                 entity: {
                   entityKind: "product",
-                  entityId: productShortcode as never,
+                  entityId: productShortcode,
                 },
                 mode: "pinned",
                 imageId,

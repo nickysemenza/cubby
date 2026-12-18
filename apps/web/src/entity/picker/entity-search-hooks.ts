@@ -386,7 +386,10 @@ export function useEntitySearchRows<
   const scopeReady = scope !== null;
 
   const { exactCode, searchingByCode, useBlankPath, globalSearchEntity } =
-    resolveSearchPath(searchQuery, entity, config, scope);
+    useMemo(
+      () => resolveSearchPath(searchQuery, entity, config, scope),
+      [searchQuery, entity, config, scope],
+    );
 
   const rowSource = config.useListSource(
     searchQuery,

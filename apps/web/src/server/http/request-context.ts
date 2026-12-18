@@ -85,6 +85,7 @@ const deferredRequestServices = (
     | Promise<import("./request-services").RequestServices>
     | undefined;
   const loaded = () =>
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- request services load on first use, not on every request.
     (pending ??= import("./request-services").then((module) =>
       module.buildRequestServices(database, usdaClient),
     ));
@@ -126,6 +127,7 @@ export const buildCrudServices = (
 ) => {
   // Built on first use: the client's SDK would otherwise load into every
   // request, and most requests never call USDA.
+  /* oxlint-disable cubby/no-arbitrary-dynamic-import -- the USDA SDK loads only for requests that call USDA. */
   const usdaClient = deferredService<USDAClient>(
     async () =>
       new (await import("~/server/clients/usda")).USDAClient(
@@ -136,6 +138,7 @@ export const buildCrudServices = (
       ),
     () => ({}),
   );
+  /* oxlint-enable cubby/no-arbitrary-dynamic-import */
   return {
     db: database,
     usdaClient,

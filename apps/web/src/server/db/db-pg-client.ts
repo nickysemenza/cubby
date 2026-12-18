@@ -1,6 +1,6 @@
 import type { EventEmitter } from "node:events";
 
-import pg from "pg";
+import pg, { Client } from "pg";
 import { z } from "zod";
 
 import { type AppSpan, withTrace } from "../observability/tracing";
@@ -121,7 +121,7 @@ export const createDatabaseClientConstructor = (
   nextOrdinal?: () => number,
 ): typeof pg.Client => {
   let ordinal = 0;
-  return class DatabaseClient extends pg.Client {
+  return class DatabaseClient extends Client {
     constructor(config?: string | pg.ClientConfig) {
       super(config);
       clientOrdinals.set(this, nextOrdinal?.() ?? ++ordinal);
@@ -166,10 +166,12 @@ export const createDatabaseClientConstructor = (
         }
       });
       if (!callback) return connected;
+      /* oxlint-disable promise/no-callback-in-promise -- adapts pg's node-style connect(callback) overload */
       void connected.then(
         (client) => callback(null, client),
         (error: Error) => callback(error),
       );
+      /* oxlint-enable promise/no-callback-in-promise */
     }
   };
 };

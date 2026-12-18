@@ -7,7 +7,9 @@
 export async function loadCoordinatorRuntime() {
   const [{ deliverPurchaseDispatch }, { coordinatorEnvironment }] =
     await Promise.all([
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that never dispatch a Run skip the agent host's graph (#5075).
       import("~/domains/purchase-agent/server/service/dispatch"),
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- isolates that never dispatch a Run skip the agent host's graph (#5075).
       import("~/domains/purchase-import/server/operations/agent-services"),
     ]);
   return { deliverPurchaseDispatch, coordinatorEnvironment };

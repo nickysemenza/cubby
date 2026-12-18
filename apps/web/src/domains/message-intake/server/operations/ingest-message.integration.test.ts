@@ -59,18 +59,17 @@ Dine In
 
 const fetchPage =
   (markdown: string): NonNullable<ToastReceiptDeps["fetchPage"]> =>
-  async (url) =>
-    ({
-      outcome: "ok",
-      url,
-      finalUrl: url,
-      title: "Receipt",
-      markdown,
-      source: "fetch",
-      status: 200,
-      truncated: false,
-      browserMsUsed: 0,
-    }) as Awaited<ReturnType<NonNullable<ToastReceiptDeps["fetchPage"]>>>;
+  async (url) => ({
+    outcome: "ok",
+    url,
+    finalUrl: url,
+    title: "Receipt",
+    markdown,
+    source: "fetch",
+    status: 200,
+    truncated: false,
+    browserMsUsed: 0,
+  });
 
 /** Inline processing, no network, no model. */
 const deps = (extra: Partial<MessageIntakeDeps> = {}): MessageIntakeDeps => ({

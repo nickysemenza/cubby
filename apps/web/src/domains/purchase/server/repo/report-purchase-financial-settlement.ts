@@ -39,7 +39,7 @@ const linkedItem = (
         transaction.status,
         transaction.postedDate ?? transaction.transactionDate,
       ]
-        .filter((part) => part)
+        .filter(Boolean)
         .join(" · "),
     ],
     amount: slice?.amount ?? transaction.amount,

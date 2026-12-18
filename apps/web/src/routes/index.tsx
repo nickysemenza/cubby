@@ -18,6 +18,7 @@ export const Route = createFileRoute("/")({
   // server-side session read via context.
   beforeLoad: ({ context }) => {
     if (!context.isAuthed) {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       throw redirect({
         to: "/auth/$authView",
         params: { authView: "sign-in" },

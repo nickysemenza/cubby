@@ -171,7 +171,6 @@ it("uses one scoped initial read across model turns and drops it on the next dis
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  let pi: Harness;
   let generation = "first";
   const reads: string[] = [];
   registry.install(
@@ -222,7 +221,11 @@ it("uses one scoped initial read across model turns and drops it on the next dis
       return fauxAssistantMessage("Done");
     },
   ]);
-  pi = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  const pi = await Harness.open(
+    new MemoryStorage(),
+    { models, registry },
+    context,
+  );
   try {
     const root = await pi.root(context);
     await root.configure(

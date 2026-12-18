@@ -12,6 +12,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
+
 import {
   type EventCalendarI18nConfig,
   type EventCalendarI18nOverrides,
@@ -430,9 +432,11 @@ export function useEventCalendarDay<TData = unknown>(day: Date) {
   });
   const activeRange = useEventCalendarSelector((state) => state.activeRange);
   const dayStart = zonedStartOfDay(day, instance.settings.timeZone);
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   return {
     segments,
-    isToday: getDayKey(new Date(), instance.settings.timeZone) === key,
+    isToday: getDayKey(new Date(now), instance.settings.timeZone) === key,
     isOutside: dayStart < activeRange.start || dayStart >= activeRange.end,
   };
 }

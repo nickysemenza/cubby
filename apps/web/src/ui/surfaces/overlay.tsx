@@ -33,6 +33,51 @@ type OverlayAction = {
     | { form?: never; onClick: () => void | Promise<void> }
   );
 
+function PhoneActionBar({
+  title,
+  cancel,
+  cancelLabel,
+  busy,
+  submitLabel,
+  hasForm,
+  submitProps,
+}: {
+  title: ReactNode;
+  cancel: () => void;
+  cancelLabel?: string;
+  busy: boolean;
+  submitLabel?: string;
+  hasForm: boolean;
+  submitProps: {
+    form: string | undefined;
+    onClick: (() => void) | undefined;
+    disabled: boolean | undefined;
+  };
+}) {
+  return (
+    <div className="flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
+      <button
+        type="button"
+        onClick={cancel}
+        disabled={busy}
+        className="min-h-11 max-w-[35%] min-w-11 text-sm break-words text-primary disabled:opacity-50"
+      >
+        {cancelLabel ?? "Cancel"}
+      </button>
+      <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-bold tracking-[-0.01em]">
+        {title}
+      </DialogTitle>
+      <button
+        type={hasForm ? "submit" : "button"}
+        {...submitProps}
+        className="min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words text-primary disabled:opacity-50"
+      >
+        {submitLabel}
+      </button>
+    </div>
+  );
+}
+
 /** Ordinary modal and workspace panel presentation. The owner supplies actions
  * directly; a child form never registers or relocates its footer through effects. */
 export function Overlay({
@@ -113,11 +158,11 @@ export function Overlay({
   const submitLabel = busy
     ? (primary?.pendingLabel ?? "Saving…")
     : primary?.label;
+  const submitDisabled = busy || primary?.disabled;
   const submitProps = {
-    type: primary?.form ? ("submit" as const) : ("button" as const),
     form: primary?.form,
     onClick: primary?.form ? undefined : run,
-    disabled: busy || primary?.disabled,
+    disabled: submitDisabled,
   };
   const Content =
     isMobile || placement === "panel" ? SheetContent : DialogContent;
@@ -151,25 +196,15 @@ export function Overlay({
         )}
       >
         {phoneActions ? (
-          <div className="flex min-h-[52px] shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
-            <button
-              type="button"
-              onClick={cancel}
-              disabled={busy}
-              className="min-h-11 max-w-[35%] min-w-11 text-sm break-words text-primary disabled:opacity-50"
-            >
-              {cancelLabel ?? "Cancel"}
-            </button>
-            <DialogTitle className="min-w-0 flex-1 truncate text-center text-base font-bold tracking-[-0.01em]">
-              {title}
-            </DialogTitle>
-            <button
-              {...submitProps}
-              className="min-h-11 max-w-[35%] min-w-11 text-sm font-semibold break-words text-primary disabled:opacity-50"
-            >
-              {submitLabel}
-            </button>
-          </div>
+          <PhoneActionBar
+            title={title}
+            cancel={cancel}
+            cancelLabel={cancelLabel}
+            busy={busy}
+            submitLabel={submitLabel}
+            hasForm={Boolean(primary.form)}
+            submitProps={submitProps}
+          />
         ) : (
           <header
             className={cn(
@@ -231,7 +266,12 @@ export function Overlay({
               {cancelLabel ?? "Cancel"}
             </Button>
             {primary && (
-              <Button {...submitProps} variant={primary.variant} size="sm">
+              <Button
+                type={primary.form ? "submit" : "button"}
+                {...submitProps}
+                variant={primary.variant}
+                size="sm"
+              >
                 {busy && <Spinner size="sm" aria-hidden="true" />}
                 {submitLabel}
               </Button>

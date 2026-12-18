@@ -174,9 +174,7 @@ function useInfiniteTableListPlan<
         ...input,
         ...(narrow?.filters
           ? {
-              // SAFETY: entity list filters are a record keyed by declared
-              // filter id; a narrowing adds declared ids to that record.
-              filters: { ...input.filters, ...narrow.filters } as TFilters,
+              filters: { ...input.filters, ...narrow.filters },
             }
           : {}),
         ...(narrow?.pageSize

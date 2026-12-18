@@ -7,7 +7,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { FormProvider, useForm } from "react-hook-form";
+import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -54,7 +54,7 @@ export function BulkReparentLocationsDialog({
     defaultValues: { targetParent: "" },
   });
   const targetParentId = locationShortcode.safeParse(
-    form.watch("targetParent"),
+    useWatch({ control: form.control, name: "targetParent" }),
   ).data;
 
   const reparent = useMutation({

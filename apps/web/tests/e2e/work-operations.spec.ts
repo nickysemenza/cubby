@@ -161,7 +161,7 @@ test("navigate A · Impact Ledger, accessible SystemMap list, Infra Database, an
     }
     const spacer = document.createElement("div");
     spacer.style.height = "1600px";
-    scrollBody.appendChild(spacer);
+    scrollBody.append(spacer);
     const dialogRect = dialog.getBoundingClientRect();
     const scrollRect = scrollBody.getBoundingClientRect();
     scrollBody.scrollTop = 200;

@@ -48,6 +48,7 @@ const emailClassificationApplication = z.enum([
   "unverified",
 ]);
 import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
+/* oxlint-disable import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables */
 import {
   email,
   image,
@@ -57,6 +58,7 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 
 import { aiUsage } from "./ai-usage";
+/* oxlint-enable import/no-cycle */
 
 export const emailCandidateObservation = pgTable(
   "EmailCandidateObservation",

@@ -170,7 +170,7 @@ it.each([1000, 1500])(
     expect(
       await connectedOrderPurchaserProof(ctx.db, {
         member: party.id,
-        vendorId: purchases[0]!.vendorId!,
+        vendorId: purchases[0]!.vendorId,
         externalKey: raw.id,
         checksum: materialized.financialChecksum!,
       }),

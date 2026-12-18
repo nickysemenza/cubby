@@ -65,7 +65,7 @@ export async function captureGmailOriginal(input: {
       !(!part.body?.attachmentId && (part.parts?.length || size === 0))
     )
       return { reason: "missing_payload", part: path };
-    let bytes = new Uint8Array();
+    let bytes: Uint8Array<ArrayBuffer>;
     try {
       for (const value of [encoded, fetched]) {
         if (

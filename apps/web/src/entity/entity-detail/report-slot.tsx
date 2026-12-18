@@ -431,6 +431,10 @@ export function ReportBlocks({
             );
           case "schedule":
             return null;
+          default: {
+            const unreachable: never = block;
+            return unreachable;
+          }
         }
       })}
     </Stack>

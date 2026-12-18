@@ -21,14 +21,18 @@ function fakeApi(): ToolExecutionApi & HookApi {
     },
   });
 }
+function rethrowToolError(error: unknown): never {
+  throw error instanceof Error
+    ? error
+    : new Error("Unexpected tool failure", { cause: error });
+}
+
 const tools = (services: RunServices) =>
   runAgentTools(
     () => services,
     async () => ({ generation: "synthetic-generation", sequence: 1 }),
     "photo_inventory",
-    (error) => {
-      throw error;
-    },
+    rethrowToolError,
   );
 describe("run agent tool behavior", () => {
   // Claims must refresh liveness without a model progress call; replay must
@@ -186,9 +190,7 @@ describe("run agent tool behavior", () => {
           }),
         async () => ({ generation: "synthetic-generation", sequence: 1 }),
         purpose,
-        (error) => {
-          throw error;
-        },
+        rethrowToolError,
       ).find((t) => t.name === "claim_next_import_work");
       if (!claim) throw new Error("Missing claim");
       const result = await claim.execute({}, fakeApi(), BACKGROUND_CONTEXT);
@@ -267,9 +269,7 @@ describe("Mail claim handoff", () => {
       () => services,
       async () => ({ generation: "synthetic-generation", sequence: 1 }),
       "mail_import",
-      (error) => {
-        throw error;
-      },
+      rethrowToolError,
       undefined,
       undefined,
       () => current,

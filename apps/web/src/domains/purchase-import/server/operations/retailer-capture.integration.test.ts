@@ -1,7 +1,4 @@
-import {
-  parseShortcodeFor,
-  type LedgerPartyId,
-} from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, eq } from "drizzle-orm";
@@ -429,7 +426,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
 
     // Mismatched VendorAccount is rejected before writing any evidence.
     await expect(
-      ingestRetailerCapture(ctx.db, ctx.actor, member.id as LedgerPartyId, {
+      ingestRetailerCapture(ctx.db, ctx.actor, member.id, {
         orders: [
           {
             ...capturePayload.orders[0]!,
@@ -450,7 +447,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     const first = await ingestRetailerCapture(
       ctx.db,
       ctx.actor,
-      member.id as LedgerPartyId,
+      member.id,
       capturePayload,
     );
     expect(first.ingestedCount).toBe(1);
@@ -476,7 +473,7 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     const replay = await ingestRetailerCapture(
       ctx.db,
       ctx.actor,
-      member.id as LedgerPartyId,
+      member.id,
       capturePayload,
     );
     expect(replay.ingestedCount).toBe(0);

@@ -91,6 +91,7 @@ export function OptionGlyph({
   if (!Glyph)
     return <span aria-hidden data-option-glyph={name} className={box} />;
   return (
+    // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
     <Glyph
       data-option-glyph={name}
       weight={weight}

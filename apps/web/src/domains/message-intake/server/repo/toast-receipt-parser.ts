@@ -390,7 +390,7 @@ export function verifyCentConservation(
       ok: false,
       detail: `The card slip's ${money(amount!)} is not a share of the ${money(printed)} check.`,
     };
-  return { ok: true, totalCents: total! };
+  return { ok: true, totalCents: total };
 }
 
 const money = (cents: number) =>

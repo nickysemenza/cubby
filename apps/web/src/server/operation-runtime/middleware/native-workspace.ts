@@ -15,6 +15,7 @@ import {
 // running); in production the Worker routes them before Start, and this skip
 // keeps the dev server's Start route on the same rule.
 export const nativeWorkspaceClientGate: RequestMiddlewareAfterServer<
+  // oxlint-disable-next-line typescript/no-empty-object-type -- createMiddleware fixes TRegister to {}
   {},
   undefined,
   undefined

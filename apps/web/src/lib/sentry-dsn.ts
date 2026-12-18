@@ -7,4 +7,5 @@
  * The native app uses a separate `cubby-apple` project and keeps its own DSN.
  */
 export const CUBBY_SENTRY_DSN =
+  // oxlint-disable-next-line cubby/no-hardcoded-sentry-dsn -- this module is the DSN's single source.
   "https://a50b2f76dd1586f95cdd29cd13a6c0dc@o83311.ingest.us.sentry.io/4508775559135232";

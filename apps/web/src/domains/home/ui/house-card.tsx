@@ -21,6 +21,9 @@ import { Section } from "~/ui/surfaces/section";
 
 import { HomeList, HomeRowsLoading } from "./home-list";
 
+/** Home rows paint no column header, so names keep their entity icons. */
+const UNLINKED_DENSE_CELL = { linksTo: null };
+
 /** Home's preloaded task briefing: the generic `task.briefing` collection report. */
 const taskBriefingReportInput = {
   slot: "task.briefing",
@@ -143,7 +146,7 @@ function TodayAttentionContent() {
               className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-hairline-soft py-1.5 text-sm last:border-b-0"
             >
               <div className="min-w-0 space-y-0.5">
-                <DenseCellContext.Provider value={{ linksTo: null }}>
+                <DenseCellContext.Provider value={UNLINKED_DENSE_CELL}>
                   {item.id ? (
                     <EntityRefLink
                       entity="task"

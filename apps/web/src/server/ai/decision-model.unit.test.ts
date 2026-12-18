@@ -343,6 +343,7 @@ describe("runDecisionChoice", () => {
         new Promise((_resolve, reject) => {
           init.signal?.addEventListener(
             "abort",
+            // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
             () => reject(init.signal?.reason),
             { once: true },
           );

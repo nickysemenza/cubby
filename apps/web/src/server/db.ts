@@ -2,7 +2,8 @@ import {
   drizzle as drizzleNodePostgres,
   nodePgRawTextTypes,
 } from "drizzle-orm/node-postgres";
-import pg from "pg";
+// oxlint-disable-next-line no-restricted-imports -- the request-scoped database runtime owns the Worker's pg Pool.
+import { Pool } from "pg";
 
 import { Database } from "./db/database";
 import {
@@ -34,7 +35,7 @@ const runtimeForClient = (client: DatabaseClient): DatabaseRuntime => ({
 });
 
 const runtimeForPool = (
-  pool: pg.Pool,
+  pool: Pool,
   role: RequestDbRole,
   originStatementTimeoutMs?: number,
 ): DatabaseRuntime => {
@@ -92,7 +93,7 @@ const createPoolRuntime = (
   connectionTimeoutMillis?: number,
   originStatementTimeoutMs?: number,
 ): DatabaseRuntime => {
-  const pool = new pg.Pool({
+  const pool = new Pool({
     connectionString,
     max,
     // Raw `execute` rows keep date, timestamp and interval values as Postgres
@@ -108,6 +109,7 @@ const createPoolRuntime = (
 
 declare const __CF_WORKERS__: boolean | undefined;
 const isCloudflareWorkerBuild = (
+  // oxlint-disable-next-line unicorn/no-typeof-undefined -- compile-time Vite define absent under Node/Vitest.
   flag: boolean | undefined = typeof __CF_WORKERS__ === "undefined"
     ? undefined
     : __CF_WORKERS__,

@@ -62,8 +62,6 @@ it("serializes scoped operations while publishing their exact bodies and metadat
         operation: "meal.removeFood",
         body,
       }),
-    );
-    pending.push(
       result.current.mutateAsync({
         kind: "operation",
         operation: "meal.removeFood",

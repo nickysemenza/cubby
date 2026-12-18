@@ -202,9 +202,7 @@ export class CookbookExtractionWorker {
         },
         reject,
       });
-      // SAFETY: combining `id`, `op`, and `CommandPayloadMap[K]` produces the
-      // exact discriminated union member of `CookbookWorkerCommand`.
-      this.worker.postMessage({ id, op, ...payload } as CookbookWorkerCommand);
+      this.worker.postMessage({ id, op, ...payload });
     });
   }
 

@@ -41,6 +41,7 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatDuration } from "~/lib/format-duration";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import {
   AttributeIcon,
@@ -303,6 +304,7 @@ function AgentWorkOverview({
   settledGroups?: number;
   additionalWork?: AgentWorkItem[];
 }) {
+  const [mountedAt] = useState(Date.now);
   // The last model call can land after the final poll, so usage keeps
   // refreshing until the Run has settled; only then can a token difference
   // mean a call the usage hook missed rather than a stale read.
@@ -322,6 +324,8 @@ function AgentWorkOverview({
         : runPollInterval(run, 5_000),
   });
   const usageSettled = usage.dataUpdatedAt > settledAt;
+  // The usage poll keeps a live Run's wall clock fresh between minute ticks.
+  const now = Math.max(useDisplayNow() ?? mountedAt, usage.dataUpdatedAt);
   const work = [
     ...summarizeAgentWork(messages, run.operations),
     ...additionalWork,
@@ -334,8 +338,7 @@ function AgentWorkOverview({
   const detail = agentWorkDetail(run, settledGroups);
   const wallMs = Math.max(
     0,
-    (run.endedAt ? Date.parse(run.endedAt) : Date.now()) -
-      Date.parse(run.startedAt),
+    (run.endedAt ? Date.parse(run.endedAt) : now) - Date.parse(run.startedAt),
   );
   const workCount = (item: AgentWorkItem) => {
     if (

@@ -72,6 +72,7 @@ function ReferenceGraph({
         unhealthyEntities={unhealthyEntities}
         summary={summary}
       />
+      {/* oxlint-disable-next-line react/forbid-elements -- a debug view of the reference graph. */}
       <details className="border-t border-border p-2 text-xs">
         <summary className="cursor-pointer">
           {selected

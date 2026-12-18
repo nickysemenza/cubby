@@ -257,7 +257,7 @@ describe("Parcel tracking sync", () => {
         {
           ...upsDelivery(),
           events: upsDelivery().events,
-        } as Parameters<typeof normalizeParcelDelivery>[0],
+        },
         {
           externalAccountKey: "parcel:synthetic-member",
           capturedAt: new Date(Date.now() - 60_000),
@@ -284,13 +284,10 @@ describe("Parcel tracking sync", () => {
   });
 
   it("refuses carrier_api evidence written as a Run", async () => {
-    const normalized = normalizeParcelDelivery(
-      upsDelivery() as Parameters<typeof normalizeParcelDelivery>[0],
-      {
-        externalAccountKey: "parcel:synthetic-member",
-        capturedAt: new Date(Date.now() - 60_000),
-      },
-    );
+    const normalized = normalizeParcelDelivery(upsDelivery(), {
+      externalAccountKey: "parcel:synthetic-member",
+      capturedAt: new Date(Date.now() - 60_000),
+    });
     await expect(
       recordShipmentEvidence(
         ctx.db,
@@ -434,13 +431,10 @@ describe("Parcel tracking sync", () => {
   });
 
   it("stands public tracking-page polling down while a tracking API tracks the Shipment", async () => {
-    const normalized = normalizeParcelDelivery(
-      upsDelivery() as Parameters<typeof normalizeParcelDelivery>[0],
-      {
-        externalAccountKey: "parcel:synthetic-member",
-        capturedAt: new Date(Date.now() - 60_000),
-      },
-    );
+    const normalized = normalizeParcelDelivery(upsDelivery(), {
+      externalAccountKey: "parcel:synthetic-member",
+      capturedAt: new Date(Date.now() - 60_000),
+    });
     const recorded = await recordShipmentEvidence(
       ctx.db,
       {
@@ -512,9 +506,7 @@ async function seedUpsShipment(
   extraTrackingNumbers: ShipmentEvidence["extraTrackingNumbers"] = [],
 ) {
   const normalized = normalizeParcelDelivery(
-    { ...upsDelivery({ tracking_number: number, events }) } as Parameters<
-      typeof normalizeParcelDelivery
-    >[0],
+    { ...upsDelivery({ tracking_number: number, events }) },
     {
       externalAccountKey: "parcel:synthetic-seed",
       capturedAt: new Date(Date.now() - 60_000),

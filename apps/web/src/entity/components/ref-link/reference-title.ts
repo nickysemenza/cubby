@@ -53,9 +53,7 @@ function titlePlan(entity: ListEntity, ids: readonly string[]) {
       recordFact?.field,
     ].filter((field) => field != null),
   };
-  // SAFETY: the ids filter and selected fields are parsed by the target's own
-  // list schema before the read executes.
-  return entityListFor(entity).selectedListQueryPlan(params as never);
+  return entityListFor(entity).selectedListQueryPlan(params);
 }
 
 async function readTitles(

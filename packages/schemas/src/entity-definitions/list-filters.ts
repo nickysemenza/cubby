@@ -53,7 +53,9 @@ export type FilterSearch = Readonly<Record<string, string | undefined>>;
 const filterSearchValueSchema = z.string().optional();
 
 /** Parse router search state into the string-valued filter representation. */
-const parseFilterSearch = <TSearch extends {}>(input: TSearch) => {
+const parseFilterSearch = <TSearch extends NonNullable<unknown>>(
+  input: TSearch,
+) => {
   const parsed: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(input)) {
     const result = filterSearchValueSchema.safeParse(value);
@@ -588,7 +590,9 @@ export interface FilterCodec {
   encode(
     get: (columnId: string) => FilterValue,
   ): Record<string, string | undefined>;
-  decode<TSearch extends {}>(search: TSearch): ColumnFilterValue[];
+  decode<TSearch extends NonNullable<unknown>>(
+    search: TSearch,
+  ): ColumnFilterValue[];
 }
 
 export type ColumnFilterValue = { id: string; value: string | string[] };
@@ -617,7 +621,7 @@ export const FILTERS_CLEARED = "none";
  * The column filters a list opens with: the URL's own when it names any, else
  * the declared default, unless the URL says the default was cleared.
  */
-export const resolveOpeningFilters = <TSearch extends {}>(
+export const resolveOpeningFilters = <TSearch extends NonNullable<unknown>>(
   urlFilters: { id: string; value: unknown }[],
   search: TSearch,
   initialFilter: { id: string; value: unknown }[],
@@ -675,7 +679,7 @@ export function encodeFilters(
 }
 
 /** Search params → column-filter state, shaped per each spec's `kind`. */
-export function decodeFilters<TSearch extends {}>(
+export function decodeFilters<TSearch extends NonNullable<unknown>>(
   specs: readonly FilterSpecCore[],
   search: TSearch,
 ): ColumnFilterValue[] {
@@ -749,7 +753,7 @@ export const filterGetterFromColumnFilters =
       return parseFilterValue(raw);
     })();
 
-export function filterGetterFromSearch<TSearch extends {}>(
+export function filterGetterFromSearch<TSearch extends NonNullable<unknown>>(
   specs: readonly FilterSpecCore[],
   search: TSearch,
 ): (columnId: string) => FilterValue {
@@ -976,7 +980,7 @@ function summarizeSort(value: string | undefined): string | undefined {
  * sort. Empty when the page is unnarrowed and unsorted, which is what makes the
  * caller's title collapse back to a bare `Products | cubby`.
  */
-export function summarizeListState<TSearch extends {}>(
+export function summarizeListState<TSearch extends NonNullable<unknown>>(
   specs: readonly SummarizableSpec[],
   search: TSearch,
 ): string | undefined {

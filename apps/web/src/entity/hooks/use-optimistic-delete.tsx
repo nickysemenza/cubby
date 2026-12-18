@@ -285,11 +285,11 @@ export function useOptimisticDelete<
           onSubmit={async () => {
             try {
               await submitDelete();
+            } catch {
+              // SILENT: `useMutation` has shown the structured refusal toast;
+              // canonical rows remain unchanged. Keep this dialog open for
+              // retry.
             }
-            // SILENT: `useMutation` has shown the structured refusal toast;
-            // canonical rows remain unchanged. Keep this dialog open for
-            // retry.
-            catch {}
           }}
           isPending={isDeletePending}
         />

@@ -3,7 +3,7 @@ import { generatedEntityEditIntents } from "@cubby/schemas/entity-edit-intents";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { FormProvider, useForm } from "react-hook-form";
+import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -432,6 +432,10 @@ function ExpenseCaptureFields({
       costType: "materials",
     },
   });
+  const [projectId, lineKind, productId, spendingCategoryId] = useWatch({
+    control: form.control,
+    name: ["projectId", "lineKind", "productId", "spendingCategoryId"],
+  });
   const fields = (
     <>
       <button
@@ -474,12 +478,10 @@ function ExpenseCaptureFields({
       >
         Set unclassified
       </button>
-      <output data-testid="project-value">{form.watch("projectId")}</output>
-      <output data-testid="line-kind-value">{form.watch("lineKind")}</output>
-      <output data-testid="product-value">{form.watch("productId")}</output>
-      <output data-testid="category-value">
-        {form.watch("spendingCategoryId")}
-      </output>
+      <output data-testid="project-value">{projectId}</output>
+      <output data-testid="line-kind-value">{lineKind}</output>
+      <output data-testid="product-value">{productId}</output>
+      <output data-testid="category-value">{spendingCategoryId}</output>
       <EntityIntentFields entity="expense" intent={intent} />
     </>
   );

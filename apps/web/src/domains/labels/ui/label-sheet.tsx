@@ -88,6 +88,7 @@ function LabelCell({
           className="font-mono tracking-[0.5px]"
           style={{ fontSize: layout.shortcodeSize }}
         >
+          {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- a printed label shows the shortcode as text. */}
           {item.shortcode}
         </div>
       </div>

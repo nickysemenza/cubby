@@ -514,9 +514,14 @@ describe("useEntityActions", () => {
   });
 });
 
+const relationScope = {
+  source: "purchase",
+  recordId: testShortcode("purchase", "PUR-4K7M"),
+} as const;
+
 it("offers Purchase dismissal from an Email's governed pair facts", () => {
   const harness = createBrowserTestHarness();
-  const purchaseId = testShortcode("purchase", "PUR-4K7M");
+  const purchaseId = relationScope.recordId;
   const computed = (value: unknown) =>
     computedFieldEnvelope(z.unknown()).parse({
       current: {
@@ -533,9 +538,7 @@ it("offers Purchase dismissal from an Email's governed pair facts", () => {
     });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <harness.wrapper>
-      <RelationScopeContext.Provider
-        value={{ source: "purchase", recordId: purchaseId }}
-      >
+      <RelationScopeContext.Provider value={relationScope}>
         {children}
       </RelationScopeContext.Provider>
     </harness.wrapper>

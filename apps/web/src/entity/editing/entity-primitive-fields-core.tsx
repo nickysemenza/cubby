@@ -818,8 +818,7 @@ function renderSingularReference({
       <UnifiedTextField
         key={field.key}
         form={form}
-        // SAFETY: `field.key` is one of this entity's declared model keys.
-        name={field.key as never}
+        name={field.key}
         label={field.label}
         placeholder={`${field.label} code`}
         nullable={field.nullable}

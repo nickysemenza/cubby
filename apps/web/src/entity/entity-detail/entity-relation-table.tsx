@@ -310,6 +310,7 @@ function RelationLoadingSkeleton<TItem extends RowData>({
   const headerGroups = table.getHeaderGroups();
   const leafHeaders = headerGroups[headerGroups.length - 1]?.headers ?? [];
   return (
+    // oxlint-disable-next-line react/forbid-elements -- the relation table is the generic table implementation.
     <table
       className="w-full border-collapse text-xs"
       aria-busy
@@ -414,6 +415,7 @@ const relationSkeletonRows = (
 function RelationStaticSkeleton({ rows }: { rows: number }) {
   const columns = 4;
   return (
+    // oxlint-disable-next-line react/forbid-elements -- the relation table's skeleton mirrors its raw table.
     <table
       className="w-full border-collapse text-xs"
       aria-busy
@@ -659,8 +661,12 @@ function LiveEntityRelationTable({
     }),
     enabled: !plan.derived && visibleIds.length > 0,
   });
-  const evidence = new Map(
-    evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
+  const evidence = useMemo(
+    () =>
+      new Map(
+        evidenceQuery.data?.items.map((item) => [item.target.entityId, item]),
+      ),
+    [evidenceQuery.data?.items],
   );
   // A direct reference prints no path. A route every row shares prints once in
   // the band's gutter ("via Purchases"); only routes that differ by row earn

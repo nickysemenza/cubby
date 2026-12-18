@@ -29,6 +29,7 @@ export function LocationIcon({
 }: LocationIconProps) {
   const IconComponent = getLocationGlyph({ type, product });
   return (
+    // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
     <IconComponent
       className={className}
       size={size}

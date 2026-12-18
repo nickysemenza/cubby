@@ -187,7 +187,13 @@ export class MacImportDriver {
       }
       throw new Error(`Native Mac helper ${args[0]} failed: ${diagnostic}`);
     }
-    if (subprocessFailure) throw subprocessFailure;
+    if (subprocessFailure) {
+      throw subprocessFailure instanceof Error
+        ? subprocessFailure
+        : new Error("Native Mac helper subprocess failed", {
+            cause: subprocessFailure,
+          });
+    }
     return schema.parse(envelope.data);
   }
 
@@ -616,7 +622,7 @@ export class MacImportDriver {
       )
         break;
       if (container) {
-        const first = this.matching(selectors[0]!)[0]?.rect;
+        const first = this.matching(selectors[0])[0]?.rect;
         if (direction !== "right" && first && first.height > 0) {
           // A long outline may move by more than a viewport. Reverse and
           // halve the step if the requested row crossed the visible area.

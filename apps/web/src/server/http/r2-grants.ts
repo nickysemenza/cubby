@@ -605,6 +605,6 @@ export async function handleR2DownloadRequest(
   const responseBody: BodyInit | null =
     request.method === "HEAD" || !("body" in object)
       ? null
-      : (object.body as unknown as ReadableStream<Uint8Array>);
+      : (object.body as ReadableStream<Uint8Array>);
   return new Response(responseBody, { status: 200, headers });
 }

@@ -156,7 +156,7 @@ test("Run evidence uses native bearer cookies and confines the hosted experiment
     "product",
     product.id,
     { name: "Workspace drill refreshed" },
-    { headers: { Origin: baseURL! } },
+    { headers: { Origin: baseURL } },
   );
   expect(update.ok(), await update.text()).toBeTruthy();
   await page.evaluate(() =>

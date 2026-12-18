@@ -253,7 +253,7 @@ const attachExistingWithBinding = async <
     // SAFETY: the manifest binding guarantees these dynamic columns exist on every gallery join table.
     await tx
       .update(joinTable)
-      .set({ sortOrder: sql`${joinTable.sortOrder} + 1` } as never)
+      .set({ sortOrder: sql`${joinTable.sortOrder} + 1` })
       .where(
         and(
           eq(binding.parentIdColumn, parentId),
@@ -267,7 +267,7 @@ const attachExistingWithBinding = async <
     // SAFETY: the manifest binding guarantees these dynamic columns exist on every gallery join table.
     await tx
       .update(joinTable)
-      .set({ deletedAt: null, updatedAt: now, sortOrder: order } as never)
+      .set({ deletedAt: null, updatedAt: now, sortOrder: order })
       .where(
         and(
           sql`${joinTable.id} = ${detached.id}`,
@@ -1900,15 +1900,14 @@ const imageEdgeOperations: ImageEdgeOperation[] = Object.entries(
   const edge = (INCOMING_EDGES.image as Record<string, IncomingEdge>)[key]!;
   // SAFETY: every image incoming edge is built from a Postgres schema column.
   const column = edge.column as PgColumn;
-  // SAFETY: as above — a Postgres column's table is a PgTable.
-  const table = getColumnTable(column) as PgTable;
+  const table = getColumnTable<PgTable>(column);
   const columns = getTableColumns(table);
   const property = Object.entries(columns).find(([, c]) => c === column)?.[0];
   if (!property) throw new Error(`No column property for image edge ${key}`);
   const live =
     "deletedAt" in columns
       ? // SAFETY: the `deletedAt` column was just found on this table.
-        notDeleted(table as PgTable & { deletedAt: PgColumn })
+        notDeleted(table)
       : undefined;
   return {
     key,

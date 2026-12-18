@@ -87,9 +87,12 @@ export function derivedCaptureTables(): ReadonlyMap<
       ? [
           ...open
             .map((input) => new Set(input.except ?? []))
-            .reduce(
-              (all, next) => new Set([...all].filter((c) => next.has(c))),
-            ),
+            .reduce((all, next) => {
+              // Each set above is fresh, so narrowing the first in place is safe.
+              for (const column of all)
+                if (!next.has(column)) all.delete(column);
+              return all;
+            }),
         ]
           .filter((column) => !named.has(column))
           .sort()

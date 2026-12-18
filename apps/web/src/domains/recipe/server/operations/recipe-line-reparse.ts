@@ -152,7 +152,7 @@ export async function reparseRecipeLine(
   const isSubRecipeLine = line.type === "recipe" && line.recipe !== null;
   const knownNames = isSubRecipeLine
     ? [line.recipe.name]
-    : [line.ingredient!.name, ...(line.ingredient!.aliases ?? [])];
+    : [line.ingredient.name, ...(line.ingredient.aliases ?? [])];
   const knownCanonical = new Set(
     knownNames.map((n) => wasm.canonicalize_ingredient_name(n).toLowerCase()),
   );
@@ -185,7 +185,7 @@ export async function reparseRecipeLine(
   const nextAmounts = normalizeDriftAmounts(drift.amounts);
 
   const baseInput = recipeLineAsInput(line);
-  let nextIngredientId = isSubRecipeLine ? null : line.ingredient!.id;
+  let nextIngredientId = isSubRecipeLine ? null : line.ingredient.id;
   let nextSubRecipeId: RecipeShortcode | null = isSubRecipeLine
     ? line.recipe.id
     : null;

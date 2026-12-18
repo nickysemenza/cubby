@@ -671,10 +671,7 @@ const loadLocationRelation = async <
     },
     columns: { id: true },
     // SAFETY: the computed key is `key`, so the object is exactly that pick.
-    with: { [key]: relations.location.list.with[key] } as Pick<
-      typeof relations.location.list.with,
-      K
-    >,
+    with: { [key]: relations.location.list.with[key] },
   });
   return new Map(rows.map((row) => [row.id, row]));
 };

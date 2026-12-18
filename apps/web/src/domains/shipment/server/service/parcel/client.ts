@@ -313,7 +313,7 @@ export class ParcelClient {
   > {
     const startedAt = Date.now();
     let response: Response;
-    let body: unknown = null;
+    let body: unknown;
     try {
       const headers = new Headers(input.init.headers);
       headers.set("api-key", input.apiKey);

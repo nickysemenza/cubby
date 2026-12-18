@@ -60,8 +60,8 @@ export function calendarRangeSummary(
   if (total.plannedSpend)
     parts.push(`${formatCurrency(total.plannedSpend)} planned`);
   // Meals are logged, not known to be cooked: say what the record holds.
-  parts.push(`${countLabel(logged.mealCount, "meal")} logged`);
   parts.push(
+    `${countLabel(logged.mealCount, "meal")} logged`,
     `${countLabel(total.taskCount - total.openTaskCount, "task")} done`,
   );
   return parts.join(" · ");

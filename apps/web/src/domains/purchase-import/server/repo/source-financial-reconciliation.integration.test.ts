@@ -655,7 +655,7 @@ describe("accepted source financial reconciliation", () => {
     const preview = await prepareSourceOrderReconciliation(
       ctx.db,
       {
-        id: finding!.id,
+        id: finding.id,
         resolution: {
           kind: "replace_lines",
           expenseIds: initial.expenses.map((row) =>
@@ -684,7 +684,7 @@ describe("accepted source financial reconciliation", () => {
     });
     expect(await state()).toEqual(pending);
     const input = {
-      id: finding!.id,
+      id: finding.id,
       action: "apply" as const,
       reviewedFingerprint: preview.reviewedFingerprint,
     };
@@ -729,7 +729,7 @@ describe("accepted source financial reconciliation", () => {
     expect(retained[0]?.extraction).toEqual(original.extraction);
     expect(after.allocations).toEqual(initial.allocations);
     // Expiry prevents a new application, not replay of an applied receipt.
-    await patchRunFindingData(ctx.db, finding!.id, {
+    await patchRunFindingData(ctx.db, finding.id, {
       expiresAt: new Date("2000-01-01T00:00:00.000Z"),
     });
     expect(await reviewImportEvidence(ctx.db, input, ctx.actor)).toMatchObject({

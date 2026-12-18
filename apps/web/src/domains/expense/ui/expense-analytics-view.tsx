@@ -75,7 +75,7 @@ const ExpenseAggregateExplorer = lazy(() =>
   })),
 );
 
-function parseExpenseFilters<TSearch extends {}>(
+function parseExpenseFilters<TSearch extends object>(
   queryClient: QueryClient,
   search: TSearch,
 ): ExpenseFilters {

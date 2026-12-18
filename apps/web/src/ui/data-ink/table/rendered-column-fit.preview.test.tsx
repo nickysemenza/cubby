@@ -204,6 +204,7 @@ function FitFixture({
                   />
                 ) : (
                   <button
+                    type="button"
                     data-cell-edit-trigger
                     className="inline-flex items-center gap-1"
                   >

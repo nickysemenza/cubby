@@ -55,17 +55,20 @@ function patchRecord<T>(
 ): CachedProjection<T> {
   const identified = record.safeParse(value);
   if (identified.success && identified.data.id === id) {
-    let next = identified.data;
-    let changed = false;
+    const current = identified.data;
+    let patch: Record<string, unknown> | undefined;
     for (const [key, saved] of fields) {
       // Partial receipts never manufacture a complete projection. Expanded,
       // inherited and derived fields keep their read owner's representation.
-      if ((!includeMissing && !(key in next)) || Object.is(next[key], saved))
+      if (
+        (!includeMissing && !(key in current)) ||
+        Object.is(current[key], saved)
+      )
         continue;
-      next = { ...next, [key]: saved };
-      changed = true;
+      patch ??= {};
+      patch[key] = saved;
     }
-    return changed ? next : value;
+    return patch ? { ...current, ...patch } : value;
   }
   if (Array.isArray(value)) {
     const next = value.map((item) =>
@@ -75,18 +78,17 @@ function patchRecord<T>(
   }
   const parsed = container.safeParse(value);
   if (!parsed.success) return value;
-  let next = parsed.data;
-  let changed = false;
+  let patch: Record<string, unknown> | undefined;
   for (const key of ["pages", "items", "data"] as const) {
     const source = parsed.data[key];
     if (!source) continue;
     const patched = patchRecord(source, id, fields, includeMissing);
     if (patched !== source) {
-      next = { ...next, [key]: patched };
-      changed = true;
+      patch ??= {};
+      patch[key] = patched;
     }
   }
-  return changed ? next : value;
+  return patch ? { ...parsed.data, ...patch } : value;
 }
 
 function hasReceiptRepresentation(field: EntityFieldModel["fields"][number]) {

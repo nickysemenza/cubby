@@ -1,4 +1,4 @@
-import "./build-constants";
+import { installBuildConstants } from "./build-constants";
 import { request } from "@playwright/test";
 import { z } from "zod";
 import { testUserId } from "@cubby/schemas/testing";
@@ -10,6 +10,8 @@ import {
 import { retryStaleKeepAlive } from "#web/tooling/e2e/stale-keep-alive.ts";
 import { withDerivedRefresh } from "./derived-refresh";
 import { createE2EWorkerRuntime } from "./e2e-worker-runtime";
+
+installBuildConstants();
 
 /** A test-scoped lease and authenticated scenario context, shared by browser engines. */
 export async function withSeededE2ERuntime<T>(

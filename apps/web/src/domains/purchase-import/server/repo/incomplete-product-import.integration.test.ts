@@ -949,7 +949,7 @@ describe("incomplete itemized purchase identity", () => {
         [{ productId: item.shortcode, source: "link", movementKinds: [] }],
       );
       expect(await listProductPurchases(ctx.db, item.id)).toMatchObject([
-        { purchaseId: saved!.shortcode, source: "link", movementKinds: [] },
+        { purchaseId: saved.shortcode, source: "link", movementKinds: [] },
       ]);
       expect(item.name).toBe(
         existing?.name ?? input.extraction.candidate?.lines[0]?.title,

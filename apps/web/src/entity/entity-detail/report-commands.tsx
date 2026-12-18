@@ -362,6 +362,7 @@ function CommandRecordOperand({
   const entity = input.entity;
   const Search = requireReferenceEntitySearch(entity);
   return (
+    // oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry
     <Search>
       {({ items, onSearchChange, onOpenChange, isLoading, ...paging }) => (
         <Picker

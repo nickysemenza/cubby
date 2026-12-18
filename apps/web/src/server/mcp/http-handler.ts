@@ -115,6 +115,7 @@ async function callWrites(
   if (!tool) return undefined;
   // The generated data names each action's kind without loading a contract.
   const { MCP_TOOL_DATA } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the generated tool data loads without the MCP contracts.
     await import("~/server/generated/mcp-tool-data.gen");
   const binding = Object.entries(MCP_TOOL_DATA).find(
     ([name]) => name === tool,
@@ -224,8 +225,10 @@ export async function serveMcpWithPrincipal(
   progress: McpRequestProgress,
   principal: import("~/server/http/authenticate").Principal,
 ): Promise<Response> {
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
   const { handleMcpRequest } = await import("~/server/mcp/server");
   const { recordMcpToolCall } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
     await import("~/server/observability/analytics-engine");
 
   const { request: served, parsedBody } = await progress.readBody();
@@ -280,8 +283,10 @@ async function serveAuthenticatedMcp(
   request: Request,
   progress: McpRequestProgress,
 ): Promise<Response> {
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
   const { unauthorizedResponse } = await import("~/server/mcp/auth");
   const { authenticate, isChallenge, MCP_AUTH } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP server and its auth load only for `/api/mcp` requests.
     await import("~/server/http/authenticate");
 
   const principal = await authenticate(request, MCP_AUTH, {

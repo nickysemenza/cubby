@@ -1484,10 +1484,10 @@ describe("Wave 2 shipment identity correctness and lock ordering (#5255)", () =>
           makeCapture("wrapped-tx", [makePacket("WRAPPED-TX-KEY")]),
           ctx.actor,
         );
-        const rows = (await getDb(txDb).execute(
+        const rows = await getDb(txDb).execute<{ mode: string }>(
           sql`SELECT current_setting('cubby.ship_lock_mode', true) AS mode`,
           "objects",
-        )) as Array<{ mode: string }>;
+        );
         observedMode = rows[0]?.mode ?? "";
         throw new Error("force outer rollback");
       }),

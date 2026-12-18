@@ -108,8 +108,7 @@ type RuntimeDefinition = {
   getter?: () => z.ZodType;
 };
 
-const defOf = (s: z.ZodType): RuntimeDefinition =>
-  s._zod.def as RuntimeDefinition;
+const defOf = (s: z.ZodType): RuntimeDefinition => s._zod.def;
 
 const isMockValue = <TValue>(value: TValue): value is TValue & MockValue =>
   value === undefined || value === null || typeof value !== "function";
@@ -151,7 +150,7 @@ type FakerPathValue = MockValue | FakerFunction;
 const isFakerFunction = <TValue>(
   value: TValue,
 ): value is TValue & FakerFunction => typeof value === "function";
-interface FakerOwner {}
+type FakerOwner = object;
 const readFakerMember = (
   owner: FakerOwner,
   key: string,
@@ -161,7 +160,7 @@ const readFakerMember = (
 function callFakerPath(path: string): MockValue | undefined {
   const parts = path.split(".");
   let ctx: FakerOwner = faker;
-  let parent: FakerOwner = faker;
+  let parent: FakerOwner;
   for (const [index, part] of parts.entries()) {
     parent = ctx;
     const value = readFakerMember(ctx, part);
@@ -347,6 +346,8 @@ function genString(def: RuntimeDefinition): string {
     case "datetime":
     case "date":
       return faker.date.recent().toISOString();
+    default:
+      break;
   }
   const { minLen, maxLen, regex } = readChecks(def.checks);
   if (regex) return genFromRegex(regex);

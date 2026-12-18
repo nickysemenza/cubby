@@ -511,16 +511,17 @@ export async function photoProductCandidates(
           ? parseShortcodeFor("vendor", existingBrand.code)
           : null;
   const imageIds = new Set(proposal.images.map((entry) => entry.id));
-  const evidenceTexts = images
-    .filter((image) => imageIds.has(image.id))
-    .flatMap((image) => [
+  const evidenceTexts = images.flatMap((image) => {
+    if (!imageIds.has(image.id)) return [];
+    return [
       ...(image.description
         ? [{ source: "photo_description" as const, text: image.description }]
         : []),
       ...(image.recognizedText
         ? [{ source: "label_ocr" as const, text: image.recognizedText }]
         : []),
-    ]);
+    ];
+  });
   const visual = findVisualMatches
     ? await findVisualMatches(proposal.images.map((entry) => entry.id))
     : undefined;
@@ -786,9 +787,11 @@ export async function findPhotoProductCandidates(
       textArraySomeSql(product.aliases, (value) => ilike(value, pattern)),
     );
   };
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- search terms from one photo's text, not requested records.
   const lexical = terms.length ? or(...terms.map(textMatch)) : undefined;
   const descriptorMatch = descriptors.length
-    ? or(...descriptors.map(textMatch))
+    ? // oxlint-disable-next-line cubby/sql-parameter-shape -- descriptors from one photo's text, not requested records.
+      or(...descriptors.map(textMatch))
     : undefined;
   const similarityDesc = desc(
     sql<number>`similarity(${product.name}, ${name})`,

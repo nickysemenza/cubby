@@ -28,14 +28,17 @@ export const Route = createFileRoute("/_authenticated/$shortcode")({
   loader: ({ params, location }) => {
     // A retired Job code on an old link or bookmark: Jobs have no public record now.
     if (/^JOB-/iu.test(params.shortcode))
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       throw redirect({
         to: "/work",
         search: { from: "jobs" },
         replace: true,
       });
     const parsed = parseShortcode(params.shortcode);
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!parsed || !isBrowserRoutedEntity(parsed.type)) throw notFound();
 
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     throw redirect({
       to: entityIdentity[parsed.type].routes.detail,
       params: entityDetailParams(parsed.shortcode),

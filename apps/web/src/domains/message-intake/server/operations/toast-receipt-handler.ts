@@ -2,7 +2,6 @@ import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   parseShortcodeFor,
-  type LedgerPartyId,
   type UserId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
@@ -198,10 +197,7 @@ export async function importToastReceipt(
   }
 
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
-  const ledgerPartyId = parseEntityId(
-    "ledgerParty",
-    source.ledgerPartyId,
-  ) as LedgerPartyId;
+  const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
   const orderLocator = link.token.slice(0, 128);
   await ingestRetailerCapture(
     db,
@@ -331,7 +327,7 @@ async function resolveToastVendor(
       // SAFETY: the id is a live Vendor row's primary key, read by toastVendorsHoldingCharge.
       return {
         kind: "vendor",
-        id: parseEntityId("vendor", only.id) as VendorId,
+        id: parseEntityId("vendor", only.id),
       };
     if (holding.length > 1)
       return {

@@ -481,7 +481,7 @@ export async function expireStaleRunsPage(
   const more = staleRows.length > limit;
   const stale = more ? staleRows.slice(0, limit) : staleRows;
   let expired = 0;
-  let gateBusy = false;
+  const gateBusy = false;
   let lastCompleted: ExpireStaleRunsCursor | null = after;
   const failures: Array<{ runId: RunId; error: string }> = [];
   for (const run of stale) {

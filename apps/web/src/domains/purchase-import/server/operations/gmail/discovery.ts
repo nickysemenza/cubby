@@ -1214,6 +1214,7 @@ export async function saveMailDiscoveryBatch(
   const messageOffset = offset + messageIds.length;
   let scheduled = page.messageIds;
   let more = messageOffset < scheduled.length;
+  let checkpoint: ReturnType<typeof saveMailDiscoveryBatch>;
   try {
     const provider = await (
       ports.providerForUser ??
@@ -1342,7 +1343,7 @@ export async function saveMailDiscoveryBatch(
     const importing = claimed.input.executionPolicy === "import";
     if (importing && !more)
       await admitDiscoveryOriginals(db, params, claimed, retained, ports);
-    return withTransactionDatabase(db, async (tx) => {
+    checkpoint = withTransactionDatabase(db, async (tx) => {
       const [locked] = await getDb(tx)
         .select({ id: runTable.id, progress: runTable.progress })
         .from(runTable)
@@ -1450,6 +1451,7 @@ export async function saveMailDiscoveryBatch(
     if (await pauseAuthorization(db, params, error)) return { kind: "stopped" };
     throw error;
   }
+  return checkpoint;
 }
 
 async function admitDiscoveryOriginals(

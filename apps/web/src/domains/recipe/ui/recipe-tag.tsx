@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import type { FC } from "react";
+import { createElement, type FC } from "react";
 
 import { EntityFilterLink } from "~/entity/components/entity-ref-link";
 import { RemoveButton } from "~/ui/forms/remove-button";
@@ -31,7 +31,6 @@ export const RecipeTag: FC<RecipeTagProps> = ({
   size = "default",
 }) => {
   const { prefix } = parseTag(tag);
-  const Icon = getTagIcon(prefix);
   const color = getTagColor(prefix);
   const tint = getTagTint(prefix);
   const displayLabel = getTagDisplayLabel(tag);
@@ -51,11 +50,11 @@ export const RecipeTag: FC<RecipeTagProps> = ({
         backgroundColor: tint,
       }}
     >
-      <Icon
-        size={size === "sm" ? 10 : 12}
-        style={{ color }}
-        className="shrink-0"
-      />
+      {createElement(getTagIcon(prefix), {
+        size: size === "sm" ? 10 : 12,
+        style: { color },
+        className: "shrink-0",
+      })}
       {prefix !== "none" && (
         <span className="text-muted-foreground">{prefix}:</span>
       )}

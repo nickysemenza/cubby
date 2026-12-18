@@ -89,7 +89,7 @@ describe("immutable Email observations", () => {
         eventId: event.id,
         purchaseId: fixture.order.id,
         decision: "linked",
-        evidenceChecksum: mail.checksum!,
+        evidenceChecksum: mail.checksum,
         decidedByUserId: ctx.actor.userId,
         proposedBy: "heuristic",
       },

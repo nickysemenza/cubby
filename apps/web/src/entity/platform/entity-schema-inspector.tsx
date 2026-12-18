@@ -39,17 +39,19 @@ const head =
  * the full page navigates between schema pages instead. */
 type EntityTarget = (entity: Entity) => ReactNode;
 
-const panelTarget =
-  (onSelect: (entity: Entity) => void): EntityTarget =>
-  (entity) => (
-    <button
-      type="button"
-      className="font-mono hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      onClick={() => onSelect(entity)}
-    >
-      {entity}
-    </button>
-  );
+function panelTarget(onSelect: (entity: Entity) => void): EntityTarget {
+  return function renderPanelTarget(entity) {
+    return (
+      <button
+        type="button"
+        className="font-mono hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={() => onSelect(entity)}
+      >
+        {entity}
+      </button>
+    );
+  };
+}
 
 const pageTarget: EntityTarget = (entity) => (
   <Link

@@ -5,7 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { err, ok } from "neverthrow";
 import * as React from "react";
 import { useId, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
@@ -155,28 +155,15 @@ function ConversionDialogContent({
     [mappings, effectiveKinds],
   );
 
+  const watchedAmount = useWatch({ control: form.control, name: "amount" });
+  const watchedValue = watchedAmount?.value;
+  const watchedUnit = watchedAmount?.unit;
   React.useEffect(() => {
-    const subscription = form.watch((values) => {
-      // Only update if we have both a value and a unit
-      if (values.amount?.value && values.amount?.unit) {
-        const currentAmount: Amount = {
-          value: values.amount.value,
-          unit: values.amount.unit,
-        };
-
-        performConversions(currentAmount);
-      }
-    });
-
-    return () => subscription.unsubscribe();
-  }, [form, performConversions]);
-
-  React.useEffect(() => {
-    const values = form.getValues();
-    if (values.amount?.value && values.amount?.unit) {
-      performConversions(values.amount);
+    // Only update if we have both a value and a unit
+    if (watchedValue && watchedUnit) {
+      performConversions({ value: watchedValue, unit: watchedUnit });
     }
-  }, [form, performConversions]);
+  }, [watchedValue, watchedUnit, performConversions]);
 
   return (
     <>

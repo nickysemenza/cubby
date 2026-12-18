@@ -322,7 +322,7 @@ describe("overlay behavior", () => {
 
     const popup = document.createElement("div");
     popup.setAttribute("data-combobox-popup", "");
-    document.body.appendChild(popup);
+    document.body.append(popup);
 
     fireEvent.mouseDown(popup);
     expect(screen.getByRole("textbox")).toBeInTheDocument();

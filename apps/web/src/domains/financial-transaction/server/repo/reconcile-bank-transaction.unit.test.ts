@@ -1355,7 +1355,7 @@ describe("BankReconcilePageCache", () => {
     });
   const book = (owner: RecordRow, tx: TransactionRow): RecordRow => ({
     ...owner,
-    acceptedTransactionId: tx.id as RecordRow["acceptedTransactionId"],
+    acceptedTransactionId: tx.id,
     accountId: accountId as RecordRow["accountId"],
   });
 

@@ -193,15 +193,14 @@ export function importExtractedOrderTool(
         ],
       });
       const { _runExecution, ...prepareInput } = preparation;
-      const prepareArguments = z.record(z.string(), z.json()).parse(
-        JSON.parse(
-          JSON.stringify({
-            action: "prepare",
-            input: prepareInput,
-            _runExecution,
-          }),
-        ),
-      );
+      const prepareJson = JSON.stringify({
+        action: "prepare",
+        input: prepareInput,
+        _runExecution,
+      });
+      const prepareArguments = z
+        .record(z.string(), z.json())
+        .parse(JSON.parse(prepareJson));
       let preparedResult = await api.executeTool(
         "mcp__cubby__purchase_import",
         prepareArguments,
@@ -280,15 +279,14 @@ export function importExtractedOrderTool(
         ...defaults,
       });
       const { _runExecution: commitExecution, ...commitInput } = commit;
-      const commitArguments = z.record(z.string(), z.json()).parse(
-        JSON.parse(
-          JSON.stringify({
-            action: "commit",
-            input: commitInput,
-            _runExecution: commitExecution,
-          }),
-        ),
-      );
+      const commitJson = JSON.stringify({
+        action: "commit",
+        input: commitInput,
+        _runExecution: commitExecution,
+      });
+      const commitArguments = z
+        .record(z.string(), z.json())
+        .parse(JSON.parse(commitJson));
       let committedResult = await api.executeTool(
         "mcp__cubby__purchase_import",
         commitArguments,

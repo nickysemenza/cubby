@@ -277,6 +277,7 @@ export async function controlledDeferredMailIds(
         historyDeferredEmailSql(),
         selectedDate(from, to),
         after ? gt(email.messageId, after) : undefined,
+        // oxlint-disable-next-line cubby/sql-parameter-shape -- terms are the configured controlled-sender domains, not requested records.
         or(
           ...terms.map((term) =>
             term.includes("@")

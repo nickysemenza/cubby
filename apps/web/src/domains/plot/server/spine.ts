@@ -23,7 +23,7 @@ const MAX_BUCKETS: Record<PlotGranularity, number> = {
 /** Return ISO Monday `YYYY-MM-DD` for any civil date `YYYY-MM-DD`. */
 export function weekStartPlainDate(plainDate: string): string {
   const [y, m, d] = plainDate.split("-").map(Number);
-  const utc = new Date(Date.UTC(y!, m! - 1, d!));
+  const utc = new Date(Date.UTC(y!, m! - 1, d));
   // getUTCDay(): Sun=0, Mon=1, ..., Sat=6 -> offset back to Monday
   const offset = (utc.getUTCDay() + 6) % 7;
   return shiftPlainDate(plainDate, -offset);

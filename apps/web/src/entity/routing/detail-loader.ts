@@ -40,11 +40,13 @@ export async function ensureDetailRecord<
     const parsed = parseShortcode(requested.shortcode);
     // A segment that is not a shortcode at all (a retired route such as
     // `/inventory/session`) is a 404, not a validation error from the query.
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!parsed) throw notFound();
     // Another entity's code under this route (`/purchases/SHO-…`) would fail
     // the detail query's shortcode contract: the `/$shortcode` landing route
     // sends it to its own entity's page, or 404s.
     if (parsed.type !== requested.entity)
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       throw redirect({
         href: requested.href.replace(/^[^?#]*/u, `/${parsed.shortcode}`),
         replace: true,
@@ -70,10 +72,12 @@ export async function ensureDetailRecord<
       unsubscribe();
     }
   })();
+  // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
   if (!record) throw notFound();
   if (!requested) return;
   const identified = identifiedRecord.safeParse(record);
   if (identified.success && identified.data.id !== requested.shortcode) {
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     throw redirect({
       href: requested.href.replace(requested.shortcode, identified.data.id),
       replace: true,

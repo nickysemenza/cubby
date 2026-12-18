@@ -196,10 +196,9 @@ describe("split and attach checks against the ledger", () => {
       (selectedRole: string, calls?: { count: number }): DecisionPort =>
       async (request) => {
         if (calls) calls.count += 1;
-        const selectedIndex =
-          PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.choices.findIndex(
-            (role) => role === selectedRole,
-          );
+        const roleChoices: readonly string[] =
+          PURCHASE_IMPORT_EXPENSE_LINE_ROLE_FEATURE.choices;
+        const selectedIndex = roleChoices.indexOf(selectedRole);
         if (selectedIndex < 0)
           throw new Error(`Missing role choice: ${selectedRole}`);
         const choices = Object.keys(request.questions.selection.criteria);

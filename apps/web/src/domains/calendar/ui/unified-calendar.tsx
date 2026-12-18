@@ -1666,22 +1666,20 @@ function DetailedRead({
       if (!move) return false;
       const dayName = (day: string) =>
         formatCalendarDay(householdCalendarDate(day), "monthDay");
+      const undoMove = () => {
+        setMoved(null);
+        void moveItem(item, item.startDate)
+          ?.request.then(() =>
+            toast.success(
+              `${move.label} moved back to ${dayName(item.startDate)}`,
+            ),
+          )
+          .catch(showErrorToast);
+      };
       void move.request
         .then(() =>
           toast.success(`${move.label} moved to ${dayName(nextStart)}`, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                setMoved(null);
-                void moveItem(item, item.startDate)
-                  ?.request.then(() =>
-                    toast.success(
-                      `${move.label} moved back to ${dayName(item.startDate)}`,
-                    ),
-                  )
-                  .catch(showErrorToast);
-              },
-            },
+            action: { label: "Undo", onClick: undoMove },
           }),
         )
         .catch((cause: unknown) => {

@@ -534,6 +534,7 @@ function BookTree({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => buildRows(extraction), [extraction]);
+  // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual useVirtualizer returns a mutable instance by design.
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,

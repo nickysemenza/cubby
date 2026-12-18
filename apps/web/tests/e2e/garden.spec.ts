@@ -61,7 +61,7 @@ test("location relation sections create a planting and list both plantings", asy
   )
     .getByRole("button", { name: "New planting", exact: true })
     .click();
-  let dialog = page.getByRole("dialog");
+  const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("New Planting")).toBeVisible();
   await selectComboboxItem(
     page,

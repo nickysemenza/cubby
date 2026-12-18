@@ -528,7 +528,7 @@ describe("expense scope plan", () => {
       expect(node["Plan Rows"]).toBeGreaterThan(node["Actual Rows"] / 4);
     // The sparse case reaches allocation through a prepared relational scope.
     const sparse = await prepareExpenseDerivedRead(ctx.db, {
-      purchaseId: firstPurchase!.shortcode,
+      purchaseId: firstPurchase.shortcode,
       lineKind: "tax",
     });
     const shares = await unwrapDb(ctx.db).execute<{ attributedCents: string }>(
@@ -558,7 +558,7 @@ describe("expense scope plan", () => {
           expenseIds: sparse.expenseIds,
         }),
       );
-      expect(costs.rows).toMatchObject([{ expenseId: firstTax!, cost: 0.01 }]);
+      expect(costs.rows).toMatchObject([{ expenseId: firstTax, cost: 0.01 }]);
       // Membership consumes IDs, but its trade and Project constraints still
       // follow complete, rounded shares and must return each Expense once.
       expect(
@@ -566,16 +566,16 @@ describe("expense scope plan", () => {
           .select({ id: expense.id })
           .from(expense)
           .where(
-            sql`${expense.id} = ${firstTax!} AND ${expenseDerivedMembershipSql(sql`${expense.id}`, scope, sparse.expenseIds)}`,
+            sql`${expense.id} = ${firstTax} AND ${expenseDerivedMembershipSql(sql`${expense.id}`, scope, sparse.expenseIds)}`,
           ),
-      ).toEqual([{ id: firstTax! }]);
+      ).toEqual([{ id: firstTax }]);
     }
     expect(
       await unwrapDb(ctx.db)
         .select({ id: expense.id })
         .from(expense)
         .where(
-          sql`${expense.id} = ${firstTax!} AND ${expenseDerivedMembershipSql(sql`${expense.id}`, { presence: "none" }, sparse.expenseIds)}`,
+          sql`${expense.id} = ${firstTax} AND ${expenseDerivedMembershipSql(sql`${expense.id}`, { presence: "none" }, sparse.expenseIds)}`,
         ),
     ).toEqual([]);
     const scope = { projectIds: [project.id] };
@@ -584,8 +584,8 @@ describe("expense scope plan", () => {
       single: {
         ...prepared,
         scope,
-        expenseIds: [firstTax!],
-        where: eq(expense.id, firstTax!),
+        expenseIds: [firstTax],
+        where: eq(expense.id, firstTax),
       },
     };
     const projection = (read: ExpenseDerivedBatchRead) =>
@@ -829,7 +829,7 @@ describe("expenseFlowSankey", () => {
       funders.map((funder) => ({
         expenseId: tax.id,
         role: "funder" as const,
-        ledgerPartyId: funder!.id,
+        ledgerPartyId: funder.id,
         weight: 1,
       })),
     );

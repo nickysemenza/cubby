@@ -806,15 +806,11 @@ function timelineParams<E extends TimelineEntity>(
   if (ids && ids.length > 0) window.ids = [...ids];
   if (state.from) window.from = state.from;
   if (state.to) window.to = state.to;
-  // SAFETY: every entity's filter fields are optional, so `{}` is a valid
-  // input for each of them, and `filters`/`window` are this entity's own
-  // members; TypeScript cannot correlate the two mapped types through the
-  // generic `E` back into the per-entity params object.
   return {
-    filters: filters ?? ({} as EntityTimelineFiltersByEntity[E]),
+    filters: filters ?? {},
     window,
     pagination: { pageIndex, pageSize: ENTITY_TIMELINE_DEFAULT_PAGE_SIZE },
-  } as EntityTimelineParams<E>;
+  };
 }
 
 function isEmptyTimeline(data: EntityTimelineOut | undefined) {

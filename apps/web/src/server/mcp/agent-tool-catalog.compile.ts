@@ -77,7 +77,7 @@ export function compileAgentToolCatalog(): {
   const tools = entries(
     compiledMcpTools(MCP_TOOL_BINDINGS, MCP_TOOL_DECLARATIONS),
   );
-  const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read!);
+  const repairBinding = purchaseRepairReadBinding(MCP_TOOL_BINDINGS.run_read);
   const privatePurchaseRepair = entries(
     compiledMcpTools({ run_read: repairBinding }, MCP_TOOL_DECLARATIONS),
   );

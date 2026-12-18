@@ -90,6 +90,7 @@ export function useSearchLaneTiming(
     () => ({
       cache,
       requests,
+      // oxlint-disable-next-line react/purity -- lane timing starts when the memo's query changes.
       start: performance.now(),
       query,
       scope,
@@ -132,6 +133,7 @@ export function useSearchLaneQuery<
   });
   const active = gate === "active";
   const activation = useMemo(
+    // oxlint-disable-next-line react/purity -- stamps when the lane becomes active.
     () => ({ timeline, active, at: performance.now() }),
     [timeline, active],
   );

@@ -167,7 +167,7 @@ export const rawIngredientWithPartialCoverageSchema = z.object({
   ingredientId: ingredientShortcode,
 });
 
-export const ingredientWithPartialCoverageSchema = withFieldEnvelopes(
+const ingredientWithPartialCoverageSchema = withFieldEnvelopes(
   rawIngredientWithPartialCoverageSchema,
   { brandName: productFieldEnvelopeFields.brandName },
   productPublicReadFields,
@@ -226,7 +226,7 @@ export const rawProductWithIslandedMappingsSchema = z.object({
   coverage: z.object(coverageFields),
 });
 
-export const productWithIslandedMappingsSchema = withFieldEnvelopes(
+const productWithIslandedMappingsSchema = withFieldEnvelopes(
   rawProductWithIslandedMappingsSchema,
   { brandName: productFieldEnvelopeFields.brandName },
   productPublicReadFields,
@@ -578,7 +578,7 @@ export const rawProblemDetectors = {
   ),
 };
 
-export const problemDetectors = {
+const problemDetectors = {
   ...rawProblemDetectors,
   orphanedProducts: {
     ...rawProblemDetectors.orphanedProducts,

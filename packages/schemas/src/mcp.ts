@@ -123,10 +123,11 @@ export const recipeCostingExplainMcpOut = z.union([
  * `Date` timestamps); the MCP result and Start transport carry their JSON form,
  * so the row is normalized exactly as `JSON.stringify` would before validating.
  */
-const problemItem = z.preprocess(
-  (row) => (row === undefined ? row : JSON.parse(JSON.stringify(row))),
-  z.json(),
-);
+const problemItem = z.preprocess((row) => {
+  if (row === undefined) return row;
+  const encoded = JSON.stringify(row);
+  return JSON.parse(encoded);
+}, z.json());
 
 export const problemsTypeSliceOut = z.object({
   type: z.string(),

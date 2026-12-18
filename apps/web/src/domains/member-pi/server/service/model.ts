@@ -52,6 +52,7 @@ export function productionMemberPiPorts(
       ),
     readSandbox: async (options) => {
       const { createMemberReadSandbox } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the sandbox imports Cloudflare RpcTarget, unavailable in Node operations.
         await import("~/server/mcp/dynamic-worker-sandbox");
       return createMemberReadSandbox(options);
     },

@@ -718,7 +718,7 @@ export async function resolveDraftEvidenceFields(
   ) =>
     Object.hasOwn(input.basis, field)
       ? input.basis[field]
-        ? resolveLiveShortcode(db, input.basis[field]!, entity)
+        ? resolveLiveShortcode(db, input.basis[field], entity)
         : null
       : (baseline?.[field] ?? null);
   const [vendorId, categoryId] = await Promise.all([

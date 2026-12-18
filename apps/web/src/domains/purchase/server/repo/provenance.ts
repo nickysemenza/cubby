@@ -209,9 +209,6 @@ export async function loadPurchaseProvenance(
         whyField: null,
         candidates: totalCandidates,
       }),
-    );
-
-    facts.push(
       makeFactRow({
         id: "spending-category",
         label: "Spending category",
@@ -282,7 +279,7 @@ export async function loadPurchaseProvenance(
       );
     }
     if (settlement?.transactions[0]?.cardholderName) {
-      const tx = settlement.transactions[0]!;
+      const tx = settlement.transactions[0];
       if (
         !purchaserCandidates.some(
           (c) => c.layerKey === "bank" && c.value === tx.cardholderName,

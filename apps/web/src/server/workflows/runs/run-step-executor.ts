@@ -90,7 +90,6 @@ import {
   getCronGateStubFromNamespace,
   recordCronProviderOutcome,
   releaseCronGateSlot,
-  type CronGateNamespaceLike,
 } from "~/server/machinery/cron-gate/client";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import {
@@ -248,11 +247,7 @@ const shopPaginationSchema = z.object({
 });
 
 function getCronGateStub() {
-  // SAFETY: `CRON_GATE` is wired in `cloudflare.config.ts` during cutover; reading
-  // it optionally here keeps unit tests and pre-cutover environments safe.
-  const env = getCoordinatorHostEnv() as
-    | (Env & { CRON_GATE?: CronGateNamespaceLike })
-    | undefined;
+  const env = getCoordinatorHostEnv();
   return getCronGateStubFromNamespace(env?.CRON_GATE);
 }
 

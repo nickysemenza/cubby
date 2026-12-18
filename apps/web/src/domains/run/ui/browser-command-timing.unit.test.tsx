@@ -1,13 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { vi, it, expect } from "vite-plus/test";
+import { it, expect } from "vite-plus/test";
 
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
-
-vi.mock("~/domains/browser-companion/ui/chrome-bridge", () => ({
-  useChromeBridgeStatus: () => ({ status: null }),
-}));
 
 it("shows command timing without requiring a Pi page and keeps older totals", () => {
   const command = {

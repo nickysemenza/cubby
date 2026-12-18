@@ -106,6 +106,7 @@ function exactInstant(date: Date, relativeTo: number | null) {
 
 /** Record dates and instants share one full/compact presentation on every surface. */
 export function DateDisplay(props: DateDisplayProps) {
+  // oxlint-disable-next-line react/purity -- server and pre-subscription fallback until the shared display clock ticks
   const now = useDisplayNow() ?? Date.now();
   const today = householdLocalDate(new Date(now));
   const stacked = useDenseCell(props.stacked);

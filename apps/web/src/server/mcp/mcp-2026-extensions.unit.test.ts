@@ -202,7 +202,7 @@ describe("Bundle 1: SEP-2127 Server Card, SEP-973 metadata, SEP-2549 caching, SE
     const parsed = parseMcpTraceContext({
       traceparent: `00-${traceId}-${spanId}-01`,
       tracestate: "vendor=value\r\n",
-      baggage: "env=test\x00",
+      baggage: "env=test\u0000",
     });
     expect(parsed).toEqual({
       traceparent: `00-${traceId}-${spanId}-01`,

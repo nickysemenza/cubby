@@ -97,13 +97,12 @@ export async function readFundingWaits(db: Database, now = new Date()) {
       count: await entry.count(db, now),
     })),
   );
-  return counts.reduce(
-    (total, item) =>
-      item.name === "runs"
-        ? { ...total, runs: total.runs + item.count }
-        : { ...total, work: total.work + item.count },
-    { runs: 0, work: 0 },
-  );
+  const total = { runs: 0, work: 0 };
+  for (const item of counts) {
+    if (item.name === "runs") total.runs += item.count;
+    else total.work += item.count;
+  }
+  return total;
 }
 
 export async function resumeFundingPausedRuns(db: Database, now = new Date()) {

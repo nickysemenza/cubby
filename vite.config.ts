@@ -1,4 +1,5 @@
 import { defineConfig } from "vite-plus";
+import type { DummyRuleMap } from "vite-plus/lint";
 
 const WEB_SERVER_TS = [
   "apps/web/src/server/**/*.ts",
@@ -6,14 +7,6 @@ const WEB_SERVER_TS = [
 ];
 const WEB_SOURCE = ["apps/web/src/**/*.ts", "apps/web/src/**/*.tsx"];
 const SERVER_AND_PACKAGE_TS = [...WEB_SERVER_TS, "packages/*/src/**/*.ts"];
-
-const QUERY_INVALIDATION_PROPERTY = {
-  property: "invalidateQueries",
-  message:
-    "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
-};
-const SERVER_INTERVAL_MESSAGE =
-  "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.";
 const TEST_FILES = [
   "**/*.test.ts",
   "**/*.test.tsx",
@@ -21,63 +14,225 @@ const TEST_FILES = [
   "**/*.spec.tsx",
 ];
 
-const TEST_ONLY_IMPORTS = [
-  {
-    regex: "^(?:vite-plus/test(?:/|$)|vitest(?:/|$))",
-    message:
-      "Import vite-plus/test only from test files (*.test.*, *.spec.*) or test helpers.",
-  },
-  {
-    regex: "^@cubby/schemas/testing(?:/|$)",
-    message:
-      "Import @cubby/schemas/testing only from test files, fixtures, or tooling.",
-  },
-];
+type ImportOptions = Extract<
+  Extract<DummyRuleMap["no-restricted-imports"], unknown[]>[1],
+  { patterns?: unknown }
+>;
+type ImportBans = Pick<ImportOptions, "paths" | "patterns">;
+type PropertyBan = Extract<
+  DummyRuleMap["no-restricted-properties"],
+  unknown[]
+>[1];
 
-const DRIZZLE_SEED_PATH = {
-  name: "drizzle-seed",
-  message:
-    "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.",
+const ICON_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "^@phosphor-icons/",
+      message:
+        "Import `~/ui/icons/<name>.gen` (add the name to packages/schemas/src/values/icons.ts and run `pnpm generate`), or the `Icon` types from `~/ui/icon`.",
+    },
+  ],
 };
-
-const DRIZZLE_SEED_PATTERN = {
-  regex: "^drizzle-seed$",
-  message: DRIZZLE_SEED_PATH.message,
+const OVERLAY_MESSAGE =
+  "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception in vite.config.ts.";
+const DIALOG_IMPORTS: ImportBans = {
+  paths: [
+    {
+      name: "@base-ui/react",
+      importNames: ["Dialog"],
+      message: OVERLAY_MESSAGE,
+    },
+  ],
+  patterns: [
+    {
+      regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
+      allowImportNames: ["DialogTrigger"],
+      message: OVERLAY_MESSAGE,
+    },
+    { regex: "^@base-ui/react/dialog(?:/.*)?$", message: OVERLAY_MESSAGE },
+  ],
 };
-
-const D3_PATTERN = {
-  regex: "^d3(?:/|-|$)",
-  message:
-    "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
+const TEST_ONLY_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "^(?:vite-plus/test(?:/|$)|vitest(?:/|$))",
+      message:
+        "Import vite-plus/test only from test files (*.test.*, *.spec.*) or test helpers.",
+    },
+    {
+      regex: "^@cubby/schemas/testing(?:/|$)",
+      message:
+        "Import @cubby/schemas/testing only from test files, fixtures, or tooling.",
+    },
+  ],
 };
-
-const BASE_UI_PICKER_MESSAGE =
+const PG_POOL_MESSAGE =
+  "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.";
+const PG_POOL_IMPORTS: ImportBans = {
+  paths: [
+    {
+      name: "pg",
+      importNames: ["Pool"],
+      allowTypeImports: true,
+      message: PG_POOL_MESSAGE,
+    },
+  ],
+};
+const SEED_MESSAGE =
+  "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.";
+const SEED_IMPORTS: ImportBans = {
+  paths: [{ name: "drizzle-seed", message: SEED_MESSAGE }],
+};
+const WEB_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "^d3(?:/|-|$)",
+      message:
+        "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
+    },
+    { regex: "^drizzle-seed$", message: SEED_MESSAGE },
+  ],
+};
+const PICKER_MESSAGE =
   'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.';
-
-const BASE_UI_RESTRICTED_PATHS = [
-  {
-    name: "@base-ui/react",
-    importNames: ["Combobox", "Select", "Autocomplete", "ToggleGroup"],
-    message: BASE_UI_PICKER_MESSAGE,
-  },
-  {
-    name: "~/ui/primitives/toggle-group",
-    message:
-      'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of ~/ui/primitives/toggle-group; it owns rows, pictures, and keyboard behavior.',
-  },
-];
-
-const BASE_UI_RESTRICTED_PATTERN = {
-  regex: "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
-  message: BASE_UI_PICKER_MESSAGE,
+const PICKER_IMPORTS: ImportBans = {
+  paths: [
+    {
+      name: "@base-ui/react",
+      importNames: ["Combobox", "Select", "Autocomplete", "ToggleGroup"],
+      message: PICKER_MESSAGE,
+    },
+    { name: "~/ui/primitives/toggle-group", message: PICKER_MESSAGE },
+  ],
+  patterns: [
+    {
+      regex: "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
+      message: PICKER_MESSAGE,
+    },
+  ],
 };
-
-const WEB_IMPORT_PATTERNS = [D3_PATTERN, DRIZZLE_SEED_PATTERN];
-const PICKER_IMPORT_PATTERNS = [
-  ...WEB_IMPORT_PATTERNS,
-  BASE_UI_RESTRICTED_PATTERN,
+const SOURCE_IMPORTS = [TEST_ONLY_IMPORTS, PG_POOL_IMPORTS];
+const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, WEB_IMPORTS, PICKER_IMPORTS];
+const SERVER_IMPORTS = [
+  ...WEB_SOURCE_IMPORTS,
+  {
+    patterns: [
+      {
+        regex: "(^|/)db/helpers/query(\\.ts)?$",
+        importNames: [
+          "executeListQueryWithCount",
+          "executeListQueryWithoutCount",
+        ],
+        message:
+          "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
+      },
+    ],
+  },
 ];
-const NO_SEED_IMPORTS = { paths: [DRIZZLE_SEED_PATH] };
+
+/**
+ * Oxlint replaces, never merges, a rule's options across overrides, so every
+ * `no-restricted-imports` entry is built here: the icon and dialog bans always
+ * apply, and each scope lists the shared groups it keeps. `exempt` drops one
+ * group for its owning modules. Group-negation patterns end the pattern scan,
+ * so allowlists go last.
+ */
+function restrictImports(
+  groups: ImportBans[],
+  exempt?: ImportBans,
+): ["error", ImportOptions] {
+  const all = [ICON_IMPORTS, DIALOG_IMPORTS, ...groups].filter(
+    (group) => group !== exempt,
+  );
+  return [
+    "error",
+    {
+      paths: all.flatMap((group) => group.paths ?? []),
+      patterns: all.flatMap((group) => group.patterns ?? []),
+    },
+  ];
+}
+
+const QUERY_INVALIDATION: PropertyBan = {
+  property: "invalidateQueries",
+  message:
+    "Call `invalidateOperationTags` instead; direct `invalidateQueries` calls bypass operation-descriptor cache tags.",
+};
+const PG_POOL_PROPERTIES: PropertyBan[] = [
+  { object: "pg", property: "Pool", message: PG_POOL_MESSAGE },
+];
+const COLUMN_LAYOUT_MESSAGE =
+  "Use `moveColumn` or `applyColumnLayout` from `~/ui/data-ink/table/column-layout` so column groups and locked end columns stay intact.";
+const WEB_UI_PROPERTIES: PropertyBan[] = [
+  { property: "setColumnOrder", message: COLUMN_LAYOUT_MESSAGE },
+  { property: "setColumnPinning", message: COLUMN_LAYOUT_MESSAGE },
+  { object: "column", property: "pin", message: COLUMN_LAYOUT_MESSAGE },
+  { object: "col", property: "pin", message: COLUMN_LAYOUT_MESSAGE },
+  {
+    object: "navigator",
+    property: "clipboard",
+    message:
+      "Use `copyText`, `copyTextWithToast`, or `copyShortcodes` from `~/lib/clipboard` instead of `navigator.clipboard`.",
+  },
+];
+const SERVER_INTERVAL_MESSAGE =
+  "Use `leased` from `~/server/lib/effect-runtime` instead of `setInterval` in server code.";
+const SERVER_PROPERTIES: PropertyBan[] = [
+  {
+    object: "globalThis",
+    property: "setInterval",
+    message: SERVER_INTERVAL_MESSAGE,
+  },
+];
+const SERVER_GLOBALS = [
+  { name: "setInterval", message: SERVER_INTERVAL_MESSAGE },
+];
+
+/** `no-restricted-properties` counterpart of `restrictImports`. */
+function restrictProperties(
+  ...groups: PropertyBan[][]
+): ["error", ...PropertyBan[]] {
+  return ["error", QUERY_INVALIDATION, ...groups.flat()];
+}
+
+const PURCHASE_AGENT_AMBIENT =
+  "The purchase agent may not reach Worker environments, loopback bindings, or ambient globals: they are outside its narrowed environment (environment.ts).";
+const PURCHASE_AGENT_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex: "(?:^|/)\\.\\.(?:/|$)",
+      message:
+        "The purchase agent may not import through `..`: it reaches Cubby only through its narrowed environment (environment.ts).",
+    },
+    {
+      group: [
+        "*",
+        "!./**",
+        "!cubby/agent-skills/**/*.md?raw",
+        "!~/lib/evidence-text",
+        "!~/lib/parse-json-as",
+        "!~/lib/retry",
+        "!~/server/ai/funding-refusal",
+        "!~/server/ai/gateway-metadata",
+        "!~/server/ai/gateway-request",
+        "!~/server/ai/pi-providers",
+        "!~/server/observability/log",
+        "!~/server/observability/pi",
+        "!@cubby/schemas",
+        "!@cubby/schemas/**",
+        "!@earendil-works/**",
+        "!agents",
+        "!agents/**",
+        "!@modelcontextprotocol/client",
+        "!@sentry/cloudflare",
+        "!@cloudflare/workers-types",
+        "!zod",
+      ],
+      message:
+        "The purchase agent reaches Cubby only through its narrowed environment (environment.ts), whose Run services the host implements. Add the capability as a run-scoped service instead.",
+    },
+  ],
+};
 
 const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
   "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
@@ -146,6 +301,8 @@ export default defineConfig({
       "vitest",
       "unicorn",
       "oxc",
+      "import",
+      "promise",
     ],
     jsPlugins: [
       { name: "cubby", specifier: "./tools/oxlint/cubby/index.ts" },
@@ -176,16 +333,10 @@ export default defineConfig({
     ],
     rules: {
       complexity: ["error", { max: 50 }],
-      "eslint/no-restricted-properties": ["error", QUERY_INVALIDATION_PROPERTY],
-      "cubby/no-module-mocking": "error",
-      "cubby/no-unsafe-sql-array-interpolation": "error",
+      "eslint/no-restricted-properties": restrictProperties(),
       "cubby/no-raw-enum-literal-in-sql": "error",
-      "cubby/no-record-set-query-expansion": "error",
+      "cubby/sql-parameter-shape": "error",
       "cubby/domain-layers": "error",
-      "cubby/no-server-core-domain-import": "error",
-      "cubby/no-domain-barrel": "error",
-      "cubby/no-direct-icon-import": "error",
-      "cubby/no-ordinary-dialog-bypass": "error",
       "eslint/no-shadow": "off",
       "eslint/no-underscore-dangle": "off",
       "typescript/no-explicit-any": "error",
@@ -197,77 +348,119 @@ export default defineConfig({
       "typescript/no-base-to-string": "off",
       "typescript/no-generated-empty-object-type": "off",
       "typescript/no-unnecessary-type-arguments": "off",
-      "typescript/no-unnecessary-type-assertion": "off",
       "typescript/no-unnecessary-type-conversion": "off",
       "typescript/no-unnecessary-type-parameters": "off",
       "typescript/no-unsafe-class-instance-assignment": "off",
       "typescript/no-unsafe-type-assertion": "off",
       "typescript/unbound-method": "off",
-      "react/exhaustive-deps": "error",
       "react/no-array-index-key": "error",
       "react/rules-of-hooks": "error",
       "react/no-unstable-nested-components": ["error", { allowAsProps: true }],
       "react/react-in-jsx-scope": "off",
       "react/capitalized-calls": "off",
-      "react/error-boundaries": "off",
       "react/exhaustive-effect-dependencies": "off",
-      "react/globals": "off",
       "react/hooks": "off",
-      "react/immutability": "off",
-      "react/incompatible-library": "off",
-      "react/invariant": "off",
       "react/memo-dependencies": "off",
-      "react/no-deriving-state-in-effects": "off",
-      "react/preserve-manual-memoization": "off",
-      "react/purity": "off",
       "react/refs": "off",
-      "react/rule-suppression": "off",
       "react/set-state-in-effect": "off",
-      "react/set-state-in-render": "off",
-      "react/static-components": "off",
-      "react/syntax": "off",
-      "react/todo": "off",
-      "react/unsupported-syntax": "off",
-      "react/use-memo": "off",
-      "react/void-use-memo": "off",
       "unicorn/consistent-function-scoping": "off",
       "unicorn/no-array-reverse": "off",
       "unicorn/no-array-sort": "off",
       "vitest/require-mock-type-parameters": "off",
-      "vitest/require-to-throw-message": "error",
+      "promise/always-return": "off",
+      // Best-practice rules cherry-picked from @cloudflare/oxlint-config and @nkzw/oxlint-config.
+      "eslint/array-callback-return": "error",
+      "eslint/eqeqeq": ["error", "always", { null: "ignore" }],
+      "eslint/no-array-constructor": "error",
+      "eslint/no-case-declarations": "error",
+      "eslint/no-empty": "error",
+      "eslint/no-fallthrough": "error",
+      "eslint/no-new-wrappers": "error",
+      "eslint/no-prototype-builtins": "error",
+      "eslint/no-regex-spaces": "error",
+      "eslint/no-self-compare": "error",
+      "eslint/no-useless-assignment": "error",
+      "eslint/no-useless-call": "error",
+      "eslint/no-var": "error",
+      "eslint/prefer-arrow-callback": ["error", { allowNamedFunctions: true }],
+      "eslint/prefer-const": "error",
+      "eslint/prefer-object-has-own": "error",
+      "oxc/bad-bitwise-operator": "error",
+      "oxc/no-accumulating-spread": "error",
+      "typescript/ban-ts-comment": "error",
+      "typescript/no-empty-object-type": [
+        "error",
+        { allowInterfaces: "with-single-extends" },
+      ],
+      "typescript/no-require-imports": "error",
+      "typescript/no-unsafe-function-type": "error",
+      "typescript/only-throw-error": "error",
+      "typescript/prefer-promise-reject-errors": "error",
+      "typescript/return-await": ["error", "error-handling-correctness-only"],
+      "typescript/switch-exhaustiveness-check": [
+        "error",
+        {
+          considerDefaultExhaustiveForUnions: true,
+          allowDefaultCaseForExhaustiveSwitch: true,
+          requireDefaultForNonUnion: false,
+        },
+      ],
+      "react/button-has-type": "error",
+      "react/checked-requires-onchange-or-readonly": "error",
+      "react/display-name": "error",
+      "react/jsx-no-constructed-context-values": "error",
+      "react/jsx-no-target-blank": "error",
+      "react/no-deriving-state-in-effects": "error",
+      "react/no-unknown-property": "error",
+      "react/require-render-return": "error",
+      "unicorn/consistent-empty-array-spread": "error",
+      "unicorn/no-abusive-eslint-disable": "error",
+      "unicorn/no-hex-escape": "error",
+      "unicorn/no-magic-array-flat-depth": "error",
+      "unicorn/no-typeof-undefined": "error",
+      "unicorn/no-unnecessary-slice-end": "error",
+      "unicorn/no-useless-promise-resolve-reject": "error",
+      "unicorn/prefer-array-flat-map": "error",
+      "unicorn/prefer-array-index-of": "error",
+      "unicorn/prefer-array-some": "error",
+      "unicorn/prefer-dom-node-append": "error",
+      "unicorn/prefer-native-coercion-functions": "error",
+      "unicorn/prefer-node-protocol": "error",
+      "unicorn/prefer-optional-catch-binding": "error",
+      "unicorn/prefer-single-call": "error",
+      "unicorn/prefer-string-slice": "error",
+      "unicorn/prefer-structured-clone": "error",
+      "unicorn/text-encoding-identifier-case": "error",
+      "import/export": "error",
+      "import/no-cycle": "error",
+      "import/no-self-import": "error",
+      "import/no-unassigned-import": [
+        "error",
+        {
+          allow: [
+            "**/*.css",
+            "@testing-library/jest-dom",
+            "@testing-library/jest-dom/vitest",
+          ],
+        },
+      ],
+      "promise/catch-or-return": "error",
+      "promise/no-multiple-resolved": "error",
+      "promise/no-nesting": "error",
+      "promise/no-return-in-finally": "error",
+      "promise/param-names": "error",
+      "vitest/no-restricted-vi-methods": [
+        "error",
+        {
+          mock: "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
+          doMock:
+            "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
+        },
+      ],
       "vite-plus/prefer-vite-plus-imports": "error",
-      "no-restricted-imports": ["error", { patterns: TEST_ONLY_IMPORTS }],
+      "no-restricted-imports": restrictImports(SOURCE_IMPORTS),
     },
     overrides: [
-      {
-        files: [
-          "apps/web/src/ui/surfaces/overlay.tsx",
-          "apps/web/src/ui/surfaces/nested-sheet.tsx",
-          "apps/web/src/ui/primitives/dialog.tsx",
-          "apps/web/src/ui/primitives/sheet.tsx",
-          "apps/web/src/ui/primitives/command.tsx",
-          "apps/web/src/entity/entity-media/photo-viewer.tsx",
-          "apps/web/src/entity/relationships/graph-explorer.tsx",
-          "apps/web/src/entity/hooks/use-entity-preview.tsx",
-          "apps/web/src/ui/surfaces/floating-inspector.tsx",
-        ],
-        rules: {
-          "cubby/no-ordinary-dialog-bypass": "off",
-        },
-      },
-      {
-        files: ["apps/web/src/integrations/tanstack-query/operation-cache.ts"],
-        rules: {
-          "eslint/no-restricted-properties": "off",
-        },
-      },
-      {
-        files: ["apps/web/src/server/generic/**/*.ts"],
-        excludeFiles: ["**/*.test.ts"],
-        rules: {
-          "cubby/no-entity-roster": "error",
-        },
-      },
       {
         files: [
           ...WEB_SERVER_TS,
@@ -280,6 +473,18 @@ export default defineConfig({
           "**/*.fixtures.tsx",
           "apps/web/src/server/**/generated/**",
           "apps/web/src/server/**/*.gen.ts",
+          // Worker entries, Durable Object shells, HTTP routes, composition
+          // dispatch, optional tracing, and per-entity or per-job loaders.
+          "apps/web/src/server/http/routes/**",
+          "apps/web/src/server/worker/{http,queue,scheduled}.ts",
+          "apps/web/src/domains/calendar/server/operations/durable-object.ts",
+          "apps/web/src/domains/purchase-import/server/operations/agent-host.ts",
+          "apps/web/src/domains/shop/server/operations/account-actor.ts",
+          "apps/web/src/server/workflows/runs/run-purposes.ts",
+          "apps/web/src/server/observability/tracing.ts",
+          "apps/web/src/server/entity-kernel/plugins.ts",
+          "apps/web/src/server/entity-kernel/metadata/canonical-edit-validator.server.ts",
+          "apps/web/src/server/workflows/background-tasks/dispatch-v4.ts",
         ],
         rules: {
           "cubby/no-arbitrary-dynamic-import": "error",
@@ -287,18 +492,12 @@ export default defineConfig({
       },
       {
         files: SERVER_AND_PACKAGE_TS,
-        excludeFiles: ["**/*.test.ts"],
+        excludeFiles: TEST_FILES,
         rules: {
           "cubby/require-soft-delete-filter": "error",
           "cubby/no-raw-deleted-at-predicate": "error",
           "cubby/no-unparenthesized-sql-or-in-and": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/domains/purchase-agent/server/**/*.ts"],
-        excludeFiles: ["**/*.test.ts"],
-        rules: {
-          "cubby/purchase-agent-boundary": "error",
+          "eslint/no-console": "error",
         },
       },
       {
@@ -318,10 +517,290 @@ export default defineConfig({
         },
       },
       {
+        // Transitive helper imports from entity declarations are checked at
+        // generate time by apps/web/generator/entities/import-boundary.ts; this
+        // override keeps instant lint feedback on declaration files themselves.
+        files: ["packages/schemas/src/entity-definitions/**/*.ts"],
+        excludeFiles: ["**/*.test.ts"],
+        rules: {
+          "no-restricted-imports": restrictImports([
+            ...SOURCE_IMPORTS,
+            {
+              patterns: [
+                {
+                  regex: "(^|/)generated(/|$)",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
+                },
+                {
+                  regex:
+                    "^(\\.{1,2}/|@cubby/schemas/)(device|run|financial-account|financial-transaction|garden-entry|image-sighting|image|ingredient|inventory|ledger-party|ledger-transfer|location|meal-nutrition|meal|plant|planting|product-category|product|project|purchase|recipe|usda|vendor-account|vendor|wish)(\\.[jt]s)?$",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
+                },
+                {
+                  regex: "^(~/|@cubby/recipebridge(/|$))|(^|/)apps/",
+                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
+                },
+              ],
+            },
+          ]),
+        },
+      },
+      {
+        files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/lib/**",
+          "apps/web/src/**/*.gen.*",
+          "apps/web/src/**/*.stories.*",
+        ],
+        rules: {
+          "cubby/no-inline-display-format": "error",
+        },
+      },
+      {
+        files: ["apps/web/src/**/*.tsx"],
+        excludeFiles: [...TEST_FILES, "apps/web/src/ui/primitives/**"],
+        rules: {
+          "cubby/no-native-number-date-input": "error",
+          "cubby/no-placeholder-entity-ref-name": "error",
+          "cubby/no-raw-entity-shortcode": "error",
+        },
+      },
+      {
+        files: ["apps/web/src/ui/primitives/**"],
+        rules: {
+          "jsx-a11y/click-events-have-key-events": "off",
+          "jsx-a11y/label-has-associated-control": "off",
+          "jsx-a11y/no-noninteractive-element-interactions": "off",
+          "jsx-a11y/prefer-tag-over-role": "off",
+          "react/no-array-index-key": "off",
+        },
+      },
+      {
+        files: [...WEB_SOURCE, "packages/*/src/**/*.ts"],
+        excludeFiles: TEST_FILES,
+        rules: {
+          "cubby/no-hardcoded-sentry-dsn": "error",
+          "cubby/no-direct-ai-provider-url": "error",
+        },
+      },
+      {
+        files: ["apps/web/**/*.{ts,tsx}", "packages/**/*.ts"],
+        excludeFiles: TEST_FILES,
+        rules: {
+          "eslint/no-restricted-properties":
+            restrictProperties(PG_POOL_PROPERTIES),
+        },
+      },
+      {
+        files: WEB_SOURCE,
+        excludeFiles: TEST_FILES,
+        rules: {
+          "cubby/no-dark-variant": "error",
+          "cubby/prefer-size-utility": "error",
+          "cubby/no-inline-rgba-shadow": "error",
+          "cubby/no-hardcoded-color-class": "error",
+          "cubby/no-sub-floor-text-size": "error",
+          "cubby/no-undefined-money-class": "error",
+          "react/forbid-elements": [
+            "error",
+            {
+              forbid: [
+                {
+                  element: "table",
+                  message:
+                    "Use RTable or the generic relation table instead of a raw <table>; raw tables are for matrices, cross-tabs, and debug views.",
+                },
+                {
+                  element: "select",
+                  message:
+                    'Use Picker (mode="choose" for a short fixed list) or PickerField instead of a native <select>; it shows option icons and record pictures.',
+                },
+                {
+                  element: "details",
+                  message:
+                    "Use Disclosure (ui/surfaces/disclosure) instead of a raw <details>; it owns the chevron, focus ring and lazy body.",
+                },
+                {
+                  element: "kbd",
+                  message:
+                    "Use `Kbd` from `~/ui/primitives/kbd` instead of a raw `<kbd>` element.",
+                },
+              ],
+            },
+          ],
+          "no-restricted-imports": restrictImports(WEB_SOURCE_IMPORTS),
+          "eslint/no-restricted-properties": restrictProperties(
+            PG_POOL_PROPERTIES,
+            WEB_UI_PROPERTIES,
+          ),
+        },
+      },
+      {
+        // Primitives and Picker own the Base UI value controls.
+        files: [
+          "apps/web/src/ui/primitives/**",
+          "apps/web/src/ui/forms/picker.tsx",
+        ],
+        rules: {
+          "no-restricted-imports": restrictImports([
+            ...SOURCE_IMPORTS,
+            WEB_IMPORTS,
+          ]),
+        },
+      },
+      {
+        // Low-level surfaces that compose the dialog and sheet primitives.
+        files: [
+          "apps/web/src/ui/surfaces/overlay.tsx",
+          "apps/web/src/ui/surfaces/nested-sheet.tsx",
+          "apps/web/src/ui/surfaces/floating-inspector.tsx",
+          "apps/web/src/entity/entity-media/photo-viewer.tsx",
+          "apps/web/src/entity/relationships/graph-explorer.tsx",
+          "apps/web/src/entity/hooks/use-entity-preview.tsx",
+        ],
+        rules: {
+          "no-restricted-imports": restrictImports(
+            WEB_SOURCE_IMPORTS,
+            DIALOG_IMPORTS,
+          ),
+        },
+      },
+      {
+        // Dialog/sheet primitive wrappers own both Base UI dialog and value controls.
+        files: [
+          "apps/web/src/ui/primitives/dialog.tsx",
+          "apps/web/src/ui/primitives/sheet.tsx",
+          "apps/web/src/ui/primitives/command.tsx",
+        ],
+        rules: {
+          "no-restricted-imports": restrictImports(
+            [...SOURCE_IMPORTS, WEB_IMPORTS],
+            DIALOG_IMPORTS,
+          ),
+        },
+      },
+      {
+        // The semantic icon registry is the only importer of the glyph library.
+        files: [
+          "apps/web/src/ui/icon.ts",
+          "apps/web/src/ui/icons/*.gen.ts",
+          "apps/web/src/ui/domain/option-glyphs.gen.ts",
+          "apps/web/src/entity/generated/entity-icon-data.gen.ts",
+        ],
+        rules: {
+          "no-restricted-imports": restrictImports(
+            WEB_SOURCE_IMPORTS,
+            ICON_IMPORTS,
+          ),
+        },
+      },
+      {
+        files: [
+          "apps/web/src/routes/**/*.ts",
+          "apps/web/src/routes/**/*.tsx",
+          "apps/web/src/domains/*.{ts,tsx}",
+          "apps/web/src/domains/*/ui/**/*.{ts,tsx}",
+        ],
+        excludeFiles: TEST_FILES,
+        rules: {
+          "no-restricted-imports": restrictImports([
+            ...WEB_SOURCE_IMPORTS,
+            {
+              patterns: [
+                {
+                  regex: "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
+                  message:
+                    "Use Page from ~/entity/page/page instead of importing PageWrapper directly.",
+                },
+              ],
+            },
+          ]),
+        },
+      },
+      {
+        files: WEB_SERVER_TS,
+        excludeFiles: TEST_FILES,
+        rules: {
+          "eslint/no-restricted-globals": ["error", ...SERVER_GLOBALS],
+          "eslint/no-restricted-properties": restrictProperties(
+            PG_POOL_PROPERTIES,
+            WEB_UI_PROPERTIES,
+            SERVER_PROPERTIES,
+          ),
+          "cubby/no-rqb-object-where": "error",
+          "cubby/no-server-process-env-mutation": "error",
+        },
+      },
+      {
+        files: [
+          ...WEB_SERVER_TS,
+          "apps/web/tests/**/*.ts",
+          "apps/web/tooling/**/*.ts",
+        ],
+        rules: {
+          "cubby/no-flat-rqb-query": "error",
+        },
+      },
+      {
+        files: WEB_SERVER_TS,
+        excludeFiles: [
+          ...TEST_FILES,
+          "apps/web/src/server/generic/list/repo/**",
+        ],
+        rules: {
+          "no-restricted-imports": restrictImports(SERVER_IMPORTS),
+        },
+      },
+      {
+        files: ["apps/web/src/domains/run/server/repo/purpose-policy.ts"],
+        rules: {
+          "no-restricted-imports": restrictImports([
+            ...SERVER_IMPORTS,
+            {
+              patterns: [
+                {
+                  regex: "run-purposes",
+                  message:
+                    "Keep run-purposes out of purpose-policy.ts so domain imports stay off the Worker Env graph.",
+                },
+              ],
+            },
+          ]),
+        },
+      },
+      {
+        files: TEST_FILES,
+        rules: {
+          "cubby/no-pnpm-in-tests": "error",
+          "no-restricted-imports": restrictImports([SEED_IMPORTS]),
+        },
+      },
+      {
+        files: [
+          "**/*.test.mjs",
+          "**/*.fixtures.ts",
+          "**/*.fixtures.tsx",
+          "apps/web/tests/**",
+          "apps/web/tooling/**",
+          "apps/web/src/lib/test/**",
+          "apps/web/src/server/testing/**",
+          "apps/web/vitest.config.ts",
+        ],
+        excludeFiles: TEST_FILES,
+        rules: {
+          "no-restricted-imports": restrictImports([
+            SEED_IMPORTS,
+            PG_POOL_IMPORTS,
+          ]),
+        },
+      },
+      {
         files: ["apps/web/tooling/test/test-setup.ts"],
         rules: {
-          "no-restricted-imports": [
-            "error",
+          "no-restricted-imports": restrictImports([
+            SEED_IMPORTS,
+            PG_POOL_IMPORTS,
             {
               patterns: [
                 {
@@ -345,354 +824,36 @@ export default defineConfig({
                 },
               ],
             },
-          ],
+          ]),
         },
       },
       {
-        // Transitive helper imports from entity declarations are checked at
-        // generate time by apps/web/generator/entities/import-boundary.ts; this
-        // override keeps instant lint feedback on declaration files themselves.
-        files: ["packages/schemas/src/entity-definitions/**/*.ts"],
-        excludeFiles: ["**/*.test.ts"],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  regex: "(^|/)generated(/|$)",
-                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-                },
-                {
-                  regex:
-                    "^(\\.{1,2}/|@cubby/schemas/)(device|run|financial-account|financial-transaction|garden-entry|image-sighting|image|ingredient|inventory|ledger-party|ledger-transfer|location|meal-nutrition|meal|plant|planting|product-category|product|project|purchase|recipe|usda|vendor-account|vendor|wish)(\\.[jt]s)?$",
-                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-                },
-                {
-                  regex: "^(~/|@cubby/recipebridge(/|$))|(^|/)apps/",
-                  message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-                },
-                ...TEST_ONLY_IMPORTS,
-              ],
-            },
-          ],
-        },
-      },
-      {
-        files: SERVER_AND_PACKAGE_TS,
-        excludeFiles: [
-          ...TEST_FILES,
-          "apps/web/src/server/observability/log.ts",
-          "packages/schemas/src/pagination.ts",
-        ],
-        rules: {
-          "eslint/no-console": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/**/*.{js,jsx,ts,tsx}"],
-        excludeFiles: [
-          ...TEST_FILES,
-          "apps/web/src/lib/**",
-          "apps/web/src/**/*.gen.*",
-          "apps/web/src/**/*.stories.*",
-        ],
-        rules: {
-          "cubby/no-inline-display-format": "error",
-        },
-      },
-      {
-        files: ["apps/web/src/**/*.tsx"],
-        excludeFiles: [...TEST_FILES, "apps/web/src/ui/primitives/**"],
-        rules: {
-          "cubby/no-raw-table": "error",
-          "cubby/no-native-select": "error",
-          "cubby/no-native-number-date-input": "error",
-          "cubby/no-placeholder-entity-ref-name": "error",
-          "cubby/no-raw-entity-shortcode": "error",
-          "cubby/no-raw-details": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/domains/command-menu/ui/command-menu.tsx",
-          "apps/web/src/domains/command-menu/ui/entity-palette-actions.tsx",
-          "apps/web/src/domains/labels/ui/label-sheet.tsx",
-        ],
-        rules: {
-          "cubby/no-raw-entity-shortcode": "off",
-        },
-      },
-      {
-        files: ["apps/web/src/entity/platform/entity-reference-graph.tsx"],
-        rules: {
-          "cubby/no-raw-details": "off",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/entity/entity-detail/entity-relation-table.tsx",
-          "apps/web/src/domains/docs/ui/components/guide-doc.tsx",
-          "apps/web/src/entity/prose/markdown.tsx",
-          "apps/web/src/ui/data-ink/cross-tab-table.tsx",
-        ],
-        rules: {
-          "cubby/no-raw-table": "off",
-        },
-      },
-      {
-        files: ["apps/web/src/ui/primitives/**"],
-        rules: {
-          "cubby/no-swallowed-catch": "off",
-          "eslint/no-unmodified-loop-condition": "off",
-          "jsx-a11y/click-events-have-key-events": "off",
-          "jsx-a11y/control-has-associated-label": "off",
-          "jsx-a11y/interactive-supports-focus": "off",
-          "jsx-a11y/label-has-associated-control": "off",
-          "jsx-a11y/no-noninteractive-element-interactions": "off",
-          "jsx-a11y/prefer-tag-over-role": "off",
-          "react/no-array-index-key": "off",
-          "react/exhaustive-deps": "off",
-          "typescript/no-explicit-any": "off",
-          "unicorn/no-new-array": "off",
-        },
-      },
-      {
-        files: WEB_SOURCE,
+        // Last so its allowlist replaces every broader import scope. Dynamic
+        // import() stays behind cubby/no-arbitrary-dynamic-import.
+        files: ["apps/web/src/domains/purchase-agent/server/**/*.ts"],
         excludeFiles: TEST_FILES,
         rules: {
-          "cubby/no-dark-variant": "error",
-          "cubby/prefer-size-utility": "error",
-          "cubby/no-inline-rgba-shadow": "error",
-          "cubby/no-hardcoded-color-class": "error",
-          "cubby/no-sub-floor-text-size": "error",
-          "cubby/no-raw-kbd": "error",
-          "no-restricted-imports": [
-            "error",
-            {
-              paths: BASE_UI_RESTRICTED_PATHS,
-              patterns: [...PICKER_IMPORT_PATTERNS, ...TEST_ONLY_IMPORTS],
-            },
-          ],
-        },
-      },
-      {
-        files: [
-          "apps/web/src/ui/primitives/**",
-          "apps/web/src/ui/forms/picker.tsx",
-        ],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [...WEB_IMPORT_PATTERNS, ...TEST_ONLY_IMPORTS],
-            },
-          ],
-        },
-      },
-      {
-        files: WEB_SOURCE,
-        excludeFiles: [
-          ...TEST_FILES,
-          "apps/web/src/ui/primitives/**",
-          "apps/web/src/ui/data-ink/currency-value.tsx",
-        ],
-        rules: {
-          "cubby/no-undefined-money-class": "error",
-        },
-      },
-      {
-        files: WEB_SOURCE,
-        excludeFiles: [
-          ...TEST_FILES,
-          "apps/web/src/ui/data-ink/table/column-layout.ts",
-        ],
-        rules: {
-          "cubby/no-direct-column-layout": "error",
-        },
-      },
-      {
-        files: WEB_SOURCE,
-        excludeFiles: [...TEST_FILES, "apps/web/src/lib/clipboard.ts"],
-        rules: {
-          "cubby/no-direct-clipboard-write": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/routes/**/*.ts",
-          "apps/web/src/routes/**/*.tsx",
-          "apps/web/src/domains/*.{ts,tsx}",
-          "apps/web/src/domains/*/ui/**/*.{ts,tsx}",
-        ],
-        excludeFiles: ["**/*.test.ts", "**/*.test.tsx"],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              paths: BASE_UI_RESTRICTED_PATHS,
-              patterns: [
-                ...PICKER_IMPORT_PATTERNS,
-                {
-                  regex: "(^|/)ui/surfaces/page-wrapper(\\.tsx)?$",
-                  message:
-                    "Use Page from ~/entity/page/page instead of importing PageWrapper directly.",
-                },
-                ...TEST_ONLY_IMPORTS,
-              ],
-            },
-          ],
-        },
-      },
-      {
-        files: WEB_SERVER_TS,
-        excludeFiles: ["**/*.test.ts"],
-        rules: {
+          "no-restricted-imports": restrictImports([
+            ...SERVER_IMPORTS,
+            PURCHASE_AGENT_IMPORTS,
+          ]),
+          "eslint/no-restricted-properties": restrictProperties(
+            PG_POOL_PROPERTIES,
+            WEB_UI_PROPERTIES,
+            SERVER_PROPERTIES,
+            ["env", "exports"].map((property) => ({
+              property,
+              message: PURCHASE_AGENT_AMBIENT,
+            })),
+          ),
           "eslint/no-restricted-globals": [
             "error",
-            {
-              name: "setInterval",
-              message: SERVER_INTERVAL_MESSAGE,
-            },
+            ...SERVER_GLOBALS,
+            ...["process", "globalThis", "self", "require"].map((name) => ({
+              name,
+              message: PURCHASE_AGENT_AMBIENT,
+            })),
           ],
-          "eslint/no-restricted-properties": [
-            "error",
-            QUERY_INVALIDATION_PROPERTY,
-            {
-              object: "globalThis",
-              property: "setInterval",
-              message: SERVER_INTERVAL_MESSAGE,
-            },
-          ],
-          "cubby/no-rqb-object-where": "error",
-          "cubby/no-server-process-env-mutation": "error",
-        },
-      },
-      {
-        files: [
-          ...WEB_SERVER_TS,
-          "apps/web/tests/**/*.ts",
-          "apps/web/tooling/**/*.ts",
-        ],
-        rules: {
-          "cubby/no-flat-rqb-query": "error",
-        },
-      },
-      {
-        files: WEB_SERVER_TS,
-        excludeFiles: [
-          "**/*.test.ts",
-          "apps/web/src/server/generic/list/repo/**",
-        ],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  regex: "(^|/)db/helpers/query(\\.ts)?$",
-                  importNames: [
-                    "executeListQueryWithCount",
-                    "executeListQueryWithoutCount",
-                  ],
-                  message:
-                    "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
-                },
-                ...TEST_ONLY_IMPORTS,
-              ],
-            },
-          ],
-        },
-      },
-      {
-        files: ["apps/web/src/domains/run/server/repo/purpose-policy.ts"],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  regex: "run-purposes",
-                  message:
-                    "Keep run-purposes out of purpose-policy.ts so domain imports stay off the Worker Env graph.",
-                },
-                ...TEST_ONLY_IMPORTS,
-              ],
-            },
-          ],
-        },
-      },
-      {
-        files: ["apps/web/**/*.ts", "apps/web/**/*.tsx", "packages/**/*.ts"],
-        excludeFiles: [
-          ...TEST_FILES,
-          "apps/web/tooling/db/postgres-pool.ts",
-          "apps/web/src/server/db.ts",
-          "apps/web/src/server/db/database.ts",
-        ],
-        rules: {
-          "cubby/no-raw-pg-pool": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/**/*.ts",
-          "apps/web/src/**/*.tsx",
-          "packages/*/src/**/*.ts",
-        ],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "apps/web/src/lib/sentry-dsn.ts",
-        ],
-        rules: {
-          "cubby/no-hardcoded-sentry-dsn": "error",
-        },
-      },
-      {
-        files: [
-          "apps/web/src/**/*.ts",
-          "apps/web/src/**/*.tsx",
-          "packages/*/src/**/*.ts",
-        ],
-        excludeFiles: [
-          "**/*.test.ts",
-          "**/*.test.tsx",
-          "apps/web/src/server/ai/gateway-request.ts",
-          "apps/web/src/server/ai/chatgpt/session.ts",
-        ],
-        rules: {
-          "cubby/no-direct-ai-provider-url": "error",
-        },
-      },
-      {
-        files: TEST_FILES,
-        rules: {
-          "cubby/no-disabled-or-retried-tests": "error",
-          "cubby/no-pnpm-in-tests": "error",
-          "no-restricted-imports": ["error", NO_SEED_IMPORTS],
-        },
-      },
-      {
-        files: ["apps/web/tests/e2e/**/*.spec.ts"],
-        rules: {
-          "cubby/no-e2e-worker-scoped-use": "error",
-        },
-      },
-      {
-        files: [
-          "**/*.test.mjs",
-          "**/*.fixtures.ts",
-          "**/*.fixtures.tsx",
-          "apps/web/tests/**",
-          "apps/web/tooling/**",
-          "apps/web/src/lib/test/**",
-          "apps/web/src/server/testing/**",
-          "apps/web/vitest.config.ts",
-        ],
-        excludeFiles: ["apps/web/tooling/test/test-setup.ts"],
-        rules: {
-          "no-restricted-imports": ["error", NO_SEED_IMPORTS],
         },
       },
     ],

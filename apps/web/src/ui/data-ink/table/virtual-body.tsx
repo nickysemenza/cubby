@@ -469,7 +469,7 @@ export function VirtualTableBody<TItem extends RowData>({
     >
       {/* One selection subscription for the body: memoized rows compare
           their `isSelected` snapshot, so a toggle re-renders only its row. */}
-      <table.Subscribe source={table.atoms.rowSelection!}>
+      <table.Subscribe source={table.atoms.rowSelection}>
         {(rowSelection) => renderTableBody(rowSelection)}
       </table.Subscribe>
     </TableBody>

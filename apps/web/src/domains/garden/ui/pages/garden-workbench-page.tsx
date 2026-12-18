@@ -1,4 +1,5 @@
 import { getRouteApi } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { GardenWorkbench } from "~/domains/garden/ui/garden-workbench";
 import { Page } from "~/entity/page/page";
@@ -8,7 +9,8 @@ const route = getRouteApi("/_authenticated/garden/");
 export function GardenWorkbenchPage() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
-  const year = search.year ?? new Date().getUTCFullYear();
+  const [currentYear] = useState(() => new Date().getUTCFullYear());
+  const year = search.year ?? currentYear;
   return (
     <Page variant="list" title="Garden workbench" layout="full">
       <GardenWorkbench

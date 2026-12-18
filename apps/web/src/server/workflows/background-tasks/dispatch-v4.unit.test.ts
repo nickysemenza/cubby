@@ -10,6 +10,7 @@ import { executeBackgroundJobV4 } from "./dispatch-v4";
 const { pollDueTrackingLinks } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spy proves the poll's bounds.
 vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
   pollDueTrackingLinks,
 }));
@@ -42,7 +43,7 @@ it("dispatches tracking-link polling with its own cron outcome and keeps the pol
   );
 });
 
-vi.mock("~/server/workflows/derived-computes", () => ({ derivedComputes: {} }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports the rebuild directly; the stub returns an unfinished page to drive continuation.
 vi.mock("~/server/generic/derived/service/rebuild", () => ({
   rebuildSnapshotPage: async () => ({ cursor: { pages: 1 }, done: false }),
 }));

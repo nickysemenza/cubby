@@ -212,7 +212,7 @@ async function recordDecisions(
             : [entry.subject, null];
         return {
           channel: entry.channel,
-          subject: subject!,
+          subject: subject,
           slot: entry.channel === "identity" ? other! : entry.field,
           field: entry.channel === "identity" ? null : entry.field,
           kind: entry.kind,

@@ -689,6 +689,10 @@ export function RecordGlance<E extends GenericDetailEntity>({
           ),
         };
       }
+      default: {
+        const unreachable: never = slot;
+        return unreachable;
+      }
     }
   });
   const lead = items.slice(0, GLANCE_LEAD);

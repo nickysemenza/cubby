@@ -159,6 +159,7 @@ export function CrossTabTable<R, C>({
   return (
     <CellSurfaceProvider value="table">
       <div className="overflow-x-auto">
+        {/* oxlint-disable-next-line react/forbid-elements -- a cross-tab matrix, not a record list. */}
         <table
           className={cn(
             "border-collapse text-left",

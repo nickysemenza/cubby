@@ -326,6 +326,10 @@ function declaredSections<E extends GenericDetailEntity>(
           },
         ];
       }
+      default: {
+        const unreachable: never = section;
+        return unreachable;
+      }
     }
   });
   // The native Run evidence workspace opens `#evidence`: the first slot or
@@ -526,9 +530,6 @@ function useRecordSections<E extends GenericDetailEntity>(
   // calm "Why this cover" header popover, and non-media entities omit the band.
   if (isGalleryEntity(entity) && isGeneratedBrowserCrudEntity(entity)) {
     const { EntityPhotosSection } = featureRegistry();
-    // SAFETY: `isGalleryEntity` proves the entity stores a gallery, and a
-    // gallery entity's detail id is its own branded shortcode; the record
-    // schema above only widens it to string.
     sections.push({
       id: "images",
       title: "Photos",
@@ -537,8 +538,8 @@ function useRecordSections<E extends GenericDetailEntity>(
       content: (
         <Suspense fallback={<BandPending />}>
           <EntityPhotosSection
-            entity={entity as never}
-            id={bag.id as never}
+            entity={entity}
+            id={bag.id}
             images={images}
             coverImageId={cover.image?.id ?? null}
             coverMode={cover.coverMode}
@@ -923,6 +924,10 @@ function useFullRecordLinks<E extends GenericDetailEntity>(
           },
         ];
       }
+      default: {
+        const unreachable: never = section;
+        return unreachable;
+      }
     }
   });
   const { images, documents } = detailFiles(entity, record);
@@ -975,6 +980,7 @@ function RecordSummaryLens<E extends GenericDetailEntity>({
       <div className="record-sheet">
         {Specialized ? (
           <Suspense fallback={<BandPending />}>
+            {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
             <Specialized {...props} />
           </Suspense>
         ) : (
@@ -1215,6 +1221,7 @@ function FullEntityDetail<E extends GenericDetailEntity>({
         {editable && editing ? (
           EditOverride ? (
             <Suspense fallback={null}>
+              {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}
               <EditOverride
                 record={overrideRecord}
                 onClose={() => setEditing(false)}

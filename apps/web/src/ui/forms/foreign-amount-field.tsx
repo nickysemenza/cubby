@@ -3,7 +3,7 @@ import {
   sourceMajorToMinor,
   sourceMinorToMajor,
 } from "@cubby/schemas/values/money";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { NumberInput } from "~/ui/forms/number-input";
 
@@ -97,9 +97,12 @@ export function ForeignAmountInput({
     code && minorValue != null ? sourceMinorToMajor(minorValue, code) : null;
 
   const [draftMajor, setDraftMajor] = useState<number | null>(majorFromProp);
-  useEffect(() => {
+  // A new value from the owner replaces the draft during render.
+  const [syncedMajor, setSyncedMajor] = useState(majorFromProp);
+  if (!Object.is(syncedMajor, majorFromProp)) {
+    setSyncedMajor(majorFromProp);
     setDraftMajor(majorFromProp);
-  }, [majorFromProp]);
+  }
 
   return (
     <NumberInput

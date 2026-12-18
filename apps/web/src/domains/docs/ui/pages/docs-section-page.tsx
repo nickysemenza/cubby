@@ -61,6 +61,7 @@ export function DocsSectionPage() {
   const { section } = route.useParams();
   const entry = getDocSection(section);
 
+  // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router notFound control flow
   if (!entry) throw notFound();
 
   // Sections are lazy (see docs-registry) and guides read their text; each

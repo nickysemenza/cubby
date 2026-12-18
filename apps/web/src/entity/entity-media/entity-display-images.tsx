@@ -61,15 +61,17 @@ function flushDisplayImages() {
         (ref) => readOf.get(entityDisplayImageKey(ref)) ?? [],
       ),
     );
-    Promise.all(reads).then((maps) => {
-      const merged: EntityDisplayImageMap = Object.assign({}, ...maps);
-      const own: EntityDisplayImageMap = {};
-      for (const ref of waiter.refs) {
-        const key = entityDisplayImageKey(ref);
-        if (Object.hasOwn(merged, key)) own[key] = merged[key] ?? null;
-      }
-      waiter.done(own);
-    }, waiter.fail);
+    Promise.all(reads)
+      .then((maps) => {
+        const merged: EntityDisplayImageMap = Object.assign({}, ...maps);
+        const own: EntityDisplayImageMap = {};
+        for (const ref of waiter.refs) {
+          const key = entityDisplayImageKey(ref);
+          if (Object.hasOwn(merged, key)) own[key] = merged[key] ?? null;
+        }
+        waiter.done(own);
+      })
+      .catch(waiter.fail);
   }
 }
 
@@ -113,10 +115,17 @@ const coalescedDisplayImagesQueryOptions: EntityDisplayImagesQueryOptions = (
         if (Object.hasOwn(known, key)) own[key] = known[key] ?? null;
       }
       if (missing.length === 0) return own;
-      const fetched = await new Promise<EntityDisplayImageMap>((done, fail) => {
-        imageWaiters.push({ refs: missing, strong, done, fail });
-        imageFlush ??= setTimeout(flushDisplayImages, 0);
-      });
+      const fetched = await new Promise<EntityDisplayImageMap>(
+        (resolve, reject) => {
+          imageWaiters.push({
+            refs: missing,
+            strong,
+            done: resolve,
+            fail: reject,
+          });
+          imageFlush ??= setTimeout(flushDisplayImages, 0);
+        },
+      );
       return Object.assign(own, fetched);
     },
   };
@@ -221,6 +230,7 @@ export function useEntityDisplayImages(
         ...options,
         queryHash: client.defaultQueryOptions(options).queryHash,
       };
+      // oxlint-disable-next-line react/immutability -- memo-owned WeakMap cache; writes are idempotent per chunk identity
       cache.set(refs, query);
       return query;
     };

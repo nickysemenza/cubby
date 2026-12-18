@@ -41,17 +41,9 @@ const policies = {
       draft.lineKind === "auto",
     normalize: (draft) => ({
       ...draft,
-      // SAFETY: callers validate lineKind and productId as strings or null.
-      lineKind: resolveExpenseLineKind(
-        draft as Parameters<typeof resolveExpenseLineKind>[0],
-      ),
+      lineKind: resolveExpenseLineKind(draft),
     }),
-    // SAFETY: callers validate draft values before entering the resolver.
-    resolve: (db, draft, ports) =>
-      ports.resolveExpense(
-        db,
-        draft as Parameters<typeof resolveDraftExpenseFields>[1],
-      ),
+    resolve: (db, draft, ports) => ports.resolveExpense(db, draft),
     previewTarget: (field, draft) =>
       field !== "projectId" ||
       draft.lineKind === undefined ||

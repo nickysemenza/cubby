@@ -229,10 +229,9 @@ export async function applyDirectFieldAuthorityAction(
           "The previous value conflicts with current Product facts. Choose a replacement.",
         );
     } else {
-      // SAFETY: the field plan names a stored scalar column.
       await query
         .update(table)
-        .set({ [input.field]: prior } as never)
+        .set({ [input.field]: prior })
         .where(eq(table.id, recordId));
       if (isAuditableEntity(input.entity))
         await logAuditEntry(tx, actor, {

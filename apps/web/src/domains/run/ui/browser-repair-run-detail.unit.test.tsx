@@ -8,11 +8,6 @@ import { BrowserRepairRunView } from "./browser-repair-run-detail";
 // The timing suite can load this view before the reference mock in a shared worker.
 vi.hoisted(() => vi.resetModules());
 afterAll(() => vi.resetModules());
-
-vi.mock("~/domains/browser-companion/ui/chrome-bridge", () => ({
-  useChromeBridgeStatus: () => ({ status: null }),
-}));
-
 it("distinguishes uncommitted suggestions from a clean investigation", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -50,6 +45,7 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
   expect(screen.queryByText("No changes needed")).toBeNull();
 });
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- EntityRefLink resolves titles through queries; the stub renders the entity alone.
 vi.mock("~/entity/components/entity-ref-link", () => ({
   EntityRefLink: ({ entity, id }: { entity: string; id: string }) => (
     <span>

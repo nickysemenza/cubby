@@ -373,7 +373,7 @@ export function observedIdentityFromCreate(
     if (value !== undefined) out[field] = value;
   }
   // SAFETY: every key is copied from the same schema's fields.
-  return out as PhotoObservedIdentity;
+  return out;
 }
 
 /** Canonical GTIN-14s from verified `gtin_14` external ids. */

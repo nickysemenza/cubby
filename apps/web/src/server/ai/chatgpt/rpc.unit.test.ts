@@ -14,6 +14,7 @@ describe("ChatGPT inference request ownership", () => {
       async (_body, _model, abort) => {
         signal = abort;
         return new Promise<Response>((_resolve, reject) => {
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- relays the abort reason unchanged
           abort.addEventListener("abort", () => reject(abort.reason), {
             once: true,
           });

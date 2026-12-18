@@ -231,14 +231,14 @@ export const getAiGateway = (gatewayId: string = CUBBY_AI_GATEWAY_ID) =>
  * absent from cloudflare.config.ts, so a deployed Worker can never resolve it and
  * keeps the mandatory `env.AI` transport above.
  */
-export const getTestAiGateway = (): { fetch: typeof fetch } | undefined =>
-  // SAFETY: the optional extension describes only the harness-only service
-  // binding; generated production bindings cannot supply it.
-  (
-    currentEnv() as
-      | (Env & { CUBBY_TEST_AI_GATEWAY?: { fetch: typeof fetch } })
-      | undefined
-  )?.CUBBY_TEST_AI_GATEWAY;
+export const getTestAiGateway = (): { fetch: typeof fetch } | undefined => {
+  // The optional extension describes only the harness-only service binding;
+  // generated production bindings cannot supply it.
+  const env:
+    | (Env & { CUBBY_TEST_AI_GATEWAY?: { fetch: typeof fetch } })
+    | undefined = currentEnv();
+  return env?.CUBBY_TEST_AI_GATEWAY;
+};
 
 /**
  * The optional entity-vector index (`env.VECTORIZE`) from the Worker

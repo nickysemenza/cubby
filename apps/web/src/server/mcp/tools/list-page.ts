@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { McpPageSpec } from "~/contracts/mcp-define";
 import { decodeBase64UrlText, encodeBase64Url } from "~/lib/base64";
 import { canonicalJson } from "~/server/lib/canonical-json";
+import { jsonWire } from "~/server/lib/json-wire";
 import {
   isSelectableRow,
   type ReadSelection,
@@ -94,11 +95,9 @@ function queryOf(input: unknown): string {
   const pinned = z
     .json()
     .parse(
-      JSON.parse(
-        JSON.stringify(
-          Object.fromEntries(
-            Object.entries(fields).filter(([key]) => !UNPINNED_KEYS.has(key)),
-          ),
+      jsonWire(
+        Object.fromEntries(
+          Object.entries(fields).filter(([key]) => !UNPINNED_KEYS.has(key)),
         ),
       ),
     );
@@ -847,7 +846,6 @@ export function pagedRead(
           value: complete,
         };
       }
-      byteCapped = true;
     }
 
     // Confirm exact byte fit for the truncated envelope (cursor length can vary

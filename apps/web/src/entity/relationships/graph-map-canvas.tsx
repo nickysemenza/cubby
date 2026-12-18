@@ -1118,6 +1118,7 @@ export function GraphMapCanvas({
       clearUnpinnedOnNextLayoutRef.current = true;
       if (nextMode) {
         setLayoutMode(nextMode);
+        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
         camera.layoutMode = nextMode;
       }
       triggerAnimation();
@@ -1135,6 +1136,7 @@ export function GraphMapCanvas({
     const empty = new Set<string>();
     setPinnedSet(empty);
     pinnedRef.current = empty;
+    // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
     camera.pinned = [];
     clearUnpinnedOnNextLayoutRef.current = true;
     triggerAnimation();
@@ -1233,6 +1235,7 @@ export function GraphMapCanvas({
       }
       if (positionsChanged) {
         positionsRef.current = updated;
+        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
         camera.positions = updated;
         setPositions(updated);
       }
@@ -1404,6 +1407,7 @@ export function GraphMapCanvas({
           maxZoom={MAX_ZOOM}
           defaultViewport={camera.viewport ?? DEFAULT_VIEWPORT}
           onMoveEnd={(_, viewport) => {
+            // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
             camera.viewport = viewport;
           }}
         >

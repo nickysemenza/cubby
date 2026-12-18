@@ -142,6 +142,7 @@ async function entityCatalog(): Promise<string> {
   );
   // The kernel's entity roster loads with the kernel, not with every server.
   const { ENTITY_KERNEL_ENTITIES } =
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the kernel's entity roster loads with the kernel, not with every server.
     await import("~/server/entity-kernel/contracts");
   entityCatalogText = JSON.stringify({
     entities: ENTITY_KERNEL_ENTITIES,

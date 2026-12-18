@@ -236,6 +236,7 @@ export async function executePurchaseAgentMutation<T>(input: {
       // The admission check raised this before a domain write. The Email and
       // its claim are still locked. Commit the member hold with the refusal.
       const { resolveMail } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the mail tool loads only to commit an evidence hold.
         await import("~/domains/purchase-import/server/operations/mail-tool");
       await resolveMail(
         transactionDb,

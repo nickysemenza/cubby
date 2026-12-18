@@ -27,6 +27,7 @@ import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonWire } from "~/server/lib/json-wire";
 
 import type {
   PhotoImportChange,
@@ -161,13 +162,14 @@ const materializePhotoImportCreateBody = (
         }
         materialized[binding.field] = source.id;
         break;
-      case "source-field":
+      case "source-field": {
         // Missing source values stay editable in the draft.
         const sourceValue = sourceRecord.get(binding.sourceField);
         if (sourceValue !== undefined && sourceValue !== null) {
           materialized[binding.field] = sourceValue;
         }
         break;
+      }
       case "capture-date":
         if (
           capturedAt &&
@@ -180,7 +182,10 @@ const materializePhotoImportCreateBody = (
       case "constant":
         materialized[binding.field] = binding.value;
         break;
-      case "relation-items":
+      case "source-id-list":
+        // This adapter leaves list bindings out of the single-source draft.
+        break;
+      case "relation-items": {
         const value = relationItemValue(binding, source, sourceRecord);
         if (
           value !== undefined &&
@@ -189,6 +194,7 @@ const materializePhotoImportCreateBody = (
           materialized[binding.field] = [{ [binding.item.field]: value }];
         }
         break;
+      }
     }
   }
   return materialized;
@@ -326,8 +332,7 @@ const readSourceRecord = async (
   // Route bindings cross into a JSON create-body contract, so normalize only
   // the compiler-declared source fields instead of parsing the entire record
   // (which also includes unrelated createdAt/updatedAt Date values).
-  const normalized = JSON.parse(JSON.stringify(selected));
-  return new Map(Object.entries(createBodySchema.parse(normalized)));
+  return new Map(Object.entries(createBodySchema.parse(jsonWire(selected))));
 };
 
 const createDestination = async (

@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { Picker } from "~/entity/picker/picker";
@@ -514,7 +514,9 @@ describe("paged option picker", () => {
           "ready" | "loading" | "failed" | "complete"
         >("ready");
         const [values, setValues] = useState<string[]>(["first"]);
-        failPage = () => setPhase("failed");
+        useEffect(() => {
+          failPage = () => setPhase("failed");
+        }, []);
         return (
           <OptionPicker
             presentation={presentation}

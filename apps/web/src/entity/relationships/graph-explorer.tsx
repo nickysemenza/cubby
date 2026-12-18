@@ -447,6 +447,7 @@ export function GraphExplorer({
       setAskResult(null);
       if (graphRefKey(node) === rootKey) {
         model.restart();
+        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
         camera.positions = {};
         camera.viewport = { x: 32, y: 32, zoom: 1 };
         camera.pinned = [];
@@ -529,6 +530,7 @@ export function GraphExplorer({
       const current = new Set(camera.pinned ?? []);
       if (current.has(model.selected)) current.delete(model.selected);
       else current.add(model.selected);
+      // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
       camera.pinned = [...current];
     },
     selectedEdge,

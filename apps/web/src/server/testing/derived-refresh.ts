@@ -85,7 +85,10 @@ const frontierDrains = new WeakMap<Database, Promise<void>>();
 export async function drainFixtureDerivedWrites(db: Database): Promise<void> {
   for (let batch = 0; batch < 20; batch++) {
     const outcome = await drainDerivedWrites(db, fixtureComputes);
-    if (outcome.failure) throw outcome.failure;
+    if (outcome.failure)
+      throw outcome.failure instanceof Error
+        ? outcome.failure
+        : new Error("Derived write drain failed", { cause: outcome.failure });
     if (outcome.skipped || outcome.broad.length) {
       throw new Error(
         `Expected an incremental derived refresh: ${JSON.stringify(outcome)}`,

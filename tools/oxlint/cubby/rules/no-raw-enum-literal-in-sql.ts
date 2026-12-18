@@ -1,7 +1,9 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineRule } from "vite-plus/lint/plugins";
+import { defineRule, type ESTree } from "vite-plus/lint/plugins";
+
+import { isSqlTag, sqlTokens } from "../shared/sql-text.ts";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -44,24 +46,18 @@ function collectVocabulary(): Set<string> {
 
 const vocabulary = collectVocabulary();
 
-// SQL comments, quoted identifiers, string literals and the punctuation that
-// places a literal inside a function call.
-const sqlToken =
-  /--[^\n]*|"[^"]*"|'((?:\\.|''|[^'\\])*)'|->>?|#>>?|[A-Za-z_]\w*|[(),]|\S/g;
 const jsonObjectFunction = /^jsonb?_build_object$/i;
 
 /**
  * The string literals of one SQL template that are values. A JSON path step
  * (`->>'name'`) and a `json_build_object` key name a field, not a vocabulary
- * member. Quasis are joined around a placeholder so a call keeps its argument
- * positions across interpolations.
+ * member.
  */
-function sqlValueLiterals(quasis: readonly string[]): string[] {
+function sqlValueLiterals(quasis: readonly ESTree.TemplateElement[]): string[] {
   const values: string[] = [];
   const calls: { jsonObject: boolean; argument: number }[] = [];
   let previous = "";
-  for (const [token, literal] of quasis.join(" $ ").matchAll(sqlToken)) {
-    if (token.startsWith("--")) continue;
+  for (const { token, literal } of sqlTokens(quasis)) {
     const call = calls.at(-1);
     if (token === "(")
       calls.push({
@@ -102,9 +98,8 @@ export const noRawEnumLiteralInSqlRule = defineRule({
   create(context) {
     return {
       TaggedTemplateExpression(node) {
-        if (node.tag.type !== "Identifier" || node.tag.name !== "sql") return;
-        const quasis = node.quasi.quasis.map((quasi) => quasi.value.raw);
-        for (const value of sqlValueLiterals(quasis)) {
+        if (!isSqlTag(node.tag)) return;
+        for (const value of sqlValueLiterals(node.quasi.quasis)) {
           if (vocabulary.has(value))
             context.report({
               node,

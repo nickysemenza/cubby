@@ -36,14 +36,16 @@ function enrichTagsFromLogContext(
 ): Record<string, unknown> | undefined {
   const context = getLogContext();
   if (!context) return tags;
-  let merged = tags;
+  const added: Record<string, string> = {};
+  let changed = false;
   for (const [contextKey, tagKey] of CONTEXT_TAG_MAP) {
-    if (merged?.[tagKey] !== undefined) continue;
+    if (tags?.[tagKey] !== undefined || added[tagKey] !== undefined) continue;
     const value = nonEmptyString(context[contextKey]);
     if (!value) continue;
-    merged = { ...merged, [tagKey]: value };
+    added[tagKey] = value;
+    changed = true;
   }
-  return merged;
+  return changed ? { ...tags, ...added } : tags;
 }
 
 function databaseFailureOwner(

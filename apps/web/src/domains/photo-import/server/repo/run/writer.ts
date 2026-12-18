@@ -586,7 +586,7 @@ async function receiveInventory(
           targetId,
           {
             amount: {
-              value: before.amount!.value + input.inventory.quantity,
+              value: before.amount.value + input.inventory.quantity,
               unit: "each",
             },
           },
@@ -807,7 +807,7 @@ async function doCommit(
     const parsed = reviewScopeSchema.safeParse(review);
     return parsed.success ? (parsed.data.candidateScopeImageIds ?? []) : [];
   };
-  let storedProposalScopeCodes: string[] = [];
+  let storedProposalScopeCodes: string[];
   if (proposalRevision) {
     const [current] = await getDb(txDb)
       .select({

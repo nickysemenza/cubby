@@ -3571,7 +3571,7 @@ describe("non-agent host service authority", () => {
           hostCtx,
           owned.id,
           owned.dispatchEventId!,
-          owned.dispatchEventId!,
+          owned.dispatchEventId,
         );
         return {
           result,
@@ -3599,7 +3599,7 @@ describe("non-agent host service authority", () => {
           hostCtx,
           crypto.randomUUID(),
           owned.dispatchEventId!,
-          owned.dispatchEventId!,
+          owned.dispatchEventId,
         ),
       ).toEqual({ retired: true });
       await getDb(ctx.db)
@@ -3612,7 +3612,7 @@ describe("non-agent host service authority", () => {
           hostCtx,
           owned.id,
           owned.dispatchEventId!,
-          owned.dispatchEventId!,
+          owned.dispatchEventId,
         ),
       ).toEqual({ retired: true });
     } finally {

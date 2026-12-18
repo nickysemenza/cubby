@@ -126,6 +126,7 @@ export function EntityPaletteActionGroup({
             <Icon className="size-4" />
             <span>{label}</span>
             <span className="ml-auto font-mono text-xs text-muted-foreground">
+              {/* oxlint-disable-next-line cubby/no-raw-entity-shortcode -- the row is already the record's navigation target. */}
               {shortcode}
             </span>
           </CommandItem>

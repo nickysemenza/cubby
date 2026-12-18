@@ -467,8 +467,8 @@ async function upsertHealthDays(
     ? sql`AND ${and(
         ...householdDayRangeConditions(
           reading.start,
-          uniqueDates[0]!,
-          uniqueDates[uniqueDates.length - 1]!,
+          uniqueDates[0],
+          uniqueDates[uniqueDates.length - 1],
         ),
       )} AND to_char(${householdDaySql(reading.start)}, 'YYYY-MM-DD') = ANY(${textArrayParam(uniqueDates)})`
     : dateRange
@@ -1141,7 +1141,7 @@ export async function browseHealth(
       ...row,
       start: row.start!.toISOString(),
       end: row.end!.toISOString(),
-      source: row.source!,
+      source: row.source,
     })),
   };
 }

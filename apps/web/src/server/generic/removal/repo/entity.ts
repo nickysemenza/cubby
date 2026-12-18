@@ -124,6 +124,7 @@ const parentMatches = (
   // clause here is a real predicate, so it cannot be that case. The `or` (not a
   // hand-joined `sql`) is load-bearing: it parenthesizes the disjunction, which
   // the soft path's `and(where, notDeleted(...))` then depends on.
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- rest is the declared parent-column set, not requested records.
   const predicate = or(match(first), ...rest.map(match));
   if (!predicate) {
     throw new Error("A non-empty parent-column set produced no predicate");

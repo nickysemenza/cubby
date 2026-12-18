@@ -16,7 +16,7 @@ import {
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useState } from "react";
+import { createElement, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -420,7 +420,6 @@ export function DiaryMealEntry({
   const [entryReview, setEntryReview] = useState<DiaryEntryReviewRequest>();
   const name = mealSlotDisplayName(entry);
   const mealType = fieldValueOf(entry.fields.mealType);
-  const SlotIcon = mealTypeIcon(mealType);
   const showEater = eaters.length > 1;
   const servings = eaters.map(({ member, person }) => ({
     member,
@@ -454,7 +453,9 @@ export function DiaryMealEntry({
     >
       <div className="mb-2 flex items-start justify-between gap-3">
         <Row align="center" gap="xs" wrap className="min-w-0">
-          <SlotIcon className="size-4 shrink-0 text-muted-foreground" />
+          {createElement(mealTypeIcon(mealType), {
+            className: "size-4 shrink-0 text-muted-foreground",
+          })}
           <h3 className="min-w-0 text-base font-semibold break-words text-foreground-strong">
             <EntityRefLink entity="meal" id={entry.id} name={name} bare />
           </h3>

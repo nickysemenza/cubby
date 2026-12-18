@@ -14,6 +14,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { canonicalJson } from "~/server/lib/canonical-json";
+import { jsonWire } from "~/server/lib/json-wire";
 
 const receiptScopeOf = (actor: ActorContext) => actor.agentId ?? "member";
 
@@ -52,9 +53,7 @@ export async function recordSessionOperation<T>(
   effect: (database: Database, receiptRunId: RunId) => Promise<T>,
 ): Promise<T> {
   const fingerprint = await sha256Hex(
-    canonicalJson(
-      JSON.parse(JSON.stringify([options.operation, options.input])),
-    ),
+    canonicalJson(jsonWire([options.operation, options.input])),
   );
   const key = {
     runId: await sessionReceiptRun(db, actor),

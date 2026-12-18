@@ -37,12 +37,14 @@ import {
 import { z } from "zod";
 
 import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
+/* oxlint-disable import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables */
 import {
   device,
   image,
   imageProcessingJob,
   ledgerParty,
 } from "~/server/generated/entity-table-definitions.gen";
+/* oxlint-enable import/no-cycle */
 
 import { entityIdentity } from "../entity-identity-schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";

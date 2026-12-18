@@ -361,6 +361,7 @@ export function useTableVirtualizer({
       trailingOverscan,
     ],
   );
+  // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual's `useVirtualizer` returns a mutable instance by design
   const rowVirtualizer = useVirtualizer<HTMLDivElement, Element>({
     useFlushSync: true,
     onChange: ({ scrollElement, isScrolling }) => {

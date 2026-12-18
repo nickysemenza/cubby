@@ -71,7 +71,7 @@ export async function executeDeleteWithEffects<
             edge as keyof (typeof INCOMING_EDGES)[E]
           ] as IncomingEdge;
           // SAFETY: INCOMING_EDGES is built only from Postgres schema columns.
-          const table = getColumnTable(incoming.column) as PgTable;
+          const table = getColumnTable<PgTable>(incoming.column);
           // SAFETY: INCOMING_EDGES is built only from Postgres schema columns.
           const column = incoming.column as PgColumn;
           const includeDeleted = !("deletedAt" in getTableColumns(table));

@@ -1844,7 +1844,7 @@ describe("public mail tool", () => {
         ctx.db,
         emailPurchaseDecisionInput.parse({
           id: parseShortcodeFor("email", identity.shortcode),
-          ...relink!.value,
+          ...relink.value,
         }),
         ctx.actor,
       );

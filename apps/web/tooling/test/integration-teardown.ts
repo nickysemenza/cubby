@@ -1,5 +1,5 @@
 import { drizzle } from "drizzle-orm/node-postgres";
-import pg, { type Pool } from "pg";
+import { Client, type Pool, type QueryResult, type Submittable } from "pg";
 import { afterAll, afterEach, vi } from "vite-plus/test";
 import type { DatabaseRuntime } from "../../src/server/db/database-runtime";
 import { createPostgresPool } from "../db/postgres-pool";
@@ -17,15 +17,21 @@ interface PgQueueState {
   pipeline?: boolean;
 }
 type PgQuery = (
-  this: pg.Client,
+  this: Client,
   ...args: never[]
-) => Promise<pg.QueryResult> | pg.Submittable | void;
+) => Promise<QueryResult> | Submittable | void;
 
-if (!globalThis.cubbyPgConcurrentQueries) {
+// Vitest can rerun setup in a shared process. Keep the guard and its queue
+// together on globalThis so later runs reuse the existing prototype patch.
+const pgTestGlobals: typeof globalThis & {
+  cubbyPgConcurrentQueries?: Error[];
+} = globalThis;
+
+if (!pgTestGlobals.cubbyPgConcurrentQueries) {
   const concurrentQueries: Error[] = [];
-  globalThis.cubbyPgConcurrentQueries = concurrentQueries;
-  const query: PgQuery = pg.Client.prototype.query;
-  function guardedQuery(this: pg.Client & PgQueueState, ...args: never[]) {
+  pgTestGlobals.cubbyPgConcurrentQueries = concurrentQueries;
+  const query: PgQuery = Client.prototype.query;
+  function guardedQuery(this: Client & PgQueueState, ...args: never[]) {
     if (this._queryQueue.length > 0 && !this.pipeline) {
       // Drizzle and tracing frames fill the default 10 before the caller's.
       const limit = Error.stackTraceLimit;
@@ -39,11 +45,11 @@ if (!globalThis.cubbyPgConcurrentQueries) {
   }
   // SAFETY: guardedQuery forwards every overload's arguments unchanged to pg's
   // own query, so it returns whatever that overload returns.
-  pg.Client.prototype.query = guardedQuery as typeof pg.Client.prototype.query;
+  Client.prototype.query = guardedQuery as typeof Client.prototype.query;
 }
 
 afterEach(() => {
-  const [first] = globalThis.cubbyPgConcurrentQueries?.splice(0) ?? [];
+  const [first] = pgTestGlobals.cubbyPgConcurrentQueries?.splice(0) ?? [];
   if (first) throw first;
 });
 

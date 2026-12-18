@@ -149,6 +149,20 @@ function segmentDescription(
   return `${segment.label}, ${dayLabel(start)}${end === start ? "" : ` to ${dayLabel(end)}`}`;
 }
 
+/** Describes segments, caching labels for days inside the visible window. */
+function segmentDescriber(startDay: number, endDay: number) {
+  const labels = new Map<number, string>();
+  const dayLabel = (day: number) => {
+    if (day < startDay || day > endDay) return formatDay(day);
+    const known = labels.get(day);
+    if (known !== undefined) return known;
+    const label = formatDay(day);
+    labels.set(day, label);
+    return label;
+  };
+  return (segment: ScheduleSegment) => segmentDescription(segment, dayLabel);
+}
+
 function defaultScale(span: number): ScheduleScale {
   if (span <= 35) return "day";
   if (span <= 180) return "week";
@@ -339,7 +353,7 @@ export function ScheduleGrid({
     if (changedWindow || previousScale.current !== activeScale) {
       const focusDay = changedWindow
         ? todayInRange
-          ? today!
+          ? today
           : startDay
         : (scaleAnchor.current ?? startDay);
       grid.scrollLeft = scheduleScrollLeft(
@@ -393,7 +407,7 @@ export function ScheduleGrid({
     const grid = gridRef.current;
     if (grid && todayInRange) {
       grid.scrollLeft = scheduleScrollLeft(
-        today!,
+        today,
         startDay,
         dayWidth,
         grid.clientWidth,
@@ -417,18 +431,10 @@ export function ScheduleGrid({
     (row: ScheduleRow) => renderLabel?.(row) ?? row.name,
     [renderLabel],
   );
-  const describe = useMemo(() => {
-    const labels = new Map<number, string>();
-    const dayLabel = (day: number) => {
-      if (day < startDay || day > endDay) return formatDay(day);
-      const known = labels.get(day);
-      if (known !== undefined) return known;
-      const label = formatDay(day);
-      labels.set(day, label);
-      return label;
-    };
-    return (segment: ScheduleSegment) => segmentDescription(segment, dayLabel);
-  }, [endDay, startDay]);
+  const describe = useMemo(
+    () => segmentDescriber(startDay, endDay),
+    [endDay, startDay],
+  );
 
   if (!validWindow) {
     return <p role="alert">The schedule date range is invalid.</p>;
@@ -603,7 +609,7 @@ export function ScheduleGrid({
                   data-testid="schedule-today-line"
                   className="absolute top-0 bottom-0 z-10 border-l-2 border-primary/70"
                   style={{
-                    left: (today! - startDay + (adaptive ? 0.5 : 0)) * dayWidth,
+                    left: (today - startDay + (adaptive ? 0.5 : 0)) * dayWidth,
                   }}
                 />
               ) : null;

@@ -95,20 +95,22 @@ const effectiveAmountsFromQuantity = (
   for (const expr of quantity.value.equivalents) {
     for (const term of expr.terms) {
       if (term.per_unit) {
-        out.push({
-          value: term.measure.value,
-          unit: term.measure.unit,
-          ...(term.measure.upper_value != null
-            ? { upper_value: term.measure.upper_value }
-            : {}),
-        });
-        out.push({
-          value: term.measure.value * term.per_unit.value,
-          unit: term.per_unit.unit,
-          ...(term.measure.upper_value != null
-            ? { upper_value: term.measure.upper_value * term.per_unit.value }
-            : {}),
-        });
+        out.push(
+          {
+            value: term.measure.value,
+            unit: term.measure.unit,
+            ...(term.measure.upper_value != null
+              ? { upper_value: term.measure.upper_value }
+              : {}),
+          },
+          {
+            value: term.measure.value * term.per_unit.value,
+            unit: term.per_unit.unit,
+            ...(term.measure.upper_value != null
+              ? { upper_value: term.measure.upper_value * term.per_unit.value }
+              : {}),
+          },
+        );
       } else {
         out.push({
           value: term.measure.value,

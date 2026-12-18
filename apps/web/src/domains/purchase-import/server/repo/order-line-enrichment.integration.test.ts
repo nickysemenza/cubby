@@ -1,10 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import {
-  parseEntityId,
-  parseShortcodeFor,
-  type LedgerPartyId,
-  type ProductId,
-} from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -177,7 +172,7 @@ describe("order-line enrichment", () => {
     ingestRetailerCapture(
       ctx.db,
       ctx.actor,
-      parseEntityId("ledgerParty", memberId) as LedgerPartyId,
+      parseEntityId("ledgerParty", memberId),
       ingestRetailerCaptureInput.parse({
         ...(runId ? { runId } : {}),
         orders,
@@ -467,7 +462,7 @@ describe("order-line enrichment", () => {
       ]),
     ).rejects.toThrow(/belongs to another household member/);
     const mismatchedRun = await startImportRunFixture(ctx.db, {
-      ledgerPartyId: parseEntityId("ledgerParty", member.id) as LedgerPartyId,
+      ledgerPartyId: parseEntityId("ledgerParty", member.id),
       vendorAccountId: parseEntityId(
         "vendorAccount",
         memberOtherVendorAccount.id,
@@ -512,7 +507,7 @@ describe("order-line enrichment", () => {
 
     // A capture Run explicitly bound to the member's account at this retailer is.
     const boundRun = await startImportRunFixture(ctx.db, {
-      ledgerPartyId: parseEntityId("ledgerParty", member.id) as LedgerPartyId,
+      ledgerPartyId: parseEntityId("ledgerParty", member.id),
       vendorAccountId: parseEntityId("vendorAccount", memberAccount.id),
       trigger: "manual",
     });
@@ -620,7 +615,7 @@ describe("order-line enrichment", () => {
     };
     const ids = [stove, twin, hazy].map((item) =>
       parseEntityId("product", item.id),
-    ) as ProductId[];
+    );
     await runCatalogPage(ctx.db, ports);
     await runCatalogPage(ctx.db, ports);
     const outcomes = await q().select().from(productCatalogLookup);

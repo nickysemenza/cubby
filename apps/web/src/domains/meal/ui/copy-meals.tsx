@@ -58,8 +58,7 @@ export function DuplicateMealButton({
       variant="outline"
       size="sm"
       disabled={duplicate.isPending}
-      // SAFETY: a meal calendar item's id is its meal shortcode.
-      onClick={() => duplicate.mutate({ mealId: mealId as never })}
+      onClick={() => duplicate.mutate({ mealId })}
     >
       <CopyIcon />
       Duplicate

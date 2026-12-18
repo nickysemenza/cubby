@@ -68,7 +68,6 @@ export function seriesControls({
     return periods[Math.max(0, Math.min(last, index))];
   }
   return {
-    type: "button" as const,
     disabled: last < 0,
     "aria-label":
       selected < 0

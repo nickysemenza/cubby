@@ -28,7 +28,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import { type FC, useEffect, useMemo, useRef, useState } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -115,7 +115,7 @@ export const BulkDiscardInventoryDialog: FC<
     // oxlint-disable-next-line react/exhaustive-deps -- keyed on selectionKey, not the array identity
   }, [selectionKey, open, form]);
 
-  const quantities = form.watch("quantities");
+  const quantities = useWatch({ control: form.control, name: "quantities" });
 
   // Ambiguous with more than one product staged — same single-item gate as
   // bulk-edit's own basis rule (`bulk-edit-entity-action.tsx`).

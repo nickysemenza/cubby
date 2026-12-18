@@ -13,9 +13,8 @@ import { defineRule, type ESTree } from "vite-plus/lint/plugins";
  *  - A destructured/array catch or callback binding (`catch ({ message })`)
  *    is not analyzed for references — skipped entirely rather than risk a
  *    false positive, since the overwhelming common case is `catch (error)`.
- *  - "References the binding" ignores identifiers that are themselves a
- *    non-computed member/property NAME (`x.error`, `{ error: 1 }`) — those
- *    name an unrelated property, not the caught error.
+ *  - "References the binding" follows scope analysis, so a member or key
+ *    NAME (`x.error`, `{ error: 1 }`) or a shadowing inner binding is not a use.
  *  - The `console.<x>(...)` exception matches the bare identifier or a
  *    non-computed member chain off it (`console.error(error)`,
  *    `console.error(error.message)`) passed directly as one of the call's
@@ -43,43 +42,11 @@ const SILENT_COMMENT_OWNER_KINDS = new Set([
   "ThrowStatement",
   "PropertyDefinition",
 ]);
-
-type CatchCallback = ESTree.ArrowFunctionExpression | ESTree.Function;
-
-type CatchBinding =
-  | { kind: "none" }
-  | { kind: "named"; name: string; declaration: ESTree.Node }
-  | { kind: "complex" };
-
-interface CatchContext {
-  reportNode: ESTree.CatchClause | ESTree.CallExpression;
-  binding: CatchBinding;
-  /** Function-nesting depth (see `functionDepth` below) when this context's
-   * own body started — a throw/return only "belongs" to this context while
-   * that depth is unchanged, i.e. before crossing into a nested function. */
-  baseFunctionDepth: number;
-  hasEscape: boolean;
-  referenced: boolean;
-}
-
-function catchBindingFromPattern(
-  param: ESTree.BindingPattern | null,
-): CatchBinding {
-  if (param === null) return { kind: "none" };
-  if (param.type === "Identifier")
-    return { kind: "named", name: param.name, declaration: param };
-  return { kind: "complex" };
-}
-
-function catchBindingFromFirstParam(
-  params: readonly ESTree.ParamPattern[],
-): CatchBinding {
-  const [first] = params;
-  if (first === undefined) return { kind: "none" };
-  if (first.type === "Identifier")
-    return { kind: "named", name: first.name, declaration: first };
-  return { kind: "complex" };
-}
+const FUNCTION_KINDS = new Set([
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "FunctionDeclaration",
+]);
 
 /** `undefined`, `null`, or `void 0` as a concise arrow body. */
 function isNothingLiteral(node: ESTree.Expression): boolean {
@@ -135,24 +102,6 @@ function isConsoleLoggingReference(node: ESTree.Node): boolean {
     parent.type === "CallExpression" &&
     isConsoleCallee(parent.callee) &&
     parent.arguments.some((argument) => argument === current)
-  );
-}
-
-/** True when `node` is a member/property NAME, not a value reference:
- * `x.error` (the `.error`) or `{ error: 1 }` (the key). */
-function isNonReferencingIdentifier(node: ESTree.Node): boolean {
-  const { parent } = node;
-  if (
-    parent.type === "MemberExpression" &&
-    !parent.computed &&
-    parent.property === node
-  )
-    return true;
-  return (
-    parent.type === "Property" &&
-    !parent.computed &&
-    !parent.shorthand &&
-    parent.key === node
   );
 }
 
@@ -233,153 +182,86 @@ export const noSwallowedCatchRule = defineRule({
     },
   },
   createOnce(context) {
-    // `createOnce` runs once for the plugin's whole lifetime, not per file
-    // so reset the per-file state in Program.
-    let comments: readonly ESTree.Comment[] | undefined;
-    let stack: CatchContext[] = [];
-    let pendingCatchCallbacks = new Map<CatchCallback, ESTree.CallExpression>();
-    let functionDepth = 0;
+    // A throw or valued return escapes the nearest catch body or callback.
+    let escaped = new WeakSet<ESTree.Node>();
+    const markEscape = (node: ESTree.Node) => {
+      for (let cur = node.parent; cur; cur = cur.parent)
+        if (cur.type === "CatchClause" || FUNCTION_KINDS.has(cur.type)) {
+          escaped.add(cur);
+          return;
+        }
+    };
 
-    const allComments = () =>
-      (comments ??= context.sourceCode.getAllComments());
-
-    function evaluate(ctx: CatchContext) {
-      if (ctx.hasEscape) return;
-      if (ctx.binding.kind === "complex") return;
-      if (ctx.binding.kind === "named" && ctx.referenced) return;
+    function evaluate(
+      reportNode: ESTree.CatchClause | ESTree.CallExpression,
+      owner: ESTree.Node,
+      param: ESTree.Node | null | undefined,
+    ) {
+      if (escaped.has(owner)) return;
+      // Destructured bindings are not analyzed: skipped, never guessed at.
+      if (param && param.type !== "Identifier") return;
       if (
-        hasLeadingSilentComment(context.sourceCode, ctx.reportNode) ||
-        hasTrailingSameLineSilentComment(allComments(), ctx.reportNode) ||
-        hasSilentCommentInsideBody(allComments(), ctx.reportNode)
+        param &&
+        context.sourceCode
+          .getDeclaredVariables(owner)
+          .find((variable) => variable.name === param.name)
+          ?.references.some(
+            (reference) => !isConsoleLoggingReference(reference.identifier),
+          )
       )
         return;
-      context.report({ node: ctx.reportNode, messageId: "swallowedCatch" });
-    }
-
-    function markEscape() {
-      const top = stack.at(-1);
-      if (top !== undefined && top.baseFunctionDepth === functionDepth)
-        top.hasEscape = true;
-    }
-
-    function pushIfPendingCatchCallback(node: CatchCallback) {
-      const reportNode = pendingCatchCallbacks.get(node);
-      if (reportNode === undefined) return;
-      stack.push({
-        reportNode,
-        binding: catchBindingFromFirstParam(node.params),
-        baseFunctionDepth: functionDepth,
-        hasEscape: false,
-        referenced: false,
-      });
-    }
-
-    function popIfPendingCatchCallback(node: CatchCallback) {
-      if (!pendingCatchCallbacks.delete(node)) return;
-      const ctx = stack.pop();
-      if (ctx !== undefined) evaluate(ctx);
+      const comments = context.sourceCode.getAllComments();
+      if (
+        hasLeadingSilentComment(context.sourceCode, reportNode) ||
+        hasTrailingSameLineSilentComment(comments, reportNode) ||
+        hasSilentCommentInsideBody(comments, reportNode)
+      )
+        return;
+      context.report({ node: reportNode, messageId: "swallowedCatch" });
     }
 
     return {
       Program() {
-        comments = undefined;
-        stack = [];
-        pendingCatchCallbacks = new Map();
-        functionDepth = 0;
+        escaped = new WeakSet();
       },
-
-      CatchClause(node) {
-        stack.push({
-          reportNode: node,
-          binding: catchBindingFromPattern(node.param),
-          baseFunctionDepth: functionDepth,
-          hasEscape: false,
-          referenced: false,
-        });
+      ThrowStatement: markEscape,
+      ReturnStatement(node) {
+        if (node.argument !== null) markEscape(node);
       },
-      "CatchClause:exit"() {
-        const ctx = stack.pop();
-        if (ctx !== undefined) evaluate(ctx);
+      "CatchClause:exit"(node) {
+        evaluate(node, node, node.param);
       },
-
       CallExpression(node) {
-        if (!isPromiseCatchCall(node)) return;
         const [callback] = node.arguments;
         if (
-          callback === undefined ||
-          (callback.type !== "ArrowFunctionExpression" &&
-            callback.type !== "FunctionExpression")
+          !isPromiseCatchCall(node) ||
+          callback?.type !== "ArrowFunctionExpression" ||
+          callback.body.type === "BlockStatement"
         )
           return;
-        if (callback.body === null) return;
-        if (callback.body.type !== "BlockStatement") {
-          // `await x.catch(() => null)` is a value fallback the caller reads;
-          // only a discarded result (`void x.catch(() => undefined)`, or the
-          // call as a bare statement) is a swallow.
-          if (
-            isNothingLiteral(callback.body) &&
-            isDiscardedResult(node) &&
-            !hasLeadingSilentComment(context.sourceCode, node) &&
-            !hasTrailingSameLineSilentComment(allComments(), node)
+        // `await x.catch(() => null)` is a value fallback the caller reads;
+        // only a discarded result (`void x.catch(() => undefined)`, or the
+        // call as a bare statement) is a swallow.
+        if (
+          isNothingLiteral(callback.body) &&
+          isDiscardedResult(node) &&
+          !hasLeadingSilentComment(context.sourceCode, node) &&
+          !hasTrailingSameLineSilentComment(
+            context.sourceCode.getAllComments(),
+            node,
           )
-            context.report({ node, messageId: "swallowedCatch" });
-          return;
-        }
-        pendingCatchCallbacks.set(callback, node);
+        )
+          context.report({ node, messageId: "swallowedCatch" });
       },
-
-      ArrowFunctionExpression(node) {
-        functionDepth += 1;
-        pushIfPendingCatchCallback(node);
-      },
-      "ArrowFunctionExpression:exit"(node) {
-        popIfPendingCatchCallback(node);
-        functionDepth -= 1;
-      },
-      FunctionExpression(node) {
-        functionDepth += 1;
-        pushIfPendingCatchCallback(node);
-      },
-      "FunctionExpression:exit"(node) {
-        popIfPendingCatchCallback(node);
-        functionDepth -= 1;
-      },
-      FunctionDeclaration() {
-        functionDepth += 1;
-      },
-      "FunctionDeclaration:exit"() {
-        functionDepth -= 1;
-      },
-
-      Identifier(node) {
-        // Innermost binding of that name wins, as in scoping: a nested
-        // `.catch((error) => use(error))` must not vouch for an outer
-        // `catch (error) {}` that shares the name.
-        for (let index = stack.length - 1; index >= 0; index -= 1) {
-          const ctx = stack[index];
-          if (
-            ctx === undefined ||
-            ctx.binding.kind !== "named" ||
-            node.name !== ctx.binding.name
-          )
-            continue;
-          // The binding's own declaration site (`catch (error)`, `(error) =>`)
-          // is itself visited as an Identifier — it is not a use.
-          if (
-            node !== ctx.binding.declaration &&
-            !isNonReferencingIdentifier(node) &&
-            !isConsoleLoggingReference(node)
-          )
-            ctx.referenced = true;
-          return;
-        }
-      },
-
-      ThrowStatement() {
-        markEscape();
-      },
-      ReturnStatement(node) {
-        if (node.argument !== null) markEscape();
+      "CallExpression:exit"(node) {
+        const [callback] = node.arguments;
+        if (
+          isPromiseCatchCall(node) &&
+          (callback?.type === "ArrowFunctionExpression" ||
+            callback?.type === "FunctionExpression") &&
+          callback.body?.type === "BlockStatement"
+        )
+          evaluate(node, callback, callback.params[0]);
       },
     };
   },

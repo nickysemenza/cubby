@@ -15,8 +15,8 @@ export const {
   getWasmPeakMemoryBytes,
 } = media;
 
+// oxlint-disable-next-line import/export -- Explicit exports override selected wasm-bindgen exports with managed calls.
 export * from "./media/cubby_media_bg.js";
-// Local exports take precedence over the star re-export above.
 export const inspect_image_bytes = media.managed(bindings.inspect_image_bytes);
 export const prepare_analysis_png = media.managed(
   bindings.prepare_analysis_png,

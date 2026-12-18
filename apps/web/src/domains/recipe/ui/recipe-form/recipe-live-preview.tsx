@@ -49,7 +49,13 @@ export const RecipeLivePreview: FC<{
     servings: values.servings ?? recipeYieldServingBounds(parsedYield.data),
   }).join(" · ");
 
-  let stepNumber = 0;
+  // Steps number continuously across sections.
+  const stepStarts: number[] = [];
+  let stepCount = 0;
+  for (const section of sections) {
+    stepStarts.push(stepCount);
+    stepCount += section?.instructions?.length ?? 0;
+  }
 
   return (
     <Stack>
@@ -128,7 +134,8 @@ export const RecipeLivePreview: FC<{
           {(section?.instructions?.length ?? 0) > 0 && (
             <Stack as="ol" gap="sm" className="my-0 ml-0 list-none">
               {section?.instructions?.map((inst, instructionIndex) => {
-                stepNumber += 1;
+                const stepNumber =
+                  (stepStarts[sectionIndex] ?? 0) + instructionIndex + 1;
                 return (
                   <Row
                     as="li"

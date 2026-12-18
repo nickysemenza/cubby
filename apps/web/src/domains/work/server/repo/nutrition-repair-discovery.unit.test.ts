@@ -23,30 +23,38 @@ import {
 } from "./nutrition-repair-discovery";
 import { reviewBrandedFood } from "./nutrition-usda";
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- discovery imports its USDA lookups directly; the stub keeps the test off USDA.
 vi.mock("./nutrition-usda", () => ({
   BRANDED_REVIEW_PREFIX: "USDA branded match",
   discoverFoods: vi.fn(async () => new Map()),
   reviewBrandedFood: vi.fn(async () => null),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- discovery imports its repositories directly; the stub keeps the test off a database.
 vi.mock("~/domains/product/server/repo/nutrition-facts", () => ({
   loadStoredNutritionProducts: vi.fn(async () => []),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- discovery imports its repositories directly; the stub keeps the test off a database.
 vi.mock("./nutrition-impact", () => ({
   nutritionImpact: vi.fn(async () => ({ recipes: [], portions: [] })),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- discovery imports its repositories directly; the stub keeps the test off a database.
 vi.mock("./nutrition-label-evidence", () => ({
   labelEvidence: vi.fn(async () => new Map()),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy records staged repairs without writing them.
 vi.mock("./nutrition-repair", () => ({
   COUNT_UNITS: ["each"],
   stageNutritionRepair: vi.fn(),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy records Needs-you questions without writing them.
 vi.mock("~/domains/needs-you/server/repo/needs-you", () => ({
   upsertNeedsYouQuestion: vi.fn(),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub runs the locked section without an advisory lock.
 vi.mock("~/server/db/money-lock", () => ({
   withMoneyLock: (db: Database, run: (db: Database) => unknown) => run(db),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub serves question rows without a database.
 vi.mock("~/server/db/repository-access.boundary", () => ({
   repositoryQueries: () => ({
     select: () => ({ from: () => ({ where: readQuestions }) }),

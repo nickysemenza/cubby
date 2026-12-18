@@ -658,10 +658,7 @@ export async function runClairicWithEscalation<
     );
   }
   const escalateOnNull = args.escalateOnNull ?? true;
-  // SAFETY: `Object.keys(args.fields)` enumerates the exact string keys of `Fields`.
-  const requiredFields =
-    args.requiredFields ??
-    (Object.keys(args.fields) as (keyof Fields & string)[]);
+  const requiredFields = args.requiredFields ?? Object.keys(args.fields);
 
   const initial = await runClairicExtraction({
     ...args,

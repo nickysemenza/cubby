@@ -207,7 +207,7 @@ const edgeOf = (entity: EntityKernelEntity, edge: string): IncomingEdge =>
 
 const physical = (edge: IncomingEdge) => {
   const column = edge.column as PgColumn;
-  const table = getColumnTable(column) as PgTable;
+  const table = getColumnTable<PgTable>(column);
   const config = getTableConfig(table);
   const primary =
     config.primaryKeys[0]?.columns.map((c) => c.name) ??
@@ -562,7 +562,7 @@ const pointEdgeAt = async (
   if (tableName === "EntityExternalId") return insertExternalIdAt(db, targetId);
 
   const config = getTableConfig(
-    getColumnTable(edge.column as PgColumn) as PgTable,
+    getColumnTable<PgTable>(edge.column as PgColumn),
   );
   const values = new Map<string, SQL>();
   for (const fk of config.foreignKeys) {
@@ -848,8 +848,8 @@ async function seedImportSourceClaim(
       kind: "vendor_export",
       externalKey: "delete-policy-order-1",
       checksum: "delete-policy",
-      firstRunId: run!.id,
-      lastRunId: run!.id,
+      firstRunId: run.id,
+      lastRunId: run.id,
     })
     .returning({ id: importSourceClaim.id });
   if (!claim) throw new Error("Expected source claim fixture");
@@ -875,7 +875,7 @@ async function seedImportSourceClaim(
           : null,
         productId: await resolveOrThrow(db, "product", productCode),
       });
-  return run!.id;
+  return run.id;
 }
 
 /** Every id `seedDeletePolicyStagingRows`'s helpers resolve and share. */

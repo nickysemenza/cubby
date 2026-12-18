@@ -430,7 +430,7 @@ function HeaderTitle<TData extends RowData>({
     >
       <HeaderLabel label={headerLabel}>
         {header.column.id === "select" ? (
-          <table.Subscribe source={table.atoms.rowSelection!}>
+          <table.Subscribe source={table.atoms.rowSelection}>
             {() => headerContent(header)}
           </table.Subscribe>
         ) : (
@@ -653,7 +653,7 @@ function SortableHeader<TData extends RowData>({
       </div>
       {header.column.getCanResize() && (
         <table.Subscribe
-          source={table.atoms.columnResizing!}
+          source={table.atoms.columnResizing}
           selector={(resize) =>
             resize.isResizingColumn === header.column.id
               ? (resize.deltaOffset ?? 0)

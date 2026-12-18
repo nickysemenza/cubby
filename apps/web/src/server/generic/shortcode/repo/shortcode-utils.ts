@@ -270,20 +270,10 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
   return runSerializedOnTransaction(db, async () => {
     let lastError: unknown;
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      // SAFETY: values is the insert model for this generic entity with only its
-      // shortcode omitted; adding the schema-parsed branded shortcode completes it.
-      const rows = values.map(
-        (value) =>
-          ({
-            ...value,
-            shortcode: generator.generate(entity),
-          }) as InferInsertModel<ShortcodeTable> & {
-            shortcode: ShortcodeFor<T>;
-            id?: string;
-            createdAt?: Date;
-            deletedAt?: Date | null;
-          },
-      );
+      const rows = values.map((value) => ({
+        ...value,
+        shortcode: generator.generate(entity),
+      }));
       try {
         // Standalone writes also need a transaction: a rejected payload must
         // release its identity. Nested transactions isolate retries in savepoints.

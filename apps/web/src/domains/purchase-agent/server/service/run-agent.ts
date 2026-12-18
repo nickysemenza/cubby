@@ -808,17 +808,19 @@ export class PurchaseImportRunAgent
         call.name === EXTRACT_ORDER_TOOL
           ? extractedMailOrderInput.safeParse(call.arguments)
           : undefined;
+      const proposalJson = proposal?.success
+        ? JSON.stringify(proposal.data)
+        : undefined;
       const admitted = await this.services().mailAttempt({
         source: { ...source, evidenceVersion: source.evidenceVersion },
         generation,
         identity,
         invocation: call.id,
         publicationPossible: validExtraction(call),
-        proposal: proposal?.success
-          ? z
-              .record(z.string(), z.json())
-              .parse(JSON.parse(JSON.stringify(proposal.data)))
-          : undefined,
+        proposal:
+          proposalJson === undefined
+            ? undefined
+            : z.record(z.string(), z.json()).parse(JSON.parse(proposalJson)),
         stage,
         action: "admit",
       });
@@ -1663,30 +1665,21 @@ export class PurchaseImportRunAgent
         return Response.json({ result: "invalid" as const });
       }
     }
-    type SignalValueOf<S> =
-      S extends import("@earendil-works/pi-durable").SignalToken<infer T>
-        ? T
-        : never;
     const result =
       signalKind === "browser_command"
-        ? await this.harness.signal(
-            piTaskId,
-            BrowserCommandSignal,
-            key,
-            value as SignalValueOf<typeof BrowserCommandSignal>,
-          )
+        ? await this.harness.signal(piTaskId, BrowserCommandSignal, key, value)
         : signalKind === "member_intervention"
           ? await this.harness.signal(
               piTaskId,
               MemberInterventionSignal,
               key,
-              value as SignalValueOf<typeof MemberInterventionSignal>,
+              value,
             )
           : await this.harness.signal(
               piTaskId,
               MemberApprovalSignal,
               key,
-              value as SignalValueOf<typeof MemberApprovalSignal>,
+              value,
             );
     return Response.json({ result });
   }

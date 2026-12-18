@@ -1,4 +1,5 @@
 import { nodePgRawTextTypes } from "drizzle-orm/node-postgres";
+// oxlint-disable-next-line eslint/no-restricted-imports -- the shared tooling pool factory owns raw pg Pools.
 import { Pool, type PoolConfig, type PoolClient } from "pg";
 import { z } from "zod";
 
@@ -146,6 +147,7 @@ export function createPostgresPool(config: PoolConfig): Pool {
       await Promise.all(openSockets);
     });
     if (callback) {
+      // oxlint-disable-next-line promise/no-callback-in-promise -- adapts pg.Pool.end(callback) overload.
       void ended.then(() => callback(), callback);
       return;
     }

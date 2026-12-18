@@ -3,7 +3,7 @@ import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { uniqBy } from "es-toolkit";
-import { Fragment, useMemo } from "react";
+import { Fragment, useMemo, useState } from "react";
 
 import {
   AuditOrigin,
@@ -18,6 +18,7 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate } from "~/lib/household-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
@@ -86,6 +87,8 @@ function ChangesByDay({
   operations?: AuditLogListOperations;
 }) {
   const hydrated = useHydrated();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const activity = useSuspenseInfiniteQuery(
     cursorQueryOptions(operations.list, { limit }),
   );
@@ -126,7 +129,7 @@ function ChangesByDay({
       </EmptyState>
     );
 
-  const today = householdLocalDate(new Date());
+  const today = householdLocalDate(new Date(now));
   return (
     <EntityDisplayImagesProvider
       refs={(

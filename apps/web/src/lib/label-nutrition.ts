@@ -200,12 +200,10 @@ export const labelNutritionMappings = (
       ...(inferred ? { inferred_zero: true } : {}),
     });
   }
-  // SAFETY: `label_nutrition_mappings` emits `Vec<WUnitMapping>` via wasm-bindgen
-  // whose runtime shape is `WUnitMapping[]` (`readonly` in the generated d.ts).
   return wasm.label_nutrition_mappings(productId, {
     serving_grams: label.servingGrams,
     nutrients,
-  }) as WUnitMapping[];
+  });
 };
 
 /**

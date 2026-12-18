@@ -176,24 +176,29 @@ export function openAgentObservation(
     },
     getSnapshot: () => snapshot,
     refresh: () => {
-      fetch(url, { credentials: "same-origin" })
-        .then(async (response) => {
+      void (async () => {
+        try {
+          const response = await fetch(url, { credentials: "same-origin" });
           if (!response.ok) return;
-          const parsed = agentConversationSchema.safeParse(
-            await response.json().catch(() => null),
-          );
+          let body: unknown = null;
+          try {
+            body = await response.json();
+          } catch {
+            // SILENT: a malformed body fails the parse below and keeps the snapshot.
+          }
+          const parsed = agentConversationSchema.safeParse(body);
           if (parsed.success)
             setSnapshot({
               phase: phaseForStatus(parsed.data.status),
               conversation: parsed.data,
             });
-        })
-        .catch(() => {
+        } catch {
           // SILENT: `refresh` is a best-effort escape hatch alongside the
           // live SSE connection, which already owns error/reconnect
           // handling; a failed one-off refresh leaves the current snapshot
           // in place.
-        });
+        }
+      })();
     },
     close: () => {
       lifetime.abort();

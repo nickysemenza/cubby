@@ -164,6 +164,7 @@ export function useRecipeCostingData(
         if (cancelled) return;
         setRecipeMap(nextRecipeMap);
         setIngMap(nextIngMap);
+        setIsLoading(false);
       })
       .catch((e) => {
         if (cancelled) return;
@@ -173,9 +174,7 @@ export function useRecipeCostingData(
         setIsError(true);
         setIngMap({});
         setRecipeMap({});
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
+        setIsLoading(false);
       });
 
     return () => {

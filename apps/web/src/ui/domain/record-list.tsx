@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type ReactNode,
   useContext,
+  useMemo,
 } from "react";
 
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -83,6 +84,13 @@ export function RecordList({
   "aria-label"?: string;
   "data-testid"?: string;
 }) {
+  const columnOf = useMemo(
+    () =>
+      new Map(
+        columns?.map((column, index) => [column.id, FIRST_FACT_COLUMN + index]),
+      ),
+    [columns],
+  );
   if (state.status === "pending")
     return <RecordListSkeleton rows={state.rows ?? 3} />;
   if (state.status === "error")
@@ -96,9 +104,6 @@ export function RecordList({
   if (empty !== undefined && isEmpty(children))
     return <p className="text-xs/5 text-muted-foreground">{empty}</p>;
   if (columns?.length) {
-    const columnOf = new Map(
-      columns.map((column, index) => [column.id, FIRST_FACT_COLUMN + index]),
-    );
     const trailing = FIRST_FACT_COLUMN + columns.length;
     // SAFETY: React CSSProperties has no index signature for custom
     // properties; these three are consumed only by ledger.css's columns rules.

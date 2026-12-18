@@ -344,15 +344,15 @@ async function queryParentDrillExpenseData(params: {
       ];
     } else {
       let cursor = byId.get(r.spendingCategoryId)!;
-      const visited = new Set<string>([cursor.id as string]);
+      const visited = new Set<string>([cursor.id]);
       while (
         cursor.parentId &&
         (cursor.parentId as string) !== parentId &&
-        byId.has(cursor.parentId as string) &&
-        !visited.has(cursor.parentId as string)
+        byId.has(cursor.parentId) &&
+        !visited.has(cursor.parentId)
       ) {
-        visited.add(cursor.parentId as string);
-        cursor = byId.get(cursor.parentId as string)!;
+        visited.add(cursor.parentId);
+        cursor = byId.get(cursor.parentId)!;
       }
       key = cursor.shortcode;
       label = cursor.name;
@@ -608,8 +608,7 @@ async function queryPeriodExpenseData(
     if (!entry) {
       const rawLabel = r.groupLabel ?? r.groupKey;
       const label =
-        groupBy === "costType" &&
-        Object.prototype.hasOwnProperty.call(COST_TYPE_LABELS, r.groupKey)
+        groupBy === "costType" && Object.hasOwn(COST_TYPE_LABELS, r.groupKey)
           ? COST_TYPE_LABELS[r.groupKey as CostType]
           : rawLabel;
       const key = r.groupKey;

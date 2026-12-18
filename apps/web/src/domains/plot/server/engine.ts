@@ -52,7 +52,7 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-function isAuthRefusal(error: unknown): boolean {
+function isAuthRefusal(error: unknown): error is AppError {
   return (
     error instanceof AppError &&
     (error.code === "FORBIDDEN" || error.code === "UNAUTHORIZED")
@@ -202,7 +202,7 @@ export async function executePlotQuery(
   };
 
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
-  let firstAuthError: unknown = null;
+  const authRefusal: { firstError?: AppError } = {};
   let succeededCount = 0;
 
   const results = await runWithConcurrency(
@@ -279,12 +279,12 @@ export async function executePlotQuery(
         };
       } catch (error) {
         if (isAuthRefusal(error)) {
-          firstAuthError ??= error;
+          authRefusal.firstError ??= error;
           return {
             series: [],
             warnings: [
               ...compareWarnings,
-              `Access denied for ${descriptor.label}: ${error instanceof Error ? error.message : "Health access required."}`,
+              `Access denied for ${descriptor.label}: ${error.message}`,
             ],
           };
         }
@@ -293,8 +293,8 @@ export async function executePlotQuery(
     },
   );
 
-  if (succeededCount === 0 && firstAuthError) {
-    throw firstAuthError;
+  if (succeededCount === 0 && authRefusal.firstError) {
+    throw authRefusal.firstError;
   }
 
   const rawSeries: PlotSeriesOut[] = [];

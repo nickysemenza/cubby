@@ -402,13 +402,13 @@ export async function readOrderReviewCandidates(
         sameLines:
           receipt !== null &&
           receipt !== undefined &&
-          sortedAmounts((row.lines ?? []).map((cost) => BigInt(cost))) ===
+          sortedAmounts((row.lines ?? []).map(BigInt)) ===
             sortedAmounts(receipt.lineAmountsMinor),
         differentLines:
           !!receipt &&
           (row.lines ?? []).length >= 2 &&
           receipt.lineAmountsMinor.length >= 2 &&
-          sortedAmounts((row.lines ?? []).map((cost) => BigInt(cost))) !==
+          sortedAmounts((row.lines ?? []).map(BigInt)) !==
             sortedAmounts(receipt.lineAmountsMinor),
         otherMember:
           row.accountPartyId !== null &&

@@ -230,7 +230,7 @@ function nextTwoHourTick(now: Date): Date {
 /** Sunday YYYY-MM-DD starting the household calendar week containing `day`. */
 function householdWeekStart(day: string): string {
   const [y, m, d] = day.split("-").map(Number);
-  const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+  const weekday = new Date(Date.UTC(y!, m! - 1, d)).getUTCDay();
   return weekday === 0 ? day : shiftPlainDate(day, -weekday);
 }
 

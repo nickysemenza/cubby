@@ -295,10 +295,12 @@ export type ReadSchemaFacts<D> = Readonly<{
 type BaseReadFields<D> = {
   storedProjectionVersions: typeof storedProjectionVersionsSchema;
   fieldResolutions: typeof optionalFieldResolutionsSchema;
-} & (D extends ReadableDeclaration ? ReadFieldSchemas<D> : {}) &
+} & (D extends ReadableDeclaration
+  ? ReadFieldSchemas<D>
+  : Record<never, never>) &
   (D extends { capabilities: { dataQuality: object } }
     ? { dataQuality: typeof dataQuality }
-    : {});
+    : Record<never, never>);
 export type BaseReadSchema<D> = z.ZodObject<BaseReadFields<D>>;
 type DefaultReadSchemas<D> = Readonly<{
   output: BaseReadSchema<D>;
@@ -675,7 +677,7 @@ export type FieldSchemas<D extends MutableDeclaration & ReadableDeclaration> = {
   read: ReadFieldSchemas<D> &
     (D extends { capabilities: { dataQuality: object } }
       ? { dataQuality: typeof dataQuality }
-      : {});
+      : Record<never, never>);
 };
 
 export function fieldSchemasOf<

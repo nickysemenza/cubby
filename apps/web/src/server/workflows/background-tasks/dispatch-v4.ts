@@ -831,7 +831,10 @@ async function runBackgroundJobV4(
             : false,
         );
       }
-      if (outcome.failure) throw outcome.failure;
+      if (outcome.failure)
+        throw outcome.failure instanceof Error
+          ? outcome.failure
+          : new Error(String(outcome.failure), { cause: outcome.failure });
       return;
     }
     case "derived_target_sweep": {

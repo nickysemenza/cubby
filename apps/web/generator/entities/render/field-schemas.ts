@@ -98,41 +98,53 @@ const compileDerivedFilterSpec = (
             `${entity.key} filter ${descriptor.columnId} range was not resolved.`,
           );
         if (range.kind === "date") {
-          entries.push([
-            `${name}From`,
-            {
-              kind: "dateBound",
-              ...(range.describe ? { description: range.describe.lower } : {}),
-            },
-          ]);
-          entries.push([
-            `${name}To`,
-            {
-              kind: "dateBound",
-              ...(range.describe ? { description: range.describe.upper } : {}),
-            },
-          ]);
+          entries.push(
+            [
+              `${name}From`,
+              {
+                kind: "dateBound",
+                ...(range.describe
+                  ? { description: range.describe.lower }
+                  : {}),
+              },
+            ],
+            [
+              `${name}To`,
+              {
+                kind: "dateBound",
+                ...(range.describe
+                  ? { description: range.describe.upper }
+                  : {}),
+              },
+            ],
+          );
         } else {
           const flags = {
             ...(range.int ? { int: true } : {}),
             ...(range.nonnegative ? { nonnegative: true } : {}),
           };
-          entries.push([
-            `${name}Min`,
-            {
-              kind: "numericBound",
-              ...flags,
-              ...(range.describe ? { description: range.describe.lower } : {}),
-            },
-          ]);
-          entries.push([
-            `${name}Max`,
-            {
-              kind: "numericBound",
-              ...flags,
-              ...(range.describe ? { description: range.describe.upper } : {}),
-            },
-          ]);
+          entries.push(
+            [
+              `${name}Min`,
+              {
+                kind: "numericBound",
+                ...flags,
+                ...(range.describe
+                  ? { description: range.describe.lower }
+                  : {}),
+              },
+            ],
+            [
+              `${name}Max`,
+              {
+                kind: "numericBound",
+                ...flags,
+                ...(range.describe
+                  ? { description: range.describe.upper }
+                  : {}),
+              },
+            ],
+          );
         }
         // A range's declared Any value / No value key rides beside its bounds.
         if (descriptor.wire.kind === "range" && descriptor.wire.presence) {

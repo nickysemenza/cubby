@@ -27,6 +27,7 @@ export function privateServerFunctionResponse(
 
 /** Authenticated server-function responses must never enter a shared cache. */
 export const privateServerFunctionResponses: RequestMiddlewareAfterServer<
+  // oxlint-disable-next-line typescript/no-empty-object-type -- createMiddleware fixes TRegister to {}
   {},
   undefined,
   undefined

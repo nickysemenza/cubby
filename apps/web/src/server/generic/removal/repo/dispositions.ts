@@ -141,7 +141,7 @@ const physicalEdges = <E extends RemovableEntity>(
       // SAFETY: INCOMING_EDGES is built only from Postgres schema columns.
       const column = edge.column as PgColumn;
       // SAFETY: as above — a Postgres column's table is a PgTable.
-      const table = getColumnTable(column) as PgTable;
+      const table = getColumnTable<PgTable>(column);
       const columns = getTableColumns(table);
       const property = Object.entries(columns).find(
         ([, candidate]) => candidate === column,
@@ -169,13 +169,7 @@ const sourceEntityOf = (table: PgTable): AuditableEntity | null =>
   ) ?? null;
 
 const liveWhere = (edge: EdgePhysical) =>
-  and(
-    edge.softDeletable
-      ? // SAFETY: `softDeletable` checked the table has a `deletedAt` column.
-        notDeleted(edge.table as PgTable & { deletedAt: PgColumn })
-      : undefined,
-    edge.scope,
-  );
+  and(edge.softDeletable ? notDeleted(edge.table) : undefined, edge.scope);
 
 /**
  * Refuse when a block edge still has live referencing rows, naming every
@@ -261,7 +255,7 @@ const detach = async (
   const detached =
     source && "id" in columns
       ? await tx
-          .select({ id: columns.id!, from: edge.column })
+          .select({ id: columns.id, from: edge.column })
           .from(edge.table)
           .where(where)
       : [];
@@ -409,10 +403,8 @@ export const deleteByPolicy = async <E extends RemovableEntity>(
   } & DeleteHooks<E>,
 ): Promise<PolicyDeleteResult<E>> => {
   const { entity, shortcodes, actor, factoryHooks } = args;
-  const declared = declaredDeleteHooks[entity] as
-    | DeleteHooks<E>
-    | DeleteHookFactory
-    | undefined;
+  const declared: DeleteHooks<E> | DeleteHookFactory | undefined =
+    declaredDeleteHooks[entity];
   if (typeof declared === "function" && !factoryHooks)
     throw new Error(`${entity} deletion requires its declared hook factory.`);
   const defaults = typeof declared === "function" ? factoryHooks : declared;

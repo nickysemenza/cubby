@@ -13,9 +13,11 @@ import {
 const attachFilesToEntities = vi.hoisted(() => vi.fn());
 const boundTransaction = vi.hoisted(() => vi.fn());
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the batch imports storage directly; the spy records each attachment without R2.
 vi.mock("~/domains/image/server/repo/image-storage", () => ({
   attachFilesToEntities,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub transaction keeps the batch off a database.
 vi.mock("~/server/db/helpers/core", () => ({ boundTransaction }));
 
 const product = testShortcode("product", "batch-target");
@@ -30,7 +32,7 @@ function harness(headers?: Headers) {
     context: { headers: new Headers(), db: { scope: "batch" } },
   } as unknown as Principal;
   let runs = 0;
-  let refuseBeforeRun: unknown = null;
+  let refuseBeforeRun: Error | null = null;
   const context: AttachFileBatchContext = {
     principal,
     itemPrincipal: () => principal,
@@ -50,7 +52,7 @@ function harness(headers?: Headers) {
   return {
     context,
     runs: () => runs,
-    refuse: (error: unknown) => {
+    refuse: (error: Error) => {
       refuseBeforeRun = error;
     },
   };

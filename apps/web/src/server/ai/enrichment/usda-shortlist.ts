@@ -170,16 +170,18 @@ export async function buildUsdaShortlist(
 
   const genericSpecs: SearchSpec[] = [];
   if (primaryQuery) {
-    genericSpecs.push({
-      query: primaryQuery,
-      dataType: "sr_legacy_food",
-      pageSize: 15,
-    });
-    genericSpecs.push({
-      query: primaryQuery,
-      dataType: "foundation_food",
-      pageSize: 10,
-    });
+    genericSpecs.push(
+      {
+        query: primaryQuery,
+        dataType: "sr_legacy_food",
+        pageSize: 15,
+      },
+      {
+        query: primaryQuery,
+        dataType: "foundation_food",
+        pageSize: 10,
+      },
+    );
   }
   if (secondaryQuery) {
     genericSpecs.push({

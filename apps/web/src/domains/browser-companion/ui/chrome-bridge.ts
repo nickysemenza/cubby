@@ -156,8 +156,8 @@ export function useChromeBridgeStatus() {
   const [checked, setChecked] = useState(false);
 
   const refresh = () => {
-    void pingChromeBridge().then((next) => {
-      setStatus(next);
+    void pingChromeBridge().then((nextStatus) => {
+      setStatus(nextStatus);
       setChecked(true);
     });
   };
@@ -165,9 +165,9 @@ export function useChromeBridgeStatus() {
   useEffect(() => {
     let active = true;
     const probe = () => {
-      void pingChromeBridge().then((next) => {
+      void pingChromeBridge().then((nextStatus) => {
         if (!active) return;
-        setStatus(next);
+        setStatus(nextStatus);
         setChecked(true);
       });
     };

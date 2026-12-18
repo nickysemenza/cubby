@@ -298,11 +298,7 @@ export function EventCalendarDndProvider<T>({
     },
     [clear, instance],
   );
-  // SAFETY: consumers read this state back through hooks typed with the same T.
-  const state = useMemo(
-    () => ({ active, valid }) as State<unknown>,
-    [active, valid],
-  );
+  const state = useMemo(() => ({ active, valid }), [active, valid]);
   return (
     <CalendarDndContext.Provider value={state}>
       <DndContext

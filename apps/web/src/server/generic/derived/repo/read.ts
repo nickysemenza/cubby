@@ -304,6 +304,7 @@ export async function loadStoredDerived(
   const toCompute = (table: string) =>
     table.startsWith(marker) ? table : tableDirtyCompute(table);
   const result = await unwrapDb(db).execute(
+    // oxlint-disable-next-line cubby/sql-parameter-shape -- the VALUES list holds declared derived-field keys, not requested records.
     sql`
     WITH keys AS (
       SELECT declared.key, EXISTS (

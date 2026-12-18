@@ -109,15 +109,15 @@ export async function settleDecisionWork<T, Q, A, V>(
     return new Promise<V>((resolve, reject) => {
       owner.ready.push(() => {
         const ask = (question: Q) =>
-          new Promise<A>((answer, fail) => {
+          new Promise<A>((resolve, reject) => {
             if (owner.phase === "done") {
-              fail(new Error("Decision work item has already settled"));
+              reject(new Error("Decision work item has already settled"));
               return;
             }
             if (owner.phase === "running") active--;
             owner.phase = "waiting";
             owner.pending++;
-            waiting.push({ owner, question, resolve: answer, reject: fail });
+            waiting.push({ owner, question, resolve, reject });
             schedule();
           });
         void Promise.resolve()

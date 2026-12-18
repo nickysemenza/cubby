@@ -121,7 +121,7 @@ export async function runProduce<T>(
       status: "produced",
       value,
       costMicros: known
-        ? Math.round(costs.reduce((sum, cost) => sum + cost!, 0) * 1_000_000)
+        ? Math.round(costs.reduce((sum, cost) => sum + cost, 0) * 1_000_000)
         : null,
     };
   } catch (error) {

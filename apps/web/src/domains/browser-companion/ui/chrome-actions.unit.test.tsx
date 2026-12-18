@@ -27,22 +27,27 @@ const { bridgeStatus, navigate, startRepair, wake } = vi.hoisted(() => ({
   wake: vi.fn(),
 }));
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes navigation without mounting a router.
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes the repair call without a server.
 vi.mock("~/integrations/tanstack-query/generated/domains/run.gen", () => ({
   run: { startRepair: { call: startRepair } },
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the stub stands in for the browser extension bridge.
 vi.mock("./chrome-bridge", () => ({
   captureUrlWithChrome: vi.fn(),
   useChromeBridgeStatus: () => ({ status: bridgeStatus() }),
   wakeChromeAgentCommands: wake,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- stubs a sibling panel that queries the server.
 vi.mock("~/domains/email/ui/import-mail-history", () => ({
   VendorAccountMailHistory: () => null,
   VendorMailHistory: () => null,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- stubs a sibling slot that queries the server.
 vi.mock("~/entity/entity-detail/report-slot", () => ({
   PurchaseDetailActions: () => null,
 }));

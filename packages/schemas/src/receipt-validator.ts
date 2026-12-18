@@ -188,7 +188,8 @@ export function canonicalProductUrl(url: string): string | null {
  * space, non-ASCII and `"#<>?`{}`, and turns `\` into `/`. `^` is refused too:
  * runtimes disagree on whether it is encoded.
  */
-const STABLE_PATH = /^[\x21\x24-\x3b\x3d\x40-\x5b\x5d\x5f\x61-\x7a\x7c\x7e]*$/u;
+const STABLE_PATH =
+  /^[\u0021\u0024-\u003b\u003d\u0040-\u005b\u005d\u005f\u0061-\u007a\u007c\u007e]*$/u;
 
 /** `.` and `..`, which the URL parser resolves, in any percent-encoded form. */
 const isDotSegment = (segment: string) => {

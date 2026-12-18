@@ -331,7 +331,7 @@ async function extractRecipeWithEscalation(args: {
       runStructuredFeature(RECIPE_EXTRACT_ESCALATION_FEATURE, request, ctx));
 
   let firstAttempt: RecipeExtractModelOutput | undefined;
-  let issues: string[] = [];
+  let issues: string[];
 
   try {
     firstAttempt = await runFast(recipeExtractRequest(args.fastInput), {
@@ -490,17 +490,16 @@ export async function importSingleRecipe(
     const parseStructured =
       options?.parseHtmlStructured ?? htmlWasm.parse_scraped_recipe;
 
+    let recipe: ImportRecipe | undefined;
     try {
       const scraped = parseStructured(source.html, validatedUrl);
-      if (hasUsableRecipeContent(scraped)) {
-        return finalizeWithHybridIngredients(
-          scrapedToImportRecipe(scraped),
-          options,
-        );
-      }
+      if (hasUsableRecipeContent(scraped))
+        recipe = scrapedToImportRecipe(scraped);
     } catch {
       // SILENT: fall through to readable Markdown + LLM extraction.
     }
+
+    if (recipe) return finalizeWithHybridIngredients(recipe, options);
 
     const markdown = extractReadableMarkdown(source.html).trim();
     if (!markdown) {

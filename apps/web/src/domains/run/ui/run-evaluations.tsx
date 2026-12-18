@@ -99,7 +99,8 @@ export function RunEvaluations({ record }: { record: EvaluationRun }) {
     refetchInterval: () => runPollInterval(record, LIVE_POLL_MS),
   });
   const data = result.data;
-  const now = useDisplayNow() ?? Date.now();
+  const [mountedAt] = useState(Date.now);
+  const now = useDisplayNow() ?? mountedAt;
   const stale = Boolean(
     data && now - Date.parse(data.measuredAt) > 3 * LIVE_POLL_MS,
   );

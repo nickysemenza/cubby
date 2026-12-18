@@ -35,13 +35,8 @@ export function SingularReferencePickerField({
     <PickerField
       store="id"
       form={form}
-      // SAFETY: `field.key` is one of this entity's own declared
-      // model field keys; RHF's conditional path type cannot express
-      // a runtime-selected field roster.
-      name={field.key as never}
-      // SAFETY: `referenceEntity` is a manifest-declared reference
-      // target, always one of the picker's supported entities.
-      entity={referenceEntity as never}
+      name={field.key}
+      entity={referenceEntity}
       label={field.label}
       clearable={field.nullable}
       description={description}

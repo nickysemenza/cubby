@@ -82,7 +82,7 @@ export const classificationPolicySql = <Id extends ClassificationPolicyId>(
   }
   // SAFETY: column policies returned above, so both values are a declared id and field.
   const values = classificationValuesWhere(
-    id as DeclaredClassificationPolicyId,
+    id,
     field as ClassifiedField<DeclaredClassificationPolicyId>,
     policy,
   );

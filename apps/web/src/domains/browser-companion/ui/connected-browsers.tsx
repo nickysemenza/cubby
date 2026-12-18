@@ -118,8 +118,6 @@ function grantActivity(
   if (grant.extensionVersion) parts.push(`v${grant.extensionVersion}`);
   parts.push(
     grant.lastSeenAt ? `seen ${when(grant.lastSeenAt)}` : "not synced yet",
-  );
-  parts.push(
     grant.captureCount === 0
       ? "no captures yet"
       : `${grant.captureCount} ${grant.captureCount === 1 ? "capture" : "captures"}${grant.lastCaptureAt ? `, last ${when(grant.lastCaptureAt)}` : ""}`,
@@ -224,8 +222,8 @@ export function ConnectedBrowserList({
 }) {
   const revoke = useRevokeBrowserGrant();
   const bridge = useChromeBridgeStatus();
-  const displayNow = useDisplayNow();
-  const nowMs = displayNow ?? Date.now();
+  const [mountedAt] = useState(Date.now);
+  const nowMs = useDisplayNow() ?? mountedAt;
   const currentGrantId = bridge.status?.grantId ?? null;
 
   const sortRecent = (

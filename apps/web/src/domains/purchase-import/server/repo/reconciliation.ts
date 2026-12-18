@@ -1634,7 +1634,7 @@ async function applySourceOrderReconciliation(
       out.cost = nullableWholeCentToMinor(cost);
     }
     // SAFETY: `fields` comes from `planReconciliationLine` with Expense column names and `cost` converted to `bigint | null`.
-    return out as Partial<typeof expense.$inferInsert>;
+    return out;
   };
   for (const entry of orderedLines) {
     const action = planReconciliationLine(

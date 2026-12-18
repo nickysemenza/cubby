@@ -27,6 +27,7 @@ export const Route = createFileRoute(
     const data = await context.queryClient.ensureQueryData(
       entityDetailFor("recipe").queryOptions(params.shortcode),
     );
+    // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
   },
   pendingComponent: DetailPagePending,

@@ -327,89 +327,97 @@ async function pollTrackingLink(
   };
   if (!actor)
     return finish("error", "The link has no owning member to record as.");
-  try {
-    const known = await trackingLinkNumbers(db, scoped);
-    const today = householdLocalDate(now);
-    const reading = await readTrackingPage(
-      {
-        url: link.url,
-        expectedNumbers: known.flatMap((row) => row.trackingNumber ?? []),
-        today,
-        entityType: attribution?.entityType ?? null,
-        entityId: attribution?.entityId ?? null,
-        bypassBudget: ports.bypassBudget,
-        replayTarget: { kind: "tracking_link", trackingLinkId: link.id },
-      },
-      {
-        ...ports,
-        usage:
-          ports.modelFallback === false
-            ? null
-            : {
-                db,
-                ...aiCallOwner(actor),
-                operation: "tracking-page-extraction",
-              },
-      },
-    );
-    if (reading.outcome !== "read")
-      return finish(reading.outcome, reading.detail);
-    const only = known.length === 1 ? known[0]! : null;
-    const packets = reading.parcels.flatMap(
-      (parcel) =>
-        parcelEvidence(parcel, {
-          trackingNumber:
-            reading.parcels.length === 1
-              ? (only?.trackingNumber ?? null)
-              : null,
-          shipmentCode:
-            reading.parcels.length === 1 ? (only?.shortcode ?? null) : null,
-        }) ?? [],
-    );
-    if (!packets.length)
-      return finish(
-        "no_match",
-        "The page states no dated status or estimate for a known parcel.",
-      );
-    const purchase = scoped.purchaseId
-      ? await purchaseCode(db, scoped.purchaseId)
-      : null;
-    const result = await recordShipmentEvidence(
-      db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: redactTrackingUrl(reading.finalUrl),
-          externalKey: `tracking-link:${link.id}`,
-          capturedAt: now.toISOString(),
-          content: reading.content.slice(0, MAX_CAPTURE_CHARS),
+  const readOutcome = async (): Promise<Parameters<typeof finish>> => {
+    try {
+      const known = await trackingLinkNumbers(db, scoped);
+      const today = householdLocalDate(now);
+      const reading = await readTrackingPage(
+        {
+          url: link.url,
+          expectedNumbers: known.flatMap((row) => row.trackingNumber ?? []),
+          today,
+          entityType: attribution?.entityType ?? null,
+          entityId: attribution?.entityId ?? null,
+          bypassBudget: ports.bypassBudget,
+          replayTarget: { kind: "tracking_link", trackingLinkId: link.id },
         },
-        purchaseId: purchase,
-        shipments: packets,
-      },
-      capturingActor(actor),
-    );
-    const delivered = reading.parcels.every(
-      (parcel) => parcel.status === "delivered" && parcel.eventDay !== null,
-    );
-    // The one Shipment the page's evidence landed on now owns the link.
-    if (!scoped.shipmentId && result.shipmentIds.length === 1) {
-      const recorded = await shipmentIdForShortcode(db, result.shipmentIds[0]!);
-      if (recorded) scoped.shipmentId = parseEntityId("shipment", recorded);
+        {
+          ...ports,
+          usage:
+            ports.modelFallback === false
+              ? null
+              : {
+                  db,
+                  ...aiCallOwner(actor),
+                  operation: "tracking-page-extraction",
+                },
+        },
+      );
+      if (reading.outcome !== "read") {
+        return [reading.outcome, reading.detail];
+      }
+      const only = known.length === 1 ? known[0]! : null;
+      const packets = reading.parcels.flatMap(
+        (parcel) =>
+          parcelEvidence(parcel, {
+            trackingNumber:
+              reading.parcels.length === 1
+                ? (only?.trackingNumber ?? null)
+                : null,
+            shipmentCode:
+              reading.parcels.length === 1 ? (only?.shortcode ?? null) : null,
+          }) ?? [],
+      );
+      if (!packets.length) {
+        return [
+          "no_match",
+          "The page states no dated status or estimate for a known parcel.",
+        ];
+      }
+      const purchase = scoped.purchaseId
+        ? await purchaseCode(db, scoped.purchaseId)
+        : null;
+      const result = await recordShipmentEvidence(
+        db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: redactTrackingUrl(reading.finalUrl),
+            externalKey: `tracking-link:${link.id}`,
+            capturedAt: now.toISOString(),
+            content: reading.content.slice(0, MAX_CAPTURE_CHARS),
+          },
+          purchaseId: purchase,
+          shipments: packets,
+        },
+        capturingActor(actor),
+      );
+      const delivered = reading.parcels.every(
+        (parcel) => parcel.status === "delivered" && parcel.eventDay !== null,
+      );
+      // The one Shipment the page's evidence landed on now owns the link.
+      if (!scoped.shipmentId && result.shipmentIds.length === 1) {
+        const recorded = await shipmentIdForShortcode(
+          db,
+          result.shipmentIds[0]!,
+        );
+        if (recorded) scoped.shipmentId = parseEntityId("shipment", recorded);
+      }
+      return [
+        result.insertedObservations ? "observed" : "no_change",
+        `Read via ${reading.via}.`,
+        {
+          shipmentIds: result.shipmentIds,
+          insertedObservations: result.insertedObservations,
+          delivered,
+        },
+      ];
+    } catch (error) {
+      // SILENT: the redacted failure is retained on the link as lastError.
+      return ["error", getErrorMessage(error).slice(0, 500)];
     }
-    return finish(
-      result.insertedObservations ? "observed" : "no_change",
-      `Read via ${reading.via}.`,
-      {
-        shipmentIds: result.shipmentIds,
-        insertedObservations: result.insertedObservations,
-        delivered,
-      },
-    );
-  } catch (error) {
-    // SILENT: the redacted failure is retained on the link as lastError.
-    return finish("error", getErrorMessage(error).slice(0, 500));
-  }
+  };
+  return finish(...(await readOutcome()));
 }
 
 /** A tracking-page capture is never a Run's write; the member records it. */

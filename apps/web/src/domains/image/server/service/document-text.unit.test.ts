@@ -11,13 +11,16 @@ import { createDatabase } from "~/server/db/database-runtime";
 
 import { readDocumentText } from "./document-text";
 
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the service imports its repository directly; the stub keeps the test off a database.
 vi.mock("~/domains/image/server/repo/document-text", () => ({
   readDocumentSource: vi.fn(),
   retainDocumentText: vi.fn(),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- stubs the model call that converts PDFs.
 vi.mock("~/server/ai/markdown-conversion", () => ({
   convertPdfToMarkdown: vi.fn(),
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- stubs object storage reads.
 vi.mock("~/server/clients/s3", () => ({ getS3Object: vi.fn() }));
 
 const db = createDatabase(() => {

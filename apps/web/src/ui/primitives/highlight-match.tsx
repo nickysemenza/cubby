@@ -30,12 +30,17 @@ export function HighlightMatch({
   );
   const parts = text.split(pattern);
   if (parts.length <= 1) return <>{text}</>;
+  const segments: Array<{ key: string; part: string; match: boolean }> = [];
   let offset = 0;
-  const segments = parts.map((part, index) => {
-    const start = offset;
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index]!;
+    segments.push({
+      key: `${offset}:${part}`,
+      part,
+      match: index % 2 === 1,
+    });
     offset += part.length;
-    return { key: `${start}:${part}`, part, match: index % 2 === 1 };
-  });
+  }
   return (
     <>
       {segments.map((segment) =>

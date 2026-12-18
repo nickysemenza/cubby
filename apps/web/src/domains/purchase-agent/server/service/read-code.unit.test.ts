@@ -5,6 +5,7 @@ import { readCodeExtension } from "./read-code";
 import { ScriptAdmission } from "./tool-protocol";
 
 const vm = vi.hoisted(() => vi.fn());
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the third-party codemode VM has no injection seam; the stub replays a journal without executing reads.
 vi.mock("@earendil-works/pi-durable/codemode", () => ({
   CodemodeStoreDoc: {},
   createCodemodeExtension: () => ({ tools: [{ execute: vm }] }),

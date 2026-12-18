@@ -1870,7 +1870,7 @@ async function observeAgentPage(
     )
       return false;
     if (!guarded.ok) {
-      return reportGuardedAgentFailure(
+      return await reportGuardedAgentFailure(
         connection,
         command.id,
         claimToken,
@@ -1880,7 +1880,7 @@ async function observeAgentPage(
     }
 
     if (agentTab !== guarded.tabId)
-      return reportGuardedAgentFailure(
+      return await reportGuardedAgentFailure(
         connection,
         command.id,
         claimToken,
@@ -1896,7 +1896,7 @@ async function observeAgentPage(
       guarded.documentId ?? observed?.documentId,
     );
     if (!bundle) {
-      return reportAgentCommandResult(
+      return await reportAgentCommandResult(
         connection,
         command.id,
         {
@@ -1919,7 +1919,7 @@ async function observeAgentPage(
       const safeObserved = sanitizeObservedUrl(post.url);
       if (post.kind === "human") {
         const isCaptcha = post.reason === "captcha";
-        return reportAgentCommandResult(
+        return await reportAgentCommandResult(
           connection,
           command.id,
           {
@@ -1934,7 +1934,7 @@ async function observeAgentPage(
           initiatingGrantId,
         );
       }
-      return reportAgentCommandResult(
+      return await reportAgentCommandResult(
         connection,
         command.id,
         {
@@ -1954,7 +1954,7 @@ async function observeAgentPage(
       const safeObserved = sanitizeObservedUrl(
         guarded.settledTab.url ?? bundle.pageUrl,
       );
-      return reportAgentCommandResult(
+      return await reportAgentCommandResult(
         connection,
         command.id,
         {
@@ -2014,7 +2014,7 @@ async function observeAgentPage(
       snapshotUrl: bundle.pageUrl,
     });
     if (!postStage.ok) {
-      return reportAgentCommandResult(
+      return await reportAgentCommandResult(
         connection,
         command.id,
         {
@@ -2057,7 +2057,7 @@ async function observeAgentPage(
         : undefined;
 
     if (!(await stillOwnDocument(guarded.tabId, observed?.documentId)))
-      return reportGuardedAgentFailure(
+      return await reportGuardedAgentFailure(
         connection,
         command.id,
         claimToken,
@@ -2130,7 +2130,7 @@ async function observeAgentPage(
       ))
     )
       return false;
-    return reportAgentCommandResult(
+    return await reportAgentCommandResult(
       connection,
       command.id,
       {

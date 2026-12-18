@@ -112,7 +112,7 @@ const fixture = async () => {
     });
   await spend("household regular", 100, "2026-04-10", {
     spendingCategoryId: regular.id,
-    projectId: household!.id,
+    projectId: household.id,
   });
   // Project spend is the project's envelope, never baseline.
   await spend("renovation actual", 500, "2026-05-10", {

@@ -164,6 +164,9 @@ function SharedPortionBalancerContent({
     setInitialized(true);
   }, [preparation, initialized, budgets, targetMealId, usesGrams]);
 
+  // React Compiler cannot prove the query's `preparation` stays unmutated after
+  // these memos; nothing writes to it, so the manual memoization stays.
+  /* oxlint-disable react/preserve-manual-memoization */
   const baseBudgets = useMemo(() => {
     if (!preparation) return budgets;
     return budgets.map((budget) =>
@@ -225,6 +228,7 @@ function SharedPortionBalancerContent({
       )
       .reduce((acc, portion) => acc + (portion.grams ?? 0), 0);
   }, [preparation, targetMealId]);
+  /* oxlint-enable react/preserve-manual-memoization */
 
   const availableBatchGrams =
     batchGrams != null

@@ -13,7 +13,7 @@
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { PurchaseId, RunId } from "@cubby/schemas/identifiers";
+import type { PurchaseId } from "@cubby/schemas/identifiers";
 import { EXTRACT_ORDER_TOOL } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
@@ -422,7 +422,7 @@ describe("Mail import claim", () => {
           sources.map((source) => source.id),
         ),
       );
-    const pi: ActorContext = { ...ctx.actor, runId: owner.id as RunId };
+    const pi: ActorContext = { ...ctx.actor, runId: owner.id };
     return { owner, pi };
   }
 
@@ -964,7 +964,8 @@ describe("Mail import claim", () => {
       if (work.kind === "none") break;
       claimed.push(work.email.messageId);
       // The agent's tool step accepts only JSON: no `undefined` fields.
-      expect(JSON.parse(JSON.stringify(work))).toStrictEqual(work);
+      const wirePayload = JSON.stringify(work);
+      expect(JSON.parse(wirePayload)).toStrictEqual(work);
       expect(work).toMatchObject({
         read: { messageId: work.email.messageId, boundToRun: true },
         known: {

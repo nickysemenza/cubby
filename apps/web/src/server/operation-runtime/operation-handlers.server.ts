@@ -33,6 +33,7 @@ type HandlerModule = Record<
 >;
 // Handler modules only: a wider pattern pulls Durable Objects and
 // `cloudflare:workers` into every importer's crawl, including browser tests.
+// oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the handler loader is a sanctioned per-operation lazy glob.
 const modules = import.meta.glob<HandlerModule>([
   "../../domains/*/server/operations/*.server.ts",
   "../../domains/*/server/operations.server.ts",

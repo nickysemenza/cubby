@@ -866,6 +866,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const rawOutput = isSessionWrite
           ? await (async () => {
               const { recordSessionOperation } =
+                // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- session recording loads only for session writes.
                 await import("~/domains/run/server/repo/session-operation");
               const operationId = z
                 .string()

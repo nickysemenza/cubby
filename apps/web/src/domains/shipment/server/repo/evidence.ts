@@ -224,13 +224,16 @@ async function writeShipmentEvidence(
     packetTrackingKeys.length > 0 &&
     packetTrackingKeys.every((keys) => keys.length > 0) &&
     input.shipments.every((submitted) => !submitted.shipmentId);
-  let trackingKeys = allPacketsKeyed
-    ? [...new Set(packetTrackingKeys.flat())]
-    : [];
-  let usePerKeyLock = trackingKeys.length > 0 && !inCallerTransaction;
+  const trackingKeys = new Set(
+    allPacketsKeyed ? packetTrackingKeys.flat() : [],
+  );
+  let usePerKeyLock = trackingKeys.size > 0 && !inCallerTransaction;
 
   const runBody = async (tdb: Database) => {
-    await lockShipmentWrites(tdb, usePerKeyLock ? trackingKeys : undefined);
+    await lockShipmentWrites(
+      tdb,
+      usePerKeyLock ? [...trackingKeys] : undefined,
+    );
     const { capture, sourceKey, emailId, ownerId, notificationDate } =
       await retainSourceCapture(tdb, input, actor, authority);
     const purchaseId = await purchaseReference(tdb, input.purchaseId);
@@ -342,7 +345,7 @@ async function writeShipmentEvidence(
       ) {
         usePerKeyLock = false;
       } else {
-        trackingKeys = [...new Set([...trackingKeys, ...missing])];
+        for (const key of missing) trackingKeys.add(key);
       }
     }
   }

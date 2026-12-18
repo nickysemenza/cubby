@@ -52,6 +52,7 @@ const cases = (() => {
   return [...seen.values()];
 })();
 
+// oxlint-disable-next-line unicorn/prefer-structured-clone -- models the JSON wire round-trip, not a deep clone
 const roundTrip = <T>(value: T): Json<T> => JSON.parse(JSON.stringify(value));
 
 /**
@@ -215,10 +216,7 @@ describe("toWire mapping rules", () => {
 
   it("uses the input side of pipes for inputs and the output side for outputs", () => {
     const codec = z.object({
-      n: z
-        .string()
-        .transform((value) => Number(value))
-        .pipe(z.number()),
+      n: z.string().transform(Number).pipe(z.number()),
     });
     expect(toWire(codec, "input").safeParse({ n: "1" }).success).toBe(true);
     expect(toWire(codec, "output").safeParse({ n: 1 }).success).toBe(true);

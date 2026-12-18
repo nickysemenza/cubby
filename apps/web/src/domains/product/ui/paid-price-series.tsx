@@ -107,11 +107,11 @@ export function PaidPriceSeries({
   });
   const grouped = useMemo(() => groupPrices(lines), [lines]);
   const selection = useSeriesCursor((period) => grouped.positions.has(period));
-  return (
-    <Prices.Provider value={{ ...grouped, rows, selection, pending, failed }}>
-      {children}
-    </Prices.Provider>
+  const value = useMemo(
+    () => ({ ...grouped, rows, selection, pending, failed }),
+    [grouped, rows, selection, pending, failed],
   );
+  return <Prices.Provider value={value}>{children}</Prices.Provider>;
 }
 
 export function PaidPriceCell({ id }: { id: string }) {

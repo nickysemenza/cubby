@@ -112,9 +112,11 @@ export function expenseAnalyzeCsv(data: ExpenseAnalyzeReadyOut): string {
     }
   }
 
-  rows.push(...pairRows(data, "scope_total", data.totals.scope));
-  rows.push(...pairRows(data, "grid_total", data.totals.grid));
-  rows.push(...pairRows(data, "reconciliation_tail", data.reconciliation.tail));
+  rows.push(
+    ...pairRows(data, "scope_total", data.totals.scope),
+    ...pairRows(data, "grid_total", data.totals.grid),
+    ...pairRows(data, "reconciliation_tail", data.reconciliation.tail),
+  );
 
   if (data.rowDimension === "trade" || data.columnDimension === "trade") {
     rows.push(

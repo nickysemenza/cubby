@@ -23,10 +23,6 @@ import { manualFoodTotals } from "~/lib/meal-food-nutrition";
 
 import { RecipeLogEditor } from "./recipe-log-editor";
 
-vi.mock("./use-meal-mutations", () => ({
-  useInvalidateMeals: () => vi.fn(),
-}));
-
 const recipeId = testShortcode("recipe", "RCP-2AAA");
 const mealId = testShortcode("meal", "MEL-2AAA");
 const first = testShortcode("ledgerParty", "PTY-2AAA");
@@ -165,11 +161,11 @@ describe("Recipe logging", () => {
             ReturnType<typeof diary.logRecipe.mutationOptions>["mutationFn"]
           >
         >();
-      let resolve!: (out: Pick<DiaryLogRecipeOut, "mealId">) => void;
+      let resolveMutation!: (out: Pick<DiaryLogRecipeOut, "mealId">) => void;
       mutationFn.mockImplementation(
         () =>
-          new Promise((settle) => {
-            resolve = settle as typeof resolve;
+          new Promise((resolve) => {
+            resolveMutation = resolve as typeof resolveMutation;
           }),
       );
       const options = diary.logRecipe.mutationOptions();
@@ -213,7 +209,7 @@ describe("Recipe logging", () => {
       expect(
         await screen.findByRole("button", { name: "Logging…" }),
       ).toBeDisabled();
-      resolve({ mealId });
+      resolveMutation({ mealId });
       await waitFor(() =>
         expect(saved).toHaveBeenCalledExactlyOnceWith(mealId),
       );

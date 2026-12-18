@@ -10,6 +10,7 @@ export const Route = createFileRoute("/_authenticated")({
     // gated during SSR — before any protected markup or chunks ship — and we
     // avoid a second session read here.
     if (!context.isAuthed) {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       throw redirect({
         to: "/auth/$authView",
         params: { authView: "sign-in" },

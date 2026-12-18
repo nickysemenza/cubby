@@ -18,6 +18,7 @@ import {
   Thrown,
   Wave,
 } from "~/server/lib/effect-runtime";
+import { jsonWire } from "~/server/lib/json-wire";
 import { createLogger } from "~/server/observability/log";
 
 import {
@@ -199,7 +200,7 @@ function canonical(value: JsonValue): JsonValue {
 export async function aiResponseCacheKey(
   input: AiResponseCacheKeyInput,
 ): Promise<string> {
-  const payload = jsonSchema.parse(JSON.parse(JSON.stringify(input)));
+  const payload = jsonSchema.parse(jsonWire(input));
   return sha256Hex(JSON.stringify(canonical({ version: 1, payload })));
 }
 

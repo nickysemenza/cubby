@@ -232,7 +232,7 @@ export function consolidateCalendarEvents(
           .htmlLink ?? null,
       calendars,
       // SAFETY: member ids are LedgerParty shortcodes.
-      memberIds: memberIds as CalendarEventItem["memberIds"],
+      memberIds: memberIds,
       shared:
         calendars.some((calendar) => calendar.memberId === null) ||
         memberIds.length > 1,

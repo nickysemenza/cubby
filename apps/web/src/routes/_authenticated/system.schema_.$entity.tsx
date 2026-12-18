@@ -8,6 +8,7 @@ export const Route = createFileRoute("/_authenticated/system/schema_/$entity")({
   params: {
     parse: (params) => {
       const entity = entitySchema.safeParse(params.entity);
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
       if (!entity.success) throw notFound();
       return { entity: entity.data };
     },

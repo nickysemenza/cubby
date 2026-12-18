@@ -73,12 +73,9 @@ const hasUnsafeCascadeSideEffects = (entity: CascadeEntity): boolean => {
 
 const isDeclaredCascadeEntity = (entity: string): entity is CascadeEntity => {
   if (
-    !Object.prototype.hasOwnProperty.call(
-      DECLARED_EDGE_DELETE_POLICIES,
-      entity,
-    ) ||
-    Object.prototype.hasOwnProperty.call(DECLARED_EDGE_DELETE_HOOKS, entity) ||
-    !Object.prototype.hasOwnProperty.call(SHORTCODE_TABLE, entity)
+    !Object.hasOwn(DECLARED_EDGE_DELETE_POLICIES, entity) ||
+    Object.hasOwn(DECLARED_EDGE_DELETE_HOOKS, entity) ||
+    !Object.hasOwn(SHORTCODE_TABLE, entity)
   ) {
     return false;
   }

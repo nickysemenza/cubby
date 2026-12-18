@@ -4,6 +4,7 @@ import type {
 } from "@cubby/schemas/provider-gate";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
+import { useState } from "react";
 
 import {
   formatCountdown,
@@ -11,6 +12,7 @@ import {
 } from "~/domains/run/ui/run-health-model";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
+import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
@@ -69,7 +71,8 @@ export function ProviderGatesPanel({
   const clearGate = useMutation(
     maintenance.clearProviderGate.mutationOptions(),
   );
-  const ticking = hasFutureUnblock(gates, Date.now());
+  const [mountedAt] = useState(Date.now);
+  const ticking = hasFutureUnblock(gates, useDisplayNow() ?? mountedAt);
   const now = useSecondClock(ticking);
   if (!gates.length) return null;
   const blocked = gates.filter(isBlockedGate);
