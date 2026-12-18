@@ -127,9 +127,17 @@ context marks the affected parcels with `itemConflict` and leaves their
 contents unresolved. Other parcels can still supply evidence. Unknown
 direction requires classification before applying the incoming parcel check.
 
-Before offering a whole line for review, Cubby checks whether another parcel
-already claims the line or lists the product without a line on this purchase.
-It repeats this check under the money lock when the member approves.
+For a whole-line repair, quote the contents and the complete tracking number
+from the observed page. The number can be the parcel’s primary number or a
+saved handoff number. A quote cut inside a longer number cannot prove a match.
+If another parcel on the purchase shares the number, leave the contents open.
+
+Before review and again under the money lock at apply time, Cubby checks
+whether another parcel claims the line or lists the product without a line
+on this purchase. Each attachment needs member approval. If one fails, other
+approved actions can still succeed. Undo checks ownership and the exact item
+revision, so correcting a handoff number alone does not prevent removal of
+the item or restore the old number.
 
 When a search cannot establish a fact, the gap stays visible under Waiting.
 The list and record both exclude that check from repeat research until new

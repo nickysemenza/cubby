@@ -46,6 +46,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   piPublicationCheck,
@@ -883,6 +884,21 @@ async function associateParcelItem(
   return true;
 }
 
+// A packing slip can cite the original or the handoff number. Require
+// the exact stored spelling for proof. A normalized alias can only veto.
+function carriesParcelNumber(
+  row: Pick<
+    typeof shipment.$inferSelect,
+    "trackingNumber" | "extraTrackingNumbers"
+  >,
+  number: string,
+) {
+  return (
+    row.trackingNumber === number ||
+    row.extraTrackingNumbers.some((ref) => ref.trackingNumber === number)
+  );
+}
+
 // Validate all proposed lines in one read before exposing record links in
 // review. The caller has already fenced the purchases by member and Run.
 export async function validateParcelLines(
@@ -890,11 +906,21 @@ export async function validateParcelLines(
   lines: readonly ParcelLine[],
 ) {
   if (!lines.length) return;
+  const wanted = requestedRows(
+    lines,
+    {
+      shipmentShortcode: "text",
+      expenseShortcode: "text",
+      trackingNumber: "text",
+    },
+    "proposed",
+  );
   const rows = await getDb(db)
     .select({
       purchaseShortcode: purchase.shortcode,
       shipmentShortcode: shipment.shortcode,
       trackingNumber: shipment.trackingNumber,
+      extraTrackingNumbers: shipment.extraTrackingNumbers,
       productShortcode: product.shortcode,
       expenseShortcode: expense.shortcode,
       quantity: expense.productQuantity,
@@ -902,18 +928,26 @@ export async function validateParcelLines(
     .from(shipment)
     .innerJoin(purchase, eq(shipment.purchaseId, purchase.id))
     .innerJoin(expense, eq(expense.purchaseId, purchase.id))
+    .innerJoin(
+      wanted.from,
+      and(
+        eq(shipment.shortcode, wanted.col("shipmentShortcode")),
+        eq(expense.shortcode, wanted.col("expenseShortcode")),
+      ),
+    )
     .innerJoin(product, eq(product.id, expense.productId))
     .leftJoin(shipmentItem, eq(shipmentItem.shipmentId, shipment.id))
     .where(
       and(
-        inArray(
-          shipment.shortcode,
-          lines.map((line) => line.shipmentShortcode),
-        ),
-        inArray(
-          expense.shortcode,
-          lines.map((line) => line.expenseShortcode),
-        ),
+        // Numbers may recur across carrier or date windows. A quote must
+        // identify one parcel on this purchase even when spelling differs.
+        sql`not exists (
+          select 1 from "ShipmentTrackingKey" k
+          join "Shipment" sibling on sibling.id = k."shipmentId"
+          where k."trackingKey" = shipment_tracking_key(${wanted.col("trackingNumber")})
+            and sibling."purchaseId" = ${shipment.purchaseId}
+            and sibling.id <> ${shipment.id} and ${notDeleted("sibling")}
+        )`,
         eq(shipment.purpose, "incoming"),
         eq(expense.lineKind, "principal"),
         sql`not ${claimedByAnotherParcel(shipment.id)}`,
@@ -936,7 +970,7 @@ export async function validateParcelLines(
             row.purchaseShortcode === line.purchaseShortcode &&
             row.expenseShortcode === line.expenseShortcode &&
             row.productShortcode === line.productShortcode &&
-            row.trackingNumber === line.trackingNumber &&
+            carriesParcelNumber(row, line.trackingNumber) &&
             Number(row.quantity) === line.quantity,
         ),
     )
@@ -967,7 +1001,9 @@ export async function applyReviewedParcelLine(
       !purchaseId ||
       row.purchaseId !== purchaseId ||
       row.shortcode !== line.shipmentShortcode ||
-      row.trackingNumber !== line.trackingNumber ||
+      // A corrected handoff number invalidates a new assignment, but
+      // the signed revision still identifies the exact membership to undo.
+      (!undoRevision && !carriesParcelNumber(row, line.trackingNumber)) ||
       row.purpose !== "incoming"
     )
       return constraintViolation(

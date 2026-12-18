@@ -6218,6 +6218,7 @@ async function executeProposalActionsInTx(opts: {
   decisionSource: "auto" | "member";
   tierByActionId?: ReadonlyMap<string, 1 | 2 | 3 | 4>;
   requireUnlinkedForAuto: boolean;
+  parcelObservations?: readonly BrowserCommandObservation[];
   observedEvidence?: RunObservedEvidence;
   priorOutcomes?: readonly BrowserRepairActionOutcome[];
   autoApprovedActionIds?: string[];
@@ -6366,6 +6367,15 @@ async function executeProposalActionsInTx(opts: {
     );
     try {
       const outcome = await withTransaction(txDb, async (sp) => {
+        // Approval signs the excerpt, not its boundaries on the observed
+        // page. A clipped legacy quote fails just this action on replay.
+        if (action.kind === "attach_parcel_line")
+          requireParcelQuote(
+            action,
+            opts.parcelObservations ?? [],
+            runInput.allowedOrigins,
+            settings,
+          );
         const spDb = databaseForTransaction(sp);
         const spCtx: ApplyRepairContext = {
           db: spDb,
@@ -6638,29 +6648,15 @@ export async function applyBrowserRepairProposal(
         );
       }
 
-      // An approval hash covers the submitted quote, not its boundaries
-      // in the observed page. Recheck even for proposals saved before upgrade.
-      const observations = pages.flatMap((page) =>
-        page.observation ? [page.observation] : [],
-      );
-      for (const action of row.proposal.actions) {
-        if (
-          action.kind === "attach_parcel_line" &&
-          approvedIds.includes(action.id)
-        )
-          requireParcelQuote(
-            action,
-            observations,
-            parsedRunInput.data.allowedOrigins,
-            settings,
-          );
-      }
       const summary = await executeProposalActionsInTx({
         txDb,
         runId,
         member,
         runInput: parsedRunInput.data,
         actions: row.proposal.actions,
+        parcelObservations: pages.flatMap((page) =>
+          page.observation ? [page.observation] : [],
+        ),
         selectedActionIds: approvedIds,
         preboundImages,
         settings,
