@@ -111,6 +111,7 @@ interface NodeStaticInfo {
 interface NodeEvalValue {
   values: (number | null)[];
   bucketReasons: (PlotFormulaReasonCode | null)[];
+  quality: PlotFormulaQuality[];
   info: NodeStaticInfo;
 }
 
@@ -122,10 +123,37 @@ const NON_ACCUMULABLE_UNITS: ReadonlySet<PlotUnit> = new Set([
   "kilograms",
 ]);
 
+const QUALITY_SEVERITY: Record<PlotFormulaQuality, number> = {
+  observed: 0,
+  partial: 1,
+  estimated: 2,
+  projected: 3,
+  missing: 4,
+};
+
+function worstQuality(
+  a: PlotFormulaQuality,
+  b: PlotFormulaQuality,
+): PlotFormulaQuality {
+  return QUALITY_SEVERITY[a] >= QUALITY_SEVERITY[b] ? a : b;
+}
+
 function isPercentileAggregation(
   agg: PlotFormulaSourceSeries["aggregation"],
 ): boolean {
   return agg === "p50" || agg === "p90";
+}
+
+function isSummableAggregation(
+  agg: PlotFormulaSourceSeries["aggregation"],
+): boolean {
+  return agg === "sum" || agg === "count";
+}
+
+function pushUniqueWarning(warnings: string[], message: string) {
+  if (!warnings.includes(message)) {
+    warnings.push(message);
+  }
 }
 
 function getDeniedReason(
@@ -346,7 +374,12 @@ function checkBinaryStaticType(
         aggregation:
           left.aggregation === "sum" && right.aggregation === "sum"
             ? "sum"
-            : left.aggregation,
+            : left.aggregation === "count" && right.aggregation === "count"
+              ? "count"
+              : isSummableAggregation(left.aggregation) &&
+                  isSummableAggregation(right.aggregation)
+                ? "sum"
+                : left.aggregation,
         missingPolicy:
           left.missingPolicy === "gap" || right.missingPolicy === "gap"
             ? "gap"
@@ -858,20 +891,24 @@ function evalBinaryBuckets(
   right: NodeEvalValue,
   values: (number | null)[],
   bucketReasons: (PlotFormulaReasonCode | null)[],
+  quality: PlotFormulaQuality[],
 ) {
   for (let b = 0; b < values.length; b++) {
     const lv = left.values[b];
     const rv = right.values[b];
     if (lv === null || lv === undefined) {
       bucketReasons[b] = left.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (rv === null || rv === undefined) {
       bucketReasons[b] = right.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (op === "div" && rv === 0) {
       bucketReasons[b] = "division_by_zero";
+      quality[b] = "missing";
       continue;
     }
     const res =
@@ -884,9 +921,14 @@ function evalBinaryBuckets(
             : lv / rv;
     if (!Number.isFinite(res)) {
       bucketReasons[b] = "non_finite_result";
+      quality[b] = "missing";
       continue;
     }
     values[b] = res;
+    quality[b] = worstQuality(
+      left.quality[b] ?? "observed",
+      right.quality[b] ?? "observed",
+    );
   }
 }
 
@@ -896,6 +938,7 @@ function evalRatioBuckets(
   scale: "percent" | "unit",
   values: (number | null)[],
   bucketReasons: (PlotFormulaReasonCode | null)[],
+  quality: PlotFormulaQuality[],
 ) {
   const multiplier = scale === "percent" ? 100 : 1;
   for (let b = 0; b < values.length; b++) {
@@ -903,22 +946,30 @@ function evalRatioBuckets(
     const dv = den.values[b];
     if (nv === null || nv === undefined) {
       bucketReasons[b] = num.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (dv === null || dv === undefined) {
       bucketReasons[b] = den.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (dv === 0) {
       bucketReasons[b] = "division_by_zero";
+      quality[b] = "missing";
       continue;
     }
     const res = (nv / dv) * multiplier;
     if (!Number.isFinite(res)) {
       bucketReasons[b] = "non_finite_result";
+      quality[b] = "missing";
       continue;
     }
     values[b] = res;
+    quality[b] = worstQuality(
+      num.quality[b] ?? "observed",
+      den.quality[b] ?? "observed",
+    );
   }
 }
 
@@ -927,37 +978,47 @@ function evalChangeBuckets(
   input: NodeEvalValue,
   values: (number | null)[],
   bucketReasons: (PlotFormulaReasonCode | null)[],
+  quality: PlotFormulaQuality[],
 ) {
   for (let b = 0; b < values.length; b++) {
     if (b < node.offset) {
       bucketReasons[b] = "lag_out_of_range";
+      quality[b] = "missing";
       continue;
     }
     const curr = input.values[b];
     const prev = input.values[b - node.offset];
     if (curr === null || curr === undefined) {
       bucketReasons[b] = input.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (prev === null || prev === undefined) {
       bucketReasons[b] =
         input.bucketReasons[b - node.offset] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     if (node.mode === "percent") {
       if (prev === 0) {
         bucketReasons[b] = "division_by_zero";
+        quality[b] = "missing";
         continue;
       }
       const pct = ((curr - prev) / Math.abs(prev)) * 100;
       if (!Number.isFinite(pct)) {
         bucketReasons[b] = "non_finite_result";
+        quality[b] = "missing";
         continue;
       }
       values[b] = pct;
     } else {
       values[b] = curr - prev;
     }
+    quality[b] = worstQuality(
+      input.quality[b] ?? "observed",
+      input.quality[b - node.offset] ?? "observed",
+    );
   }
 }
 
@@ -966,6 +1027,7 @@ function evalRollingBuckets(
   input: NodeEvalValue,
   values: (number | null)[],
   bucketReasons: (PlotFormulaReasonCode | null)[],
+  quality: PlotFormulaQuality[],
   warnings: string[],
 ) {
   let skippedCoverage = 0;
@@ -974,24 +1036,35 @@ function evalRollingBuckets(
     const curr = input.values[b];
     if (node.requireCurrent && (curr === null || curr === undefined)) {
       bucketReasons[b] = input.bucketReasons[b] ?? "missing_input";
+      quality[b] = "missing";
       continue;
     }
     const start = Math.max(0, b - node.window + 1);
     let sum = 0;
     let count = 0;
+    let windowQuality: PlotFormulaQuality = "observed";
     for (let j = start; j <= b; j++) {
       const v = input.values[j];
       if (v !== null && v !== undefined && Number.isFinite(v)) {
         sum += v;
         count += 1;
+        windowQuality = worstQuality(
+          windowQuality,
+          input.quality[j] ?? "observed",
+        );
       }
     }
     if (count < minObserved) {
       bucketReasons[b] = "insufficient_window_coverage";
+      quality[b] = "missing";
       skippedCoverage += 1;
       continue;
     }
+    if (count < node.window) {
+      windowQuality = worstQuality(windowQuality, "partial");
+    }
     values[b] = node.op === "rolling_mean" ? sum / count : sum;
+    quality[b] = windowQuality;
   }
   if (skippedCoverage > 0) {
     warnings.push(
@@ -1004,11 +1077,16 @@ function evaluateNodeValues(
   expr: PlotFormulaExpression,
   nodeInfos: readonly NodeStaticInfo[],
   refValuesByNodeIndex: ReadonlyMap<number, readonly (number | null)[]>,
+  refQualitiesByNodeIndex: ReadonlyMap<
+    number,
+    readonly PlotFormulaQuality[] | undefined
+  >,
   bucketCount: number,
   warnings: string[],
 ): {
   rootValues: (number | null)[];
   rootReasons: (PlotFormulaReasonCode | null)[];
+  rootQuality: PlotFormulaQuality[];
   allNodes: NodeEvalValue[];
 } {
   const evaluated: NodeEvalValue[] = [];
@@ -1024,17 +1102,24 @@ function evaluateNodeValues(
       { length: bucketCount },
       (): PlotFormulaReasonCode | null => null,
     );
+    const quality = Array.from(
+      { length: bucketCount },
+      (): PlotFormulaQuality => "missing",
+    );
 
     switch (node.op) {
       case "ref": {
         const src = refValuesByNodeIndex.get(i)!;
+        const srcQuality = refQualitiesByNodeIndex.get(i);
         for (let b = 0; b < bucketCount; b++) {
           const v = src[b];
           if (v === null || v === undefined || !Number.isFinite(v)) {
             values[b] = null;
             bucketReasons[b] = "missing_input";
+            quality[b] = "missing";
           } else {
             values[b] = v;
+            quality[b] = srcQuality?.[b] ?? "observed";
           }
         }
         break;
@@ -1042,6 +1127,7 @@ function evaluateNodeValues(
       case "const": {
         for (let b = 0; b < bucketCount; b++) {
           values[b] = node.value;
+          quality[b] = "observed";
         }
         break;
       }
@@ -1055,6 +1141,7 @@ function evaluateNodeValues(
           evaluated[node.right]!,
           values,
           bucketReasons,
+          quality,
         );
         break;
       case "ratio":
@@ -1064,6 +1151,7 @@ function evaluateNodeValues(
           node.scale,
           values,
           bucketReasons,
+          quality,
         );
         break;
       case "abs":
@@ -1073,9 +1161,11 @@ function evaluateNodeValues(
           const v = input.values[b];
           if (v === null || v === undefined) {
             bucketReasons[b] = input.bucketReasons[b] ?? "missing_input";
+            quality[b] = "missing";
             continue;
           }
           values[b] = node.op === "abs" ? Math.abs(v) : -v;
+          quality[b] = input.quality[b] ?? "observed";
         }
         break;
       }
@@ -1084,20 +1174,29 @@ function evaluateNodeValues(
         for (let b = 0; b < bucketCount; b++) {
           if (b < node.offset) {
             bucketReasons[b] = "lag_out_of_range";
+            quality[b] = "missing";
             continue;
           }
           const v = input.values[b - node.offset];
           if (v === null || v === undefined) {
             bucketReasons[b] =
               input.bucketReasons[b - node.offset] ?? "missing_input";
+            quality[b] = "missing";
             continue;
           }
           values[b] = v;
+          quality[b] = input.quality[b - node.offset] ?? "observed";
         }
         break;
       }
       case "change":
-        evalChangeBuckets(node, evaluated[node.input]!, values, bucketReasons);
+        evalChangeBuckets(
+          node,
+          evaluated[node.input]!,
+          values,
+          bucketReasons,
+          quality,
+        );
         break;
       case "rolling_mean":
       case "rolling_sum":
@@ -1106,6 +1205,7 @@ function evaluateNodeValues(
           evaluated[node.input]!,
           values,
           bucketReasons,
+          quality,
           warnings,
         );
         break;
@@ -1113,19 +1213,29 @@ function evaluateNodeValues(
         const input = evaluated[node.input]!;
         let running = 0;
         let hasStarted = false;
+        let runningQuality: PlotFormulaQuality = "observed";
         for (let b = 0; b < bucketCount; b++) {
           const v = input.values[b];
           if (v === null || v === undefined) {
             if (node.resetOnGap) {
               running = 0;
               hasStarted = false;
+              runningQuality = "observed";
+            } else if (hasStarted) {
+              runningQuality = worstQuality(runningQuality, "partial");
             }
             bucketReasons[b] = input.bucketReasons[b] ?? "missing_input";
+            quality[b] = "missing";
             continue;
           }
+          const bucketQual = input.quality[b] ?? "observed";
           running += v;
+          runningQuality = hasStarted
+            ? worstQuality(runningQuality, bucketQual)
+            : bucketQual;
           hasStarted = true;
           values[b] = running;
+          quality[b] = runningQuality;
         }
         if (!hasStarted && bucketCount > 0) {
           warnings.push("Cumulative formula has no observed buckets in range.");
@@ -1134,7 +1244,7 @@ function evaluateNodeValues(
       }
     }
 
-    evaluated.push({ values, bucketReasons, info });
+    evaluated.push({ values, bucketReasons, quality, info });
   }
 
   const rootIndex = expr.root ?? expr.nodes.length - 1;
@@ -1142,20 +1252,251 @@ function evaluateNodeValues(
   return {
     rootValues: rootEval.values,
     rootReasons: rootEval.bucketReasons,
+    rootQuality: rootEval.quality,
     allNodes: evaluated,
   };
+}
+
+function subtreeHasPercentile(
+  rootIndex: number,
+  expr: PlotFormulaExpression,
+  nodeInfos: readonly NodeStaticInfo[],
+): boolean {
+  const visited = new Set<number>();
+  const stack = [rootIndex];
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    if (visited.has(idx)) continue;
+    visited.add(idx);
+    if (nodeInfos[idx]?.isPercentile) return true;
+    const node = expr.nodes[idx];
+    if (!node) continue;
+    switch (node.op) {
+      case "ref":
+      case "const":
+        break;
+      case "add":
+      case "sub":
+      case "mul":
+      case "div":
+        stack.push(node.left, node.right);
+        break;
+      case "ratio":
+        stack.push(node.numerator, node.denominator);
+        break;
+      case "abs":
+      case "neg":
+      case "lag":
+      case "change":
+      case "rolling_mean":
+      case "rolling_sum":
+      case "cumulative":
+        stack.push(node.input);
+        break;
+    }
+  }
+  return false;
+}
+
+type LinearTotalResult =
+  | { kind: "ok"; value: number }
+  | { kind: "missing_provider_total" }
+  | { kind: "non_linear" };
+
+function tryEvaluateLinearProviderTotal(
+  nodeIndex: number,
+  expr: PlotFormulaExpression,
+  nodeInfos: readonly NodeStaticInfo[],
+  resolvedSeriesByNode: ReadonlyMap<number, PlotFormulaSourceSeries>,
+  useCompare: boolean,
+): LinearTotalResult {
+  const node = expr.nodes[nodeIndex]!;
+  switch (node.op) {
+    case "ref": {
+      const src = resolvedSeriesByNode.get(nodeIndex);
+      if (!src) return { kind: "missing_provider_total" };
+      const raw = useCompare ? (src.compareTotal ?? null) : src.total;
+      if (raw === null || !Number.isFinite(raw)) {
+        return { kind: "missing_provider_total" };
+      }
+      return { kind: "ok", value: raw };
+    }
+    case "const":
+      return Number.isFinite(node.value)
+        ? { kind: "ok", value: node.value }
+        : { kind: "missing_provider_total" };
+    case "neg": {
+      const inner = tryEvaluateLinearProviderTotal(
+        node.input,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (inner.kind !== "ok") return inner;
+      return { kind: "ok", value: -inner.value };
+    }
+    case "add":
+    case "sub": {
+      const leftInfo = nodeInfos[node.left]!;
+      const rightInfo = nodeInfos[node.right]!;
+      // Shifting an additive series by a per-bucket constant (e.g. spend + 10)
+      // is affine per bucket (sum = total + N*c), not linear in the window total.
+      if (
+        (leftInfo.isConstant &&
+          !rightInfo.isConstant &&
+          rightInfo.additive &&
+          isSummableAggregation(rightInfo.aggregation)) ||
+        (rightInfo.isConstant &&
+          !leftInfo.isConstant &&
+          leftInfo.additive &&
+          isSummableAggregation(leftInfo.aggregation))
+      ) {
+        return { kind: "non_linear" };
+      }
+      const left = tryEvaluateLinearProviderTotal(
+        node.left,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (left.kind === "non_linear") return left;
+      const right = tryEvaluateLinearProviderTotal(
+        node.right,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (right.kind === "non_linear") return right;
+      if (left.kind !== "ok" || right.kind !== "ok") {
+        return { kind: "missing_provider_total" };
+      }
+      const value =
+        node.op === "add" ? left.value + right.value : left.value - right.value;
+      return Number.isFinite(value)
+        ? { kind: "ok", value }
+        : { kind: "missing_provider_total" };
+    }
+    case "mul": {
+      const leftInfo = nodeInfos[node.left]!;
+      const rightInfo = nodeInfos[node.right]!;
+      if (!leftInfo.isConstant && !rightInfo.isConstant) {
+        return { kind: "non_linear" };
+      }
+      const left = tryEvaluateLinearProviderTotal(
+        node.left,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (left.kind === "non_linear") return left;
+      const right = tryEvaluateLinearProviderTotal(
+        node.right,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (right.kind === "non_linear") return right;
+      if (left.kind !== "ok" || right.kind !== "ok") {
+        return { kind: "missing_provider_total" };
+      }
+      const value = left.value * right.value;
+      return Number.isFinite(value)
+        ? { kind: "ok", value }
+        : { kind: "missing_provider_total" };
+    }
+    case "div": {
+      const rightInfo = nodeInfos[node.right]!;
+      if (!rightInfo.isConstant) {
+        return { kind: "non_linear" };
+      }
+      const left = tryEvaluateLinearProviderTotal(
+        node.left,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (left.kind === "non_linear") return left;
+      const right = tryEvaluateLinearProviderTotal(
+        node.right,
+        expr,
+        nodeInfos,
+        resolvedSeriesByNode,
+        useCompare,
+      );
+      if (right.kind === "non_linear") return right;
+      if (left.kind !== "ok" || right.kind !== "ok" || right.value === 0) {
+        return { kind: "missing_provider_total" };
+      }
+      const value = left.value / right.value;
+      return Number.isFinite(value)
+        ? { kind: "ok", value }
+        : { kind: "missing_provider_total" };
+    }
+    default:
+      return { kind: "non_linear" };
+  }
 }
 
 function computeFormulaTotal(
   expr: PlotFormulaExpression,
   allNodes: readonly NodeEvalValue[],
+  nodeInfos: readonly NodeStaticInfo[],
+  resolvedSeriesByNode: ReadonlyMap<number, PlotFormulaSourceSeries>,
+  useCompare: boolean,
+  warnings: string[],
 ): number | null {
   const rootIndex = expr.root ?? expr.nodes.length - 1;
   const rootNode = expr.nodes[rootIndex]!;
   const rootEval = allNodes[rootIndex]!;
+  const hasObservedBuckets = rootEval.values.some(
+    (v) => v !== null && Number.isFinite(v),
+  );
 
   if (rootNode.op === "ratio") {
+    const hasPercentile =
+      subtreeHasPercentile(rootNode.numerator, expr, nodeInfos) ||
+      subtreeHasPercentile(rootNode.denominator, expr, nodeInfos);
+
     if (rootNode.mode === "ratio_of_sums") {
+      const multiplier = rootNode.scale === "percent" ? 100 : 1;
+      if (hasPercentile) {
+        const numTotal = tryEvaluateLinearProviderTotal(
+          rootNode.numerator,
+          expr,
+          nodeInfos,
+          resolvedSeriesByNode,
+          useCompare,
+        );
+        const denTotal = tryEvaluateLinearProviderTotal(
+          rootNode.denominator,
+          expr,
+          nodeInfos,
+          resolvedSeriesByNode,
+          useCompare,
+        );
+        if (
+          numTotal.kind === "ok" &&
+          denTotal.kind === "ok" &&
+          denTotal.value !== 0
+        ) {
+          const total = (numTotal.value / denTotal.value) * multiplier;
+          return Number.isFinite(total) ? total : null;
+        }
+        if (hasObservedBuckets) {
+          pushUniqueWarning(
+            warnings,
+            "Window total is unavailable because percentiles cannot be summed or averaged across buckets.",
+          );
+        }
+        return null;
+      }
+
       const num = allNodes[rootNode.numerator]!;
       const den = allNodes[rootNode.denominator]!;
       let numSum = 0;
@@ -1178,11 +1519,21 @@ function computeFormulaTotal(
         }
       }
       if (pairs === 0 || denSum === 0) return null;
-      const multiplier = rootNode.scale === "percent" ? 100 : 1;
       const total = (numSum / denSum) * multiplier;
       return Number.isFinite(total) ? total : null;
     }
-    // average_of_ratios
+
+    // Explicit average_of_ratios mode: preserve equal-bucket-weight semantics for
+    // non-percentile series, but never average percentile ratios across buckets.
+    if (hasPercentile) {
+      if (hasObservedBuckets) {
+        pushUniqueWarning(
+          warnings,
+          "Window total is unavailable because percentiles cannot be averaged across buckets.",
+        );
+      }
+      return null;
+    }
     const valid = rootEval.values.filter(
       (v): v is number => v !== null && Number.isFinite(v),
     );
@@ -1198,15 +1549,54 @@ function computeFormulaTotal(
     return null;
   }
 
+  const linearTotal = tryEvaluateLinearProviderTotal(
+    rootIndex,
+    expr,
+    nodeInfos,
+    resolvedSeriesByNode,
+    useCompare,
+  );
+  if (linearTotal.kind === "ok") {
+    return linearTotal.value;
+  }
+  if (linearTotal.kind === "missing_provider_total") {
+    if (hasObservedBuckets) {
+      pushUniqueWarning(
+        warnings,
+        "Window total is unavailable because a referenced series has no provider total.",
+      );
+    }
+    return null;
+  }
+
+  const hasPercentile = subtreeHasPercentile(rootIndex, expr, nodeInfos);
+  if (hasPercentile) {
+    if (hasObservedBuckets) {
+      pushUniqueWarning(
+        warnings,
+        "Window total is unavailable because percentiles cannot be averaged across buckets.",
+      );
+    }
+    return null;
+  }
+
   const valid = rootEval.values.filter(
     (v): v is number => v !== null && Number.isFinite(v),
   );
   if (valid.length === 0) return null;
 
-  if (rootEval.info.aggregation === "sum" && rootEval.info.additive) {
+  if (
+    isSummableAggregation(rootEval.info.aggregation) &&
+    rootEval.info.additive
+  ) {
     return valid.reduce((acc, v) => acc + v, 0);
   }
-  return valid.reduce((acc, v) => acc + v, 0) / valid.length;
+
+  pushUniqueWarning(
+    warnings,
+    "Window total is unavailable for this non-linear expression; inspect per-bucket values.",
+  );
+  return null;
 }
 
 function makeUnavailableFormulaSeries(params: {
@@ -1462,21 +1852,30 @@ export function evaluatePlotFormula(
 
   // 5. Evaluate primary bucket values.
   const primaryRefValues = new Map<number, readonly (number | null)[]>();
+  const primaryRefQualities = new Map<
+    number,
+    readonly PlotFormulaQuality[] | undefined
+  >();
   for (const [nodeIdx, src] of resolvedSeriesByNode) {
     primaryRefValues.set(nodeIdx, src.values);
+    primaryRefQualities.set(nodeIdx, src.meta?.quality);
   }
   const primaryEval = evaluateNodeValues(
     expr,
     nodeInfos,
     primaryRefValues,
+    primaryRefQualities,
     ctx.bucketCount,
     warnings,
   );
-  // Preserve the provider's distinct count or pooled percentile on a direct reference.
-  const direct = resolvedSeriesByNode.get(rootIndex);
-  const total = direct
-    ? direct.total
-    : computeFormulaTotal(expr, primaryEval.allNodes);
+  const total = computeFormulaTotal(
+    expr,
+    primaryEval.allNodes,
+    nodeInfos,
+    resolvedSeriesByNode,
+    false,
+    warnings,
+  );
 
   // 6. Evaluate comparison series if every referenced series has aligned compareValues.
   let compareValues: (number | null)[] | null = null;
@@ -1490,6 +1889,10 @@ export function evaluatePlotFormula(
     );
   if (allHaveCompare) {
     const compareRefValues = new Map<number, readonly (number | null)[]>();
+    const emptyQualities = new Map<
+      number,
+      readonly PlotFormulaQuality[] | undefined
+    >();
     for (const [nodeIdx, src] of resolvedSeriesByNode) {
       compareRefValues.set(nodeIdx, src.compareValues!);
     }
@@ -1498,13 +1901,19 @@ export function evaluatePlotFormula(
       expr,
       nodeInfos,
       compareRefValues,
+      emptyQualities,
       ctx.bucketCount,
       compareWarnings,
     );
     compareValues = compareEval.rootValues;
-    compareTotal = direct
-      ? (direct.compareTotal ?? null)
-      : computeFormulaTotal(expr, compareEval.allNodes);
+    compareTotal = computeFormulaTotal(
+      expr,
+      compareEval.allNodes,
+      nodeInfos,
+      resolvedSeriesByNode,
+      true,
+      compareWarnings,
+    );
   }
 
   const rootInfo = nodeInfos[rootIndex]!;
@@ -1537,9 +1946,7 @@ export function evaluatePlotFormula(
     topReason = describeBucketReason(topReasonCode, exclusions[0]!.count);
   }
 
-  const quality: PlotFormulaQuality[] = primaryEval.rootValues.map((v, index) =>
-    v === null ? "missing" : (direct?.meta?.quality?.[index] ?? "observed"),
-  );
+  const quality: PlotFormulaQuality[] = primaryEval.rootQuality;
 
   return {
     id: `formula:${request.id}`,
