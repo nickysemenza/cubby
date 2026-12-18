@@ -1,48 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
   mkdirSync,
-  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "vite-plus/test";
-import { fileURLToPath } from "node:url";
+import { test, vi } from "vite-plus/test";
 import {
   rustFingerprint,
   sourceDigest,
   sourceInputs,
 } from "./rust-fingerprint.ts";
-
-test("offline startup ignores inherited Rust logging but preserves compiler flag freshness", (t) => {
-  const script = fileURLToPath(new URL("./ensure.ts", import.meta.url));
-  const keysDir = mkdtempSync(join(tmpdir(), "cubby-wasm-keys-"));
-  t.onTestFinished(() =>
-    rmSync(keysDir, { recursive: true, force: true, maxRetries: 5 }),
-  );
-  const keys = (env: NodeJS.ProcessEnv) => {
-    execFileSync(process.execPath, [script, "wasm", "--keys"], {
-      env: { ...env, CUBBY_TASKS_DIR: keysDir },
-      stdio: "pipe",
-    });
-    return {
-      wasm: readFileSync(join(keysDir, "wasm.key"), "utf8").trim(),
-      captureWeb: readFileSync(join(keysDir, "capture-web.key"), "utf8").trim(),
-    };
-  };
-  const offline = { ...process.env };
-  delete offline.RUST_LOG;
-  delete offline.RUSTFLAGS;
-  const original = keys(offline);
-  assert.deepEqual(keys({ ...offline, RUST_LOG: "debug" }), original);
-  const withDebugInfo = keys({ ...offline, RUSTFLAGS: "-C debuginfo=1" });
-  assert.notEqual(withDebugInfo.wasm, original.wasm);
-  assert.notEqual(withDebugInfo.captureWeb, original.captureWeb);
-});
 
 test("WASM inputs follow contents across checkouts, including local dependency assets", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-wasm-inputs-"));
@@ -82,11 +53,14 @@ test("WASM inputs follow contents across checkouts, including local dependency a
   assert.throws(() => sourceDigest(join(root, "missing")));
 });
 
-test("artifact keys isolate dependency graphs and include workspace profiles", (t) => {
+test("artifact keys isolate dependency graphs, workspace profiles, and build env", (t) => {
   const root = mkdtempSync(join(tmpdir(), "cubby-artifact-graph-"));
   t.onTestFinished(() =>
     rmSync(root, { recursive: true, force: true, maxRetries: 5 }),
   );
+  t.onTestFinished(() => vi.unstubAllEnvs());
+  vi.stubEnv("RUST_LOG", undefined);
+  vi.stubEnv("RUSTFLAGS", undefined);
   const put = (path: string, value: string) =>
     writeFileSync(join(root, path), value);
   const manifest =
@@ -155,6 +129,14 @@ test("artifact keys isolate dependency graphs and include workspace profiles", (
     manifest +
       '\n[profile.dist]\ninherits = "release"\nopt-level = "z"\n[workspace.package]\nedition = "2024"\n[workspace.lints.clippy]\nunwrap_used = "deny"\n',
   );
-  assert.notEqual(apple(), profileApple);
-  assert.notEqual(wasm(), profileWasm);
+  const lintApple = apple();
+  const lintWasm = wasm();
+  assert.notEqual(lintApple, profileApple);
+  assert.notEqual(lintWasm, profileWasm);
+  vi.stubEnv("RUST_LOG", "debug");
+  assert.equal(apple(), lintApple);
+  assert.equal(wasm(), lintWasm);
+  vi.stubEnv("RUSTFLAGS", "-C debuginfo=1");
+  assert.notEqual(apple(), lintApple);
+  assert.notEqual(wasm(), lintWasm);
 });

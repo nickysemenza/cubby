@@ -41,7 +41,7 @@ if (import.meta.main) {
     runTarget("contracts", mode === "--force");
   } else if (target === "wasm" && mode === "--keys") {
     const { wasmFingerprint } = await import("./wasm.ts");
-    const keysDir = process.env.CUBBY_TASKS_DIR || join(ROOT, ".cubby-tasks");
+    const keysDir = join(ROOT, ".cubby-tasks");
     mkdirSync(keysDir, { recursive: true });
     for (const artifact of ["capture-web", "wasm"] as const) {
       const key = join(keysDir, `${artifact}.key`);
