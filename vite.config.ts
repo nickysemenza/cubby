@@ -237,8 +237,16 @@ const PURCHASE_AGENT_IMPORTS: ImportBans = {
 const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
   "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
 
-// Only cache products shared across jobs and expensive web checks.
-// Vite hashes ignored files too, including generated modules and WASM.
+// Vite hashes ignored files too, including generated modules and WASM, so
+// exclude what builds, tests and local tools write next to sources.
+const noise = [
+  "!**/{node_modules,.cloudflare,.wrangler,.tanstack,.vinxi,dist,dist-ssr,coverage,test-results,playwright-report,blob-report,.e2e,.bundle-cache,.vitest,artifacts,.impeccable,.lint-fixture-*}/**",
+  "!**/playwright/{.auth,.cache}/**",
+  "!**/*.{log,tsbuildinfo}",
+  "!**/{tsconfig.vitest-temp.json,.vitest-results.json,.DS_Store}",
+];
+// Only cache products shared across jobs and expensive web checks. Tests and
+// checks read everything the Worker build reads.
 const source = [
   "apps/web/**",
   "packages/**",
@@ -249,13 +257,27 @@ const source = [
   "docs/guide/**",
   ".agents/skills/**",
   "*.{ts,json,jsonc,yaml,toml}",
-  ".npmrc",
+  ".{gitignore,nvmrc,npmrc}",
   ".github/**",
   "**/.env*",
-  "!**/{node_modules,.cloudflare,.wrangler,.tanstack,.vinxi,dist,dist-ssr,coverage,test-results,playwright-report,blob-report,.e2e,.bundle-cache,.vitest}/**",
-  "!**/playwright/{.auth,.cache}/**",
-  "!**/*.{log,tsbuildinfo}",
-  "!**/{tsconfig.vitest-temp.json,.vitest-results.json}",
+  ...noise,
+];
+// What the Worker build reads under file tracking. Tailwind scans all of
+// apps/web, tests included, and the bundle embeds docs/guide, skill references
+// and WASM. Workflows, Chrome, Apple tooling and lint config stay out.
+const workerSource = [
+  "apps/web/**",
+  "packages/**",
+  "tools/**",
+  "!tools/oxlint/**",
+  "apps/*/package.json",
+  "docs/guide/**",
+  ".agents/skills/**",
+  "{package,tsconfig}.json",
+  "pnpm-{lock,workspace}.yaml",
+  ".{gitignore,nvmrc,npmrc}",
+  "**/.env*",
+  ...noise,
 ];
 const runtime = [
   "CI",
@@ -344,7 +366,7 @@ export default defineConfig({
             "packages/design-tokens/tokens.json",
             "package.json",
             "pnpm-lock.yaml",
-            "!**/node_modules/**",
+            ...noise,
             "!**/*.gen.{ts,json}",
             "!apps/web/src/routes/_authenticated/*generated*/**",
             "!**/*.test.{ts,tsx}",
@@ -397,8 +419,6 @@ export default defineConfig({
         cache: {
           input: [
             ...source,
-            ".gitignore",
-            ".nvmrc",
             ".claude/workflows/**",
             "apps/chrome/{native-host,tests}/**",
             "apps/chrome/playwright.config.ts",
@@ -414,7 +434,7 @@ export default defineConfig({
         cwd: "apps/web",
         dependsOn: [...web, "clean-worker"],
         cache: {
-          input: source,
+          input: workerSource,
           env: runtime,
           output: worker.map((path) => path + "/**"),
         },
