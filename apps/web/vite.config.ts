@@ -14,10 +14,7 @@ import { prepareWebArtifacts } from "../../tools/ensure.ts";
 import { routeFileIgnorePattern } from "./tooling/web-paths.ts";
 import { resolveDevProfile } from "./tooling/dev-services/dev-profile.ts";
 import { devLifecycle } from "./tooling/dev/lifecycle.ts";
-import {
-  clientCodeSplittingGroups,
-  workerChunkFileName,
-} from "./tooling/vite/chunks.ts";
+import { workerChunkFileName } from "./tooling/vite/chunks.ts";
 import { entryClosureGuard } from "./tooling/vite/entry-closure.ts";
 import {
   cfWorkerStubs,
@@ -71,7 +68,6 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     // Resolve tsconfig `paths` (~/*, tooling/*) natively — Vite 8 replaces the
     // vite-tsconfig-paths plugin with this built-in option.
     resolve: { tsconfigPaths: true },
-    // Coalesce selected shared packages in the client build.
     environments: {
       client: {
         build: {
@@ -83,7 +79,14 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
               // Keep content hashes and Sentry maps without retaining the same
               // descriptive filenames in every Worker isolate.
               chunkFileNames: "assets/[hash:12].js",
-              codeSplitting: { groups: clientCodeSplittingGroups },
+              // Inline small shared modules while bounding copies across lazy routes.
+              // The Worker relies on stable, individually named chunks.
+              codeSplitting: {
+                experimentalInlineCommonChunks: {
+                  maxSize: 8192,
+                  maxDuplicatedSize: 8192,
+                },
+              },
             },
           },
         },
