@@ -7,7 +7,6 @@ import { formatCount } from "~/lib/number-format";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
-import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import {
   RecordDot,
@@ -18,6 +17,7 @@ import {
 import { TrackTimeline } from "~/ui/domain/track-timeline";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { LockIcon } from "~/ui/icons/lock.gen";
+import { Badge } from "~/ui/primitives/badge";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
@@ -48,12 +48,24 @@ const EXECUTION_LANE_SPEC: ReadonlyArray<{
   label: string;
   color: string;
 }> = [
-  { id: "done", label: "done", color: "var(--chart-2)" },
+  { id: "done", label: "done", color: "var(--positive)" },
   { id: "running", label: "running", color: "var(--chart-1)" },
-  { id: "waiting", label: "waiting", color: "var(--chart-4)" },
-  { id: "failed", label: "failed", color: "var(--chart-5)" },
+  { id: "waiting", label: "waiting", color: "var(--warning)" },
+  { id: "failed", label: "failed", color: "var(--destructive)" },
   { id: "queued", label: "queued", color: "var(--chart-neutral)" },
 ];
+
+const PHASE_BADGE_VARIANT = {
+  done: "positive",
+  running: "info",
+  waiting: "warning",
+  paused: "warning",
+  failed: "destructive",
+  not_started: "secondary",
+} as const satisfies Record<
+  StepPhase,
+  "positive" | "info" | "warning" | "destructive" | "secondary"
+>;
 
 const PHASE_TO_LANE = {
   done: "done",
@@ -313,21 +325,40 @@ function StepBody({
   breakdown?: ReactNode;
   links?: ReactNode;
 }) {
-  const tallies: KeyNumber[] = step.tallies.map((tally) => ({
-    id: tally.key,
-    label: tally.label,
-    value: formatCount(tally.value),
-  }));
   return (
-    <div className="mt-2.5 grid max-w-[53.75rem] gap-3">
+    <div className="mt-2.5 grid max-w-[53.75rem] gap-2.5">
       {step.action ? (
         <p className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-xs text-muted-foreground">Now</span>
           {step.action}
         </p>
       ) : null}
-      <InputBlock step={step} />
-      {step.phase !== "not_started" ? <PageWork page={step.page} /> : null}
+      <div className="grid gap-2.5 rounded-control bg-well/70 p-3">
+        <InputBlock step={step} />
+        {step.tallies.length > 0 ? (
+          <dl
+            aria-label={`${step.label} tallies`}
+            className="flex flex-wrap items-center gap-1.5 pt-0.5"
+          >
+            {step.tallies.map((tally) => (
+              <div
+                key={tally.key}
+                className="inline-flex items-baseline gap-1.5 rounded-full border border-hairline-soft bg-sheet px-2.5 py-0.5 text-xs"
+              >
+                <dd className="font-mono font-semibold text-foreground-strong tabular-nums">
+                  {formatCount(tally.value)}
+                </dd>
+                <dt className="text-muted-foreground">{tally.label}</dt>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {step.phase !== "not_started" && step.page ? (
+          <div className="border-t border-hairline-soft pt-2">
+            <PageWork page={step.page} />
+          </div>
+        ) : null}
+      </div>
       {step.wait ? <WaitNotice wait={step.wait} /> : null}
       {step.errors.length ? (
         <div className="grid gap-1.5">
@@ -337,7 +368,7 @@ function StepBody({
               ? ` · latest ${step.errors.length} shown`
               : ""}
           </p>
-          <pre className="max-h-[30vh] overflow-auto rounded-lg bg-destructive-surface px-2.5 py-2 font-mono text-xs/4.25 break-words whitespace-pre-wrap text-destructive">
+          <pre className="max-h-[30vh] overflow-auto rounded-control bg-destructive-surface px-2.5 py-2 font-mono text-xs/4.25 break-words whitespace-pre-wrap text-destructive">
             {step.errors
               .map(
                 (error) =>
@@ -347,11 +378,6 @@ function StepBody({
           </pre>
         </div>
       ) : null}
-      <KeyNumbers
-        layout="tallies"
-        label={`${step.label} tallies`}
-        items={tallies}
-      />
       {breakdown}
       {links ? (
         <div className="flex flex-wrap gap-3.5 text-xs">{links}</div>
@@ -363,7 +389,7 @@ function StepBody({
 function StepSummary({ step }: { step: RunStepView }) {
   if (step.phase === "not_started")
     return (
-      <p className="mt-1 text-xs text-foreground">
+      <p className="mt-1 text-xs text-muted-foreground">
         {step.mode === "tally"
           ? "Counts as it goes."
           : "Counts its inputs when it starts."}
@@ -378,9 +404,18 @@ function StepSummary({ step }: { step: RunStepView }) {
     ),
   ];
   return (
-    <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-foreground">
-      {figures.map((figure) => (
-        <span key={figure}>{figure}</span>
+    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+      {figures.map((figure, idx) => (
+        <span key={figure} className="inline-flex items-center gap-1.5">
+          {idx > 0 ? (
+            <span aria-hidden="true" className="text-border-strong">
+              ·
+            </span>
+          ) : null}
+          <span className="font-mono text-foreground tabular-nums">
+            {figure}
+          </span>
+        </span>
       ))}
     </p>
   );
@@ -457,97 +492,98 @@ export function RunStepTimeline({
           />
         </Panel>
       ) : null}
-      <RecordList variant="timeline" aria-label="Steps">
-        {steps.map((step) => {
-          const expanded = open.has(step.key);
-          const started = step.phase !== "not_started";
-          return (
-            <RecordRow
-              key={step.key}
-              data-testid={`run-step-${step.key}`}
-              leading={
-                <RecordDot
-                  state={DOT_STATE[step.phase]}
-                  label={STEP_PHASE_LABEL[step.phase]}
-                  spoken={false}
-                />
-              }
-              primary={
-                <span className="flex min-w-0 flex-wrap items-center gap-2">
-                  {started ? (
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      onClick={() => toggle(step.key)}
-                      className="inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                    >
-                      <ChevronRightIcon
-                        aria-hidden
-                        className={cn(
-                          "size-3.5 text-muted-foreground transition-transform duration-150",
-                          expanded && "rotate-90",
-                        )}
-                      />
-                      <h3 className="text-sm font-semibold text-foreground-strong">
+      <Panel tone="default" flush className="overflow-hidden px-4 py-1">
+        <RecordList variant="timeline" aria-label="Steps">
+          {steps.map((step) => {
+            const expanded = open.has(step.key);
+            const started = step.phase !== "not_started";
+            return (
+              <RecordRow
+                key={step.key}
+                data-testid={`run-step-${step.key}`}
+                leading={
+                  <RecordDot
+                    state={DOT_STATE[step.phase]}
+                    label={STEP_PHASE_LABEL[step.phase]}
+                    spoken={false}
+                  />
+                }
+                primary={
+                  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    {started ? (
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        onClick={() => toggle(step.key)}
+                        className="inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                      >
+                        <ChevronRightIcon
+                          aria-hidden
+                          className={cn(
+                            "size-3.5 text-muted-foreground transition-transform duration-150",
+                            expanded && "rotate-90",
+                          )}
+                        />
+                        <h3 className="text-sm font-semibold text-foreground-strong">
+                          {step.label}
+                        </h3>
+                      </button>
+                    ) : (
+                      <h3 className="text-sm font-medium text-muted-foreground">
                         {step.label}
                       </h3>
-                    </button>
-                  ) : (
-                    <h3 className="text-sm font-medium text-muted-foreground">
-                      {step.label}
-                    </h3>
-                  )}
-                  <span
-                    className={cn(
-                      "text-xs text-muted-foreground",
-                      step.phase === "running" && "font-medium text-info",
-                      step.phase === "failed" && "font-medium text-destructive",
                     )}
-                  >
-                    <InspectableValue value={step.phase}>
-                      {STEP_PHASE_LABEL[step.phase]}
-                    </InspectableValue>
+                    <Badge
+                      variant={PHASE_BADGE_VARIANT[step.phase]}
+                      size="sm"
+                      radius="full"
+                      className="px-2"
+                    >
+                      <InspectableValue value={step.phase}>
+                        {STEP_PHASE_LABEL[step.phase]}
+                      </InspectableValue>
+                    </Badge>
+                    <span className="inline-flex h-4.5 items-center rounded-full bg-well px-2 text-2xs text-muted-foreground">
+                      <InspectableValue value={step.mode}>
+                        {INPUT_MODE_LABEL[step.mode]}
+                      </InspectableValue>
+                    </span>
                   </span>
-                  <span className="inline-flex h-4.5 items-center rounded-md border border-border px-1.5 text-2xs text-muted-foreground">
-                    <InspectableValue value={step.mode}>
-                      {INPUT_MODE_LABEL[step.mode]}
-                    </InspectableValue>
-                  </span>
-                </span>
-              }
-              trailing={
-                step.startedAt ? (
-                  <span className="font-mono">
-                    {clock(step.startedAt)}
-                    {step.durationMs !== null
-                      ? ` · ${formatDuration(step.durationMs)}`
-                      : ""}
-                  </span>
-                ) : null
-              }
-              clip={false}
-              stacked
-              secondary={
-                <>
-                  {step.purpose ? (
-                    <StepPurpose purpose={step.purpose} scope={step.scope} />
-                  ) : null}
-                  {expanded ? null : <StepSummary step={step} />}
-                </>
-              }
-              detail={
-                expanded ? (
-                  <StepBody
-                    step={step}
-                    breakdown={breakdownOf?.(step)}
-                    links={linksOf?.(step)}
-                  />
-                ) : null
-              }
-            />
-          );
-        })}
-      </RecordList>
+                }
+                trailing={
+                  step.startedAt ? (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {clock(step.startedAt)}
+                      {step.durationMs !== null
+                        ? ` · ${formatDuration(step.durationMs)}`
+                        : ""}
+                    </span>
+                  ) : null
+                }
+                clip={false}
+                stacked
+                secondary={
+                  <>
+                    {step.purpose ? (
+                      <StepPurpose purpose={step.purpose} scope={step.scope} />
+                    ) : null}
+                    {expanded ? null : <StepSummary step={step} />}
+                  </>
+                }
+                detail={
+                  expanded ? (
+                    <StepBody
+                      step={step}
+                      breakdown={breakdownOf?.(step)}
+                      links={linksOf?.(step)}
+                    />
+                  ) : null
+                }
+              />
+            );
+          })}
+        </RecordList>
+      </Panel>
     </div>
   );
 }
