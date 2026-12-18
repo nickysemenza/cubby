@@ -3,40 +3,46 @@ import { Visualization } from "~/ui/data-ink/visualization";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Grid } from "~/ui/surfaces/grid";
 import { Section } from "~/ui/surfaces/section";
+import { Stack } from "~/ui/surfaces/stack";
+
+import { StockCohorts } from "./stock-cohorts";
 
 /**
- * What the household holds, as two donuts: products per category and owned
- * items per location. Each top branch takes its own hue, and a legend names
- * every hue with its count.
+ * What the household holds: a stock summary by month added, then two donuts
+ * (products per category and owned items per location). Each top branch
+ * takes its own hue, and a legend names every hue with its count.
  */
 export function InventoryInsights() {
   return (
-    <Grid cols="pair" gap="md">
-      <Section
-        headingAs="h2"
-        className="rounded-sheet border border-border bg-sheet px-3 pt-3"
-        title="Products by category"
-        caption="Includes products in subcategories."
-      >
-        {/* The category tree reads entity metadata; its own boundary keeps
-            that read from holding back the page's headings. */}
-        <QuerySection
-          title="product categories"
-          fallback={
-            <Visualization state={{ status: "loading" }} height={240} />
-          }
+    <Stack gap="md">
+      <StockCohorts />
+      <Grid cols="pair" gap="md">
+        <Section
+          headingAs="h2"
+          className="rounded-sheet border border-border bg-sheet px-3 pt-3"
+          title="Products by category"
+          caption="Includes products in subcategories."
         >
-          <HierarchySunburst entity="productCategory" />
-        </QuerySection>
-      </Section>
-      <Section
-        headingAs="h2"
-        className="rounded-sheet border border-border bg-sheet px-3 pt-3"
-        title="Inventory by location"
-        caption="Includes items stored in nested locations."
-      >
-        <HierarchySunburst entity="location" />
-      </Section>
-    </Grid>
+          {/* The category tree reads entity metadata; its own boundary keeps
+            that read from holding back the page's headings. */}
+          <QuerySection
+            title="product categories"
+            fallback={
+              <Visualization state={{ status: "loading" }} height={240} />
+            }
+          >
+            <HierarchySunburst entity="productCategory" />
+          </QuerySection>
+        </Section>
+        <Section
+          headingAs="h2"
+          className="rounded-sheet border border-border bg-sheet px-3 pt-3"
+          title="Inventory by location"
+          caption="Includes items stored in nested locations."
+        >
+          <HierarchySunburst entity="location" />
+        </Section>
+      </Grid>
+    </Stack>
   );
 }
