@@ -20,6 +20,7 @@ import {
   browserInterventionDecisionInput,
   browserUndoDecisionInput,
   isNonFinancialRepairAction,
+  productRepairKind,
   purchaseRepairRunInput,
   startPurchaseRepairInput,
   type AccountReconciliationRequest,
@@ -533,8 +534,8 @@ async function resolveVendorAccountFocusTargets(
 
 function productResearchKind(includedOnly?: boolean) {
   return includedOnly
-    ? ("included_product_research" as const)
-    : ("public_product_research" as const);
+    ? productRepairKind.enum.included_product_research
+    : productRepairKind.enum.public_product_research;
 }
 
 function validateResearch(

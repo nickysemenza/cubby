@@ -1,4 +1,7 @@
-import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
+import {
+  productRepairKind,
+  purchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
@@ -124,7 +127,7 @@ export async function assertCoordinatorPaidSend(db: Database, runId: RunId) {
     const scope = purchaseRepairRunInput.safeParse(owner.input).data;
     if (!scope) throw new Error("Cannot verify funding for this repair Run.");
     if (
-      scope.kind === "included_product_research" ||
+      scope.kind === productRepairKind.enum.included_product_research ||
       ("includedOnly" in scope && scope.includedOnly)
     )
       throw new Error("This Run only allows included credits and plan usage.");

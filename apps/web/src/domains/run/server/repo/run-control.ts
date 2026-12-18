@@ -1,4 +1,7 @@
-import { purchaseRepairRunInput } from "@cubby/schemas/browser-repair";
+import {
+  productRepairKind,
+  purchaseRepairRunInput,
+} from "@cubby/schemas/browser-repair";
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
@@ -481,9 +484,19 @@ export async function resumeAuthorizedRuns(
   });
 }
 
-/** Resume only funding-paused imports; manual and authorization pauses stay stopped. */
+const includedOnlyPurchaseRepairRun = sql`
+  ${runTable.purpose} = ${runPurpose.enum.purchase_repair}
+  AND (
+    ${runTable.input}->>'kind' = ${productRepairKind.enum.included_product_research}
+    OR ${runTable.input}->'includedOnly' = 'true'::jsonb
+  )
+`;
 
-const fundingStoppedImports = (now: Date) =>
+/** Manual and authorization pauses stay stopped. */
+const fundingStoppedImports = (
+  now: Date,
+  options?: { includedAvailable?: boolean },
+) =>
   and(
     inArray(runTable.status, ["paused_auth", "needs_review"]),
     eq(runTable.failureCode, "execution_limit"),
@@ -491,6 +504,9 @@ const fundingStoppedImports = (now: Date) =>
     lt(runTable.updatedAt, now),
     notDeleted(runTable),
     isNull(runTable.retiredAt),
+    options?.includedAvailable === false
+      ? sql`(${includedOnlyPurchaseRepairRun}) IS NOT TRUE`
+      : undefined,
     // The work moved even if the successor was deleted.
     not(
       related(
@@ -512,6 +528,7 @@ export async function countFundingStoppedImports(db: Database, now: Date) {
 export async function redispatchFundingPausedImports(
   db: Database,
   now = new Date(),
+  options?: { includedAvailable?: boolean },
 ) {
   return withTransaction(db, async (tx) => {
     const resumed = await tx
@@ -526,7 +543,7 @@ export async function redispatchFundingPausedImports(
         progress: sql`CASE WHEN ${runTable.progress} IS NOT NULL THEN ${runTable.progress} - 'fundingWaitUntil' ELSE NULL END`,
         updatedAt: now,
       })
-      .where(fundingStoppedImports(now))
+      .where(fundingStoppedImports(now, options))
       .returning({
         id: runTable.id,
         purpose: runTable.purpose,

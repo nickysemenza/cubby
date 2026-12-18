@@ -547,6 +547,12 @@ export type AccountReconciliationRequest = z.infer<
   typeof accountReconciliationRequest
 >;
 
+export const productRepairKind = z.enum([
+  "purchase_repair",
+  "public_product_research",
+  "included_product_research",
+]);
+
 export const purchaseRepairRunInput = z.union([
   z.object({
     kind: z.literal("purchase_repair"),
@@ -578,11 +584,7 @@ export const purchaseRepairRunInput = z.union([
   }),
   z
     .object({
-      kind: z.enum([
-        "purchase_repair",
-        "public_product_research",
-        "included_product_research",
-      ]),
+      kind: productRepairKind,
       targetKind: z.literal("product"),
       mode: purchaseRepairMode,
       productId: z.uuid(),
