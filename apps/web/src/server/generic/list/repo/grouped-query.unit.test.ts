@@ -8,7 +8,7 @@ import { product } from "~/server/db/schema";
 
 import { compileEvidenceMetrics } from "./evidence-metrics";
 import { groupSql, ListContext } from "./field-compiler";
-import { readGroupedQuery } from "./grouped-query";
+import { readGroupedQuery, resolveRequestedMargins } from "./grouped-query";
 
 function createSqlCaptureDb(payload: unknown): {
   db: Database;
@@ -16,12 +16,18 @@ function createSqlCaptureDb(payload: unknown): {
 } {
   const queries: Array<{ text: string; values: unknown[] }> = [];
   const fakePool = {
-    query: async (config: {
-      text: string;
-      values?: unknown[];
-      rowMode?: string;
-    }) => {
-      queries.push({ text: config.text, values: config.values ?? [] });
+    query: async (
+      config: {
+        text: string;
+        values?: unknown[];
+        rowMode?: string;
+      },
+      params?: unknown[],
+    ) => {
+      queries.push({
+        text: config.text,
+        values: params ?? config.values ?? [],
+      });
       if (config.rowMode === "array") {
         return { rows: [[payload]], rowCount: 1 };
       }
@@ -216,5 +222,163 @@ describe("readGroupedQuery & compileEvidenceMetrics SQL plans", () => {
     expect(statement).toContain("FROM page GROUP BY id");
     expect(statement).toContain("FROM summaries sibling");
     expect(statement).toContain("SELECT DISTINCT id, ARRAY[");
+  });
+
+  it("supports four-key queries (3 categorical + independent time) with keyed requested margins", async () => {
+    const { db, queries } = createSqlCaptureDb(emptyPayload);
+    const g1 = groupSql(
+      "product",
+      { key: "stockTracked" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const g2 = groupSql(
+      "product",
+      { key: "acquisitionOrigin" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const g3 = groupSql(
+      "product",
+      { key: "tags" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const gTime = groupSql(
+      "product",
+      { key: "createdAt", bucket: "month" },
+      {},
+      product,
+      ListContext.empty,
+    );
+
+    await readGroupedQuery({
+      db,
+      source: product,
+      id: sql`${product.id}`,
+      code: sql`${product.shortcode}`,
+      where: sql`${product.deletedAt} IS NULL`,
+      groups: [g1, g2, g3, gTime],
+      margins: [
+        ["createdAt"],
+        ["stockTracked", "createdAt"],
+        ["stockTracked", "acquisitionOrigin", "createdAt"],
+      ],
+      metrics: [],
+      order: [sql`${product.id} asc`],
+      limit: 0,
+      offset: 0,
+    });
+
+    expect(queries).toHaveLength(1);
+    const { text, values } = queries[0]!;
+    expect(text).toContain("prefixes AS (");
+    expect(text).toContain("path[1:4]");
+    expect(text).toContain("margins AS (");
+    expect(text).toContain("'dimensionKeys', m.dimension_keys");
+    expect(values).toEqual(
+      expect.arrayContaining([
+        JSON.stringify([3]),
+        JSON.stringify(["createdAt"]),
+        JSON.stringify([0, 3]),
+        JSON.stringify(["stockTracked", "createdAt"]),
+        JSON.stringify([0, 1, 3]),
+        JSON.stringify(["stockTracked", "acquisitionOrigin", "createdAt"]),
+      ]),
+    );
+    // Deduplicates multi-valued tags across margins and prefixes.
+    expect(text).toContain("margin_roots");
+  });
+
+  it("computes only explicitly requested margins and skips margins CTE when empty", async () => {
+    const { db, queries } = createSqlCaptureDb(emptyPayload);
+    const g1 = groupSql(
+      "product",
+      { key: "stockTracked" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const g2 = groupSql(
+      "product",
+      { key: "acquisitionOrigin" },
+      {},
+      product,
+      ListContext.empty,
+    );
+
+    await readGroupedQuery({
+      db,
+      source: product,
+      id: sql`${product.id}`,
+      code: sql`${product.shortcode}`,
+      where: sql`${product.deletedAt} IS NULL`,
+      groups: [g1, g2],
+      margins: [],
+      metrics: [],
+      order: [sql`${product.id} asc`],
+      limit: 0,
+      offset: 0,
+    });
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.text).not.toContain("margins AS (");
+  });
+
+  it("resolves keyed margins across permuted dimensions and rejects invalid specs", () => {
+    const g1 = groupSql(
+      "product",
+      { key: "stockTracked" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const g2 = groupSql(
+      "product",
+      { key: "acquisitionOrigin" },
+      {},
+      product,
+      ListContext.empty,
+    );
+    const gTime = groupSql(
+      "product",
+      { key: "createdAt", bucket: "month" },
+      {},
+      product,
+      ListContext.empty,
+    );
+
+    expect(
+      resolveRequestedMargins(
+        [gTime, g2, g1],
+        [
+          ["createdAt"],
+          ["acquisitionOrigin", "createdAt"],
+          ["acquisitionOrigin", "createdAt"],
+        ],
+      ),
+    ).toEqual([
+      { dimensions: [0], dimensionKeys: ["createdAt"] },
+      { dimensions: [1, 0], dimensionKeys: ["acquisitionOrigin", "createdAt"] },
+    ]);
+
+    expect(() => resolveRequestedMargins([g1, g2], [["missingKey"]])).toThrow(
+      /Unknown grouped query margin dimension/,
+    );
+    expect(() =>
+      resolveRequestedMargins([g1, g2], [["stockTracked", "stockTracked"]]),
+    ).toThrow(/between 1 and 1/);
+    expect(() =>
+      resolveRequestedMargins(
+        [g1, g2, gTime],
+        [["stockTracked", "stockTracked"]],
+      ),
+    ).toThrow(/Duplicate dimension/);
+    expect(() =>
+      resolveRequestedMargins([g1, g2, gTime, g1, g2], undefined),
+    ).toThrow(/at most 4 dimensions/);
   });
 });

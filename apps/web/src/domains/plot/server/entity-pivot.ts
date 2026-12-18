@@ -1,0 +1,658 @@
+import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import type {
+  PlotDrillTarget,
+  PlotGranularity,
+  PlotGroupBy,
+  PlotSeriesOut,
+} from "@cubby/schemas/plot";
+
+import type {
+  GroupedQueryMarginSpec,
+  GroupedQueryResult,
+} from "~/server/generic/list/repo/grouped-query";
+
+import { OTHER_BUCKET, ROLLUP_BUCKET } from "./fold";
+import { bucketKeyForDate, pairCompareValues, type TimeSpine } from "./spine";
+import { plotSeries, type PlotSourceContext } from "./types";
+
+export const DEFAULT_ENTITY_PIVOT_TOP_N = 7;
+export const MAX_ENTITY_PIVOT_SERIES = 200;
+export const MAX_ENTITY_PIVOT_CELLS = 10_000;
+export const MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS = 50;
+
+export interface EntityPivotDimension {
+  readonly groupBy: PlotGroupBy;
+  readonly field: string;
+  readonly filterId: string;
+}
+
+export interface EntityPivotPathDrillSegment {
+  readonly dimension: EntityPivotDimension;
+  readonly key: string;
+  /** Exact current-window keys folded into `Other` at this level. */
+  readonly otherKeys?: readonly string[];
+}
+
+export type EntityPivotDrillBuilder = (
+  segments: readonly EntityPivotPathDrillSegment[],
+  nextDimension: EntityPivotDimension | undefined,
+) => PlotDrillTarget | null;
+
+export interface EntityPivotRawNode {
+  readonly prefixKeys: readonly string[];
+  readonly key: string;
+  readonly label: string;
+  readonly total: number;
+  readonly values: number[];
+  readonly overlapping: boolean;
+}
+
+export interface EntityPivotPeriodSnapshot {
+  readonly total: number;
+  readonly bucketTotals: number[];
+  readonly nodes: ReadonlyMap<string, EntityPivotRawNode>;
+  readonly childrenByParent: ReadonlyMap<string, readonly string[]>;
+}
+
+export interface EntityPivotBounds {
+  readonly maxSeries?: number;
+  readonly maxCells?: number;
+  readonly maxDrillOtherKeys?: number;
+}
+
+const ROOT_PARENT_KEY = "[]";
+
+function prefixId(keys: readonly string[]): string {
+  return JSON.stringify(keys);
+}
+
+function zeros(length: number): number[] {
+  return Array<number>(length).fill(0);
+}
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Compute the exact non-prefix margins needed for a categorical + independent
+ * time grouped query: `[time]` for the rollup and `[...prefix, time]` for
+ * every non-leaf categorical prefix.
+ */
+export function requestedEntityPivotMargins(
+  dimensions: readonly EntityPivotDimension[],
+  dateField: string,
+): GroupedQueryMarginSpec[] {
+  if (dimensions.length === 0) return [];
+  const margins: GroupedQueryMarginSpec[] = [[dateField]];
+  for (let depth = 1; depth < dimensions.length; depth++) {
+    margins.push([
+      ...dimensions.slice(0, depth).map(({ field }) => field),
+      dateField,
+    ]);
+  }
+  return margins;
+}
+
+/**
+ * Index a single period's `readGroupedQuery` result into server-computed
+ * prefix totals and time-bucketed values using explicit dimension keys.
+ */
+export function indexGroupedQueryPeriod(input: {
+  result: GroupedQueryResult;
+  spine: TimeSpine;
+  granularity: PlotGranularity;
+  dimensions: readonly EntityPivotDimension[];
+  dateField: string;
+  /** Dimension keys in the exact order passed to `readGroupedQuery`. */
+  queryDimensionKeys: readonly string[];
+}): EntityPivotPeriodSnapshot {
+  const {
+    result,
+    spine,
+    granularity,
+    dimensions,
+    dateField,
+    queryDimensionKeys,
+  } = input;
+  const bucketCount = spine.buckets.length;
+  const bucketTotals = zeros(bucketCount);
+  const indexForDay = (day: string) =>
+    spine.indexByKey.get(bucketKeyForDate(day, granularity));
+
+  const categoricalFields = dimensions.map(({ field }) => field);
+  const depth = dimensions.length;
+
+  if (depth === 0) {
+    for (const row of result.groups) {
+      const [day] = row.path;
+      if (!day) continue;
+      const index = indexForDay(day);
+      if (index !== undefined) bucketTotals[index] = row.count;
+    }
+    return {
+      total: result.count,
+      bucketTotals,
+      nodes: new Map(),
+      childrenByParent: new Map(),
+    };
+  }
+
+  const nodes = new Map<string, EntityPivotRawNode>();
+  const childrenByParent = new Map<string, string[]>();
+  const timePosition = queryDimensionKeys.indexOf(dateField);
+  const timeIsLast = timePosition === queryDimensionKeys.length - 1;
+
+  // 1. Index every categorical prefix summary (depths 1..D) from `result.groups`.
+  for (const summary of result.groups) {
+    if (timeIsLast && summary.path.length <= depth) {
+      const id = prefixId(summary.path);
+      const parentKey = prefixId(summary.path.slice(0, -1));
+      const key = summary.path.at(-1)!;
+      if (!nodes.has(id)) {
+        nodes.set(id, {
+          prefixKeys: summary.path,
+          key,
+          label: summary.label,
+          total: summary.count,
+          values: zeros(bucketCount),
+          overlapping: summary.overlapping,
+        });
+        let children = childrenByParent.get(parentKey);
+        if (!children) {
+          children = [];
+          childrenByParent.set(parentKey, children);
+        }
+        children.push(id);
+      }
+    }
+  }
+
+  // 2. Populate leaf bucket values from full-depth `result.groups` (depth D + 1).
+  for (const summary of result.groups) {
+    if (summary.path.length !== queryDimensionKeys.length) continue;
+    if (timePosition === -1) continue;
+    const day = summary.path[timePosition];
+    if (!day) continue;
+    const bucketIndex = indexForDay(day);
+    if (bucketIndex === undefined) continue;
+    const catPath = summary.path.filter((_, index) => index !== timePosition);
+    const node = nodes.get(prefixId(catPath));
+    if (node) node.values[bucketIndex] = summary.count;
+  }
+
+  // 3. Populate root bucketTotals and non-leaf prefix bucket values from keyed margins.
+  for (const margin of result.margins) {
+    const keys =
+      margin.dimensionKeys ??
+      margin.dimensions.map((index) => queryDimensionKeys[index] ?? "");
+    const marginTimePos = keys.indexOf(dateField);
+    if (marginTimePos === -1) continue;
+    const day = margin.path[marginTimePos];
+    if (!day) continue;
+    const bucketIndex = indexForDay(day);
+    if (bucketIndex === undefined) continue;
+
+    if (keys.length === 1) {
+      bucketTotals[bucketIndex] = margin.count;
+      continue;
+    }
+
+    const catKeys = keys.filter((_, index) => index !== marginTimePos);
+    const catPath = margin.path.filter((_, index) => index !== marginTimePos);
+    if (!arraysEqual(catKeys, categoricalFields.slice(0, catKeys.length))) {
+      continue;
+    }
+    const node = nodes.get(prefixId(catPath));
+    if (node) node.values[bucketIndex] = margin.count;
+  }
+
+  return {
+    total: result.count,
+    bucketTotals,
+    nodes,
+    childrenByParent,
+  };
+}
+
+interface ParentFrame {
+  readonly parentKey: string;
+  readonly pathSegments: readonly NonNullable<PlotSeriesOut["path"]>[number][];
+  readonly drillSegments: readonly EntityPivotPathDrillSegment[];
+  readonly currentValues: readonly number[];
+  readonly currentTotal: number;
+  readonly previousValues: readonly number[] | null;
+  readonly previousTotal: number | null;
+  readonly parentOverlapping: boolean;
+}
+
+interface CandidateRow {
+  readonly key: string;
+  readonly label: string;
+  readonly role: "named" | "other" | "unresolved";
+  readonly values: number[];
+  readonly total: number;
+  readonly count: number | null;
+  readonly previousValues: number[] | null;
+  readonly previousTotal: number | null;
+  readonly overlapping: boolean;
+  readonly otherKeys?: readonly string[];
+  readonly prefixKey?: string;
+}
+
+function buildOtherCandidate(input: {
+  parent: ParentFrame;
+  keptNamed: readonly EntityPivotRawNode[];
+  foldedCurrentNamed: readonly EntityPivotRawNode[];
+  priorFoldedNodes: readonly EntityPivotRawNode[];
+  currentUnresolved: EntityPivotRawNode | undefined;
+  previousUnresolved: EntityPivotRawNode | undefined;
+  previousByKey: ReadonlyMap<string, EntityPivotRawNode>;
+  hasPrevious: boolean;
+  bucketCount: number;
+  priorBucketCount: number;
+  siblingsOverlapping: boolean;
+}): CandidateRow | null {
+  const {
+    parent,
+    keptNamed,
+    foldedCurrentNamed,
+    priorFoldedNodes,
+    currentUnresolved,
+    previousUnresolved,
+    previousByKey,
+    hasPrevious,
+    bucketCount,
+    priorBucketCount,
+    siblingsOverlapping,
+  } = input;
+
+  const otherValues = zeros(bucketCount);
+  const priorOtherValues: number[] | null = hasPrevious
+    ? zeros(priorBucketCount)
+    : null;
+  let otherTotal = 0;
+  let otherCount: number | null;
+  let priorOtherTotal: number | null = hasPrevious ? 0 : null;
+
+  if (!siblingsOverlapping) {
+    let keptTotal = currentUnresolved?.total ?? 0;
+    for (const node of keptNamed) keptTotal += node.total;
+    otherTotal = Math.max(0, parent.currentTotal - keptTotal);
+    otherCount = otherTotal;
+    for (let i = 0; i < bucketCount; i++) {
+      let keptBucket = currentUnresolved?.values[i] ?? 0;
+      for (const node of keptNamed) keptBucket += node.values[i] ?? 0;
+      otherValues[i] = Math.max(0, (parent.currentValues[i] ?? 0) - keptBucket);
+    }
+    if (hasPrevious && parent.previousValues !== null) {
+      let priorKeptTotal = previousUnresolved?.total ?? 0;
+      for (const node of keptNamed) {
+        priorKeptTotal += previousByKey.get(node.key)?.total ?? 0;
+      }
+      priorOtherTotal = Math.max(
+        0,
+        (parent.previousTotal ?? 0) - priorKeptTotal,
+      );
+      for (let i = 0; i < priorBucketCount; i++) {
+        let priorKeptBucket = previousUnresolved?.values[i] ?? 0;
+        for (const node of keptNamed) {
+          priorKeptBucket += previousByKey.get(node.key)?.values[i] ?? 0;
+        }
+        priorOtherValues![i] = Math.max(
+          0,
+          (parent.previousValues[i] ?? 0) - priorKeptBucket,
+        );
+      }
+    }
+  } else {
+    for (const node of foldedCurrentNamed) {
+      otherTotal += node.total;
+      for (let i = 0; i < bucketCount; i++) {
+        otherValues[i] = (otherValues[i] ?? 0) + (node.values[i] ?? 0);
+      }
+    }
+    otherCount = null;
+    if (hasPrevious) {
+      let sumPrior = 0;
+      for (const node of priorFoldedNodes) {
+        sumPrior += node.total;
+        for (let i = 0; i < priorBucketCount; i++) {
+          priorOtherValues![i] =
+            (priorOtherValues![i] ?? 0) + (node.values[i] ?? 0);
+        }
+      }
+      priorOtherTotal = sumPrior;
+    }
+  }
+
+  const hasCurrentOther =
+    foldedCurrentNamed.length > 0 ||
+    otherTotal > 0 ||
+    otherValues.some((v) => v !== 0);
+  const hasPriorOther =
+    hasPrevious &&
+    (priorFoldedNodes.length > 0 ||
+      (priorOtherTotal ?? 0) > 0 ||
+      (priorOtherValues?.some((v) => v !== 0) ?? false));
+
+  if (!hasCurrentOther && !hasPriorOther) return null;
+
+  const otherLabel =
+    foldedCurrentNamed.length > 0
+      ? `Other (${foldedCurrentNamed.length})`
+      : hasCurrentOther
+        ? "Other"
+        : "Other (prior only)";
+
+  return {
+    key: OTHER_BUCKET,
+    label: otherLabel,
+    role: "other",
+    values: otherValues,
+    total: otherTotal,
+    count: otherCount,
+    previousValues: priorOtherValues,
+    previousTotal: priorOtherTotal,
+    overlapping: siblingsOverlapping,
+    otherKeys: foldedCurrentNamed.map((node) => node.key),
+  };
+}
+
+function collectParentCandidates(input: {
+  parent: ParentFrame;
+  depth: number;
+  topN: number;
+  seriesBudget: number;
+  current: EntityPivotPeriodSnapshot;
+  previous: EntityPivotPeriodSnapshot | null;
+  bucketCount: number;
+  priorBucketCount: number;
+}): { candidates: CandidateRow[]; truncatedAtRoot: boolean } {
+  const {
+    parent,
+    depth,
+    topN,
+    seriesBudget,
+    current,
+    previous,
+    bucketCount,
+    priorBucketCount,
+  } = input;
+
+  const currentByKey = new Map<string, EntityPivotRawNode>();
+  for (const id of current.childrenByParent.get(parent.parentKey) ?? []) {
+    const node = current.nodes.get(id);
+    if (node) currentByKey.set(node.key, node);
+  }
+  const previousByKey = new Map<string, EntityPivotRawNode>();
+  for (const id of previous?.childrenByParent.get(parent.parentKey) ?? []) {
+    const node = previous?.nodes.get(id);
+    if (node) previousByKey.set(node.key, node);
+  }
+
+  const siblingsOverlapping =
+    parent.parentOverlapping ||
+    [...currentByKey.values()].some((node) => node.overlapping) ||
+    [...previousByKey.values()].some((node) => node.overlapping);
+
+  const currentUnresolved = currentByKey.get(FILTER_NONE);
+  const previousUnresolved = previousByKey.get(FILTER_NONE);
+  const hasUnresolved = Boolean(currentUnresolved || previousUnresolved);
+
+  const currentNamed = [...currentByKey.values()]
+    .filter((node) => node.key !== FILTER_NONE && node.total > 0)
+    .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+
+  let effectiveTopN = topN;
+  let truncatedAtRoot = false;
+  if (depth === 0) {
+    const reservedSlots = (hasUnresolved ? 1 : 0) + 1;
+    const maxNamedAtRoot = Math.max(1, seriesBudget - reservedSlots);
+    if (
+      effectiveTopN > maxNamedAtRoot &&
+      currentNamed.length > maxNamedAtRoot
+    ) {
+      effectiveTopN = maxNamedAtRoot;
+      truncatedAtRoot = true;
+    }
+  }
+
+  const keptNamed = currentNamed.slice(0, effectiveTopN);
+  const foldedCurrentNamed = currentNamed.slice(effectiveTopN);
+  const keptKeySet = new Set<string>([
+    ...keptNamed.map((node) => node.key),
+    ...(hasUnresolved ? [FILTER_NONE] : []),
+  ]);
+  const priorFoldedNodes = previous
+    ? [...previousByKey.values()].filter((node) => !keptKeySet.has(node.key))
+    : [];
+
+  const candidates: CandidateRow[] = keptNamed.map((node) => {
+    const prior = previousByKey.get(node.key);
+    return {
+      key: node.key,
+      label: node.label,
+      role: "named",
+      values: [...node.values],
+      total: node.total,
+      count: node.total,
+      previousValues: previous
+        ? prior
+          ? [...prior.values]
+          : zeros(priorBucketCount)
+        : null,
+      previousTotal: previous ? (prior?.total ?? 0) : null,
+      overlapping: siblingsOverlapping,
+      prefixKey: prefixId(node.prefixKeys),
+    };
+  });
+
+  const other = buildOtherCandidate({
+    parent,
+    keptNamed,
+    foldedCurrentNamed,
+    priorFoldedNodes,
+    currentUnresolved,
+    previousUnresolved,
+    previousByKey,
+    hasPrevious: previous !== null,
+    bucketCount,
+    priorBucketCount,
+    siblingsOverlapping,
+  });
+  if (other) candidates.push(other);
+
+  if (hasUnresolved) {
+    const node = currentUnresolved ?? previousUnresolved!;
+    candidates.push({
+      key: FILTER_NONE,
+      label: node.label,
+      role: "unresolved",
+      values: currentUnresolved
+        ? [...currentUnresolved.values]
+        : zeros(bucketCount),
+      total: currentUnresolved?.total ?? 0,
+      count: currentUnresolved?.total ?? 0,
+      previousValues: previous
+        ? previousUnresolved
+          ? [...previousUnresolved.values]
+          : zeros(priorBucketCount)
+        : null,
+      previousTotal: previous ? (previousUnresolved?.total ?? 0) : null,
+      overlapping: siblingsOverlapping,
+      prefixKey: prefixId(node.prefixKeys),
+    });
+  }
+
+  return { candidates, truncatedAtRoot };
+}
+
+/**
+ * Fold current and optional prior period snapshots into ordered `PlotSeriesOut[]`
+ * with server-computed prefix subtotals, stable current-window membership,
+ * unknown/Other parity, precise drill targets, and safe series/cell bounds.
+ */
+export function foldEntityPivot(input: {
+  ctx: PlotSourceContext;
+  dimensions: readonly EntityPivotDimension[];
+  current: EntityPivotPeriodSnapshot;
+  previous: EntityPivotPeriodSnapshot | null;
+  buildDrill: EntityPivotDrillBuilder;
+  bounds?: EntityPivotBounds;
+}): { series: PlotSeriesOut[]; warnings: string[] } {
+  const { ctx, dimensions, current, previous, buildDrill, bounds } = input;
+  const bucketCount = ctx.spine.buckets.length;
+  const priorBucketCount = previous?.bucketTotals.length ?? 0;
+
+  const summary = plotSeries(ctx, {
+    values: current.bucketTotals,
+    compareValues: previous
+      ? pairCompareValues(previous.bucketTotals, bucketCount)
+      : null,
+    total: current.total,
+    compareTotal: previous ? previous.total : null,
+    count: current.total,
+    drill: buildDrill([], dimensions[0]),
+  });
+
+  if (dimensions.length === 0) {
+    return { series: [summary], warnings: [] };
+  }
+
+  const maxSeries = bounds?.maxSeries ?? MAX_ENTITY_PIVOT_SERIES;
+  const maxCells = bounds?.maxCells ?? MAX_ENTITY_PIVOT_CELLS;
+  const maxSeriesByCells = Math.max(
+    1,
+    Math.floor(maxCells / Math.max(1, bucketCount)),
+  );
+  const seriesBudget = Math.min(maxSeries, maxSeriesByCells);
+  const topN = ctx.request.topN ?? DEFAULT_ENTITY_PIVOT_TOP_N;
+  const multiDim = dimensions.length > 1;
+
+  const emitted: PlotSeriesOut[] = [];
+  let truncatedByBudget = false;
+
+  let currentParents: ParentFrame[] = [
+    {
+      parentKey: ROOT_PARENT_KEY,
+      pathSegments: [],
+      drillSegments: [],
+      currentValues: current.bucketTotals,
+      currentTotal: current.total,
+      previousValues: previous ? previous.bucketTotals : null,
+      previousTotal: previous ? previous.total : null,
+      parentOverlapping: false,
+    },
+  ];
+
+  for (let depth = 0; depth < dimensions.length; depth++) {
+    const dim = dimensions[depth]!;
+    const nextDim = dimensions[depth + 1];
+    const nextParents: ParentFrame[] = [];
+
+    for (const parent of currentParents) {
+      const { candidates, truncatedAtRoot } = collectParentCandidates({
+        parent,
+        depth,
+        topN,
+        seriesBudget,
+        current,
+        previous,
+        bucketCount,
+        priorBucketCount,
+      });
+      if (truncatedAtRoot) truncatedByBudget = true;
+
+      if (depth > 0 && emitted.length + candidates.length > seriesBudget) {
+        truncatedByBudget = true;
+        continue;
+      }
+
+      let namedRank = 0;
+      for (const row of candidates) {
+        const pathSegments: NonNullable<PlotSeriesOut["path"]> = [
+          ...parent.pathSegments,
+          { dimension: dim.groupBy, key: row.key, label: row.label },
+        ];
+        const drillSegments: EntityPivotPathDrillSegment[] = [
+          ...parent.drillSegments,
+          {
+            dimension: dim,
+            key: row.key,
+            otherKeys: row.otherKeys,
+          },
+        ];
+        const breakdownKey = multiDim
+          ? prefixId(pathSegments.map((segment) => segment.key))
+          : row.key;
+        const breakdownLabel = multiDim
+          ? pathSegments.map((segment) => segment.label).join(" · ")
+          : row.label;
+
+        emitted.push(
+          plotSeries(ctx, {
+            id: `${ctx.requestId}:${breakdownKey}`,
+            path: pathSegments,
+            role: row.role,
+            rank: row.role === "named" ? namedRank++ : 0,
+            label: breakdownLabel,
+            breakdownKey,
+            breakdownLabel,
+            additive: ctx.descriptor.additive && !row.overlapping,
+            values: row.values,
+            total: row.total,
+            count: row.count,
+            compareValues: row.previousValues
+              ? pairCompareValues(row.previousValues, bucketCount)
+              : null,
+            compareTotal: row.previousTotal,
+            drill: buildDrill(
+              drillSegments,
+              row.key === OTHER_BUCKET ? undefined : nextDim,
+            ),
+          }),
+        );
+
+        if (
+          depth < dimensions.length - 1 &&
+          row.key !== OTHER_BUCKET &&
+          row.prefixKey !== undefined
+        ) {
+          nextParents.push({
+            parentKey: row.prefixKey,
+            pathSegments,
+            drillSegments,
+            currentValues: row.values,
+            currentTotal: row.total,
+            previousValues: row.previousValues,
+            previousTotal: row.previousTotal,
+            parentOverlapping: row.overlapping,
+          });
+        }
+      }
+    }
+
+    currentParents = nextParents;
+  }
+
+  if (ctx.descriptor.additive) {
+    emitted.push({
+      ...summary,
+      id: `${ctx.requestId}:${ROLLUP_BUCKET}`,
+      role: "rollup",
+      rank: 0,
+      breakdownKey: ROLLUP_BUCKET,
+      breakdownLabel: "Total",
+    });
+  }
+
+  const warnings: string[] = [];
+  if (truncatedByBudget) {
+    warnings.push(
+      `Pivot output reached the ${seriesBudget}-series / ${maxCells}-cell budget; some deeper rows remain collapsed. Narrow the date range, use a coarser interval, or reduce dimensions to inspect more rows.`,
+    );
+  }
+
+  return { series: emitted, warnings };
+}

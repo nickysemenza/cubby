@@ -26,14 +26,45 @@ import { withListGroupBy } from "~/server/generic/list/repo/list";
 import { descriptorsFor } from "~/server/generic/list/repo/predicate-compiler";
 
 import {
-  foldSeries,
-  type BucketedFactGroup,
-  type BucketedFacts,
-} from "../fold";
-import { bucketKeyForDate, type TimeSpine } from "../spine";
-import { type PlotSourceContext, type PlotSourceResult } from "../types";
+  foldEntityPivot,
+  indexGroupedQueryPeriod,
+  MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS,
+  requestedEntityPivotMargins,
+  type EntityPivotDimension,
+  type EntityPivotDrillBuilder,
+} from "../entity-pivot";
+import { OTHER_BUCKET } from "../fold";
+import { type TimeSpine } from "../spine";
+import {
+  memoizePlotQuery,
+  type PlotSourceContext,
+  type PlotSourceResult,
+} from "../types";
 
 type Dimension = CompiledEntityAnalyticsMeasure["dimensions"][number];
+
+function resolveRequestedDimensions(
+  ctx: PlotSourceContext,
+  measure: CompiledEntityAnalyticsMeasure,
+  dimensionOverride?: Dimension,
+): EntityPivotDimension[] {
+  if (dimensionOverride) return [dimensionOverride];
+  const requested = ctx.request.dimensions?.length
+    ? ctx.request.dimensions
+    : ctx.request.groupBy
+      ? [ctx.request.groupBy]
+      : [];
+  const byGroupBy = new Map(measure.dimensions.map((d) => [d.groupBy, d]));
+  return requested.map((groupBy) => {
+    const resolved = byGroupBy.get(groupBy);
+    if (!resolved) {
+      throw new Error(
+        `Measure ${measure.id} does not support dimension ${groupBy}`,
+      );
+    }
+    return resolved;
+  });
+}
 
 async function prepareEntityCount(
   ctx: PlotSourceContext,
@@ -46,13 +77,14 @@ async function prepareEntityCount(
   const scaffold = await loadEntityScaffold(entity);
   const table = SHORTCODE_TABLE[entity];
   const { db, actorContext, usdaClient } = ctx.operationContext;
-  const dimension =
-    dimensionOverride ??
-    measure.dimensions.find(({ groupBy }) => groupBy === ctx.request.groupBy);
-  const descriptors = descriptorsFor(entity);
-  const date = descriptors.find(
-    ({ columnId }) => columnId === measure.dateFilterId,
+  const dimensions = resolveRequestedDimensions(
+    ctx,
+    measure,
+    dimensionOverride,
   );
+  const descriptors = descriptorsFor(entity);
+  const descriptorById = new Map(descriptors.map((d) => [d.columnId, d]));
+  const date = descriptorById.get(measure.dateFilterId);
   if (date?.wire.kind !== "range") {
     throw new Error(`Missing date range filter for ${measure.id}`);
   }
@@ -64,9 +96,7 @@ async function prepareEntityCount(
     value: string[] | boolean,
     drillValue = value,
   ) => {
-    const descriptor = descriptors.find(
-      ({ columnId }) => columnId === filterId,
-    );
+    const descriptor = descriptorById.get(filterId);
     if (descriptor?.wire.kind !== "param") {
       throw new Error(`Missing filter ${filterId} for ${measure.id}`);
     }
@@ -98,93 +128,137 @@ async function prepareEntityCount(
   // Carry the same population through rollup and drill readers.
   if (entity === "run" && ctx.request.filters?.purpose === undefined)
     addFilter("purpose", [...runPurpose.options]);
-  const dimensionDescriptor = descriptors.find(
-    ({ columnId }) => columnId === dimension?.filterId,
-  );
-  const dimensionSubtree = dimension
-    ? entitySubtreeToggle(entity)(dimension.filterId)
-    : undefined;
-  const drill = (groupKey?: string): PlotDrillTarget => ({
-    entity,
-    filters:
-      dimension && groupKey !== undefined
-        ? [
-            ...drillFilters.filter(
-              ({ id }) =>
-                id !== dimension.filterId && id !== dimensionSubtree?.key,
-            ),
-            {
-              id: dimension.filterId,
-              value:
-                dimensionDescriptor?.kind === "boolean"
-                  ? groupKey === "true"
-                  : [groupKey],
-            },
-            ...(dimensionSubtree
-              ? [{ id: dimensionSubtree.key, value: false }]
-              : []),
-          ]
-        : drillFilters,
-    supportsPivot: true,
-    pivotGroupBy: dimension?.field,
-    dateFilterId: date.columnId,
-  });
+
+  const subtreeToggle = entitySubtreeToggle(entity);
+  const buildDrill: EntityPivotDrillBuilder = (
+    segments,
+    nextDimension,
+  ): PlotDrillTarget | null => {
+    let combined = [...drillFilters];
+    for (const segment of segments) {
+      const dimDescriptor = descriptorById.get(segment.dimension.filterId);
+      const dimSubtree = subtreeToggle(segment.dimension.filterId);
+      combined = combined.filter(
+        ({ id }) => id !== segment.dimension.filterId && id !== dimSubtree?.key,
+      );
+
+      if (segment.key === OTHER_BUCKET) {
+        if (
+          !segment.otherKeys?.length ||
+          segment.otherKeys.length > MAX_ENTITY_PIVOT_DRILL_OTHER_KEYS ||
+          dimDescriptor?.kind === "boolean"
+        ) {
+          return null;
+        }
+        combined.push({
+          id: segment.dimension.filterId,
+          value: [...segment.otherKeys],
+        });
+      } else if (segment.key === FILTER_NONE) {
+        if (dimDescriptor?.kind === "boolean") return null;
+        combined.push({
+          id: segment.dimension.filterId,
+          value: [FILTER_NONE],
+        });
+      } else {
+        combined.push({
+          id: segment.dimension.filterId,
+          value:
+            dimDescriptor?.kind === "boolean"
+              ? segment.key === "true"
+              : [segment.key],
+        });
+      }
+
+      if (dimSubtree) {
+        combined.push({ id: dimSubtree.key, value: false });
+      }
+    }
+
+    return {
+      entity,
+      filters: combined,
+      supportsPivot: true,
+      pivotGroupBy: nextDimension?.field ?? segments.at(-1)?.dimension.field,
+      dateFilterId: date.columnId,
+    };
+  };
+
+  const queryGroupBy = [
+    ...dimensions.map(({ field }) => ({ key: field })),
+    { key: dateField, bucket: ctx.granularity },
+  ];
+  const queryDimensionKeys = queryGroupBy.map(({ key }) => key);
 
   async function readPeriod(spine: TimeSpine, keys?: readonly string[]) {
-    const request = withListGroupBy(
-      {
-        ...filters,
-        [from]: spine.effectiveDateFrom,
-        [to]: spine.effectiveDateTo,
-      },
-      [
-        ...(dimension ? [{ key: dimension.field }] : []),
-        { key: dateField, bucket: ctx.granularity },
-      ],
-    );
-    // The scaffold compiles declared filters, root soft deletes and group SQL
-    // through the same path as the entity list and pivot.
-    const coverageWindow =
-      keys && dimensionOverride?.field === "coverageVendorId"
-        ? await (
-            await loadEmailCoverageWindowHook()
-          )(db, keys, spine.effectiveDateFrom, spine.effectiveDateTo)
-        : undefined;
-    const listContext = (
-      await scaffold.context(
-        db,
+    const cacheKey = JSON.stringify([
+      "entity-measure",
+      entity,
+      measure.id,
+      ctx.granularity,
+      spine.effectiveDateFrom,
+      spine.effectiveDateTo,
+      queryDimensionKeys,
+      filters,
+      keys ?? null,
+    ]);
+    return memoizePlotQuery(ctx, cacheKey, async () => {
+      const request = withListGroupBy(
         {
-          filters: request,
-          // A count skips canonical record titles and derived grouping inputs.
-          readIntent: "page",
-          includeMetrics: false,
+          ...filters,
+          [from]: spine.effectiveDateFrom,
+          [to]: spine.effectiveDateTo,
         },
-        coverageWindow,
-        { projection: false },
-      )
-    ).withReader({ actor: actorContext, usdaClient });
-    const groups = scaffold.group(request, listContext);
-    const groupKey = groups[0]?.key;
-    return readGroupedQuery({
-      db,
-      source: table,
-      id: sql`${table.id}`,
-      code: sql`${table.shortcode}`,
-      where: and(
-        scaffold.where(request, { context: listContext }),
-        keys && groupKey
-          ? sql`${groupKey} = ANY(${textArrayParam(keys)})`
-          : undefined,
-      ),
-      groups,
-      metrics: [],
-      order: [sql`${table.id}`],
-      limit: 0,
-      offset: 0,
+        queryGroupBy,
+      );
+      // The scaffold compiles declared filters, root soft deletes and group SQL
+      // through the same path as the entity list and pivot.
+      const coverageWindow =
+        keys && dimensionOverride?.field === "coverageVendorId"
+          ? await (
+              await loadEmailCoverageWindowHook()
+            )(db, keys, spine.effectiveDateFrom, spine.effectiveDateTo)
+          : undefined;
+      const listContext = (
+        await scaffold.context(
+          db,
+          {
+            filters: request,
+            // A count skips canonical record titles and derived grouping inputs.
+            readIntent: "page",
+            includeMetrics: false,
+          },
+          coverageWindow,
+          { projection: false },
+        )
+      ).withReader({ actor: actorContext, usdaClient });
+      const groups = scaffold.group(request, listContext);
+      const groupKey = groups[0]?.key;
+      const margins = keys
+        ? []
+        : requestedEntityPivotMargins(dimensions, dateField);
+      return readGroupedQuery({
+        db,
+        source: table,
+        id: sql`${table.id}`,
+        code: sql`${table.shortcode}`,
+        where: and(
+          scaffold.where(request, { context: listContext }),
+          keys && groupKey
+            ? sql`${groupKey} = ANY(${textArrayParam(keys)})`
+            : undefined,
+        ),
+        groups,
+        margins,
+        metrics: [],
+        order: [sql`${table.id}`],
+        limit: 0,
+        offset: 0,
+      });
     });
   }
 
-  return { dimension, drill, readPeriod };
+  return { dimensions, queryDimensionKeys, buildDrill, readPeriod };
 }
 
 export async function runEntityPlotSource(
@@ -193,59 +267,30 @@ export async function runEntityPlotSource(
 ): Promise<PlotSourceResult> {
   if (!measure)
     throw new Error(`No list scaffold for plot measure ${ctx.request.metric}`);
-  const { dimension, drill, readPeriod } = await prepareEntityCount(
+  const { dimensions, queryDimensionKeys, buildDrill, readPeriod } =
+    await prepareEntityCount(ctx, measure);
+
+  const loadSnapshot = async (spine: TimeSpine) =>
+    indexGroupedQueryPeriod({
+      result: await readPeriod(spine),
+      spine,
+      granularity: ctx.granularity,
+      dimensions,
+      dateField: measure.dateField,
+      queryDimensionKeys,
+    });
+
+  const current = await loadSnapshot(ctx.spine);
+  const previous = ctx.compareSpine
+    ? await loadSnapshot(ctx.compareSpine)
+    : null;
+  return foldEntityPivot({
     ctx,
-    measure,
-  );
-
-  async function facts(spine: TimeSpine): Promise<BucketedFacts> {
-    const result = await readPeriod(spine);
-    const bucketTotals = Array<number>(spine.buckets.length).fill(0);
-    const groups = new Map<string, BucketedFactGroup>();
-    const indexForDay = (day: string) =>
-      spine.indexByKey.get(bucketKeyForDate(day, ctx.granularity));
-    for (const row of dimension ? result.margins : result.groups) {
-      const [day] = row.path;
-      if (!day) continue;
-      const index = indexForDay(day);
-      if (index !== undefined) bucketTotals[index] = row.count;
-    }
-    if (dimension) {
-      for (const { path, label, count } of result.groups) {
-        const [key, day] = path;
-        if (key === undefined || day !== undefined) continue;
-        groups.set(key, {
-          key,
-          label,
-          count,
-          values: Array<number>(spine.buckets.length).fill(0),
-          resolution: key === FILTER_NONE ? "unresolved" : undefined,
-          drill: drill(key),
-        });
-      }
-      for (const { path, count } of result.groups) {
-        const [key, day] = path;
-        if (key === undefined || day === undefined) continue;
-        const index = indexForDay(day);
-        const group = groups.get(key);
-        if (group && index !== undefined) group.values[index] = count;
-      }
-    }
-    return {
-      groups: [...groups.values()],
-      bucketTotals,
-      count: result.count,
-      total: result.count,
-      drill: drill(),
-    };
-  }
-
-  const current = await facts(ctx.spine);
-  const previous = ctx.compareSpine ? await facts(ctx.compareSpine) : null;
-  return {
-    series: foldSeries(ctx, current, { previous, emitRollup: true }),
-    warnings: [],
-  };
+    dimensions,
+    current,
+    previous,
+    buildDrill,
+  });
 }
 
 export async function readEntitySparklineBuckets(
