@@ -9,14 +9,8 @@ import {
   type PlotMetricId,
   type PlotSeriesOut,
 } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
-
-const syntheticReportSchema = z.object({
-  kind: z.enum(["shipping", "spending", "outings", "rankings"]),
-  tab: z.string().min(1).max(64).optional(),
-  selectedId: z.string().min(1).max(64).optional(),
-});
 
 import {
   EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
@@ -63,7 +57,7 @@ function syntheticSeriesOut(
     additive: true,
     countNoun: ["shipment", "shipments"],
     semanticTone: null,
-    breakdownKey: "VEN-2345",
+    breakdownKey: testShortcode("vendor", "carrier"),
     breakdownLabel: "Parcel Alpha",
     emoji: null,
     values: [4, 6, 5],
@@ -190,7 +184,7 @@ describe("explore-state: highlight-first & explicit report filters", () => {
       {
         series: syntheticSeriesOut({
           metric: "shipment.count",
-          breakdownKey: "VEN-2345",
+          breakdownKey: testShortcode("vendor", "carrier"),
           breakdownLabel: "Parcel Alpha",
         }),
         bucket: null,
@@ -203,7 +197,7 @@ describe("explore-state: highlight-first & explicit report filters", () => {
     const preview = previewHighlightAsFilter(highlight, panels, METRIC_BY_ID);
     expect(preview.filter).not.toBeNull();
     expect(preview.filter?.filterKey).toBe("carrier");
-    expect(preview.filter?.value).toBe("VEN-2345");
+    expect(preview.filter?.value).toBe(testShortcode("vendor", "carrier"));
     expect(preview.matchingPanelIds).toEqual(["p1", "p2"]);
     expect(preview.unaffectedPanelIds).toEqual(["p3"]);
   });
@@ -471,14 +465,19 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
         {
           seriesKey: "credits",
           metric: "expense.spending_credits",
-          filters: { spendingCategory: "SPC-2345", vendor: "VEN-2345" },
+          filters: {
+            spendingCategory: testShortcode("spendingCategory", "dining"),
+            vendor: testShortcode("vendor", "carrier"),
+          },
         },
         ["spendingCategory", "vendor"],
       ),
       {
         seriesKey: "gross",
         metric: "expense.spending_gross" as const,
-        filters: { spendingCategory: "SPC-2345" },
+        filters: {
+          spendingCategory: testShortcode("spendingCategory", "dining"),
+        },
       },
     ];
 
@@ -685,10 +684,11 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       view: "chart",
       overlays: [],
       report: {
-        kind: "shipping",
-        tab: "timing",
-        selectedId: "VEN-2345",
-      } as ExploreDeskState["report"],
+        id: "worth_it",
+        tier: "vip",
+        festivalsOnly: true,
+        includeHistoricalTicketFallback: false,
+      },
       repairs: [],
     };
 
@@ -701,7 +701,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       built.queryString,
       PLOT_PRESETS,
       PLOT_METRICS,
-      { reportSchema: syntheticReportSchema as never },
     );
     expect(reparsed.repairs).toEqual([]);
     expect(reparsed.panels[0]!.scaleMode).toBe("focus");
@@ -716,7 +715,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       exploreSearchSchema.parse({ report: "{bad-json" }),
       PLOT_PRESETS,
       PLOT_METRICS,
-      { reportSchema: syntheticReportSchema as never },
     );
     expect(malformedReport.report).toBeUndefined();
     expect(malformedReport.repairs.map((r) => r.code)).toContain(
@@ -729,7 +727,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       }),
       PLOT_PRESETS,
       PLOT_METRICS,
-      { reportSchema: syntheticReportSchema as never },
     );
     expect(invalidReport.report).toBeUndefined();
     expect(invalidReport.repairs.map((r) => r.code)).toContain(
@@ -898,14 +895,19 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
               {
                 seriesKey: "gross",
                 metric: "expense.spending_gross",
-                filters: { spendingCategory: "SPC-2345", vendor: "VEN-2345" },
+                filters: {
+                  spendingCategory: testShortcode("spendingCategory", "dining"),
+                  vendor: testShortcode("vendor", "carrier"),
+                },
               },
               ["spendingCategory", "vendor", "project"],
             ),
             {
               seriesKey: "credits",
               metric: "expense.spending_credits",
-              filters: { spendingCategory: "SPC-2345" },
+              filters: {
+                spendingCategory: testShortcode("spendingCategory", "dining"),
+              },
             },
           ],
           formulas: [complexFormula],
@@ -923,7 +925,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
               metric: "shipment.order_to_delivery_p50_days",
               groupBy: "carrier",
               topN: 8,
-              filters: { carrier: "VEN-2345" },
+              filters: { carrier: testShortcode("vendor", "carrier") },
             },
             {
               seriesKey: "p90",
@@ -965,11 +967,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       filters: longFilters,
       view: "pivot",
       overlays: ["calendar", "trips", "outings"],
-      report: {
-        kind: "spending",
-        tab: "drivers",
-        selectedId: "SPC-2345",
-      } as ExploreDeskState["report"],
+      report: { id: "entertainment_spending", spendingDateBasis: "purchase" },
       repairs: [],
     };
 
@@ -981,7 +979,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       built.queryString,
       PLOT_PRESETS,
       PLOT_METRICS,
-      { reportSchema: syntheticReportSchema as never },
     );
     expect(reparsed.repairs).toEqual([]);
     expect(reparsed.deskLayout).toBe("main-2");
@@ -1020,7 +1017,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
           series: [
             {
               ...panel.series[0]!,
-              filters: { carrier: "VEN-2345" },
+              filters: { carrier: testShortcode("vendor", "carrier") },
             },
           ],
         },
@@ -1050,7 +1047,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(reparsed.granularity).toBe("week");
     expect(reparsed.panels[0]!.starterId).toBe(shippingStarter.id);
     expect(reparsed.panels[0]!.series[0]!.filters).toEqual({
-      carrier: "VEN-2345",
+      carrier: testShortcode("vendor", "carrier"),
     });
 
     // Duplicate panel IDs and self-referential relationship axes are repaired cleanly

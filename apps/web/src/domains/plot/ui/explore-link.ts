@@ -138,8 +138,6 @@ export interface ParseExploreSearchOptions {
   healthAuthorized?: boolean;
   /** Optional allow-list of authorized overlay source keys. */
   allowedOverlays?: ReadonlySet<string>;
-  /** Optional schema override for `search.report`; defaults to `plotReportStateSchema`. */
-  reportSchema?: z.ZodType<PlotReportState>;
 }
 
 export interface SerializeExploreStateOptions {
@@ -817,16 +815,27 @@ function parseRelationshipParam(
 function parseReportParam(
   rawReport: string | undefined,
   repairs: ExploreRepairNotice[],
-  reportSchema: z.ZodType<PlotReportState> = plotReportStateSchema,
+  healthAuthorized?: boolean,
 ): ExploreDeskState["report"] {
   if (!rawReport) return undefined;
   try {
     const json: unknown = JSON.parse(rawReport);
-    const parsed = reportSchema.safeParse(json);
+    const parsed = plotReportStateSchema.safeParse(json);
     if (!parsed.success) {
       repairs.push({
         code: "invalid_report_state",
         message: "Ignored invalid report settings in link.",
+      });
+      return undefined;
+    }
+    if (
+      healthAuthorized === false &&
+      ["festival-activity", "sleep-after-concerts"].includes(parsed.data.id)
+    ) {
+      repairs.push({
+        code: "unauthorized_report",
+        message:
+          "Enable health access to compare outings with sleep or activity.",
       });
       return undefined;
     }
@@ -1462,7 +1471,7 @@ export function parseExploreSearch(
   const report = parseReportParam(
     search.report,
     repairs,
-    options?.reportSchema,
+    options?.healthAuthorized,
   );
 
   return {

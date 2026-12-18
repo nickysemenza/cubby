@@ -1,4 +1,7 @@
-import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
+import {
+  COACHING_ALGORITHM_VERSION,
+  type CoachingDailyStateOut,
+} from "@cubby/schemas/coaching";
 import { render, screen } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
@@ -23,6 +26,11 @@ function makeDay(
     Pick<CoachingDailyStateOut, "date">,
 ): CoachingDailyStateOut {
   return {
+    algorithmVersion: COACHING_ALGORITHM_VERSION,
+    intakeFiberG: null,
+    completenessSource: "inferred",
+    isHeld: false,
+    hasEstimates: false,
     scaleWeightKg: null,
     trendWeightKg: null,
     weightVelocityKgPerWeek: null,

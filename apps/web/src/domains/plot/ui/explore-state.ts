@@ -131,7 +131,6 @@ export const EXPLORE_AGGREGATION_LABELS: Record<PlotAggregation, string> = {
   max: "Max",
   p50: "Median",
   p90: "p90",
-  last: "Latest",
 };
 
 export const EXPLORE_DATE_BASIS_LABELS: Record<ExploreDateBasis, string> = {
