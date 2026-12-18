@@ -243,16 +243,17 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     ]);
   if (port === inspectorPort)
     throw new Error("Worker and inspector ports must differ");
-  if (port !== profile.port || inspectorPort !== profile.inspectorPort) {
-    const selectedEnvironment = {
-      ...process.env,
+  const selectedEnvironment = { ...process.env };
+  for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "R2_PUBLIC_URL"])
+    Reflect.deleteProperty(selectedEnvironment, key);
+  const profileForPorts = (port: number, inspectorPort: number) =>
+    resolveDevProfile(root, {
+      ...selectedEnvironment,
       PORT: String(port),
       CUBBY_DEV_INSPECTOR_PORT: String(inspectorPort),
-    };
-    for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "R2_PUBLIC_URL"])
-      Reflect.deleteProperty(selectedEnvironment, key);
-    profile = resolveDevProfile(root, selectedEnvironment);
-  }
+    });
+  if (port !== profile.port || inspectorPort !== profile.inspectorPort)
+    profile = profileForPorts(port, inspectorPort);
   mkdirSync(profile.stateDir, { recursive: true });
   const session: Session = {
     schemaVersion: 1,
@@ -490,11 +491,7 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       const inspectorPort = yield* Effect.promise(() =>
         freePort(Math.max(profile.inspectorPort + 1, port + 1), false),
       );
-      selectedEnvironment.PORT = String(port);
-      selectedEnvironment.CUBBY_DEV_INSPECTOR_PORT = String(inspectorPort);
-      profile = resolveDevProfile(root, {
-        ...selectedEnvironment,
-      });
+      profile = profileForPorts(port, inspectorPort);
       Object.assign(session, links(profile), {
         runtimePid: undefined,
         runtimeIdentity: undefined,

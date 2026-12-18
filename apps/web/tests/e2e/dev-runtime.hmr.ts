@@ -67,7 +67,11 @@ test("browser receives a Vite HMR update without navigation", async ({
   const module = (value: string) =>
     `export const marker=${JSON.stringify(value)};\nif(import.meta.hot){ import.meta.hot.accept(next=>{ window.__cubbyHmrProbe=next.marker; }); }\n`;
   try {
-    await page.goto("/");
+    // A first entity render used to reload workerd mid-request when Vite
+    // discovered the lazy attribute icons.
+    const response = await page.goto("/products");
+    expect(response?.status()).toBe(200);
+    await expect(page).toHaveURL(/\/products$/u);
     await writeFile(fixture, module("before"));
     expect(
       await page.evaluate(
