@@ -5,7 +5,7 @@ import { z } from "zod";
 import {
   RecipeDetailPage,
   RecipeNotFoundPage,
-} from "~/domains/recipe/ui/pages/recipe-detail-page";
+} from "#web/route-page/recipe/ui/pages/recipe-detail-page";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { DetailPagePending } from "~/entity/navigation/route-pending";

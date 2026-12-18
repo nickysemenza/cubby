@@ -1,8 +1,8 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
+import { ImagesPage } from "#web/route-page/image/ui/pages/images-page";
 import { imageListReadProjection } from "~/domains/image/ui/list-read";
-import { ImagesPage } from "~/domains/image/ui/pages/images-page";
 import { entityListLoader } from "~/entity/entity-list-ssr";
 import { listLoaderDeps } from "~/entity/entity-list/list-loader-deps";
 import { search as imageSearch } from "~/entity/generated/entity-search.image.gen";

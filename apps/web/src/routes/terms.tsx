@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { TermsPage } from "~/domains/legal/ui/pages/terms-page";
+import { TermsPage } from "#web/route-page/legal/ui/pages/terms-page";
 import { pageTitle } from "~/lib/page-title";
 
 // Public by design: Google's OAuth consent screen requires an unauthenticated

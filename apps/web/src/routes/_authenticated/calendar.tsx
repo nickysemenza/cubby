@@ -2,6 +2,7 @@ import { CALENDAR_SHARED_MEMBER } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar-kinds";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { CalendarPage } from "#web/route-page/calendar/ui/pages/calendar-page";
 import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
 import {
   DEFAULT_CALENDAR_PERIOD,
@@ -17,7 +18,6 @@ import {
   calendarSearchDefaults,
   calendarSearchSchema,
 } from "~/domains/calendar/ui/calendar-search";
-import { CalendarPage } from "~/domains/calendar/ui/pages/calendar-page";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { matchesMediaQuery } from "~/lib/hooks/use-media-query";
 import { householdLocalDate } from "~/lib/household-date";

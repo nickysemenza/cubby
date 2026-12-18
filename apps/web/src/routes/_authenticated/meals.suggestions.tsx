@@ -1,10 +1,10 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 
+import { MealsSuggestionsRoutePage } from "#web/route-page/meal/ui/pages/suggestions-page";
 import {
   mealSuggestionsSearchDefaults,
   mealSuggestionsSearchSchema,
 } from "~/domains/meal/ui/meal-search";
-import { MealsSuggestionsRoutePage } from "~/domains/meal/ui/pages/suggestions-page";
 import { makeableQueryOptions } from "~/domains/meal/ui/suggestions-page";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { pageTitle } from "~/lib/page-title";

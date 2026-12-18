@@ -2,7 +2,7 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { GraphPage } from "~/domains/graph/ui/pages/graph-page";
+import { GraphPage } from "#web/route-page/graph/ui/pages/graph-page";
 import { ensureEntityMetadata } from "~/entity/metadata";
 import { pageTitle } from "~/lib/page-title";
 

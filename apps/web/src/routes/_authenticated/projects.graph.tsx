@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { ProjectGraphPage } from "~/domains/project/ui/pages/project-graph-page";
+import { ProjectGraphPage } from "#web/route-page/project/ui/pages/project-graph-page";
 import { projectGraphSearchSchema } from "~/domains/project/ui/project-graph-search";
 import { pageTitle } from "~/lib/page-title";
 

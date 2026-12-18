@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { SchemaPage } from "~/domains/system/ui/pages/schema-page";
+import { SchemaPage } from "#web/route-page/system/ui/pages/schema-page";
 import { schemaSearchSchema } from "~/domains/system/ui/schema-search";
 import { pageTitle } from "~/lib/page-title";
 

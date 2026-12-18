@@ -2,7 +2,7 @@ import { plainDate } from "@cubby/schemas/base-entity";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { HouseholdContributionLedger } from "~/domains/finance/ui/household-contribution-ledger";
+import { HouseholdContributionLedger } from "#web/route-page/finance/ui/household-contribution-ledger";
 import { Page } from "~/entity/page/page";
 import { householdContribution } from "~/integrations/tanstack-query/generated/domains/householdContribution.gen";
 import { pageTitle } from "~/lib/page-title";
