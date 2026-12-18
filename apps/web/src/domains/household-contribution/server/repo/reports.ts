@@ -82,6 +82,7 @@ async function loadPartyDirectory(
 
 type ExpenseFact = {
   shortcode: string;
+  date: string | null;
   costCents: string | null;
   future: boolean;
 };
@@ -94,6 +95,7 @@ async function loadExpenseFacts(
   const result = await unwrapDb(db).execute<ExpenseFact>(sql`
     SELECT
       ${expense.shortcode} AS shortcode,
+      ${expense.date}::text AS date,
       ${scope.projectIds ? sql`derived_cost."costCents"::text` : sql`${expense.cost}::text`} AS "costCents",
       ${expense.future} AS future
     FROM ${expense}
@@ -121,7 +123,10 @@ async function loadExpenseFacts(
  * `unowned_account` keeps its targets, because there the specific expense (and
  * the account behind it) is worth opening.
  */
-function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
+function attributionGaps(
+  rows: ExpenseAllocationRow[],
+  dates: ReadonlyMap<string, string>,
+): Gap[] {
   const grouped = new Map<string, ExpenseAllocationRow[]>();
   for (const row of rows) {
     const key = `${row.expenseId}:${row.role}`;
@@ -138,6 +143,7 @@ function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
     const first = bucket[0];
     if (!first) continue;
     const target = parseShortcodeFor("expense", first.expenseShortcode);
+    const date = dates.get(first.expenseShortcode);
 
     // Scoped to the two bases that predate derivation, so the legacy
     // missing/partial distinction keeps meaning exactly what it did.
@@ -160,6 +166,7 @@ function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
               : "partial_funders",
         amount: money(nullCents),
         targetIds: [target],
+        date,
       });
     }
 
@@ -189,6 +196,7 @@ function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
         code: "funder_account_unowned",
         amount: money(sum(unowned.map((row) => row.cents))),
         targetIds: [target],
+        date,
       });
     }
   }
@@ -211,6 +219,15 @@ function attributionGaps(rows: ExpenseAllocationRow[]): Gap[] {
   return gaps;
 }
 
+const factDates = (facts: readonly ExpenseFact[]) =>
+  new Map(
+    facts.flatMap((row) => (row.date ? [[row.shortcode, row.date]] : [])),
+  );
+
+/** The cap keeps the newest gaps; aggregated statuses carry no date and lead. */
+const newestGapsFirst = (gaps: Gap[]) =>
+  gaps.toSorted((a, b) => (b.date ?? "9999").localeCompare(a.date ?? "9999"));
+
 type TransferRow = {
   shortcode: string;
   date: string;
@@ -229,7 +246,7 @@ async function loadTransfers(
   const result = await unwrapDb(db).execute<TransferRow>(sql`
     SELECT
       t.shortcode,
-      t.date,
+      t.date::text AS date,
       t."fromPartyId",
       t."toPartyId",
       t."amountMinor"::text AS cents,
@@ -331,6 +348,7 @@ export async function householdContributionLedger(
         code: "transfer_evidence_one_sided",
         amount: money(cents),
         targetIds: [parseShortcodeFor("ledgerTransfer", transfer.shortcode)],
+        date: transfer.date,
       });
     }
   }
@@ -385,12 +403,13 @@ export async function householdContributionLedger(
     .map((row) => ({
       code: "unpriced_expense",
       targetIds: [parseShortcodeFor("expense", row.shortcode)],
+      date: row.date ?? undefined,
     }));
-  const allGaps = [
-    ...attributionGaps(allocations),
+  const allGaps = newestGapsFirst([
+    ...attributionGaps(allocations, factDates(expenseFacts)),
     ...unpricedGaps,
     ...transferGaps,
-  ];
+  ]);
   const gapLimit = 200;
 
   return householdContributionLedgerOut.parse({
@@ -478,15 +497,16 @@ export async function projectContribution(
       directory.parties.get(sourceId)?.kind === "guest" ? [cents] : [],
     ),
   );
-  const gaps: Gap[] = [
-    ...attributionGaps(allocations),
+  const gaps: Gap[] = newestGapsFirst([
+    ...attributionGaps(allocations, factDates(facts)),
     ...facts
       .filter((row) => row.costCents === null)
       .map((row) => ({
         code: "unpriced_expense" as const,
         targetIds: [parseShortcodeFor("expense", row.shortcode)],
+        date: row.date ?? undefined,
       })),
-  ];
+  ]);
   // Same cap the household ledger applies. Without it a project page could
   // ship one entry per expense — 5,717 on the Household project alone.
   const gapLimit = 200;

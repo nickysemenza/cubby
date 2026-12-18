@@ -74,6 +74,8 @@ const householdContributionGapOut = z.object({
    */
   count: z.number().int().positive().optional(),
   targetIds: z.array(z.union([expenseShortcode, ledgerTransferShortcode])),
+  /** The target's Expense or Transfer date; absent on aggregated codes. */
+  date: plainDate.optional(),
 });
 export type HouseholdContributionGapOut = z.infer<
   typeof householdContributionGapOut

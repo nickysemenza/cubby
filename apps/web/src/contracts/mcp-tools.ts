@@ -417,6 +417,12 @@ export const MCP_ACTION_OVERRIDES = {
   "workQueue.causes": mcpActionOverride(workQueueContract.ops.causes, {
     page: { fullRows: true },
   }),
+  "workQueue.recordChecks": mcpActionOverride(
+    workQueueContract.ops.recordChecks,
+    {
+      telemetryEntity: (input) => parseShortcode(input.id)?.type,
+    },
+  ),
   "entity.graph": mcpActionOverride(entityGraphContract.ops.graph, {
     input: mcpEntityGraphInput,
     mapInput: ({ roots, ...rest }) => ({

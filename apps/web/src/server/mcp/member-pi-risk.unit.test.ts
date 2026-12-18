@@ -189,6 +189,30 @@ describe("member Pi risk", () => {
     expect(read("nutrition_read.nutrition", {}, true).reason).toBe(
       "untrusted_read",
     );
+    expect(
+      read("activity_read.record_checks", { id: "TSK-2ABC" }),
+    ).toMatchObject({
+      risk: "auto",
+      reason: "read",
+    });
+    expect(
+      read("activity_read.record_checks", { id: "TSK-2ABC" }, true),
+    ).toMatchObject({
+      risk: "never",
+      reason: "untrusted_read",
+    });
+    for (const id of [undefined, "TSK-9ZZZ"]) {
+      expect(read("activity_read.record_checks", { id })).toMatchObject({
+        risk: "never",
+        reason: "outside_session",
+      });
+    }
+    for (const name of ["activity_read.causes", "activity_read.new_query"]) {
+      expect(read(name, { id: "TSK-2ABC" })).toMatchObject({
+        risk: "never",
+        reason: "untrusted_read",
+      });
+    }
   });
 
   it("lists only fields each entity's update contract accepts as plain text", () => {

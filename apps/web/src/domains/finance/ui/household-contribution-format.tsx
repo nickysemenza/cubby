@@ -19,6 +19,8 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { ContributionGapRecords } from "./contribution-gap-records";
+
 const INFORMATIONAL_GAP_CODES = new Set<HouseholdContributionGapCode>([
   "beneficiary_assumed_household",
   "funder_not_yet_paid",
@@ -118,6 +120,37 @@ const EXPANDED_PAGE_SIZE = 20;
  * Shared by the household contribution ledger and project contribution panels.
  */
 export function ContributionGapsTable({
+  gaps,
+  since,
+  asOf,
+}: {
+  gaps: HouseholdContributionGapOut[];
+  since?: string | null;
+  asOf?: string | null;
+}) {
+  const [showRecords, setShowRecords] = useState(false);
+  return (
+    <Stack gap="sm">
+      <Row justify="end">
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          aria-pressed={showRecords}
+          onClick={() => setShowRecords((value) => !value)}
+        >
+          {showRecords ? "Show reconciliation summary" : "Browse all records"}
+        </Button>
+      </Row>
+      {showRecords ? (
+        <ContributionGapRecords gaps={gaps} />
+      ) : (
+        <ContributionGapSummary gaps={gaps} since={since} asOf={asOf} />
+      )}
+    </Stack>
+  );
+}
+function ContributionGapSummary({
   gaps,
   since,
   asOf,
