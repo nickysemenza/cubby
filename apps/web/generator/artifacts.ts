@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { globSync } from "node:fs";
 import {
-  glob,
   mkdir,
   readFile,
   readdir,
@@ -272,14 +272,8 @@ const removeExtraArtifactsInScope = async (
 ) => {
   const expected = new Set(artifacts.map(({ relativePath }) => relativePath));
   const directories = new Set([...expected].map(dirname));
-  const collectGlobDirs = async (pattern: string): Promise<string[]> => {
-    const dirs: string[] = [];
-    for await (const path of glob(pattern, { cwd: root }))
-      dirs.push(dirname(path));
-    return dirs;
-  };
-  const extraDirs = await Promise.all(globPatterns.map(collectGlobDirs));
-  for (const dir of extraDirs.flat()) directories.add(dir);
+  for (const path of globSync([...globPatterns], { cwd: root }))
+    directories.add(dirname(path));
   const removed = (
     await Promise.all(
       [...directories].map(async (directory) => {

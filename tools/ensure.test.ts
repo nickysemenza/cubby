@@ -154,7 +154,7 @@ test("artifact keys isolate dependency graphs, workspace profiles, and build env
   assert.notEqual(wasm(), lintWasm);
 });
 
-test("wasmFingerprints matches standalone Cargo resolution for both artifacts", (t) => {
+test("wasmFingerprints matches standalone Cargo resolution for both artifacts", async (t) => {
   const buildEnvKeys = [
     "CARGO_TARGET_DIR",
     "CARGO_BUILD_JOBS",
@@ -171,7 +171,7 @@ test("wasmFingerprints matches standalone Cargo resolution for both artifacts", 
       else process.env[key] = value;
     }
   });
-  const keys = wasmFingerprints();
+  const keys = await wasmFingerprints();
   const tools = [command("wasm-pack", ["--version"])];
   try {
     tools.push(command("wasm-opt", ["--version"]));

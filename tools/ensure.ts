@@ -58,7 +58,7 @@ if (import.meta.main) {
     const { wasmFingerprints } = await import("./wasm.ts");
     const keysDir = join(ROOT, ".cubby-tasks");
     mkdirSync(keysDir, { recursive: true });
-    const keys = wasmFingerprints();
+    const keys = await wasmFingerprints();
     for (const artifact of ["capture-web", "wasm"] as const) {
       const key = join(keysDir, `${artifact}.key`);
       const temp = `${key}.${process.pid}`;
