@@ -974,6 +974,33 @@ type AccountScan = {
   evidence: { revision: string; offset: number } | null;
 };
 
+function matchesScanPosition(
+  scan: AccountScan,
+  selection: z.input<typeof repairContextSelection>,
+) {
+  return (
+    scan.afterPurchase === (selection.afterPurchase ?? null) &&
+    scan.evidence?.revision === selection.evidenceCursor?.revision &&
+    scan.evidence?.offset === selection.evidenceCursor?.offset
+  );
+}
+
+// A late refusal from another page or filtered lookup must not erase progress.
+export function discardRefusedContinuation(
+  doc: Pick<BrowserInvestigationDocState, "accountScan">,
+  selection: z.input<typeof repairContextSelection>,
+) {
+  const scan = doc.accountScan;
+  if (
+    scan &&
+    !selection.orderNumbers &&
+    (scan.afterPurchase || scan.evidence) &&
+    scan.revision === selection.accountRevision &&
+    matchesScanPosition(scan, selection)
+  )
+    delete doc.accountScan;
+}
+
 // Count only a continuous prefix of complete saved orders. A lookup, a
 // replayed page or the last fragment in isolation cannot advance the scan.
 export function recordAccountPage(
@@ -1005,9 +1032,7 @@ export function recordAccountPage(
     !scan ||
     scan.revision !== revision ||
     scan.loaded !== offset ||
-    scan.afterPurchase !== (selection.afterPurchase ?? null) ||
-    scan.evidence?.revision !== cursor?.revision ||
-    scan.evidence?.offset !== cursor?.offset
+    !matchesScanPosition(scan, selection)
   )
     return;
   doc.accountScan = {

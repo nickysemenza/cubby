@@ -36,7 +36,11 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 
-import { BrowserInvestigationDoc, recordSavedEvidence } from "./browser-tools";
+import {
+  BrowserInvestigationDoc,
+  discardRefusedContinuation,
+  recordSavedEvidence,
+} from "./browser-tools";
 import type { McpToolDefinition, RunServices } from "./environment";
 import type { MailAttemptEvidence } from "./mail-attempts";
 import {
@@ -716,6 +720,32 @@ async function commitMailLines(
   return continueMail(api, context, cubbyToolResult(confirmed.receipt, true));
 }
 
+async function recordRepairRead(
+  api: ToolExecutionApi,
+  context: Context,
+  request: unknown,
+  data: unknown,
+  result: ToolExecutionResult,
+) {
+  const selection = repairContextRequest.safeParse(request ?? {});
+  const page = result.isError
+    ? null
+    : purchaseRepairContextMcpResult.safeParse(data);
+  const refused =
+    result.isError &&
+    result.diagnostics?.some(
+      (item) => item.code === "cubby:RUN_CONTROL_REFUSED",
+    );
+  if (selection.success && (page?.success || refused)) {
+    const input = selection.data;
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
+      if (page?.success) recordSavedEvidence(doc, page.data, input);
+      else discardRefusedContinuation(doc, input);
+    }, context);
+  }
+}
+
 /**
  * Cubby MCP tools as pi tools named `mcp__cubby__<tool>`. Replay is safe:
  * import writers and `purchase_import.mail_resolve` carry the run's
@@ -887,23 +917,16 @@ export function cubbyMcpExtension(
             };
           }
           if (
-            !result.isError &&
             tool.name === PURCHASE_REPAIR_READ_TOOL &&
             args.action === PURCHASE_REPAIR_CONTEXT_ACTION
           ) {
-            const page = purchaseRepairContextMcpResult.safeParse(
+            await recordRepairRead(
+              api,
+              context,
+              args.input,
               response.structuredContent,
+              result,
             );
-            if (page.success) {
-              const selection = repairContextRequest.parse(args.input ?? {});
-              await api.commit(async (tx) => {
-                const doc = await tx.doc(
-                  BrowserInvestigationDoc,
-                  api.conversationId,
-                );
-                recordSavedEvidence(doc, page.data, selection);
-              }, context);
-            }
           }
           if (script) return { ...result, details: { mcpStartMs, mcpEndMs } };
           // A settled Mail source continues with the next durable claim, as
