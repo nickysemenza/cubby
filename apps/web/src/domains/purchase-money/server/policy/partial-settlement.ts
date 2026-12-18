@@ -20,9 +20,11 @@ export function statementOrderReference(description: string | null) {
 }
 
 /**
- * Proved shipment invoice date from non-estimate `vendor_shipped` observations
- * when all stated ship days agree. Returns null when absent, estimated, or
- * contradictory.
+ * Proved shipment invoice date from `vendor_shipped` observations with an
+ * explicitly stated event date (`timeBasis === "stated_event"`) when all
+ * stated ship days agree. Rejects `estimate`, `notification_received`, absent
+ * `timeBasis`, or contradictory dates. Offset-bearing instants are normalized
+ * to UTC calendar days to stay identical with SQL date casts.
  */
 export function shipmentInvoiceDate(
   candidate: Pick<ExtractedOrderCandidate, "shipments">,
@@ -32,12 +34,12 @@ export function shipmentInvoiceDate(
   const anchors: { day: string; instant: Date }[] = [];
   for (const shipment of shipments) {
     for (const obs of shipment.observations ?? []) {
-      if (obs.kind !== "vendor_shipped" || obs.timeBasis === "estimate")
+      if (obs.kind !== "vendor_shipped" || obs.timeBasis !== "stated_event")
         continue;
       if (obs.time.kind === "instant") {
         const instant = new Date(obs.time.value);
         if (!Number.isNaN(instant.getTime())) {
-          anchors.push({ day: obs.time.value.slice(0, 10), instant });
+          anchors.push({ day: instant.toISOString().slice(0, 10), instant });
         }
       } else if (obs.time.kind === "date") {
         const instant = new Date(`${obs.time.value}T12:00:00.000Z`);
@@ -55,12 +57,17 @@ export function shipmentInvoiceDate(
 
 /**
  * Anchors the narrow payment-proof posting window (`POSTING_WINDOW_DAYS`) to
- * an independently proved `chargedAt` or shipment invoice date when present,
+ * an independently proved `chargedAt` or (for single-payment shipment-backed
+ * candidates without explicit `chargedAt`) a stated shipment invoice date,
  * falling back to the order date otherwise.
  */
 export function paymentProofAnchor(
   payment: { chargedAt?: string | Date | null },
-  candidate: Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> | null,
+  candidate:
+    | (Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> & {
+        payments?: readonly unknown[];
+      })
+    | null,
   fallbackOrderDate: string | null,
 ): { date: Date; proved: boolean } | null {
   if (payment.chargedAt != null) {
@@ -72,7 +79,10 @@ export function paymentProofAnchor(
       return { date: instant, proved: true };
     }
   }
-  if (candidate) {
+  if (
+    candidate &&
+    (candidate.payments === undefined || candidate.payments.length <= 1)
+  ) {
     const shippedAt = shipmentInvoiceDate(candidate);
     if (shippedAt) return { date: shippedAt, proved: true };
   }

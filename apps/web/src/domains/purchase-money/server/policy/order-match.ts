@@ -155,6 +155,12 @@ export function matchBankTransactionToPurchases(
   return { kind: "none" };
 }
 
+export type ProvedChargeAnchor = {
+  date: string;
+  amountMinor: bigint;
+  tender: "card" | "stored_value" | "unknown";
+};
+
 export type OrderMatchInput = {
   vendorId: string;
   /**
@@ -170,8 +176,8 @@ export type OrderMatchInput = {
   sourceCurrency?: string | null;
   /** Payment tenders on the order (used for split stored-value + card matching). */
   payments?: readonly { tender?: string | null; amount: number }[];
-  /** Independently proved `chargedAt` / shipment invoice dates (`YYYY-MM-DD`) for narrow-window matching of delayed charges. */
-  provedChargeDates?: readonly string[];
+  /** Independently proved `chargedAt` / stated shipment invoice anchors bound to their payment amount & tender. */
+  provedChargeAnchors?: readonly ProvedChargeAnchor[];
   purchaserId: string | null;
   linkedPurchaseId: string | null;
   distinctPurchaseIds: ReadonlySet<string>;
@@ -297,6 +303,37 @@ export function splitStoredValueCardResidual(
   return { storedValueMinor, cardResidualMinor };
 }
 
+function provedAnchorMatchesBankLump(
+  orderInput: OrderMatchInput,
+  candidate: OrderPurchaseMatchCandidate,
+  bankAmount: bigint,
+): boolean {
+  if (!orderInput.provedChargeAnchors?.length) return false;
+  return orderInput.provedChargeAnchors.some((anchor) => {
+    if (!withinDateWindow(anchor.date, candidate.date, POSTING_WINDOW_DAYS)) {
+      return false;
+    }
+    const anchorAmountMatches =
+      anchor.amountMinor === bankAmount ||
+      (isForeignCurrency(orderInput.sourceCurrency) &&
+        isWithinForeignFxTolerance(bankAmount, anchor.amountMinor));
+    if (!anchorAmountMatches) return false;
+    if (anchor.tender === "stored_value") {
+      return (
+        candidate.allocationAccounts.length > 0 &&
+        candidate.allocationAccounts.every((a) => a.storedValue)
+      );
+    }
+    if (anchor.tender === "card") {
+      return (
+        candidate.allocationAccounts.length > 0 &&
+        !candidate.allocationAccounts.some((a) => a.storedValue)
+      );
+    }
+    return true;
+  });
+}
+
 function candidateMatchesBankLump(
   orderInput: OrderMatchInput,
   candidate: OrderPurchaseMatchCandidate,
@@ -337,10 +374,10 @@ function candidateMatchesBankLump(
     candidate.date,
     windowDays,
   );
-  const inProvedChargeWindow = Boolean(
-    orderInput.provedChargeDates?.some((anchor) =>
-      withinDateWindow(anchor, candidate.date, POSTING_WINDOW_DAYS),
-    ),
+  const inProvedChargeWindow = provedAnchorMatchesBankLump(
+    orderInput,
+    candidate,
+    bankAmount,
   );
   if (!inOrderWindow && !inProvedChargeWindow) {
     return false;
@@ -363,8 +400,10 @@ function candidateMatchesItemizedWithoutOrderId(
     windowDays,
   );
   const inProvedChargeWindow = Boolean(
-    orderInput.provedChargeDates?.some((anchor) =>
-      withinDateWindow(anchor, candidate.date, POSTING_WINDOW_DAYS),
+    orderInput.provedChargeAnchors?.some(
+      (anchor) =>
+        anchor.amountMinor === candidateTotal &&
+        withinDateWindow(anchor.date, candidate.date, POSTING_WINDOW_DAYS),
     ),
   );
   if (!inOrderWindow && !inProvedChargeWindow) {
@@ -755,46 +794,116 @@ export function allocationsAgreeWithTenders(
   return true;
 }
 
-// A date and amount alone cannot authorize folding a statement Purchase into
-// a split receipt: the statement's paying accounts must agree with the
-// receipt's tenders. Card-only receipts (including multi-charge mail and Shop
-// orders) are never held here.
-function hasBookedCardLeg(
+function hasSubsetSummingTo(
+  amounts: readonly bigint[],
+  target: bigint,
+): boolean {
+  if (amounts.length < 2 || target <= 0n) return false;
+  // Bound subset exploration to keep pure policy O(1) even on noisy ledgers.
+  const capped = amounts.slice(0, 14);
+  const reachable = new Map<bigint, number>();
+  reachable.set(0n, 0);
+  for (const amount of capped) {
+    if (amount <= 0n || amount >= target) continue;
+    const entries = [...reachable.entries()];
+    for (const [sum, count] of entries) {
+      const next = sum + amount;
+      if (next > target) continue;
+      if (next === target && count + 1 >= 2) return true;
+      const prev = reachable.get(next);
+      if (prev === undefined || count + 1 > prev) {
+        reachable.set(next, count + 1);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether an unresolved replaceable bank lump already covers one of the
+ * receipt's payment legs (split stored-value + card, multi-leg card arrival,
+ * or a sum-only lump set summing to the receipt total without leg proof).
+ * Holding `create_new` in these cases prevents duplicate live spending until
+ * the complete settlement set is proved or reviewed.
+ */
+export function hasBookedCardLeg(
   input: OrderMatchInput,
   match: OrderMatchDecision,
   candidates: readonly OrderPurchaseMatchCandidate[],
   payments: readonly { tender?: string | null; amount: number }[],
   windowDays: number,
-) {
-  if (!payments.some((p) => p.tender === "stored_value" && p.amount > 0))
-    return false;
-  if (match.kind === "enrich_bank_purchase")
-    return !allocationsAgreeWithTenders(
-      match.purchase.allocationAccounts,
-      payments,
+): boolean {
+  const hasStoredValue = payments.some(
+    (p) => p.tender === "stored_value" && p.amount > 0,
+  );
+  if (match.kind === "enrich_bank_purchase") {
+    return (
+      hasStoredValue &&
+      !allocationsAgreeWithTenders(match.purchase.allocationAccounts, payments)
     );
-  if (match.kind === "merge_bank_into_itemized")
-    return !allocationsAgreeWithTenders(
-      match.bankDuplicate.allocationAccounts,
-      payments,
+  }
+  if (match.kind === "merge_bank_into_itemized") {
+    return (
+      hasStoredValue &&
+      !allocationsAgreeWithTenders(
+        match.bankDuplicate.allocationAccounts,
+        payments,
+      )
     );
+  }
   if (match.kind !== "create_new") return false;
-  // A statement lump already holding one card leg of this split must not be
-  // booked again by a new Purchase.
-  const residual = payments.filter(
+
+  const cardLegs = payments.filter(
     (p) => p.tender !== "stored_value" && p.amount > 0,
   );
-  return candidates.some(
-    (c) =>
-      c.vendorId === input.vendorId &&
-      !input.distinctPurchaseIds.has(c.id) &&
-      !c.allocationAccounts.some((a) => a.storedValue) &&
-      residual.some((p) =>
-        candidateMatchesBankLump(
-          { ...input, payments: undefined, totalMinor: moneyToMinor(p.amount) },
-          c,
-          windowDays,
+  if (hasStoredValue || cardLegs.length >= 2) {
+    // A statement lump already holding one card leg of this split or
+    // multi-charge receipt must not be booked again by a new Purchase.
+    return candidates.some(
+      (c) =>
+        c.vendorId === input.vendorId &&
+        !input.distinctPurchaseIds.has(c.id) &&
+        !c.allocationAccounts.some((a) => a.storedValue) &&
+        cardLegs.some((p) =>
+          candidateMatchesBankLump(
+            {
+              ...input,
+              payments: undefined,
+              totalMinor: moneyToMinor(p.amount),
+            },
+            c,
+            windowDays,
+          ),
         ),
-      ),
-  );
+    );
+  }
+
+  // Sum-only receipt (`payments: []`): hold `create_new` when 2+ unresolved
+  // replaceable bank lumps in the order's window sum to the order total so we
+  // never double-count spending without payment-leg proof.
+  if (
+    payments.length === 0 &&
+    input.totalMinor !== null &&
+    input.totalMinor > 0n
+  ) {
+    const partialLumpAmounts = candidates
+      .filter(
+        (c) =>
+          c.vendorId === input.vendorId &&
+          !input.distinctPurchaseIds.has(c.id) &&
+          c.orderId === null &&
+          c.isReplaceableLump &&
+          !c.allocationAccounts.some((a) => a.storedValue) &&
+          withinDateWindow(input.date, c.date, windowDays) &&
+          arePurchasersCompatible(input.purchaserId, c.purchaserId),
+      )
+      .map((c) => c.lumpCostMinor ?? c.statedTotal)
+      .filter(
+        (amount): amount is bigint =>
+          amount !== null && amount > 0n && amount < input.totalMinor!,
+      );
+    return hasSubsetSummingTo(partialLumpAmounts, input.totalMinor);
+  }
+
+  return false;
 }

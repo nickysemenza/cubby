@@ -11,10 +11,12 @@ import {
 } from "@cubby/schemas/shipment-evidence";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 
+import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { readSettlementBooking } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
+import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -43,38 +45,44 @@ export function relatedObservationsWhere(
   const extraction = sourceOrderObservation.extraction;
   const window = sql.raw(String(CONVERGENCE_ORDER_WINDOW_DAYS));
   const postingWindow = sql.raw(String(POSTING_WINDOW_DAYS));
-  const orderedAt = sql`CASE WHEN ${extraction}->'candidate'->>'orderedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-    THEN left(${extraction}->'candidate'->>'orderedAt', 10)::date END`;
+  const orderedAt = safeSqlUtcDate(
+    sql`${extraction}->'candidate'->>'orderedAt'`,
+  );
   const fundedPurchase = sql`${sourceOrderObservation.purchaseId} IN (
     SELECT allocation."purchaseId" FROM "FinancialTransactionAllocation" allocation
     WHERE allocation."transactionId" = ${id} AND ${notDeleted("allocation")})`;
   const magnitude =
     charge.amountMinor < 0n ? -charge.amountMinor : charge.amountMinor;
+  const amountFactKey = paymentAmountKey(magnitude);
+  const indexedPaymentFactKey = sql`(${sourceOrderObservation.factKeys} @> ARRAY[${amountFactKey}]::text[]
+    OR cardinality(${sourceOrderObservation.factKeys}) = 0)`;
+  const obsTimeDate = safeSqlUtcDate(sql`obs->'time'->>'value'`);
+  const paymentChargedAtDate = safeSqlUtcDate(sql`payment->>'chargedAt'`);
   const nearbyShipment = charge.date
     ? sql`jsonb_typeof(${extraction}->'candidate'->'shipments') = 'array'
+        AND jsonb_array_length(${extraction}->'candidate'->'payments') <= 1
         AND EXISTS (
           SELECT 1
           FROM jsonb_array_elements(${extraction}->'candidate'->'shipments') shipment,
                jsonb_array_elements(coalesce(shipment->'observations', '[]'::jsonb)) obs
           WHERE obs->>'kind' = ${shipmentEventKind.enum.vendor_shipped}
-            AND coalesce(obs->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
+            AND obs->>'timeBasis' = ${shipmentTimeBasis.enum.stated_event}
             AND obs->'time'->>'kind' IN (${"date"}, ${"instant"})
-            AND obs->'time'->>'value' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-            AND left(obs->'time'->>'value', 10)::date BETWEEN ${charge.date}::date - ${postingWindow} AND ${charge.date}::date + ${postingWindow}
+            AND ${obsTimeDate} BETWEEN ${charge.date}::date - ${postingWindow} AND ${charge.date}::date + ${postingWindow}
         )`
     : sql`false`;
   const nearbyOrder = charge.date
     ? sql` OR (${orderedAt} BETWEEN ${charge.date}::date - ${window} AND ${charge.date}::date + ${window}
       AND ${extraction}->'candidate'->>'printedGrandTotal' ~ '^-?[0-9]+(\\.[0-9]+)?$'
       AND round((${extraction}->'candidate'->>'printedGrandTotal')::numeric * 100) = ${magnitude.toString()}::numeric)
-      OR (jsonb_typeof(${extraction}->'candidate'->'payments') = 'array'
+      OR (${indexedPaymentFactKey}
+        AND jsonb_typeof(${extraction}->'candidate'->'payments') = 'array'
         AND EXISTS (
           SELECT 1 FROM jsonb_array_elements(${extraction}->'candidate'->'payments') payment
           WHERE payment->>'amount' ~ '^-?[0-9]+(\\.[0-9]+)?$'
             AND round((payment->>'amount')::numeric * 100) = ${magnitude.toString()}::numeric
             AND (
-              (payment->>'chargedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-                AND left(payment->>'chargedAt', 10)::date BETWEEN ${charge.date}::date - ${postingWindow} AND ${charge.date}::date + ${postingWindow})
+              (${paymentChargedAtDate} BETWEEN ${charge.date}::date - ${postingWindow} AND ${charge.date}::date + ${postingWindow})
               OR (coalesce(payment->>'chargedAt', '') = ''
                 AND (${orderedAt} BETWEEN ${charge.date}::date - ${window} AND ${charge.date}::date + ${window}
                   OR (${nearbyShipment})))

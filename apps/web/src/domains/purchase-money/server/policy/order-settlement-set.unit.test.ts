@@ -54,6 +54,15 @@ const lump = (
   ...overrides,
 });
 
+const KEY_SEP = "\u001f";
+const providerKey = (
+  id: string,
+  source = "monarch",
+  scope = "monarch:acct-1",
+) => `provider${KEY_SEP}${source}${KEY_SEP}${scope}${KEY_SEP}${id}`;
+const positionedKey = (importId: string, pos: number, source = "csv") =>
+  `positioned${KEY_SEP}${source}${KEY_SEP}${importId}${KEY_SEP}${pos}`;
+
 const charge = (
   id: string,
   amountMinor: bigint,
@@ -68,7 +77,7 @@ const charge = (
   status: "posted",
   kind: "purchase",
   purchaserId: PARTY_A,
-  providerIdentityKeys: [`provider-tx:monarch:prov-${id}`],
+  providerIdentityKeys: [providerKey(`prov-${id}`)],
   isDistinctFromOrder: false,
   hasRemovedSettlement: false,
   hasExternalBooking: false,
@@ -103,7 +112,10 @@ const baseInput = (
     orderTotalMinor: 53_500n,
     remainingCapacityMinor: 53_500n,
     payments: [leg(0, 25_000n), leg(1, 25_000n), leg(2, 3_500n)],
-    distinctBilledUnitCount: 3,
+    billedUnitsByAmountMinor: new Map([
+      [25_000n, 2],
+      [3_500n, 1],
+    ]),
     existingAllocations: [],
   },
   candidates: [],
@@ -111,13 +123,13 @@ const baseInput = (
 });
 
 describe("extractVerifiedProviderIdentityKeys", () => {
-  it("extracts strong provider keys and positioned import keys while ignoring legacy/reviewed rows", () => {
+  it("extracts verified provider and positioned keys while ignoring raw providerTransactionId on positioned/legacy rows", () => {
     expect(
       extractVerifiedProviderIdentityKeys([
         {
           source: "monarch",
           identityKind: "provider",
-          identityScope: "acct-1",
+          identityScope: "provider:monarch",
           providerIdentity: "ext-101",
           providerTransactionId: "tx-101",
           physicalImportId: null,
@@ -126,9 +138,10 @@ describe("extractVerifiedProviderIdentityKeys", () => {
         {
           source: "csv",
           identityKind: "positioned",
-          identityScope: "import-1",
+          identityScope: "collection:imp-1",
           providerIdentity: null,
-          providerTransactionId: null,
+          // Raw providerTransactionId on a positioned row MUST NOT emit a provider key!
+          providerTransactionId: "csv-raw-id-4",
           physicalImportId: "imp-1",
           physicalPosition: 4,
         },
@@ -137,15 +150,25 @@ describe("extractVerifiedProviderIdentityKeys", () => {
           identityKind: "legacy",
           identityScope: null,
           providerIdentity: null,
-          providerTransactionId: null,
+          providerTransactionId: "legacy-raw-id",
           physicalImportId: null,
           physicalPosition: null,
         },
+        {
+          source: "monarch",
+          identityKind: "provider",
+          identityScope: "provider:monarch",
+          providerIdentity: "ext-pending",
+          providerTransactionId: "tx-pending",
+          physicalImportId: null,
+          physicalPosition: null,
+          providerStatus: "pending",
+        },
       ]),
     ).toEqual([
-      "provider-tx:monarch:tx-101",
-      "provider:monarch:acct-1:ext-101",
-      "positioned:imp-1:4",
+      `provider${KEY_SEP}monarch${KEY_SEP}provider:monarch${KEY_SEP}ext-101`,
+      `provider-tx${KEY_SEP}monarch${KEY_SEP}provider:monarch${KEY_SEP}tx-101`,
+      `positioned${KEY_SEP}csv${KEY_SEP}imp-1${KEY_SEP}4`,
     ]);
   });
 });
@@ -244,7 +267,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["provider-tx:monarch:same-id"],
+              providerIdentityKeys: [providerKey("same-id")],
             },
           ),
           bankLumpCharge(
@@ -253,7 +276,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["provider-tx:monarch:same-id"],
+              providerIdentityKeys: [providerKey("same-id")],
             },
           ),
           bankLumpCharge("tx-3", "pur-3", 3_500n),
@@ -316,7 +339,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["positioned:import-a:1"],
+              providerIdentityKeys: [positionedKey("import-a", 1)],
             },
           ),
           bankLumpCharge(
@@ -325,7 +348,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["positioned:import-b:1"],
+              providerIdentityKeys: [positionedKey("import-b", 1)],
             },
           ),
           bankLumpCharge("tx-3", "pur-3", 3_500n),
@@ -333,6 +356,124 @@ describe("planOrderSettlementSet", () => {
       }),
     );
     expect(separateImports).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_provider_identity",
+    });
+
+    // Regression (P1 #3): 2 same-account equal-amount positioned records from
+    // separate imports carrying different raw `providerTransactionId` values
+    // MUST be rejected (NOT `proved`)!
+    const positionedWithRawProviderTxIds = planOrderSettlementSet(
+      baseInput({
+        candidates: [
+          bankLumpCharge(
+            "tx-1",
+            "pur-1",
+            25_000n,
+            {},
+            {
+              sourceOccurrences: [
+                {
+                  id: "occ-pos-1",
+                  source: "csv",
+                  identityKind: "positioned",
+                  identityScope: "collection:import-a",
+                  providerIdentity: null,
+                  providerTransactionId: "raw-csv-tx-001",
+                  physicalImportId: "import-a",
+                  physicalPosition: 1,
+                  providerStatus: "posted",
+                },
+              ],
+              providerIdentityKeys: extractVerifiedProviderIdentityKeys([
+                {
+                  id: "occ-pos-1",
+                  source: "csv",
+                  identityKind: "positioned",
+                  identityScope: "collection:import-a",
+                  providerIdentity: null,
+                  providerTransactionId: "raw-csv-tx-001",
+                  physicalImportId: "import-a",
+                  physicalPosition: 1,
+                  providerStatus: "posted",
+                },
+              ]),
+            },
+          ),
+          bankLumpCharge(
+            "tx-2",
+            "pur-2",
+            25_000n,
+            {},
+            {
+              sourceOccurrences: [
+                {
+                  id: "occ-pos-2",
+                  source: "csv",
+                  identityKind: "positioned",
+                  identityScope: "collection:import-b",
+                  providerIdentity: null,
+                  providerTransactionId: "raw-csv-tx-002",
+                  physicalImportId: "import-b",
+                  physicalPosition: 1,
+                  providerStatus: "posted",
+                },
+              ],
+              providerIdentityKeys: extractVerifiedProviderIdentityKeys([
+                {
+                  id: "occ-pos-2",
+                  source: "csv",
+                  identityKind: "positioned",
+                  identityScope: "collection:import-b",
+                  providerIdentity: null,
+                  providerTransactionId: "raw-csv-tx-002",
+                  physicalImportId: "import-b",
+                  physicalPosition: 1,
+                  providerStatus: "posted",
+                },
+              ]),
+            },
+          ),
+          bankLumpCharge("tx-3", "pur-3", 3_500n),
+        ],
+      }),
+    );
+    expect(positionedWithRawProviderTxIds).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_provider_identity",
+    });
+
+    // Incompatible provider namespaces on the same account cannot prove independence.
+    const incompatibleNamespaces = planOrderSettlementSet(
+      baseInput({
+        candidates: [
+          bankLumpCharge(
+            "tx-1",
+            "pur-1",
+            25_000n,
+            {},
+            {
+              providerIdentityKeys: [
+                providerKey("id-1", "monarch", "provider:monarch"),
+              ],
+            },
+          ),
+          bankLumpCharge(
+            "tx-2",
+            "pur-2",
+            25_000n,
+            {},
+            {
+              providerIdentityKeys: [
+                providerKey("id-2", "copilot", "provider:copilot"),
+              ],
+            },
+          ),
+          bankLumpCharge("tx-3", "pur-3", 3_500n),
+        ],
+      }),
+    );
+    expect(incompatibleNamespaces).toMatchObject({
       kind: "incomplete",
       reason: "missing_provider_identity",
     });
@@ -346,7 +487,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["positioned:import-a:1"],
+              providerIdentityKeys: [positionedKey("import-a", 1)],
             },
           ),
           bankLumpCharge(
@@ -355,7 +496,7 @@ describe("planOrderSettlementSet", () => {
             25_000n,
             {},
             {
-              providerIdentityKeys: ["positioned:import-a:2"],
+              providerIdentityKeys: [positionedKey("import-a", 2)],
             },
           ),
           bankLumpCharge("tx-3", "pur-3", 3_500n),
@@ -365,8 +506,9 @@ describe("planOrderSettlementSet", () => {
     expect(sameImport.kind).toBe("proved");
   });
 
-  it("requires distinct billed-unit evidence for identical-amount same-day same-card legs", () => {
-    const lackingUnits = planOrderSettlementSet({
+  it("requires amount-scoped billed-unit evidence or structured unit IDs for identical-amount legs (P2 #2)", () => {
+    // Absent billedUnitsByAmountMinor never defaults to true.
+    const absentUnits = planOrderSettlementSet({
       order: {
         accepted: true,
         vendorId: VENDOR_ID,
@@ -374,7 +516,6 @@ describe("planOrderSettlementSet", () => {
         orderTotalMinor: 50_000n,
         remainingCapacityMinor: 50_000n,
         payments: [leg(0, 25_000n), leg(1, 25_000n)],
-        distinctBilledUnitCount: 1,
         existingAllocations: [],
       },
       candidates: [
@@ -382,7 +523,56 @@ describe("planOrderSettlementSet", () => {
         bankLumpCharge("tx-2", "pur-2", 25_000n),
       ],
     });
-    expect(lackingUnits).toMatchObject({
+    expect(absentUnits).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_distinct_unit_evidence",
+    });
+
+    // Unrelated principal amounts ($400 + $100) do NOT corroborate two $250 legs.
+    const unrelatedUnits = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 50_000n,
+        payments: [leg(0, 25_000n), leg(1, 25_000n)],
+        billedUnitsByAmountMinor: new Map([
+          [40_000n, 1],
+          [10_000n, 3],
+        ]),
+        existingAllocations: [],
+      },
+      candidates: [
+        bankLumpCharge("tx-1", "pur-1", 25_000n),
+        bankLumpCharge("tx-2", "pur-2", 25_000n),
+      ],
+    });
+    expect(unrelatedUnits).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_distinct_unit_evidence",
+    });
+
+    // Generic payment descriptions ("Visa 4242" / "Credit card") do NOT prove distinct units.
+    const genericDescriptions = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 50_000n,
+        payments: [
+          leg(0, 25_000n, { reference: "Visa ending 4242" }),
+          leg(1, 25_000n, { reference: "Card payment" }),
+        ],
+        existingAllocations: [],
+      },
+      candidates: [
+        bankLumpCharge("tx-1", "pur-1", 25_000n),
+        bankLumpCharge("tx-2", "pur-2", 25_000n),
+      ],
+    });
+    expect(genericDescriptions).toMatchObject({
       kind: "incomplete",
       reason: "missing_distinct_unit_evidence",
     });
@@ -398,7 +588,7 @@ describe("planOrderSettlementSet", () => {
           leg(0, 25_000n, { reference: "TKT-SYN-1" }),
           leg(1, 25_000n, { reference: "TKT-SYN-2" }),
         ],
-        distinctBilledUnitCount: 1,
+        billedUnitsByAmountMinor: new Map([[50_000n, 1]]),
         existingAllocations: [],
       },
       candidates: [
@@ -407,6 +597,75 @@ describe("planOrderSettlementSet", () => {
       ],
     });
     expect(withDistinctRefs.kind).toBe("proved");
+  });
+
+  it("includes existing allocations in full evidence assignment and distinctness checks (P1 #4)", () => {
+    // Pre-allocate first equal ticket from CSV import A, then supply second equal
+    // ticket from CSV import B -> MUST reject as missing_provider_identity!
+    const preAllocatedSeparateImports = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 25_000n,
+        payments: [leg(0, 25_000n), leg(1, 25_000n)],
+        billedUnitsByAmountMinor: new Map([[25_000n, 2]]),
+        existingAllocations: [
+          {
+            transactionId: "tx-existing-1",
+            accountId: ACCOUNT_CARD,
+            amountMinor: 25_000n,
+            occurredAt: day("2026-06-02"),
+            cardLastFours: ["4242"],
+            storedValue: false,
+            status: "posted",
+            kind: "purchase",
+            providerIdentityKeys: [positionedKey("import-a", 1)],
+          },
+        ],
+      },
+      candidates: [
+        charge("tx-new-2", 25_000n, {
+          providerIdentityKeys: [positionedKey("import-b", 1)],
+        }),
+      ],
+    });
+    expect(preAllocatedSeparateImports).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_provider_identity",
+    });
+
+    // Pre-allocated charge from wrong card last-4 fails evidence matching -> conflict!
+    const wrongCardExisting = planOrderSettlementSet({
+      order: {
+        accepted: true,
+        vendorId: VENDOR_ID,
+        purchaserId: PARTY_A,
+        orderTotalMinor: 50_000n,
+        remainingCapacityMinor: 25_000n,
+        payments: [leg(0, 25_000n), leg(1, 25_000n)],
+        billedUnitsByAmountMinor: new Map([[25_000n, 2]]),
+        existingAllocations: [
+          {
+            transactionId: "tx-existing-wrong-card",
+            accountId: ACCOUNT_CARD,
+            amountMinor: 25_000n,
+            occurredAt: day("2026-06-02"),
+            cardLastFours: ["9999"],
+            storedValue: false,
+            status: "posted",
+            kind: "purchase",
+            providerIdentityKeys: [providerKey("prov-wrong-card")],
+          },
+        ],
+      },
+      candidates: [charge("tx-new-2", 25_000n)],
+    });
+    expect(wrongCardExisting).toMatchObject({
+      kind: "conflict",
+      reason: "capacity_mismatch",
+    });
   });
 
   it("refuses sum-only matches without payment-leg proof", () => {
@@ -491,8 +750,14 @@ describe("planOrderSettlementSet", () => {
         existingAllocations: [
           {
             transactionId: "tx-sv-existing",
+            accountId: ACCOUNT_STORED,
             amountMinor: 2_000n,
+            occurredAt: day("2026-06-02"),
+            cardLastFours: [],
             storedValue: true,
+            status: "posted",
+            kind: "purchase",
+            providerIdentityKeys: [],
           },
         ],
       },
@@ -524,8 +789,14 @@ describe("planOrderSettlementSet", () => {
         existingAllocations: [
           {
             transactionId: "tx-manual",
+            accountId: ACCOUNT_CARD,
             amountMinor: 3_500n,
+            occurredAt: day("2026-06-02"),
+            cardLastFours: ["4242"],
             storedValue: false,
+            status: "posted",
+            kind: "purchase",
+            providerIdentityKeys: [providerKey("prov-manual")],
           },
         ],
       },

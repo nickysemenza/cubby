@@ -9,11 +9,18 @@ import {
   type ChargeMatchRead,
   type PaymentMatchRead,
 } from "~/domains/purchase-money/server/policy/payment-match";
+import {
+  independentBankOccurrences,
+  type OccurrenceIdentity,
+} from "~/domains/transaction-import/server/repo/statement-evidence";
 
-const STRONG_PROVIDER_PREFIXES = ["provider-tx:", "provider:"] as const;
-const POSITIONED_PREFIX = "positioned:";
+const KEY_SEP = "\u001f";
+const PROVIDER_TX_PREFIX = `provider-tx${KEY_SEP}`;
+const PROVIDER_PREFIX = `provider${KEY_SEP}`;
+const POSITIONED_PREFIX = `positioned${KEY_SEP}`;
 
 export type SourceTransactionIdentityRecord = {
+  id?: string;
   source: string;
   identityKind: string | null;
   identityScope: string | null;
@@ -21,72 +28,217 @@ export type SourceTransactionIdentityRecord = {
   providerTransactionId: string | null;
   physicalImportId: string | null;
   physicalPosition: number | null;
+  providerStatus?: string | null;
+  deletedAt?: Date | null;
+  withdrawnAt?: Date | null;
+  retiredAt?: Date | null;
+  supersededByEventId?: string | null;
+  replacementObservationId?: string | null;
+  disposition?: string | null;
+  reviewState?: string | null;
 };
 
+function isCurrentSourceOccurrence(
+  record: SourceTransactionIdentityRecord,
+): boolean {
+  if (
+    record.deletedAt != null ||
+    record.withdrawnAt != null ||
+    record.retiredAt != null ||
+    record.supersededByEventId != null ||
+    record.replacementObservationId != null ||
+    record.providerStatus === "pending"
+  ) {
+    return false;
+  }
+  if (record.disposition != null && record.disposition !== "open") {
+    return false;
+  }
+  if (record.reviewState != null && record.reviewState !== "ready") {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Extracts independently verified provider identity keys from live,
- * non-withdrawn `SourceTransactionRecord` rows. Legacy/reviewed rows without
- * a provider transaction ID yield no key and cannot authorize multi-charge
- * auto-folding.
+ * Extracts independently verified identity keys from current, live, non-pending
+ * `SourceTransactionRecord` rows. Never trusts raw `providerTransactionId` on
+ * positioned, legacy, or reviewed rows — only verified `provider` rows carry
+ * provider identity keys, and `positioned` rows carry only their physical
+ * statement import position.
  */
 export function extractVerifiedProviderIdentityKeys(
   records: readonly SourceTransactionIdentityRecord[],
 ): string[] {
   const keys = new Set<string>();
   for (const record of records) {
-    const providerTxId = record.providerTransactionId?.trim();
-    if (providerTxId) {
-      keys.add(`provider-tx:${record.source}:${providerTxId}`);
+    if (!isCurrentSourceOccurrence(record)) continue;
+    const source = record.source.trim();
+    if (!source) continue;
+
+    if (record.identityKind === "provider") {
+      const identityScope = record.identityScope?.trim();
+      const providerIdentity = record.providerIdentity?.trim();
+      if (identityScope && providerIdentity) {
+        keys.add(
+          `${PROVIDER_PREFIX}${source}${KEY_SEP}${identityScope}${KEY_SEP}${providerIdentity}`,
+        );
+        const providerTxId = record.providerTransactionId?.trim();
+        if (providerTxId) {
+          keys.add(
+            `${PROVIDER_TX_PREFIX}${source}${KEY_SEP}${identityScope}${KEY_SEP}${providerTxId}`,
+          );
+        }
+      }
+      continue;
     }
-    const providerIdentity = record.providerIdentity?.trim();
-    if (record.identityKind === "provider" && providerIdentity) {
-      keys.add(
-        `provider:${record.source}:${record.identityScope ?? ""}:${providerIdentity}`,
-      );
-    }
+
     if (
       record.identityKind === "positioned" &&
-      record.physicalImportId &&
+      record.physicalImportId?.trim() &&
       record.physicalPosition != null &&
       record.physicalPosition > 0
     ) {
       keys.add(
-        `${POSITIONED_PREFIX}${record.physicalImportId}:${record.physicalPosition}`,
+        `${POSITIONED_PREFIX}${source}${KEY_SEP}${record.physicalImportId.trim()}${KEY_SEP}${record.physicalPosition}`,
       );
     }
   }
   return [...keys];
 }
 
-function hasStrongProviderKey(keys: readonly string[]): boolean {
-  return keys.some((key) =>
-    STRONG_PROVIDER_PREFIXES.some((prefix) => key.startsWith(prefix)),
-  );
+function occurrencesFromVerifiedKeys(
+  chargeId: string,
+  keys: readonly string[],
+): OccurrenceIdentity[] {
+  const result: OccurrenceIdentity[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key.startsWith(PROVIDER_PREFIX)) {
+      const parts = key.slice(PROVIDER_PREFIX.length).split(KEY_SEP);
+      if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+        result.push({
+          id: `${chargeId}:${i}` as OccurrenceIdentity["id"],
+          source: parts[0],
+          identityKind: "provider",
+          identityScope: parts[1],
+          providerIdentity: parts[2],
+          physicalImportId: null,
+          physicalPosition: null,
+        });
+      }
+      continue;
+    }
+    if (key.startsWith(POSITIONED_PREFIX)) {
+      const parts = key.slice(POSITIONED_PREFIX.length).split(KEY_SEP);
+      const pos = parts.length === 3 ? Number(parts[2]) : Number.NaN;
+      if (
+        parts.length === 3 &&
+        parts[0] &&
+        parts[1] &&
+        Number.isInteger(pos) &&
+        pos > 0
+      ) {
+        result.push({
+          id: `${chargeId}:${i}` as OccurrenceIdentity["id"],
+          source: parts[0],
+          identityKind: "positioned",
+          identityScope: null,
+          providerIdentity: null,
+          physicalImportId: parts[1] as OccurrenceIdentity["physicalImportId"],
+          physicalPosition: pos,
+        });
+      }
+    }
+  }
+  return result;
 }
 
-function positionedImportIds(keys: readonly string[]): Set<string> {
-  const imports = new Set<string>();
-  for (const key of keys) {
-    if (!key.startsWith(POSITIONED_PREFIX)) continue;
-    const rest = key.slice(POSITIONED_PREFIX.length);
-    const sep = rest.lastIndexOf(":");
-    if (sep > 0) imports.add(rest.slice(0, sep));
+function currentOccurrencesForCharge(charge: {
+  id: string;
+  providerIdentityKeys: readonly string[];
+  sourceOccurrences?: readonly SourceTransactionIdentityRecord[];
+}): OccurrenceIdentity[] {
+  if (charge.sourceOccurrences !== undefined) {
+    const out: OccurrenceIdentity[] = [];
+    for (let i = 0; i < charge.sourceOccurrences.length; i++) {
+      const rec = charge.sourceOccurrences[i]!;
+      if (!isCurrentSourceOccurrence(rec)) continue;
+      if (
+        rec.identityKind === "provider" &&
+        rec.identityScope?.trim() &&
+        rec.providerIdentity?.trim()
+      ) {
+        out.push({
+          id: (rec.id ?? `${charge.id}:${i}`) as OccurrenceIdentity["id"],
+          source: rec.source.trim(),
+          identityKind: "provider",
+          identityScope: rec.identityScope.trim(),
+          providerIdentity: rec.providerIdentity.trim(),
+          physicalImportId: null,
+          physicalPosition: null,
+        });
+      } else if (
+        rec.identityKind === "positioned" &&
+        rec.physicalImportId?.trim() &&
+        rec.physicalPosition != null &&
+        rec.physicalPosition > 0
+      ) {
+        out.push({
+          id: (rec.id ?? `${charge.id}:${i}`) as OccurrenceIdentity["id"],
+          source: rec.source.trim(),
+          identityKind: "positioned",
+          identityScope: rec.identityScope?.trim() ?? null,
+          providerIdentity: null,
+          physicalImportId:
+            rec.physicalImportId.trim() as OccurrenceIdentity["physicalImportId"],
+          physicalPosition: rec.physicalPosition,
+        });
+      }
+    }
+    return out;
   }
-  return imports;
+  return occurrencesFromVerifiedKeys(charge.id, charge.providerIdentityKeys);
+}
+
+const GENERIC_PAYMENT_LABEL_RE =
+  /^(?:visa|mastercard|amex|american express|discover|card|credit card|debit card|payment|charge|card payment|card charge|apple pay|google pay|paypal|gift card|stored value)(?:\s*(?:ending(?:\s+in)?\s*)?\d{1,4})?(?:\s*#?\d+)?$/iu;
+const STRUCTURED_UNIT_KEYWORD_RE =
+  /\b(?:ticket|e-?ticket|tkt|passenger|pax|traveler|traveller|fare|seat|bag|baggage|luggage|shipment|parcel|package|tracking|trk|invoice|inv|confirmation|conf|pnr|booking|reservation|leg|flight|voucher|pass)\b/iu;
+const STRUCTURED_UNIT_CODE_RE =
+  /(?:[a-z]{2,}-\w+|\b\d{6,}\b|\b[a-z]{2,}\d{3,}\b)/iu;
+
+function isStructuredUnitReference(value: string | null | undefined): boolean {
+  const trimmed = value?.trim();
+  if (!trimmed || trimmed.length < 3) return false;
+  if (GENERIC_PAYMENT_LABEL_RE.test(trimmed)) return false;
+  return (
+    STRUCTURED_UNIT_KEYWORD_RE.test(trimmed) ||
+    STRUCTURED_UNIT_CODE_RE.test(trimmed)
+  );
 }
 
 export type SettlementPaymentLeg = PaymentMatchRead & {
   paymentIndex: number;
-  /** Optional printed ticket/reference/description identifying the billed unit. */
+  /** Optional printed ticket/passenger/shipment identifier for the billed unit. */
   reference?: string | null;
+  /** True only when `chargedAt` came from an explicit stated date (not order-date fallback). */
+  hasExplicitChargedAt?: boolean;
   /** True only for legs backed by explicit order payment evidence (never grand-total fallback). */
   explicit: boolean;
 };
 
 export type SettlementExistingAllocation = {
   transactionId: string;
+  accountId?: string | null;
   amountMinor: bigint;
+  occurredAt: Date;
+  cardLastFours: readonly string[];
   storedValue: boolean;
+  status: string;
+  kind: string;
+  providerIdentityKeys: readonly string[];
+  sourceOccurrences?: readonly SourceTransactionIdentityRecord[];
 };
 
 export type SettlementBankLumpCandidate = {
@@ -112,8 +264,12 @@ export type SettlementCandidateCharge = ChargeMatchRead & {
   status: string;
   kind: string;
   purchaserId: string | null;
-  /** Independently verified provider identity keys from `SourceTransactionRecord`. */
+  /** True only when the transaction's merchant text or resolved vendor independently agrees with the Purchase's Vendor. */
+  confirmsMerchant?: boolean;
+  /** Independently verified provider/positioned identity keys from current `SourceTransactionRecord` rows. */
   providerIdentityKeys: readonly string[];
+  /** Optional structured current `SourceTransactionRecord` rows for independent occurrence verification. */
+  sourceOccurrences?: readonly SourceTransactionIdentityRecord[];
   isDistinctFromOrder: boolean;
   hasRemovedSettlement: boolean;
   hasExternalBooking: boolean;
@@ -137,11 +293,12 @@ export type OrderSettlementSetInput = {
     remainingCapacityMinor: bigint;
     payments: readonly SettlementPaymentLeg[];
     /**
-     * Distinct billed units evidenced on the order (e.g., distinct principal
-     * ticket/item units). Required to corroborate identical-amount same-day
-     * same-card legs when those legs do not carry distinct references.
+     * Distinct billed units on the order scoped by exact unit amount (e.g.
+     * two $250 principal lines or one $500 line with quantity 2 -> `25000n => 2`).
+     * Required to corroborate identical-amount same-day same-card legs when
+     * those legs do not carry distinct structured ticket/passenger/shipment IDs.
      */
-    distinctBilledUnitCount?: number | null;
+    billedUnitsByAmountMinor?: ReadonlyMap<bigint, number>;
     existingAllocations: readonly SettlementExistingAllocation[];
   };
   candidates: readonly SettlementCandidateCharge[];
@@ -153,6 +310,7 @@ type OrderSettlementSetMatchedLeg = {
   paymentIndex: number;
   transactionId: string;
   amountMinor: bigint;
+  confirmsMerchant: boolean;
   source: "unallocated" | "bank_lump";
   bankLumpPurchaseId: string | null;
 };
@@ -213,6 +371,15 @@ export type OrderSettlementSetOutcome =
       purchaseIds?: string[];
     };
 
+type SettlementChargeEvidence = ChargeMatchRead & {
+  accountId?: string | null;
+  status: string;
+  kind: string;
+  providerIdentityKeys: readonly string[];
+  sourceOccurrences?: readonly SourceTransactionIdentityRecord[];
+  existing: boolean;
+};
+
 function isLumpEligibleForOrder(
   order: OrderSettlementSetInput["order"],
   charge: SettlementCandidateCharge,
@@ -241,44 +408,18 @@ function isLumpEligibleForOrder(
   );
 }
 
-function consumeExistingAllocations(
-  payments: readonly SettlementPaymentLeg[],
-  existingAllocations: readonly SettlementExistingAllocation[],
-): SettlementPaymentLeg[] | null {
-  if (existingAllocations.length === 0) return [...payments];
-  const remaining = [...payments];
-  for (const alloc of existingAllocations) {
-    if (alloc.amountMinor <= 0n) return null;
-    const exactTenderIndex = remaining.findIndex(
-      (leg) =>
-        leg.amountMinor === alloc.amountMinor &&
-        (alloc.storedValue
-          ? leg.tender === "stored_value"
-          : leg.tender === "card"),
-    );
-    const fallbackUnknownIndex =
-      exactTenderIndex >= 0
-        ? exactTenderIndex
-        : remaining.findIndex(
-            (leg) =>
-              leg.amountMinor === alloc.amountMinor &&
-              leg.tender === "unknown" &&
-              !alloc.storedValue,
-          );
-    if (fallbackUnknownIndex < 0) return null;
-    remaining.splice(fallbackUnknownIndex, 1);
-  }
-  return remaining;
-}
-
 function hasDistinctUnitEvidence(
   legs: readonly SettlementPaymentLeg[],
-  distinctBilledUnitCount: number | null | undefined,
+  billedUnitsByAmountMinor: ReadonlyMap<bigint, number> | undefined,
 ): boolean {
   if (legs.length < 2) return true;
-  // Distinct printed references / ticket numbers on every leg prove distinct units.
+  // Distinct structured ticket/passenger/shipment identifiers on every leg prove distinct units.
   const refs = legs
-    .map((leg) => leg.reference?.trim().toLowerCase() ?? "")
+    .map((leg) =>
+      isStructuredUnitReference(leg.reference)
+        ? leg.reference!.trim().toLowerCase()
+        : "",
+    )
     .filter((value) => value.length > 0);
   if (refs.length === legs.length && new Set(refs).size === legs.length) {
     return true;
@@ -290,19 +431,19 @@ function hasDistinctUnitEvidence(
     legs.map((leg) => leg.chargedAt?.toISOString().slice(0, 10) ?? ""),
   );
   if (!dateSet.has("") && dateSet.size === legs.length) return true;
-  // Otherwise, require corroborated distinct billed units on the order when provided.
-  if (distinctBilledUnitCount != null) {
-    return distinctBilledUnitCount >= legs.length;
-  }
-  return true;
+  // Otherwise, require amount-scoped billed units on the order matching this equal-amount group.
+  const amountMinor = legs[0]!.amountMinor;
+  const matchingUnits = billedUnitsByAmountMinor?.get(amountMinor) ?? 0;
+  return matchingUnits >= legs.length;
 }
 
 function hasVerifiedDistinctIdentitiesForEqualAmountGroup(
-  charges: readonly SettlementCandidateCharge[],
+  charges: readonly SettlementChargeEvidence[],
 ): boolean {
-  if (charges.length < 2) return true;
-  const byAccount = new Map<string, SettlementCandidateCharge[]>();
-  for (const charge of charges) {
+  const bankCharges = charges.filter((c) => !c.storedValue);
+  if (bankCharges.length < 2) return true;
+  const byAccount = new Map<string, SettlementChargeEvidence[]>();
+  for (const charge of bankCharges) {
     const key = charge.accountId ?? "__unknown_account__";
     const list = byAccount.get(key) ?? [];
     list.push(charge);
@@ -310,18 +451,19 @@ function hasVerifiedDistinctIdentitiesForEqualAmountGroup(
   }
   for (const sameAccount of byAccount.values()) {
     if (sameAccount.length < 2) continue;
-    // Strong provider IDs on every charge prove distinct charges even across syncs.
-    if (sameAccount.every((c) => hasStrongProviderKey(c.providerIdentityKeys)))
-      continue;
-    // Positioned statement rows without provider IDs only prove distinct charges
-    // when every charge in the equal-amount group co-occurs in one physical import.
-    const importSets = sameAccount.map((c) =>
-      positionedImportIds(c.providerIdentityKeys),
+    const occurrencesList = sameAccount.map((charge) =>
+      currentOccurrencesForCharge(charge),
     );
-    const sharedImport = [...importSets[0]!].some((importId) =>
-      importSets.every((set) => set.has(importId)),
-    );
-    if (!sharedImport) return false;
+    for (let i = 0; i < occurrencesList.length; i++) {
+      for (let j = i + 1; j < occurrencesList.length; j++) {
+        const left = occurrencesList[i]!;
+        const right = occurrencesList[j]!;
+        const provedIndependent = left.some((a) =>
+          right.some((b) => independentBankOccurrences(a, b)),
+        );
+        if (!provedIndependent) return false;
+      }
+    }
   }
   return true;
 }
@@ -374,23 +516,67 @@ function partitionSettlementCandidates(
   return { candidateById, ownershipCompatiblePool, ownershipIncompatiblePool };
 }
 
+function selectLegsToMatchWithStoredValue(
+  payments: readonly SettlementPaymentLeg[],
+  combinedPool: readonly ChargeMatchRead[],
+): {
+  legsToMatch: SettlementPaymentLeg[];
+  unbackedStoredValueLegs: SettlementPaymentLeg[];
+} {
+  const storedValueCharges = combinedPool.filter((c) => c.storedValue);
+  const availableCountByAmount = new Map<bigint, number>();
+  for (const charge of storedValueCharges) {
+    availableCountByAmount.set(
+      charge.amountMinor,
+      (availableCountByAmount.get(charge.amountMinor) ?? 0) + 1,
+    );
+  }
+
+  const legsToMatch: SettlementPaymentLeg[] = [];
+  const unbackedStoredValueLegs: SettlementPaymentLeg[] = [];
+  for (const leg of payments) {
+    if (leg.tender !== "stored_value") {
+      legsToMatch.push(leg);
+      continue;
+    }
+    const available = availableCountByAmount.get(leg.amountMinor) ?? 0;
+    const hasMatch =
+      available > 0 &&
+      storedValueCharges.some((c) => matchesPaymentCharge(leg, c));
+    if (hasMatch) {
+      availableCountByAmount.set(leg.amountMinor, available - 1);
+      legsToMatch.push(leg);
+    } else {
+      unbackedStoredValueLegs.push(leg);
+    }
+  }
+  return { legsToMatch, unbackedStoredValueLegs };
+}
+
 function validateMatchedProviderIdentities(
   order: OrderSettlementSetInput["order"],
-  matchedCharges: readonly {
+  allMatchedCharges: readonly {
     leg: SettlementPaymentLeg;
-    charge: SettlementCandidateCharge;
+    charge: SettlementChargeEvidence;
   }[],
 ): OrderSettlementSetOutcome | null {
   const ownerByProviderKey = new Map<string, string>();
-  for (const { charge } of matchedCharges) {
-    if (charge.providerIdentityKeys.length === 0) {
+  for (const { charge } of allMatchedCharges) {
+    // Receipt-derived stored-value debits carry no bank statement SourceTransactionRecord.
+    if (charge.storedValue) continue;
+    const verifiedKeys =
+      charge.sourceOccurrences !== undefined
+        ? extractVerifiedProviderIdentityKeys(charge.sourceOccurrences)
+        : charge.providerIdentityKeys;
+    const currentOccurrences = currentOccurrencesForCharge(charge);
+    if (verifiedKeys.length === 0 || currentOccurrences.length === 0) {
       return {
         kind: "incomplete",
         reason: "missing_provider_identity",
         detail: `transaction ${charge.id} lacks verified provider identity`,
       };
     }
-    for (const key of charge.providerIdentityKeys) {
+    for (const key of verifiedKeys) {
       const priorTxId = ownerByProviderKey.get(key);
       if (priorTxId !== undefined && priorTxId !== charge.id) {
         return {
@@ -406,9 +592,10 @@ function validateMatchedProviderIdentities(
 
   const byAmount = new Map<
     bigint,
-    Array<{ leg: SettlementPaymentLeg; charge: SettlementCandidateCharge }>
+    Array<{ leg: SettlementPaymentLeg; charge: SettlementChargeEvidence }>
   >();
-  for (const pair of matchedCharges) {
+  for (const pair of allMatchedCharges) {
+    if (pair.charge.storedValue) continue;
     const group = byAmount.get(pair.leg.amountMinor) ?? [];
     group.push(pair);
     byAmount.set(pair.leg.amountMinor, group);
@@ -418,7 +605,7 @@ function validateMatchedProviderIdentities(
     if (
       !hasDistinctUnitEvidence(
         group.map((g) => g.leg),
-        order.distinctBilledUnitCount,
+        order.billedUnitsByAmountMinor,
       )
     ) {
       return { kind: "incomplete", reason: "missing_distinct_unit_evidence" };
@@ -432,7 +619,7 @@ function validateMatchedProviderIdentities(
         kind: "incomplete",
         reason: "missing_provider_identity",
         detail:
-          "identical-amount charges on the same account require distinct provider identities or co-occurrence in one statement import",
+          "identical-amount charges on the same account require independent verified bank occurrences",
       };
     }
   }
@@ -441,7 +628,7 @@ function validateMatchedProviderIdentities(
 
 function buildProvedSettlementPlan(
   order: OrderSettlementSetInput["order"],
-  matchedCharges: readonly {
+  newlyMatchedCharges: readonly {
     leg: SettlementPaymentLeg;
     charge: SettlementCandidateCharge;
   }[],
@@ -452,7 +639,8 @@ function buildProvedSettlementPlan(
   const unallocatedTransactionIds: string[] = [];
   const resultLegs: OrderSettlementSetMatchedLeg[] = [];
 
-  for (const { leg, charge } of matchedCharges) {
+  for (const { leg, charge } of newlyMatchedCharges) {
+    const confirmsMerchant = charge.confirmsMerchant ?? true;
     if (charge.allocation.kind === "bank_lump") {
       if (!isLumpEligibleForOrder(order, charge, charge.allocation)) {
         return {
@@ -483,6 +671,7 @@ function buildProvedSettlementPlan(
         paymentIndex: leg.paymentIndex,
         transactionId: charge.id,
         amountMinor: leg.amountMinor,
+        confirmsMerchant,
         source: "bank_lump",
         bankLumpPurchaseId: lump.purchaseId,
       });
@@ -492,6 +681,7 @@ function buildProvedSettlementPlan(
         paymentIndex: leg.paymentIndex,
         transactionId: charge.id,
         amountMinor: leg.amountMinor,
+        confirmsMerchant,
         source: "unallocated",
         bankLumpPurchaseId: null,
       });
@@ -529,11 +719,11 @@ function buildProvedSettlementPlan(
 /**
  * Pure multi-charge settlement planner.
  *
- * Evaluates an accepted order's explicit payment legs against BOTH unallocated
- * bank postings AND postings held by replaceable bank-lump Purchases using
- * `completePaymentMatches`, refusing sum-only matches, duplicate or unverified
- * provider identities, extra plausible charges, competing orders, ineligible
- * lumps, and any capacity mismatch.
+ * Evaluates an accepted order's explicit payment legs against existing
+ * allocations, unallocated bank postings, AND postings held by replaceable
+ * bank-lump Purchases using `completePaymentMatches`, refusing sum-only
+ * matches, duplicate or unverified provider identities, extra plausible
+ * charges, competing orders, ineligible lumps, and any capacity mismatch.
  */
 export function planOrderSettlementSet(
   input: OrderSettlementSetInput,
@@ -587,6 +777,14 @@ export function planOrderSettlementSet(
     };
   }
 
+  if (order.existingAllocations.some((a) => a.amountMinor <= 0n)) {
+    return {
+      kind: "conflict",
+      reason: "capacity_mismatch",
+      detail: "existing allocations must be positive",
+    };
+  }
+
   const existingTotalMinor = sumMinor(
     order.existingAllocations.map((a) => a.amountMinor),
   );
@@ -602,41 +800,61 @@ export function planOrderSettlementSet(
     };
   }
 
-  const remainingLegs = consumeExistingAllocations(
-    order.payments,
-    order.existingAllocations,
+  const existingTxIds = new Set(
+    order.existingAllocations.map((a) => a.transactionId),
   );
-  if (
-    !remainingLegs ||
-    sumMinor(remainingLegs.map((l) => l.amountMinor)) !==
-      order.remainingCapacityMinor
-  ) {
+  if (existingTxIds.size !== order.existingAllocations.length) {
     return {
       kind: "conflict",
       reason: "capacity_mismatch",
-      detail: "existing allocations do not correspond to order payment legs",
+      detail: "duplicate transaction in existing allocations",
     };
   }
 
-  const { candidateById, ownershipCompatiblePool, ownershipIncompatiblePool } =
-    partitionSettlementCandidates(
-      order,
-      candidates,
-      new Set(order.existingAllocations.map((a) => a.transactionId)),
-    );
+  const existingById = new Map<string, SettlementChargeEvidence>();
+  const existingPool: SettlementChargeEvidence[] = [];
+  for (const alloc of order.existingAllocations) {
+    const ev: SettlementChargeEvidence = {
+      id: alloc.transactionId,
+      accountId: alloc.accountId ?? null,
+      amountMinor: alloc.amountMinor,
+      occurredAt: alloc.occurredAt,
+      cardLastFours: alloc.cardLastFours,
+      storedValue: alloc.storedValue,
+      status: alloc.status,
+      kind: alloc.kind,
+      providerIdentityKeys: alloc.providerIdentityKeys,
+      sourceOccurrences: alloc.sourceOccurrences,
+      existing: true,
+    };
+    existingById.set(ev.id, ev);
+    existingPool.push(ev);
+  }
 
-  const unbackedStoredValueLegs: SettlementPaymentLeg[] = [];
-  const legsToMatch: SettlementPaymentLeg[] = [];
-  for (const leg of remainingLegs) {
+  // Every existing allocation must be plausibly explainable by at least one order payment leg.
+  for (const existingCharge of existingPool) {
     if (
-      leg.tender === "stored_value" &&
-      !ownershipCompatiblePool.some((c) => matchesPaymentCharge(leg, c))
+      !order.payments.some((leg) => matchesPaymentCharge(leg, existingCharge))
     ) {
-      unbackedStoredValueLegs.push(leg);
-    } else {
-      legsToMatch.push(leg);
+      return {
+        kind: "conflict",
+        reason: "capacity_mismatch",
+        detail: "existing allocation does not match any order payment leg",
+        transactionIds: [existingCharge.id],
+      };
     }
   }
+
+  const { candidateById, ownershipCompatiblePool, ownershipIncompatiblePool } =
+    partitionSettlementCandidates(order, candidates, existingTxIds);
+
+  const combinedPool: SettlementChargeEvidence[] = [
+    ...existingPool,
+    ...ownershipCompatiblePool.map((c) => ({ ...c, existing: false })),
+  ];
+
+  const { legsToMatch, unbackedStoredValueLegs } =
+    selectLegsToMatchWithStoredValue(order.payments, combinedPool);
   if (legsToMatch.length === 0) {
     return { kind: "incomplete", reason: "missing_matching_charges" };
   }
@@ -644,10 +862,10 @@ export function planOrderSettlementSet(
     unbackedStoredValueLegs.map((l) => l.amountMinor),
   );
 
-  const matched = completePaymentMatches(legsToMatch, ownershipCompatiblePool);
+  const matched = completePaymentMatches(legsToMatch, combinedPool);
   if (!matched || matched.length !== legsToMatch.length) {
     const eligible = legsToMatch.map((leg) =>
-      ownershipCompatiblePool
+      combinedPool
         .filter((charge) => matchesPaymentCharge(leg, charge))
         .map((charge) => charge.id),
     );
@@ -659,11 +877,13 @@ export function planOrderSettlementSet(
       ),
     );
     if (assignment === "ambiguous") {
-      const candidateTransactionIds = [...new Set(eligible.flat())];
+      const candidateTransactionIds = [...new Set(eligible.flat())].filter(
+        (id) => !existingTxIds.has(id),
+      );
       return {
         kind: "ambiguous",
         reason:
-          candidateTransactionIds.length > legsToMatch.length
+          new Set(eligible.flat()).size > legsToMatch.length
             ? "extra_plausible_charge"
             : "multiple_matching_assignments",
         candidateTransactionIds,
@@ -672,7 +892,7 @@ export function planOrderSettlementSet(
     if (
       ownershipIncompatiblePool.length > 0 &&
       completePaymentMatches(legsToMatch, [
-        ...ownershipCompatiblePool,
+        ...combinedPool,
         ...ownershipIncompatiblePool,
       ]) !== null
     ) {
@@ -685,19 +905,55 @@ export function planOrderSettlementSet(
     return { kind: "incomplete", reason: "missing_matching_charges" };
   }
 
+  // Every existing allocation MUST be part of the complete evidence assignment.
+  const matchedTxIds = new Set(matched.map((m) => m.transactionId));
+  for (const existingId of existingTxIds) {
+    if (!matchedTxIds.has(existingId)) {
+      return {
+        kind: "conflict",
+        reason: "capacity_mismatch",
+        detail:
+          "existing allocation is not accounted for in matched payment set",
+        transactionIds: [existingId],
+      };
+    }
+  }
+
+  const allMatchedCharges: Array<{
+    leg: SettlementPaymentLeg;
+    charge: SettlementChargeEvidence;
+  }> = [];
+  const newlyMatchedCharges: Array<{
+    leg: SettlementPaymentLeg;
+    charge: SettlementCandidateCharge;
+  }> = [];
+
+  for (const item of matched) {
+    const leg = legsToMatch[item.paymentIndex]!;
+    const existingCharge = existingById.get(item.transactionId);
+    if (existingCharge) {
+      allMatchedCharges.push({ leg, charge: existingCharge });
+    } else {
+      const cand = candidateById.get(item.transactionId)!;
+      allMatchedCharges.push({ leg, charge: { ...cand, existing: false } });
+      newlyMatchedCharges.push({ leg, charge: cand });
+    }
+  }
+
+  if (newlyMatchedCharges.length === 0) {
+    return { kind: "incomplete", reason: "missing_matching_charges" };
+  }
+
   if (
     input.requiredTransactionId &&
-    !matched.some((leg) => leg.transactionId === input.requiredTransactionId)
+    !newlyMatchedCharges.some(
+      ({ charge }) => charge.id === input.requiredTransactionId,
+    )
   ) {
     return { kind: "incomplete", reason: "required_transaction_missing" };
   }
 
-  const matchedCharges = matched.map((leg) => ({
-    leg: legsToMatch[leg.paymentIndex]!,
-    charge: candidateById.get(leg.transactionId)!,
-  }));
-
-  for (const { leg, charge } of matchedCharges) {
+  for (const { leg, charge } of allMatchedCharges) {
     if (
       !charge ||
       charge.status !== "posted" ||
@@ -710,7 +966,7 @@ export function planOrderSettlementSet(
   }
 
   if (input.competingOrdersByTransactionId) {
-    for (const { charge } of matchedCharges) {
+    for (const { charge } of newlyMatchedCharges) {
       const competing = input.competingOrdersByTransactionId.get(charge.id);
       if (competing && competing.length > 0) {
         return {
@@ -725,13 +981,13 @@ export function planOrderSettlementSet(
 
   const identityIssue = validateMatchedProviderIdentities(
     order,
-    matchedCharges,
+    allMatchedCharges,
   );
   if (identityIssue) return identityIssue;
 
   return buildProvedSettlementPlan(
     order,
-    matchedCharges,
+    newlyMatchedCharges,
     unbackedStoredValueMinor,
   );
 }

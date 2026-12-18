@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import type { AuditProvenance } from "@cubby/schemas/field-provenance";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
@@ -20,6 +22,10 @@ import {
   isBrowserReviewHeld,
 } from "@cubby/schemas/purchase-import";
 import { retailerIntakeKey } from "@cubby/schemas/retailer-intake";
+import {
+  shipmentEventKind,
+  shipmentTimeBasis,
+} from "@cubby/schemas/shipment-evidence";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { tradeSchema } from "@cubby/schemas/task-fields";
 import {
@@ -31,6 +37,8 @@ import {
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
+  arrayOverlaps,
+  asc,
   desc,
   eq,
   gte,
@@ -55,6 +63,7 @@ import {
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { statementBookingRows } from "~/domains/financial-transaction/server/policy/booking-rows";
+import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";
 import {
   availableSpendingMinor,
   capacityRefundPairs,
@@ -62,6 +71,10 @@ import {
 import { isRefundPairedLine } from "~/domains/financial-transaction/server/policy/refund-paired";
 import { purchaseSettlementDirection } from "~/domains/financial-transaction/server/policy/settlement-direction";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
+import {
+  applyAllocationChanges,
+  readAllocations,
+} from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
   createdMoneyChanges,
   purchaseEventAuditDiff,
@@ -112,16 +125,18 @@ import {
   sumMinor,
   arePurchasersCompatible,
   allocationsAgreeWithTenders,
+  hasBookedCardLeg,
   isForeignCurrency,
   isWithinForeignFxTolerance,
   splitStoredValueCardResidual,
   type BankPurchaseMatchCandidate,
   matchBankTransactionToPurchases,
+  matchOrderObservation,
   type OrderMatchInput,
   type OrderPurchaseMatchCandidate,
   type OrderMatchDecision,
+  type ProvedChargeAnchor,
   resolveBankLumpTie,
-  receiptTarget,
 } from "~/domains/purchase-money/server/policy/order-match";
 import {
   extractVerifiedProviderIdentityKeys,
@@ -131,6 +146,7 @@ import {
   type SettlementCandidateCharge,
   type SettlementExistingAllocation,
   type SettlementPaymentLeg,
+  type SourceTransactionIdentityRecord,
 } from "~/domains/purchase-money/server/policy/order-settlement-set";
 import {
   canRefineOrderPrincipals,
@@ -179,6 +195,7 @@ import {
   loadSiblingVendorIds,
   loadVendorDomains,
 } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { safeSqlUtcDate } from "~/domains/purchase-money/server/repo/sql-date-guard";
 import { readBookingLineFacts } from "~/domains/purchase/server/repo/booking-fold-lines";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import {
@@ -208,6 +225,7 @@ import {
   auditLog,
   email,
   emailPurchaseLink,
+  entityAttachment,
   expense,
   financialAccount,
   financialTransaction,
@@ -231,7 +249,11 @@ import {
 } from "~/server/db/tables/field-provenance";
 import { loadReceiptProductAutoCreateHooks } from "~/server/entity-kernel/plugins";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import {
+  AppError,
+  constraintViolation,
+  createAppError,
+} from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntry,
@@ -307,6 +329,7 @@ export type ReconcilePurchaseOrderResult =
       purchaseShortcode: string;
       transactionId: string;
       allocationId: string;
+      settlementFoldId?: string;
     }
   | {
       kind: "created_from_transaction";
@@ -323,6 +346,7 @@ export type ReconcilePurchaseOrderResult =
       createdExpenseIds: string[];
       matchedTransactionIds: string[];
       paymentOutcomes?: OrderRelatedPaymentOutcome[];
+      settlementFoldId?: string;
     }
   | {
       kind: "enriched_bank_purchase";
@@ -342,6 +366,7 @@ export type ReconcilePurchaseOrderResult =
       matchedTransactionIds?: string[];
       transferredAllocations: number;
       paymentOutcomes?: OrderRelatedPaymentOutcome[];
+      settlementFoldId?: string;
     }
   | {
       kind: "ambiguous";
@@ -942,6 +967,29 @@ async function collectObservationPaymentMatches(
   } = input;
   if (ft.amount <= 0n) return;
   const q = repositoryQueries(tx);
+  const txDay =
+    txEffectiveDate(ft) ?? charge.occurredAt.toISOString().slice(0, 10);
+  const amountFactKey = paymentAmountKey(ft.amount);
+  const postingWindow = sql.raw(String(POSTING_WINDOW_DAYS));
+  const extraction = sourceOrderObservation.extraction;
+  const orderedAtDate = safeSqlUtcDate(
+    sql`${extraction}->'candidate'->>'orderedAt'`,
+  );
+  const paymentChargedAtDate = safeSqlUtcDate(sql`p->>'chargedAt'`);
+  const obsTimeDate = safeSqlUtcDate(sql`obs->'time'->>'value'`);
+  const statedShipmentInWindow = sql`(
+    jsonb_typeof(${extraction}->'candidate'->'shipments') = 'array'
+    AND jsonb_array_length(${extraction}->'candidate'->'payments') <= 1
+    AND EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(${extraction}->'candidate'->'shipments') s,
+           jsonb_array_elements(coalesce(s->'observations', '[]'::jsonb)) obs
+      WHERE obs->>'kind' = ${shipmentEventKind.enum.vendor_shipped}
+        AND obs->>'timeBasis' = ${shipmentTimeBasis.enum.stated_event}
+        AND obs->'time'->>'kind' IN (${"date"}, ${"instant"})
+        AND ${obsTimeDate} BETWEEN ${txDay}::date - ${postingWindow} AND ${txDay}::date + ${postingWindow}
+    )
+  )`;
   const observationPaymentRows = await q
     .select({
       observation: sourceOrderObservation,
@@ -958,15 +1006,30 @@ async function collectObservationPaymentMatches(
     )
     .where(
       and(
-        sql`${sourceOrderObservation.extraction}->>'status' = ${"ready"}`,
-        sql`jsonb_typeof(${sourceOrderObservation.extraction}->'candidate'->'payments') = 'array'`,
+        sql`${extraction}->>'status' = ${"ready"}`,
+        sql`NOT (${extraction} ? 'browserReviewHold')
+          AND coalesce(${extraction}->>'reason', '') <> ${importExtractionReviewReason.enum.browser_review_hold}`,
+        sql`coalesce(${extraction}->'candidate'->>'sourceEvent', '') NOT IN (${"cancelled"}, ${"refunded"})`,
+        sql`(${sourceOrderObservation.factKeys} @> ARRAY[${amountFactKey}]::text[]
+          OR cardinality(${sourceOrderObservation.factKeys}) = 0)`,
+        sql`jsonb_typeof(${extraction}->'candidate'->'payments') = 'array'`,
         sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${sourceOrderObservation.extraction}->'candidate'->'payments') p
+          SELECT 1 FROM jsonb_array_elements(${extraction}->'candidate'->'payments') p
           WHERE p->>'amount' ~ '^-?[0-9]+(\\.[0-9]+)?$'
             AND round((p->>'amount')::numeric * 100) = ${ft.amount.toString()}::numeric
+            AND (
+              ${paymentChargedAtDate} BETWEEN ${txDay}::date - ${postingWindow} AND ${txDay}::date + ${postingWindow}
+              OR (coalesce(p->>'chargedAt', '') = '' AND (
+                ${orderedAtDate} BETWEEN ${txDay}::date - ${postingWindow} AND ${txDay}::date + ${postingWindow}
+                OR (${purchase.date} BETWEEN ${txDay}::date - ${postingWindow} AND ${txDay}::date + ${postingWindow})
+                OR ${statedShipmentInWindow}
+                OR (${orderedAtDate} IS NULL AND ${purchase.date} IS NULL AND coalesce(p->>'cardLastFour', '') <> '')
+              ))
+            )
         )`,
       ),
     )
+    .orderBy(desc(sourceOrderObservation.createdAt))
     .limit(50);
 
   for (const row of observationPaymentRows) {
@@ -980,7 +1043,8 @@ async function collectObservationPaymentMatches(
       continue;
     const fallbackOn =
       candidate.orderedAt?.slice(0, 10) ?? row.purchaseDate ?? null;
-    const shippedAnchor = shipmentInvoiceDate(candidate);
+    const shippedAnchor =
+      candidate.payments.length <= 1 ? shipmentInvoiceDate(candidate) : null;
     const rawEvidenceVendorId =
       row.observation.vendorId ?? row.purchaseVendorId ?? null;
     const evidenceVendorId =
@@ -1457,7 +1521,7 @@ async function tryReconcileUnlinkedObservationForBankTx(
   // (`findPaymentEvidenceMatches`); the bank scope keeps the observation's
   // reconcile from touching any Purchase but its own.
   for (const unlinkedObsId of unlinkedObservationIds) {
-    await reconcileOrderObservationTarget(
+    const obsOutcome = await reconcileOrderObservationTarget(
       tx,
       unlinkedObsId,
       actor,
@@ -1479,6 +1543,9 @@ async function tryReconcileUnlinkedObservationForBankTx(
       )
       .limit(1);
     if (!nowAllocated) continue;
+    if (obsOutcome.kind === "merged_duplicate") {
+      return obsOutcome;
+    }
 
     const [allocPurchase] = await q
       .select({ shortcode: purchase.shortcode })
@@ -2275,6 +2342,185 @@ async function offerSettlementChoices(
     settlementReviewKey,
   };
 }
+async function tryReconsiderObservationForBankLump(
+  tx: Database,
+  input: {
+    obs: typeof sourceOrderObservation.$inferSelect;
+    lumpPurchaseId: PurchaseId;
+    ft: typeof financialTransaction.$inferSelect;
+    actor: ActorContext;
+    windowDays: number;
+  },
+): Promise<ReconcilePurchaseOrderResult | null> {
+  const { obs, lumpPurchaseId, ft, actor, windowDays } = input;
+  if (isBrowserReviewHeld(obs.extraction)) return null;
+  const ctx = await loadObservationReconcileContext(tx, obs);
+  if (ctx.kind !== "ready" || ctx.candidate.payments.length < 2) return null;
+
+  const q = repositoryQueries(tx);
+  const linkedResult = await resolveLinkedPurchaseForObservation(tx, {
+    observation: obs,
+    priorScopeObservations: ctx.priorScopeObservations,
+    aliasPurchaseIdRaw: ctx.aliasPurchaseIdRaw,
+    scopeDecisions: ctx.scopeDecisions,
+  });
+  if (linkedResult.kind !== "resolved") return null;
+  const linkedPurchaseId = linkedResult.linkedPurchaseId;
+  const preLinkedPurchase = linkedPurchaseId
+    ? await q
+        .select()
+        .from(purchase)
+        .where(and(eq(purchase.id, linkedPurchaseId), notDeleted(purchase)))
+        .limit(1)
+        .then((rows) => rows[0] ?? null)
+    : null;
+
+  const initialBooking = orderBookingInput(ctx.effectiveObs, {
+    purchaseDate: preLinkedPurchase?.date ?? null,
+    receivedAt: ctx.linkedEmail?.receivedAt ?? null,
+  });
+  if (
+    initialBooking.cancelled ||
+    isIncompleteOrderBooking(initialBooking) ||
+    initialBooking.policy.unpriced ||
+    isForeignCurrency(initialBooking.sourceCurrency) ||
+    validateOrderBooking(obs.id, initialBooking)
+  ) {
+    return null;
+  }
+
+  const canonOrderId = canonicalOrderId(ctx.candidate.orderId);
+  const sourceOwnership = {
+    vendorAccountId: ctx.vaRow?.id ?? null,
+    purchaserId:
+      ctx.scopeDecisions.headerPurchaserId ??
+      ctx.vaRow?.ledgerPartyId ??
+      obs.ledgerPartyId ??
+      null,
+    purchaserOverrideId: ctx.scopeDecisions.headerPurchaserId,
+  };
+  const provedChargeAnchors = provedOrderChargeAnchors(ctx.candidate);
+  const graph = await loadOrderCandidateGraph(tx, {
+    observation: obs,
+    effectiveVendorId: ctx.effectiveVendorId,
+    eventKey: ctx.eventKey,
+    linkedPurchaseId,
+    canonOrderId,
+    orderDate: initialBooking.date,
+    provedChargeAnchors,
+    windowDays,
+    siblingVendorIds: ctx.siblingVendorIds,
+  });
+  const matchTotalMinor = await resolveOrderMatchTotalMinor(
+    tx,
+    initialBooking,
+    preLinkedPurchase,
+  );
+  const matched = matchOrderObservation(
+    {
+      vendorId: ctx.effectiveVendorId,
+      siblingVendorIds: ctx.siblingVendorIds,
+      canonicalOrderId: canonOrderId,
+      date: initialBooking.date,
+      totalMinor: matchTotalMinor,
+      sourceCurrency: initialBooking.sourceCurrency,
+      payments: ctx.candidate.payments,
+      provedChargeAnchors,
+      purchaserId: sourceOwnership.purchaserId,
+      linkedPurchaseId,
+      distinctPurchaseIds: graph.distinctPurchaseIds,
+    },
+    graph.matchCandidates,
+    windowDays,
+    sourceOwnership,
+    ctx.scopeDecisions.hasExplicitReceiptTarget,
+  );
+  if (
+    !matched ||
+    (matched.match.kind !== "existing_order" &&
+      matched.match.kind !== "create_new")
+  ) {
+    return null;
+  }
+
+  let existingSurvivor: BankOrderSetFoldInput["existingSurvivor"] = null;
+  if (matched.match.kind === "existing_order") {
+    const survivorRow =
+      graph.purchaseRowById.get(matched.match.purchase.id) ?? null;
+    if (
+      !survivorRow ||
+      survivorRow.id === lumpPurchaseId ||
+      survivorRow.lifecycleDisposition !== "active" ||
+      !matched.match.purchase.hasItemizedLines
+    ) {
+      return null;
+    }
+    existingSurvivor = {
+      row: survivorRow,
+      expenses: graph.expensesByPurchase.get(survivorRow.id) ?? [],
+      allocs: graph.allocsByPurchase.get(survivorRow.id) ?? [],
+    };
+  }
+
+  const booking =
+    existingSurvivor && existingSurvivor.row.id !== preLinkedPurchase?.id
+      ? orderBookingInput(ctx.effectiveObs, {
+          purchaseDate: existingSurvivor.row.date,
+          receivedAt: ctx.linkedEmail?.receivedAt ?? null,
+        })
+      : initialBooking;
+  if (booking.cancelled || validateOrderBooking(obs.id, booking)) return null;
+
+  const evaluated = await evaluateOrderSettlementSetForObservation(tx, {
+    observation: obs,
+    effectiveVendorId: ctx.effectiveVendorId,
+    vendorRow: ctx.vendorRow,
+    eventKey: ctx.eventKey,
+    booking,
+    candidate: ctx.candidate,
+    purchaserId: matched.purchaserId,
+    existingSurvivor,
+    requiredTransactionId: ft.id,
+  });
+  if (
+    evaluated.plan.kind !== "proved" ||
+    !evaluated.orderDate ||
+    evaluated.orderTotalMinor === null
+  ) {
+    return null;
+  }
+
+  return foldBankOrderSet(tx, {
+    windowDays,
+    observation: obs,
+    effectiveVendorId: ctx.effectiveVendorId,
+    vendorRow: ctx.vendorRow,
+    eventKey: ctx.eventKey,
+    scopeDecisions: ctx.scopeDecisions,
+    vendorAccountId: matched.vendorAccountId,
+    purchaserId: matched.purchaserId,
+    purchaserOverrideId: matched.purchaserOverrideId,
+    canonOrderId,
+    booking,
+    candidate: ctx.candidate,
+    enrichment: {
+      authority: "order",
+      orderId: canonOrderId,
+      statedTotal: evaluated.orderTotalMinor,
+      vendorAccountId: matched.vendorAccountId,
+      date: evaluated.orderDate,
+      purchaserOverrideId: matched.purchaserOverrideId,
+      sourceCurrency: booking.sourceCurrency,
+      sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
+    },
+    orderDate: evaluated.orderDate,
+    orderTotalMinor: evaluated.orderTotalMinor,
+    existingSurvivor,
+    plan: evaluated.plan,
+    actor,
+  });
+}
+
 async function tryReconsiderBankLumpAllocation(
   tx: Database,
   input: {
@@ -2360,109 +2606,14 @@ async function tryReconsiderBankLumpAllocation(
     .from(sourceOrderObservation)
     .where(or(...obsFilters));
   for (const obs of candidateObs) {
-    if (isBrowserReviewHeld(obs.extraction)) continue;
-    const ctx = await loadObservationReconcileContext(tx, obs);
-    if (ctx.kind !== "ready") continue;
-    if (ctx.candidate.payments.length < 2) continue;
-
-    let existingSurvivor: BankOrderSetFoldInput["existingSurvivor"] = null;
-    if (obs.purchaseId && obs.purchaseId !== lumpPurchase.id) {
-      const [survivorRow] = await q
-        .select()
-        .from(purchase)
-        .where(and(eq(purchase.id, obs.purchaseId), notDeleted(purchase)))
-        .limit(1);
-      if (survivorRow && survivorRow.lifecycleDisposition === "active") {
-        const [survivorExpenses, survivorAllocs] = await Promise.all([
-          q
-            .select()
-            .from(expense)
-            .where(
-              and(eq(expense.purchaseId, survivorRow.id), notDeleted(expense)),
-            ),
-          q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                eq(financialTransactionAllocation.purchaseId, survivorRow.id),
-                notDeleted(financialTransactionAllocation),
-              ),
-            ),
-        ]);
-        existingSurvivor = {
-          row: survivorRow,
-          expenses: survivorExpenses,
-          allocs: survivorAllocs,
-        };
-      }
-    }
-
-    const booking = orderBookingInput(ctx.effectiveObs, {
-      purchaseDate: existingSurvivor?.row.date ?? null,
-      receivedAt: ctx.linkedEmail?.receivedAt ?? null,
-    });
-    if (validateOrderBooking(obs.id, booking)) continue;
-
-    const canonOrderId = canonicalOrderId(ctx.candidate.orderId);
-    const sourceOwnership = {
-      vendorAccountId: ctx.vaRow?.id ?? null,
-      purchaserId:
-        ctx.scopeDecisions.headerPurchaserId ??
-        ctx.vaRow?.ledgerPartyId ??
-        obs.ledgerPartyId ??
-        null,
-      purchaserOverrideId: ctx.scopeDecisions.headerPurchaserId,
-    };
-
-    const evaluated = await evaluateOrderSettlementSetForObservation(tx, {
-      observation: obs,
-      effectiveVendorId: ctx.effectiveVendorId,
-      vendorRow: ctx.vendorRow,
-      eventKey: ctx.eventKey,
-      booking,
-      candidate: ctx.candidate,
-      purchaserId: sourceOwnership.purchaserId,
-      existingSurvivor,
-      requiredTransactionId: ft.id,
-    });
-    if (
-      evaluated.plan.kind !== "proved" ||
-      !evaluated.orderDate ||
-      evaluated.orderTotalMinor === null
-    ) {
-      continue;
-    }
-
-    return foldBankOrderSet(tx, {
-      windowDays,
-      observation: obs,
-      effectiveVendorId: ctx.effectiveVendorId,
-      vendorRow: ctx.vendorRow,
-      eventKey: ctx.eventKey,
-      scopeDecisions: ctx.scopeDecisions,
-      vendorAccountId: sourceOwnership.vendorAccountId,
-      purchaserId: sourceOwnership.purchaserId,
-      purchaserOverrideId: sourceOwnership.purchaserOverrideId,
-      canonOrderId,
-      booking,
-      candidate: ctx.candidate,
-      enrichment: {
-        authority: "order",
-        orderId: canonOrderId,
-        statedTotal: evaluated.orderTotalMinor,
-        vendorAccountId: sourceOwnership.vendorAccountId,
-        date: evaluated.orderDate,
-        purchaserOverrideId: sourceOwnership.purchaserOverrideId,
-        sourceCurrency: booking.sourceCurrency,
-        sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
-      },
-      orderDate: evaluated.orderDate,
-      orderTotalMinor: evaluated.orderTotalMinor,
-      existingSurvivor,
-      plan: evaluated.plan,
+    const folded = await tryReconsiderObservationForBankLump(tx, {
+      obs,
+      lumpPurchaseId: lumpPurchase.id,
+      ft,
       actor,
+      windowDays,
     });
+    if (folded) return folded;
   }
   return null;
 }
@@ -4212,42 +4363,78 @@ async function checkOrderBankProof(
   return result;
 }
 
-function countDistinctBilledUnits(
+function billedUnitsByAmountMinor(
   candidate: NonNullable<
     (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
   >,
-): number {
-  let units = 0;
+): Map<bigint, number> {
+  const counts = new Map<bigint, number>();
   for (const line of candidate.lines) {
     if (line.lineKind !== "principal") continue;
+    if (
+      line.amount == null ||
+      !Number.isFinite(line.amount) ||
+      line.amount <= 0
+    )
+      continue;
+    const lineMinor = moneyToMinor(line.amount);
     const qty =
       line.quantity != null &&
-      Number.isFinite(line.quantity) &&
+      Number.isInteger(line.quantity) &&
       line.quantity > 1
-        ? Math.floor(line.quantity)
+        ? line.quantity
         : 1;
-    units += qty;
+    if (qty === 1) {
+      counts.set(lineMinor, (counts.get(lineMinor) ?? 0) + 1);
+    } else if (lineMinor % BigInt(qty) === 0n) {
+      const unitMinor = lineMinor / BigInt(qty);
+      counts.set(unitMinor, (counts.get(unitMinor) ?? 0) + qty);
+    }
   }
-  return units;
+  return counts;
 }
 
-function provedOrderChargeDates(
+function provedOrderChargeAnchors(
   candidate: NonNullable<
     (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
   >,
-): string[] {
-  const dates = new Set<string>();
-  for (const payment of candidate.payments) {
-    const anchor = paymentProofAnchor(payment, candidate, null);
-    if (anchor?.proved) {
-      dates.add(anchor.date.toISOString().slice(0, 10));
+): ProvedChargeAnchor[] {
+  const anchors: ProvedChargeAnchor[] = [];
+  const seen = new Set<string>();
+  const addAnchor = (anchor: ProvedChargeAnchor) => {
+    const key = `${anchor.date}|${anchor.amountMinor}|${anchor.tender}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    anchors.push(anchor);
+  };
+  if (candidate.payments.length > 0) {
+    for (const payment of candidate.payments) {
+      const anchor = paymentProofAnchor(payment, candidate, null);
+      if (anchor?.proved && payment.amount > 0) {
+        addAnchor({
+          date: anchor.date.toISOString().slice(0, 10),
+          amountMinor: moneyToMinor(payment.amount),
+          tender: payment.tender ?? "unknown",
+        });
+      }
+    }
+    return anchors;
+  }
+  if (
+    candidate.sourceEvent === "shipped" &&
+    candidate.printedGrandTotal != null &&
+    candidate.printedGrandTotal > 0
+  ) {
+    const shipped = shipmentInvoiceDate(candidate);
+    if (shipped) {
+      addAnchor({
+        date: shipped.toISOString().slice(0, 10),
+        amountMinor: moneyToMinor(candidate.printedGrandTotal),
+        tender: "unknown",
+      });
     }
   }
-  const shipped = shipmentInvoiceDate(candidate);
-  if (shipped) {
-    dates.add(shipped.toISOString().slice(0, 10));
-  }
-  return [...dates];
+  return anchors;
 }
 
 async function loadCandidateBankLumpGraphs(
@@ -4349,7 +4536,19 @@ async function loadCandidateBankLumpGraphs(
         .filter((id): id is EntityId<"vendorAccount"> => id !== null),
     ),
   ];
-  const [protectedIds, bookingFacts, lumpVas, reviewPairs] = await Promise.all([
+  const lumpPurchaseSubjects = candidateLumpPurchaseIds.map(
+    (id) => `purchase:${id}`,
+  );
+  const [
+    protectedIds,
+    bookingFacts,
+    lumpVas,
+    reviewPairs,
+    lumpPurchaseAttachments,
+    lumpPurchaseAuditUpdates,
+    lumpPurchaseDecisions,
+    lumpShipments,
+  ] = await Promise.all([
     loadProtectedExpenseIds(
       tx,
       lumpExpenses.map((e) => e.id),
@@ -4384,10 +4583,65 @@ async function loadCandidateBankLumpGraphs(
             ] as const,
         ),
     ),
+    q
+      .select({ purchaseId: entityAttachment.entityId })
+      .from(entityAttachment)
+      .where(
+        and(
+          inArray(entityAttachment.entityId, [...candidateLumpPurchaseIds]),
+          notDeleted(entityAttachment),
+        ),
+      ),
+    q
+      .select({ entityId: auditLog.entityId })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          inArray(auditLog.entityId, [...candidateLumpPurchaseIds]),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+        ),
+      ),
+    q
+      .select({ subject: decisionCurrentState.subject })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.subject, lumpPurchaseSubjects),
+          ne(decisionCurrentState.kind, "release"),
+        ),
+      ),
+    q
+      .select({ purchaseId: shipment.purchaseId })
+      .from(shipment)
+      .where(
+        and(
+          inArray(shipment.purchaseId, [...candidateLumpPurchaseIds]),
+          notDeleted(shipment),
+        ),
+      ),
   ]);
 
   const lumpVaParty = new Map(lumpVas.map((va) => [va.id, va.ledgerPartyId]));
   const hasReviewByPurchase = new Map(reviewPairs);
+  const purchaseAttachmentSet = new Set(
+    lumpPurchaseAttachments.map((row) => row.purchaseId),
+  );
+  const purchaseMemberEditedSet = new Set<string>(
+    lumpPurchaseAuditUpdates.map((row) => row.entityId),
+  );
+  for (const row of lumpPurchaseDecisions) {
+    if (row.subject.startsWith("purchase:")) {
+      purchaseMemberEditedSet.add(row.subject.slice("purchase:".length));
+    }
+  }
+  const purchaseShipmentSet = new Set(
+    lumpShipments
+      .map((row) => row.purchaseId)
+      .filter((id): id is PurchaseId => id !== null),
+  );
   const obsPurchaseSet = new Set(
     lumpObs
       .map((row) => row.purchaseId)
@@ -4441,6 +4695,9 @@ async function loadCandidateBankLumpGraphs(
       row.vendorAccountId !== null ||
       Boolean(row.notes) ||
       emailLinkPurchaseSet.has(row.id) ||
+      purchaseAttachmentSet.has(row.id) ||
+      purchaseMemberEditedSet.has(row.id) ||
+      purchaseShipmentSet.has(row.id) ||
       pExpenses.some(
         (e) =>
           e.spendingCategoryId !== null ||
@@ -4484,6 +4741,116 @@ async function loadCandidateBankLumpGraphs(
   };
 }
 
+async function loadCurrentSourceOccurrencesByTx(
+  tx: Database,
+  txIds: readonly EntityId<"financialTransaction">[],
+): Promise<Map<string, SourceTransactionIdentityRecord[]>> {
+  const recordsByTx = new Map<string, SourceTransactionIdentityRecord[]>();
+  if (txIds.length === 0) return recordsByTx;
+  const q = repositoryQueries(tx);
+  const rows = await q
+    .select({
+      id: sourceTransactionRecord.id,
+      transactionId: sourceTransactionRecord.acceptedTransactionId,
+      source: sourceTransactionRecord.source,
+      identityKind: sourceTransactionRecord.identityKind,
+      identityScope: sourceTransactionRecord.identityScope,
+      providerIdentity: sourceTransactionRecord.providerIdentity,
+      providerTransactionId: sourceTransactionRecord.providerTransactionId,
+      physicalImportId: sourceTransactionRecord.physicalImportId,
+      physicalPosition: sourceTransactionRecord.physicalPosition,
+      providerStatus: sourceTransactionRecord.providerStatus,
+      deletedAt: sourceTransactionRecord.deletedAt,
+      withdrawnAt: sourceTransactionRecord.withdrawnAt,
+      retiredAt: sourceTransactionRecord.retiredAt,
+      supersededByEventId: sourceTransactionRecord.supersededByEventId,
+      replacementObservationId:
+        sourceTransactionRecord.replacementObservationId,
+      disposition: sourceTransactionRecord.disposition,
+      reviewState: sourceTransactionRecord.reviewState,
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        inArray(sourceTransactionRecord.acceptedTransactionId, [...txIds]),
+        notDeleted(sourceTransactionRecord),
+        isNull(sourceTransactionRecord.withdrawnAt),
+        isNull(sourceTransactionRecord.retiredAt),
+        isNull(sourceTransactionRecord.supersededByEventId),
+        isNull(sourceTransactionRecord.replacementObservationId),
+      ),
+    );
+
+  const separateHeadIds = [
+    ...new Set(
+      rows
+        .map((r) => r.currentObservationId)
+        .filter(
+          (id): id is EntityId<"sourceTransactionRecord"> =>
+            id !== null && !rows.some((r) => r.id === id),
+        ),
+    ),
+  ];
+  const headById = new Map<
+    string,
+    { deletedAt: Date | null; providerStatus: string | null }
+  >();
+  for (const r of rows) {
+    headById.set(r.id, {
+      deletedAt: r.deletedAt,
+      providerStatus: r.providerStatus,
+    });
+  }
+  if (separateHeadIds.length > 0) {
+    const heads = await q
+      .select({
+        id: sourceTransactionRecord.id,
+        deletedAt: sourceTransactionRecord.deletedAt,
+        providerStatus: sourceTransactionRecord.providerStatus,
+      })
+      .from(sourceTransactionRecord)
+      .where(inArray(sourceTransactionRecord.id, separateHeadIds));
+    for (const h of heads) {
+      headById.set(h.id, {
+        deletedAt: h.deletedAt,
+        providerStatus: h.providerStatus,
+      });
+    }
+  }
+
+  for (const rec of rows) {
+    if (!rec.transactionId) continue;
+    const head = rec.currentObservationId
+      ? headById.get(rec.currentObservationId)
+      : { deletedAt: rec.deletedAt, providerStatus: rec.providerStatus };
+    if (!head || head.deletedAt != null || head.providerStatus === "pending") {
+      continue;
+    }
+    const list = recordsByTx.get(rec.transactionId) ?? [];
+    list.push({
+      id: rec.id,
+      source: rec.source,
+      identityKind: rec.identityKind,
+      identityScope: rec.identityScope,
+      providerIdentity: rec.providerIdentity,
+      providerTransactionId: rec.providerTransactionId,
+      physicalImportId: rec.physicalImportId,
+      physicalPosition: rec.physicalPosition,
+      providerStatus: head.providerStatus,
+      deletedAt: head.deletedAt,
+      withdrawnAt: rec.withdrawnAt,
+      retiredAt: rec.retiredAt,
+      supersededByEventId: rec.supersededByEventId,
+      replacementObservationId: rec.replacementObservationId,
+      disposition: rec.disposition,
+      reviewState: rec.reviewState,
+    });
+    recordsByTx.set(rec.transactionId, list);
+  }
+  return recordsByTx;
+}
+
 async function buildSettlementCandidateCharge(
   tx: Database,
   input: {
@@ -4500,15 +4867,7 @@ async function buildSettlementCandidateCharge(
     liveTxAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[];
     lumpCandidateByPurchaseId: ReadonlyMap<string, SettlementBankLumpCandidate>;
     bookedRows: readonly { id: ExpenseId; purchaseId: PurchaseId | null }[];
-    sourceRecords: readonly {
-      source: string;
-      identityKind: string | null;
-      identityScope: string | null;
-      providerIdentity: string | null;
-      providerTransactionId: string | null;
-      physicalImportId: string | null;
-      physicalPosition: number | null;
-    }[];
+    sourceRecords: readonly SourceTransactionIdentityRecord[];
     isDistinctFromOrder: boolean;
     hasRemovedSettlement: boolean;
   },
@@ -4549,11 +4908,13 @@ async function buildSettlementCandidateCharge(
   if (!account || !date) return null;
   const txVendor = await resolveTransactionVendor(tx, row, account);
   if (txVendor && txVendor.id !== effectiveVendorId) return null;
-  const merchantAccepted =
+  const merchantMatchesVendor =
     txVendor !== null ||
-    allPaymentsHaveCardLastFour ||
-    !(row.merchant?.trim() || row.rawDescription?.trim()) ||
     merchantMatchesNames(row.merchant, row.rawDescription, merchantNames);
+  const merchantAccepted =
+    merchantMatchesVendor ||
+    allPaymentsHaveCardLastFour ||
+    !(row.merchant?.trim() || row.rawDescription?.trim());
   if (!merchantAccepted) return null;
   const txPurchaser = await resolveAccountPurchaserId(tx, account, date);
 
@@ -4592,7 +4953,9 @@ async function buildSettlementCandidateCharge(
     status: row.status,
     kind: row.kind,
     purchaserId: txPurchaser,
+    confirmsMerchant: merchantMatchesVendor,
     providerIdentityKeys: extractVerifiedProviderIdentityKeys(sourceRecords),
+    sourceOccurrences: [...sourceRecords],
     isDistinctFromOrder,
     hasRemovedSettlement,
     hasExternalBooking: bookedRows.some((b) => b.id !== expectedLumpExpenseId),
@@ -4672,7 +5035,7 @@ async function loadOrderSettlementCandidates(
     bookedExpenses,
     accounts,
     distinctTxDecisions,
-    sourceRecords,
+    recordsByTx,
     distinctPurchaseIds,
   ] = await Promise.all([
     // includes-deleted: a previously removed edge to this order is excluded from replay.
@@ -4725,25 +5088,7 @@ async function loadOrderSettlementCandidates(
         ),
       )
       .orderBy(desc(decision.at), desc(decision.id)),
-    q
-      .select({
-        transactionId: sourceTransactionRecord.acceptedTransactionId,
-        source: sourceTransactionRecord.source,
-        identityKind: sourceTransactionRecord.identityKind,
-        identityScope: sourceTransactionRecord.identityScope,
-        providerIdentity: sourceTransactionRecord.providerIdentity,
-        providerTransactionId: sourceTransactionRecord.providerTransactionId,
-        physicalImportId: sourceTransactionRecord.physicalImportId,
-        physicalPosition: sourceTransactionRecord.physicalPosition,
-      })
-      .from(sourceTransactionRecord)
-      .where(
-        and(
-          inArray(sourceTransactionRecord.acceptedTransactionId, txIds),
-          notDeleted(sourceTransactionRecord),
-          isNull(sourceTransactionRecord.withdrawnAt),
-        ),
-      ),
+    loadCurrentSourceOccurrencesByTx(tx, txIds),
     includeBankLumps
       ? loadDistinctPurchaseIds(tx, [
           `orderObservation:${observation.id}`,
@@ -4796,14 +5141,6 @@ async function loadOrderSettlementCandidates(
     const list = bookedByCode.get(row.code) ?? [];
     list.push({ id: row.id, purchaseId: row.purchaseId });
     bookedByCode.set(row.code, list);
-  }
-
-  const recordsByTx = new Map<string, (typeof sourceRecords)[number][]>();
-  for (const rec of sourceRecords) {
-    if (!rec.transactionId) continue;
-    const list = recordsByTx.get(rec.transactionId) ?? [];
-    list.push(rec);
-    recordsByTx.set(rec.transactionId, list);
   }
 
   const candidateLumpPurchaseIds = includeBankLumps
@@ -4881,22 +5218,45 @@ async function findCompetingOrdersForCharges(
     effectiveVendorId: VendorId;
     eventKey: string;
     purchaseId: PurchaseId | null;
+    purchaserId: LedgerPartyId | null;
     charges: readonly ChargeMatchRead[];
   },
 ): Promise<Map<string, string[]>> {
-  const { observation, effectiveVendorId, eventKey, purchaseId, charges } =
-    input;
+  const {
+    observation,
+    effectiveVendorId,
+    eventKey,
+    purchaseId,
+    purchaserId,
+    charges,
+  } = input;
   const competing = new Map<string, string[]>();
-  if (!observation.ledgerPartyId || charges.length === 0) return competing;
+  if (charges.length === 0) return competing;
 
+  const ownerPartyId = purchaserId ?? observation.ledgerPartyId ?? null;
   const q = repositoryQueries(tx);
+  const chargeAmountKeys = [
+    ...new Set(charges.map((c) => paymentAmountKey(c.amountMinor))),
+  ];
+  const ownershipFilter = ownerPartyId
+    ? or(
+        eq(sourceOrderObservation.ledgerPartyId, ownerPartyId),
+        isNull(sourceOrderObservation.ledgerPartyId),
+      )
+    : undefined;
   const partyObservations = await q
     .select()
     .from(sourceOrderObservation)
     .where(
       and(
-        eq(sourceOrderObservation.ledgerPartyId, observation.ledgerPartyId),
         ne(sourceOrderObservation.id, observation.id),
+        ownershipFilter,
+        sql`${sourceOrderObservation.extraction}->>'status' = ${"ready"}`,
+        or(
+          arrayOverlaps(sourceOrderObservation.factKeys, chargeAmountKeys),
+          eq(sourceOrderObservation.vendorId, effectiveVendorId),
+          sql`cardinality(${sourceOrderObservation.factKeys}) = 0`,
+        ),
       ),
     );
   const otherPurchaseIds = [
@@ -4907,21 +5267,38 @@ async function findCompetingOrdersForCharges(
     ),
   ];
   const allocated = new Map<string, bigint>();
+  const otherPurchasePurchaser = new Map<string, LedgerPartyId | null>();
   if (otherPurchaseIds.length) {
-    const rows = await q
-      .select({
-        id: financialTransactionAllocation.purchaseId,
-        amount: financialTransactionAllocation.amountMinor,
-      })
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.purchaseId, otherPurchaseIds),
-          notDeleted(financialTransactionAllocation),
+    const [allocRows, otherPurchaseRows] = await Promise.all([
+      q
+        .select({
+          id: financialTransactionAllocation.purchaseId,
+          amount: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.purchaseId,
+              otherPurchaseIds,
+            ),
+            notDeleted(financialTransactionAllocation),
+          ),
         ),
-      );
-    for (const row of rows)
+      q
+        .select({
+          id: purchase.id,
+          purchaserOverrideId: purchase.purchaserOverrideId,
+        })
+        .from(purchase)
+        .where(
+          and(inArray(purchase.id, otherPurchaseIds), notDeleted(purchase)),
+        ),
+    ]);
+    for (const row of allocRows)
       allocated.set(row.id, (allocated.get(row.id) ?? 0n) + row.amount);
+    for (const row of otherPurchaseRows)
+      otherPurchasePurchaser.set(row.id, row.purchaserOverrideId);
   }
 
   for (const charge of charges) {
@@ -4929,6 +5306,12 @@ async function findCompetingOrdersForCharges(
     for (const other of partyObservations) {
       if (purchaseId && other.purchaseId === purchaseId) continue;
       if (isBrowserReviewHeld(other.extraction)) continue;
+      const otherPartyId =
+        other.ledgerPartyId ??
+        (other.purchaseId
+          ? (otherPurchasePurchaser.get(other.purchaseId) ?? null)
+          : null);
+      if (!arePurchasersCompatible(ownerPartyId, otherPartyId)) continue;
       const otherCand = other.extraction.candidate;
       if (
         other.purchaseId &&
@@ -4984,27 +5367,370 @@ async function findCompetingOrdersForCharges(
   return competing;
 }
 
+async function loadSettlementExistingAllocations(
+  tx: Database,
+  grossAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[],
+): Promise<
+  | { ok: true; allocations: SettlementExistingAllocation[] }
+  | { ok: false; detail: string }
+> {
+  if (grossAllocs.length === 0) {
+    return { ok: true, allocations: [] };
+  }
+  const grossAllocTxIds = [...new Set(grossAllocs.map((a) => a.transactionId))];
+  const [allocTxRows, recordsByTx] = await Promise.all([
+    repositoryQueries(tx)
+      .select({
+        tx: financialTransaction,
+        account: financialAccount,
+      })
+      .from(financialTransaction)
+      .innerJoin(
+        financialAccount,
+        and(
+          eq(financialAccount.id, financialTransaction.accountId),
+          notDeleted(financialAccount),
+        ),
+      )
+      .where(
+        and(
+          inArray(financialTransaction.id, grossAllocTxIds),
+          notDeleted(financialTransaction),
+          ne(financialTransaction.status, "void"),
+        ),
+      ),
+    loadCurrentSourceOccurrencesByTx(tx, grossAllocTxIds),
+  ]);
+  const byTxId = new Map(allocTxRows.map((row) => [row.tx.id, row]));
+  const allocations: SettlementExistingAllocation[] = [];
+  for (const alloc of grossAllocs) {
+    const row = byTxId.get(alloc.transactionId);
+    const date = row ? txEffectiveDate(row.tx) : null;
+    if (!row || !date) {
+      return {
+        ok: false,
+        detail: `existing allocation ${alloc.id} references unavailable transaction`,
+      };
+    }
+    const sourceRecords = recordsByTx.get(alloc.transactionId) ?? [];
+    allocations.push({
+      transactionId: alloc.transactionId,
+      accountId: row.tx.accountId,
+      amountMinor: alloc.amountMinor,
+      occurredAt: new Date(`${date}T12:00:00.000Z`),
+      cardLastFours: cardLastFoursOn(row.account.cardNumbers, date),
+      storedValue:
+        row.account.identity.kind ===
+        financialAccountIdentityKind.enum.stored_value,
+      status: row.tx.status,
+      kind: row.tx.kind,
+      providerIdentityKeys: extractVerifiedProviderIdentityKeys(sourceRecords),
+      sourceOccurrences: sourceRecords,
+    });
+  }
+  return { ok: true, allocations };
+}
+
+type AttachUnallocatedOrderPaymentsInput = {
+  observation: typeof sourceOrderObservation.$inferSelect;
+  effectiveVendorId: VendorId;
+  vendorRow: typeof vendor.$inferSelect;
+  candidateMerchant: string;
+  eventKey: string;
+  purchaseId: PurchaseId;
+  orderDate: string | null;
+  orderTotalMinor: bigint | null;
+  purchaserId: LedgerPartyId | null;
+  payments: readonly {
+    amount: number;
+    chargedAt?: string | null;
+    cardLastFour?: string | null;
+    tender?: "card" | "stored_value" | "unknown";
+    description?: string | null;
+  }[];
+  actor: ActorContext;
+  requiredTransactionId?: string;
+};
+
+async function tryAttachMultiLegUnallocatedTransactionsForOrder(
+  tx: Database,
+  input: AttachUnallocatedOrderPaymentsInput & {
+    orderDate: string;
+    orderTotalMinor: bigint;
+    primaryPaymentKey: string;
+  },
+): Promise<{
+  matchedTransactionIds: string[];
+  paymentOutcomes: OrderRelatedPaymentOutcome[];
+}> {
+  const {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    candidateMerchant,
+    eventKey,
+    purchaseId,
+    orderDate,
+    orderTotalMinor,
+    purchaserId,
+    primaryPaymentKey,
+    actor,
+  } = input;
+  const q = repositoryQueries(tx);
+  const candidate = observation.extraction.candidate ?? null;
+  const [existingPurchaseRows, existingExpenses, existingAllocs] =
+    await Promise.all([
+      q
+        .select()
+        .from(purchase)
+        .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+        .limit(1),
+      q
+        .select()
+        .from(expense)
+        .where(and(eq(expense.purchaseId, purchaseId), notDeleted(expense))),
+      q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.purchaseId, purchaseId),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+    ]);
+  const targetPurchase = existingPurchaseRows[0];
+  if (!targetPurchase || targetPurchase.lifecycleDisposition !== "active") {
+    return { matchedTransactionIds: [], paymentOutcomes: [] };
+  }
+  const { expenseIds: refundExpIds, allocationIds: refundAllocIds } =
+    await refundPairedGraphIds(tx, existingExpenses, existingAllocs);
+  const grossAllocs = existingAllocs.filter((a) => !refundAllocIds.has(a.id));
+  const grossVendorExpenses = existingExpenses.filter(
+    (e) =>
+      !refundExpIds.has(e.id) &&
+      !e.future &&
+      e.economicRole === "vendor" &&
+      e.cost !== null,
+  );
+  const effectiveOrderTotalMinor =
+    grossVendorExpenses.length > 0
+      ? sumMinor(grossVendorExpenses.map((e) => e.cost!))
+      : orderTotalMinor;
+  const existingAllocLoaded = await loadSettlementExistingAllocations(
+    tx,
+    grossAllocs,
+  );
+  if (!existingAllocLoaded.ok) {
+    return { matchedTransactionIds: [], paymentOutcomes: [] };
+  }
+  const existingTotalMinor = sumMinor(
+    existingAllocLoaded.allocations.map((a) => a.amountMinor),
+  );
+  const remainingCapacityMinor = effectiveOrderTotalMinor - existingTotalMinor;
+
+  const fullCandidatePayments =
+    candidate &&
+    candidate.payments.length >= input.payments.length &&
+    sumMinor(candidate.payments.map((p) => moneyToMinor(p.amount))) ===
+      effectiveOrderTotalMinor
+      ? candidate.payments
+      : input.payments;
+
+  const paymentLegs: SettlementPaymentLeg[] = fullCandidatePayments.map(
+    (p, index) => {
+      const anchor = paymentProofAnchor(p, candidate, orderDate);
+      return {
+        paymentIndex: index,
+        amountMinor: moneyToMinor(p.amount),
+        chargedAt: anchor?.date ?? null,
+        cardLastFour: p.cardLastFour ?? null,
+        tender: p.tender ?? "unknown",
+        reference: p.description ?? null,
+        hasExplicitChargedAt: p.chargedAt != null,
+        explicit: true,
+      };
+    },
+  );
+
+  const loaded = await loadOrderSettlementCandidates(tx, {
+    observation,
+    effectiveVendorId,
+    vendorRow,
+    candidateMerchant,
+    eventKey,
+    purchaseId,
+    orderDate,
+    orderTotalMinor: effectiveOrderTotalMinor,
+    purchaserId,
+    paymentReads: paymentLegs,
+    kinds: ["purchase"],
+    includeBankLumps: false,
+  });
+  if (loaded.candidates.length === 0) {
+    return { matchedTransactionIds: [], paymentOutcomes: [] };
+  }
+
+  const competingOrdersByTransactionId = await findCompetingOrdersForCharges(
+    tx,
+    {
+      observation,
+      effectiveVendorId,
+      eventKey,
+      purchaseId,
+      purchaserId,
+      charges: loaded.candidates,
+    },
+  );
+
+  const accepted =
+    observation.extraction.status === "ready" &&
+    !isBrowserReviewHeld(observation.extraction) &&
+    candidate?.sourceEvent !== "cancelled" &&
+    candidate?.sourceEvent !== "refunded";
+
+  const plan = planOrderSettlementSet({
+    order: {
+      accepted,
+      vendorId: effectiveVendorId,
+      purchaserId,
+      orderTotalMinor: effectiveOrderTotalMinor,
+      remainingCapacityMinor,
+      payments: paymentLegs,
+      billedUnitsByAmountMinor: candidate
+        ? billedUnitsByAmountMinor(candidate)
+        : undefined,
+      existingAllocations: existingAllocLoaded.allocations,
+    },
+    candidates: loaded.candidates,
+    competingOrdersByTransactionId,
+    requiredTransactionId: input.requiredTransactionId,
+  });
+
+  if (plan.kind === "ambiguous") {
+    if (plan.reason === "competing_order") {
+      const txId = plan.candidateTransactionIds[0];
+      return {
+        matchedTransactionIds: [],
+        paymentOutcomes: txId
+          ? [
+              {
+                paymentKey: primaryPaymentKey,
+                gap: makeGap(
+                  "decision",
+                  PAYMENT_REVIEW_QUESTIONS.ownerChoice,
+                  "purchaseEvent.payment.owner-choice",
+                  {
+                    actor: "member",
+                    workClass: "member_hold",
+                    holdKind: "payment_ambiguity",
+                    roster: "candidates",
+                    actions: [
+                      {
+                        channel: "identity",
+                        kind: "same",
+                        subject: eventKey,
+                        field: `financialTransaction:${txId}`,
+                        label: "Same payment",
+                      },
+                    ],
+                  },
+                ),
+              },
+            ]
+          : [],
+      };
+    }
+    return {
+      matchedTransactionIds: [],
+      paymentOutcomes:
+        plan.candidateTransactionIds.length > 0
+          ? [
+              {
+                paymentKey: primaryPaymentKey,
+                gap: makeGap(
+                  "decision",
+                  PAYMENT_REVIEW_QUESTIONS.chargeChoice,
+                  "purchaseEvent.payment.charge-choice",
+                  {
+                    actor: "member",
+                    workClass: "member_hold",
+                    holdKind: "payment_ambiguity",
+                    roster: "candidates",
+                    actions: plan.candidateTransactionIds.map((id) => ({
+                      channel: "identity",
+                      kind: "same",
+                      subject: eventKey,
+                      field: `financialTransaction:${id}`,
+                      label: "Same payment",
+                    })),
+                  },
+                ),
+              },
+            ]
+          : [],
+    };
+  }
+
+  if (plan.kind !== "proved") {
+    return { matchedTransactionIds: [], paymentOutcomes: [] };
+  }
+
+  const { txById } = loaded;
+  const attachedIds: string[] = [];
+  for (const leg of plan.legs) {
+    if (leg.source !== "unallocated") continue;
+    const matchedTx = txById.get(leg.transactionId);
+    if (!matchedTx) continue;
+    if (
+      allocationSetViolation({
+        transactionAmountMinor: matchedTx.amount,
+        kind: matchedTx.kind,
+        next: [{ purchaseId, amountMinor: leg.amountMinor }],
+      }) !== null
+    ) {
+      continue;
+    }
+    await q.insert(financialTransactionAllocation).values({
+      transactionId: matchedTx.id,
+      purchaseId,
+      amountMinor: leg.amountMinor,
+      confirmsMerchant: leg.confirmsMerchant,
+    });
+    await Promise.all([
+      logAuditEntry(tx, actor, {
+        entityKind: "purchase",
+        entityId: purchaseId,
+        action: "update",
+        changes: {
+          allocationAdded: {
+            from: null,
+            to: {
+              transactionId: matchedTx.id,
+              transactionShortcode: matchedTx.shortcode,
+              amountMinor: leg.amountMinor.toString(),
+            },
+          },
+        },
+      }),
+      dismissNeedsYouForRecord(tx, "financialTransaction", matchedTx.id),
+    ]);
+    attachedIds.push(matchedTx.id);
+  }
+  await promoteOrderProvenTransactions(tx, {
+    purchaseId,
+    transactions: attachedIds.flatMap((id) => {
+      const matchedTx = txById.get(id);
+      return matchedTx ? [matchedTx] : [];
+    }),
+    actor,
+  });
+  return { matchedTransactionIds: attachedIds, paymentOutcomes: [] };
+}
+
 async function tryAttachUnallocatedTransactionsForOrder(
   tx: Database,
-  input: {
-    observation: typeof sourceOrderObservation.$inferSelect;
-    effectiveVendorId: VendorId;
-    vendorRow: typeof vendor.$inferSelect;
-    candidateMerchant: string;
-    eventKey: string;
-    purchaseId: PurchaseId;
-    orderDate: string | null;
-    orderTotalMinor: bigint | null;
-    purchaserId: LedgerPartyId | null;
-    payments: readonly {
-      amount: number;
-      chargedAt?: string | null;
-      cardLastFour?: string | null;
-      tender?: "card" | "stored_value" | "unknown";
-    }[];
-    actor: ActorContext;
-    requiredTransactionId?: string;
-  },
+  input: AttachUnallocatedOrderPaymentsInput,
 ): Promise<{
   matchedTransactionIds: string[];
   paymentOutcomes: OrderRelatedPaymentOutcome[];
@@ -5025,6 +5751,19 @@ async function tryAttachUnallocatedTransactionsForOrder(
     return { matchedTransactionIds: [], paymentOutcomes: [] };
   }
   const q = repositoryQueries(tx);
+  const effectiveObs = { ...observation, orderVendorId: effectiveVendorId };
+  const primaryPaymentKey =
+    orderPaymentKeys(effectiveObs)[0] ?? `payment:source:${eventKey}`;
+
+  if (input.payments.length >= 2) {
+    return tryAttachMultiLegUnallocatedTransactionsForOrder(tx, {
+      ...input,
+      orderDate,
+      orderTotalMinor,
+      primaryPaymentKey,
+    });
+  }
+
   const paymentReads: PaymentMatchRead[] =
     input.payments.length > 0
       ? orderPaymentReads(
@@ -5072,10 +5811,6 @@ async function tryAttachUnallocatedTransactionsForOrder(
   }
   const { txById } = loaded;
 
-  const effectiveObs = { ...observation, orderVendorId: effectiveVendorId };
-  const primaryPaymentKey =
-    orderPaymentKeys(effectiveObs)[0] ?? `payment:source:${eventKey}`;
-
   const matched = completePaymentMatches(paymentReads, chargeCandidates);
   if (!matched || matched.length === 0) {
     // Check for ambiguous multiple matching charges for 1 order.
@@ -5121,31 +5856,8 @@ async function tryAttachUnallocatedTransactionsForOrder(
   )
     return { matchedTransactionIds: [], paymentOutcomes: [] };
 
-  // Multi-charge auto-attachment requires posted purchase transactions and
-  // never attaches two charges sharing a verified provider identity.
-  if (matched.length >= 2) {
-    const seenKeys = new Set<string>();
-    for (const leg of matched) {
-      const cand = candidateById.get(leg.transactionId);
-      const matchedTx = txById.get(leg.transactionId);
-      if (
-        !matchedTx ||
-        matchedTx.status !== "posted" ||
-        matchedTx.kind !== "purchase"
-      ) {
-        return { matchedTransactionIds: [], paymentOutcomes: [] };
-      }
-      for (const key of cand?.providerIdentityKeys ?? []) {
-        if (seenKeys.has(key)) {
-          return { matchedTransactionIds: [], paymentOutcomes: [] };
-        }
-        seenKeys.add(key);
-      }
-    }
-  }
-
-  // Check if another distinct order for the same party contends for any matched charge.
-  if (input.payments.length > 0 && observation.ledgerPartyId) {
+  // Check if another distinct compatible order contends for any matched charge.
+  if (input.payments.length > 0) {
     const matchedChargeReads = matched.flatMap((leg) => {
       const charge = candidateById.get(leg.transactionId);
       return charge ? [charge] : [];
@@ -5155,6 +5867,7 @@ async function tryAttachUnallocatedTransactionsForOrder(
       effectiveVendorId,
       eventKey,
       purchaseId,
+      purchaserId,
       charges: matchedChargeReads,
     });
     for (const leg of matched) {
@@ -5194,6 +5907,7 @@ async function tryAttachUnallocatedTransactionsForOrder(
   const attachedIds: string[] = [];
   for (const leg of matched) {
     const matchedTx = txById.get(leg.transactionId);
+    const cand = candidateById.get(leg.transactionId);
     if (!matchedTx) continue;
     if (
       allocationSetViolation({
@@ -5208,7 +5922,7 @@ async function tryAttachUnallocatedTransactionsForOrder(
       transactionId: matchedTx.id,
       purchaseId,
       amountMinor: leg.amountMinor,
-      confirmsMerchant: true,
+      confirmsMerchant: cand?.confirmsMerchant ?? false,
     });
     await Promise.all([
       logAuditEntry(tx, actor, {
@@ -6424,45 +7138,24 @@ async function evaluateOrderSettlementSetForObservation(
         orderTotalMinor,
       };
     }
-    const grossAllocTxIds = [
-      ...new Set(grossAllocs.map((a) => a.transactionId)),
-    ];
-    const allocAccountRows =
-      grossAllocTxIds.length > 0
-        ? await repositoryQueries(tx)
-            .select({
-              transactionId: financialTransaction.id,
-              identityKind: sql<
-                string | null
-              >`${financialAccount.identity}->>'kind'`,
-            })
-            .from(financialTransaction)
-            .innerJoin(
-              financialAccount,
-              and(
-                eq(financialAccount.id, financialTransaction.accountId),
-                notDeleted(financialAccount),
-              ),
-            )
-            .where(
-              and(
-                inArray(financialTransaction.id, grossAllocTxIds),
-                notDeleted(financialTransaction),
-                ne(financialTransaction.status, "void"),
-              ),
-            )
-        : [];
-    const storedValueByTx = new Map(
-      allocAccountRows.map((row) => [
-        row.transactionId,
-        row.identityKind === financialAccountIdentityKind.enum.stored_value,
-      ]),
+    const existingAllocLoaded = await loadSettlementExistingAllocations(
+      tx,
+      grossAllocs,
     );
-    existingAllocations = grossAllocs.map((a) => ({
-      transactionId: a.transactionId,
-      amountMinor: a.amountMinor,
-      storedValue: storedValueByTx.get(a.transactionId) ?? false,
-    }));
+    if (!existingAllocLoaded.ok) {
+      return {
+        plan: {
+          kind: "conflict",
+          reason: "capacity_mismatch",
+          detail: existingAllocLoaded.detail,
+          purchaseIds: [existingSurvivor.row.id],
+        },
+        loaded: emptyLoaded,
+        orderDate,
+        orderTotalMinor,
+      };
+    }
+    existingAllocations = existingAllocLoaded.allocations;
     remainingCapacityMinor =
       orderTotalMinor - sumMinor(grossAllocs.map((a) => a.amountMinor));
   }
@@ -6477,6 +7170,7 @@ async function evaluateOrderSettlementSetForObservation(
         cardLastFour: p.cardLastFour ?? null,
         tender: p.tender ?? "unknown",
         reference: p.description ?? null,
+        hasExplicitChargedAt: p.chargedAt != null,
         explicit: true,
       };
     },
@@ -6507,6 +7201,7 @@ async function evaluateOrderSettlementSetForObservation(
           effectiveVendorId,
           eventKey,
           purchaseId: existingSurvivor?.row.id ?? null,
+          purchaserId,
           charges: loaded.candidates,
         })
       : new Map<string, string[]>();
@@ -6519,7 +7214,7 @@ async function evaluateOrderSettlementSetForObservation(
       orderTotalMinor,
       remainingCapacityMinor,
       payments: paymentLegs,
-      distinctBilledUnitCount: countDistinctBilledUnits(candidate),
+      billedUnitsByAmountMinor: billedUnitsByAmountMinor(candidate),
       existingAllocations,
     },
     candidates: loaded.candidates,
@@ -6553,7 +7248,6 @@ async function retireValidatedSettlementSetLumps(
     unallocatedTotalMinor,
     existingPositiveAllocatedMinor,
     unbackedStoredValueMinor,
-    actor,
     provenance,
   } = input;
   if (lumpExpenses.length === 0) return true;
@@ -6608,7 +7302,7 @@ async function retireValidatedSettlementSetLumps(
   await withKernelApply(provenance, () =>
     Promise.all(
       lumpIds.map((lumpId) =>
-        logAuditEntry(tx, actor, {
+        logAuditEntry(tx, systemActor(), {
           entityKind: "expense",
           entityId: lumpId,
           action: "update",
@@ -6661,6 +7355,7 @@ async function validateSettlementSetPreconditions(
       txById: Map<string, typeof financialTransaction.$inferSelect>;
       liveLumpPurchases: (typeof purchase.$inferSelect)[];
       validatedLumpExpenses: (typeof expense.$inferSelect)[];
+      liveLumpAllocs: (typeof financialTransactionAllocation.$inferSelect)[];
     }
   | { ok: false; refusal: ReconcilePurchaseOrderResult }
 > {
@@ -6688,7 +7383,6 @@ async function validateSettlementSetPreconditions(
     liveLumpPurchases,
     liveLumpExpenses,
     liveLumpAllocs,
-    liveBookedForUnalloc,
   ] = await Promise.all([
     q
       .select()
@@ -6741,15 +7435,24 @@ async function validateSettlementSetPreconditions(
             ),
           )
       : Promise.resolve([]),
-    unallocatedTxIds.length > 0
-      ? q
+  ]);
+
+  const unallocatedIdSet = new Set<string>(unallocatedTxIds);
+  const unallocatedShortcodes = liveTxs
+    .filter((row) => unallocatedIdSet.has(row.id))
+    .map((row) => row.shortcode);
+  const liveBookedForUnalloc =
+    unallocatedShortcodes.length > 0
+      ? await q
           .select({ code: expense.bookingTransactionCode })
           .from(expense)
           .where(
-            and(isNotNull(expense.bookingTransactionCode), notDeleted(expense)),
+            and(
+              inArray(expense.bookingTransactionCode, unallocatedShortcodes),
+              notDeleted(expense),
+            ),
           )
-      : Promise.resolve([]),
-  ]);
+      : [];
 
   const txById = new Map<string, typeof financialTransaction.$inferSelect>(
     liveTxs.map((row) => [row.id, row]),
@@ -6884,6 +7587,7 @@ async function validateSettlementSetPreconditions(
     txById,
     liveLumpPurchases,
     validatedLumpExpenses,
+    liveLumpAllocs,
   };
 }
 
@@ -7036,6 +7740,30 @@ async function resolveOrCreateSettlementSetSurvivor(
       },
     };
   }
+  if (canonOrderId) {
+    const existingOwner = await findVendorOrderOwner(tx, {
+      vendorId: effectiveVendorId,
+      orderId: canonOrderId,
+    });
+    if (existingOwner.kind !== "none") {
+      return {
+        ok: false,
+        refusal: {
+          kind: "conflict",
+          reason: "order_id_reused_outside_window",
+          observationId: observation.id,
+          gaps: [
+            makeGap(
+              "decision",
+              "This Vendor and printed order ID already have a Purchase outside the reuse window. Confirm whether the two orders are distinct before booking.",
+              "purchaseEvent.order.order-id-reuse-conflict",
+            ),
+          ],
+        },
+      };
+    }
+  }
+
   const displayLabel =
     candidate.lines.length === 1
       ? candidate.lines[0]!.title.slice(0, 200)
@@ -7250,12 +7978,596 @@ async function verifySettlementSetPostState(
   return finalSurvivorAllocs;
 }
 
+const SETTLEMENT_FOLD_SLOT = "settlementSetFold";
+const settlementFoldSubject = (purchaseId: string) =>
+  `settlementSetFold:${purchaseId}`;
+
+const settlementFoldReceiptSchema = z.object({
+  foldId: z.string(),
+  survivorPurchaseId: z.string(),
+  effectiveVendorId: z.string(),
+  createdNewSurvivor: z.boolean(),
+  createdExpenseIds: z.array(z.string()),
+  survivorBefore: z
+    .object({
+      orderId: z.string().nullable(),
+      statedTotal: z.string().nullable(),
+      vendorAccountId: z.string().nullable(),
+      date: z.string().nullable(),
+      purchaserOverrideId: z.string().nullable(),
+      sourceCurrency: z.string().nullable(),
+      sourceStatedTotalMinor: z.string().nullable(),
+      notes: z.string().nullable(),
+      defaultTrade: z.string().nullable(),
+      defaultProjectId: z.string().nullable(),
+      spendingCategoryId: z.string().nullable(),
+    })
+    .nullable(),
+  retiredLumps: z.array(
+    z.object({
+      purchaseId: z.string(),
+      lumpExpenseId: z.string(),
+      allocationId: z.string(),
+      transactionId: z.string(),
+      amountMinor: z.string(),
+      confirmsMerchant: z.boolean(),
+    }),
+  ),
+  createdAllocations: z.array(
+    z.object({
+      allocationId: z.string(),
+      transactionId: z.string(),
+      amountMinor: z.string(),
+    }),
+  ),
+  sourceBindingsBefore: z.array(
+    z.object({
+      observationId: z.string(),
+      purchaseIdBefore: z.string().nullable(),
+    }),
+  ),
+  promotedProofTiers: z.array(
+    z.object({
+      transactionId: z.string(),
+      proofTierBefore: z.string(),
+    }),
+  ),
+  afterDigest: z.string(),
+});
+
+const settlementFoldUndoReceiptSchema = z.object({
+  foldId: z.string(),
+  undone: z.literal(true),
+  restoredLumpPurchaseIds: z.array(z.string()),
+  restoredLumpExpenseIds: z.array(z.string()),
+  removedAllocationIds: z.array(z.string()),
+});
+
+export type UndoOrderSettlementSetFoldResult = {
+  foldId: string;
+  survivorPurchaseId: string;
+  restoredLumpPurchaseIds: string[];
+  restoredLumpExpenseIds: string[];
+  removedAllocationIds: string[];
+  replayed: boolean;
+};
+
+async function computeSettlementFoldDependencyDigest(
+  tx: Database,
+  ids: {
+    survivorPurchaseId: PurchaseId;
+    lumpPurchaseIds: readonly PurchaseId[];
+    lumpExpenseIds: readonly ExpenseId[];
+    legTransactionIds: readonly EntityId<"financialTransaction">[];
+    observationIds: readonly string[];
+  },
+): Promise<string> {
+  const q = repositoryQueries(tx);
+  const allEntityIds = [
+    ids.survivorPurchaseId,
+    ...ids.lumpPurchaseIds,
+    ...ids.lumpExpenseIds,
+  ];
+  const [
+    survivorRows,
+    survivorExpenses,
+    survivorAllocs,
+    lumpPurchases,
+    lumpExpenses,
+    identities,
+    txRows,
+    txAllocs,
+    obsRows,
+  ] = await Promise.all([
+    q
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, ids.survivorPurchaseId))
+      .limit(1),
+    q
+      .select()
+      .from(expense)
+      .where(
+        and(
+          eq(expense.purchaseId, ids.survivorPurchaseId),
+          notDeleted(expense),
+        ),
+      )
+      .orderBy(asc(expense.id)),
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, ids.survivorPurchaseId),
+          notDeleted(financialTransactionAllocation),
+        ),
+      )
+      .orderBy(asc(financialTransactionAllocation.id)),
+    ids.lumpPurchaseIds.length > 0
+      ? q
+          .select({
+            id: purchase.id,
+            deletedAt: purchase.deletedAt,
+            vendorId: purchase.vendorId,
+            orderId: purchase.orderId,
+          })
+          .from(purchase)
+          .where(inArray(purchase.id, [...ids.lumpPurchaseIds]))
+          .orderBy(asc(purchase.id))
+      : Promise.resolve([]),
+    ids.lumpExpenseIds.length > 0
+      ? q
+          .select({
+            id: expense.id,
+            purchaseId: expense.purchaseId,
+            deletedAt: expense.deletedAt,
+            cost: expense.cost,
+          })
+          .from(expense)
+          .where(inArray(expense.id, [...ids.lumpExpenseIds]))
+          .orderBy(asc(expense.id))
+      : Promise.resolve([]),
+    q
+      .select({
+        id: entityIdentity.id,
+        deletedAt: entityIdentity.deletedAt,
+        mergedIntoId: entityIdentity.mergedIntoId,
+      })
+      .from(entityIdentity)
+      .where(inArray(entityIdentity.id, allEntityIds))
+      .orderBy(asc(entityIdentity.id)),
+    ids.legTransactionIds.length > 0
+      ? q
+          .select({
+            id: financialTransaction.id,
+            status: financialTransaction.status,
+            kind: financialTransaction.kind,
+            amount: financialTransaction.amount,
+            proofTier: financialTransaction.proofTier,
+            deletedAt: financialTransaction.deletedAt,
+          })
+          .from(financialTransaction)
+          .where(inArray(financialTransaction.id, [...ids.legTransactionIds]))
+          .orderBy(asc(financialTransaction.id))
+      : Promise.resolve([]),
+    ids.legTransactionIds.length > 0
+      ? q
+          .select({
+            id: financialTransactionAllocation.id,
+            transactionId: financialTransactionAllocation.transactionId,
+            purchaseId: financialTransactionAllocation.purchaseId,
+            amountMinor: financialTransactionAllocation.amountMinor,
+            confirmsMerchant: financialTransactionAllocation.confirmsMerchant,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              inArray(financialTransactionAllocation.transactionId, [
+                ...ids.legTransactionIds,
+              ]),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+          .orderBy(asc(financialTransactionAllocation.id))
+      : Promise.resolve([]),
+    ids.observationIds.length > 0
+      ? q
+          .select({
+            id: sourceOrderObservation.id,
+            purchaseId: sourceOrderObservation.purchaseId,
+          })
+          .from(sourceOrderObservation)
+          .where(inArray(sourceOrderObservation.id, [...ids.observationIds]))
+          .orderBy(asc(sourceOrderObservation.id))
+      : Promise.resolve([]),
+  ]);
+
+  const surv = survivorRows[0];
+  return digestValue({
+    survivor: surv
+      ? {
+          id: surv.id,
+          deleted: surv.deletedAt !== null,
+          vendorId: surv.vendorId,
+          orderId: surv.orderId,
+          date: surv.date,
+          statedTotal: surv.statedTotal?.toString() ?? null,
+          vendorAccountId: surv.vendorAccountId,
+          purchaserOverrideId: surv.purchaserOverrideId,
+          notes: surv.notes,
+          defaultTrade: surv.defaultTrade,
+          defaultProjectId: surv.defaultProjectId,
+          spendingCategoryId: surv.spendingCategoryId,
+          lifecycleDisposition: surv.lifecycleDisposition,
+        }
+      : null,
+    survivorExpenses: survivorExpenses.map((e) => ({
+      id: e.id,
+      name: e.name,
+      cost: e.cost?.toString() ?? null,
+      date: e.date,
+      lineBasis: e.lineBasis,
+      lineKind: e.lineKind,
+      productId: e.productId,
+      projectId: e.projectId,
+      spendingCategoryId: e.spendingCategoryId,
+      trade: e.trade,
+      notes: e.notes,
+    })),
+    survivorAllocs: survivorAllocs.map((a) => ({
+      id: a.id,
+      transactionId: a.transactionId,
+      amountMinor: a.amountMinor.toString(),
+      confirmsMerchant: a.confirmsMerchant,
+    })),
+    lumpPurchases: lumpPurchases.map((p) => ({
+      id: p.id,
+      deleted: p.deletedAt !== null,
+      vendorId: p.vendorId,
+      orderId: p.orderId,
+    })),
+    lumpExpenses: lumpExpenses.map((e) => ({
+      id: e.id,
+      purchaseId: e.purchaseId,
+      deleted: e.deletedAt !== null,
+      cost: e.cost?.toString() ?? null,
+    })),
+    identities: identities.map((row) => ({
+      id: row.id,
+      deleted: row.deletedAt !== null,
+      mergedIntoId: row.mergedIntoId,
+    })),
+    transactions: txRows.map((row) => ({
+      id: row.id,
+      status: row.status,
+      kind: row.kind,
+      amount: row.amount.toString(),
+      proofTier: row.proofTier,
+      deleted: row.deletedAt !== null,
+    })),
+    txAllocs: txAllocs.map((a) => ({
+      id: a.id,
+      transactionId: a.transactionId,
+      purchaseId: a.purchaseId,
+      amountMinor: a.amountMinor.toString(),
+      confirmsMerchant: a.confirmsMerchant,
+    })),
+    observations: obsRows.map((o) => ({
+      id: o.id,
+      purchaseId: o.purchaseId,
+    })),
+  });
+}
+
+/**
+ * Dependency-tested inverse for a converged multi-charge settlement set fold.
+ * Restores retired bank-lump Purchases & Expenses, entity merge redirects,
+ * transferred allocations, source bindings, promoted proof tiers, and survivor
+ * state atomically under the money lock. Refuses when any dependent state
+ * changed after the fold.
+ */
+export async function undoOrderSettlementSetFold(
+  db: Database,
+  input: { purchaseId: string; foldId: string },
+  actor: ActorContext = systemActor(),
+): Promise<UndoOrderSettlementSetFoldResult> {
+  const survivorPurchaseId = parseEntityId("purchase", input.purchaseId);
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const [latest] = await q
+      .select()
+      .from(decision)
+      .where(
+        and(
+          eq(decision.subject, settlementFoldSubject(survivorPurchaseId)),
+          eq(decision.channel, "assignment"),
+          eq(decision.slot, SETTLEMENT_FOLD_SLOT),
+        ),
+      )
+      .orderBy(desc(decision.at), desc(decision.id))
+      .limit(1);
+
+    if (latest?.kind === "none") {
+      const undone = settlementFoldUndoReceiptSchema.parse(latest.value);
+      if (undone.foldId === input.foldId) {
+        return {
+          foldId: undone.foldId,
+          survivorPurchaseId,
+          restoredLumpPurchaseIds: undone.restoredLumpPurchaseIds,
+          restoredLumpExpenseIds: undone.restoredLumpExpenseIds,
+          removedAllocationIds: undone.removedAllocationIds,
+          replayed: true,
+        };
+      }
+    }
+    if (latest?.kind !== "set") {
+      return constraintViolation(
+        "This purchase has no live multi-charge settlement fold to undo.",
+      );
+    }
+    const receipt = settlementFoldReceiptSchema.parse(latest.value);
+    if (receipt.foldId !== input.foldId) {
+      return constraintViolation(
+        "That settlement fold is no longer the latest live fold on this purchase.",
+      );
+    }
+
+    const lumpPurchaseIds = receipt.retiredLumps.map((l) =>
+      parseEntityId("purchase", l.purchaseId),
+    );
+    const lumpExpenseIds = receipt.retiredLumps.map((l) =>
+      parseEntityId("expense", l.lumpExpenseId),
+    );
+    const legTransactionIds = [
+      ...new Set([
+        ...receipt.retiredLumps.map((l) =>
+          parseEntityId("financialTransaction", l.transactionId),
+        ),
+        ...receipt.createdAllocations.map((a) =>
+          parseEntityId("financialTransaction", a.transactionId),
+        ),
+      ]),
+    ];
+    const observationIds = receipt.sourceBindingsBefore.map(
+      (b) => b.observationId,
+    );
+
+    const currentDigest = await computeSettlementFoldDependencyDigest(tx, {
+      survivorPurchaseId,
+      lumpPurchaseIds,
+      lumpExpenseIds,
+      legTransactionIds,
+      observationIds,
+    });
+    if (currentDigest !== receipt.afterDigest) {
+      return constraintViolation(
+        "The converged purchase, folded bank lumps, allocations, or sources changed after the fold. Review those changes instead of undoing.",
+      );
+    }
+
+    const now = new Date();
+    const effectiveVendorId = parseEntityId(
+      "vendor",
+      receipt.effectiveVendorId,
+    );
+
+    // 1. Restore retired bank-lump Purchases and clear Entity merge redirects.
+    if (lumpPurchaseIds.length > 0) {
+      await q
+        .update(purchase)
+        .set({ deletedAt: null, updatedAt: now })
+        .where(inArray(purchase.id, lumpPurchaseIds));
+      await q
+        .update(entityIdentity)
+        .set({ deletedAt: null, mergedIntoId: null })
+        .where(inArray(entityIdentity.id, lumpPurchaseIds));
+      await q
+        .update(searchDocument)
+        .set({ deletedAt: null })
+        .where(
+          and(
+            eq(searchDocument.entityKind, "purchase"),
+            inArray(searchDocument.entityId, lumpPurchaseIds),
+          ),
+        );
+    }
+
+    // 2. Restore retired bank-lump Expenses and their Entity rows.
+    if (lumpExpenseIds.length > 0) {
+      await q
+        .update(expense)
+        .set({ deletedAt: null, updatedAt: now })
+        .where(inArray(expense.id, lumpExpenseIds));
+      await q
+        .update(entityIdentity)
+        .set({ deletedAt: null })
+        .where(inArray(entityIdentity.id, lumpExpenseIds));
+      await q
+        .update(searchDocument)
+        .set({ deletedAt: null })
+        .where(
+          and(
+            eq(searchDocument.entityKind, "expense"),
+            inArray(searchDocument.entityId, lumpExpenseIds),
+          ),
+        );
+    }
+
+    // 3. Restore transferred lump allocations & remove newly attached unallocated allocations.
+    const removedAllocationIds = receipt.createdAllocations.map(
+      (a) => a.allocationId,
+    );
+    await withTransaction(tx, async (inner) => {
+      const before = await readAllocations(inner, legTransactionIds);
+      for (const lump of receipt.retiredLumps) {
+        await inner
+          .update(financialTransactionAllocation)
+          .set({
+            purchaseId: parseEntityId("purchase", lump.purchaseId),
+            confirmsMerchant: lump.confirmsMerchant,
+            updatedAt: now,
+          })
+          .where(eq(financialTransactionAllocation.id, lump.allocationId));
+      }
+      if (removedAllocationIds.length > 0) {
+        await inner
+          .delete(financialTransactionAllocation)
+          .where(
+            inArray(financialTransactionAllocation.id, removedAllocationIds),
+          );
+      }
+      await applyAllocationChanges(inner, {
+        transactionIds: legTransactionIds,
+        before,
+        actor,
+      });
+    });
+
+    // 4. Restore promoted proof tiers.
+    for (const entry of receipt.promotedProofTiers) {
+      const txId = parseEntityId("financialTransaction", entry.transactionId);
+      const tier = z
+        .enum(["assumed", "inferred", "proven", "member_pinned"])
+        .parse(entry.proofTierBefore);
+      await q
+        .update(financialTransaction)
+        .set({ proofTier: tier, updatedAt: now })
+        .where(eq(financialTransaction.id, txId));
+    }
+
+    // 5. Restore source bindings (`sourceOrderObservation.purchaseId`) and resync factKeys.
+    for (const binding of receipt.sourceBindingsBefore) {
+      const restoredPurchaseId = binding.purchaseIdBefore
+        ? parseEntityId("purchase", binding.purchaseIdBefore)
+        : null;
+      const [obsRow] = await q
+        .update(sourceOrderObservation)
+        .set({ purchaseId: restoredPurchaseId })
+        .where(eq(sourceOrderObservation.id, binding.observationId))
+        .returning();
+      if (obsRow) {
+        await syncObservationFactKeys(tx, obsRow, {
+          effectiveVendorId,
+          purchaseId: restoredPurchaseId,
+        });
+      }
+    }
+
+    // 6. Retire a newly created survivor or restore an existing survivor's header fields.
+    if (receipt.createdNewSurvivor) {
+      const createdExpIds = receipt.createdExpenseIds.map((id) =>
+        parseEntityId("expense", id),
+      );
+      if (createdExpIds.length > 0) {
+        await q
+          .update(expense)
+          .set({ deletedAt: now, updatedAt: now })
+          .where(inArray(expense.id, createdExpIds));
+        await softDeleteEntityRows(tx, "expense", createdExpIds, now);
+      }
+      await q
+        .update(purchase)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(eq(purchase.id, survivorPurchaseId));
+      await softDeleteEntityRows(tx, "purchase", [survivorPurchaseId], now);
+    } else if (receipt.survivorBefore) {
+      const b = receipt.survivorBefore;
+      await q
+        .update(purchase)
+        .set({
+          orderId: b.orderId,
+          statedTotal: b.statedTotal !== null ? BigInt(b.statedTotal) : null,
+          vendorAccountId: b.vendorAccountId
+            ? parseEntityId("vendorAccount", b.vendorAccountId)
+            : null,
+          date: b.date,
+          purchaserOverrideId: b.purchaserOverrideId
+            ? parseEntityId("ledgerParty", b.purchaserOverrideId)
+            : null,
+          sourceCurrency: b.sourceCurrency,
+          sourceStatedTotalMinor:
+            b.sourceStatedTotalMinor !== null
+              ? Number(b.sourceStatedTotalMinor)
+              : null,
+          notes: b.notes,
+          defaultTrade: b.defaultTrade
+            ? tradeSchema.parse(b.defaultTrade)
+            : null,
+          defaultProjectId: b.defaultProjectId
+            ? parseEntityId("project", b.defaultProjectId)
+            : null,
+          spendingCategoryId: b.spendingCategoryId
+            ? parseEntityId("spendingCategory", b.spendingCategoryId)
+            : null,
+          updatedAt: now,
+        })
+        .where(eq(purchase.id, survivorPurchaseId));
+    }
+
+    // 7. Refresh read snapshots and persist undo decision + audit entry.
+    await withTransaction(tx, (inner) =>
+      refreshPurchaseReadSnapshots(inner, [
+        survivorPurchaseId,
+        ...lumpPurchaseIds,
+      ]),
+    );
+    const actorKind =
+      actor.channel === "system"
+        ? ("system" as const)
+        : actor.agentId
+          ? ("agent" as const)
+          : ("member" as const);
+    await q.insert(decision).values({
+      channel: "assignment",
+      kind: "none",
+      subject: settlementFoldSubject(survivorPurchaseId),
+      slot: SETTLEMENT_FOLD_SLOT,
+      field: SETTLEMENT_FOLD_SLOT,
+      value: {
+        foldId: receipt.foldId,
+        undone: true,
+        restoredLumpPurchaseIds: lumpPurchaseIds,
+        restoredLumpExpenseIds: lumpExpenseIds,
+        removedAllocationIds,
+      },
+      other: null,
+      actorKind,
+      actorId: actor.agentId ?? actor.userId,
+    });
+    await logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: survivorPurchaseId,
+      action: "update",
+      changes: {
+        settlementSetFoldUndone: {
+          from: receipt.foldId,
+          to: {
+            restoredLumpPurchaseIds: lumpPurchaseIds,
+            restoredLumpExpenseIds: lumpExpenseIds,
+            removedAllocationIds,
+          },
+        },
+      },
+    });
+
+    return {
+      foldId: receipt.foldId,
+      survivorPurchaseId,
+      restoredLumpPurchaseIds: lumpPurchaseIds,
+      restoredLumpExpenseIds: lumpExpenseIds,
+      removedAllocationIds,
+      replayed: false,
+    };
+  });
+}
+
 /**
  * Executes ONE atomic multi-charge settlement set fold under the money lock:
  * validates the entire set before retiring any lump, reuses `foldChargeInto`,
  * attaches any unallocated legs, preserves provenance, verifies final
- * allocations and money conservation, refreshes snapshots, and audits the
- * complete operation.
+ * allocations and money conservation, refreshes snapshots, records a
+ * dependency-checked undo receipt, and audits the complete operation.
  */
 async function applyBankOrderSetFold(
   tx: Database,
@@ -7274,6 +8586,8 @@ async function applyBankOrderSetFold(
   } = input;
   const q = repositoryQueries(tx);
   const provenance = buildOrderProvenance(eventKey, observation.id);
+  const foldId = randomUUID();
+  const observationPurchaseIdBefore = observation.purchaseId;
 
   // 1. Validate the ENTIRE set under the money lock BEFORE mutating or retiring anything.
   const pre = await validateSettlementSetPreconditions(tx, input);
@@ -7284,7 +8598,45 @@ async function applyBankOrderSetFold(
     txById,
     liveLumpPurchases,
     validatedLumpExpenses,
+    liveLumpAllocs,
   } = pre;
+
+  const lumpAllocByPurchaseId = new Map(
+    liveLumpAllocs.map((a) => [a.purchaseId, a]),
+  );
+  const retiredLumpSnapshots = plan.bankLumpsToFold.map((lump) => {
+    const alloc = lumpAllocByPurchaseId.get(
+      parseEntityId("purchase", lump.purchaseId),
+    )!;
+    return {
+      purchaseId: lump.purchaseId,
+      lumpExpenseId: lump.lumpExpenseId,
+      allocationId: alloc.id,
+      transactionId: lump.transactionId,
+      amountMinor: lump.amountMinor.toString(),
+      confirmsMerchant: alloc.confirmsMerchant,
+    };
+  });
+  const proofTierBeforeByTx = new Map(
+    allLegTxIds.map((id) => [id, txById.get(id)!.proofTier]),
+  );
+
+  const survivorBeforeSnapshot = input.existingSurvivor
+    ? {
+        orderId: input.existingSurvivor.row.orderId,
+        statedTotal: input.existingSurvivor.row.statedTotal?.toString() ?? null,
+        vendorAccountId: input.existingSurvivor.row.vendorAccountId,
+        date: input.existingSurvivor.row.date,
+        purchaserOverrideId: input.existingSurvivor.row.purchaserOverrideId,
+        sourceCurrency: input.existingSurvivor.row.sourceCurrency,
+        sourceStatedTotalMinor:
+          input.existingSurvivor.row.sourceStatedTotalMinor?.toString() ?? null,
+        notes: input.existingSurvivor.row.notes,
+        defaultTrade: input.existingSurvivor.row.defaultTrade,
+        defaultProjectId: input.existingSurvivor.row.defaultProjectId,
+        spendingCategoryId: input.existingSurvivor.row.spendingCategoryId,
+      }
+    : null;
 
   const survivor = await resolveOrCreateSettlementSetSurvivor(
     tx,
@@ -7306,6 +8658,19 @@ async function applyBankOrderSetFold(
     lumpPurchaseIds.length > 0
       ? await readFoldSources(tx, [survivorRow.id, ...lumpPurchaseIds])
       : [];
+  const sourceBindingsBeforeMap = new Map<string, string | null>();
+  sourceBindingsBeforeMap.set(observation.id, observationPurchaseIdBefore);
+  for (const source of sources) {
+    if (!sourceBindingsBeforeMap.has(source.id)) {
+      sourceBindingsBeforeMap.set(source.id, source.purchaseId);
+    }
+  }
+  const sourceBindingsBefore = [...sourceBindingsBeforeMap.entries()].map(
+    ([observationId, purchaseIdBefore]) => ({
+      observationId,
+      purchaseIdBefore,
+    }),
+  );
 
   // 3. Retire ALL validated lump expenses in one batch (only after whole-set validation).
   const unallocatedTotalMinor = sumMinor(
@@ -7337,10 +8702,29 @@ async function applyBankOrderSetFold(
       }
       await validateProductPolicy(inner, { purchaseId: survivorRow.id });
     });
+    // Ensure a card-matched bank lump with unmatched merchant text never asserts confirmsMerchant=true.
+    for (const leg of plan.legs) {
+      if (leg.source === "bank_lump" && !leg.confirmsMerchant) {
+        const lumpAlloc = lumpAllocByPurchaseId.get(
+          parseEntityId("purchase", leg.bankLumpPurchaseId!),
+        );
+        if (lumpAlloc && lumpAlloc.confirmsMerchant) {
+          await q
+            .update(financialTransactionAllocation)
+            .set({ confirmsMerchant: false, updatedAt: new Date() })
+            .where(eq(financialTransactionAllocation.id, lumpAlloc.id));
+        }
+      }
+    }
   }
 
   // 5. Attach all matched unallocated transactions onto survivorRow.
   let firstUnallocatedAllocationId: string | null = null;
+  const createdAllocations: Array<{
+    allocationId: string;
+    transactionId: string;
+    amountMinor: string;
+  }> = [];
   for (const leg of plan.legs) {
     if (leg.source !== "unallocated") continue;
     const matchedTx = txById.get(leg.transactionId)!;
@@ -7350,11 +8734,18 @@ async function applyBankOrderSetFold(
         transactionId: matchedTx.id,
         purchaseId: survivorRow.id,
         amountMinor: leg.amountMinor,
-        confirmsMerchant: true,
+        confirmsMerchant: leg.confirmsMerchant,
       })
       .returning({ id: financialTransactionAllocation.id });
-    if (!firstUnallocatedAllocationId && inserted) {
-      firstUnallocatedAllocationId = inserted.id;
+    if (inserted) {
+      if (!firstUnallocatedAllocationId) {
+        firstUnallocatedAllocationId = inserted.id;
+      }
+      createdAllocations.push({
+        allocationId: inserted.id,
+        transactionId: matchedTx.id,
+        amountMinor: leg.amountMinor.toString(),
+      });
     }
     await Promise.all([
       withKernelApply(provenance, () =>
@@ -7386,6 +8777,19 @@ async function applyBankOrderSetFold(
       return row ? [row] : [];
     }),
     actor,
+  });
+  const postPromoteRows = await q
+    .select({
+      id: financialTransaction.id,
+      proofTier: financialTransaction.proofTier,
+    })
+    .from(financialTransaction)
+    .where(inArray(financialTransaction.id, allLegTxIds));
+  const promotedProofTiers = postPromoteRows.flatMap((row) => {
+    const beforeTier = proofTierBeforeByTx.get(row.id);
+    return beforeTier && beforeTier !== row.proofTier
+      ? [{ transactionId: row.id, proofTierBefore: beforeTier }]
+      : [];
   });
 
   // 7. Enrich survivor & preserve provenance / source bindings.
@@ -7432,7 +8836,7 @@ async function applyBankOrderSetFold(
     orderTotalMinor,
   });
 
-  // 9. Dismiss NeedsYou on retired lumps, refresh snapshots, and audit complete operation.
+  // 9. Dismiss NeedsYou on retired lumps, refresh snapshots, record undo receipt, and audit.
   for (const lumpId of lumpPurchaseIds) {
     await dismissNeedsYouForRecord(tx, "purchase", lumpId, {
       includeAlerts: true,
@@ -7442,6 +8846,44 @@ async function applyBankOrderSetFold(
   await withTransaction(tx, (inner) =>
     refreshPurchaseReadSnapshots(inner, [survivorRow.id, ...lumpPurchaseIds]),
   );
+
+  const afterDigest = await computeSettlementFoldDependencyDigest(tx, {
+    survivorPurchaseId: survivorRow.id,
+    lumpPurchaseIds,
+    lumpExpenseIds: validatedLumpExpenses.map((e) => e.id),
+    legTransactionIds: allLegTxIds,
+    observationIds: sourceBindingsBefore.map((b) => b.observationId),
+  });
+  const actorKind =
+    actor.channel === "system"
+      ? ("system" as const)
+      : actor.agentId
+        ? ("agent" as const)
+        : ("member" as const);
+  await q.insert(decision).values({
+    channel: "assignment",
+    kind: "set",
+    subject: settlementFoldSubject(survivorRow.id),
+    slot: SETTLEMENT_FOLD_SLOT,
+    field: SETTLEMENT_FOLD_SLOT,
+    value: {
+      foldId,
+      survivorPurchaseId: survivorRow.id,
+      effectiveVendorId,
+      createdNewSurvivor,
+      createdExpenseIds,
+      survivorBefore: survivorBeforeSnapshot,
+      retiredLumps: retiredLumpSnapshots,
+      createdAllocations,
+      sourceBindingsBefore,
+      promotedProofTiers,
+      afterDigest,
+    },
+    other: null,
+    actorKind,
+    actorId: actor.agentId ?? actor.userId,
+  });
+
   await withKernelApply(provenance, () =>
     logAuditEntry(tx, actor, {
       entityKind: "purchase",
@@ -7451,6 +8893,7 @@ async function applyBankOrderSetFold(
         settlementSetConverged: {
           from: null,
           to: {
+            foldId,
             observationId: observation.id,
             foldedPurchaseIds: lumpPurchaseIds,
             attachedTransactionIds: plan.unallocatedTransactionIds,
@@ -7474,6 +8917,7 @@ async function applyBankOrderSetFold(
       mergedPurchaseIds: lumpPurchaseIds,
       matchedTransactionIds: plan.legs.map((l) => l.transactionId),
       transferredAllocations: plan.legs.length,
+      settlementFoldId: foldId,
     };
   }
   if (createdNewSurvivor) {
@@ -7484,6 +8928,7 @@ async function applyBankOrderSetFold(
       createdExpenseIds,
       matchedTransactionIds: plan.legs.map((l) => l.transactionId),
       paymentOutcomes: [],
+      settlementFoldId: foldId,
     };
   }
   const firstLeg = plan.legs[0]!;
@@ -7496,6 +8941,7 @@ async function applyBankOrderSetFold(
     purchaseShortcode: survivorRow.shortcode,
     transactionId: firstLeg.transactionId,
     allocationId: matchedAlloc?.id ?? firstUnallocatedAllocationId ?? "",
+    settlementFoldId: foldId,
   };
 }
 
@@ -7873,7 +9319,7 @@ async function loadOrderCandidateGraph(
     linkedPurchaseId: PurchaseId | null;
     canonOrderId: string | null;
     orderDate: string | null;
-    provedChargeDates?: readonly string[];
+    provedChargeAnchors?: readonly ProvedChargeAnchor[];
     windowDays: number;
     siblingVendorIds: readonly VendorId[];
   },
@@ -7885,7 +9331,7 @@ async function loadOrderCandidateGraph(
     linkedPurchaseId,
     canonOrderId,
     orderDate,
-    provedChargeDates = [],
+    provedChargeAnchors = [],
     windowDays,
     siblingVendorIds,
   } = input;
@@ -7900,7 +9346,7 @@ async function loadOrderCandidateGraph(
       ),
     );
   }
-  for (const anchorDate of provedChargeDates) {
+  for (const anchorDate of new Set(provedChargeAnchors.map((a) => a.date))) {
     vendorScopedFilters.push(
       and(
         gte(purchase.date, shiftPlainDate(anchorDate, -POSTING_WINDOW_DAYS)),
@@ -10359,6 +11805,7 @@ async function createNewPurchaseFromOrder(
   } = input;
 
   const incomplete = isIncompleteOrderBooking(booking);
+
   const displayLabel =
     candidate.lines.length === 1
       ? candidate.lines[0]!.title.slice(0, 200)
@@ -11256,11 +12703,8 @@ const BLOCKING_SETTLEMENT_CONFLICTS = new Set([
   "ineligible_bank_lump",
   "bank_lump_conflict",
   "ownership_incompatible",
-]);
-const BLOCKING_LUMP_INCOMPLETE_REASONS = new Set([
-  "missing_provider_identity",
-  "missing_distinct_unit_evidence",
-  "unposted_or_non_purchase_charge",
+  "overlapping_already_allocated",
+  "payment_total_mismatch",
 ]);
 
 function mapBlockedMultiChargePlanOutcome(input: {
@@ -11270,9 +12714,17 @@ function mapBlockedMultiChargePlanOutcome(input: {
   existingSurvivor: { row: typeof purchase.$inferSelect } | null;
 }): ReconcilePurchaseOrderResult | null {
   const { observationId, plan, candidates, existingSurvivor } = input;
+  const hasPlausibleBankLump = candidates.some(
+    (c) =>
+      c.allocation.kind === "bank_lump" &&
+      !c.isDistinctFromOrder &&
+      !c.hasRemovedSettlement,
+  );
   if (
     plan.kind === "conflict" &&
-    BLOCKING_SETTLEMENT_CONFLICTS.has(plan.reason)
+    (BLOCKING_SETTLEMENT_CONFLICTS.has(plan.reason) ||
+      (plan.reason === "capacity_mismatch" &&
+        (existingSurvivor === null || hasPlausibleBankLump)))
   ) {
     return {
       kind: "conflict",
@@ -11300,23 +12752,50 @@ function mapBlockedMultiChargePlanOutcome(input: {
         ),
       ),
     ];
-    if (lumpIdsInAmbiguity.length > 0 || existingSurvivor !== null) {
+    if (
+      lumpIdsInAmbiguity.length > 0 ||
+      hasPlausibleBankLump ||
+      existingSurvivor !== null
+    ) {
+      const candidatePurchaseIds = [
+        ...new Set([
+          ...(existingSurvivor ? [existingSurvivor.row.id] : []),
+          ...lumpIdsInAmbiguity,
+          ...candidates.flatMap((c) =>
+            c.allocation.kind === "bank_lump"
+              ? [c.allocation.lump.purchaseId]
+              : [],
+          ),
+        ]),
+      ];
       return {
         kind: "ambiguous",
         observationId,
-        candidatePurchaseIds: existingSurvivor
-          ? [existingSurvivor.row.id, ...lumpIdsInAmbiguity]
-          : lumpIdsInAmbiguity,
+        candidatePurchaseIds,
       };
     }
   }
+  // Never fall through to `create_new` when an unresolved plausible bank lump
+  // already covers one of the receipt's legs — creating a new Purchase would
+  // duplicate live spending until (or forever if) the remaining legs arrive.
   if (
     plan.kind === "incomplete" &&
     existingSurvivor === null &&
-    BLOCKING_LUMP_INCOMPLETE_REASONS.has(plan.reason) &&
-    candidates.some((c) => c.allocation.kind === "bank_lump")
+    hasPlausibleBankLump
   ) {
-    return { kind: "noop", reason: plan.reason };
+    return {
+      kind: "conflict",
+      reason: plan.reason,
+      observationId,
+      gaps: [
+        makeGap(
+          "decision",
+          plan.detail ??
+            "A statement Purchase already covers part of this multi-charge order. Waiting for complete settlement evidence before booking.",
+          "purchaseEvent.payment.settlement-set-hold",
+        ),
+      ],
+    };
   }
   return null;
 }
@@ -11325,30 +12804,19 @@ async function tryReconcileMultiChargeOrderSettlementSet(
   tx: Database,
   input: {
     observation: typeof sourceOrderObservation.$inferSelect;
-    effectiveObs: typeof sourceOrderObservation.$inferSelect & {
-      orderVendorId: VendorId;
-    };
     effectiveVendorId: VendorId;
     vendorRow: typeof vendor.$inferSelect;
     eventKey: string;
     scopeDecisions: OrderScopeDecisions;
-    linkedEmail: {
-      id: EntityId<"email">;
-      shortcode: string;
-      receivedAt: Date | null;
-    } | null;
     candidate: NonNullable<
       (typeof sourceOrderObservation.$inferSelect)["extraction"]["candidate"]
     >;
-    initialBooking: ReturnType<typeof orderBookingInput>;
-    preLinkedPurchase: typeof purchase.$inferSelect | null;
-    linkedPurchaseId: PurchaseId | null;
+    booking: ReturnType<typeof orderBookingInput>;
+    match: OrderMatchDecision;
     canonOrderId: string | null;
-    sourceOwnership: {
-      vendorAccountId: EntityId<"vendorAccount"> | null;
-      purchaserId: LedgerPartyId | null;
-      purchaserOverrideId: LedgerPartyId | null;
-    };
+    vendorAccountId: EntityId<"vendorAccount"> | null;
+    purchaserId: LedgerPartyId | null;
+    purchaserOverrideId: LedgerPartyId | null;
     graph: Awaited<ReturnType<typeof loadOrderCandidateGraph>>;
     windowDays: number;
     actor: ActorContext;
@@ -11357,18 +12825,17 @@ async function tryReconcileMultiChargeOrderSettlementSet(
 ): Promise<ReconcilePurchaseOrderResult | null> {
   const {
     observation,
-    effectiveObs,
     effectiveVendorId,
     vendorRow,
     eventKey,
     scopeDecisions,
-    linkedEmail,
     candidate,
-    initialBooking,
-    preLinkedPurchase,
-    linkedPurchaseId,
+    booking,
+    match,
     canonOrderId,
-    sourceOwnership,
+    vendorAccountId,
+    purchaserId,
+    purchaserOverrideId,
     graph,
     windowDays,
     actor,
@@ -11377,69 +12844,40 @@ async function tryReconcileMultiChargeOrderSettlementSet(
 
   if (
     candidate.payments.length < 2 ||
-    initialBooking.cancelled ||
-    isIncompleteOrderBooking(initialBooking) ||
-    initialBooking.policy.unpriced ||
-    isForeignCurrency(initialBooking.sourceCurrency)
+    booking.cancelled ||
+    isIncompleteOrderBooking(booking) ||
+    booking.policy.unpriced ||
+    isForeignCurrency(booking.sourceCurrency) ||
+    (match.kind !== "existing_order" && match.kind !== "create_new")
   ) {
     return null;
   }
 
-  const normKey = canonOrderId ? normalizeOrderKey(canonOrderId) : null;
-  const sameVendorOrderIdMatches = normKey
-    ? graph.matchCandidates.filter(
-        (c) =>
-          c.vendorId === effectiveVendorId &&
-          !graph.distinctPurchaseIds.has(c.id) &&
-          c.orderId !== null &&
-          normalizeOrderKey(c.orderId) === normKey &&
-          arePurchasersCompatible(sourceOwnership.purchaserId, c.purchaserId),
-      )
-    : [];
-  if (!linkedPurchaseId && sameVendorOrderIdMatches.length > 1) return null;
+  let existingSurvivor: BankOrderSetFoldInput["existingSurvivor"] = null;
+  if (match.kind === "existing_order") {
+    const anchoredRow = graph.purchaseRowById.get(match.purchase.id) ?? null;
+    if (
+      !anchoredRow ||
+      !match.purchase.hasItemizedLines ||
+      anchoredRow.lifecycleDisposition !== "active"
+    ) {
+      return null;
+    }
+    existingSurvivor = {
+      row: anchoredRow,
+      expenses: graph.expensesByPurchase.get(anchoredRow.id) ?? [],
+      allocs: graph.allocsByPurchase.get(anchoredRow.id) ?? [],
+    };
+  }
 
-  const anchoredCand = linkedPurchaseId
-    ? (graph.matchCandidates.find(
-        (c) =>
-          c.id === linkedPurchaseId && !graph.distinctPurchaseIds.has(c.id),
-      ) ?? null)
-    : (sameVendorOrderIdMatches[0] ?? null);
-  const anchoredRow = anchoredCand
-    ? (graph.purchaseRowById.get(anchoredCand.id) ?? null)
-    : null;
-  const existingSurvivor =
-    anchoredRow &&
-    anchoredCand?.hasItemizedLines &&
-    anchoredRow.lifecycleDisposition === "active"
-      ? {
-          row: anchoredRow,
-          expenses: graph.expensesByPurchase.get(anchoredRow.id) ?? [],
-          allocs: graph.allocsByPurchase.get(anchoredRow.id) ?? [],
-        }
-      : null;
-  if (anchoredRow && existingSurvivor === null) return null;
-
-  const setBooking =
-    existingSurvivor && existingSurvivor.row.id !== preLinkedPurchase?.id
-      ? orderBookingInput(effectiveObs, {
-          purchaseDate: existingSurvivor.row.date,
-          receivedAt: linkedEmail?.receivedAt ?? null,
-        })
-      : initialBooking;
-  if (validateOrderBooking(observation.id, setBooking)) return null;
-
-  const setPurchaserId =
-    scopeDecisions.hasExplicitReceiptTarget && existingSurvivor
-      ? existingSurvivor.row.purchaserOverrideId
-      : sourceOwnership.purchaserId;
   const evaluated = await evaluateOrderSettlementSetForObservation(tx, {
     observation,
     effectiveVendorId,
     vendorRow,
     eventKey,
-    booking: setBooking,
+    booking,
     candidate,
-    purchaserId: setPurchaserId,
+    purchaserId,
     existingSurvivor,
     requiredTransactionId: bankTrigger?.bankTransactionId,
   });
@@ -11449,12 +12887,6 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     evaluated.orderDate &&
     evaluated.orderTotalMinor !== null
   ) {
-    const vendorAccountId = scopeDecisions.hasExplicitReceiptTarget
-      ? null
-      : sourceOwnership.vendorAccountId;
-    const purchaserOverrideId = scopeDecisions.hasExplicitReceiptTarget
-      ? null
-      : sourceOwnership.purchaserOverrideId;
     return foldBankOrderSet(tx, {
       windowDays,
       observation,
@@ -11463,10 +12895,10 @@ async function tryReconcileMultiChargeOrderSettlementSet(
       eventKey,
       scopeDecisions,
       vendorAccountId,
-      purchaserId: setPurchaserId,
+      purchaserId,
       purchaserOverrideId,
       canonOrderId,
-      booking: setBooking,
+      booking,
       candidate,
       enrichment: {
         authority: "order",
@@ -11475,8 +12907,8 @@ async function tryReconcileMultiChargeOrderSettlementSet(
         vendorAccountId,
         date: evaluated.orderDate,
         purchaserOverrideId,
-        sourceCurrency: setBooking.sourceCurrency,
-        sourceStatedTotalMinor: setBooking.sourceStatedTotalMinor,
+        sourceCurrency: booking.sourceCurrency,
+        sourceStatedTotalMinor: booking.sourceStatedTotalMinor,
       },
       orderDate: evaluated.orderDate,
       orderTotalMinor: evaluated.orderTotalMinor,
@@ -11492,6 +12924,45 @@ async function tryReconcileMultiChargeOrderSettlementSet(
     candidates: evaluated.loaded.candidates,
     existingSurvivor,
   });
+}
+
+class SiblingConflictRollback extends Error {
+  readonly outcome: ReconcilePurchaseOrderResult;
+  constructor(outcome: ReconcilePurchaseOrderResult) {
+    super("sibling_conflict_rollback");
+    this.outcome = outcome;
+  }
+}
+
+async function runWithSiblingRollback(
+  tx: Database,
+  needsRollback: boolean,
+  run: (targetTx: Database) => Promise<ReconcilePurchaseOrderResult>,
+): Promise<ReconcilePurchaseOrderResult> {
+  if (!needsRollback) return run(tx);
+  try {
+    return await withTransactionDatabase(tx, async (savepoint) => {
+      const outcome = await run(savepoint);
+      if (outcome.kind === "conflict")
+        throw new SiblingConflictRollback(outcome);
+      return outcome;
+    });
+  } catch (error) {
+    if (error instanceof SiblingConflictRollback) return error.outcome;
+    throw error;
+  }
+}
+
+function receiptTargetConflict(
+  observationId: string,
+  reason: string,
+): ReconcilePurchaseOrderResult {
+  return {
+    kind: "conflict",
+    reason,
+    observationId,
+    gaps: [makeGap("decision", reason, "purchaseEvent.order.receipt-target")],
+  };
 }
 
 async function reconcileRegularOrderObservationTarget(
@@ -11581,7 +13052,7 @@ async function reconcileRegularOrderObservationTarget(
     });
   }
 
-  const provedChargeDates = provedOrderChargeDates(candidate);
+  const provedChargeAnchors = provedOrderChargeAnchors(candidate);
   const graph = await loadOrderCandidateGraph(tx, {
     observation,
     effectiveVendorId,
@@ -11589,7 +13060,7 @@ async function reconcileRegularOrderObservationTarget(
     linkedPurchaseId,
     canonOrderId,
     orderDate: initialBooking.date,
-    provedChargeDates,
+    provedChargeAnchors,
     windowDays,
     siblingVendorIds,
   });
@@ -11600,30 +13071,9 @@ async function reconcileRegularOrderObservationTarget(
     preLinkedPurchase,
   );
 
-  const multiChargeOutcome = await tryReconcileMultiChargeOrderSettlementSet(
-    tx,
-    {
-      observation,
-      effectiveObs,
-      effectiveVendorId,
-      vendorRow,
-      eventKey,
-      scopeDecisions,
-      linkedEmail,
-      candidate,
-      initialBooking,
-      preLinkedPurchase,
-      linkedPurchaseId,
-      canonOrderId,
-      sourceOwnership,
-      graph,
-      windowDays,
-      actor,
-      bankTrigger,
-    },
-  );
-  if (multiChargeOutcome) return multiChargeOutcome;
-
+  // Resolve the authoritative order target ONCE using existing identity,
+  // 60-day order-ID reuse, orderless itemized, and explicit-target machinery
+  // before evaluating multi-charge settlement sets.
   const matchInput: OrderMatchInput = {
     vendorId: effectiveVendorId,
     siblingVendorIds,
@@ -11632,30 +13082,26 @@ async function reconcileRegularOrderObservationTarget(
     totalMinor: matchTotalMinor,
     sourceCurrency: initialBooking.sourceCurrency,
     payments: candidate.payments,
-    provedChargeDates,
+    provedChargeAnchors,
     purchaserId: sourceOwnership.purchaserId,
     linkedPurchaseId,
     distinctPurchaseIds: graph.distinctPurchaseIds,
   };
-  const target = receiptTarget(
+  const observedTarget = matchOrderObservation(
     matchInput,
     graph.matchCandidates,
     windowDays,
     sourceOwnership,
     scopeDecisions.hasExplicitReceiptTarget,
-    candidate.payments,
   );
-  if ("reason" in target) {
-    const { reason } = target;
-    return {
-      kind: "conflict",
-      reason,
-      observationId: observation.id,
-      gaps: [makeGap("decision", reason, "purchaseEvent.order.receipt-target")],
-    };
+  if (!observedTarget) {
+    return receiptTargetConflict(
+      observation.id,
+      "The selected receipt Purchase is unavailable or distinct.",
+    );
   }
-  const { purchaserId, purchaserOverrideId, vendorAccountId } = target;
-  const match = await matchReceiptPayment(tx, target.match, {
+  const { purchaserId, purchaserOverrideId, vendorAccountId } = observedTarget;
+  const match = await matchReceiptPayment(tx, observedTarget.match, {
     effectiveVendorId,
     vendorRow,
     candidate,
@@ -11685,6 +13131,46 @@ async function reconcileRegularOrderObservationTarget(
 
   if (outsideBankTriggerScope(bankTrigger, booking.cancelled, match)) {
     return { kind: "noop", reason: "outside_bank_trigger_scope" };
+  }
+
+  // Evaluate authoritative multi-charge settlement set against the resolved target
+  // (before the partial-lump booking hold, so a complete proved set folds atomically).
+  const multiChargeOutcome = await tryReconcileMultiChargeOrderSettlementSet(
+    tx,
+    {
+      observation,
+      effectiveVendorId,
+      vendorRow,
+      eventKey,
+      scopeDecisions,
+      candidate,
+      booking,
+      match,
+      canonOrderId,
+      vendorAccountId,
+      purchaserId,
+      purchaserOverrideId,
+      graph,
+      windowDays,
+      actor,
+      bankTrigger,
+    },
+  );
+  if (multiChargeOutcome) return multiChargeOutcome;
+
+  if (
+    hasBookedCardLeg(
+      matchInput,
+      match,
+      graph.matchCandidates,
+      candidate.payments,
+      windowDays,
+    )
+  ) {
+    return receiptTargetConflict(
+      observation.id,
+      "A statement Purchase may already cover this payment. Confirm the receipt target before booking.",
+    );
   }
   const orderDate = booking.date;
   const orderTotalMinor = booking.totalMinor;
@@ -11786,67 +13272,50 @@ async function reconcileRegularOrderObservationTarget(
 
     case "existing_order": {
       const matchedRow = graph.purchaseRowById.get(match.purchase.id)!;
-      const runExistingOrder = async (targetTx: Database) => {
-        const { existingRow, enrichment: existingEnrichment } =
-          await siblingOrderTarget(targetTx, {
-            matchedRow,
-            incomingVendor: vendorRow,
-            incomingVendorAccountId: vendorAccountId,
-            enrichment,
+      return runWithSiblingRollback(
+        tx,
+        matchedRow.vendorId !== effectiveVendorId,
+        async (targetTx) => {
+          const { existingRow, enrichment: existingEnrichment } =
+            await siblingOrderTarget(targetTx, {
+              matchedRow,
+              incomingVendor: vendorRow,
+              incomingVendorAccountId: vendorAccountId,
+              enrichment,
+              actor,
+              provenance: buildOrderProvenance(eventKey, observation.id),
+            });
+          const priorAcceptedObs = collectPriorAcceptedObservations(
+            existingRow.id,
+            observation,
+            graph.observationsByPurchase.get(existingRow.id) ?? [],
+            priorScopeObservations,
+            scopeDecisions.reimportPurchases,
+          );
+          return handleExistingOrderPurchase(targetTx, {
+            observation,
+            effectiveVendorId,
+            vendorRow,
+            eventKey,
+            scopeDecisions,
+            hasExplicitTarget,
+            existingRow,
+            existingExpenses:
+              graph.expensesByPurchase.get(existingRow.id) ?? [],
+            existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
+            priorAcceptedObs,
+            memberEditedExpenseIds: graph.memberEditedExpenseIds,
+            isReplaceableLump: match.purchase.isReplaceableLump,
+            booking,
+            candidate,
+            enrichment: existingEnrichment,
+            orderDate,
+            orderTotalMinor,
+            purchaserId,
             actor,
-            provenance: buildOrderProvenance(eventKey, observation.id),
           });
-        const priorAcceptedObs = collectPriorAcceptedObservations(
-          existingRow.id,
-          observation,
-          graph.observationsByPurchase.get(existingRow.id) ?? [],
-          priorScopeObservations,
-          scopeDecisions.reimportPurchases,
-        );
-        return handleExistingOrderPurchase(targetTx, {
-          observation,
-          effectiveVendorId,
-          vendorRow,
-          eventKey,
-          scopeDecisions,
-          hasExplicitTarget,
-          existingRow,
-          existingExpenses: graph.expensesByPurchase.get(existingRow.id) ?? [],
-          existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
-          priorAcceptedObs,
-          memberEditedExpenseIds: graph.memberEditedExpenseIds,
-          isReplaceableLump: match.purchase.isReplaceableLump,
-          booking,
-          candidate,
-          enrichment: existingEnrichment,
-          orderDate,
-          orderTotalMinor,
-          purchaserId,
-          actor,
-        });
-      };
-      if (matchedRow.vendorId === effectiveVendorId)
-        return runExistingOrder(tx);
-      // Roll back any sibling vendor/account move if settlement refuses with a
-      // conflict so refused writes never mutate the existing Purchase.
-      class SiblingConflictRollback extends Error {
-        readonly outcome: ReconcilePurchaseOrderResult;
-        constructor(outcome: ReconcilePurchaseOrderResult) {
-          super("sibling_conflict_rollback");
-          this.outcome = outcome;
-        }
-      }
-      try {
-        return await withTransactionDatabase(tx, async (savepoint) => {
-          const outcome = await runExistingOrder(savepoint);
-          if (outcome.kind === "conflict")
-            throw new SiblingConflictRollback(outcome);
-          return outcome;
-        });
-      } catch (error) {
-        if (error instanceof SiblingConflictRollback) return error.outcome;
-        throw error;
-      }
+        },
+      );
     }
 
     case "create_new":

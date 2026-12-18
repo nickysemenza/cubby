@@ -1231,7 +1231,7 @@ describe("stored_value + card-residual bank-lump matching", () => {
       ).kind,
     ).toBe("unique");
 
-    // Order-side bank lump match: Day 15 lump requires provedChargeDates within ±3 days.
+    // Order-side bank lump match: Day 15 lump requires provedChargeAnchors matching amount & tender within ±3 days.
     const day15Lump: OrderPurchaseMatchCandidate = {
       id: "pur-lump-d15",
       shortcode: "PUR-LD15",
@@ -1265,16 +1265,94 @@ describe("stored_value + card-residual bank-lump matching", () => {
     );
     expect(
       matchOrderToExistingPurchases(
-        { ...orderInput, provedChargeDates: ["2026-09-13"] },
+        {
+          ...orderInput,
+          provedChargeAnchors: [
+            { date: "2026-09-13", amountMinor: 6_000n, tender: "card" },
+          ],
+        },
         [day15Lump],
       ).kind,
     ).toBe("enrich_bank_purchase");
     // Day 16 (+4d past Day 12 anchor) does not match.
     expect(
       matchOrderToExistingPurchases(
-        { ...orderInput, provedChargeDates: ["2026-09-13"] },
+        {
+          ...orderInput,
+          provedChargeAnchors: [
+            { date: "2026-09-13", amountMinor: 6_000n, tender: "card" },
+          ],
+        },
         [{ ...day15Lump, date: "2026-09-17" }],
       ).kind,
     ).toBe("create_new");
+
+    // Regression (P1 #7): 2 explicit Day-0 card legs ($40 + $60) + Day-15
+    // full-total ($100) bank lump MUST NOT return enrich_bank_purchase!
+    const day15FullLump: OrderPurchaseMatchCandidate = {
+      ...day15Lump,
+      id: "pur-lump-d15-full",
+      date: "2026-09-16",
+      statedTotal: 10_000n,
+      lumpCostMinor: 10_000n,
+      settledMinor: 10_000n,
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor: 10_000n },
+      ],
+    };
+    expect(
+      matchOrderToExistingPurchases(
+        {
+          ...orderInput,
+          totalMinor: 10_000n,
+          payments: [
+            { tender: "card", amount: 40 },
+            { tender: "card", amount: 60 },
+          ],
+          provedChargeAnchors: [
+            { date: "2026-09-01", amountMinor: 4_000n, tender: "card" },
+            { date: "2026-09-01", amountMinor: 6_000n, tender: "card" },
+          ],
+        },
+        [day15FullLump],
+      ).kind,
+    ).toBe("create_new");
+
+    // Regression (P1 #2): $40 bank lump arrives before $100 receipt ($40 + $60 card legs)
+    // -> receiptTarget MUST hold booking instead of create_new!
+    const partialCardLump: OrderPurchaseMatchCandidate = {
+      ...day15Lump,
+      id: "pur-lump-40",
+      date: "2026-09-02",
+      statedTotal: 4_000n,
+      lumpCostMinor: 4_000n,
+      settledMinor: 4_000n,
+      allocationAccounts: [
+        { accountId: "acct-1", storedValue: false, amountMinor: 4_000n },
+      ],
+    };
+    const heldPartial = receiptTarget(
+      {
+        ...orderInput,
+        totalMinor: 10_000n,
+        payments: [
+          { tender: "card", amount: 40 },
+          { tender: "card", amount: 60 },
+        ],
+      },
+      [partialCardLump],
+      14,
+      {
+        purchaserId: MEMBER_A,
+        purchaserOverrideId: null,
+        vendorAccountId: null,
+      },
+      false,
+      [
+        { tender: "card", amount: 40 },
+        { tender: "card", amount: 60 },
+      ],
+    );
+    expect("reason" in heldPartial).toBe(true);
   });
 });

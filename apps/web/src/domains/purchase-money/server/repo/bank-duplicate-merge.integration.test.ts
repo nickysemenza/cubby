@@ -14,11 +14,13 @@ import * as fxSnap from "~/domains/fx/server/repo/fx-snap";
 import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
 import * as purchaseFold from "~/domains/purchase/server/repo/purchase-fold";
+import { merchantVendorInferences } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
+  entityAttachment,
   entityIdentity,
   exchangeRate,
   expense,
@@ -37,7 +39,10 @@ import { findUnsettledOrdersWithBankDuplicates } from "~/server/generic/problems
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { convergeFinancialEvidence } from "./financial-convergence";
-import { reconcilePurchaseOrder } from "./reconcile-purchase-order";
+import {
+  reconcilePurchaseOrder,
+  undoOrderSettlementSetFold,
+} from "./reconcile-purchase-order";
 
 describe("order reconciliation of an itemized Purchase and bank duplicate", () => {
   const ctx = withTestDb();
@@ -3353,21 +3358,55 @@ describe("multi-charge settlement set convergence", () => {
       date?: string;
       status?: "posted" | "pending";
       accountId?: typeof card.id;
+      merchantText?: string;
+      rawDescription?: string;
+      proofTier?: "assumed" | "inferred" | "proven" | "member_pinned";
+      positioned?: {
+        importId: typeof batch.id;
+        position: number;
+        rawProviderTransactionId?: string | null;
+      };
     }) => {
       const txDay = opts.date ?? postDate;
       const status = opts.status ?? "posted";
       const accountId = opts.accountId ?? card.id;
+      const txMerchant = opts.merchantText ?? merchant;
       const ft = await seedBankTransaction(ctx.db, {
         accountId,
-        merchant,
-        rawDescription: merchant,
+        merchant: txMerchant,
+        rawDescription: opts.rawDescription ?? txMerchant,
         kind: "purchase",
         status,
         transactionDate: txDay,
         postedDate: status === "posted" ? txDay : null,
         amount: opts.amountMinor,
+        ...(opts.proofTier ? { proofTier: opts.proofTier } : {}),
       });
-      if (opts.providerId !== null) {
+      if (opts.positioned) {
+        const strId = parseEntityId("sourceTransactionRecord", randomUUID());
+        await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
+          id: strId,
+          eventId: strId,
+          source: "csv",
+          batchId: opts.positioned.importId,
+          identityScope: `collection:${opts.positioned.importId}`,
+          identityKind: "positioned",
+          providerIdentity: null,
+          providerTransactionId:
+            opts.positioned.rawProviderTransactionId ?? null,
+          physicalImportId: opts.positioned.importId,
+          physicalPosition: opts.positioned.position,
+          accountId,
+          accountDescriptor: "Synthetic travel card",
+          statementDate: txDay,
+          amount: opts.amountMinor,
+          providerAmount: opts.amountMinor,
+          rawDescription: opts.rawDescription ?? txMerchant,
+          providerStatus: status,
+          factFingerprint: `pos:${strId}`,
+          acceptedTransactionId: ft.id,
+        });
+      } else if (opts.providerId !== null) {
         const strId = parseEntityId("sourceTransactionRecord", randomUUID());
         await insertWithShortcode(ctx.db, "sourceTransactionRecord", {
           id: strId,
@@ -3383,7 +3422,7 @@ describe("multi-charge settlement set convergence", () => {
           statementDate: txDay,
           amount: opts.amountMinor,
           providerAmount: opts.amountMinor,
-          rawDescription: merchant,
+          rawDescription: opts.rawDescription ?? txMerchant,
           providerStatus: status,
           factFingerprint: `${opts.providerId}:${strId}`,
           acceptedTransactionId: ft.id,
@@ -3396,6 +3435,7 @@ describe("multi-charge settlement set convergence", () => {
       orderId: string,
       candidate: ExtractedOrderCandidate,
       purchaseId: typeof purchase.$inferSelect.id | null = null,
+      ledgerPartyOverride?: typeof member.id | null,
     ) => {
       const id = randomUUID();
       const checksum = randomUUID().replace(/-/g, "").repeat(2);
@@ -3407,7 +3447,8 @@ describe("multi-charge settlement set convergence", () => {
         sourceKind: "mail_message" as const,
         sourceExternalKey: `gmail:synthetic:${id}`,
         sourceClaimId: null,
-        ledgerPartyId: member.id,
+        ledgerPartyId:
+          ledgerPartyOverride === undefined ? member.id : ledgerPartyOverride,
         extraction: { status: "ready" as const, candidate },
       };
       const [row] = await db
@@ -3638,7 +3679,7 @@ describe("multi-charge settlement set convergence", () => {
     await assertConvergedAirfareSummary(h);
   });
 
-  it("converges 2 equal tickets + 1 add-on in interleaved arrival order", async () => {
+  it("converges 2 equal tickets + 1 add-on in interleaved arrival order without duplicating live spend", async () => {
     const h = await setupMultiChargeHarness();
     const orderId = "SYN-AIR-INTERLEAVED";
     const tx1 = await h.seedVerifiedCharge({
@@ -3654,7 +3695,11 @@ describe("multi-charge settlement set convergence", () => {
         )
       ).kind,
     ).toBe("created_from_transaction");
+    // Arrival 1: only $250 bank lump is live.
+    expect((await h.summarizeLiveLedger()).totalSpendMinor).toBe(25_000n);
 
+    // Arrival 2: receipt ($535) arrives while $250 bank lump already exists and
+    // remaining legs are missing -> MUST hold booking (NEVER $785 live spend!).
     const obs = await h.insertOrderObs(orderId, h.ticketCandidate(orderId));
     expect(
       (
@@ -3664,23 +3709,27 @@ describe("multi-charge settlement set convergence", () => {
           { actor: ctx.actor },
         )
       ).kind,
-    ).toBe("created_from_order");
+    ).toBe("conflict");
+    expect((await h.summarizeLiveLedger()).totalSpendMinor).toBe(25_000n);
+    expect((await h.summarizeLiveLedger()).livePurchaseCount).toBe(1);
 
+    // Arrival 3: second $250 charge posts -> live spend rises to $500 (never > $535).
     const tx2 = await h.seedVerifiedCharge({
       amountMinor: 25_000n,
       providerId: "prov-inter-2",
     });
     expect(
-      await reconcilePurchaseOrder(
-        ctx.db,
-        { kind: "transaction", transactionId: tx2.id },
-        { actor: ctx.actor },
-      ),
-    ).toMatchObject({
-      kind: "noop",
-      reason: "awaiting_complete_payment_proof",
-    });
+      (
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "transaction", transactionId: tx2.id },
+          { actor: ctx.actor },
+        )
+      ).kind,
+    ).toBe("created_from_transaction");
+    expect((await h.summarizeLiveLedger()).totalSpendMinor).toBe(50_000n);
 
+    // Arrival 4: final $35 add-on posts -> converges full set atomically to $535.
     const tx3 = await h.seedVerifiedCharge({
       amountMinor: 3_500n,
       providerId: "prov-inter-3",
@@ -3845,12 +3894,13 @@ describe("multi-charge settlement set convergence", () => {
       ...h.ticketCandidate("SYN-SUM-ONLY"),
       payments: [],
     });
-    await reconcilePurchaseOrder(
+    const sumOnlyOutcome = await reconcilePurchaseOrder(
       ctx.db,
       { kind: "order", observationId: sumOnlyObs.id },
       { actor: ctx.actor },
     );
-    // None of the 3 bank lumps was folded (still 3 live lump allocations on 3 distinct lumps).
+    expect(sumOnlyOutcome.kind).toBe("conflict");
+    // None of the 3 bank lumps was folded AND live spend stays $535 (never $1,070!).
     const liveAllocs = await h.db
       .select()
       .from(financialTransactionAllocation)
@@ -3865,6 +3915,9 @@ describe("multi-charge settlement set convergence", () => {
         ),
       );
     expect(new Set(liveAllocs.map((a) => a.purchaseId)).size).toBe(3);
+    const sumOnlySummary = await h.summarizeLiveLedger();
+    expect(sumOnlySummary.livePurchaseCount).toBe(3);
+    expect(sumOnlySummary.totalSpendMinor).toBe(53_500n);
   });
 
   it("converges mixed stored value + multi-card bank lumps cleanly", async () => {
@@ -4231,5 +4284,1027 @@ describe("multi-charge settlement set convergence", () => {
     expect(after.allocationPurchaseIds.sort()).toEqual(
       before.livePurchaseIds.sort(),
     );
+  });
+
+  it("rejects separate positioned CSV imports across all multi-leg entry points with zero allocations written (P1 #1 & P1 #3)", async () => {
+    const h = await setupMultiChargeHarness();
+    await h.db
+      .insert(externalSource)
+      .values({ slug: "csv", label: "CSV Export" })
+      .onConflictDoNothing();
+    const impA = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "csv",
+      label: "Synthetic CSV A",
+      fingerprint: `csv-a-${randomUUID()}`,
+    });
+    const impB = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "csv",
+      label: "Synthetic CSV B",
+      fingerprint: `csv-b-${randomUUID()}`,
+    });
+
+    // Two equal unallocated positioned charges from SEPARATE CSV imports (even with
+    // distinct raw providerTransactionId values!) + one distinct verified charge.
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: null,
+      positioned: {
+        importId: impA.id,
+        position: 1,
+        rawProviderTransactionId: "raw-csv-1",
+      },
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: null,
+      positioned: {
+        importId: impB.id,
+        position: 1,
+        rawProviderTransactionId: "raw-csv-2",
+      },
+    });
+    const tx3 = await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-pos-distinct-3",
+    });
+
+    const obs = await h.insertOrderObs(
+      "SYN-POS-SEP",
+      h.ticketCandidate("SYN-POS-SEP"),
+    );
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+
+    // Planner rejected missing_provider_identity; createNewPurchaseFromOrder ->
+    // tryAttachUnallocatedTransactionsForOrder MUST NOT fall back and write allocations!
+    const liveAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            tx1.id,
+            tx2.id,
+            tx3.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(liveAllocs).toHaveLength(0);
+  });
+
+  it("holds incomplete $100 ($40 + $60) receipt when $40 bank lump arrives first (P1 #2)", async () => {
+    const h = await setupMultiChargeHarness();
+    const tx40 = await h.seedVerifiedCharge({
+      amountMinor: 4_000n,
+      providerId: "prov-40-first",
+    });
+    expect(
+      (
+        await reconcilePurchaseOrder(
+          ctx.db,
+          { kind: "transaction", transactionId: tx40.id },
+          { actor: ctx.actor },
+        )
+      ).kind,
+    ).toBe("created_from_transaction");
+    expect((await h.summarizeLiveLedger()).totalSpendMinor).toBe(4_000n);
+
+    const obs = await h.insertOrderObs("SYN-40-60", {
+      orderId: "SYN-40-60",
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Item alpha", amount: 40, lineKind: "principal" },
+        { title: "Item beta", amount: 60, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+      ],
+    });
+    // Receipt arrives before the $60 charge -> MUST hold (live spend = $40, NEVER $140!).
+    const held = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(held.kind).toBe("conflict");
+    expect((await h.summarizeLiveLedger()).totalSpendMinor).toBe(4_000n);
+    expect((await h.summarizeLiveLedger()).livePurchaseCount).toBe(1);
+
+    // Second $60 charge arrives -> converges cleanly to $100.
+    const tx60 = await h.seedVerifiedCharge({
+      amountMinor: 6_000n,
+      providerId: "prov-60-second",
+    });
+    const converged = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx60.id },
+      { actor: ctx.actor },
+    );
+    expect(converged.kind).toBe("merged_duplicate");
+    const finalSummary = await h.summarizeLiveLedger();
+    expect(finalSummary.livePurchaseCount).toBe(1);
+    expect(finalSummary.totalSpendMinor).toBe(10_000n);
+    expect(finalSummary.allocationAmounts).toEqual([4_000n, 6_000n]);
+  });
+
+  it("rejects second positioned CSV charge when first equal ticket is already pre-allocated (P1 #4)", async () => {
+    const h = await setupMultiChargeHarness();
+    await h.db
+      .insert(externalSource)
+      .values({ slug: "csv", label: "CSV Export" })
+      .onConflictDoNothing();
+    const impA = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "csv",
+      label: "Synthetic CSV Pre A",
+      fingerprint: `csv-pre-a-${randomUUID()}`,
+    });
+    const impB = await insertWithShortcode(ctx.db, "transactionImport", {
+      source: "csv",
+      label: "Synthetic CSV Pre B",
+      fingerprint: `csv-pre-b-${randomUUID()}`,
+    });
+
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: null,
+      positioned: { importId: impA.id, position: 1 },
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: null,
+      positioned: { importId: impB.id, position: 1 },
+    });
+
+    const [existingOrder] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: h.vendor.id,
+          purchaserOverrideId: h.member.id,
+          orderId: "SYN-PRE-ALLOC-POS",
+          date: orderDate,
+          statedTotal: 50_000n,
+        },
+      ],
+    );
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: existingOrder!.id,
+        name: "Passenger ticket A",
+        cost: 25_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: existingOrder!.id,
+        name: "Passenger ticket B",
+        cost: 25_000n,
+        date: orderDate,
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+    ]);
+    // Pre-allocate the first equal ticket onto existingOrder.
+    await h.db.insert(financialTransactionAllocation).values({
+      transactionId: tx1.id,
+      purchaseId: existingOrder!.id,
+      amountMinor: 25_000n,
+      confirmsMerchant: true,
+    });
+
+    const obs = await h.insertOrderObs(
+      "SYN-PRE-ALLOC-POS",
+      {
+        orderId: "SYN-PRE-ALLOC-POS",
+        merchant,
+        orderedAt: orderDate,
+        currency: "USD",
+        printedGrandTotal: 500,
+        sourceEvent: "confirmation",
+        lines: [
+          { title: "Passenger ticket A", amount: 250, lineKind: "principal" },
+          { title: "Passenger ticket B", amount: 250, lineKind: "principal" },
+        ],
+        payments: [
+          {
+            amount: 250,
+            tender: "card",
+            cardLastFour: "4242",
+            chargedAt: `${orderDate}T12:00:00.000Z`,
+            description: "Ticket A",
+          },
+          {
+            amount: 250,
+            tender: "card",
+            cardLastFour: "4242",
+            chargedAt: `${orderDate}T12:00:00.000Z`,
+            description: "Ticket B",
+          },
+        ],
+      },
+      existingOrder!.id,
+    );
+
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+
+    // tx2 from a separate CSV export MUST NOT be attached!
+    const tx2Allocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, tx2.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(tx2Allocs).toHaveLength(0);
+  });
+
+  it("writes confirmsMerchant: false on card-matched unmatched-merchant allocations and keeps merchant-vendor inference clean (P1 #5)", async () => {
+    const h = await setupMultiChargeHarness();
+    const operatingCarrierLabel = "SYNTHETIC OPERATING CARRIER 901";
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-xmerch-1",
+      merchantText: operatingCarrierLabel,
+      rawDescription: operatingCarrierLabel,
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-xmerch-2",
+      merchantText: operatingCarrierLabel,
+      rawDescription: operatingCarrierLabel,
+    });
+    const tx3 = await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-xmerch-3",
+      merchantText: operatingCarrierLabel,
+      rawDescription: operatingCarrierLabel,
+    });
+
+    const obs = await h.insertOrderObs(
+      "SYN-XMERCH-1",
+      h.ticketCandidate("SYN-XMERCH-1"),
+    );
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(outcome.kind).toBe("created_from_order");
+
+    const allocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            tx1.id,
+            tx2.id,
+            tx3.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(allocs).toHaveLength(3);
+    expect(allocs.every((a) => !a.confirmsMerchant)).toBe(true);
+
+    // Verify merchant-vendor inference is NOT contaminated with the travel portal vendor.
+    const inferences = await merchantVendorInferences(ctx.db, [
+      operatingCarrierLabel,
+    ]);
+    const entry = inferences.get(operatingCarrierLabel.toLowerCase());
+    expect(entry?.status ?? "none").toBe("none");
+  });
+
+  it("enforces 60-day ORDER_ID_REUSE_DAYS guard and member-deletion protection before multi-charge settlement (P1 #6)", async () => {
+    const h = await setupMultiChargeHarness();
+    // (a) Reused order number > 60 days old (2026-07-01 vs 2026-10-10 = 101 days)
+    // with the same total MUST NOT attach October charges to the old unsettled Purchase!
+    const reusedOrderId = "SYN-REUSED-ORD-99";
+    const [oldPurchase] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: h.vendor.id,
+        purchaserOverrideId: h.member.id,
+        orderId: reusedOrderId,
+        date: "2026-07-01",
+        statedTotal: 53_500n,
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: oldPurchase!.id,
+        name: "Old ticket A",
+        cost: 25_000n,
+        date: "2026-07-01",
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: oldPurchase!.id,
+        name: "Old ticket B",
+        cost: 25_000n,
+        date: "2026-07-01",
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+      {
+        purchaseId: oldPurchase!.id,
+        name: "Old add-on",
+        cost: 3_500n,
+        date: "2026-07-01",
+        costType: "services",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+        economicRole: "vendor",
+      },
+    ]);
+
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-reuse-1",
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-reuse-2",
+    });
+    const tx3 = await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-reuse-3",
+    });
+    const newObs = await h.insertOrderObs(
+      reusedOrderId,
+      h.ticketCandidate(reusedOrderId),
+    );
+    const reuseOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: newObs.id },
+      { actor: ctx.actor },
+    );
+    expect(reuseOutcome).toMatchObject({
+      kind: "conflict",
+      reason: "order_id_reused_outside_window",
+    });
+    const oldPurchaseAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, oldPurchase!.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(oldPurchaseAllocs).toHaveLength(0);
+    const newChargeAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            tx1.id,
+            tx2.id,
+            tx3.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(newChargeAllocs).toHaveLength(0);
+
+    // (b) Bank-lump reconsideration MUST NOT recreate a member-deleted linked Purchase!
+    const deletedOrderId = "SYN-DELETED-LINK";
+    const [deletedPurchase] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: h.vendor.id,
+          purchaserOverrideId: h.member.id,
+          orderId: deletedOrderId,
+          date: "2026-11-10",
+          statedTotal: 8_000n,
+        },
+      ],
+    );
+    await h.insertOrderObs(
+      deletedOrderId,
+      {
+        orderId: deletedOrderId,
+        merchant,
+        orderedAt: "2026-11-10",
+        currency: "USD",
+        printedGrandTotal: 80,
+        sourceEvent: "confirmation",
+        lines: [
+          { title: "Leg A", amount: 50, lineKind: "principal" },
+          { title: "Leg B", amount: 30, lineKind: "principal" },
+        ],
+        payments: [
+          {
+            amount: 50,
+            tender: "card",
+            cardLastFour: "4242",
+            chargedAt: "2026-11-10T12:00:00.000Z",
+          },
+          {
+            amount: 30,
+            tender: "card",
+            cardLastFour: "4242",
+            chargedAt: "2026-11-10T12:00:00.000Z",
+          },
+        ],
+      },
+      deletedPurchase!.id,
+    );
+    // Soft-delete the linked Purchase (member deletion: deletedAt set, mergedIntoId null).
+    const delAt = new Date("2026-11-11T00:00:00.000Z");
+    await h.db
+      .update(purchase)
+      .set({ deletedAt: delAt })
+      .where(eq(purchase.id, deletedPurchase!.id));
+    await h.db
+      .update(entityIdentity)
+      .set({ deletedAt: delAt, mergedIntoId: null })
+      .where(eq(entityIdentity.id, deletedPurchase!.id));
+
+    const delTxA = await h.seedVerifiedCharge({
+      amountMinor: 5_000n,
+      providerId: "prov-del-a",
+      date: "2026-11-11",
+    });
+    const delTxB = await h.seedVerifiedCharge({
+      amountMinor: 3_000n,
+      providerId: "prov-del-b",
+      date: "2026-11-11",
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: delTxA.id },
+      { actor: ctx.actor },
+    );
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: delTxB.id },
+      { actor: ctx.actor },
+    );
+    // Reconsidering the bank lump MUST NOT recreate deletedOrderId!
+    const reconsiderOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: delTxB.id },
+      { actor: ctx.actor },
+    );
+    expect(reconsiderOutcome).toMatchObject({
+      kind: "noop",
+      reason: "already_allocated",
+    });
+    const recreated = await h.db
+      .select()
+      .from(purchase)
+      .where(and(eq(purchase.orderId, deletedOrderId), notDeleted(purchase)));
+    expect(recreated).toHaveLength(0);
+  });
+
+  it("refuses enriching a Day-15 full-total bank lump from 2 Day-0 card legs + Day-15 notification (P1 #7)", async () => {
+    const h = await setupMultiChargeHarness();
+    const day15Tx = await h.seedVerifiedCharge({
+      amountMinor: 10_000n,
+      providerId: "prov-d15-full",
+      date: "2026-10-25", // Day 15 after 2026-10-10
+    });
+    const lumpRes = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: day15Tx.id },
+      { actor: ctx.actor },
+    );
+    expect(lumpRes.kind).toBe("created_from_transaction");
+
+    const obs = await h.insertOrderObs("SYN-D15-NOTIF", {
+      orderId: "SYN-D15-NOTIF",
+      merchant,
+      orderedAt: orderDate, // 2026-10-10 (Day 0)
+      currency: "USD",
+      printedGrandTotal: 100,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Part A", amount: 40, lineKind: "principal" },
+        { title: "Part B", amount: 60, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 40,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+        {
+          amount: 60,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+      ],
+      shipments: [
+        {
+          trackingNumber: "SYN-NOTIF-15",
+          shipmentId: null,
+          sourceShipmentKey: null,
+          distinctPackageEvidence: null,
+          carrierId: null,
+          carrierName: null,
+          extraTrackingNumbers: [],
+          purpose: "incoming",
+          observations: [
+            {
+              kind: "vendor_shipped",
+              time: { kind: "date", value: "2026-10-25" },
+              timeBasis: "notification_received",
+              sourceEventKey: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: "SYN-NOTIF-15",
+              rawStatus: "Notification received",
+              location: null,
+            },
+          ],
+        },
+      ],
+    });
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(outcome.kind).not.toBe("enriched_bank_purchase");
+    expect(outcome.kind).not.toBe("merged_duplicate");
+  });
+
+  it("refuses automatic fold when competing unpinned/shared-account orders have null ledgerPartyId (P1 #8)", async () => {
+    const h = await setupMultiChargeHarness();
+    const sharedCard = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic shared household card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: null,
+      cardNumbers: [
+        {
+          last4: "7777",
+          kind: "primary",
+          note: null,
+          validFrom: null,
+          validTo: null,
+        },
+      ],
+    });
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-shared-1",
+      accountId: sharedCard.id,
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-shared-2",
+      accountId: sharedCard.id,
+    });
+    const tx3 = await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-shared-3",
+      accountId: sharedCard.id,
+    });
+    for (const tx of [tx1, tx2, tx3]) {
+      await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: tx.id },
+        { actor: ctx.actor },
+      );
+    }
+
+    // Competing unpinned order (ledgerPartyId: null) on the same shared card.
+    await h.insertOrderObs(
+      "SYN-SHARED-COMPETING",
+      {
+        orderId: "SYN-SHARED-COMPETING",
+        merchant,
+        orderedAt: orderDate,
+        currency: "USD",
+        printedGrandTotal: 250,
+        sourceEvent: "confirmation",
+        lines: [
+          { title: "Competing fare", amount: 250, lineKind: "principal" },
+        ],
+        payments: [
+          {
+            amount: 250,
+            tender: "card",
+            cardLastFour: "7777",
+            chargedAt: `${orderDate}T12:00:00.000Z`,
+          },
+        ],
+      },
+      null,
+      null,
+    );
+
+    const sharedCandidate: ExtractedOrderCandidate = {
+      ...h.ticketCandidate("SYN-SHARED-MAIN"),
+      payments: h.ticketCandidate("SYN-SHARED-MAIN").payments.map((p) => ({
+        ...p,
+        cardLastFour: "7777",
+      })),
+    };
+    const mainObs = await h.insertOrderObs(
+      "SYN-SHARED-MAIN",
+      sharedCandidate,
+      null,
+      null,
+    );
+    const outcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: mainObs.id },
+      { actor: ctx.actor },
+    );
+    expect(outcome.kind).toBe("ambiguous");
+    expect((await h.summarizeLiveLedger()).livePurchaseCount).toBe(3);
+  });
+
+  it("blocks bank lump eligibility on Purchase-level attachment or Purchase-level member edit (P2 #1)", async () => {
+    const h = await setupMultiChargeHarness();
+    const txA = await h.seedVerifiedCharge({
+      amountMinor: 5_000n,
+      providerId: "prov-pdep-a",
+    });
+    const txB = await h.seedVerifiedCharge({
+      amountMinor: 3_000n,
+      providerId: "prov-pdep-b",
+    });
+    const resA = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: txA.id },
+      { actor: ctx.actor },
+    );
+    const resB = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: txB.id },
+      { actor: ctx.actor },
+    );
+    expect(resA.kind).toBe("created_from_transaction");
+    expect(resB.kind).toBe("created_from_transaction");
+
+    // Attach a document directly to Purchase A.
+    const img = await insertWithShortcode(ctx.db, "image", {
+      filename: "synthetic-receipt.jpg",
+      key: `synthetic/${randomUUID()}.jpg`,
+      contentType: "image/jpeg",
+      size: 1024,
+    });
+    if (resA.kind === "created_from_transaction") {
+      await h.db.insert(entityAttachment).values({
+        entityKind: "purchase",
+        entityId: parseEntityId("purchase", resA.purchaseId),
+        imageId: img.id,
+        sortOrder: 0,
+      });
+    }
+
+    const obs = await h.insertOrderObs("SYN-PDEP-1", {
+      orderId: "SYN-PDEP-1",
+      merchant,
+      orderedAt: orderDate,
+      currency: "USD",
+      printedGrandTotal: 80,
+      sourceEvent: "confirmation",
+      lines: [
+        { title: "Leg A", amount: 50, lineKind: "principal" },
+        { title: "Leg B", amount: 30, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 50,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+        {
+          amount: 30,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: `${orderDate}T12:00:00.000Z`,
+        },
+      ],
+    });
+    const blockedByAttachment = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(blockedByAttachment).toMatchObject({
+      kind: "conflict",
+      reason: "ineligible_bank_lump",
+    });
+    expect((await h.summarizeLiveLedger()).livePurchaseCount).toBe(2);
+
+    // Removing the attachment and instead recording a Purchase-level member edit on Purchase B
+    // must ALSO block lump eligibility (`ineligible_bank_lump`).
+    if (
+      resA.kind === "created_from_transaction" &&
+      resB.kind === "created_from_transaction"
+    ) {
+      await h.db
+        .update(entityAttachment)
+        .set({ deletedAt: new Date() })
+        .where(
+          eq(
+            entityAttachment.entityId,
+            parseEntityId("purchase", resA.purchaseId),
+          ),
+        );
+      await h.db.insert(auditLog).values({
+        entityKind: "purchase",
+        entityId: parseEntityId("purchase", resB.purchaseId),
+        action: "update",
+        userId: ctx.actor.userId,
+        changes: { displayLabel: { from: merchant, to: "Member renamed" } },
+      });
+    }
+    const blockedByPurchaseEdit = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(blockedByPurchaseEdit).toMatchObject({
+      kind: "conflict",
+      reason: "ineligible_bank_lump",
+    });
+    expect((await h.summarizeLiveLedger()).livePurchaseCount).toBe(2);
+  });
+
+  it("undoes a successful multi-charge fold cleanly and detects post-fold dependency drift (P1 #9)", async () => {
+    const h = await setupMultiChargeHarness();
+    const tx1 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-undo-1",
+      proofTier: "inferred",
+    });
+    const tx2 = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-undo-2",
+      proofTier: "inferred",
+    });
+    const tx3 = await h.seedVerifiedCharge({
+      amountMinor: 3_500n,
+      providerId: "prov-undo-3",
+      proofTier: "inferred",
+    });
+    // Fold 2 bank lumps (tx1, tx2) + 1 unallocated charge (tx3) into a newly converged Purchase.
+    const lump1 = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx1.id },
+      { actor: ctx.actor },
+    );
+    const lump2 = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "transaction", transactionId: tx2.id },
+      { actor: ctx.actor },
+    );
+    expect(lump1.kind).toBe("created_from_transaction");
+    expect(lump2.kind).toBe("created_from_transaction");
+    if (
+      lump1.kind !== "created_from_transaction" ||
+      lump2.kind !== "created_from_transaction"
+    ) {
+      throw new Error("Expected created_from_transaction for both bank lumps");
+    }
+    const lump1Id = parseEntityId("purchase", lump1.purchaseId);
+    const lump2Id = parseEntityId("purchase", lump2.purchaseId);
+    const lump1ExpId = parseEntityId("expense", lump1.expenseId);
+    const lump2ExpId = parseEntityId("expense", lump2.expenseId);
+
+    const obs = await h.insertOrderObs(
+      "SYN-UNDO-1",
+      h.ticketCandidate("SYN-UNDO-1"),
+    );
+    const folded = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(folded.kind).toBe("merged_duplicate");
+    if (folded.kind !== "merged_duplicate" || !folded.settlementFoldId) {
+      throw new Error("Expected merged_duplicate with settlementFoldId");
+    }
+    const survivorId = parseEntityId("purchase", folded.purchaseId);
+    const foldId = folded.settlementFoldId;
+
+    // Verify post-fold state: lumps retired with merge redirects, proof tiers promoted, obs linked.
+    const postFoldIdentities = await h.db
+      .select()
+      .from(entityIdentity)
+      .where(inArray(entityIdentity.id, [lump1Id, lump2Id]));
+    expect(postFoldIdentities.every((r) => r.mergedIntoId === survivorId)).toBe(
+      true,
+    );
+    const postFoldTxs = await h.db
+      .select()
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, [tx1.id, tx2.id, tx3.id]));
+    expect(postFoldTxs.every((r) => r.proofTier === "proven")).toBe(true);
+
+    // Execute dependency-checked undo.
+    const undone = await undoOrderSettlementSetFold(
+      ctx.db,
+      { purchaseId: survivorId, foldId },
+      ctx.actor,
+    );
+    expect(undone).toMatchObject({
+      foldId,
+      survivorPurchaseId: survivorId,
+      replayed: false,
+    });
+    expect(undone.restoredLumpPurchaseIds.sort()).toEqual(
+      [lump1Id, lump2Id].sort(),
+    );
+    expect(undone.restoredLumpExpenseIds.sort()).toEqual(
+      [lump1ExpId, lump2ExpId].sort(),
+    );
+    expect(undone.removedAllocationIds).toHaveLength(1);
+
+    // Replaying the same undo is idempotent.
+    const replayed = await undoOrderSettlementSetFold(
+      ctx.db,
+      { purchaseId: survivorId, foldId },
+      ctx.actor,
+    );
+    expect(replayed.replayed).toBe(true);
+
+    // Verify EVERY piece of pre-fold state is restored cleanly:
+    // 1. Bank-lump Purchases & Expenses live again; survivor soft-deleted.
+    const restoredPurchases = await h.db
+      .select()
+      .from(purchase)
+      .where(
+        and(inArray(purchase.id, [lump1Id, lump2Id]), notDeleted(purchase)),
+      );
+    expect(restoredPurchases).toHaveLength(2);
+    const restoredExpenses = await h.db
+      .select()
+      .from(expense)
+      .where(
+        and(inArray(expense.id, [lump1ExpId, lump2ExpId]), notDeleted(expense)),
+      );
+    expect(restoredExpenses).toHaveLength(2);
+    const [deletedSurvivor] = await h.db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, survivorId));
+    expect(deletedSurvivor?.deletedAt).not.toBeNull();
+
+    // 2. Entity merge redirects cleared.
+    const restoredIdentities = await h.db
+      .select()
+      .from(entityIdentity)
+      .where(inArray(entityIdentity.id, [lump1Id, lump2Id]));
+    expect(
+      restoredIdentities.every(
+        (r) => r.mergedIntoId === null && r.deletedAt === null,
+      ),
+    ).toBe(true);
+
+    // 3. Transferred allocations back on original lumps; unallocated tx3 unallocated again.
+    const restoredAllocs = await h.db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            tx1.id,
+            tx2.id,
+            tx3.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(
+      restoredAllocs
+        .map((a) => [a.transactionId, a.purchaseId])
+        .sort((a, b) => a[0]!.localeCompare(b[0]!)),
+    ).toEqual(
+      [
+        [tx1.id, lump1Id],
+        [tx2.id, lump2Id],
+      ].sort((a, b) => a[0]!.localeCompare(b[0]!)),
+    );
+
+    // 4. Source observation binding restored to null.
+    const [restoredObs] = await h.db
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, obs.id));
+    expect(restoredObs?.purchaseId).toBeNull();
+
+    // 5. Promoted proof tiers restored back to "inferred".
+    const restoredTxs = await h.db
+      .select()
+      .from(financialTransaction)
+      .where(inArray(financialTransaction.id, [tx1.id, tx2.id, tx3.id]));
+    expect(restoredTxs.every((r) => r.proofTier === "inferred")).toBe(true);
+
+    // 6. Re-fold succeeds cleanly, and mutating a survivor Expense afterwards blocks undo!
+    const refolded = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obs.id },
+      { actor: ctx.actor },
+    );
+    expect(refolded.kind).toBe("merged_duplicate");
+    if (refolded.kind !== "merged_duplicate" || !refolded.settlementFoldId) {
+      throw new Error("Expected second merged_duplicate with settlementFoldId");
+    }
+    await h.db
+      .update(expense)
+      .set({ notes: "Post-fold member edit" })
+      .where(
+        and(
+          eq(
+            expense.purchaseId,
+            parseEntityId("purchase", refolded.purchaseId),
+          ),
+          notDeleted(expense),
+        ),
+      );
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: refolded.purchaseId, foldId: refolded.settlementFoldId },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/changed after the fold/i);
+  });
+
+  it("handles malformed retained date strings without crashing convergence SQL casts (P2 #3)", async () => {
+    const h = await setupMultiChargeHarness();
+    // Seed an unrelated observation with a malformed retained calendar date ("2026-02-30").
+    await h.insertOrderObs("SYN-BAD-DATE", {
+      orderId: "SYN-BAD-DATE",
+      merchant,
+      orderedAt: "2026-02-30",
+      currency: "USD",
+      printedGrandTotal: 250,
+      sourceEvent: "confirmation",
+      lines: [{ title: "Bad date item", amount: 250, lineKind: "principal" }],
+      payments: [
+        {
+          amount: 250,
+          tender: "card",
+          cardLastFour: "4242",
+          chargedAt: "2026-02-30T12:00:00Z",
+        },
+      ],
+    });
+    const tx = await h.seedVerifiedCharge({
+      amountMinor: 25_000n,
+      providerId: "prov-bad-date-check",
+    });
+    const converged = await convergeFinancialEvidence(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor("financialTransaction", tx.shortcode),
+      },
+      ctx.actor,
+    );
+    expect(converged.status).toBe("applied");
   });
 });

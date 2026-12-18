@@ -65,7 +65,7 @@ const chargeOn = (isoDay: string): ChargeMatchRead => ({
 });
 
 describe("shipmentInvoiceDate & paymentProofAnchor", () => {
-  it("extracts a non-estimate vendor_shipped date and ignores estimates or conflicting dates", () => {
+  it("extracts only stated_event vendor_shipped dates, rejecting estimate, notification_received, and absent timeBasis (P1 #7)", () => {
     const shipped = baseShipped();
     expect(shipmentInvoiceDate(shipped)?.toISOString()).toBe(
       "2026-09-13T12:00:00.000Z",
@@ -85,6 +85,60 @@ describe("shipmentInvoiceDate & paymentProofAnchor", () => {
       ],
     });
     expect(shipmentInvoiceDate(estimated)).toBeNull();
+
+    const notificationReceived = baseShipped({
+      shipments: [
+        {
+          ...shipped.shipments![0]!,
+          observations: [
+            {
+              ...shipped.shipments![0]!.observations[0]!,
+              timeBasis: "notification_received",
+            },
+          ],
+        },
+      ],
+    });
+    expect(shipmentInvoiceDate(notificationReceived)).toBeNull();
+
+    const absentTimeBasis = baseShipped({
+      shipments: [
+        {
+          ...shipped.shipments![0]!,
+          observations: [
+            {
+              ...shipped.shipments![0]!.observations[0]!,
+              timeBasis: undefined,
+            },
+          ],
+        },
+      ],
+    });
+    expect(shipmentInvoiceDate(absentTimeBasis)).toBeNull();
+
+    // Offset-bearing instants normalize to UTC calendar day consistently with SQL.
+    const offsetInstants = baseShipped({
+      shipments: [
+        {
+          ...shipped.shipments![0]!,
+          observations: [
+            {
+              ...shipped.shipments![0]!.observations[0]!,
+              time: { kind: "instant", value: "2026-09-13T23:30:00-07:00" },
+              timeBasis: "stated_event",
+            },
+            {
+              ...shipped.shipments![0]!.observations[0]!,
+              time: { kind: "date", value: "2026-09-14" },
+              timeBasis: "stated_event",
+            },
+          ],
+        },
+      ],
+    });
+    expect(
+      shipmentInvoiceDate(offsetInstants)?.toISOString().slice(0, 10),
+    ).toBe("2026-09-14");
 
     const conflicting = baseShipped({
       shipments: [
