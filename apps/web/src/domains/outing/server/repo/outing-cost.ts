@@ -1,19 +1,26 @@
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
+import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import type {
   ExpenseId,
   LedgerPartyId,
   OutingId,
   PurchaseId,
 } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { allocateProportionalMinor } from "@cubby/schemas/values/money";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   expenseAttribution,
   expenseContribution,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 
 export type OutingMemberTicketCost = {
   /** Confirmed net ledger share in cents for this member (null if no linked expenses for this member). */
@@ -31,7 +38,7 @@ export type OutingMemberTicketCost = {
   publicEffectiveTicketPriceCents: number | null;
   ticketPriceSource: "expense" | "historical" | "none";
   hasDualTicketPrice: boolean;
-  /** True when at least one live vendor expense is linked to this outing. */
+  /** True when at least one live confirmed vendor expense is linked to this outing. */
   hasLinkedExpenses: boolean;
 };
 
@@ -41,6 +48,11 @@ type ExpenseRow = {
   purchaseId: PurchaseId | null;
   lineKind: string;
   costMinor: bigint | null;
+};
+
+type AllocatedAdjustmentRow = {
+  principalExpenseId: ExpenseId;
+  attributedCents: bigint;
 };
 
 type ExplicitBeneficiaryRow = {
@@ -53,56 +65,48 @@ type ContributionRow = {
   expenseId: ExpenseId;
   ledgerPartyId: LedgerPartyId | null;
   amountCents: bigint;
+  weight?: bigint;
 };
 
+function compareOptionalId(a: string | null, b: string | null): number {
+  const left = a ?? "";
+  const right = b ?? "";
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 /**
- * Largest-remainder integer cents split across positive weights, preserving
- * the exact signed sum.
+ * Split a signed minor-unit total across non-negative weights via the shared
+ * `allocateProportionalMinor` helper. Magnitude is rounded before reapplying
+ * sign so negative ties break identically to `ExpenseContribution` and
+ * `expenseJointAllocationSql` (and full refunds cancel tied charges to 0n).
  */
-export function splitCentsByWeights(
-  totalCents: bigint,
+function splitSignedMinor(
+  totalMinor: bigint,
   weights: readonly bigint[],
 ): bigint[] {
-  if (weights.length === 0) return [];
-  const totalWeight = weights.reduce((acc, w) => acc + w, 0n);
-  if (totalWeight <= 0n || totalCents === 0n) {
+  if (weights.length === 0 || totalMinor === 0n) {
     return weights.map(() => 0n);
   }
-  const sign = totalCents < 0n ? -1n : 1n;
-  const absTotal = totalCents < 0n ? -totalCents : totalCents;
-  const shares = weights.map((weight, index) => {
-    const numerator = absTotal * weight;
-    return {
-      index,
-      floor: numerator / totalWeight,
-      remainder: numerator % totalWeight,
-    };
-  });
-  let leftover =
-    absTotal - shares.reduce((acc, entry) => acc + entry.floor, 0n);
-  const byRemainder = [...shares].sort((a, b) => {
-    if (b.remainder !== a.remainder) return b.remainder > a.remainder ? 1 : -1;
-    return a.index - b.index;
-  });
-  for (let i = 0; i < byRemainder.length && leftover > 0n; i += 1) {
-    byRemainder[i]!.floor += 1n;
-    leftover -= 1n;
+  const totalWeight = weights.reduce((acc, weight) => acc + weight, 0n);
+  if (totalWeight <= 0n) {
+    return weights.map(() => 0n);
   }
-  const out = Array.from({ length: weights.length }, () => 0n);
-  for (const entry of shares) {
-    out[entry.index] = entry.floor * sign;
+  if (totalMinor < 0n) {
+    return allocateProportionalMinor(-totalMinor, weights).map((share) =>
+      share === 0n ? 0n : -share,
+    );
   }
-  return out;
+  return allocateProportionalMinor(totalMinor, weights);
 }
 
 /**
  * Pure computation of per-(outingId, ledgerPartyId) ticket costs from loaded
- * ledger rows and historical fallback cents.
+ * ledger rows, canonical purchase-adjustment shares, and historical fallbacks.
  */
 export function computeOutingTicketCosts(input: {
   outingIds: readonly OutingId[];
   outingExpenses: readonly ExpenseRow[];
-  purchasePeerExpenses: readonly ExpenseRow[];
+  allocatedAdjustments: readonly AllocatedAdjustmentRow[];
   explicitBeneficiaries: readonly ExplicitBeneficiaryRow[];
   contributions: readonly ContributionRow[];
   historicalByOutingParty: ReadonlyMap<string, number | null>;
@@ -117,45 +121,13 @@ export function computeOutingTicketCosts(input: {
     expensesByOuting.set(row.outingId, list);
   }
 
-  // Compute purchase-level unattributed adjustment allocation per principal line.
-  const peersByPurchase = new Map<PurchaseId, ExpenseRow[]>();
-  for (const row of input.purchasePeerExpenses) {
-    if (!row.purchaseId) continue;
-    const list = peersByPurchase.get(row.purchaseId) ?? [];
-    list.push(row);
-    peersByPurchase.set(row.purchaseId, list);
-  }
-
   const allocatedAdjustmentByExpenseId = new Map<ExpenseId, bigint>();
-  for (const [, rows] of peersByPurchase) {
-    const principals = rows.filter(
-      (r) =>
-        (r.lineKind === "principal" || r.lineKind === "unclassified") &&
-        r.costMinor !== null &&
-        r.costMinor > 0n,
+  for (const row of input.allocatedAdjustments) {
+    allocatedAdjustmentByExpenseId.set(
+      row.principalExpenseId,
+      (allocatedAdjustmentByExpenseId.get(row.principalExpenseId) ?? 0n) +
+        row.attributedCents,
     );
-    const sharedAdjustments = rows.filter(
-      (r) =>
-        r.outingId === null &&
-        r.lineKind !== "principal" &&
-        r.lineKind !== "unclassified" &&
-        r.costMinor !== null &&
-        r.costMinor !== 0n,
-    );
-    if (principals.length === 0 || sharedAdjustments.length === 0) continue;
-    const adjustmentSum = sharedAdjustments.reduce(
-      (acc, r) => acc + (r.costMinor ?? 0n),
-      0n,
-    );
-    const weights = principals.map((r) => r.costMinor ?? 0n);
-    const splits = splitCentsByWeights(adjustmentSum, weights);
-    principals.forEach((principal, idx) => {
-      const share = splits[idx] ?? 0n;
-      allocatedAdjustmentByExpenseId.set(
-        principal.id,
-        (allocatedAdjustmentByExpenseId.get(principal.id) ?? 0n) + share,
-      );
-    });
   }
 
   // Group explicit beneficiary attributions and materialized contributions by expenseId.
@@ -190,15 +162,18 @@ export function computeOutingTicketCosts(input: {
 
     for (const row of pricedRows) {
       const baseCents = row.costMinor ?? 0n;
-      const adjustmentCents = allocatedAdjustmentByExpenseId.get(row.id) ?? 0n;
+      const adjustmentCents =
+        row.lineKind === expenseLineKindSchema.enum.principal
+          ? (allocatedAdjustmentByExpenseId.get(row.id) ?? 0n)
+          : 0n;
       const lineTotalCents = baseCents + adjustmentCents;
 
       const explicit = explicitByExpense.get(row.id);
       if (explicit && explicit.length > 0) {
         const ordered = [...explicit].sort((a, b) =>
-          (a.ledgerPartyId ?? "").localeCompare(b.ledgerPartyId ?? ""),
+          compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
         );
-        const splits = splitCentsByWeights(
+        const splits = splitSignedMinor(
           lineTotalCents,
           ordered.map((e) => BigInt(Math.max(0, e.weight))),
         );
@@ -217,24 +192,24 @@ export function computeOutingTicketCosts(input: {
       } else {
         // Fallback for internal UI only: materialized ExpenseContribution rows.
         const contribs = contributionsByExpense.get(row.id) ?? [];
-        const contribTotal = contribs.reduce(
-          (acc, c) => acc + c.amountCents,
-          0n,
-        );
-        if (contribs.length > 0 && contribTotal !== 0n) {
+        if (contribs.length > 0) {
           const ordered = [...contribs].sort((a, b) =>
-            (a.ledgerPartyId ?? "").localeCompare(b.ledgerPartyId ?? ""),
+            compareOptionalId(a.ledgerPartyId, b.ledgerPartyId),
           );
-          const weights = ordered.map((c) =>
-            c.amountCents < 0n ? -c.amountCents : c.amountCents,
-          );
-          const splits = splitCentsByWeights(lineTotalCents, weights);
-          ordered.forEach((entry, idx) => {
-            if (!entry.ledgerPartyId) return;
-            const key = `${outingId}:${entry.ledgerPartyId}`;
-            const share = splits[idx] ?? 0n;
-            confirmedByKey.set(key, (confirmedByKey.get(key) ?? 0n) + share);
+          const weights = ordered.map((c) => {
+            if (c.weight !== undefined && c.weight > 0n) return c.weight;
+            return c.amountCents < 0n ? -c.amountCents : c.amountCents;
           });
+          const totalWeight = weights.reduce((acc, w) => acc + w, 0n);
+          if (totalWeight > 0n) {
+            const splits = splitSignedMinor(lineTotalCents, weights);
+            ordered.forEach((entry, idx) => {
+              if (!entry.ledgerPartyId) return;
+              const key = `${outingId}:${entry.ledgerPartyId}`;
+              const share = splits[idx] ?? 0n;
+              confirmedByKey.set(key, (confirmedByKey.get(key) ?? 0n) + share);
+            });
+          }
         }
       }
     }
@@ -315,39 +290,83 @@ export async function loadOutingTicketCosts(
       and(
         inArray(expense.outingId, [...outingIds]),
         eq(expense.economicRole, "vendor"),
+        actualExpense(expense.future),
         notDeleted(expense),
       ),
     );
 
   const expenseIds = outingExpenses.map((row) => row.id);
+  const outingPrincipals = outingExpenses.filter(
+    (row) =>
+      row.lineKind === expenseLineKindSchema.enum.principal &&
+      row.purchaseId !== null,
+  );
+  const outingPrincipalIds = outingPrincipals.map((row) => row.id);
   const purchaseIds = [
     ...new Set(
-      outingExpenses
+      outingPrincipals
         .map((row) => row.purchaseId)
         .filter((id): id is PurchaseId => id !== null),
     ),
   ];
 
-  const [purchasePeerExpenses, explicitBeneficiaries, contributions] =
+  const vendorRole = sqlEnumConstant(
+    expenseEconomicRoleSchema,
+    expenseEconomicRoleSchema.enum.vendor,
+  );
+  const principalKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.principal,
+  );
+  const unclassifiedKind = sqlEnumConstant(
+    expenseLineKindSchema,
+    expenseLineKindSchema.enum.unclassified,
+  );
+
+  const [allocatedAdjustments, explicitBeneficiaries, contributions] =
     await Promise.all([
-      purchaseIds.length > 0
+      purchaseIds.length > 0 && outingPrincipalIds.length > 0
         ? queryDb
-            .select({
-              id: expense.id,
-              outingId: expense.outingId,
-              purchaseId: expense.purchaseId,
-              lineKind: expense.lineKind,
-              costMinor: expense.cost,
-            })
-            .from(expense)
-            .where(
-              and(
-                inArray(expense.purchaseId, purchaseIds),
-                eq(expense.economicRole, "vendor"),
-                notDeleted(expense),
-              ),
+            .execute<{
+              principalExpenseId: ExpenseId;
+              attributedCents: string;
+            }>(sql`
+              SELECT
+                alloc."principalExpenseId",
+                sum(alloc."attributedCents"::bigint)::text AS "attributedCents"
+              FROM (${expenseJointAllocationSql(
+                {
+                  select: sql`
+                    SELECT adj."id"
+                    FROM "Expense" adj
+                    WHERE adj."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
+                      AND adj."outingId" IS NULL
+                      AND adj."economicRole" = ${vendorRole}
+                      AND ${actualExpense(sql`adj."future"`)}
+                      AND ${notDeleted("adj")}
+                      AND adj."lineKind" NOT IN (${principalKind}, ${unclassifiedKind})
+                  `,
+                },
+                undefined,
+                {
+                  categories: false,
+                  productCategories: false,
+                  trades: false,
+                  projects: false,
+                  principals: true,
+                },
+              )}) alloc
+              WHERE alloc."principalExpenseId" = ANY(${uuidArrayParam(outingPrincipalIds)})
+                AND alloc."attributedCents" IS NOT NULL
+              GROUP BY alloc."principalExpenseId"
+            `)
+            .then((result) =>
+              result.rows.map((row) => ({
+                principalExpenseId: row.principalExpenseId,
+                attributedCents: BigInt(row.attributedCents),
+              })),
             )
-        : Promise.resolve([]),
+        : Promise.resolve<AllocatedAdjustmentRow[]>([]),
       expenseIds.length > 0
         ? queryDb
             .select({
@@ -369,6 +388,7 @@ export async function loadOutingTicketCosts(
             .select({
               expenseId: expenseContribution.expenseId,
               ledgerPartyId: expenseContribution.ledgerPartyId,
+              weight: expenseContribution.weight,
               amountCents: expenseContribution.amountCents,
             })
             .from(expenseContribution)
@@ -385,7 +405,7 @@ export async function loadOutingTicketCosts(
   return computeOutingTicketCosts({
     outingIds,
     outingExpenses,
-    purchasePeerExpenses,
+    allocatedAdjustments,
     explicitBeneficiaries,
     contributions,
     historicalByOutingParty,
