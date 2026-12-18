@@ -312,6 +312,18 @@ describe("non-agent host service authority", () => {
     await verifyCoverOnce(ctx.db, unavailable, classify);
     await verifyCoverOnce(ctx.db, unavailable, classify);
     expect(classify).toHaveBeenCalledTimes(7);
+    const interrupted = { ...input, digest: "d".repeat(64) };
+    classify.mockRejectedValueOnce(new Error("Cover verification unavailable"));
+    await expect(
+      verifyCoverOnce(ctx.db, interrupted, classify),
+    ).rejects.toThrow("Cover verification unavailable");
+    expect(await verifyCoverOnce(ctx.db, interrupted, classify)).toEqual(
+      result,
+    );
+    expect(await verifyCoverOnce(ctx.db, interrupted, classify)).toEqual(
+      result,
+    );
+    expect(classify).toHaveBeenCalledTimes(9);
   });
 
   it("only wakes Pi when the member URL fits the current browser scope", async () => {
