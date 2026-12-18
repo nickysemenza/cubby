@@ -68,6 +68,21 @@ describe("agent tool catalog", () => {
     }
   });
 
+  it("explains cache-only cover verification only for included private repairs", () => {
+    const repair = (options: {
+      includedOnly?: boolean;
+      publicProductResearch?: boolean;
+    }) => workflowForRun("purchase_repair", "RUN-TEST", options).instructions;
+    const included = repair({ includedOnly: true });
+    expect(included).toContain("reuse a cached check");
+    expect(included).toContain("skip alternate images for that Product");
+    expect(included).toContain("when Clef returns `product_photo`");
+    expect(repair({})).not.toContain("reuse a cached check");
+    expect(
+      repair({ includedOnly: true, publicProductResearch: true }),
+    ).not.toContain("Clef");
+  });
+
   it("keeps hosted instructions consistent with member-only actions", () => {
     const mail = workflowForRun("mail_import", "RUN-TEST").instructions;
     expect(mail).not.toContain("mail_search");

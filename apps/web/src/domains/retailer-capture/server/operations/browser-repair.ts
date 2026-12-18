@@ -509,8 +509,10 @@ async function resolveVendorAccountFocusTargets(
           notDeleted(purchase),
         ),
       );
+    // Repeated requests join by stored input, independent of the query plan.
     validatedFocusPurchases = owned
       .map((r) => parseShortcodeFor("purchase", r.shortcode))
+      .sort()
       .slice(0, 20);
   }
   const dedupedFocusOrderIds: string[] = [];
