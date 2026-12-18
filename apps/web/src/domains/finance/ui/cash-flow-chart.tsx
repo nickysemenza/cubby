@@ -11,6 +11,7 @@ import {
 } from "~/lib/chart-theme";
 import { formatCurrency } from "~/lib/number-format";
 import { ChartCard } from "~/ui/data-ink/chart-card";
+import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { MoneyTimeline } from "./money-timeline";
@@ -346,6 +347,42 @@ export function prepareCashFlowData(
 }
 
 /**
+ * One month as a bridge: scenario inflow up, then baseline, projects,
+ * commitments and scenario outflow down, to the month's net. Chart values
+ * plot outflow positive; the bridge signs them as changes to cash.
+ */
+export function cashFlowBridge(
+  values: Record<string, number>,
+  scenarioInflow: number,
+): WaterfallStep[] {
+  const sum = (match: (key: string) => boolean) =>
+    Object.entries(values).reduce(
+      (total, [key, value]) => (match(key) ? total + value : total),
+      0,
+    );
+  const steps: WaterfallStep[] = [];
+  if (scenarioInflow !== 0)
+    steps.push({
+      key: "inflow",
+      label: "Scenario inflow",
+      value: scenarioInflow,
+    });
+  const outflows: Array<[string, string, (key: string) => boolean]> = [
+    ["baseline", "Baseline", (key) => key.startsWith("baseline:")],
+    ["projects", "Projects", (key) => key.startsWith("envelope:")],
+    ["committed", "Committed", (key) => key.startsWith("committed")],
+    ["scenario", "Scenario outflow", (key) => key === "scenarioOutflow"],
+  ];
+  for (const [key, label, match] of outflows) {
+    const amount = sum(match);
+    if (amount !== 0) steps.push({ key, label, value: -amount });
+  }
+  if (steps.length === 0) return [];
+  steps.push({ key: "net", label: "Net", value: 0, total: true });
+  return steps;
+}
+
+/**
  * Monthly stacked outflow above the axis (collapsed baseline, top-4 envelopes +
  * Other projects, committed, outflow scenarios), committed credits & inflow
  * scenarios below it (`stackStrategy: "samesign"`), and a native ECharts net
@@ -430,6 +467,7 @@ export function CashFlowChart({
         month: m.month,
         value: m.outflow,
         running: running / 100,
+        bridge: cashFlowBridge(values, showNet ? m.scenarioInflow : 0),
         details: [
           ...prepared.chartSegments.flatMap((segment) => {
             const amount = values[segment.key];
