@@ -5253,11 +5253,14 @@ async function applyLinkExpenseProductAction(
       .where(
         and(
           eq(expense.id, parseEntityId("expense", targetExpense.id)),
+          eq(expense.purchaseId, ctx.purchaseRow.id),
           notDeleted(expense),
         ),
       )
-      .limit(1);
-    if (!liveExp?.productExpected)
+      .for("update");
+    if (!liveExp)
+      return failOutcome("This expense is no longer on the target purchase.");
+    if (!liveExp.productExpected)
       return failOutcome("This expense no longer calls for a Product link.");
     if (liveExp.productId !== null) {
       return failOutcome(

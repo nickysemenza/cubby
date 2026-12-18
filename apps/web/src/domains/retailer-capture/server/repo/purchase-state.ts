@@ -9,6 +9,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -36,7 +37,7 @@ export type PurchaseState = {
   openGapCount: number;
   openGaps: string[];
   itemized: boolean;
-  /** Item lines (principal or unclassified, not charges) with no Product. */
+  /** Lines missing a Product under the expense quality policy. */
   unlinkedItemCount: number;
   /** Distinct Products on the order with no displayable image. */
   missingCoverCount: number;
@@ -46,6 +47,7 @@ export type PurchaseState = {
 
 /** One live line-item Expense of a Purchase, as itemization reads it. */
 type ItemLine = {
+  productExpected: boolean;
   lineKind: string;
   productId: string | null;
 };
@@ -65,7 +67,9 @@ function itemizationOf(lines: readonly ItemLine[]): {
   return {
     itemized:
       items.some((line) => line.lineKind === "principal") || items.length > 1,
-    unlinkedItemCount: items.filter((line) => !line.productId).length,
+    unlinkedItemCount: items.filter(
+      (line) => line.productExpected && !line.productId,
+    ).length,
   };
 }
 
@@ -161,6 +165,7 @@ export async function readPurchaseStates(
       .select({
         purchaseId: expense.purchaseId,
         lineKind: expense.lineKind,
+        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
         productId: expense.productId,
         covered: sql<
           boolean | null

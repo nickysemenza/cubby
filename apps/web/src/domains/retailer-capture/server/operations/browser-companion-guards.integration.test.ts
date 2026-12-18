@@ -72,6 +72,7 @@ import {
   productsByEvidence,
   recordProductEvidence,
 } from "../repo/product-evidence";
+import { readPurchaseStates } from "../repo/purchase-state";
 import { readMemberSettings, updateMemberSettings } from "../repo/settings";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import {
@@ -1688,6 +1689,45 @@ describe("Browser Companion guards", () => {
         .from(browserOrderLocator)
         .where(eq(browserOrderLocator.orderKey, "order:SYN-7201"));
       expect(memory?.proposals ?? []).toEqual([]);
+    });
+
+    it("manual Enrich keeps a service itemized without creating a Product", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const order = await a.ownPurchase("SYN-7203");
+      const name = "Synthetic workshop admission";
+      await createPurchaseEventRecord(db, "expense", {
+        lineKind: "principal",
+        name,
+        cost: 1200n,
+        date: "2026-04-02",
+        costType: "services",
+        purchaseId: order.id,
+      });
+      const before = (await readPurchaseStates(db, [order.id])).get(order.id);
+      const response = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-7203",
+        pageUrl: `https://${SHOP_HOST}/account/orders/5550007203`,
+        title: "Order SYN-7203",
+        lineEvidence: [{ title: name, amount: 12 }],
+      });
+      expect(response.status).toBe(200);
+      const [line] = await repositoryQueries(db)
+        .select({ productId: expense.productId, cost: expense.cost })
+        .from(expense)
+        .where(eq(expense.purchaseId, order.id as never));
+      expect({
+        itemized: before?.itemized,
+        unlinked: before?.unlinkedItemCount,
+        line,
+      }).toEqual({
+        itemized: true,
+        unlinked: 0,
+        line: { productId: null, cost: 1200n },
+      });
     });
 
     it("manual Enrich order links existing Products, creates net-new ones, skips ambiguous duplicates and is idempotent", async () => {

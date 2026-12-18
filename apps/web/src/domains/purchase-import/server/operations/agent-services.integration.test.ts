@@ -1320,6 +1320,179 @@ describe("non-agent host service authority", () => {
     };
   }
 
+  it.each([
+    "item",
+    "allocation",
+    "service",
+    "not_expected",
+    "not_allowed",
+    "member edit",
+  ] as const)(
+    "rechecks product policy after reading the receipt (%s)",
+    async (scenario) => {
+      const { order, blue, owned, member, db, load, generation } =
+        await reviewedParcelFixture("primary");
+      const target = eq(expense.shortcode, blue.expenseId);
+      await db
+        .update(expense)
+        .set({ productId: null, productQuantity: null, lineBasis: "item_line" })
+        .where(target);
+      const before = (await load()).purchase;
+      expect(before?.gaps).toContain("unlinked_expense");
+      expect(before?.catalogCandidates.map((row) => row.shortcode)).toContain(
+        blue.productId,
+      );
+      if (scenario === "allocation")
+        await db.update(expense).set({ lineBasis: "allocation" }).where(target);
+      if (scenario === "service")
+        await db.update(expense).set({ costType: "services" }).where(target);
+      if (scenario === "not_expected" || scenario === "not_allowed") {
+        const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+          name: "Synthetic category",
+          productExpectation: scenario,
+        });
+        await db
+          .update(expense)
+          .set({
+            spendingCategoryId: parseEntityId("spendingCategory", category.id),
+          })
+          .where(target);
+      }
+      const eligible = scenario === "item" || scenario === "member edit";
+      const current = (await load()).purchase;
+      expect(current?.gaps?.includes("unlinked_expense")).toBe(eligible);
+      expect(
+        current?.catalogCandidates.some(
+          (row) => row.shortcode === blue.productId,
+        ),
+      ).toBe(eligible);
+      const proposalId = crypto.randomUUID();
+      const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "catalog",
+        proposal: {
+          summary: "Check product",
+          findings: [],
+          actions: [
+            {
+              id: "cup",
+              kind: "link_expense_product",
+              label: "Link cup",
+              rationale: "Exact catalog match",
+              purchaseShortcode: order.shortcode,
+              expenseShortcode: blue.expenseId,
+              existingProductShortcode: blue.productId,
+            },
+          ],
+        },
+      });
+      expect(result.autoApprovedActionIds).toEqual(eligible ? ["cup"] : []);
+      expect(result.pendingReviewActionIds).toEqual(eligible ? [] : ["cup"]);
+      const read = async () =>
+        (await load()).purchase?.expenses.find(
+          (row) => row.shortcode === blue.expenseId,
+        );
+      expect((await read())?.productShortcode).toBe(
+        eligible ? blue.productId : null,
+      );
+      if (!eligible) return;
+      if (scenario === "member edit")
+        await db.update(expense).set({ productQuantity: 3 }).where(target);
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undo.undoneCount).toBe(scenario === "member edit" ? 0 : 1);
+      expect((await read())?.productShortcode).toBe(
+        scenario === "member edit" ? blue.productId : null,
+      );
+    },
+  );
+
+  it.runIf(process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1")(
+    "Pi resolves only merchandise among identical charge descriptions",
+    async () => {
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const { order, blue, owned, member, db, load, generation, text } =
+        await reviewedParcelFixture("primary");
+      await db
+        .update(expense)
+        .set({ productId: null, productQuantity: null, lineBasis: "item_line" })
+        .where(eq(expense.shortcode, blue.expenseId));
+      for (const basis of ["allocation", "item_line"] as const) {
+        await insertWithShortcode(ctx.db, "expense", {
+          name: "Pine cup blue",
+          purchaseId: order.id,
+          lineKind: "principal",
+          lineBasis: basis,
+          cost: 1000n,
+          date: "2026-01-02",
+          costType: basis === "allocation" ? "materials" : "services",
+          trade: "other",
+        });
+      }
+      const before = await load();
+      const proposals: string[] = [];
+      const result = await investigateFixture(
+        "identical descriptions",
+        [],
+        "Resolve missing Product links using saved evidence. Submit the supported changes with propose_purchase_repair. Leave other gaps alone.",
+        load,
+        text,
+        {
+          async saveBrowserRepairProposal(input) {
+            proposals.push(input.proposalId);
+            expect(input.proposal.actions).toMatchObject([
+              {
+                kind: "link_expense_product",
+                expenseShortcode: blue.expenseId,
+                existingProductShortcode: blue.productId,
+              },
+            ]);
+            return saveBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+          },
+          async applyBrowserRepairProposal(input) {
+            return applyBrowserRepairProposal(ctx.db, owned.id, {
+              ...input,
+              generation,
+            });
+          },
+        },
+      );
+      expect(proposals).toHaveLength(1);
+      expect(result.requests).toEqual([]);
+      const after = await load();
+      expect(
+        after.purchase?.expenses.filter(
+          (e) => e.title === "Pine cup blue" && e.productShortcode !== null,
+        ),
+      ).toMatchObject([
+        { shortcode: blue.expenseId, productShortcode: blue.productId },
+      ]);
+      expect(after.purchase?.gaps).not.toContain("unlinked_expense");
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId: proposals[0]! },
+      );
+      expect(undo.undoneCount).toBe(1);
+      expect((await load()).purchase?.expenses).toEqual(
+        before.purchase?.expenses,
+      );
+    },
+    180000,
+  );
+
   it("drops a previous vendor's saved order URL from context and browser reads", async () => {
     const initial = "https://store.example/orders/old";
     const other = "https://store.example/orders/other";

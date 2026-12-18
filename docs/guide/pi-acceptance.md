@@ -644,5 +644,16 @@ The member MCP repair read uses the expense quality policy. Three synthetic
 purchases share a line title with an existing catalog product. Only the
 merchandise case returns that candidate and a missing product link. A service
 and an accounting allocation keep their amounts in settlement and return
-neither. Before the change both showed a missing link. These cases measure
-the evidence Pi receives. They leave model behavior and live verification open.
+neither. Before the change both showed a missing link.
+
+In a separate synthetic order, merchandise, a service and an allocation
+had identical titles and amounts. One subscription replay requested
+`gpt-6.3-astra`. Pi used the preloaded evidence and proposed the merchandise
+link in one turn with no navigation. The run took 8.33 seconds, including
+8.12 seconds in the model CLI. The writer linked only the merchandise.
+Member MCP confirmed the link and undo restored the original lines.
+This single run leaves live accuracy and latency unmeasured.
+
+```sh
+CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t "Pi resolves only merchandise" --silent=false
+```
