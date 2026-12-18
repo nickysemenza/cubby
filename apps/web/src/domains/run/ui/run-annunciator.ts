@@ -303,17 +303,19 @@ function buildPassesTile(
   firstOutId: AnnunciatorTileId | null,
 ): AnnunciatorTile {
   const stuckPasses = failedPasses(run.health);
-  const passesCount = run.health.debug.passes.length;
+  const { passes } = run.health.debug;
+  const passesCount = passes.length;
+  const timedSteps = passes.some((pass) => "source" in pass);
   const firstStuck = stuckPasses[0];
 
   return {
     id: "passes",
-    label: "Passes",
+    label: timedSteps ? "Steps" : "Passes",
     value:
       stuckPasses.length > 0
         ? `${formatCount(stuckPasses.length)} stuck`
         : passesCount > 0
-          ? `${formatCount(passesCount)} ok`
+          ? `${formatCount(passesCount)} ${timedSteps ? "timed" : "ok"}`
           : "—",
     detail: firstStuck
       ? `${firstStuck.name} (${firstStuck.attempts}/${firstStuck.maxAttempts})`
