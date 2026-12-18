@@ -11,6 +11,7 @@ import type { AuthenticatedOperationContext } from "~/server/operation-runtime/o
 import { derivedComputes } from "~/server/workflows/derived-computes";
 
 import { executePlotQuery } from "./engine";
+import { executePlotShipmentRows } from "./shipment-rows";
 
 describe("shipment.count", () => {
   const ctx = withTestDb();
@@ -126,6 +127,68 @@ describe("shipment.count", () => {
       },
       { loadCoachingOverview: vi.fn() },
     );
+
+    // April has three active packages and two confirmed deliveries. Neither
+    // delivered package has an order link. May and August must stay out.
+    const detail = await executePlotShipmentRows(context, {
+      dateFrom,
+      dateTo,
+      basis: "order",
+      inclusion: "all",
+      sortBy: "date",
+      sortDir: "asc",
+      page: 1,
+      pageSize: 25,
+    });
+    expect(detail).toMatchObject({
+      totalCohort: 2,
+      eligibleCount: 0,
+      excludedCount: 2,
+      p50: null,
+      p90: null,
+    });
+    expect(detail.rows.map((row) => row.exclusionReason)).toEqual([
+      "missing_purchase_link",
+      "missing_purchase_link",
+    ]);
+    const split = await executePlotQuery(
+      context,
+      {
+        dateFrom,
+        dateTo,
+        granularity: "week",
+        compare: "previous_period",
+        series: [
+          {
+            metric: "shipment.count",
+            dimensions: ["carrier", "shipmentStatus", "vendor"],
+            seriesKey: "packages",
+          },
+          { metric: "shipment.order_to_delivery_p50_days" },
+        ],
+        formulas: [
+          {
+            id: "volume",
+            label: "Incoming packages",
+            expression: { nodes: [{ op: "ref", requestId: "packages" }] },
+          },
+        ],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    const volume = split.series.filter((s) => s.requestId === "packages");
+    expect(volume.find((s) => s.role === "rollup")?.count).toBe(3);
+    expect(
+      volume
+        .filter((s) => s.path?.length === 3)
+        .reduce((sum, s) => sum + (s.count ?? 0), 0),
+    ).toBe(3);
+    expect(split.formulas?.[0]?.total).toBe(3);
+    expect(
+      split.series
+        .find((s) => s.metric === "shipment.order_to_delivery_p50_days")
+        ?.meta?.eligibleCounts?.reduce((a, b) => a + b, 0),
+    ).toBe(detail.totalCohort);
 
     const filters = {
       activityDateFrom: dateFrom,

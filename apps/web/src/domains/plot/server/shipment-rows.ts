@@ -227,11 +227,12 @@ export function buildPlotShipmentRowsOutput(
  * Load enriched incoming delivery-cohort shipments (including carrier & seller
  * logos and multi-merchant detection) for exact contributing rows drill-through.
  */
-async function queryEnrichedShipmentTimingFacts(
+export async function queryShipmentTimingFacts(
   db: Database,
   dateFrom: string,
   dateTo: string,
   carrierFilter?: string,
+  includeDetails = false,
 ): Promise<EvaluatedShipmentTiming[]> {
   const carrierVendor = alias(vendor, "carrier");
   const sellerVendor = alias(vendor, "seller");
@@ -241,41 +242,47 @@ async function queryEnrichedShipmentTimingFacts(
     carrierFilter !== OTHER_BUCKET
       ? eq(carrierVendor.shortcode, carrierFilter)
       : carrierFilter === UNKNOWN_CARRIER_KEY
-        ? isNull(shipment.carrierId)
+        ? isNull(carrierVendor.shortcode)
         : undefined;
 
   const rows = await getDb(db)
     .select({
       id: shipment.id,
+      createdAt: shipment.createdAt,
+      carrierCode: carrierVendor.shortcode,
+      carrierName: carrierVendor.name,
+      purchaseDate: purchase.date,
       shortcode: shipment.shortcode,
       name: shipment.name,
       trackingNumber: shipment.trackingNumber,
       purpose: shipment.purpose,
-      createdAt: shipment.createdAt,
-      carrierCode: carrierVendor.shortcode,
-      carrierName: carrierVendor.name,
-      carrierLogoKey: vendorLogoKeySql(sql`${carrierVendor.id}`),
+      carrierLogoKey: includeDetails
+        ? vendorLogoKeySql(sql`${carrierVendor.id}`)
+        : sql<null>`NULL`,
       merchantCode: sellerVendor.shortcode,
       merchantName: sellerVendor.name,
-      merchantLogoKey: vendorLogoKeySql(sql`${sellerVendor.id}`),
+      merchantLogoKey: includeDetails
+        ? vendorLogoKeySql(sql`${sellerVendor.id}`)
+        : sql<null>`NULL`,
       purchaseShortcode: purchase.shortcode,
-      purchaseDate: purchase.date,
       extraOrderDates: sql<string[] | null>`(
-        SELECT array_agg(DISTINCT p2.date)
+        SELECT array_agg(DISTINCT p2.date::text)
         FROM "ShipmentItem" si
         JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
         JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
         WHERE si."shipmentId" = ${shipment.id}
           AND p2.date IS NOT NULL
       )`,
-      itemMerchantCount: sql<number>`(
+      itemMerchantCount: includeDetails
+        ? sql<number>`(
         SELECT count(DISTINCT p2."vendorId")::int
         FROM "ShipmentItem" si
         JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
         JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
         WHERE si."shipmentId" = ${shipment.id}
           AND p2."vendorId" IS NOT NULL
-      )`,
+      )`
+        : sql<number>`0`,
     })
     .from(shipment)
     .leftJoin(
@@ -284,7 +291,12 @@ async function queryEnrichedShipmentTimingFacts(
     )
     .leftJoin(
       sellerVendor,
-      and(eq(sellerVendor.id, shipmentSellerIdSql), notDeleted(sellerVendor)),
+      includeDetails
+        ? and(
+            eq(sellerVendor.id, shipmentSellerIdSql),
+            notDeleted(sellerVendor),
+          )
+        : sql`false`,
     )
     .leftJoin(
       purchase,
@@ -379,11 +391,12 @@ export async function executePlotShipmentRows(
   context: AuthenticatedOperationContext,
   input: PlotShipmentRowsInput,
 ): Promise<PlotShipmentRowsOutput> {
-  const facts = await queryEnrichedShipmentTimingFacts(
+  const facts = await queryShipmentTimingFacts(
     context.db,
     input.dateFrom,
     input.dateTo,
     input.carrier,
+    true,
   );
   return buildPlotShipmentRowsOutput(facts, input);
 }

@@ -403,8 +403,28 @@ it("shares transit observations and rolls up percentiles over all eligible shipm
           ["two-end", "two", observation("delivered", "2026-01-06T16:00:00Z")],
         ]
       : [
-          ["one", created, "VND-TEST", "Example carrier", null],
-          ["two", created, null, null, null],
+          [
+            "one",
+            created,
+            "VND-TEST",
+            "Example carrier",
+            null,
+            "SHP-TEST",
+            null,
+            null,
+            "incoming",
+          ],
+          [
+            "two",
+            created,
+            null,
+            null,
+            null,
+            "SHP-DEMO",
+            null,
+            null,
+            "incoming",
+          ],
         ],
   );
   const context = {
