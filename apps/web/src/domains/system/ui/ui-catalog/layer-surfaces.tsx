@@ -28,8 +28,7 @@ import {
 } from "~/ui/surfaces/floating-inspector";
 import { Grid } from "~/ui/surfaces/grid";
 import { LazyMoreMenu, MoreMenuTrigger } from "~/ui/surfaces/more-menu-trigger";
-import { NestedSheet } from "~/ui/surfaces/nested-sheet";
-import { Overlay } from "~/ui/surfaces/overlay";
+import { NestedSheet, Overlay } from "~/ui/surfaces/overlay";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
@@ -739,17 +738,25 @@ export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
   row: RowSpecimen,
   grid: GridSpecimen,
   toolbar: ToolbarSpecimen,
-  "page-header": PageHeaderSpecimen,
-  "page-wrapper": PageWrapperSpecimen,
+  "page-header": () => (
+    <div className="space-y-4">
+      <PageHeaderSpecimen />
+      <PageWrapperSpecimen />
+    </div>
+  ),
   "route-tabs": RouteTabsSpecimen,
   "prev-next-buttons": PrevNextButtonsSpecimen,
   "more-menu-trigger": MoreMenuSpecimen,
   "user-avatar-dropdown": UserAvatarDropdownSpecimen,
-  overlay: OverlaySpecimen,
+  overlay: () => (
+    <div className="space-y-4">
+      <OverlaySpecimen />
+      <NestedSheetSpecimen />
+    </div>
+  ),
   "confirm-dialog": ConfirmDialogSpecimen,
   "bulk-action-dialog": BulkActionDialogSpecimen,
   "peek-popover": PeekPopoverSpecimen,
-  "nested-sheet": NestedSheetSpecimen,
   "side-panel": SidePanelSpecimen,
   "floating-inspector": FloatingInspectorSpecimen,
   "panel-drill": PanelDrillSpecimen,

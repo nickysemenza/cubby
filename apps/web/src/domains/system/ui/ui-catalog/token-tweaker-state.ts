@@ -286,6 +286,61 @@ export function loadStoredTokenTweaks(): TokenTweaks {
   }
 }
 
+export interface TokenPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly tweaks: TokenTweaks;
+}
+
+/** One-click whole-app palette presets for rapid A/B comparison in `/system/ui`. */
+export const TOKEN_PRESETS: readonly TokenPreset[] = [
+  {
+    id: "rich-orchard",
+    label: "Rich Orchard",
+    tweaks: EMPTY_TOKEN_TWEAKS,
+  },
+  {
+    id: "electric-bright",
+    label: "Electric",
+    tweaks: {
+      colors: {
+        "series-1": { light: "#007bff", dark: "#3b9bff" },
+        "series-2": { light: "#ff7a00", dark: "#ff8c24" },
+        "series-3": { light: "#a855f7", dark: "#c084fc" },
+        "series-5": { light: "#ff3b81", dark: "#ff5c98" },
+        "series-6": { light: "#e5a400", dark: "#fde047" },
+      },
+      values: { "radius-sheet": "16px", "radius-panel": "16px" },
+    },
+  },
+  {
+    id: "paper-ink",
+    label: "Paper Ink",
+    tweaks: {
+      colors: {
+        canvas: { light: "#f7f7f5", dark: "#0f0f0f" },
+        tray: { light: "#ededeb", dark: "#171717" },
+        interaction: { light: "#161614", dark: "#f5f4f0" },
+        "interaction-hover": { light: "#2c2c28", dark: "#e2e0d8" },
+        "on-accent": { light: "#ffffff", dark: "#101110" },
+      },
+      values: {},
+    },
+  },
+  {
+    id: "warm-linen",
+    label: "Warm Linen",
+    tweaks: {
+      colors: {
+        canvas: { light: "#f7f4ec", dark: "#131210" },
+        tray: { light: "#ede8dc", dark: "#1a1815" },
+        inset: { light: "#f2eee4", dark: "#272420" },
+      },
+      values: {},
+    },
+  },
+];
+
 export function saveStoredTokenTweaks(tweaks: TokenTweaks): void {
   if (typeof window === "undefined") return;
   try {

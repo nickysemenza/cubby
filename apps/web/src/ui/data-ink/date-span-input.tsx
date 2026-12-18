@@ -1,7 +1,9 @@
+import { historicalDateRangePresets } from "@cubby/schemas/date-range";
 import { Suspense, type ComponentProps, type Ref, useState } from "react";
 import type { DateRange } from "react-day-picker";
 
 import { formatCalendarDay } from "~/lib/date-format";
+import { resolveDateRange } from "~/lib/date-range-presets";
 import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
 import type { Calendar as CalendarComponent } from "~/ui/data-ink/calendar";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
@@ -10,6 +12,12 @@ import { DateIcon } from "~/ui/icons/date.gen";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "~/ui/primitives/dropdown-menu";
 import {
   Popover,
   PopoverContent,
@@ -193,5 +201,47 @@ export function DateSpanInput({
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Viewing windows use historical shortcuts; stored deadline dates keep their own semantics. */
+export function DateRangeShortcuts({
+  onSelect,
+  disabled = false,
+  allLabel = "All time",
+}: {
+  onSelect: (bounds: ReturnType<typeof resolveDateRange>) => void;
+  disabled?: boolean;
+  allLabel?: string;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+          />
+        }
+      >
+        Range shortcuts
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        {historicalDateRangePresets.map((preset) => (
+          <DropdownMenuItem
+            key={preset.value}
+            onClick={() => onSelect(resolveDateRange(preset.value))}
+          >
+            {preset.label}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuItem onClick={() => onSelect({})}>
+          {allLabel}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

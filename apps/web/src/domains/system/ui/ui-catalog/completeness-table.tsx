@@ -1,5 +1,8 @@
+import { useState } from "react";
+
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Section } from "~/ui/surfaces/section";
 
@@ -34,6 +37,22 @@ const DRAWING_SPECIMENS = UI_SPECIMENS.filter(
   (specimen) => specimen.files.length > 0,
 ).length;
 
+const LAYER_OPTIONS = (() => {
+  const counts = new Map<string, number>();
+  for (const row of ROWS) {
+    counts.set(row.folder, (counts.get(row.folder) ?? 0) + 1);
+  }
+  return [
+    { value: "all", label: `All (${formatCount(ROWS.length)})` },
+    ...[...counts.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([folder, count]) => ({
+        value: folder,
+        label: `${folder} (${formatCount(count)})`,
+      })),
+  ] as const;
+})();
+
 /**
  * Every registered `ui/` file, where it is drawn or why it has nothing to
  * draw. `catalog-completeness.unit.test.ts` keeps this list equal to the
@@ -46,26 +65,36 @@ export function CompletenessTable({
   query: string;
   onJumpToSpecimen?: (specimenId: string) => void;
 }) {
+  const [folder, setFolder] = useState("all");
   const needle = query.trim().toLocaleLowerCase();
-  const rows = needle
-    ? ROWS.filter((row) =>
-        [row.file, row.specimen?.title ?? "", row.reason ?? ""].some((text) =>
-          text.toLocaleLowerCase().includes(needle),
-        ),
-      )
-    : ROWS;
+  const rows = ROWS.filter((row) => {
+    if (folder !== "all" && row.folder !== folder) return false;
+    if (!needle) return true;
+    return [row.file, row.specimen?.title ?? "", row.reason ?? ""].some(
+      (text) => text.toLocaleLowerCase().includes(needle),
+    );
+  });
   return (
     <Section
       id="ui-completeness"
       title="Completeness"
       headingAs="h2"
-      count={formatCount(ROWS.length)}
+      count={formatCount(rows.length)}
       caption={
         <span data-testid="ui-catalog-completeness-summary">
           Every ui/ file and where it is drawn: {formatCount(DRAWN)} by{" "}
           {formatCount(DRAWING_SPECIMENS)} specimens,{" "}
           {formatCount(NON_VISUAL_UI_FILES.length)} with nothing to draw.
         </span>
+      }
+      actions={
+        <Picker
+          mode="segmented"
+          label="Filter completeness by layer"
+          options={LAYER_OPTIONS}
+          value={folder}
+          onValueChange={(next) => setFolder(next ?? "all")}
+        />
       }
     >
       <StaticTable

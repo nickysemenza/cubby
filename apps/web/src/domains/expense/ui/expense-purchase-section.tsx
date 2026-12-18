@@ -18,8 +18,8 @@ import {
 import { readRecordField } from "~/entity/entity-references";
 import { expense as expenseOperations } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { SourceMoneySubtext } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
-import { SourceMoneySubtext } from "~/ui/data-ink/source-money-subtext";
 import { RecordList, RecordRow, RecordTotal } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { FilterIcon } from "~/ui/icons/filter.gen";

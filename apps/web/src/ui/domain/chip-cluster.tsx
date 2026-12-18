@@ -1,11 +1,14 @@
 import { cn } from "cn";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { CheckIcon } from "~/ui/icons/check.gen";
+import { Button } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "~/ui/primitives/popover";
+import { Row } from "~/ui/surfaces/row";
 
 const CLUSTER_MAX_HEIGHT = "max-h-(--table-row-height)";
 
@@ -286,5 +289,51 @@ function OverflowCount({
         </ul>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Multi-select toggle chip row behind activity timeline and quality filters. */
+export function FilterChipGroup<Value extends string>({
+  label,
+  options,
+  selected,
+  onToggle,
+  formatLabel = (v) => v,
+}: {
+  label: string;
+  options: readonly Value[];
+  selected: ReadonlySet<Value>;
+  onToggle: (value: Value) => void;
+  /** Human-facing label for a raw option value — defaults to identity. */
+  formatLabel?: (value: Value) => string;
+}) {
+  if (options.length === 0) return null;
+
+  return (
+    <Row as="fieldset" align="center" wrap gap="sm">
+      <legend className="text-xs font-medium text-muted-foreground">
+        {label}:
+      </legend>
+      {options.map((option) => {
+        const active = selected.has(option);
+        return (
+          <Button
+            key={option}
+            type="button"
+            onClick={() => onToggle(option)}
+            aria-pressed={active}
+            variant="outline"
+            size="sm"
+            className={cn(
+              active &&
+                "border-link/40 bg-link-surface font-medium text-link hover:border-link/60 hover:bg-link-surface hover:text-link",
+            )}
+          >
+            {active ? <CheckIcon aria-hidden className="size-3" /> : null}
+            {formatLabel(option)}
+          </Button>
+        );
+      })}
+    </Row>
   );
 }

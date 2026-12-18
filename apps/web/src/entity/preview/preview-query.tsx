@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect } from "react";
 
+import { QueryRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import { QueryRefreshStatus } from "~/ui/primitives/query-refresh-status";
 
 import { PreviewDeleted, PreviewLoading } from "./manifest-card";
 

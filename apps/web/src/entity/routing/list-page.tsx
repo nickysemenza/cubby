@@ -20,7 +20,7 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { DisplayMenu } from "~/entity/table/display-menu";
 import { Button } from "~/ui/primitives/button";
-import type { PageLayout } from "~/ui/surfaces/page-wrapper";
+import type { PageLayout } from "~/ui/surfaces/page-header";
 
 /**
  * The list page bodies every entity list route shares, as factories.

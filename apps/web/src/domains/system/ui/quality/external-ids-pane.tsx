@@ -15,7 +15,7 @@ import {
 } from "~/ui/data-ink/table/use-local-grouping";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
-import { FilterChipGroup } from "~/ui/domain/filter-chips";
+import { FilterChipGroup } from "~/ui/domain/chip-cluster";
 import { KindTag } from "~/ui/domain/option-glyph";
 import { RecordsIcon } from "~/ui/icons/records.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";

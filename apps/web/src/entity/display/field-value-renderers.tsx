@@ -26,16 +26,16 @@ import { filterUrlKey } from "~/entity/filters";
 import { entityMetadata } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { formatCurrency } from "~/lib/number-format";
+import {
+  readSourceMoneyMeta,
+  SourceMoneySubtext,
+} from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import {
   NumberValue,
   renderScalarValue,
   type ScalarDisplayValue,
 } from "~/ui/data-ink/scalar-value";
-import {
-  readSourceMoneyMeta,
-  SourceMoneySubtext,
-} from "~/ui/data-ink/source-money-subtext";
 import { NotRecordedValue } from "~/ui/domain/facts";
 import { UnknownPersonValue } from "~/ui/domain/person-avatar";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";

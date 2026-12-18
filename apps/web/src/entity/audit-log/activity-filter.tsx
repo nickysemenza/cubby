@@ -3,7 +3,7 @@ import { auditChannelSchema, type AuditChannel } from "@cubby/schemas/context";
 import { useState } from "react";
 import type { z } from "zod";
 
-import { FilterChipGroup } from "~/ui/domain/filter-chips";
+import { FilterChipGroup } from "~/ui/domain/chip-cluster";
 import { Row } from "~/ui/surfaces/row";
 
 type AuditAction = z.infer<typeof auditLogActionSchema>;

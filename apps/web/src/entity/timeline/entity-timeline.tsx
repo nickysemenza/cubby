@@ -32,7 +32,7 @@ import { formatCount, formatCurrency } from "~/lib/number-format";
 import { parsePlainDate } from "~/lib/plain-date";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
-import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
+import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
 import { useSectionEmpty } from "~/ui/data-ink/table/detail-section-state";
 import { Visualization, visualizationState } from "~/ui/data-ink/visualization";
 import { KeyNumbers } from "~/ui/domain/key-numbers";

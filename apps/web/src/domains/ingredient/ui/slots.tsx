@@ -28,7 +28,7 @@ import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
 import { Disclosure } from "~/ui/surfaces/disclosure";
-import { NestedSheet } from "~/ui/surfaces/nested-sheet";
+import { NestedSheet } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
 function ratioText(

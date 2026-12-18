@@ -32,7 +32,10 @@ import {
   AlertDialogTitle,
 } from "~/ui/primitives/alert-dialog";
 import { Avatar, AvatarFallback } from "~/ui/primitives/avatar";
-import { BackgroundRefreshStatus } from "~/ui/primitives/background-refresh-status";
+import {
+  BackgroundRefreshStatus,
+  QueryRefreshStatus,
+} from "~/ui/primitives/background-refresh-status";
 import { ActionChip, ActionGlyph, Badge } from "~/ui/primitives/badge";
 import {
   Breadcrumb,
@@ -44,7 +47,6 @@ import {
 } from "~/ui/primitives/breadcrumb";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
-import { CloudflareIcon } from "~/ui/primitives/cloudflare";
 import {
   CodeBlock,
   CodeBlockContent,
@@ -124,7 +126,6 @@ import {
 } from "~/ui/primitives/popover";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { ProgressStepStrip } from "~/ui/primitives/progress-step-strip";
-import { QueryRefreshStatus } from "~/ui/primitives/query-refresh-status";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { RouteErrorComponent } from "~/ui/primitives/route-error";
 import { RouteNotFound } from "~/ui/primitives/route-not-found";
@@ -145,7 +146,8 @@ import {
 } from "~/ui/primitives/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { Textarea } from "~/ui/primitives/textarea";
-import { toggleVariants } from "~/ui/primitives/toggle";
+// oxlint-disable-next-line no-restricted-imports -- catalog specimen demonstrating toggleVariants
+import { toggleVariants } from "~/ui/primitives/toggle-group";
 import {
   LazyTooltip,
   Tooltip,
@@ -867,14 +869,6 @@ function FormatAmountSpecimen() {
   );
 }
 
-function CloudflareIconSpecimen() {
-  return (
-    <span className="inline-flex size-8 items-center justify-center">
-      <CloudflareIcon />
-    </span>
-  );
-}
-
 function SpinnerSpecimen() {
   return (
     <Demo label="Sizes">
@@ -1504,8 +1498,12 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   avatar: AvatarSpecimen,
   breadcrumb: BreadcrumbSpecimen,
   tabs: TabsSpecimen,
-  toggle: ToggleSpecimen,
-  "toggle-group": ToggleGroupSpecimen,
+  "toggle-group": () => (
+    <div className="space-y-3">
+      <ToggleSpecimen />
+      <ToggleGroupSpecimen />
+    </div>
+  ),
   switch: SwitchSpecimen,
   checkbox: CheckboxSpecimen,
   label: LabelSpecimen,
@@ -1527,7 +1525,6 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   "json-renderer": JsonRendererSpecimen,
   trace: TraceSpecimen,
   "format-amount": FormatAmountSpecimen,
-  "cloudflare-icon": CloudflareIconSpecimen,
   spinner: SpinnerSpecimen,
   skeleton: SkeletonSpecimen,
   "loading-line": LoadingLineSpecimen,
@@ -1539,8 +1536,12 @@ export const primitiveSpecimens: SpecimenRenderers<"primitives"> = {
   "error-details": ErrorDetailsSpecimen,
   "route-error": RouteErrorSpecimen,
   "route-not-found": RouteNotFoundSpecimen,
-  "query-refresh-status": QueryRefreshStatusSpecimen,
-  "background-refresh-status": BackgroundRefreshStatusSpecimen,
+  "background-refresh-status": () => (
+    <div className="space-y-3">
+      <BackgroundRefreshStatusSpecimen />
+      <QueryRefreshStatusSpecimen />
+    </div>
+  ),
   "query-section": QuerySectionSpecimen,
   toaster: ToasterSpecimen,
   tooltip: TooltipSpecimen,

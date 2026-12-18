@@ -27,7 +27,7 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { formatExactCurrency } from "~/lib/number-format";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
-import { DateRangeShortcuts } from "~/ui/data-ink/date-range-shortcuts";
+import { DateRangeShortcuts } from "~/ui/data-ink/date-span-input";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
