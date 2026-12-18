@@ -4,7 +4,7 @@ import type {
   PlotQueryOutput,
   PlotSeriesOut,
 } from "@cubby/schemas/plot";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
@@ -13,7 +13,14 @@ import {
   type EChartClickEvent,
   type EChartsCoreOption,
 } from "~/ui/data-ink/echarts";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
+import { LiveReadout, type ReadoutTone } from "~/ui/data-ink/live-readout";
+import { ScrubRange } from "~/ui/data-ink/scrub-range";
+import {
+  SeriesCursorProvider,
+  cursorIndex,
+  useSeriesCursor,
+  type SeriesCursor,
+} from "~/ui/data-ink/series-cursor";
 import { Picker } from "~/ui/forms/picker";
 import { DownloadIcon } from "~/ui/icons/download.gen";
 import { MoreIcon } from "~/ui/icons/more.gen";
@@ -60,17 +67,25 @@ import {
 import {
   buildPlotLaneOptions,
   buildPlotMainOption,
+  importHorizonIndex,
   lastNonEmptyLaneIndex,
   resolveSeriesStyles,
+  shortPlainDate,
   type BreakdownDisplayMode,
+  type PlotBandPair,
   type PlotSeriesStyle,
 } from "./plot-options";
+import {
+  priorBucketValue,
+  resolvePlotReadout,
+  type PlotReadoutSource,
+} from "./plot-readout";
 import {
   rollingWindowForGranularity,
   type PlotTrendlineMode,
 } from "./plot-trendline";
 
-export type { BreakdownDisplayMode } from "./plot-options";
+export type { BreakdownDisplayMode, PlotBandPair } from "./plot-options";
 
 /** What a click on a bar, slice, point, lane, or legend row selects. */
 export interface PlotInspectTarget {
@@ -83,6 +98,9 @@ export interface PlotInspectTarget {
   /** Every bucket in the response, for hosts that step or clamp. */
   buckets: readonly PlotBucket[];
 }
+
+/** Which direction of change the readout colours as good news. */
+export type PlotDeltaPolarity = "up-good" | "up-bad";
 
 export interface PlotCanvasProps {
   data: PlotQueryOutput;
@@ -116,8 +134,19 @@ export interface PlotCanvasProps {
   emptyDescription?: string;
   /** Optional footnote rendered quietly below the legend. */
   footnote?: ReactNode;
-  /** Optional external ECharts group id to sync crosshairs across sibling cards. */
-  connectGroup?: string;
+  /**
+   * At 780px of card width and up, a 200px panel beside the chart lists every
+   * series at the cursor's bucket (the window totals while idle). Spending only.
+   */
+  sideBreakdown?: boolean;
+  /** Last imported day: later buckets draw a hatched import horizon. */
+  importHorizonDate?: string | null;
+  /** Overlay envelopes such as p50–p90 (the high series becomes the band edge). */
+  bandPairs?: readonly PlotBandPair[];
+  /** Colour the readout's deltas; omitted, deltas stay neutral. */
+  deltaPolarity?: PlotDeltaPolarity;
+  /** Explore only: drag across the x axis to pick an inclusive bucket range. */
+  onBrushRange?: (start: PlotBucket, end: PlotBucket) => void;
   /** A series carrying a `drill` target was selected (bar, slice, lane, legend row). */
   onInspect?: (target: PlotInspectTarget) => void;
   /** Any series was selected, with or without a drill target. */
@@ -332,12 +361,216 @@ function layoutSwapNote(
 }
 
 /**
- * The shared analytics chart: picks a safe layout from series roles and
- * additivity, draws it with Orchard tokens, and reports selections through
- * `onInspect` / `onSeriesClick` / `onBucketClick`.
+ * Join the nearest `SeriesCursorProvider` (a page syncing several cards) or
+ * own one for this card's buckets.
  */
-export function PlotCanvas({
+function PlotCursorScope({
+  periods,
+  children,
+}: {
+  periods: readonly string[];
+  children: ReactNode;
+}) {
+  const { shared } = useSeriesCursor(() => true);
+  return shared ? (
+    children
+  ) : (
+    <SeriesCursorProvider periods={periods}>{children}</SeriesCursorProvider>
+  );
+}
+
+/**
+ * The shared analytics chart: picks a safe layout from series roles and
+ * additivity, draws it with Orchard tokens, states the window or the cursor's
+ * bucket in a live header, and reports selections through `onInspect` /
+ * `onSeriesClick` / `onBucketClick`.
+ */
+export function PlotCanvas(props: PlotCanvasProps) {
+  const periods = useMemo(
+    () => props.data.buckets.map((b) => b.key),
+    [props.data.buckets],
+  );
+  return (
+    <PlotCursorScope periods={periods}>
+      <PlotCanvasBody {...props} periods={periods} />
+    </PlotCursorScope>
+  );
+}
+
+const DELTA_TONE: Record<
+  PlotDeltaPolarity,
+  Record<"up" | "down" | "flat", ReadoutTone>
+> = {
+  "up-good": { up: "positive", down: "destructive", flat: "muted" },
+  "up-bad": { up: "destructive", down: "positive", flat: "muted" },
+};
+
+function deltaTone(
+  direction: "up" | "down" | "flat" | undefined,
+  polarity: PlotDeltaPolarity | undefined,
+): ReadoutTone {
+  return direction && polarity ? DELTA_TONE[polarity][direction] : "muted";
+}
+
+function compareNoun(data: PlotQueryOutput): string {
+  return data.compare === "prior_year" ? "prior year" : "prior period";
+}
+
+/** "Dec partial · hatched past Dec 15": what the idle window figure includes. */
+function windowContext(
+  data: PlotQueryOutput,
+  importHorizonDate: string | null | undefined,
+): string | undefined {
+  const parts: string[] = [];
+  const partial = data.buckets.find((b) => b.isPartial);
+  if (partial) parts.push(`${partial.label} partial`);
+  if (importHorizonIndex(data, importHorizonDate) !== null && importHorizonDate)
+    parts.push(`hatched past ${shortPlainDate(importHorizonDate)}`);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function bucketStatus(bucket: PlotBucket, locked: boolean): string {
+  return (
+    (locked ? "Locked · " : "Scrub · ") +
+    bucket.label +
+    (bucket.isPartial ? " · partial" : "")
+  );
+}
+
+/**
+ * The Robinhood header: the window figure (and its change against the
+ * compare range) while idle; the cursor bucket's figure and its change from
+ * the bucket before while scrubbing or locked, with a drill link when locked.
+ */
+function PlotReadout({
   data,
+  source,
+  index,
+  locked,
+  multiple,
+  importHorizonDate,
+  polarity,
+  onUnlock,
+  onDrill,
+}: {
+  data: PlotQueryOutput;
+  source: PlotReadoutSource;
+  index: number;
+  locked: boolean;
+  /** Several measures drawn: name the one the figure reads. */
+  multiple: boolean;
+  importHorizonDate?: string | null;
+  polarity?: PlotDeltaPolarity;
+  onUnlock: () => void;
+  onDrill?: (index: number) => void;
+}) {
+  const bucket = index >= 0 ? data.buckets[index] : undefined;
+  const named =
+    multiple && source.series ? seriesDisplayLabel(source.series) + " " : "";
+  if (!bucket) {
+    const delta = formatPlotDelta(
+      source.total,
+      source.compareTotal,
+      source.unit,
+    );
+    return (
+      <LiveReadout
+        state="idle"
+        status={
+          source.kind === "series" && source.series?.aggregation !== "sum"
+            ? `Window ${source.series?.aggregation ?? ""}`.trim()
+            : "Window total"
+        }
+        value={named + formatPlotValue(source.total, source.unit)}
+        delta={
+          delta
+            ? `${delta.pctText ?? delta.text} vs ${compareNoun(data)}`
+            : undefined
+        }
+        deltaTone={deltaTone(delta?.direction, polarity)}
+        context={windowContext(data, importHorizonDate)}
+      />
+    );
+  }
+  const value = source.values[index] ?? null;
+  const prior = priorBucketValue(source.values, index);
+  const delta = prior ? formatPlotDelta(value, prior.value, source.unit) : null;
+  const drill =
+    locked && onDrill && source.series?.drill && value != null ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        className="px-2 font-sans text-link"
+        onClick={() => onDrill(index)}
+      >
+        Show {source.series.countNoun[1]} →
+      </Button>
+    ) : null;
+  return (
+    <LiveReadout
+      state={locked ? "locked" : "scrub"}
+      status={bucketStatus(bucket, locked)}
+      value={
+        named +
+        (value == null ? "No data" : formatPlotValue(value, source.unit))
+      }
+      delta={
+        delta
+          ? `${delta.text} vs ${data.buckets[prior!.index]?.label ?? "prior"}`
+          : undefined
+      }
+      deltaTone={deltaTone(delta?.direction, polarity)}
+      context={bucket.isPartial ? "partial bucket" : undefined}
+      onUnlock={onUnlock}
+      action={drill}
+    />
+  );
+}
+
+/** Spoken text for one bucket: label, figure, partial. */
+function bucketValueText(
+  data: PlotQueryOutput,
+  source: PlotReadoutSource | null,
+  index: number,
+  locked: boolean,
+): string {
+  const bucket = data.buckets[index];
+  if (!bucket) return "";
+  const value = source?.values[index];
+  return (
+    bucket.label +
+    (bucket.isPartial ? ", partial" : "") +
+    ", " +
+    (value == null ? "no data" : formatPlotValue(value, source!.unit)) +
+    (locked ? ", locked" : "")
+  );
+}
+
+/** Pointer, touch and keyboard wiring shared by the main chart and lanes. */
+function useBucketHandlers(
+  periods: readonly string[],
+  selection: SeriesCursor,
+) {
+  return {
+    onBucketFocus(at: number) {
+      const key = periods[at];
+      if (key) selection.preview(key);
+    },
+    onBucketLeave: selection.leave,
+    toggle(at: number) {
+      const key = periods[at];
+      if (!key) return;
+      if (selection.cursor?.locked && selection.cursor.period === key)
+        selection.clear();
+      else selection.lock(key);
+    },
+  };
+}
+
+function PlotCanvasBody({
+  data,
+  periods,
   layout,
   title,
   subtitle,
@@ -357,22 +590,26 @@ export function PlotCanvas({
   emptyMessage = "No data in this window",
   emptyDescription = "Try widening the date range or selecting a different metric.",
   footnote,
-  connectGroup: externalConnectGroup,
+  sideBreakdown = false,
+  importHorizonDate,
+  bandPairs,
+  deltaPolarity,
+  onBrushRange,
   onInspect,
   onSeriesClick,
   onBucketClick,
   headerControls,
   footer,
   csvFilename,
-}: PlotCanvasProps) {
+}: PlotCanvasProps & { periods: readonly string[] }) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
     useState<BreakdownDisplayMode>("amount");
   const [internalTrendline, setInternalTrendline] =
     useState<PlotTrendlineMode>(defaultTrendline);
   const [showPivotTable, setShowPivotTable] = useState(false);
-  const internalConnectGroup = useId();
-  const connectGroup = externalConnectGroup ?? internalConnectGroup;
+  const selection = useSeriesCursor((period) => periods.includes(period));
+  const handlers = useBucketHandlers(periods, selection);
 
   const requestedBreakdownMode =
     controlledBreakdownMode ?? internalBreakdownMode;
@@ -396,6 +633,7 @@ export function PlotCanvas({
   }, [data.series, hideRemainder]);
 
   const effectiveLayout = resolveEffectiveLayout(layout, plotted);
+  const timeAxis = effectiveLayout !== "donut" && effectiveLayout !== "scatter";
   const shareAllowed = canUseShareLayout(plotted);
   const breakdownMode: BreakdownDisplayMode =
     requestedBreakdownMode === "percent" && !shareAllowed
@@ -406,6 +644,16 @@ export function PlotCanvas({
   const rollup = useMemo(
     () => rollupForPlotted(plotted, rollups),
     [plotted, rollups],
+  );
+  const readout = useMemo(
+    () =>
+      resolvePlotReadout({
+        data,
+        plotted,
+        rollup,
+        negativeKeys: negativeKeySet,
+      }),
+    [data, negativeKeySet, plotted, rollup],
   );
 
   const styles = useMemo(
@@ -490,14 +738,18 @@ export function PlotCanvas({
       donutCenterLabel,
       compareTotal,
       netTotal,
+      importHorizonDate,
+      bandPairs,
     });
   }, [
     averageLine,
+    bandPairs,
     breakdownMode,
     compareTotal,
     data,
     donutCenterLabel,
     effectiveLayout,
+    importHorizonDate,
     negativeKeySet,
     netTotal,
     plotted,
@@ -516,19 +768,36 @@ export function PlotCanvas({
       plotted,
       tokens,
       styles,
-      seriesById,
       trendline,
+      importHorizonDate,
     });
-  }, [data, effectiveLayout, plotted, seriesById, styles, tokens, trendline]);
+  }, [
+    data,
+    effectiveLayout,
+    importHorizonDate,
+    plotted,
+    styles,
+    tokens,
+    trendline,
+  ]);
 
   const handleMainClick = (event: EChartClickEvent) => {
     const hit = resolvePlotClick(event, effectiveLayout, seriesById);
+    if (timeAxis && typeof event.dataIndex === "number")
+      handlers.toggle(event.dataIndex);
     if (hit?.kind === "series") select(hit.series, hit.bucketIndex);
     if (hit?.kind === "bucket") {
       const bucket = data.buckets[hit.bucketIndex];
       if (bucket) onBucketClick?.(hit.bucketIndex, bucket);
     }
   };
+  const brush = onBrushRange
+    ? (start: number, end: number) => {
+        const from = data.buckets[start];
+        const to = data.buckets[end];
+        if (from && to) onBrushRange(from, to);
+      }
+    : undefined;
 
   if (isPlotEmpty(data, plotted, effectiveLayout, donut.positiveCount)) {
     return (
@@ -576,6 +845,7 @@ export function PlotCanvas({
     return (
       <PlotLanesView
         data={data}
+        periods={periods}
         plotted={plotted}
         styles={styles}
         laneOptions={laneOptions}
@@ -589,7 +859,9 @@ export function PlotCanvas({
           </>
         }
         showPivotTable={showPivotTable}
-        connectGroup={connectGroup}
+        selection={selection}
+        polarity={deltaPolarity}
+        onBrush={brush}
         onSelect={interactive ? select : undefined}
       />
     );
@@ -672,172 +944,233 @@ export function PlotCanvas({
     >
       {showPivotTable ? (
         <PlotPivotTable data={data} series={plotted} styles={styles} />
-      ) : (
-        <PeriodPlot
-          netTotal={netTotal}
-          compareTotal={compareTotal}
+      ) : mainOption ? (
+        <PlotMainChart
           data={data}
+          periods={periods}
           plotted={plotted}
           styles={styles}
+          option={mainOption}
+          readout={readout}
+          timeAxis={timeAxis}
+          height={height}
+          title={title}
+          interactive={interactive}
+          selection={selection}
+          sideBreakdown={sideBreakdown}
+          importHorizonDate={importHorizonDate}
+          deltaPolarity={deltaPolarity}
+          onClick={handleMainClick}
+          onBrush={brush}
           canSelect={canSelect}
           select={select}
-          inspectPeriod={
-            moneySeries && ["breakdown", "overlay"].includes(effectiveLayout)
+          onDrill={
+            onInspect && readout?.series?.drill
+              ? (at) => select(readout.series!, at)
+              : undefined
           }
-        >
-          {(onFocus) => (
-            <div
-              className="h-[260px] min-w-0 sm:h-(--plot-height)"
-              style={{ ["--plot-height" as string]: `${height}px` }}
-            >
-              {mainOption ? (
-                <EChart
-                  option={mainOption}
-                  onBucketFocus={onFocus}
-                  group={externalConnectGroup}
-                  ariaLabel={title ?? "Chart"}
-                  interactive={interactive}
-                  onClick={interactive ? handleMainClick : undefined}
-                />
-              ) : null}
-            </div>
-          )}
-        </PeriodPlot>
-      )}
+        />
+      ) : null}
     </ChartCard>
   );
 }
 
-function PeriodPlot({
-  netTotal,
-  compareTotal,
+/** The chart with its live header, keyboard scrub and optional side panel. */
+function PlotMainChart({
+  data,
+  periods,
+  plotted,
+  styles,
+  option,
+  readout,
+  timeAxis,
+  height,
+  title,
+  interactive,
+  selection,
+  sideBreakdown,
+  importHorizonDate,
+  deltaPolarity,
+  onClick,
+  onBrush,
+  canSelect,
+  select,
+  onDrill,
+}: {
+  data: PlotQueryOutput;
+  periods: readonly string[];
+  plotted: readonly PlotSeriesOut[];
+  styles: ReadonlyMap<string, PlotSeriesStyle>;
+  option: EChartsCoreOption;
+  readout: PlotReadoutSource | null;
+  timeAxis: boolean;
+  height: number;
+  title?: string;
+  interactive: boolean;
+  selection: SeriesCursor;
+  sideBreakdown: boolean;
+  importHorizonDate?: string | null;
+  deltaPolarity?: PlotDeltaPolarity;
+  onClick: (event: EChartClickEvent) => void;
+  onBrush?: (start: number, end: number) => void;
+  canSelect: (s: PlotSeriesOut) => boolean;
+  select: (s: PlotSeriesOut, i: number | null) => void;
+  onDrill?: (index: number) => void;
+}) {
+  const handlers = useBucketHandlers(periods, selection);
+  const cursorAt = cursorIndex(selection, periods);
+  const locked = cursorAt >= 0 && (selection.cursor?.locked ?? false);
+  const cursorProps = timeAxis
+    ? {
+        activeBucketIndex: cursorAt < 0 ? null : cursorAt,
+        cursorLocked: locked,
+        onBucketFocus: handlers.onBucketFocus,
+        onBucketLeave: handlers.onBucketLeave,
+        brushSelect: Boolean(onBrush),
+        onBrushRange: onBrush,
+      }
+    : {};
+  const chart = (
+    <div
+      className="relative h-[260px] min-w-0 rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring sm:h-(--plot-height)"
+      style={{ ["--plot-height" as string]: `${height}px` }}
+      onPointerLeave={timeAxis ? selection.leave : undefined}
+    >
+      {timeAxis ? (
+        <ScrubRange
+          periods={periods}
+          selection={selection}
+          label={(title ?? "Chart") + " period"}
+          valueText={bucketValueText(
+            data,
+            readout,
+            cursorAt < 0 ? periods.length - 1 : cursorAt,
+            locked,
+          )}
+        />
+      ) : null}
+      <EChart
+        option={option}
+        ariaLabel={title ?? "Chart"}
+        interactive={interactive || timeAxis}
+        onClick={interactive || timeAxis ? onClick : undefined}
+        {...cursorProps}
+      />
+    </div>
+  );
+  if (!timeAxis || !readout) return chart;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <PlotReadout
+        data={data}
+        source={readout}
+        index={cursorAt}
+        locked={locked}
+        multiple={plotted.length > 1 && readout.kind === "series"}
+        importHorizonDate={importHorizonDate}
+        polarity={deltaPolarity}
+        onUnlock={selection.clear}
+        onDrill={onDrill}
+      />
+      {sideBreakdown ? (
+        <SideBreakdown
+          data={data}
+          plotted={plotted}
+          styles={styles}
+          index={cursorAt}
+          canSelect={canSelect}
+          select={select}
+        >
+          {chart}
+        </SideBreakdown>
+      ) : (
+        chart
+      )}
+    </div>
+  );
+}
+
+/**
+ * The ≥780px Spending inspector: every series at the cursor's bucket (or the
+ * window totals while idle), largest first, each a drill link. Hidden below
+ * 780px of card width, where the chart takes the full width.
+ */
+function SideBreakdown({
   data,
   plotted,
   styles,
+  index,
   canSelect,
   select,
-  inspectPeriod,
   children,
 }: {
   data: PlotQueryOutput;
   plotted: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
+  index: number;
   canSelect: (s: PlotSeriesOut) => boolean;
-  select: (s: PlotSeriesOut, i: number) => void;
-  inspectPeriod: boolean;
-  netTotal: (number | null)[] | null;
-  compareTotal: (number | null)[] | null;
-  children: (focus?: (index: number) => void) => ReactNode;
+  select: (s: PlotSeriesOut, i: number | null) => void;
+  children: ReactNode;
 }) {
-  const [focusKey, setFocusKey] = useState<string>();
-  const focused = data.buckets.findIndex((b) => b.key === focusKey);
-  const period = focused < 0 ? data.buckets.length - 1 : focused;
-  const bucket = data.buckets[period];
-  if (!inspectPeriod || !bucket) return children();
-  const compare = plotted.some((s) => s.compareValues != null);
-  const numeric = "text-right font-mono tabular-nums";
-  const unit = plotted[0]?.unit;
-  const total = netTotal?.[period];
-  const prior = compareTotal?.[period];
+  const bucket = index >= 0 ? data.buckets[index] : undefined;
+  const valueOf = (s: PlotSeriesOut) =>
+    bucket ? (s.values[index] ?? null) : s.total;
+  const rows = [...plotted]
+    .map((s) => ({ s, value: valueOf(s) }))
+    .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
   return (
     <div className="@container/plot">
-      <div className="grid gap-2 @min-[780px]/plot:grid-cols-[minmax(0,1fr)_19rem]">
-        {children((i) => setFocusKey(data.buckets[i]?.key))}
-        <div className="min-w-0 border-border text-xs @min-[780px]/plot:border-l @min-[780px]/plot:pl-3">
-          <div className="flex items-center justify-between py-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Previous period"
-              disabled={period === 0}
-              onClick={() => setFocusKey(data.buckets[period - 1]?.key)}
-            >
-              ‹
-            </Button>
-            <strong>
-              {bucket.label}
-              {bucket.isPartial ? " · Partial" : ""}
-            </strong>
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Next period"
-              disabled={period === data.buckets.length - 1}
-              onClick={() => setFocusKey(data.buckets[period + 1]?.key)}
-            >
-              ›
-            </Button>
-          </div>
-
-          {unit && total != null && (
-            <div className="flex flex-wrap items-baseline justify-between gap-1 border-y border-border py-1.5">
-              <span>
-                Net{" "}
-                <span className="font-mono text-sm tabular-nums">
-                  {formatPlotValue(total, unit)}
+      <div className="grid gap-2 @min-[780px]/plot:grid-cols-[minmax(0,1fr)_200px]">
+        {children}
+        <section
+          aria-label={
+            bucket
+              ? `Breakdown for ${bucket.label}`
+              : "Breakdown for the window"
+          }
+          className="hidden min-w-0 border-l border-border pl-3 text-xs @min-[780px]/plot:block"
+        >
+          <p className="py-1 font-mono font-semibold text-foreground-strong tabular-nums">
+            {bucket
+              ? bucket.label + (bucket.isPartial ? " · partial" : "")
+              : "Window"}
+          </p>
+          <ul className="flex max-h-[300px] flex-col overflow-auto border-t border-border">
+            {rows.map(({ s, value }) => {
+              const style = styles.get(s.id);
+              const label = (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ChartSwatch
+                    color={style?.color ?? "var(--muted-foreground)"}
+                    pattern={style?.pattern ?? undefined}
+                  />
+                  <span className="truncate">{seriesDisplayLabel(s)}</span>
                 </span>
-              </span>
-              {prior != null && (
-                <span className="text-muted-foreground">
-                  {total > prior ? "+" : ""}
-                  {formatPlotValue(total - prior, unit)} vs{" "}
-                  {data.compare === "prior_year" ? "prior year" : "prior"}
-                </span>
-              )}
-            </div>
-          )}
-          <StaticTable
-            rows={plotted}
-            rowKey={(s) => s.id}
-            containerClassName="max-h-64 overflow-auto"
-            cellClassName="px-1 py-1 text-xs"
-            headClassName="px-1 text-xs"
-            columns={[
-              {
-                id: "series",
-                header: "Series",
-                cell: (s) => {
-                  const style = styles.get(s.id);
-                  const label = (
-                    <>
-                      <ChartSwatch
-                        color={style?.color ?? "var(--muted-foreground)"}
-                        pattern={style?.pattern ?? undefined}
-                      />{" "}
-                      {seriesDisplayLabel(s)}
-                    </>
-                  );
-                  return canSelect(s) && s.values[period] != null ? (
+              );
+              return (
+                <li
+                  key={s.id}
+                  className="flex min-h-7 items-center justify-between gap-2 border-b border-border/60"
+                >
+                  {canSelect(s) && value != null ? (
                     <button
-                      className="text-left text-link hover:underline"
                       type="button"
-                      onClick={() => select(s, period)}
+                      className="min-w-0 text-left text-link hover:underline"
+                      onClick={() => select(s, bucket ? index : null)}
                     >
                       {label}
                     </button>
                   ) : (
                     label
-                  );
-                },
-              },
-              {
-                id: "amount",
-                header: "Amount",
-                headClassName: "text-right",
-                cellClassName: numeric,
-                cell: (s) => formatPlotValue(s.values[period], s.unit),
-              },
-              {
-                id: "prior",
-                header: data.compare === "prior_year" ? "Prior year" : "Prior",
-                hidden: !compare,
-                headClassName: "text-right",
-                cellClassName: numeric,
-                cell: (s) => formatPlotValue(s.compareValues?.[period], s.unit),
-              },
-            ]}
-          />
-        </div>
+                  )}
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {formatPlotValue(value, s.unit, true)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       </div>
     </div>
   );
@@ -870,9 +1203,70 @@ function LaneHeading({
   );
 }
 
-/** Synced timeline lanes: one aligned ECharts lane per series, crosshairs connected. */
+/** A lane header's figure: the window total idle, the cursor bucket active. */
+function LaneFigure({
+  data,
+  s,
+  index,
+  polarity,
+}: {
+  data: PlotQueryOutput;
+  s: PlotSeriesOut;
+  index: number;
+  polarity?: PlotDeltaPolarity;
+}) {
+  const bucket = index >= 0 ? data.buckets[index] : undefined;
+  if (!bucket) {
+    const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+    return (
+      <Row gap="xs" align="baseline">
+        <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
+          {formatPlotValue(s.total, s.unit)}
+        </span>
+        {delta ? (
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {delta.text}
+            {delta.pctText ? ` (${delta.pctText})` : ""}
+          </span>
+        ) : null}
+      </Row>
+    );
+  }
+  const value = s.values[index] ?? null;
+  const prior = priorBucketValue(s.values, index);
+  const delta = prior ? formatPlotDelta(value, prior.value, s.unit) : null;
+  const tone = deltaTone(delta?.direction, polarity);
+  return (
+    <Row gap="xs" align="baseline">
+      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+        {bucket.label}
+        {bucket.isPartial ? " · partial" : ""}
+      </span>
+      <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
+        {value == null ? "No data" : formatPlotValue(value, s.unit)}
+      </span>
+      {delta ? (
+        <span
+          className={
+            "font-mono text-xs tabular-nums " +
+            (tone === "positive"
+              ? "text-positive"
+              : tone === "destructive"
+                ? "text-destructive"
+                : "text-muted-foreground")
+          }
+        >
+          {delta.text}
+        </span>
+      ) : null}
+    </Row>
+  );
+}
+
+/** Synced timeline lanes: one aligned ECharts lane per series on one cursor. */
 function PlotLanesView({
   data,
+  periods,
   plotted,
   styles,
   laneOptions,
@@ -880,10 +1274,13 @@ function PlotLanesView({
   subtitle,
   controls,
   showPivotTable,
-  connectGroup,
+  selection,
+  polarity,
+  onBrush,
   onSelect,
 }: {
   data: PlotQueryOutput;
+  periods: readonly string[];
   plotted: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   laneOptions: readonly EChartsCoreOption[];
@@ -891,10 +1288,31 @@ function PlotLanesView({
   subtitle?: string;
   controls: ReactNode;
   showPivotTable: boolean;
-  connectGroup: string;
+  selection: SeriesCursor;
+  polarity?: PlotDeltaPolarity;
+  onBrush?: (start: number, end: number) => void;
   onSelect?: (series: PlotSeriesOut, bucketIndex: number | null) => void;
 }) {
   const lastNonEmptyIdx = lastNonEmptyLaneIndex(plotted);
+  const handlers = useBucketHandlers(periods, selection);
+  const index = cursorIndex(selection, periods);
+  const locked = index >= 0 && (selection.cursor?.locked ?? false);
+  const bucket = index >= 0 ? data.buckets[index] : undefined;
+  const spoken =
+    (bucket ?? data.buckets.at(-1))?.label +
+    ": " +
+    plotted
+      .map(
+        (s) =>
+          seriesDisplayLabel(s) +
+          " " +
+          formatPlotValue(
+            s.values[index < 0 ? periods.length - 1 : index],
+            s.unit,
+          ),
+      )
+      .join(", ") +
+    (locked ? ", locked" : "");
 
   return (
     <Stack gap="sm">
@@ -910,6 +1328,17 @@ function PlotLanesView({
           ) : null}
         </div>
         <Row gap="xs" align="center" className="shrink-0">
+          {locked && bucket ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={selection.clear}
+              className="px-2 font-sans"
+            >
+              Unlock {bucket.label}
+            </Button>
+          ) : null}
           {controls}
         </Row>
       </Row>
@@ -917,68 +1346,78 @@ function PlotLanesView({
       {showPivotTable ? (
         <PlotPivotTable data={data} series={plotted} styles={styles} />
       ) : (
-        <Stack gap="xs">
-          {plotted.map((s, idx) => {
-            const style = styles.get(s.id);
-            if (!hasAnyFiniteValue([s])) {
+        <div className="relative rounded-sm has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring">
+          <ScrubRange
+            periods={periods}
+            selection={selection}
+            label={(title ?? "Timeline lanes") + " period"}
+            valueText={spoken}
+          />
+          <Stack gap="xs">
+            {plotted.map((s, idx) => {
+              const style = styles.get(s.id);
+              if (!hasAnyFiniteValue([s])) {
+                return (
+                  <SunroomSheet key={s.id} className="px-4 py-2">
+                    <Row justify="between" align="center" className="gap-2">
+                      <LaneHeading s={s} style={style} />
+                      <span className="text-xs text-muted-foreground">
+                        No readings in this window
+                      </span>
+                    </Row>
+                  </SunroomSheet>
+                );
+              }
               return (
-                <SunroomSheet key={s.id} className="px-4 py-2">
-                  <Row justify="between" align="center" className="gap-2">
-                    <LaneHeading s={s} style={style} />
-                    <span className="text-xs text-muted-foreground">
-                      No readings in this window
+                <SunroomSheet key={s.id} className="px-4 py-3">
+                  <Row
+                    justify="between"
+                    align="baseline"
+                    className="mb-1 flex-wrap gap-x-2"
+                  >
+                    <Row gap="xs" align="center">
+                      <LaneHeading s={s} style={style} />
+                      <span className="text-xs text-muted-foreground">
+                        {s.aggregation}
+                      </span>
+                    </Row>
+                    <span aria-hidden="true">
+                      <LaneFigure
+                        data={data}
+                        s={s}
+                        index={index}
+                        polarity={polarity}
+                      />
                     </span>
                   </Row>
+                  <div
+                    style={{ height: idx === lastNonEmptyIdx ? 132 : 112 }}
+                    onPointerLeave={selection.leave}
+                  >
+                    <EChart
+                      option={laneOptions[idx]!}
+                      ariaLabel={`${s.label} timeline lane`}
+                      interactive
+                      activeBucketIndex={index < 0 ? null : index}
+                      cursorLocked={locked}
+                      onBucketFocus={handlers.onBucketFocus}
+                      onBucketLeave={handlers.onBucketLeave}
+                      brushSelect={Boolean(onBrush)}
+                      onBrushRange={onBrush}
+                      onClick={(e) => {
+                        if (isAuxSeriesId(e.seriesId)) return;
+                        const at =
+                          typeof e.dataIndex === "number" ? e.dataIndex : null;
+                        if (at !== null) handlers.toggle(at);
+                        onSelect?.(s, at);
+                      }}
+                    />
+                  </div>
                 </SunroomSheet>
               );
-            }
-            const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
-            return (
-              <SunroomSheet key={s.id} className="px-4 py-3">
-                <Row justify="between" align="baseline" className="mb-1">
-                  <Row gap="xs" align="center">
-                    <LaneHeading s={s} style={style} />
-                    <span className="text-xs text-muted-foreground">
-                      {s.aggregation}
-                    </span>
-                  </Row>
-                  <Row gap="xs" align="baseline">
-                    <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
-                      {formatPlotValue(s.total, s.unit)}
-                    </span>
-                    {delta ? (
-                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                        {delta.text}
-                        {delta.pctText ? ` (${delta.pctText})` : ""}
-                      </span>
-                    ) : null}
-                  </Row>
-                </Row>
-                <div style={{ height: idx === lastNonEmptyIdx ? 132 : 112 }}>
-                  <EChart
-                    option={laneOptions[idx]!}
-                    group={connectGroup}
-                    ariaLabel={`${s.label} timeline lane`}
-                    interactive={Boolean(onSelect)}
-                    onClick={
-                      onSelect
-                        ? (e) => {
-                            if (isAuxSeriesId(e.seriesId)) return;
-                            onSelect(
-                              s,
-                              typeof e.dataIndex === "number"
-                                ? e.dataIndex
-                                : null,
-                            );
-                          }
-                        : undefined
-                    }
-                  />
-                </div>
-              </SunroomSheet>
-            );
-          })}
-        </Stack>
+            })}
+          </Stack>
+        </div>
       )}
     </Stack>
   );

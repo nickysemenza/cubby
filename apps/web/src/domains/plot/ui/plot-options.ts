@@ -6,24 +6,32 @@ import {
 } from "@cubby/schemas/plot";
 
 import {
-  escapeTooltipHtml,
+  bandSeries,
+  crossesZero,
+  endValueLabel,
+  importHorizonMarkArea,
   orchardAxisStyle,
   orchardBaseOption,
   orchardTooltipOption,
   patternedItemStyle,
   resolvePlotSeriesStyle,
-  tooltipSwatchHtml,
+  silentAxisTooltip,
+  splitPartialLineSeries,
+  tooltipRowsHtml,
+  zeroLine,
   type ChartTokens,
   type SunroomPattern,
 } from "~/lib/chart-theme";
+import { formatPlainDate } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import type { EChartsCoreOption } from "~/ui/data-ink/echarts";
 
 import { formatPlotAxisTick, formatPlotValue } from "./plot-format";
 import {
+  HORIZON_SERIES_ID,
   NET_TOTAL_SERIES_ID,
   PRIOR_TOTAL_SERIES_ID,
-  baseSeriesId,
+  ZERO_SERIES_ID,
   hasAnyFiniteValue,
   usesScaledYAxis,
   type EffectivePlotLayout,
@@ -89,55 +97,83 @@ function compareSuffix(data: PlotQueryOutput): string {
   return data.compare === "prior_year" ? "prior yr" : "prior";
 }
 
-function buildTooltipFormatter(
-  tokens: ChartTokens,
-  formatVal: (v: number, seriesId?: string) => string,
-  seriesById: ReadonlyMap<string, PlotSeriesOut>,
-  styles: ReadonlyMap<string, PlotSeriesStyle>,
-  overlayColors?: ReadonlyMap<string, string>,
-) {
-  return (raw: unknown) => {
-    const items = (Array.isArray(raw) ? raw : [raw]) as Array<{
-      axisValueLabel?: string;
-      seriesId?: string;
-      seriesName?: string;
-      value?: number | { value?: number | null } | null;
-      color?: string;
-    }>;
-    const header = escapeTooltipHtml(items[0]?.axisValueLabel ?? "");
-    const lines = items
-      .map((item) => {
-        const v =
-          typeof item.value === "object" && item.value !== null
-            ? item.value.value
-            : item.value;
-        if (v === null || v === undefined || !Number.isFinite(v)) return null;
-        const baseId = baseSeriesId(item.seriesId);
-        const isAuxLine = baseId !== item.seriesId;
-        const match = baseId ? seriesById.get(baseId) : undefined;
-        const style = match ? styles.get(match.id) : undefined;
-        const swatchColor =
-          (item.seriesId && overlayColors?.get(item.seriesId)) ??
-          style?.color ??
-          (typeof item.color === "string"
-            ? item.color
-            : tokens.mutedForeground);
-        const swatch = tooltipSwatchHtml(
-          swatchColor,
-          isAuxLine ? undefined : (style?.pattern ?? undefined),
-        );
-        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:2px">
-          <span style="display:flex;align-items:center;gap:6px">
-            ${swatch}
-            <span>${escapeTooltipHtml(item.seriesName ?? "")}</span>
-          </span>
-          <span style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums;font-weight:500">${escapeTooltipHtml(formatVal(v, item.seriesId))}</span>
-        </div>`;
-      })
-      .filter(Boolean)
-      .join("");
-    return `<div style="font-weight:600;margin-bottom:4px">${header}</div>${lines}`;
+/** Index of the first in-progress bucket, or null when every bucket is settled. */
+export function partialBucketIndex(data: PlotQueryOutput): number | null {
+  const index = data.buckets.findIndex((b) => b.isPartial);
+  return index < 0 ? null : index;
+}
+
+/**
+ * The first bucket not fully imported when `importedThrough` (a plain date)
+ * falls inside the plotted range, else null.
+ */
+export function importHorizonIndex(
+  data: PlotQueryOutput,
+  importedThrough: string | null | undefined,
+): number | null {
+  if (!importedThrough || data.buckets.length === 0) return null;
+  const index = data.buckets.findIndex((b) => b.end > importedThrough);
+  if (index < 0) return null;
+  // A horizon before the first bucket would hatch the whole chart: the window
+  // simply predates nothing imported, so say nothing rather than guess.
+  if (index === 0 && data.buckets[0]!.start > importedThrough) return null;
+  return index;
+}
+
+/** "Dec 15" from a plain date. */
+export function shortPlainDate(value: string): string {
+  return formatPlainDate(value).replace(/, \d{4}$/, "");
+}
+
+/**
+ * Invisible carrier series for chart-wide marks: the solid zero line and the
+ * hatched import horizon. Neither is a plot series, so clicks ignore them.
+ */
+function chartMarks(opts: {
+  data: PlotQueryOutput;
+  tokens: ChartTokens;
+  labels: readonly string[];
+  zero: boolean;
+  importHorizonDate?: string | null;
+  yAxisIndex?: number;
+}): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const common = {
+    type: "line",
+    data: [],
+    silent: true,
+    showSymbol: false,
+    tooltip: { show: false },
+    emphasis: { disabled: true },
+    ...(opts.yAxisIndex !== undefined ? { yAxisIndex: opts.yAxisIndex } : {}),
   };
+  if (opts.zero) {
+    out.push({
+      ...common,
+      id: ZERO_SERIES_ID,
+      markLine: zeroLine(opts.tokens),
+    });
+  }
+  const horizon = importHorizonIndex(opts.data, opts.importHorizonDate);
+  const lastKey = opts.labels.at(-1);
+  const boundaryKey = horizon === null ? undefined : opts.labels[horizon];
+  if (opts.importHorizonDate && boundaryKey && lastKey) {
+    out.push({
+      ...common,
+      id: HORIZON_SERIES_ID,
+      ...importHorizonMarkArea({
+        boundaryKey,
+        lastKey,
+        label: `Imported ${shortPlainDate(opts.importHorizonDate)}`,
+        tokens: opts.tokens,
+      }),
+    });
+  }
+  return out;
+}
+
+function allValues(series: readonly PlotSeriesOut[]): Array<number | null> {
+  return series.flatMap((s) => s.values);
 }
 
 function buildTrendSeriesOption(opts: {
@@ -147,6 +183,7 @@ function buildTrendSeriesOption(opts: {
   color: string;
   mode: Exclude<PlotTrendlineMode, "none">;
   values: Array<number | null>;
+  endLabel?: Record<string, unknown>;
 }): Record<string, unknown> {
   return {
     id: `${opts.id}__trend`,
@@ -164,6 +201,7 @@ function buildTrendSeriesOption(opts: {
       type: opts.mode === "linear" ? [6, 4] : "solid",
     },
     itemStyle: { color: opts.color },
+    ...(opts.endLabel ? { endLabel: opts.endLabel } : {}),
     data: opts.values,
   };
 }
@@ -201,10 +239,11 @@ function buildSeriesEntries(
     useBar: boolean;
     yAxisIndex?: number;
     barMaxWidth: number;
-    markPartial: boolean;
     showSymbols: boolean;
     /** Lanes keep a quiet fill under every line; overlays fill running totals only. */
     areaFill?: boolean;
+    /** Name the latest value at the right edge of the primary line. */
+    endLabel?: boolean;
   },
 ): Array<Record<string, unknown>> {
   const { data, tokens, style, trendline, useBar, yAxisIndex } = opts;
@@ -217,10 +256,12 @@ function buildSeriesEntries(
   const trend = buildTrendlineSeries(s.values, trendline, data.granularity);
   const softened = trend !== null;
   const axis = yAxisIndex !== undefined ? { yAxisIndex } : {};
+  const partial = partialBucketIndex(data);
+  const format = (v: number) => formatPlotValue(v, s.unit, true);
 
-  const out: Array<Record<string, unknown>> = [
-    useBar
-      ? {
+  const out: Array<Record<string, unknown>> = useBar
+    ? [
+        {
           id: s.id,
           name: s.label,
           type: "bar",
@@ -231,37 +272,44 @@ function buildSeriesEntries(
             opacity: softened ? 0.35 : 1,
             borderRadius: [2, 2, 0, 0],
           },
-          data: opts.markPartial
-            ? s.values.map((v, bi) => ({
-                value: v,
-                itemStyle: data.buckets[bi]?.isPartial
-                  ? { opacity: softened ? 0.24 : 0.72 }
-                  : undefined,
-              }))
-            : s.values,
-        }
-      : {
-          id: s.id,
-          name: s.label,
-          type: "line",
-          ...axis,
-          smooth: softened ? 0.1 : 0.18,
-          showSymbol: !softened && opts.showSymbols,
-          symbolSize: 5,
-          connectNulls: false,
-          lineStyle: {
-            color,
-            width: softened ? 1.25 : 2,
-            opacity: softened ? 0.35 : 1,
-          },
-          itemStyle: { color, opacity: softened ? 0.45 : 1 },
-          areaStyle:
-            opts.areaFill || isCumulativeMetric(s)
-              ? { color, opacity: softened ? 0.04 : 0.1 }
-              : undefined,
-          data: s.values,
+          // The partial bucket fades and outlines, like a dashed line tail.
+          data: s.values.map((v, bi) => ({
+            value: v,
+            itemStyle:
+              bi === partial
+                ? {
+                    opacity: softened ? 0.24 : 0.55,
+                    borderColor: color,
+                    borderWidth: 1,
+                    borderType: "dashed",
+                  }
+                : undefined,
+          })),
         },
-  ];
+      ]
+    : splitPartialLineSeries(s.values, partial, {
+        id: s.id,
+        name: s.label,
+        type: "line",
+        ...axis,
+        smooth: softened ? 0.1 : 0.18,
+        showSymbol: !softened && opts.showSymbols,
+        symbolSize: 5,
+        connectNulls: false,
+        lineStyle: {
+          color,
+          width: softened ? 1.25 : 2,
+          opacity: softened ? 0.35 : 1,
+        },
+        itemStyle: { color, opacity: softened ? 0.45 : 1 },
+        areaStyle:
+          opts.areaFill || isCumulativeMetric(s)
+            ? { color, opacity: softened ? 0.04 : 0.1 }
+            : undefined,
+        ...(opts.endLabel && !softened
+          ? { endLabel: endValueLabel(tokens, format, color) }
+          : {}),
+      });
 
   if (trend && trendline !== "none") {
     out.push(
@@ -272,12 +320,25 @@ function buildSeriesEntries(
         color,
         mode: trendline,
         values: trend.values,
+        endLabel:
+          opts.endLabel && trendline === "rolling"
+            ? endValueLabel(tokens, format, color)
+            : undefined,
       }),
     );
   }
   const compare = buildCompareLine(s, data, color, yAxisIndex);
   if (compare) out.push(compare);
   return out;
+}
+
+/**
+ * Two series drawn as one envelope (p50–p90, min–max): the low series keeps
+ * its line, the high series becomes the band's top edge.
+ */
+export interface PlotBandPair {
+  lowMetric: PlotSeriesOut["metric"];
+  highMetric: PlotSeriesOut["metric"];
 }
 
 export interface PlotMainOptionInput {
@@ -299,6 +360,10 @@ export interface PlotMainOptionInput {
   compareTotal: readonly (number | null)[] | null;
   /** Solid net total per bucket when credits separate net from the stack top. */
   netTotal: readonly (number | null)[] | null;
+  /** Last imported day; buckets past it draw a hatched horizon. */
+  importHorizonDate?: string | null;
+  /** Overlay envelopes such as p50–p90. */
+  bandPairs?: readonly PlotBandPair[];
 }
 
 function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
@@ -343,12 +408,19 @@ function buildDonutOption(input: PlotMainOptionInput): EChartsCoreOption {
           ? seriesById.get(params.data.seriesId)
           : undefined;
         const style = match ? styles.get(match.id) : undefined;
-        const swatch = tooltipSwatchHtml(
-          style?.color ?? tokens.mutedForeground,
-          style?.pattern ?? undefined,
+        return tooltipRowsHtml(
+          null,
+          [
+            {
+              label: params.name ?? "",
+              value: formatPlotValue(params.value ?? 0, primaryUnit),
+              color: style?.color ?? tokens.mutedForeground,
+              pattern: style?.pattern ?? undefined,
+              detail: `${formatCount(params.percent ?? 0, 1)}%`,
+            },
+          ],
+          tokens,
         );
-        const val = formatPlotValue(params.value ?? 0, primaryUnit);
-        return `<div style="display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:2px">${swatch}<span>${escapeTooltipHtml(params.name ?? "")}</span></div><div style="font-family:${tokens.fontMono};font-variant-numeric:tabular-nums">${escapeTooltipHtml(val)} (${formatCount(params.percent ?? 0, 1)}%)</div>`;
       },
     },
     series: [
@@ -418,9 +490,14 @@ function buildScatterOption(input: PlotMainOptionInput): EChartsCoreOption {
       trigger: "item",
       formatter: (params: { name?: string; value?: [number, number] }) => {
         const [x, y] = params.value ?? [0, 0];
-        return `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(params.name ?? "")}</div>
-          <div>${escapeTooltipHtml(sX.label)}: <b>${escapeTooltipHtml(formatPlotValue(x, sX.unit))}</b></div>
-          <div>${escapeTooltipHtml(sY.label)}: <b>${escapeTooltipHtml(formatPlotValue(y, sY.unit))}</b></div>`;
+        return tooltipRowsHtml(
+          params.name ?? "",
+          [
+            { label: sX.label, value: formatPlotValue(x, sX.unit) },
+            { label: sY.label, value: formatPlotValue(y, sY.unit) },
+          ],
+          tokens,
+        );
       },
     },
     xAxis: {
@@ -460,7 +537,7 @@ function buildScatterOption(input: PlotMainOptionInput): EChartsCoreOption {
 }
 
 function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
-  const { data, plotted, tokens, styles, seriesById } = input;
+  const { data, plotted, tokens, styles } = input;
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
   const eSeries = plotted.map((s) => {
@@ -488,16 +565,7 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
   return {
     ...base,
     grid: chartGrid({ left: 52, right: 18, top: 18, bottom: 28 }),
-    tooltip: {
-      ...orchardTooltipOption(tokens),
-      trigger: "axis",
-      formatter: buildTooltipFormatter(
-        tokens,
-        (v) => formatCount(v, 1),
-        seriesById,
-        styles,
-      ),
-    },
+    tooltip: silentAxisTooltip(tokens),
     xAxis: { ...axis.xAxis, type: "category", data: bucketLabels(data) },
     yAxis: {
       ...axis.yAxis,
@@ -507,7 +575,9 @@ function buildNormalizedOption(input: PlotMainOptionInput): EChartsCoreOption {
         formatter: (v: number) => `${v}`,
       },
     },
-    series: eSeries,
+    series: eSeries.flatMap((series) =>
+      splitPartialLineSeries(series.data, partialBucketIndex(data), series),
+    ),
   };
 }
 
@@ -517,11 +587,12 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
     plotted,
     tokens,
     styles,
-    seriesById,
     primaryUnit,
     negativeKeys,
     averageLine,
   } = input;
+  const labels = bucketLabels(data);
+  const partial = partialBucketIndex(data);
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
   const isPercent = input.breakdownMode === "percent";
@@ -618,15 +689,21 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       data: s.values.map((v, bi) => ({
         value:
           v === null || v === undefined ? null : isNegated ? -Math.abs(v) : v,
-        itemStyle: data.buckets[bi]?.isPartial ? { opacity: 0.72 } : undefined,
+        itemStyle:
+          bi === partial
+            ? {
+                opacity: 0.55,
+                borderColor: style.color,
+                borderWidth: 1,
+                borderType: "dashed",
+              }
+            : undefined,
       })),
     };
   });
 
-  const overlayColors = new Map<string, string>();
   if (input.compareTotal && !isPercent && !isTrends) {
     const compareColor = tokens.mutedForeground;
-    overlayColors.set(PRIOR_TOTAL_SERIES_ID, compareColor);
     eSeries.push({
       id: PRIOR_TOTAL_SERIES_ID,
       name:
@@ -643,8 +720,8 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       data: [...input.compareTotal],
     });
   }
+  const netFormat = (v: number) => formatPlotValue(v, primaryUnit, true);
   if (input.netTotal && !isPercent && !isTrends) {
-    overlayColors.set(NET_TOTAL_SERIES_ID, tokens.foregroundStrong);
     eSeries.push({
       id: NET_TOTAL_SERIES_ID,
       name: "Net total",
@@ -660,31 +737,42 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         borderColor: tokens.foregroundStrong,
         borderWidth: 1.5,
       },
+      endLabel: endValueLabel(tokens, netFormat),
       data: [...input.netTotal],
     });
   }
 
+  const drawn = isTrends
+    ? eSeries.flatMap((series) =>
+        splitPartialLineSeries(
+          series.data as Array<number | null>,
+          partial,
+          series,
+        ),
+      )
+    : eSeries;
+  drawn.push(
+    ...chartMarks({
+      data,
+      tokens,
+      labels,
+      zero:
+        !isPercent &&
+        (negativeKeys.size > 0 || crossesZero(allValues(plotted))),
+      importHorizonDate: isPercent ? null : input.importHorizonDate,
+    }),
+  );
+
   return {
     ...base,
-    grid: chartGrid({ left: 58, right: 18, top: 18, bottom: 28 }),
-    tooltip: {
-      ...orchardTooltipOption(tokens),
-      trigger: "axis",
-      axisPointer: { type: isTrends ? "line" : "shadow" },
-      formatter: buildTooltipFormatter(
-        tokens,
-        (v, sid) => {
-          if (isPercent) return `${formatCount(v, 1)}%`;
-          const match = sid ? seriesById.get(sid) : undefined;
-          const displayVal = match && isNegatedSeries(match) ? Math.abs(v) : v;
-          return formatPlotValue(displayVal, primaryUnit);
-        },
-        seriesById,
-        styles,
-        overlayColors,
-      ),
-    },
-    xAxis: { ...axis.xAxis, type: "category", data: bucketLabels(data) },
+    grid: chartGrid({
+      left: 58,
+      right: input.netTotal && !isPercent && !isTrends ? 64 : 18,
+      top: 18,
+      bottom: 28,
+    }),
+    tooltip: silentAxisTooltip(tokens),
+    xAxis: { ...axis.xAxis, type: "category", data: labels },
     yAxis: {
       ...axis.yAxis,
       type: "value",
@@ -700,15 +788,16 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
         },
       },
     },
-    series: eSeries,
+    series: drawn,
   };
 }
 
 /** Overlay (default): dual Y-axis when two units are present, dashed compare twins. */
 function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
-  const { data, plotted, tokens, styles, seriesById, primaryUnit } = input;
+  const { data, plotted, tokens, styles } = input;
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
+  const labels = bucketLabels(data);
   const distinctUnits = [...new Set(plotted.map((s) => s.unit))];
   const yAxes = distinctUnits.slice(0, 2).map((unit, idx) => ({
     ...axis.yAxis,
@@ -723,49 +812,66 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
       formatter: (v: number) => formatPlotAxisTick(v, unit),
     },
   }));
+  const axisOf = (s: PlotSeriesOut) =>
+    Math.min(1, Math.max(0, distinctUnits.indexOf(s.unit)));
+
+  const pairs = (input.bandPairs ?? []).flatMap((pair) => {
+    const low = plotted.find((s) => s.metric === pair.lowMetric);
+    const high = plotted.find((s) => s.metric === pair.highMetric);
+    return low && high && low.unit === high.unit ? [{ low, high }] : [];
+  });
+  const bandEdges = new Set(pairs.map((pair) => pair.high.id));
+  const lines = plotted.filter((s) => !bandEdges.has(s.id));
 
   const eSeries: Array<Record<string, unknown>> = [];
-  for (const s of plotted) {
-    const yAxisIndex = Math.min(1, Math.max(0, distinctUnits.indexOf(s.unit)));
+  for (const { low, high } of pairs) {
+    const yAxisIndex = axisOf(low);
+    eSeries.push(
+      ...bandSeries({
+        name: `${low.label}–${high.label}`,
+        low: low.values,
+        high: high.values,
+        color: styleOf(styles, high, tokens).color,
+        tokens,
+        stackId: high.id,
+      }).map((series) => ({ ...series, yAxisIndex })),
+    );
+  }
+  for (const s of lines) {
     eSeries.push(
       ...buildSeriesEntries(s, {
         data,
         tokens,
         style: styleOf(styles, s, tokens),
         trendline: input.trendline,
-        useBar:
-          plotted.length === 1 && prefersBars(s) && !isCumulativeMetric(s),
-        yAxisIndex,
+        useBar: lines.length === 1 && prefersBars(s) && !isCumulativeMetric(s),
+        yAxisIndex: axisOf(s),
         barMaxWidth: 36,
-        markPartial: true,
         showSymbols: data.buckets.length <= 24,
+        endLabel: lines.length === 1 || s === lines[0],
       }),
     );
   }
+  eSeries.push(
+    ...chartMarks({
+      data,
+      tokens,
+      labels,
+      zero: crossesZero(allValues(lines)),
+      importHorizonDate: input.importHorizonDate,
+    }),
+  );
 
   return {
     ...base,
     grid: chartGrid({
       left: 58,
-      right: yAxes.length > 1 ? 58 : 18,
+      right: yAxes.length > 1 ? 58 : 64,
       top: 18,
       bottom: 28,
     }),
-    tooltip: {
-      ...orchardTooltipOption(tokens),
-      trigger: "axis",
-      formatter: buildTooltipFormatter(
-        tokens,
-        (v, sid) => {
-          const id = baseSeriesId(sid);
-          const match = id ? seriesById.get(id) : undefined;
-          return formatPlotValue(v, match?.unit ?? primaryUnit);
-        },
-        seriesById,
-        styles,
-      ),
-    },
-    xAxis: { ...axis.xAxis, type: "category", data: bucketLabels(data) },
+    tooltip: silentAxisTooltip(tokens),
+    xAxis: { ...axis.xAxis, type: "category", data: labels },
     yAxis: yAxes.length === 1 ? yAxes[0] : yAxes,
     series: eSeries,
   };
@@ -798,10 +904,10 @@ export function buildPlotLaneOptions(input: {
   plotted: readonly PlotSeriesOut[];
   tokens: ChartTokens;
   styles: ReadonlyMap<string, PlotSeriesStyle>;
-  seriesById: ReadonlyMap<string, PlotSeriesOut>;
   trendline: PlotTrendlineMode;
+  importHorizonDate?: string | null;
 }): EChartsCoreOption[] {
-  const { data, plotted, tokens, styles, seriesById, trendline } = input;
+  const { data, plotted, tokens, styles, trendline } = input;
   const base = orchardBaseOption(tokens);
   const axis = chartAxisBase(tokens);
   const labels = bucketLabels(data);
@@ -813,20 +919,11 @@ export function buildPlotLaneOptions(input: {
       ...base,
       grid: chartGrid({
         left: 56,
-        right: 16,
+        right: 20,
         top: 10,
         bottom: isLast ? 24 : 8,
       }),
-      tooltip: {
-        ...orchardTooltipOption(tokens),
-        trigger: "axis",
-        formatter: buildTooltipFormatter(
-          tokens,
-          (v) => formatPlotValue(v, s.unit),
-          seriesById,
-          styles,
-        ),
-      },
+      tooltip: silentAxisTooltip(tokens),
       xAxis: {
         ...axis.xAxis,
         type: "category",
@@ -844,17 +941,25 @@ export function buildPlotLaneOptions(input: {
           formatter: (v: number) => formatPlotAxisTick(v, s.unit),
         },
       },
-      series: buildSeriesEntries(s, {
-        data,
-        tokens,
-        style: styleOf(styles, s, tokens),
-        trendline,
-        useBar: prefersBars(s) && !isCumulativeMetric(s),
-        barMaxWidth: 28,
-        markPartial: false,
-        showSymbols: false,
-        areaFill: true,
-      }),
+      series: [
+        ...buildSeriesEntries(s, {
+          data,
+          tokens,
+          style: styleOf(styles, s, tokens),
+          trendline,
+          useBar: prefersBars(s) && !isCumulativeMetric(s),
+          barMaxWidth: 28,
+          showSymbols: false,
+          areaFill: true,
+        }),
+        ...chartMarks({
+          data,
+          tokens,
+          labels,
+          zero: crossesZero(s.values),
+          importHorizonDate: input.importHorizonDate,
+        }),
+      ],
     };
   });
 }
