@@ -1,4 +1,5 @@
 import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   FILTER_ANY,
   FILTER_NONE,
@@ -6,6 +7,7 @@ import {
 } from "@cubby/schemas/filter-sentinel-fields";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PlotDrillTarget } from "@cubby/schemas/plot";
+import { UNRESOLVABLE_ENTITY_FILTER } from "@cubby/schemas/values/filter";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -17,6 +19,8 @@ import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
+import { groupPathFilters } from "~/entity/entity-list/group-drill-down";
+import { filterGetterFromColumnFilters } from "~/entity/filters";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -816,6 +820,76 @@ describe("shipment.count vendor multiple-merchants grouping, drills, and timing 
       label: "Unassigned",
       count: 1,
     });
+
+    // Drilling any merchantGroupId pivot cell through groupPathFilters ->
+    // filter manifest -> list contract -> PG scaffold returns the exact cell records,
+    // including the declared Multiple merchants sentinel, without broadening vendorId.
+    const pivotContext = {
+      groupBy: [{ key: "merchantGroupId" }],
+      grouping: generatedEntityListFields.shipment.grouping,
+      fields: generatedEntityFilterCodecs.shipment,
+      groups: merchantPivotGrouped.groups ?? [],
+    };
+    const readPivotDrill = async (path: readonly string[]) => {
+      const drilled = groupPathFilters(pivotContext, path);
+      expect(drilled).toBeDefined();
+      const rawFilters = buildFiltersFromManifest(
+        generatedEntityFilterCodecs.shipment,
+        filterGetterFromColumnFilters([
+          { id: "activityDate", value: `${dateFrom}..${dateTo}` },
+          ...(drilled ?? []),
+        ]),
+      );
+      const parsed = parseEntityListInput("shipment", {
+        entity: "shipment",
+        filters: rawFilters,
+        pagination: { pageIndex: 0, pageSize: 50 },
+      });
+      return shipmentScaffold.read(ctx.db, {
+        filters: parsed.filters,
+        pagination: { pageIndex: 0, pageSize: 50 },
+        sorts: [],
+        readIntent: "page",
+      });
+    };
+
+    const pivotMultiDrill = await readPivotDrill([
+      SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+    ]);
+    expect(pivotMultiDrill.count).toBe(3);
+    expect(pivotMultiDrill.data.map((row) => row.id).sort()).toEqual(
+      [s3.shortcode, s4.shortcode, s8.shortcode].sort(),
+    );
+
+    const pivotAlphaDrill = await readPivotDrill([vendorAlpha.shortcode]);
+    expect(pivotAlphaDrill.count).toBe(2);
+    expect(pivotAlphaDrill.data.map((row) => row.id).sort()).toEqual(
+      [s1.shortcode, s2.shortcode].sort(),
+    );
+
+    const pivotUnassignedDrill = await readPivotDrill([FILTER_NONE]);
+    expect(pivotUnassignedDrill.count).toBe(1);
+    expect(pivotUnassignedDrill.data.map((row) => row.id)).toEqual([
+      s6.shortcode,
+    ]);
+
+    expect(
+      buildFiltersFromManifest(
+        generatedEntityFilterCodecs.shipment,
+        filterGetterFromColumnFilters([
+          { id: "vendorId", value: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
+        ]),
+      ),
+    ).toEqual({
+      vendorId: [UNRESOLVABLE_ENTITY_FILTER],
+    });
+    expect(() =>
+      parseEntityListInput("shipment", {
+        entity: "shipment",
+        filters: { vendorId: [SHIPMENT_MULTIPLE_MERCHANTS_KEY] },
+        pagination: { pageIndex: 0, pageSize: 50 },
+      }),
+    ).toThrow();
 
     // 5. Timing rows drill-through reuses the same live-vendor union, including
     //    single item-only merchant label/ID/logo, capture-inferred + item multi-merchant,

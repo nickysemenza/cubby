@@ -2,6 +2,10 @@ import { booleanOptions, presenceOptions } from "./filter-helpers";
 import { fkEdge } from "./edges";
 import { readField, readOnly, timestampField } from "./field-policy";
 import type { ColorToken, EnumIcon } from "@cubby/schemas/values/enum-palette";
+import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+} from "@cubby/schemas/values/filter";
 import { capitalize } from "@cubby/schemas/values/text-case";
 import { z } from "zod";
 import { shortcodeSchema } from "../identifier-fields";
@@ -1023,6 +1027,12 @@ const { definition, readSchemas } = defineEntityModel({
         deriveSchema: true,
         label: "Merchant",
         placeholder: "Filter merchants...",
+        sentinels: [
+          {
+            value: SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+            label: SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+          },
+        ],
       },
       {
         columnId: "carrierId",

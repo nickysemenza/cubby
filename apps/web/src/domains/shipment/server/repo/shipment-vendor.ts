@@ -2,6 +2,10 @@ import type { ParcelCarrierCode } from "@cubby/schemas/parcel";
 import type { ShipmentEvidenceSource } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import {
+  SHIPMENT_MULTIPLE_MERCHANTS_KEY,
+  SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
+} from "@cubby/schemas/values/filter";
+import {
   GENERIC_SENDER_ADDRESSES,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
@@ -218,8 +222,7 @@ export const shipmentSellerIdSql = sql`CASE
   ELSE (${liveShipmentSellerIdSql})
 END`;
 
-export const SHIPMENT_MULTIPLE_MERCHANTS_KEY = "__multiple_merchants__";
-export const SHIPMENT_MULTIPLE_MERCHANTS_LABEL = "Multiple merchants";
+export { SHIPMENT_MULTIPLE_MERCHANTS_KEY, SHIPMENT_MULTIPLE_MERCHANTS_LABEL };
 
 /**
  * Distinct live merchant Vendors associated with a Shipment across both direct

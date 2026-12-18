@@ -2,6 +2,7 @@ import type { EntityRef } from "@cubby/schemas/entity";
 import type { GeneratedGroupChoice } from "@cubby/schemas/entity-list-fields";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { ListGroupBy, ListGroupSummary } from "@cubby/schemas/pagination";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
@@ -14,7 +15,7 @@ const GroupChoicesContext = createContext<
   readonly (GeneratedGroupChoice | undefined)[]
 >([]);
 
-function groupRecordRef(
+export function groupRecordRef(
   choice: GeneratedGroupChoice | undefined,
   value: string,
 ): EntityRef | undefined {
@@ -23,7 +24,8 @@ function groupRecordRef(
     record?.kind === "projectedRecord" ||
     record?.kind === "rowRecord" ||
     record?.kind === "relatedRecord") &&
-    value !== FILTER_NONE
+    value !== FILTER_NONE &&
+    parseShortcode(value)?.type === record.target
     ? { entityKind: record.target, entityId: value }
     : undefined;
 }

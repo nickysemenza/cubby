@@ -7,7 +7,11 @@ import type {
 import type { ColumnFiltersState } from "@tanstack/react-table";
 
 import type { FilterSpec } from "~/entity/filter-manifest";
-import { FILTER_NONE, withSubtree } from "~/entity/filters";
+import {
+  FILTER_NONE,
+  type FilterSpecCore,
+  withSubtree,
+} from "~/entity/filters";
 import type { entityMetadata } from "~/entity/metadata";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
 
@@ -15,10 +19,10 @@ type GroupingChoice = ReturnType<
   typeof entityMetadata
 >["listFields"]["grouping"][number];
 
-export interface GroupDrillContext {
+export interface GroupDrillContext<F extends FilterSpecCore = FilterSpec> {
   groupBy: readonly ListGroupBy[] | undefined;
   grouping: readonly GroupingChoice[];
-  fields: readonly FilterSpec[];
+  fields: readonly F[];
   groups: readonly ListGroupSummary[];
 }
 
@@ -29,7 +33,7 @@ export interface GroupDrillContext {
  * sections and Pivot cells share this one eligibility rule.
  */
 export function groupPathFilters(
-  context: GroupDrillContext,
+  context: GroupDrillContext<FilterSpecCore>,
   path: readonly string[],
 ): ColumnFiltersState | undefined {
   let filters: ColumnFiltersState = [];
@@ -186,7 +190,10 @@ export const withoutGroupDrill = (
 ];
 
 /** The root-level section's exact record-exclusion filter. */
-export function groupRootField(context: GroupDrillContext, key: string) {
+export function groupRootField<F extends FilterSpecCore = FilterSpec>(
+  context: GroupDrillContext<F>,
+  key: string,
+) {
   const dimension = context.groupBy?.[0];
   const choice = context.grouping.find((entry) => entry.key === dimension?.key);
   const filter = dimension?.bucket ? null : choice?.filter;
