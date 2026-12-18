@@ -1,6 +1,7 @@
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
-import { useMemo, useSyncExternalStore } from "react";
+import { useContext, useMemo, useSyncExternalStore } from "react";
 
+import { ColorSchemeOverrideContext } from "~/lib/hooks/use-appearance";
 import { formatCompactCurrency } from "~/lib/number-format";
 
 /**
@@ -80,13 +81,17 @@ const CHART_SEQ_VARS = [
   "var(--chart-seq-5)",
 ] as const;
 
-let probeEl: HTMLSpanElement | null = null;
+type ChartScheme = "light" | "dark" | null;
+const probes = new Map<ChartScheme, HTMLSpanElement>();
 let probeCanvasCtx: CanvasRenderingContext2D | null | undefined;
 
-function getProbeElement(): HTMLSpanElement | null {
+function getProbeElement(scheme: ChartScheme): HTMLSpanElement | null {
   if (typeof document === "undefined") return null;
-  if (!probeEl || !probeEl.isConnected) {
+  let probeEl = probes.get(scheme);
+  if (!probeEl?.isConnected) {
     probeEl = document.createElement("span");
+    probes.set(scheme, probeEl);
+    if (scheme) probeEl.dataset.theme = scheme;
     probeEl.setAttribute("aria-hidden", "true");
     probeEl.style.position = "fixed";
     probeEl.style.visibility = "hidden";
@@ -124,12 +129,12 @@ const SRGB_RE =
  * `color-mix(...)`) into concrete `rgb(...)` / `rgba(...)` that ECharts's
  * Canvas2D & zrender color parser always understands.
  */
-function resolveColorUncached(cssColor: string): string {
+function resolveColorUncached(cssColor: string, scheme: ChartScheme): string {
   const trimmed = cssColor.trim();
   if (!trimmed || trimmed === "transparent") return "transparent";
   if (SRGB_RE.test(trimmed)) return trimmed;
 
-  const el = getProbeElement();
+  const el = getProbeElement(scheme);
   if (el && typeof window !== "undefined") {
     el.style.color = "";
     el.style.color = trimmed;
@@ -168,12 +173,12 @@ function readFontToken(varName: string, fallback: string): string {
   return value || fallback;
 }
 
-function resolveChartTokens(epoch = 0): ChartTokens {
+function resolveChartTokens(epoch: number, scheme: ChartScheme): ChartTokens {
   const cache = new Map<string, string>();
   const resolveColor = (cssColor: string): string => {
     const cached = cache.get(cssColor);
     if (cached !== undefined) return cached;
-    const resolved = resolveColorUncached(cssColor);
+    const resolved = resolveColorUncached(cssColor, scheme);
     cache.set(cssColor, resolved);
     return resolved;
   };
@@ -206,13 +211,14 @@ function resolveChartTokens(epoch = 0): ChartTokens {
 // One appearance observer and one resolved token set shared by every chart:
 // a table of 50 micro-charts resolves colors once, not 50 times.
 let appearanceVersion = 0;
-let sharedTokens: ChartTokens | null = null;
+// A dark cockpit or split catalog pane may differ from the page theme.
+const sharedTokens = new Map<ChartScheme, ChartTokens>();
 const appearanceListeners = new Set<() => void>();
 let stopAppearanceWatch: (() => void) | null = null;
 
 function bumpAppearance() {
   appearanceVersion += 1;
-  sharedTokens = null;
+  sharedTokens.clear();
   for (const listener of appearanceListeners) listener();
 }
 
@@ -241,7 +247,7 @@ function subscribeAppearance(listener: () => void) {
       stopAppearanceWatch();
       stopAppearanceWatch = null;
       // Changes while nobody listens are not observed; resolve afresh next time.
-      sharedTokens = null;
+      sharedTokens.clear();
     }
   };
 }
@@ -250,11 +256,12 @@ function getAppearanceVersion() {
   return appearanceVersion;
 }
 
-function tokensForVersion(version: number): ChartTokens {
-  if (!sharedTokens || sharedTokens.epoch !== version) {
-    sharedTokens = resolveChartTokens(version);
-  }
-  return sharedTokens;
+function tokensForVersion(version: number, scheme: ChartScheme): ChartTokens {
+  const cached = sharedTokens.get(scheme);
+  if (cached?.epoch === version) return cached;
+  const resolved = resolveChartTokens(version, scheme);
+  sharedTokens.set(scheme, resolved);
+  return resolved;
 }
 
 /**
@@ -267,7 +274,8 @@ export function useChartTokens(): ChartTokens {
     getAppearanceVersion,
     getAppearanceVersion,
   );
-  return useMemo(() => tokensForVersion(version), [version]);
+  const scheme = useContext(ColorSchemeOverrideContext);
+  return useMemo(() => tokensForVersion(version, scheme), [version, scheme]);
 }
 
 /**
