@@ -2,7 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { startPurchaseRepairInput } from "@cubby/schemas/browser-repair";
+import {
+  type PurchaseRepairRunInput,
+  startPurchaseRepairInput,
+} from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
@@ -51,6 +54,7 @@ import { researchPublicProduct } from "~/domains/purchase-agent/server/service/p
 import { readCodeExtension } from "~/domains/purchase-agent/server/service/read-code";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
+  respondBrowserIntervention,
   listSettledPurchaseRepairSignals,
   claimNextBrowserCommand,
   reportBrowserCommandResult,
@@ -130,6 +134,7 @@ import {
   fenceDispatchOnDb,
   runServicesFor,
 } from "./agent-services";
+import { repairSignalKey } from "./repair-signal";
 import { reconcileSettledRun } from "./run-review";
 
 // Integration files share a worker's module graph, and the pricing client
@@ -305,6 +310,119 @@ describe("non-agent host service authority", () => {
     await verifyCoverOnce(ctx.db, unavailable, classify);
     await verifyCoverOnce(ctx.db, unavailable, classify);
     expect(classify).toHaveBeenCalledTimes(7);
+  });
+
+  it("only wakes Pi when the member URL fits the current browser scope", async () => {
+    const { party, owned, env } = await services();
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic cup",
+    });
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    const origins = Array.from(
+      { length: 12 },
+      (_, i) => "shop" + i + ".example.com",
+    );
+    const input: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "product",
+      mode: "investigate",
+      productId: target.id,
+      productShortcode: target.shortcode,
+      productName: target.name,
+      vendorId: null,
+      initialUrl: null,
+      allowedOrigins: origins,
+    };
+    await db
+      .update(run)
+      .set({ purpose: "purchase_repair", dispatchEventId: generation, input })
+      .where(eq(run.id, owned.id));
+    const interventionId = "missing";
+    const wake = vi.fn(() => Response.json({ ok: true }));
+    setCfEnv({
+      ...env,
+      PURCHASE_IMPORT_RUN: fromPartial<Env["PURCHASE_IMPORT_RUN"]>({
+        getByName: () =>
+          fromPartial({
+            fetch: async (request: Request) =>
+              request.method === "GET"
+                ? Response.json({
+                    pendingIntervention: {
+                      interventionId,
+                      taskId: "1",
+                      kind: "missing_url",
+                    },
+                  })
+                : wake(),
+          }),
+      }),
+    });
+    const resume = (url: string) =>
+      respondBrowserIntervention(
+        ctx.db,
+        ctx.actor,
+        party,
+        owned.shortcode,
+        "1",
+        { interventionId, action: "continue", url },
+      );
+    const stored = async () =>
+      (
+        await db
+          .select({ input: run.input })
+          .from(run)
+          .where(eq(run.id, owned.id))
+      )[0]?.input;
+    await expect(resume("https://another.example.com/item")).rejects.toThrow(
+      /origin limit/i,
+    );
+    expect(await stored()).toEqual(input);
+    expect(wake).not.toHaveBeenCalled();
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic store",
+      website: "https://shop1.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const dated: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: "investigate",
+      vendorAccountId: account.id,
+      vendorAccountShortcode: account.shortcode,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      initialUrl: null,
+      allowedOrigins: origins,
+      reconciliation: {
+        mode: "refresh_all",
+        from: "2026-09-01",
+        to: "2026-09-30",
+      },
+    };
+    await db.update(run).set({ input: dated }).where(eq(run.id, owned.id));
+    await expect(resume("https://shop1.example.com/arbitrary")).rejects.toThrow(
+      /order selection/,
+    );
+    expect(await stored()).toEqual(dated);
+    expect(wake).not.toHaveBeenCalled();
+    await db.update(run).set({ input }).where(eq(run.id, owned.id));
+    const url = "https://detail.shop1.example.com/item";
+    await expect(resume(url)).resolves.toEqual({ delivered: true });
+    expect(await stored()).toEqual({ ...input, initialUrl: url });
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(
+      await enqueueBrowserCommand(ctx.db, owned.id, {
+        commandId: crypto.randomUUID(),
+        generation,
+        piTaskId: "1",
+        kind: "read",
+        url,
+      }),
+    ).toMatchObject({ status: "queued" });
   });
 
   it("admits only current private repair context through the Run MCP transport", async () => {
@@ -670,7 +788,7 @@ describe("non-agent host service authority", () => {
       enqueueBrowserCommand(ctx.db, owned.id, {
         commandId: crypto.randomUUID(),
         generation,
-        piTaskId: crypto.randomUUID(),
+        piTaskId: "10",
         kind,
         url: page,
       });
@@ -852,7 +970,7 @@ describe("non-agent host service authority", () => {
     const joining = {
       commandId: crypto.randomUUID(),
       generation,
-      piTaskId: crypto.randomUUID(),
+      piTaskId: "11",
       kind: "read" as const,
       url,
     };
@@ -918,14 +1036,15 @@ describe("non-agent host service authority", () => {
       status: "already_completed",
       commandId: joined.commandId,
     });
-    expect(
-      await listSettledPurchaseRepairSignals(ctx.db, owned.id),
-    ).toContainEqual(
-      expect.objectContaining({
-        taskId: joining.piTaskId,
-        key: joined.commandId,
-      }),
+    const pending = new Map(
+      (await listSettledPurchaseRepairSignals(ctx.db, owned.id))
+        .filter((sig) => sig.key === joined.commandId)
+        .map((sig) => [
+          repairSignalKey(sig.signalKind, sig.key, sig.taskId),
+          sig.taskId,
+        ]),
     );
+    expect([...pending.values()].sort()).toEqual(["10", "11"]);
     expect(await read("reread")).toMatchObject({
       status: "queued",
       commandId: expect.not.stringMatching(String(joined.commandId)),

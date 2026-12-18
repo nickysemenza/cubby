@@ -19,6 +19,7 @@ import { invalidateOperationTags } from "~/integrations/tanstack-query/operation
 import { formatDuration } from "~/lib/format-duration";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -701,27 +702,80 @@ function RunHeaderSummary({
   );
 }
 
+type InterventionDraft = { url: string; note: string };
 function InterventionBanner({
+  draft,
+  onDraftChange,
   intervention,
-  interventionUrl,
-  interventionNote,
+  runId,
   chromeConnected,
   submitting,
-  onUrlChange,
-  onNoteChange,
+  setSubmitting,
   onOpenInChrome,
-  onAction,
+  onRefresh,
 }: {
+  draft: InterventionDraft;
+  onDraftChange: (draft: InterventionDraft | null) => void;
   intervention: NonNullable<BrowserLiveState["pendingIntervention"]>;
-  interventionUrl: string;
-  interventionNote: string;
+  runId: RunDetail["publicId"];
   chromeConnected: boolean;
   submitting: boolean;
-  onUrlChange: (v: string) => void;
-  onNoteChange: (v: string) => void;
+  setSubmitting: (busy: boolean) => void;
   onOpenInChrome: (url: string) => void;
-  onAction: (action: "continue" | "cancel") => void;
+  onRefresh?: () => void;
 }) {
+  const { url: interventionUrl, note: interventionNote } = draft;
+  const handleIntervention = async (action: "continue" | "cancel") => {
+    setSubmitting(true);
+    try {
+      const response = await fetch(
+        `/api/import/runs/${encodeURIComponent(runId)}/browser-decision`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            kind: "intervention",
+            taskId: intervention.taskId,
+            payload: {
+              interventionId: intervention.interventionId,
+              action,
+              ...(action === "continue" &&
+              intervention.kind === "missing_url" &&
+              interventionUrl.trim()
+                ? { url: interventionUrl.trim() }
+                : {}),
+              ...(interventionNote.trim()
+                ? { note: interventionNote.trim() }
+                : {}),
+            },
+          }),
+        },
+      );
+      if (!response.ok) {
+        const err = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        toast.error(err?.error ?? "Could not submit response.");
+        return;
+      }
+      onDraftChange(null);
+      toast.success(
+        action === "continue"
+          ? "Resuming investigation…"
+          : "Cancelled wait — continuing.",
+      );
+      onRefresh?.();
+    } catch (error) {
+      showErrorToast(
+        error,
+        "Could not confirm delivery. Check the Run before trying again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="border-b border-warning/30 bg-warning-surface px-3 py-2.5">
       <Stack gap="xs">
@@ -738,7 +792,7 @@ function InterventionBanner({
               type="url"
               placeholder="https://store.example.com/orders/..."
               value={interventionUrl}
-              onChange={(e) => onUrlChange(e.target.value)}
+              onChange={(e) => onDraftChange({ ...draft, url: e.target.value })}
               className="h-8 max-w-sm text-xs"
             />
           ) : null}
@@ -746,7 +800,7 @@ function InterventionBanner({
             type="text"
             placeholder="Optional note…"
             value={interventionNote}
-            onChange={(e) => onNoteChange(e.target.value)}
+            onChange={(e) => onDraftChange({ ...draft, note: e.target.value })}
             className="h-8 max-w-xs text-xs"
           />
         </Row>
@@ -765,7 +819,7 @@ function InterventionBanner({
             type="button"
             size="sm"
             disabled={submitting}
-            onClick={() => onAction("continue")}
+            onClick={() => void handleIntervention("continue")}
           >
             {submitting ? <Spinner className="mr-1" /> : null}
             Continue
@@ -775,7 +829,7 @@ function InterventionBanner({
             size="sm"
             variant="ghost"
             disabled={submitting}
-            onClick={() => onAction("cancel")}
+            onClick={() => void handleIntervention("cancel")}
           >
             Skip wait
           </Button>
@@ -957,8 +1011,6 @@ export function BrowserRepairRunView({
 }) {
   const queryClient = useQueryClient();
   const { status: chromeStatus } = useChromeBridgeStatus();
-  const [interventionUrl, setInterventionUrl] = useState("");
-  const [interventionNote, setInterventionNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [undoingKey, setUndoingKey] = useState<string | null>(null);
   const [importingFindingId, setImportingFindingId] = useState<string | null>(
@@ -973,6 +1025,17 @@ export function BrowserRepairRunView({
 
   const proposal = browserState?.latestProposal ?? null;
   const intervention = browserState?.pendingIntervention ?? null;
+  // A transient status read can omit a pending question. Keep one draft
+  // in the Run view and only restore it for the same task and question.
+  const [reply, setReply] = useState<{
+    key: string;
+    draft: InterventionDraft;
+  } | null>(null);
+  const replyKey = JSON.stringify([
+    run.publicId,
+    intervention?.taskId,
+    intervention?.interventionId,
+  ]);
   const stage = browserState?.stage;
 
   const pendingReviewActionIds =
@@ -1042,52 +1105,6 @@ export function BrowserRepairRunView({
       }
     } finally {
       setImportingFindingId(null);
-    }
-  };
-
-  const handleIntervention = async (action: "continue" | "cancel") => {
-    if (!intervention) return;
-    setSubmitting(true);
-    try {
-      const response = await fetch(
-        `/api/import/runs/${encodeURIComponent(run.publicId)}/browser-decision`,
-        {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            kind: "intervention",
-            taskId: intervention.taskId,
-            payload: {
-              interventionId: intervention.interventionId,
-              action,
-              ...(interventionUrl.trim()
-                ? { url: interventionUrl.trim() }
-                : {}),
-              ...(interventionNote.trim()
-                ? { note: interventionNote.trim() }
-                : {}),
-            },
-          }),
-        },
-      );
-      if (!response.ok) {
-        const err = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        toast.error(err?.error ?? "Could not submit response.");
-        return;
-      }
-      setInterventionUrl("");
-      setInterventionNote("");
-      toast.success(
-        action === "continue"
-          ? "Resuming investigation…"
-          : "Cancelled wait — continuing.",
-      );
-      onRefresh?.();
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -1235,15 +1252,23 @@ export function BrowserRepairRunView({
 
         {intervention ? (
           <InterventionBanner
+            key={replyKey}
+            draft={
+              reply?.key === replyKey ? reply.draft : { url: "", note: "" }
+            }
+            onDraftChange={(draft) => {
+              if (draft) setReply({ key: replyKey, draft });
+              // Only clear the submitted revision. The next question can
+              // arrive before the previous response reaches the browser.
+              else setReply((current) => (current === reply ? null : current));
+            }}
             intervention={intervention}
-            interventionUrl={interventionUrl}
-            interventionNote={interventionNote}
+            runId={run.publicId}
             chromeConnected={Boolean(chromeStatus?.connected)}
             submitting={submitting}
-            onUrlChange={setInterventionUrl}
-            onNoteChange={setInterventionNote}
+            setSubmitting={setSubmitting}
             onOpenInChrome={(url) => void handleOpenInChrome(url)}
-            onAction={(act) => void handleIntervention(act)}
+            onRefresh={onRefresh}
           />
         ) : null}
 

@@ -310,3 +310,81 @@ test("overlapping requests send one page seed and recheck a changed scope", asyn
     await harness.cleanup();
   }
 });
+
+test("panel never sends a rejected member URL when skipping a wait", async () => {
+  const harness = await launch("consented");
+  try {
+    harness.mock.contexts.set(ORDER_URL, { purchase });
+    const popup = await connect(harness);
+    const panel = await harness.context.newPage();
+    await panel.goto(
+      `chrome-extension://${harness.extensionId}/options.html?surface=sidepanel`,
+    );
+    const order = await visit(harness, ORDER_URL);
+    await popupFor(popup, order);
+    await popup.getByRole("button", { name: "Repair with Pi" }).click();
+    await expect.poll(() => harness.mock.runStatuses.size).toBe(1);
+    const [status] = harness.mock.runStatuses.values();
+    if (!status) throw Error("Missing synthetic investigation");
+    status.pendingIntervention = {
+      interventionId: "first",
+      taskId: "1",
+      kind: "missing_url",
+      prompt: "Which page?",
+      openUrl: null,
+    };
+    const box = panel.locator(".run-intervention-box");
+    const input = box.getByPlaceholder("Paste order URL (optional)");
+    await input.fill(ORDER_URL);
+    const note = box.getByPlaceholder("Note for Pi (optional)");
+    await note.fill("Original browser");
+    // A fast status poll can rebuild the form before the next assertion.
+    // Wait for the panel to render each account, even if the form stays visible.
+    const original = {
+      id: harness.mock.config.grant.id,
+      name: harness.mock.config.member.name,
+    };
+    const switchGrant = async (next: typeof original) => {
+      if (!next.name) throw Error("Missing synthetic member name");
+      harness.mock.setConfig((config) => {
+        config.grant.id = next.id;
+        config.member.name = next.name;
+      });
+      await harness.worker.evaluate(async (config) => {
+        const cached = (await chrome.storage.local.get("config")).config;
+        if (!cached || typeof cached !== "object")
+          throw Error("Missing cached config");
+        await chrome.storage.local.set({ config: { ...cached, config } });
+      }, harness.mock.config);
+      await expect(panel.locator("#account")).toContainText(next.name);
+    };
+    await switchGrant({ id: crypto.randomUUID(), name: "Another member" });
+    await switchGrant(original);
+    await expect(input).toHaveValue("");
+    await expect(note).toHaveValue("");
+    await input.fill("http://shop.example.com");
+    await box.getByRole("button", { name: "Continue" }).click();
+    await expect(
+      panel.getByText("Enter a valid HTTPS page URL or clear the field."),
+    ).toBeVisible();
+    await input.fill(ORDER_URL);
+    await box.getByRole("button", { name: "Continue" }).click();
+    await expect(panel.getByText("Outside selection.")).toBeVisible();
+    await expect(input).toHaveValue(ORDER_URL);
+    await box.getByRole("button", { name: "Skip wait" }).click();
+    const calls = () =>
+      harness.mock.callsTo("runs/" + status.runShortcode + "/intervention");
+    await expect.poll(() => calls().length).toBe(2);
+    expect(calls().map((c) => c.body)).toEqual([
+      {
+        interventionId: "first",
+        taskId: "1",
+        action: "continue",
+        url: ORDER_URL,
+      },
+      { interventionId: "first", taskId: "1", action: "cancel" },
+    ]);
+  } finally {
+    await harness.cleanup();
+  }
+});

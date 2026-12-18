@@ -243,7 +243,7 @@ export async function accountHistoryPage(
 // Apply the same decision on enqueue, lease and report. Stored URLs and
 // links were normalized before publication. Query the exact evidence without
 // transferring earlier page text, tables or images to the Worker.
-async function commandStillAllowed(
+export async function commandStillAllowed(
   db: Database,
   target: BrowserTarget,
   command: Pick<
@@ -477,7 +477,7 @@ export async function hasConnectedBrowserGrant(
 
 // Run inputs describe the requested target. They cannot carry ownership
 // forward after an account transfer, record retirement or purchaser change.
-function currentRepairTarget() {
+export function currentRepairTarget() {
   const input = outer(runTable.input);
   const ledgerPartyId = outer(runTable.ledgerPartyId);
   return sql<boolean>`CASE ${input}->>'targetKind'

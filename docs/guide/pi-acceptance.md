@@ -49,11 +49,11 @@ Each row needs an independent live receipt for the relevant released path. **Loc
 | J1  | Start with any one of mail, Shop, a bank charge, Capture, Work or MCP. Deliver duplicate and out-of-order originals with independently verified senders. | Open · same final order, all line items, exact variants, vendor and account, original receipts, linked mail and conserved postings across permutations    |
 | J2  | Split delivery, reused tracking, missing parcel contents, return, cancelled order and later refund                                                       | Open · per-parcel quantities, carrier milestones through delivery, no resurrection, no mistaken allocation, reversal and drift scan                       |
 | J3  | Familiar and unseen authenticated histories, multi-page lists, document, image and changed layout                                                        | Open · generic read-only navigation without site wiring, no false terminal miss, account mismatch refusal and challenge recovery                          |
-| J4  | Multiple devices, takeover, revoked grant, offline wake, interrupted script, lost acknowledgement and stale answer                                       | Open · correct claimant, bounded concurrency, durable resume, no cross-member evidence or repeated effects                                                |
+| J4  | Multiple devices, takeover, revoked grant, offline wake, interrupted script, lost acknowledgement and stale answer                                       | Open · [URL checks](#member-url-checks) local. Verify claimant, concurrency, durable resume, member isolation and no repeat effects                       |
 | J5  | Mail, photo, private browser, Member Pi, direct member portal and scheduled work                                                                         | Local · bounded read test below. Still prove shared scoped MCP discovery, typed actions, nested traces and real dispatch on each surface                  |
 | J6  | Every applicable incomplete entity and missing expected event appears in Work                                                                            | Open · all pages, counts, priorities, owners, silent sources, no private signals through filters, no duplicate questions                                  |
 | J7  | Found, explicitly absent, exempt, unresolved, waiting and conflicting evidence                                                                           | Open · a failed search never closes a gap. Record evidence, scope and expiry. Reopen on contradiction.                                                    |
-| J8  | Reconcile now from Vendor, Vendor Account, Purchase, Work, Capture and MCP                                                                               | Open · additive Fill gaps, explicit Refresh all, inclusive date bounds, join/retry, progress, grouped exceptions, preserved edits                         |
+| J8  | Reconcile now from Vendor, Vendor Account, Purchase, Work, Capture and MCP                                                                               | Open · [date fence](#member-url-checks) local. Verify both modes, inclusive dates, join/retry, progress, grouped exceptions and saved edits               |
 | J9  | Exact financial link, ambiguous pair, later member edit and dependent undo                                                                               | Open · quiet reversible change, one decision for conflicts, safe stale refusal, frozen panel conservation and fair catch-up                               |
 | J10 | Manufacturer and retailer labels in Chrome and Safari, signed browser evidence and photo fallback                                                        | Open · exact product, package, serving mass, ingredients and nutrients, preserved decisions, meal impact, one question per ingredient, recent meals first |
 | J11 | Barcode with browser closed, manual discovery, handback and late result                                                                                  | Open · cited variant, trusted continuation, rejected stale response, known cost and no private data in public research                                    |
@@ -657,3 +657,25 @@ This single run leaves live accuracy and latency unmeasured.
 ```sh
 CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres src/domains/purchase-import/server/operations/agent-services.integration.test.ts -t "Pi resolves only merchandise" --silent=false
 ```
+
+### Member URL checks
+
+J4 and J8 · A synthetic Run with 12 approved hosts accepted a thirteenth URL
+and woke Pi even though the browser could never open it. The PostgreSQL
+test now checks that a refused host leaves the Run unchanged and sends no
+signal. A subdomain of an approved host still queues a read. A dated account
+Run refuses an arbitrary page even on an approved host.
+
+In the web view and a disposable Chrome profile, submitting a refused URL
+then choosing **Skip wait** sent the URL twice before the fix. Both clients
+now omit it from the second request. Live member handoff remains open.
+
+A synthetic account with either date bound reached a request for a new URL
+that could not authorize a read. Pi now reports the missing source or reuses
+a verified page. The web draft survives a missing poll response. Switching
+Chrome grants and switching back clears the previous draft.
+
+J8 · Two Pi tasks joined one browser visit. The old pending signal key
+retained only one recipient. The PostgreSQL regression checks that replay
+keeps both task addresses for that visit. Live delivery to both tasks
+after a coordinator restart remains unverified.

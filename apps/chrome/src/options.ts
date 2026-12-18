@@ -763,6 +763,9 @@ async function pollActiveRunOnce() {
 
 function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   lastSearchConnectionKey = currentConnKey;
+  interventionDraft = { id: "", url: "", note: "" };
+  lastRenderedRunSig = "";
+  runActionMessage = null;
   clearSearch();
   ++projectSaveSearchSeq;
   ++projectSaveSubmitSeq;
@@ -1736,24 +1739,26 @@ function buildRunInterventionBox(
   runShortcode: string,
   iv: RunIntervention,
 ): HTMLElement {
+  const grantId = activeSearchGrantId;
+  const draft = interventionDraft;
   const ivBox = element("div", { className: "run-intervention-box" });
   const ivInputs = element("div", { className: "run-intervention-inputs" });
   if (iv.kind === "missing_url") {
     const urlInput = element("input");
     urlInput.type = "text";
     urlInput.placeholder = "Paste order URL (optional)";
-    urlInput.value = interventionDraft.url;
+    urlInput.value = draft.url;
     urlInput.addEventListener("input", () => {
-      interventionDraft.url = urlInput.value;
+      draft.url = urlInput.value;
     });
     ivInputs.append(urlInput);
   }
   const noteInput = element("input");
   noteInput.type = "text";
   noteInput.placeholder = "Note for Pi (optional)";
-  noteInput.value = interventionDraft.note;
+  noteInput.value = draft.note;
   noteInput.addEventListener("input", () => {
-    interventionDraft.note = noteInput.value;
+    draft.note = noteInput.value;
   });
   ivInputs.append(noteInput);
   ivBox.append(ivInputs);
@@ -1772,46 +1777,75 @@ function buildRunInterventionBox(
     ivBtns.append(openSiteBtn);
   }
   const sendIv = (action: "continue" | "cancel") => {
-    if (!iv.interventionId || !iv.taskId || runActionBusy) return;
+    if (
+      !iv.interventionId ||
+      !iv.taskId ||
+      runActionBusy ||
+      !grantId ||
+      grantId !== activeSearchGrantId ||
+      draft !== interventionDraft
+    )
+      return;
+    const submittedUrl =
+      action === "continue" && iv.kind === "missing_url"
+        ? draft.url.trim()
+        : "";
+    const submittedNote = draft.note.trim();
+    if (submittedUrl && !isHttpsUrl(submittedUrl)) {
+      runActionMessage = {
+        runShortcode,
+        text: "Enter a valid HTTPS page URL or clear the field.",
+        problem: true,
+      };
+      void render();
+      return;
+    }
     runActionBusy = true;
     runActionMessage = {
       runShortcode,
-      text: action === "continue" ? "Resuming…" : "Cancelling…",
+      text: action === "continue" ? "Resuming…" : "Skipping wait…",
       problem: false,
     };
     void render();
-    const submittedUrl = interventionDraft.url.trim();
-    const submittedNote = interventionDraft.note.trim();
     void sendToWorker<
       | { ok: true; result: RunInterventionResponse }
       | { ok: false; message: string }
     >({
       type: "run-intervention",
       runShortcode,
-      ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
+      expectedGrantId: grantId,
       intervention: {
         interventionId: iv.interventionId,
         taskId: iv.taskId,
         action,
-        ...(submittedUrl && isHttpsUrl(submittedUrl)
-          ? { url: submittedUrl }
-          : {}),
+        ...(submittedUrl ? { url: submittedUrl } : {}),
         ...(submittedNote ? { note: submittedNote } : {}),
       },
     })
       .catch(() => null)
       .then((res) => {
         runActionBusy = false;
-        runActionMessage = res?.ok
+        if (draft !== interventionDraft || grantId !== activeSearchGrantId) {
+          void render();
+          return;
+        }
+        const accepted =
+          res?.ok && res.result.accepted && res.result.action === action;
+        runActionMessage = accepted
           ? {
               runShortcode,
               text:
-                action === "continue" ? "Resumed investigation." : "Cancelled.",
+                action === "continue"
+                  ? "Resumed investigation."
+                  : "Skipped wait.",
               problem: false,
             }
           : {
               runShortcode,
-              text: res?.message ?? "Could not send response.",
+              text:
+                res && !res.ok
+                  ? res.message
+                  : "Could not confirm the response.",
               problem: true,
             };
         void pollActiveRunOnce();
@@ -1824,7 +1858,7 @@ function buildRunInterventionBox(
   contBtn.addEventListener("click", () => sendIv("continue"));
   const cancelBtn = element("button", {
     className: "secondary",
-    text: "Cancel",
+    text: "Skip wait",
   });
   cancelBtn.type = "button";
   cancelBtn.disabled = runActionBusy;
@@ -2389,6 +2423,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   }));
 
   const sig = JSON.stringify({
+    grantId: activeSearchGrantId,
     code: run.runShortcode,
     runsSummary,
     status,
@@ -2431,8 +2466,14 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
 
   const iv = status?.pendingIntervention ?? null;
   if (iv && status?.status === "running") {
-    if (interventionDraft.id !== (iv.interventionId ?? "")) {
-      interventionDraft = { id: iv.interventionId ?? "", url: "", note: "" };
+    const id = JSON.stringify([
+      activeSearchGrantId,
+      run.runShortcode,
+      iv.taskId,
+      iv.interventionId,
+    ]);
+    if (interventionDraft.id !== id) {
+      interventionDraft = { id, url: "", note: "" };
     }
     if (isSidePanel) card.append(buildRunInterventionBox(run.runShortcode, iv));
   }

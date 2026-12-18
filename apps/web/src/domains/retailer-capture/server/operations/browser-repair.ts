@@ -216,6 +216,8 @@ import {
   accountHistoryPage,
   accountSiteColumns,
   parseVerifiedBrowserUrl,
+  commandStillAllowed,
+  currentRepairTarget,
   isOriginAllowedForRun,
   isForbiddenBrowserHost,
   browserWaiters,
@@ -4290,7 +4292,16 @@ export async function respondBrowserIntervention(
           generation: runTable.dispatchEventId,
         })
         .from(runTable)
-        .where(eq(runTable.id, scope.public.runId))
+        .where(
+          and(
+            eq(runTable.id, scope.public.runId),
+            eq(runTable.actorUserId, actor.userId),
+            eq(runTable.ledgerPartyId, party.id),
+            isNull(runTable.deletedAt),
+            isNull(runTable.retiredAt),
+            currentRepairTarget(),
+          ),
+        )
         .for("no key update")
         .limit(1);
       if (
@@ -4304,18 +4315,55 @@ export async function respondBrowserIntervention(
         );
       }
       const parsed = purchaseRepairRunInput.safeParse(locked.input);
-      if (!parsed.success) return;
-      const nextOrigins = parsed.data.allowedOrigins.includes(host)
-        ? parsed.data.allowedOrigins
-        : [...parsed.data.allowedOrigins, host].slice(0, 12);
+      if (
+        !parsed.success ||
+        !locked.generation ||
+        parsed.data.kind !== "purchase_repair"
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This Run no longer has an active browser scope.",
+        );
+      // An existing parent domain already covers its subdomains. Never
+      // silently truncate a member-provided host or evict a prior approval.
+      const origins = parsed.data.allowedOrigins;
+      const next = purchaseRepairRunInput.safeParse({
+        ...parsed.data,
+        initialUrl: nextUrlString,
+        allowedOrigins: isOriginAllowedForRun(host, origins, settings)
+          ? origins
+          : [...origins, host],
+      });
+      if (!next.success)
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "This URL exceeds the Run’s URL or origin limit. Use a shorter URL on an approved site or start a separate Run.",
+        );
+      // Dated account Runs and saved order bindings can exclude a page
+      // even on an allowed host. Check the same read Pi will enqueue.
+      if (
+        !(await commandStillAllowed(
+          databaseForTransaction(tx),
+          {
+            input: next.data,
+            member: { userId: actor.userId, ledgerPartyId: party.id },
+          },
+          {
+            runId: scope.public.runId,
+            generation: locked.generation,
+            kind: "read",
+            url: nextUrlString,
+          },
+        ))
+      )
+        throw createAppError(
+          "RUN_CONTROL_REFUSED",
+          "Cubby can’t verify this page for the current order selection. Use a saved link or skip this wait.",
+        );
       await tx
         .update(runTable)
         .set({
-          input: {
-            ...parsed.data,
-            initialUrl: nextUrlString,
-            allowedOrigins: nextOrigins,
-          },
+          input: next.data,
           updatedAt: new Date(),
         })
         .where(eq(runTable.id, scope.public.runId));
