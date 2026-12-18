@@ -114,9 +114,6 @@ export function importHorizonIndex(
   if (!importedThrough || data.buckets.length === 0) return null;
   const index = data.buckets.findIndex((b) => b.end > importedThrough);
   if (index < 0) return null;
-  // A horizon before the first bucket would hatch the whole chart: the window
-  // simply predates nothing imported, so say nothing rather than guess.
-  if (index === 0 && data.buckets[0]!.start > importedThrough) return null;
   return index;
 }
 
@@ -155,15 +152,13 @@ function chartMarks(opts: {
     });
   }
   const horizon = importHorizonIndex(opts.data, opts.importHorizonDate);
-  const lastKey = opts.labels.at(-1);
   const boundaryKey = horizon === null ? undefined : opts.labels[horizon];
-  if (opts.importHorizonDate && boundaryKey && lastKey) {
+  if (opts.importHorizonDate && boundaryKey) {
     out.push({
       ...common,
       id: HORIZON_SERIES_ID,
       ...importHorizonMarkArea({
         boundaryKey,
-        lastKey,
         label: `Imported ${shortPlainDate(opts.importHorizonDate)}`,
         tokens: opts.tokens,
       }),

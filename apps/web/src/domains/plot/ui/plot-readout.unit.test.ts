@@ -114,6 +114,7 @@ describe("plot readout", () => {
 
 describe("plot options", () => {
   it("hatches past the first bucket that is not fully imported", () => {
+    expect(importHorizonIndex(data([]), "2029-12-01")).toBe(0);
     expect(importHorizonIndex(data([]), "2030-02-10")).toBe(1);
     expect(importHorizonIndex(data([]), "2030-03-31")).toBeNull();
     expect(importHorizonIndex(data([]), null)).toBeNull();

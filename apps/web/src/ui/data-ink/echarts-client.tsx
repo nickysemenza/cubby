@@ -208,7 +208,6 @@ export default function EChartClient({
   const syncRef = useRef<BucketSync | null>(null);
   syncRef.current ??= new BucketSync();
   const sync = syncRef.current;
-  const optionPendingRef = useRef(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -314,11 +313,12 @@ export default function EChartClient({
             },
           }
         : next,
-      { notMerge: true, lazyUpdate: true },
+      // A lazy replacement leaves the previous marks mounted while their data
+      // is gone. Opening an inspector then throws on the outgoing mouseout.
+      { notMerge: true },
     );
     // A fresh option drops the previous tip; the sync effect re-applies it.
     sync.reset();
-    optionPendingRef.current = true;
     if (brushSelect) chart.dispatchAction(BRUSH_CURSOR);
     // If the container just became visible after initial mount (e.g. tab switch),
     // ensure dimensions match before painting.
@@ -352,28 +352,11 @@ export default function EChartClient({
     return () => transition.cancel();
   }, [option, brushSelect, renderer, sync, tokens, cursorLocked]);
 
-  // Follow the React-owned cursor. Declared after the option effect so a new
-  // option is applied before the tip is restored on it; a lazily applied
-  // option is laid out on the next frame, so the dispatch waits for it.
+  // A changed option resets the axis pointer, so restore it after setOption.
   useEffect(() => {
     if (activeBucketIndex === undefined) return;
     const chart = instanceRef.current;
-    if (!chart || chart.isDisposed()) return;
-    const next = normalizeBucket(activeBucketIndex);
-    const apply = () => sync.apply(chart, next);
-    if (
-      !optionPendingRef.current ||
-      typeof requestAnimationFrame === "undefined"
-    ) {
-      optionPendingRef.current = false;
-      apply();
-      return;
-    }
-    const frame = requestAnimationFrame(() => {
-      optionPendingRef.current = false;
-      apply();
-    });
-    return () => cancelAnimationFrame(frame);
+    if (chart) sync.apply(chart, normalizeBucket(activeBucketIndex));
   }, [
     activeBucketIndex,
     option,

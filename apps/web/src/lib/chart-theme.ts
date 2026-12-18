@@ -594,12 +594,10 @@ function horizonFill(tokens: ChartTokens) {
  */
 export function importHorizonMarkArea({
   boundaryKey,
-  lastKey,
   label,
   tokens,
 }: {
   boundaryKey: string;
-  lastKey: string;
   label: string;
   tokens: ChartTokens;
 }) {
@@ -613,7 +611,8 @@ export function importHorizonMarkArea({
         opacity: 0.35,
       },
       emphasis: { disabled: true },
-      data: [[{ xAxis: boundaryKey }, { xAxis: lastKey }]],
+      // Extend to the plot edge even if only the final bucket is stale.
+      data: [[{ xAxis: boundaryKey }, { xAxis: Infinity }]],
     },
     markLine: {
       silent: true,

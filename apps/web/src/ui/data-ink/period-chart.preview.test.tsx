@@ -139,7 +139,7 @@ it("paints alternating hatch and paper inside the stale import horizon", async (
           xAxis: {
             show: false,
             type: "category",
-            boundaryGap: false,
+            boundaryGap: true,
             data: ["A", "B", "C"],
           },
           yAxis: { show: false, type: "value", min: 0, max: 2 },
@@ -149,8 +149,7 @@ it("paints alternating hatch and paper inside the stale import horizon", async (
               symbol: "none",
               data: [1, 1, null],
               ...importHorizonMarkArea({
-                boundaryKey: "B",
-                lastKey: "C",
+                boundaryKey: "C",
                 label: "Imported B",
                 tokens,
               }),
@@ -167,9 +166,9 @@ it("paints alternating hatch and paper inside the stale import horizon", async (
     if (!canvas || !context || !canvas.height)
       throw new Error("Missing canvas");
     const { data } = context.getImageData(
-      Math.floor(canvas.width * 0.67),
+      Math.floor(canvas.width * 0.87),
       Math.floor(canvas.height * 0.72),
-      Math.floor(canvas.width * 0.22),
+      Math.floor(canvas.width * 0.1),
       1,
     );
     const alpha = data.filter((_, i) => i % 4 === 3);

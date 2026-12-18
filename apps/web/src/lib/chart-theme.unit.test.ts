@@ -53,12 +53,11 @@ describe("Orchard precision helpers", () => {
   it("marks the unimported horizon and labels its boundary", () => {
     const horizon = importHorizonMarkArea({
       boundaryKey: "2026-12-15",
-      lastKey: "2026-12-31",
       label: "Imported Dec 15",
       tokens,
     });
     expect(horizon.markArea.data).toEqual([
-      [{ xAxis: "2026-12-15" }, { xAxis: "2026-12-31" }],
+      [{ xAxis: "2026-12-15" }, { xAxis: Infinity }],
     ]);
     expect(horizon.markArea.itemStyle.color).toBe(tokens.mutedForeground);
     expect(horizon.markLine.data).toEqual([{ xAxis: "2026-12-15" }]);
