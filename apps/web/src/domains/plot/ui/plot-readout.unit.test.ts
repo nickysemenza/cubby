@@ -1,8 +1,4 @@
-import type {
-  PlotBucket,
-  PlotQueryOutput,
-  PlotSeriesOut,
-} from "@cubby/schemas/plot";
+import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import { describe, expect, it } from "vite-plus/test";
 
 import { TEST_CHART_TOKENS } from "~/ui/data-ink/chart-tokens.fixtures";
@@ -15,57 +11,7 @@ import {
   type PlotMainOptionInput,
 } from "./plot-options";
 import { priorBucketValue, resolvePlotReadout } from "./plot-readout";
-
-function bucket(key: string, start: string, end: string, isPartial = false) {
-  return { key, label: key, start, end, isPartial } satisfies PlotBucket;
-}
-
-const BUCKETS = [
-  bucket("2030-01", "2030-01-01", "2030-01-31"),
-  bucket("2030-02", "2030-02-01", "2030-02-28"),
-  bucket("2030-03", "2030-03-01", "2030-03-31", true),
-];
-
-function series(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
-  return {
-    id: "s",
-    requestId: "r0",
-    metric: "expense.spending_net",
-    label: "Series",
-    unit: "currency_cents",
-    missingPolicy: "zero",
-    aggregation: "sum",
-    role: "named",
-    rank: 0,
-    additive: true,
-    countNoun: ["expense", "expenses"],
-    semanticTone: null,
-    breakdownKey: "a",
-    breakdownLabel: "A",
-    emoji: null,
-    values: [100, 200, 50],
-    compareValues: null,
-    total: 350,
-    compareTotal: null,
-    count: 3,
-    drill: null,
-    meta: undefined,
-    ...overrides,
-  };
-}
-
-function data(seriesList: PlotSeriesOut[]): PlotQueryOutput {
-  return {
-    dateFrom: "2030-01-01",
-    dateTo: "2030-03-15",
-    granularity: "month",
-    compare: "previous_period",
-    compareRange: null,
-    buckets: BUCKETS,
-    series: seriesList,
-    warnings: [],
-  };
-}
+import { data, series } from "./plot-readout.fixtures";
 
 function option(
   input: Partial<PlotMainOptionInput> & { plotted: PlotSeriesOut[] },
