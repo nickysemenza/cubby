@@ -56,11 +56,6 @@ export function SeriesCursorProvider({
   return createElement(SeriesCursorContext.Provider, { value }, children);
 }
 
-/** The nearest provider's axis and cursor, or null when standalone. */
-export function useSeriesCursorContext() {
-  return useContext(SeriesCursorContext);
-}
-
 /** Share one cursor across comparable series. Keys are observation dates or
  * bucket labels, never offsets into another row's (possibly sparse) data.
  *

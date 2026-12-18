@@ -11,8 +11,6 @@ import { useChartTokens } from "~/lib/chart-theme";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
-export type { HoverPoint, LivelinePoint, ReferenceLine } from "liveline";
-
 function LiveBox() {
   return <div style={{ width: "100%", height: "100%" }} />;
 }

@@ -16,8 +16,6 @@ import { ScrubRange } from "./scrub-range";
 import { SeriesCursorProvider, useSeriesCursor } from "./series-cursor";
 import type { ValuePolarity } from "./spark-bars";
 
-export type { SlopeItem } from "./comparison-options";
-
 export interface SlopeChartProps {
   items: readonly SlopeItem[];
   priorLabel: string;

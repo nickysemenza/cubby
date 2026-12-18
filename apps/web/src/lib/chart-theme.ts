@@ -329,7 +329,7 @@ export function resolvePlotSeriesStyle(
  * ECharts `decal` config mirroring `ChartSwatch`'s diagonal hatch and dot
  * patterns for projected, committed, or unreconciled data.
  */
-export function echartsDecal(
+function echartsDecal(
   pattern: SunroomPattern,
   strokeColor: string,
   tokens: ChartTokens,

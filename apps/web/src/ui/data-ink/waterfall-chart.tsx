@@ -19,8 +19,6 @@ import {
   useSeriesCursor,
 } from "./series-cursor";
 
-export type { WaterfallStep } from "./comparison-options";
-
 export interface WaterfallChartProps {
   steps: readonly WaterfallStep[];
   /** Eyebrow, such as "Cash flow bridge · Nov". */

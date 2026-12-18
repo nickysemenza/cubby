@@ -45,7 +45,7 @@ function hiddenValueAxis(extra?: Record<string, unknown>) {
 }
 
 /** Last index holding a finite value, or -1. */
-export function lastFiniteIndex(values: readonly (number | null)[]) {
+function lastFiniteIndex(values: readonly (number | null)[]) {
   for (let index = values.length - 1; index >= 0; index -= 1) {
     if (finite(values[index])) return index;
   }
