@@ -196,7 +196,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
         />
       </Stack>
 
-      <Panel padding="md">
+      <Panel>
         <Stack gap="sm">
           <h3 className="text-sm font-medium text-foreground">
             Overdue favorites
@@ -285,7 +285,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
 
       {unknownHistory.length > 0 || neverTried.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2">
-          <Panel padding="md">
+          <Panel>
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <h3 className="text-sm font-medium text-foreground">
@@ -334,7 +334,7 @@ export function ForgottenFavoritesView({ data }: { data: PlotRankingsOutput }) {
             </Stack>
           </Panel>
 
-          <Panel padding="md">
+          <Panel>
             <Stack gap="xs">
               <Row justify="between" align="center">
                 <h3 className="text-sm font-medium text-foreground">

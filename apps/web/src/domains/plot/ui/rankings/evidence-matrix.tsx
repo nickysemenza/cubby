@@ -116,7 +116,7 @@ export function HeadToHeadEvidenceMatrix({
   }
 
   return (
-    <Panel padding="md">
+    <Panel>
       <Stack gap="sm">
         <Row justify="between" align="center" className="flex-wrap gap-2">
           <div>

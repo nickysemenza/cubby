@@ -1472,7 +1472,11 @@ export function evaluatePlotFormula(
     ctx.bucketCount,
     warnings,
   );
-  const total = computeFormulaTotal(expr, primaryEval.allNodes);
+  // Preserve the provider's distinct count or pooled percentile on a direct reference.
+  const direct = resolvedSeriesByNode.get(rootIndex);
+  const total = direct
+    ? direct.total
+    : computeFormulaTotal(expr, primaryEval.allNodes);
 
   // 6. Evaluate comparison series if every referenced series has aligned compareValues.
   let compareValues: (number | null)[] | null = null;
@@ -1498,7 +1502,9 @@ export function evaluatePlotFormula(
       compareWarnings,
     );
     compareValues = compareEval.rootValues;
-    compareTotal = computeFormulaTotal(expr, compareEval.allNodes);
+    compareTotal = direct
+      ? (direct.compareTotal ?? null)
+      : computeFormulaTotal(expr, compareEval.allNodes);
   }
 
   const rootInfo = nodeInfos[rootIndex]!;
@@ -1531,8 +1537,8 @@ export function evaluatePlotFormula(
     topReason = describeBucketReason(topReasonCode, exclusions[0]!.count);
   }
 
-  const quality: PlotFormulaQuality[] = primaryEval.rootValues.map((v) =>
-    v === null ? "missing" : "observed",
+  const quality: PlotFormulaQuality[] = primaryEval.rootValues.map((v, index) =>
+    v === null ? "missing" : (direct?.meta?.quality?.[index] ?? "observed"),
   );
 
   return {

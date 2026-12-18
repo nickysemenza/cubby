@@ -296,7 +296,7 @@ export function FoodFavoritesView({ data }: { data: PlotRankingsOutput }) {
         </div>
       </ChartCard>
 
-      <Panel padding="md">
+      <Panel>
         <Stack gap="sm">
           <h3 className="text-sm font-medium text-foreground">
             Recipe breakdown

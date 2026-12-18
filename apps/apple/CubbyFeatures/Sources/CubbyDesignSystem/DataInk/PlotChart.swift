@@ -456,6 +456,7 @@ package enum PlotAxis {
             return abs(dollars) >= 1000
                 ? "$\(ValueFormat.count(dollars / 1000, maxFractionDigits: 1))k"
                 : ValueFormat.currency(dollars)
+        case .days: return "\(ValueFormat.count(value, maxFractionDigits: 1))d"
         case .hours: return "\(ValueFormat.count(value, maxFractionDigits: 1))h"
         case .minutes: return "\(ValueFormat.count(value))m"
         case .percent: return "\(ValueFormat.count(value))%"

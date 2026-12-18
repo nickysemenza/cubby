@@ -83,7 +83,9 @@ export function RankingReport({
           compact
           label="Ranking report"
           value={activeReport.id}
-          onValueChange={onChangeReport}
+          onValueChange={(value) => {
+            if (value) onChangeReport(value);
+          }}
           options={RANKING_REPORTS.map((entry) => ({
             value: entry.id,
             label: entry.title,

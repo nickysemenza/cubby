@@ -277,6 +277,7 @@ nonisolated package enum PlotAdapter {
                 : ValueFormat.currency(value)
         case .count: return ValueFormat.count(value.rounded())
         case .steps: return "\(ValueFormat.count(value.rounded())) steps"
+        case .days: return value == 1 ? "1 day" : "\(ValueFormat.count(value, maxFractionDigits: 1)) days"
         case .hours: return hoursMinutes(value)
         case .minutes: return abs(value) >= 60 ? hoursMinutes(value / 60) : "\(ValueFormat.count(value))m"
         case .kcal: return "\(ValueFormat.count(value.rounded())) kcal"

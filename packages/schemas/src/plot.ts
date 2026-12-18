@@ -1426,3 +1426,5 @@ export * from "./plot-outings";
 export * from "./plot-expense-rows";
 
 export * from "./plot-rankings";
+
+export type PlotAggregation = z.infer<typeof plotAggregationSchema>;

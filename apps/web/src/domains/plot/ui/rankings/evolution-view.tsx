@@ -104,7 +104,7 @@ export function RankingEvolutionView({ data }: { data: PlotRankingsOutput }) {
       />
 
       {evolution.movers.length > 0 ? (
-        <Panel padding="md">
+        <Panel>
           <Stack gap="sm">
             <Row justify="between" align="center" className="flex-wrap gap-2">
               <h3 className="text-sm font-medium text-foreground">
@@ -188,7 +188,7 @@ export function RankingEvolutionView({ data }: { data: PlotRankingsOutput }) {
       ) : null}
 
       {evolution.sessions.length > 0 ? (
-        <Panel padding="md">
+        <Panel>
           <Stack gap="sm">
             <h3 className="text-sm font-medium text-foreground">
               Session activity and eligible pool
@@ -264,7 +264,7 @@ export function RankingEvolutionView({ data }: { data: PlotRankingsOutput }) {
       />
 
       {evolution.tracks.length > 0 ? (
-        <Panel padding="md">
+        <Panel>
           <Stack gap="sm">
             <h3 className="text-sm font-medium text-foreground">
               Tracked standings
