@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { readRunHealthRows } from "~/domains/run/server/repo/run-health";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { runStep } from "~/server/db/schema";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -131,6 +132,43 @@ describe("batched plot reads", () => {
       total: 0,
       min: 0,
     });
+  });
+
+  it("uses a fixed SQL budget for five and fifty distinct visible vendors", async () => {
+    const ids: string[] = [];
+    for (let index = 0; index < 50; index++) {
+      const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Sample supplier " + index,
+      });
+      ids.push(vendor.shortcode);
+    }
+    const actor = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    for (const metric of [
+      "expense.spending_net",
+      "purchase.count",
+      "email.count",
+    ] as const) {
+      const measure = (size: number) =>
+        withDatabaseOperationMetrics(async (metrics) => {
+          const result = await executePlotSparklines(actor, {
+            ...dates,
+            metric,
+            dimension: "vendor",
+            ids: ids.slice(0, size),
+          });
+          expect(Object.keys(result.seriesById)).toHaveLength(size);
+          return metrics.queryCount;
+        });
+      const small = await measure(5);
+      expect(small).toBeGreaterThan(0);
+      expect({ metric, count: await measure(50) }).toEqual({
+        metric,
+        count: small,
+      });
+    }
   });
 
   it("returns an empty Mail coverage series for a visible Vendor and omits deleted Vendors", async () => {
