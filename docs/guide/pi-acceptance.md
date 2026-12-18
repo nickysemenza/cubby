@@ -207,7 +207,7 @@ The retained heap stayed level at the displayed precision. The probe bypasses th
 
 ### Native Mail receipts · J1
 
-On 2026-12-17, the coordinator from `cc196121e3` ran the [paired synthetic receipts](import-journey.md#replay-synthetic-mail-locally) in local workerd with real Gateway inference. Each model processed one indexed receipt and one receipt with an unindexed ID cited from the preheader and body. All ten runs saved the expected Vendor, order ID, lines and money in disposable Postgres without intervention.
+The coordinator from `cc196121e3` ran the [paired synthetic receipts](import-journey.md#replay-synthetic-mail-locally) in local workerd with real Gateway inference. Each model processed one indexed receipt and one receipt with an unindexed ID cited from the preheader and body. All ten runs saved the expected Vendor, order ID, lines and money in disposable Postgres without intervention.
 
 | Model  | Indexed |   Cited | Calls per receipt | Standard cost for pair |
 | ------ | ------: | ------: | ----------------: | ---------------------: |
@@ -220,3 +220,17 @@ On 2026-12-17, the coordinator from `cc196121e3` ran the [paired synthetic recei
 Times measure settlement after dispatch. The private experiment records startup separately. Standard cost estimates use the frozen pricing snapshot. Existing credits covered inference. One observation per model and receipt cannot establish tail latency or rank performance on ambiguous orders. Keep Luna as the default until harder cases show a benefit.
 
 Supplying the first complete Email up front took Luna from two calls to one on each receipt in both trials. Settlement took 6.343 and 4.317 seconds in the pilot. With progress reporting and a generation check on saved evidence it took 7.195 and 6.392 seconds. The final pair totals 13.587 seconds against 13.594 seconds before the change. The repeat supports fewer calls. A latency win remains unproven.
+
+### Mail follow-ups · J1 and J2
+
+Native replay cases 1 and 3 each contain three Emails. The first requires preserving uncertainty about which order the sender means. The second links shipping, delivery and a duplicate delivery to a single tracked parcel without changing the buyer or adding expenses. The same Gateway and disposable database setup applies.
+
+| Instructions                    | Model |            Ambiguous orders | Parcel lifecycle | Calls across both |
+| ------------------------------- | ----- | --------------------------: | ---------------: | ----------------: |
+| `0cd80e0981`                    | Luna  | 61.84 s, one wrong category |          23.55 s |                21 |
+| `0cd80e0981`                    | Terra |                     20.70 s |          24.23 s |                11 |
+| Clarify when to stop searching  | Luna  |                     32.07 s |          25.88 s |                19 |
+| Also show the resolution fields | Luna  |                     15.86 s |          20.67 s |                12 |
+| Also show the resolution fields | Terra |                      9.43 s |          18.58 s |                 8 |
+
+Both final runs passed the checks for all six originals. The ambiguous batch used zero schema lookups on both models. Terra skipped four additional reads that Luna made. The final two batches cost an estimated $0.1067 on Terra and $0.0141 on Luna at standard rates. Each row represents one trial. On a separate Luna receipt retest the indexed order took one call and the cited order two, including a failed extraction followed by recovery. Both saved the correct identity.

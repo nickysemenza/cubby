@@ -63,8 +63,31 @@ recovery when Code Mode is unavailable.
      settle), `{"kind":"receipt","vendorId","on","totalMinor"}`, `{"kind":"order",
      "orderId","vendorId"}` or `{"kind":"email","emailId"}`. Cubby can infer
      the wait from one printed order. A wait without a target refuses.
-   - Use `identity_ambiguity` for research that a laptop agent can continue
-     from retained sources, account evidence or a signed-in order page. Use
+   - When several orders fit and the original gives no way to tell them apart,
+     resolve `unresolved` with `identity_ambiguity`. Explain which fact would
+     distinguish them. A list of matching orders cannot establish which one
+     the sender meant. Read likely confirmations, but skip other inquiries
+     that supply no distinguishing lead. If the choice remains open for
+     research, call `purchase_import` directly with the claimed Email's
+     `mailboxId`, `messageId` and `read.checksum` in this published shape:
+
+     ```json
+     {
+       "action": "mail_resolve",
+       "input": {
+         "mailboxId": "…",
+         "messageId": "…",
+         "checksum": "…",
+         "disposition": {
+           "kind": "unresolved",
+           "category": "identity_ambiguity",
+           "reason": "…"
+         }
+       }
+     }
+     ```
+
+     Use
      `member_decision` with a typed question when the offered actions can
      resolve the remaining choice.
      - After commit refuses `PURCHASER_EVIDENCE_REQUIRED` `absent=ambiguous`,
@@ -82,6 +105,7 @@ recovery when Code Mode is unavailable.
        proof. A stale checksum, stale link, missing immediate same-checksum
        ambiguity or any member link/outcome/purchaser decision refuses automatic
        correction and preserves the member's decision.
+
    - `source_held` (a pre-payment notice waiting on its receipt) and
      `transient_failure` wait automatically; `source_held` names its
      `waitingOn` the same way, since a wait that names nothing never reopens.

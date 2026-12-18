@@ -803,13 +803,23 @@ describe("isolated Mail coordinator replay", () => {
                 }
                 const following = sources
                   .slice(1)
-                  .map((source, sourceIndex) => ({
-                    source: sourceIndex + 2,
-                    fields: mailReplayDisagreement(
-                      source.baseline,
-                      outcomes[sourceIndex + 1] ?? null,
-                    ),
-                  }));
+                  .map((source, sourceIndex) => {
+                    const observed = outcomes[sourceIndex + 1];
+                    return {
+                      source: sourceIndex + 2,
+                      ...(!inputUrl && {
+                        observed: observed?.kind ?? null,
+                        category:
+                          observed?.kind === "unresolved"
+                            ? observed.category
+                            : undefined,
+                      }),
+                      fields: mailReplayDisagreement(
+                        source.baseline,
+                        observed ?? null,
+                      ),
+                    };
+                  });
                 followingVerified = following.every((source) =>
                   source.fields.every((field) => field === "reason"),
                 );
@@ -1459,6 +1469,22 @@ describe("isolated Mail coordinator replay", () => {
                     ...logs,
                     ...fanoutDiagnostics,
                     `tool usage: ${JSON.stringify(toolUsage)}`,
+                    ...(!inputUrl
+                      ? [
+                          `tool sequence: ${JSON.stringify(
+                            toolParts.map((part) => {
+                              const action = z
+                                .object({ action: z.string().max(60) })
+                                .safeParse(part.input);
+                              return [
+                                part.toolName,
+                                action.data?.action,
+                                part.state,
+                              ];
+                            }),
+                          )}`,
+                        ]
+                      : []),
                     `request context: ${JSON.stringify(conversation.messages.flatMap((message) => message.metadata?.contextBreakdown?.calls ?? []))}`,
                     `peer usage: ${await peer.text()}`,
                     `code usage: ${JSON.stringify({ calls: calls.length, errors: calls.filter((part) => part.state === "output-error").length, failures: calls.filter((part) => part.state === "output-error").map((part) => part.errorText?.slice(0, DIAGNOSTIC_CHARS)) })}`,
