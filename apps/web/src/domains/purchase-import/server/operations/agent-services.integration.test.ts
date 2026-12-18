@@ -2533,6 +2533,63 @@ describe("non-agent host service authority", () => {
     180000,
   );
 
+  it.each(["allocation", "service", "merchandise"] as const)(
+    "uses product applicability for %s in repair context",
+    async (scenario) => {
+      const { party } = await services();
+      const seller = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic ceramics",
+        orderEvidence: "online_account",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: seller.id,
+        ledgerPartyId: party.id,
+      });
+      const order = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seller.id,
+        vendorAccountId: account.id,
+        date: "2026-01-02",
+      });
+
+      const candidate = await insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic charge",
+      });
+      await insertWithShortcode(ctx.db, "expense", {
+        purchaseId: order.id,
+        name: "Synthetic charge",
+        date: "2026-01-02",
+        cost: 1200n,
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: scenario === "allocation" ? "allocation" : "item_line",
+        costType: scenario === "service" ? "services" : "materials",
+      });
+      const result = await memberClient()("run_read", {
+        action: "repair_context",
+        input: { purchaseShortcode: order.shortcode },
+      });
+      const { purchase } = z
+        .object({
+          purchase: z.object({ gaps: z.array(z.string()) }),
+        })
+        .parse(result.structuredContent);
+
+      expect(result.structuredContent).toMatchObject({
+        purchase: {
+          catalogCandidates:
+            scenario === "merchandise"
+              ? [{ shortcode: candidate.shortcode }]
+              : [],
+          expenses: [
+            { productExpected: scenario === "merchandise", amount: 12 },
+          ],
+        },
+      });
+      expect(purchase.gaps.includes("unlinked_expense")).toBe(
+        scenario === "merchandise",
+      );
+    },
+  );
   it.each(["not_expected", "receipt_only", "online_account", null] as const)(
     "respects vendor evidence %s when reporting missing online order links",
     async (orderEvidence) => {

@@ -365,6 +365,7 @@ export const applyBrowserRepairProposalResult = z.object({
 });
 
 const repairExpenseContext = z.object({
+  productExpected: z.boolean(),
   shortcode: z.string(),
   title: z.string(),
   amount: z.number().nullable(),
@@ -533,7 +534,7 @@ const repairEvidenceCursor = z.object({
 });
 export const REPAIR_CONTEXT_MAX_BYTES = 192 * 1024;
 export const REPAIR_EVIDENCE_GUIDANCE =
-  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. For each continuation, replace the selection with nextSelection until absent. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
+  "orderEvidence describes the vendor policy. For receipt_only use receipts. For not_expected skip missing order identifiers and links. An unset policy does not imply online history. For a Vendor Account pass orderNumbers to look up a history page, or omit for the full scan. For each continuation, replace the selection with nextSelection until absent. Keep the same target. While nextEvidence exists, combine by shortcode and append identifiers, items and events. Restart from the first page on drift. Skip Product lookup for lines where productExpected is false. linkedTransactions covers only accounts owned by this member. Amounts are signed allocations. Only posted transactions establish posted settlement. A delivery estimate is not a delivery confirmation. For shipment_contents seek parcel-specific item evidence. When itemConflict is true, report the conflict and leave parcel contents unresolved even if items are listed. Never copy the order into every parcel or treat an empty item list as proof of absence. Never infer an unpaid balance or create a charge from missing or partial payment evidence.";
 export const repairContextSelection = z.strictObject({
   orderNumbers: historyOrderNumbers
     .optional()

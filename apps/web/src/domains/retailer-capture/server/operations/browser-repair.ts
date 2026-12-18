@@ -116,6 +116,7 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -1040,6 +1041,7 @@ function computePurchaseGaps(snapshot: {
     amountMinor: bigint | number | null;
     future: boolean;
     productShortcode: string | null;
+    productExpected: boolean;
     productHasImage: boolean;
   }>;
   financialAggregate: PurchaseFinancialAggregate;
@@ -1069,9 +1071,7 @@ function computePurchaseGaps(snapshot: {
     gaps.push("missing_order_url");
   if (
     snapshot.expenses.some(
-      (e) =>
-        e.kind === expenseLineKindSchema.enum.principal &&
-        e.productShortcode === null,
+      (e) => e.productExpected && e.productShortcode === null,
     )
   ) {
     gaps.push("unlinked_expense");
@@ -2541,7 +2541,12 @@ type PartitionPurchaseInfo = {
   locatorDetailUrl: string | null;
   expensesByCode: Map<
     string,
-    { kind: string; productId: ProductId | null; title: string }
+    {
+      kind: string;
+      productExpected: boolean;
+      productId: ProductId | null;
+      title: string;
+    }
   >;
 };
 
@@ -2615,6 +2620,7 @@ async function loadPartitionLookupMaps(
                 purchaseId: expense.purchaseId,
                 shortcode: expense.shortcode,
                 kind: expense.lineKind,
+                productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
                 productId: expense.productId,
                 title: expense.name,
               })
@@ -2634,7 +2640,7 @@ async function loadPartitionLookupMaps(
     const vendorNameById = new Map(vendorRows.map((v) => [v.id, v.name]));
     const expByPurchase = new Map<
       string,
-      Map<string, { kind: string; productId: ProductId | null; title: string }>
+      PartitionPurchaseInfo["expensesByCode"]
     >();
     for (const e of expRows) {
       if (!e.purchaseId) continue;
@@ -2645,6 +2651,7 @@ async function loadPartitionLookupMaps(
       }
       m.set(e.shortcode, {
         kind: e.kind,
+        productExpected: e.productExpected,
         productId: e.productId,
         title: e.title,
       });
@@ -3267,11 +3274,7 @@ async function classifyActionAutoTier(
   }
 
   const exp = pInfo?.expensesByCode.get(action.expenseShortcode);
-  if (
-    !exp ||
-    exp.kind !== expenseLineKindSchema.enum.principal ||
-    exp.productId !== null
-  ) {
+  if (!exp || !exp.productExpected || exp.productId !== null) {
     return 3;
   }
   const principalCount = [...(pInfo?.expensesByCode.values() ?? [])].filter(
@@ -5242,7 +5245,10 @@ async function applyLinkExpenseProductAction(
   }
   if (ctx.requireUnlinkedForAuto) {
     const [liveExp] = await repositoryQueries(ctx.db)
-      .select({ productId: expense.productId })
+      .select({
+        productId: expense.productId,
+        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+      })
       .from(expense)
       .where(
         and(
@@ -5251,7 +5257,9 @@ async function applyLinkExpenseProductAction(
         ),
       )
       .limit(1);
-    if (!liveExp || liveExp.productId !== null) {
+    if (!liveExp?.productExpected)
+      return failOutcome("This expense no longer calls for a Product link.");
+    if (liveExp.productId !== null) {
       return failOutcome(
         `Expense ${action.expenseShortcode} is already linked to a Product; refusing automatic overwrite.`,
       );
@@ -5343,6 +5351,7 @@ async function applyLinkExpenseProductAction(
     .select({
       productId: expense.productId,
       productQuantity: expense.productQuantity,
+      productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
     })
     .from(expense)
     .where(
@@ -5357,10 +5366,14 @@ async function applyLinkExpenseProductAction(
       `Expense ${action.expenseShortcode} was deleted before linking.`,
     );
   }
-  if (ctx.requireUnlinkedForAuto && liveExpBeforeWrite.productId !== null) {
+  if (
+    ctx.requireUnlinkedForAuto &&
+    (!liveExpBeforeWrite.productExpected ||
+      liveExpBeforeWrite.productId !== null)
+  ) {
     throw createAppError(
       "RUN_CONTROL_REFUSED",
-      `Expense ${action.expenseShortcode} was concurrently linked; refusing automatic overwrite.`,
+      `Expense ${action.expenseShortcode} is no longer eligible for automatic linking.`,
     );
   }
   const prevProductId = liveExpBeforeWrite.productId;

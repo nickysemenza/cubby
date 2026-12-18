@@ -637,3 +637,12 @@ After the citation feedback change, both catalog cases passed in two turns
 each. Case 6 took 17.29 seconds (16.32 in the CLI) and case 7 took 16.77
 seconds (15.82 in the CLI). Neither needed a citation correction. This
 pair verifies the stored result and leaves recovery frequency unmeasured.
+
+### Product lookup on purchase lines
+
+The member MCP repair read uses the expense quality policy. Three synthetic
+purchases share a line title with an existing catalog product. Only the
+merchandise case returns that candidate and a missing product link. A service
+and an accounting allocation keep their amounts in settlement and return
+neither. Before the change both showed a missing link. These cases measure
+the evidence Pi receives. They leave model behavior and live verification open.

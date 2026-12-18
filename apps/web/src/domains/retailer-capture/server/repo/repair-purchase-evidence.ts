@@ -6,6 +6,7 @@ import {
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
+import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
@@ -254,6 +255,7 @@ export async function repairPurchaseEvidence(
         future: expense.future,
         quantity: expense.productQuantity,
         kind: expense.lineKind,
+        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
         productId: expense.productId,
       })
       .from(expense)
@@ -349,7 +351,7 @@ export async function repairPurchaseEvidence(
   const byId = new Map(products.map((row) => [row.id, row]));
   return {
     unlinkedTitles: expenses.flatMap((row) =>
-      !row.productId && row.title ? [row.title] : [],
+      row.productExpected && !row.productId && row.title ? [row.title] : [],
     ),
     forPurchase(id: PurchaseId) {
       const lines = expenses.filter((row) => row.purchaseId === id);
@@ -385,6 +387,7 @@ export async function repairPurchaseEvidence(
         const linked = row.productId ? byId.get(row.productId) : undefined;
         return {
           kind: row.kind,
+          productExpected: row.productExpected,
           amountMinor: row.amountMinor,
           future: Boolean(row.future),
           productShortcode: linked?.shortcode ?? null,
@@ -407,6 +410,7 @@ export async function repairPurchaseEvidence(
             row.amountMinor !== null ? Number(row.amountMinor) / 100 : null,
           quantity: row.quantity !== null ? Number(row.quantity) : null,
           kind: row.kind,
+          productExpected: row.productExpected,
           productShortcode: forGaps[index]!.productShortcode,
           productName: row.productId
             ? (byId.get(row.productId)?.name ?? null)

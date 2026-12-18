@@ -82,6 +82,7 @@ export async function runInvestigation(
                 kind: "principal",
                 productShortcode: "PRD-TEST3",
                 productName: "Pine cup",
+                productExpected: true,
                 productHasImage: true,
               },
             ]
