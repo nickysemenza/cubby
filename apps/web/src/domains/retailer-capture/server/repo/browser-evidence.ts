@@ -368,25 +368,6 @@ async function endAttempt(
     .where(eq(run.id, row.id));
 }
 
-function recoverableRedirect(
-  prior: RunRow,
-  input: BrowserEvidenceRunInput,
-  grant: ActiveGrant,
-  binding: string,
-) {
-  return (
-    prior.status === "failed" &&
-    !prior.predecessorRunId &&
-    !input.parcelReview &&
-    input.automatic &&
-    input.approval.kind === "carrier_tracking" &&
-    input.grantId === grant.grantId &&
-    input.binding === binding &&
-    input.result?.kind === "refused" &&
-    input.result.reason === "redirect"
-  );
-}
-
 async function parcelReviewDue(
   db: Database,
   prior: RunRow,
@@ -531,7 +512,6 @@ async function approveBrowserEvidence(
   approval: BrowserEvidenceApproval,
   now: Date,
   automatic = false,
-  canonicalTracking = false,
   parcelReview = false,
   resumeParcel?: string,
 ): Promise<Extract<BrowserEvidenceResponse, { action: "approve" }>> {
@@ -589,10 +569,7 @@ async function approveBrowserEvidence(
         );
       if (input.data.binding !== target.binding) return false;
       return (
-        (reviewingParcel &&
-          (await parcelReviewDue(tx, prior, input.data, grant, now))) ||
-        (canonicalTracking &&
-          recoverableRedirect(prior, input.data, grant, target.binding))
+        reviewingParcel && parcelReviewDue(tx, prior, input.data, grant, now)
       );
     };
     const repeatReview = !!resumeParcel || (await shouldRevisit());
@@ -1008,7 +985,6 @@ async function discoverEvidence(
   owner: SQL | undefined,
   grantScope: SQL,
   quiet: boolean,
-  canonicalTracking: boolean,
   parcelReview: boolean,
 ): Promise<BrowserEvidenceResponse> {
   if (request.checkHistory) {
@@ -1095,13 +1071,16 @@ async function discoverEvidence(
       .orderBy(desc(run.createdAt), desc(run.id))
       .limit(1);
     if (latest?.code !== request.resumeParcel) return none;
+    // Creating a successor retires the retry button's Run. Keep it
+    // current if the carrier cannot take a lease under this grant lock.
+    if ((await busyEvidenceScopes(tx, grant, now)).carrier(approval.carrier))
+      return none;
     const resumed = await approveBrowserEvidence(
       tx,
       grant,
       approval,
       now,
       true,
-      canonicalTracking,
       true,
       request.resumeParcel,
     );
@@ -1136,13 +1115,11 @@ async function discoverEvidence(
   const scope = and(
     owner,
     grantScope,
-    // Only parcel recovery requires the tracking capability. A manual
-    // order Run can also have a predecessor after replacing enrollment.
-    canonicalTracking
+    // A recovery lease requires the current parcel reader. Order
+    // replacements can have predecessors on every supported client.
+    parcelReview
       ? undefined
-      : sql`(${run.predecessorRunId} is null
-          or ${run.input}->'approval'->>'kind' = ${orderEvidenceKind.value}
-          or ${run.input}->>'parcelReview' = 'true')`,
+      : sql`(${run.predecessorRunId} is null or ${run.input}->'approval'->>'kind' = ${orderEvidenceKind.value})`,
     parcelReview ? undefined : sql`${run.input}->>'parcelReview' is null`,
     sql`(${run.input}->>'automatic' is null
       or (case when ${run.input}->'approval'->>'history' is not null then
@@ -1190,7 +1167,6 @@ async function discoverEvidence(
     tx,
     grant.member,
     enabled,
-    canonicalTracking ? grant.grantId : undefined,
     parcelReview,
   )) {
     const approved = await approveBrowserEvidence(
@@ -1203,7 +1179,6 @@ async function discoverEvidence(
       },
       now,
       true,
-      canonicalTracking,
       parcelReview,
     );
     if (approved.state === "waiting")
@@ -1234,7 +1209,6 @@ export async function handleBrowserEvidence(
   grant: ActiveGrant,
   request: BrowserEvidenceRequest,
   clock?: Date,
-  canonicalTracking = false,
   parcelReview = false,
   review?: (
     id: string,
@@ -1243,20 +1217,13 @@ export async function handleBrowserEvidence(
   ) => Promise<ParcelReviewAnswer>,
 ): Promise<BrowserEvidenceResponse> {
   if (request.action !== "report" || request.result.kind !== "parcel_page")
-    return transition(
-      db,
-      grant,
-      request,
-      clock,
-      canonicalTracking,
-      parcelReview,
-    );
+    return transition(db, grant, request, clock, parcelReview);
   const { result, version } = request;
   const lease = crypto.randomUUID();
   // Consume the extension lease before inference. Keep network calls outside
   // the transaction and fence the answer again against the live grant.
   const reserved: { id?: string } = {};
-  const admitted = await transition(db, grant, request, clock, false, false, {
+  const admitted = await transition(db, grant, request, clock, false, {
     lease,
     reserved,
   });
@@ -1287,7 +1254,6 @@ export async function handleBrowserEvidence(
     },
     clock,
     false,
-    false,
     { lease },
   );
   return saved.action === "report" && saved.accepted
@@ -1300,7 +1266,6 @@ async function transition(
   grant: ActiveGrant,
   request: BrowserEvidenceRequest,
   clock: Date | undefined,
-  canonicalTracking: boolean,
   parcelReview: boolean,
   internal?: { lease: string; reserved?: { id?: string } },
 ): Promise<BrowserEvidenceResponse> {
@@ -1325,7 +1290,6 @@ async function transition(
         request.approval,
         now,
         false,
-        false,
         parcelReview,
       );
 
@@ -1340,7 +1304,6 @@ async function transition(
         owner,
         grantScope,
         quiet,
-        canonicalTracking,
         parcelReview,
       );
     const [row] = await q

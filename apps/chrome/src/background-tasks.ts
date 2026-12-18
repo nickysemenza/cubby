@@ -3051,7 +3051,6 @@ function evidencePoll(
   return {
     discover,
     body: {
-      canonicalTracking: true,
       parcelLinks: true,
       parcelReview: true,
       receiptCharges: true,

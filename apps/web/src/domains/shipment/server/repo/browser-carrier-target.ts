@@ -1,7 +1,6 @@
 import {
   browserEvidenceDestination,
   parcelSourceDestination,
-  browserEvidenceRefusal,
   type BrowserEvidenceCarrier,
 } from "@cubby/schemas/browser-repair";
 import { eq, and, desc, isNotNull, sql } from "drizzle-orm";
@@ -20,6 +19,7 @@ import {
 } from "./carrier-recognition";
 import {
   loadShipmentDeliveryStates,
+  shipmentObservationDaySql,
   type ShipmentDeliveryState,
 } from "./delivery-state";
 
@@ -130,9 +130,9 @@ export async function carrierCandidates(
   db: Database,
   member: CaptureMember,
   enabled: readonly BrowserEvidenceCarrier[],
-  recoveryGrant?: string,
   parcelReview = false,
 ) {
+  const cutoff = shiftPlainDate(householdLocalDate(), -30);
   const rows = await repositoryQueries(db)
     .select({
       id: shipment.id,
@@ -152,17 +152,19 @@ export async function carrierCandidates(
         notDeleted(vendor),
         eq(shipment.purpose, "incoming"),
         isNotNull(shipment.trackingNumber),
+        // Keep an old order when a later scan or forecast can still qualify
+        // it. The shared lifecycle below decides which event actually counts.
+        sql`(${purchase.date} >= ${cutoff}::date or exists (
+          select 1 from "ShipmentObservation" o
+          where o."shipmentId" = ${shipment.id} and o."supersededById" is null
+            and ${shipmentObservationDaySql} >= ${cutoff}::date))`,
         parcelReview
           ? undefined
           : sql`not exists (select 1 from ${run} where ${run.actorUserId} = ${member.userId}
         and ${run.ledgerPartyId} = ${member.ledgerPartyId}
         and ${run.input}->>'kind' = 'browser_evidence'
         and ${run.input}->'approval'->>'shipment' = ${shipment.shortcode}
-        and ${run.createdAt} >= ${shipment.updatedAt}
-        and (${eq(run.status, "failed")} and ${run.predecessorRunId} is null
-          and ${run.input}->>'grantId' = ${recoveryGrant ?? null}
-          and ${run.input}->>'automatic' = 'true'
-          and ${run.input}->'result'->>'reason' = ${browserEvidenceRefusal.enum.redirect}) is not true)`,
+        and ${run.createdAt} >= ${shipment.updatedAt})`,
       ),
     )
     .orderBy(desc(purchase.date), desc(shipment.id));
@@ -190,7 +192,6 @@ export async function carrierCandidates(
     db,
     candidates.map((row) => row.id),
   );
-  const cutoff = shiftPlainDate(householdLocalDate(), -30);
   return candidates.filter((row) =>
     currentParcel(states.get(row.id), row.purchaseDate, cutoff),
   );
