@@ -27,7 +27,10 @@ import type { Database } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import {
   financialTransaction,
   financialTransactionAllocation,
@@ -115,6 +118,12 @@ async function insertDecisions(
     );
 }
 
+class BookingIntentWaiting extends Error {
+  constructor(readonly gaps: string[]) {
+    super("booking_intent_waiting");
+  }
+}
+
 function bankOutcomeGapMessage(
   outcome: ReconcileBankTransactionResult,
 ): string {
@@ -122,9 +131,13 @@ function bankOutcomeGapMessage(
     case "needs_account":
       return "Map the statement's financial account before booking.";
     case "needs_review":
-      return outcome.reason === "unclassified_statement_kind"
-        ? "Statement kind could only be inferred from amount sign; specify kindOverride to book."
-        : outcome.reason;
+      if (outcome.reason === "unclassified_statement_kind") {
+        return "Statement kind could only be inferred from amount sign; specify kindOverride to book.";
+      }
+      if (outcome.reason === "amount_mismatch") {
+        return "Statement observation amount does not match the accepted transaction; attach with explicit fields to revise it.";
+      }
+      return outcome.reason;
     case "ambiguous_duplicate":
       return "Multiple existing transactions match this statement line; review which transaction it attaches to.";
     case "skipped":
@@ -136,7 +149,10 @@ function bankOutcomeGapMessage(
 
 export function purchaseOutcomeGaps(
   outcome: ReconcilePurchaseOrderResult,
-  options?: { explicitPurchaseId?: string | null },
+  options?: {
+    explicitPurchaseId?: string | null;
+    explicitReviewedVendorName?: boolean;
+  },
 ): string[] {
   if (outcome.kind === "ambiguous") {
     return [
@@ -146,13 +162,33 @@ export function purchaseOutcomeGaps(
   if (outcome.kind === "conservation_mismatch" || outcome.kind === "conflict") {
     return [outcome.reason];
   }
-  if (
-    options?.explicitPurchaseId &&
-    outcome.kind === "noop" &&
-    outcome.reason !== "already_allocated" &&
-    outcome.reason !== "already_booked"
-  ) {
-    return [`Cannot bind to the selected Purchase (${outcome.reason}).`];
+  if (outcome.kind === "noop") {
+    if (
+      typeof options?.explicitPurchaseId === "string" &&
+      outcome.reason !== "already_allocated" &&
+      outcome.reason !== "already_booked"
+    ) {
+      return [`Cannot bind to the selected Purchase (${outcome.reason}).`];
+    }
+    if (
+      options?.explicitPurchaseId === null &&
+      outcome.reason !== "already_allocated" &&
+      outcome.reason !== "already_booked"
+    ) {
+      return [
+        outcome.reason === "unresolved_vendor"
+          ? "Cannot create a standalone Purchase: the vendor could not be resolved. Provide a live vendorId or matching reviewedVendorName."
+          : `Cannot create a standalone Purchase (${outcome.reason}).`,
+      ];
+    }
+    if (
+      options?.explicitReviewedVendorName &&
+      outcome.reason === "unresolved_vendor"
+    ) {
+      return [
+        "The reviewed vendor name did not match a live Vendor; provide a live vendorId or matching reviewedVendorName.",
+      ];
+    }
   }
   return [];
 }
@@ -434,17 +470,22 @@ export async function decideStatement(
       }
       for (const code of bookingInput.rejectedPurchaseIds) {
         const rejected = await resolveLiveRecord(tx, code);
-        if (rejected?.entity === "purchase") {
-          if (
-            resolvedBookingPurchaseId &&
-            rejected.id === resolvedBookingPurchaseId
-          )
-            throw createAppError(
-              "CONSTRAINT_VIOLATION",
-              "The selected Purchase cannot also be listed in rejectedPurchaseIds.",
-            );
-          resolvedRejectedPurchaseIds.push(rejected.id);
+        if (!rejected || rejected.entity !== "purchase") {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "A rejected Purchase is not live.",
+          );
         }
+        if (
+          resolvedBookingPurchaseId &&
+          rejected.id === resolvedBookingPurchaseId
+        ) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "The selected Purchase cannot also be listed in rejectedPurchaseIds.",
+          );
+        }
+        resolvedRejectedPurchaseIds.push(rejected.id);
       }
     }
 
@@ -505,6 +546,7 @@ export async function decideStatement(
       actor,
       kindHint: input.application.kindOverride ?? undefined,
       allowSignKind: action === "create" || action === "book",
+      allowAmountMismatchRefresh: attaching,
       skipDownstream: true,
     });
 
@@ -704,17 +746,19 @@ export async function decideStatement(
         field: "book",
         value: true,
       });
+
+    const bankCandidateDecisions: DirectDecision[] = [];
     for (const code of input.application.rejectedCandidateIds) {
       const other = await resolveLiveRecord(tx, code);
       if (other?.entity === "financialTransaction" && other.id !== id)
-        booking.push({
+        bankCandidateDecisions.push({
           channel: "identity",
           kind: "distinct",
           subject: `financialTransaction:${id}`,
           field: `financialTransaction:${other.id}`,
         });
     }
-    await insertDecisions(tx, actor, booking);
+    await insertDecisions(tx, actor, bankCandidateDecisions);
 
     const [finalTx] = await q
       .select()
@@ -732,22 +776,54 @@ export async function decideStatement(
           "CONSTRAINT_VIOLATION",
           "Cannot bind a transfer transaction to a Purchase.",
         );
+      await insertDecisions(tx, actor, booking);
       // Fungible legs pair deterministically; an unmatched leg waits for its twin.
       await matchTransferPair(tx, id, { actor });
     } else if (finalTx.status !== "void") {
-      const purchaseOutcome = await reconcilePurchaseOrder(
-        tx,
-        { kind: "transaction", transactionId: id },
-        { actor },
-      );
-      gaps = purchaseOutcomeGaps(purchaseOutcome, {
+      const gapOptions = {
         explicitPurchaseId: resolvedBookingPurchaseId,
-      });
+        explicitReviewedVendorName:
+          bookingInput?.reviewedVendorName !== undefined,
+      };
+      if (bookingInput) {
+        // Roll back unapplied booking intent decisions when reconcile refuses or
+        // waits so a refused rebind/assignment never stays persisted and fires later.
+        try {
+          await repositoryTransactionDatabase(tx, async (spTx) => {
+            await insertDecisions(spTx, actor, booking);
+            const purchaseOutcome = await reconcilePurchaseOrder(
+              spTx,
+              { kind: "transaction", transactionId: id },
+              { actor },
+            );
+            const nextGaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+            if (nextGaps.length > 0) {
+              throw new BookingIntentWaiting(nextGaps);
+            }
+          });
+        } catch (error) {
+          if (error instanceof BookingIntentWaiting) {
+            gaps = error.gaps;
+          } else {
+            throw error;
+          }
+        }
+      } else {
+        await insertDecisions(tx, actor, booking);
+        const purchaseOutcome = await reconcilePurchaseOrder(
+          tx,
+          { kind: "transaction", transactionId: id },
+          { actor },
+        );
+        gaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+      }
     } else if (resolvedBookingPurchaseId) {
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "Cannot bind a void transaction to a Purchase.",
       );
+    } else {
+      await insertDecisions(tx, actor, booking);
     }
 
     return {

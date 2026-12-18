@@ -285,8 +285,8 @@ export const sourceObservationFactsFrom = sql`${sourceObservationFacts} "SourceT
 export const unbookedStatementOwner = sql`o."acceptedTransactionId" IS NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}
         AND o."reviewState" = ${sourceOccurrenceReviewState.enum.ready} AND o."withdrawnAt" IS NULL
         AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL`;
-/** Live non-posted accepted transaction whose current posted head can promote it. */
-export const promotableAcceptedTransaction = sql`EXISTS (
+/** Live non-posted accepted transaction whose current posted head matches its signed amount and can promote it. */
+const promotableAcceptedTransaction = sql`EXISTS (
         SELECT 1 FROM "FinancialTransaction" ft
         WHERE ft.id = o."acceptedTransactionId"
           AND ${notDeleted("ft")}
@@ -295,6 +295,7 @@ export const promotableAcceptedTransaction = sql`EXISTS (
             ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.observed)},
             ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.pending)}
           )
+          AND ft."amountMinor" = -r."providerAmountMinor"
       )`;
 /** Already-booked open, ready occurrence whose current posted observation promotes its transaction. */
 export const promotableStatementOwner = sql`o."acceptedTransactionId" IS NOT NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}

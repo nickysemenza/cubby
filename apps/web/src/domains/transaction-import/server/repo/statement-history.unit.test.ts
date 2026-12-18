@@ -348,7 +348,7 @@ describe("reevaluateAssumedBooking", () => {
 describe("promotableStatementOwner", () => {
   const dialect = new PgDialect();
 
-  it("matches only open, ready booked occurrences with a posted head and non-posted live transaction", () => {
+  it("matches only open, ready booked occurrences with a posted head and matching signed amount", () => {
     const query = dialect.sqlToQuery(promotableStatementOwner);
     expect(query.sql).toContain('o."acceptedTransactionId" IS NOT NULL');
     expect(query.sql).toContain('r."providerStatus" = $3');
@@ -357,6 +357,7 @@ describe("promotableStatementOwner", () => {
     expect(query.sql).toContain("'expected'");
     expect(query.sql).toContain("'observed'");
     expect(query.sql).toContain("'pending'");
+    expect(query.sql).toContain('ft."amountMinor" = -r."providerAmountMinor"');
     expect(query.params).toEqual(["open", "ready", "posted"]);
   });
 });

@@ -558,6 +558,7 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
   it("refreshes accepted transactions with monotonic settlement, member kind pin, and non-clobbering metadata", () => {
     const promoted = planAcceptedTransactionRefresh({
       acceptedTx: {
+        amount: 2_500n,
         kind: "other",
         proofTier: "assumed",
         status: "pending",
@@ -573,6 +574,7 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
         merchant: "HARBOR BAKERY #12",
         sourceCategory: "Dining",
       },
+      effectiveAmount: 2_500n,
       observationDescription: "HARBOR BAKERY #12",
       dateKind: "posted",
       decisions: [
@@ -603,10 +605,12 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
         sourceCategory: "Dining",
       },
       promotedToPosted: true,
+      amountMismatch: false,
     });
 
     // Replay with pending observation never downgrades status or postedDate, even with invalid/cleared kind decisions.
     const postedAcceptedTx = {
+      amount: 2_500n,
       kind: "purchase" as const,
       proofTier: "proven" as const,
       status: "posted" as const,
@@ -616,6 +620,7 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       rawDescription: "HARBOR BAKERY #12",
       sourceCategory: "Dining",
     };
+    const { amount: _ignoredAmount, ...postedAcceptedPatch } = postedAcceptedTx;
     const pendingRefreshRecord = {
       providerStatus: "pending" as const,
       statementDate: "2026-05-10",
@@ -625,6 +630,7 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
     const replayed = planAcceptedTransactionRefresh({
       acceptedTx: postedAcceptedTx,
       record: pendingRefreshRecord,
+      effectiveAmount: 2_500n,
       observationDescription: "",
       dateKind: "transaction",
       decisions: [
@@ -633,14 +639,16 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       ],
     });
     expect(replayed).toEqual({
-      patchValues: { ...postedAcceptedTx, transactionDate: "2026-05-10" },
+      patchValues: { ...postedAcceptedPatch, transactionDate: "2026-05-10" },
       promotedToPosted: false,
+      amountMismatch: false,
     });
 
     expect(
       planAcceptedTransactionRefresh({
         acceptedTx: postedAcceptedTx,
         record: pendingRefreshRecord,
+        effectiveAmount: 2_500n,
         observationDescription: "IGNORED",
         dateKind: "posted",
         decisions: [
@@ -648,7 +656,65 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
           makeDecision({ slot: "kind", kind: "set", value: "refund" }),
         ],
       }),
-    ).toEqual({ patchValues: postedAcceptedTx, promotedToPosted: false });
+    ).toEqual({
+      patchValues: postedAcceptedPatch,
+      promotedToPosted: false,
+      amountMismatch: false,
+    });
+  });
+
+  it("refuses to promote status or postedDate when the observation's signed effective amount differs from the accepted transaction", () => {
+    const baseTx = {
+      amount: 4_500n,
+      kind: "purchase" as const,
+      proofTier: "proven" as const,
+      status: "pending" as const,
+      transactionDate: "2026-05-09",
+      postedDate: null,
+      merchant: "Synthetic Cafe",
+      rawDescription: "SYNTHETIC CAFE",
+      sourceCategory: "Dining",
+    };
+    const postedRecord = {
+      providerStatus: "posted" as const,
+      statementDate: "2026-05-12",
+      merchant: "Synthetic Cafe",
+      sourceCategory: "Dining",
+    };
+
+    const magnitudeMismatch = planAcceptedTransactionRefresh({
+      acceptedTx: baseTx,
+      record: postedRecord,
+      effectiveAmount: 4_000n,
+      observationDescription: "SYNTHETIC CAFE",
+      dateKind: "posted",
+      decisions: [],
+    });
+    expect(magnitudeMismatch).toMatchObject({
+      amountMismatch: true,
+      promotedToPosted: false,
+      patchValues: {
+        status: "pending",
+        postedDate: null,
+      },
+    });
+
+    const signMismatch = planAcceptedTransactionRefresh({
+      acceptedTx: baseTx,
+      record: postedRecord,
+      effectiveAmount: -4_500n,
+      observationDescription: "SYNTHETIC CAFE",
+      dateKind: "posted",
+      decisions: [],
+    });
+    expect(signMismatch).toMatchObject({
+      amountMismatch: true,
+      promotedToPosted: false,
+      patchValues: {
+        status: "pending",
+        postedDate: null,
+      },
+    });
   });
 
   it("upgrades settlement on attach regardless of pin, but upgrades descriptions only on higher authority", () => {

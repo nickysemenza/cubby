@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { merchantTextConfirmsVendor } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+
 import { purchaseOutcomeGaps } from "./statement-decisions";
 
 describe("purchaseOutcomeGaps", () => {
@@ -54,5 +56,90 @@ describe("purchaseOutcomeGaps", () => {
     expect(
       purchaseOutcomeGaps({ kind: "noop", reason: "non_spending_kind" }),
     ).toEqual([]);
+  });
+
+  it("distinguishes explicit standalone purchaseId: null and unresolved reviewedVendorName from omitted purchaseId", () => {
+    expect(
+      purchaseOutcomeGaps(
+        { kind: "noop", reason: "unresolved_vendor" },
+        { explicitPurchaseId: null },
+      ),
+    ).toEqual([
+      "Cannot create a standalone Purchase: the vendor could not be resolved. Provide a live vendorId or matching reviewedVendorName.",
+    ]);
+
+    expect(
+      purchaseOutcomeGaps(
+        { kind: "noop", reason: "non_spending_kind" },
+        { explicitPurchaseId: null },
+      ),
+    ).toEqual(["Cannot create a standalone Purchase (non_spending_kind)."]);
+
+    expect(
+      purchaseOutcomeGaps(
+        {
+          kind: "created_from_transaction",
+          purchaseId: "p1",
+          purchaseShortcode: "PUR-AAAA",
+          expenseId: "e1",
+          transactionId: "t1",
+          allocationId: "a1",
+        },
+        { explicitPurchaseId: null },
+      ),
+    ).toEqual([]);
+
+    expect(
+      purchaseOutcomeGaps(
+        { kind: "noop", reason: "unresolved_vendor" },
+        { explicitReviewedVendorName: true },
+      ),
+    ).toEqual([
+      "The reviewed vendor name did not match a live Vendor; provide a live vendorId or matching reviewedVendorName.",
+    ]);
+  });
+});
+
+describe("merchantTextConfirmsVendor", () => {
+  const vendors = [
+    {
+      id: "v-retailer",
+      name: "Synthetic Retailer",
+      aliases: ["SYN RETAILER", "SHARED LABEL"],
+    },
+    {
+      id: "v-processor",
+      name: "Synthetic Pay Portal",
+      aliases: ["SYN PAY", "SHARED LABEL"],
+    },
+  ];
+
+  it("returns true only when merchant text uniquely matches the target Vendor", () => {
+    expect(
+      merchantTextConfirmsVendor("Synthetic Retailer", "v-retailer", vendors),
+    ).toBe(true);
+    expect(
+      merchantTextConfirmsVendor("  syn   retailer ", "v-retailer", vendors),
+    ).toBe(true);
+  });
+
+  it("returns false for processor labels, unknown labels, ambiguous labels, and blanks", () => {
+    expect(
+      merchantTextConfirmsVendor("Synthetic Pay Portal", "v-retailer", vendors),
+    ).toBe(false);
+    expect(
+      merchantTextConfirmsVendor(
+        "Unregistered Portal 99",
+        "v-retailer",
+        vendors,
+      ),
+    ).toBe(false);
+    expect(
+      merchantTextConfirmsVendor("SHARED LABEL", "v-retailer", vendors),
+    ).toBe(false);
+    expect(merchantTextConfirmsVendor(null, "v-retailer", vendors)).toBe(false);
+    expect(merchantTextConfirmsVendor("   ", "v-retailer", vendors)).toBe(
+      false,
+    );
   });
 });
