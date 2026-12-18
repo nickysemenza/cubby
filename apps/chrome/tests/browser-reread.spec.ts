@@ -977,3 +977,41 @@ test("diagnostics separate unmatched sibling links without disclosing order IDs"
   expect(ordinary.orderRows).toEqual([]);
   expect(ordinary.navigationDiagnostics).toBeUndefined();
 });
+
+test("deep order cards require one visible printed number before the list boundary", async ({
+  page,
+}) => {
+  const link = (id: string) =>
+    `<a href="https://orders.store.example/ord/show?orderId=${id}&amp;purchaseOrderId=123-456">Details</a>`;
+  const nested = (id: string) =>
+    "<div>".repeat(14) + link(id) + "</div>".repeat(14);
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+   <article><p>Order number: SYN-1001</p>${nested("SYN-1001")}</article>
+   <article><p>Order number: SYN-1002</p><p>Order number: SYN-1003</p>${nested("SYN-1002")}</article>
+   <article><p data-private>Order number: SYN-1004</p>${nested("SYN-1004")}</article>
+   <article><p>Order number: SYN-1005</p>${nested("SYN-1006")}</article>
+   <p>Order number: SYN-1007</p>${nested("SYN-1007")}
+  </main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const result = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(result.orderRows.map((row) => row.orderId)).toEqual(["SYN-1001"]);
+  expect(result.links.map((link) => link.href)).toEqual([
+    result.orderRows[0]?.detailUrl,
+  ]);
+  expect(result.navigationDiagnostics?.unpaired).toMatchObject({
+    multipleIds: 1,
+    noLabel: 1,
+  });
+});
