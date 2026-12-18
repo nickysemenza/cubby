@@ -43,6 +43,7 @@ export {
   addBreadcrumb,
   captureException,
   captureMessage,
+  continueTrace,
   getActiveSpan,
   getClient,
   logger,

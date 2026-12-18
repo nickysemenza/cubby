@@ -216,6 +216,9 @@ const wrapMirroredSpan = (
       if (value !== undefined) sentrySpan.setAttribute(key, value);
     }
   },
+  addLink: (link) => {
+    cfSpan.addLink?.(link);
+  },
   setError: (message) => {
     cfSpan.setError(message);
     sentrySpan.setStatus({ code: 2, message });

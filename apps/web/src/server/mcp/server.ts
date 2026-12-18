@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/client";
 import {
   InMemoryTransport,
   type AuthInfo,
+  type CacheHint,
   McpServer,
   createMcpHandler,
 } from "@modelcontextprotocol/server";
@@ -12,7 +13,7 @@ import { type JSONType, z } from "zod";
 
 import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { env } from "~/env";
-import { getRuntimeInfo } from "~/server/cf-env";
+import { APP_ORIGIN } from "~/lib/auth-constants";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
 import entityPreviewTemplate from "~/server/mcp/entity-preview.html?raw";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
@@ -33,11 +34,36 @@ const MCP_APP_TOOL_SOURCES = Object.fromEntries(
 );
 
 import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
+import { verifyCubbyRequestState } from "./elicitation";
+import { createCubbyEventsExtension } from "./events";
 import { cubbySkillsExtension } from "./playbooks";
+import { isMcpPrincipal, withMcpPrincipal } from "./principal-context";
+import { registerCubbyResourceTemplates } from "./resources";
+import {
+  MCP_APPS_DESCRIPTION,
+  MCP_APPS_TITLE,
+  MCP_SERVER_DESCRIPTION,
+  MCP_SERVER_TITLE,
+  mcpServerIcons,
+  mcpServerVersion,
+} from "./server-card";
+import { cubbyTasksExtension } from "./tasks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
 import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
 import { createMcpClientValidator } from "./validation";
+
+const STATIC_CATALOG_CACHE_HINT: CacheHint = {
+  ttlMs: 300_000,
+  cacheScope: "public",
+};
+
+const CATALOG_CACHE_HINTS = {
+  "server/discover": STATIC_CATALOG_CACHE_HINT,
+  "tools/list": STATIC_CATALOG_CACHE_HINT,
+  "resources/list": STATIC_CATALOG_CACHE_HINT,
+  "resources/templates/list": STATIC_CATALOG_CACHE_HINT,
+} as const;
 
 const repairReadSource = MCP_TOOL_SOURCES.run_read!;
 const purchaseRepairSources = {
@@ -151,9 +177,11 @@ function registerEntityCatalog(server: McpServer) {
     "entities_catalog",
     "entities://catalog",
     {
+      title: "Cubby Entity Catalog",
       description:
         "The entity-kernel contract: supported entities, the entity_read / entity actions, and each action's precise JSON Schema.",
       mimeType: "application/json",
+      cacheHint: STATIC_CATALOG_CACHE_HINT,
     },
     async () => ({
       contents: [
@@ -172,9 +200,11 @@ function registerEntityPreviewResource(server: McpServer) {
     "entity_preview",
     ENTITY_PREVIEW_RESOURCE,
     {
+      title: "Cubby Orchard Entity Preview",
       description:
         "Compact, read-only Orchard inline previews of Cubby records.",
       mimeType: "text/html;profile=mcp-app",
+      cacheHint: STATIC_CATALOG_CACHE_HINT,
     },
     async () => ({
       contents: [
@@ -202,23 +232,20 @@ function registerEntityPreviewResource(server: McpServer) {
   );
 }
 
-/** Production reports its deployed commit; every other environment marks itself `dev-`. */
-function mcpServerVersion(): string {
-  const { release, worker } = getRuntimeInfo();
-  return worker.environment === "production"
-    ? release.commit
-    : `dev-${release.commit}`;
-}
-
 export type McpServerSurface = "full" | "apps" | "purchase_repair";
 
 export function createMcpServer(surface: McpServerSurface = "full") {
   const appsOnly = surface === "apps";
   const privateRepair = surface === "purchase_repair";
+  const fullSurface = surface === "full";
   const server = new McpServer(
     {
       name: appsOnly ? "cubby-apps" : "cubby",
       version: mcpServerVersion(),
+      title: appsOnly ? MCP_APPS_TITLE : MCP_SERVER_TITLE,
+      description: appsOnly ? MCP_APPS_DESCRIPTION : MCP_SERVER_DESCRIPTION,
+      websiteUrl: APP_ORIGIN,
+      icons: mcpServerIcons(),
     },
     {
       instructions: privateRepair
@@ -227,6 +254,19 @@ export function createMcpServer(surface: McpServerSurface = "full") {
           ? MCP_APPS_INSTRUCTIONS
           : MCP_SERVER_INSTRUCTIONS,
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+      ...(!privateRepair ? { cacheHints: CATALOG_CACHE_HINTS } : {}),
+      ...(fullSurface
+        ? {
+            extensions: [
+              cubbySkillsExtension,
+              createCubbyEventsExtension(),
+              cubbyTasksExtension,
+            ],
+            requestState: {
+              verify: verifyCubbyRequestState,
+            },
+          }
+        : {}),
     },
   );
   if (privateRepair) {
@@ -242,11 +282,9 @@ export function createMcpServer(surface: McpServerSurface = "full") {
   );
   if (!appsOnly) {
     registerEntityCatalog(server);
+    registerCubbyResourceTemplates(server);
   }
   registerEntityPreviewResource(server);
-  if (!appsOnly) {
-    cubbySkillsExtension.attach(server);
-  }
   installToolCallTelemetryHandler(server);
   installMockStrippedListToolsHandler(server, { onlyRegistered: appsOnly });
   return server;
@@ -324,5 +362,9 @@ export function handleMcpRequest(
         ? appsHttpHandler
         : httpHandler;
   // An undefined `parsedBody` makes the SDK read the body itself.
-  return handler.fetch(request, { authInfo, parsedBody });
+  const principal: unknown = authInfo.extra?.principal;
+  const dispatch = () => handler.fetch(request, { authInfo, parsedBody });
+  return isMcpPrincipal(principal)
+    ? withMcpPrincipal(principal, dispatch)
+    : dispatch();
 }

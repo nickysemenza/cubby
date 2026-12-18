@@ -5,11 +5,15 @@ import {
 } from "@cubby/schemas/import-run-agent";
 import { purchaseImportRunExecution } from "@cubby/schemas/purchase-import";
 import {
+  ProtocolError,
+  type InputRequiredResult,
   type McpServer,
+  type ResourceLink,
   type ToolCallback,
   type CallToolResult,
   type ToolAnnotations,
 } from "@modelcontextprotocol/server";
+import { declaresTasksExtension } from "@modelcontextprotocol/server/ext/tasks";
 import { eq } from "drizzle-orm";
 import { type JSONType, z } from "zod";
 
@@ -48,6 +52,7 @@ import {
   batchOutputSchema,
   runMcpBatch,
 } from "~/server/mcp/batch";
+import { checkDestructiveConfirmation } from "~/server/mcp/elicitation";
 import type {
   KernelMcpAction,
   KernelUnitRunner,
@@ -63,6 +68,7 @@ import {
   executePurchaseAgentMutation,
   purchaseAgentSelfGoverned,
 } from "~/server/mcp/purchase-agent-protocol";
+import { cubbyTasksExtension } from "~/server/mcp/tasks";
 import type { McpToolSource, McpToolSources } from "~/server/mcp/tool-binding";
 import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 import {
@@ -252,19 +258,84 @@ function uiToolTextFallback(data: Record<string, unknown>): string | undefined {
   ].join("\n");
 }
 
+const TOOL_TITLE_ACRONYMS = new Set(["ai", "mcp", "ui", "usda"]);
+
+/** Human-readable display title per SEP-973 (e.g. `entity_read` -> `Entity Read`). */
+function formatToolTitle(name: string): string {
+  return name
+    .split("_")
+    .filter(Boolean)
+    .map((word) =>
+      TOOL_TITLE_ACRONYMS.has(word.toLowerCase())
+        ? word.toUpperCase()
+        : `${word[0]?.toUpperCase() ?? ""}${word.slice(1)}`,
+    )
+    .join(" ");
+}
+
+/** Optional `resource_link` content blocks for supported read/preview actions. */
+const TASK_HANDOFF_ACTIONS = new Set([
+  "run.sweep",
+  "run.start_repair",
+  "run.queue_manual",
+]);
+
+function resourceLinksForAction(
+  actionName: string,
+  parsed: Record<string, unknown>,
+): ResourceLink[] {
+  if (actionName === "run_read.work_snapshot") {
+    const runId = typeof parsed.runId === "string" ? parsed.runId : undefined;
+    if (!runId) return [];
+    return [
+      {
+        type: "resource_link",
+        uri: `cubby://run/${runId}`,
+        name: `Run ${runId}`,
+        description: "Sanitized Cubby Run summary resource",
+        mimeType: "application/json",
+      },
+    ];
+  }
+  if (actionName === "entity_preview.show") {
+    const items = Array.isArray(parsed.items) ? parsed.items : [];
+    const links: ResourceLink[] = [];
+    for (const entry of items) {
+      if (!entry || typeof entry !== "object") continue;
+      const row = entry as Record<string, unknown>;
+      if (row.status !== "available" || typeof row.shortcode !== "string") {
+        continue;
+      }
+      links.push({
+        type: "resource_link",
+        uri: `cubby://entity/${row.shortcode}`,
+        name:
+          typeof row.name === "string" && row.name
+            ? `${row.shortcode} — ${row.name}`
+            : row.shortcode,
+        mimeType: "application/json",
+      });
+    }
+    return links;
+  }
+  return [];
+}
+
 /** `outputSchema` is absent when the runner already parsed `data`. */
 function structuredSuccess(
   data: unknown,
   outputSchema: z.ZodType | undefined,
   textFallback?: (parsed: Record<string, unknown>) => string | undefined,
+  extraLinks?: (parsed: Record<string, unknown>) => ResourceLink[],
 ): CallToolResult {
   const parsed = z
     .looseObject({})
     .parse(outputSchema ? outputSchema.parse(data) : data);
   const text = textFallback?.(parsed) ?? JSON.stringify(parsed);
+  const links = extraLinks?.(parsed) ?? [];
   return {
     structuredContent: parsed,
-    content: [{ type: "text", text }],
+    content: [{ type: "text", text }, ...links],
   };
 }
 
@@ -1327,7 +1398,7 @@ function registerCompiledTool(
   const callback = async (
     params: ToolArguments,
     extra: ToolExtra,
-  ): Promise<CallToolResult> =>
+  ): Promise<CallToolResult | InputRequiredResult> =>
     withErrorReporting(async () => {
       const startedAt = performance.now();
       let stage: OperationStage = "input";
@@ -1461,6 +1532,35 @@ function registerCompiledTool(
             );
         }
         stage = "run";
+        // Capability-gated SEP-2322 MRTR Form Elicitation on destructive
+        // `entity.delete` calls for interactive member sessions.
+        if (!delegation && action.name === "entity.delete") {
+          const deleteTarget = z
+            .object({
+              entity: z.string().min(1),
+              ids: z.array(z.string().min(1)).min(1),
+            })
+            .safeParse(input).data;
+          if (deleteTarget) {
+            const canonicalIds = [...new Set(deleteTarget.ids)].toSorted();
+            const idList = canonicalIds.join(", ");
+            const confirmation = await checkDestructiveConfirmation(extra, {
+              operation: action.name,
+              target: `${deleteTarget.entity}:${canonicalIds.join(",")}`,
+              message: `Confirm permanent deletion of ${deleteTarget.entity} ${idList}?`,
+            });
+            if (confirmation.status === "elicit") {
+              return confirmation.result;
+            }
+            if (confirmation.status === "cancelled") {
+              return renderToolError({
+                code: "CONFLICT",
+                reason: "ELICITATION_CANCELLED",
+                message: `Deletion of ${deleteTarget.entity} ${idList} was cancelled by the member.`,
+              });
+            }
+          }
+        }
         const call: ActionCall = {
           principal,
           headers: errorReportingHeaders(),
@@ -1540,12 +1640,33 @@ function registerCompiledTool(
               };
         if (!outcome.ok) return answer(outcome.error);
         stage = "output";
+        // SEP-2663 Tasks: when a direct member starts a background Run with the
+        // tasks extension declared, return a durable task handle backed by the Run.
+        if (
+          !delegation &&
+          TASK_HANDOFF_ACTIONS.has(action.name) &&
+          declaresTasksExtension(extra)
+        ) {
+          const startedRunId = z
+            .object({ runId: z.string().min(1) })
+            .safeParse(outcome.value).data?.runId;
+          if (startedRunId) {
+            return await cubbyTasksExtension.create(extra, {
+              context: { runId: startedRunId },
+              pollIntervalMs: 5_000,
+            });
+          }
+        }
         return structuredSuccess(
           outcome.value,
           action.parsesOutput ? undefined : action.output,
           tool.uiResourceUri ? uiToolTextFallback : undefined,
+          (parsed) => resourceLinksForAction(action.name, parsed),
         );
       } catch (error) {
+        if (error instanceof ProtocolError) {
+          throw error;
+        }
         return answer(
           (mutation && stage === "run"
             ? translateDatabaseWriteFailure(error)
@@ -1561,6 +1682,7 @@ function registerCompiledTool(
   server.registerTool(
     tool.name,
     {
+      title: formatToolTitle(tool.name),
       inputSchema: registeredInput,
       outputSchema: registeredOutput,
       annotations: tool.annotations,

@@ -22,6 +22,12 @@ export interface CfTracing {
   getActiveSpan?(): CfSpan | undefined;
 }
 
+interface TraceSpanLink {
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly traceFlags: number;
+}
+
 /**
  * The span surface call sites use. The CF `Span` has no status or exception
  * API, so `setError` and `recordException` degrade to attributes.
@@ -34,6 +40,8 @@ export interface TraceSpan {
   readonly isRecording: boolean;
   setAttribute(key: string, value: SpanAttr): void;
   setAttributes(attrs: Record<string, SpanAttr>): void;
+  /** Attach an OpenTelemetry span link (e.g. W3C `traceparent` from MCP `_meta`). */
+  addLink?(link: TraceSpanLink): void;
   /** Mark the span as errored. */
   setError(message?: string): void;
   /** Record an exception's type (never its message, which may carry data). */
@@ -44,6 +52,7 @@ export const NOOP_TRACE_SPAN: TraceSpan = {
   isRecording: false,
   setAttribute() {},
   setAttributes() {},
+  addLink() {},
   setError() {},
   recordException() {},
 };
@@ -61,6 +70,9 @@ export const wrapCfSpan = (span: CfSpan): TraceSpan => ({
   setAttributes: (attrs) => {
     for (const [key, value] of Object.entries(attrs))
       if (value !== undefined) span.setAttribute(key, value);
+  },
+  addLink: (link) => {
+    span.addLink?.({ context: link });
   },
   setError: () => {
     span.setAttribute("error", true);
