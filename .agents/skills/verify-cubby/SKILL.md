@@ -104,7 +104,7 @@ Require exit code `0`, `checks.session: true`, `checks.process: true`, `checks.r
 
 - Full merge gate: `pnpm test:e2e`. It starts isolated Postgres and builds the Worker once a spec is selected.
 - Changed specs only: `pnpm test:e2e:affected`. With no changed spec it builds nothing.
-- Targeted spec: `pnpm --dir apps/web run test:e2e -- tests/e2e/<spec>.spec.ts`.
+- Targeted spec: `pnpm --dir apps/web run test:e2e tests/e2e/<spec>.spec.ts`.
 - Warm local HMR suite against running `pnpm dev`: `pnpm --dir apps/web run test:e2e:hmr`.
 - Seeded household screenshot lane: `pnpm test:e2e:household`.
 
