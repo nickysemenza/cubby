@@ -514,3 +514,26 @@ receipt reads in groups of three. Median retained heap was 82.0 and
 81.8 MiB without tracing, 82.4 and 82.2 MiB with local trace export.
 These cases omit the production database and concurrent queue traffic.
 A hosted memory fix remains unproven.
+
+### Saved receipt links and Product variants
+
+J1 · A shortened account page dropped secondary receipt URLs when the
+server rebuilt its index. In the PostgreSQL fixture, seven orders with
+long notes must return all 14 links exactly once. In a separate synthetic
+account, Terra followed the evidence cursor and then the purchase cursor.
+It returned all three saved paths in three reads and 14.4 seconds without
+opening a browser page. Earlier trials sent an invalid optional field in
+the test response. They provide no evidence about navigation.
+
+J12 · A Luna replay omitted the commit input wrapper and left two exact
+matches unresolved after 27.2 seconds. With an example of the compact
+commit and guidance on comparing printed variants, Luna reused both
+Products twice in case 6 (16.8 and 17.0 seconds). Case 7 adds competing
+sizes and colors. One trial reused both correct Products in 18.4 seconds.
+The repeat failed in 12.3 seconds before any tool ran. The subscription
+adapter rejected invalid JSON inside the model's argument string.
+
+Count all four trials after the change. Three passed in two turns each.
+Check persisted links separately from duplicate creation. Zero new Products
+also occurs when nothing is booked. Settlement excludes harness startup.
+These results leave repeatability and hosted performance open.
