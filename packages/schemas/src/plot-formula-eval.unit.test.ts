@@ -1174,7 +1174,7 @@ describe("evaluatePlotFormula provider total alignment (Opus A)", () => {
       total: 191.25,
       compareValues: [202, 192],
       compareTotal: 197,
-      meta: { sampleCounts: [1, 7] },
+      meta: { sampleCounts: [1, 7], dayMasks: [0b0000001, 0x7f] },
     });
     const trend = makeSeries({
       requestId: "trend",
@@ -1188,7 +1188,7 @@ describe("evaluatePlotFormula provider total alignment (Opus A)", () => {
       total: 195,
       compareValues: [202, 192],
       compareTotal: 197,
-      meta: { sampleCounts: [7, 7] },
+      meta: { sampleCounts: [7, 7], dayMasks: [0x7f, 0x7f] },
     });
 
     const req: PlotFormulaRequest = {
@@ -1215,12 +1215,13 @@ describe("evaluatePlotFormula provider total alignment (Opus A)", () => {
       mismatchedOut.formula.warnings.some((w) => w.includes("sampleCounts")),
     ).toBe(true);
 
-    // Matching sampleCounts restores current total; compareTotal stays null at week grain
-    // because comparison per-bucket sampleCounts are not present on source series.
+    // Matching sampleCounts and dayMasks restores current total; compareTotal
+    // stays null at week grain because comparison per-bucket day coverage is
+    // not present on source series.
     const scaleAligned = makeSeries({
       ...scaleMismatched,
       total: 195,
-      meta: { sampleCounts: [7, 7] },
+      meta: { sampleCounts: [7, 7], dayMasks: [0x7f, 0x7f] },
     });
     const alignedOut = evaluatePlotFormula(req, {
       bucketCount: 2,
@@ -1415,6 +1416,182 @@ describe("evaluatePlotFormula provider total alignment (Opus A)", () => {
       mismatchedPct.formula.warnings.some((w) => w.includes("sampleCounts")),
     ).toBe(true);
   });
+
+  it("gates coarser-grain averaged totals on dayMasks so equal counts on disjoint dates return null", () => {
+    const scaleMonday = makeSeries({
+      requestId: "scale",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [200, 190],
+      total: 195,
+      meta: { sampleCounts: [1, 1], dayMasks: [0b0000001, 0b0000001] },
+    });
+    const trendFriday = makeSeries({
+      requestId: "trend",
+      metric: "coaching.trend_weight",
+      label: "Trend weight",
+      unit: "pounds",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      values: [198, 192],
+      total: 195,
+      meta: { sampleCounts: [1, 1], dayMasks: [0b0010000, 0b0010000] },
+    });
+
+    const req: PlotFormulaRequest = {
+      id: "scale-minus-trend",
+      label: "Scale − trend",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "scale" },
+          { op: "ref", requestId: "trend" },
+          { op: "sub", left: 0, right: 1 },
+        ],
+      },
+    };
+
+    // Equal weekly sampleCounts [1, 1], but Monday vs Friday -> disjoint dates.
+    const weeklyDisjoint = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [scaleMonday, trendFriday],
+    });
+    expect(weeklyDisjoint.values).toEqual([2, -2]);
+    expect(weeklyDisjoint.total).toBeNull();
+    expect(
+      weeklyDisjoint.formula.warnings.some((w) =>
+        w.includes("different days within a bucket"),
+      ),
+    ).toBe(true);
+
+    // Equal monthly sampleCounts [2, 1] including 31st day bit (1 << 30), disjoint dates.
+    const monthDisjointA = makeSeries({
+      ...scaleMonday,
+      meta: {
+        sampleCounts: [2, 1],
+        dayMasks: [(1 << 0) | (1 << 30), 1 << 14],
+      },
+    });
+    const monthDisjointB = makeSeries({
+      ...trendFriday,
+      meta: {
+        sampleCounts: [2, 1],
+        dayMasks: [(1 << 1) | (1 << 29), 1 << 14],
+      },
+    });
+    const monthlyDisjoint = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "month",
+      series: [monthDisjointA, monthDisjointB],
+    });
+    expect(monthlyDisjoint.total).toBeNull();
+    expect(
+      monthlyDisjoint.formula.warnings.some((w) =>
+        w.includes("different days within a bucket"),
+      ),
+    ).toBe(true);
+
+    // Partial overlap with equal counts (Mon+Tue vs Tue+Wed) also returns null.
+    const partialA = makeSeries({
+      ...scaleMonday,
+      meta: { sampleCounts: [2, 1], dayMasks: [0b0000011, 0b0000001] },
+    });
+    const partialB = makeSeries({
+      ...trendFriday,
+      meta: { sampleCounts: [2, 1], dayMasks: [0b0000110, 0b0000001] },
+    });
+    const partialOverlap = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [partialA, partialB],
+    });
+    expect(partialOverlap.total).toBeNull();
+
+    // Exact monthly dayMasks (including day 31 bit 30 and an empty gap bucket) succeed.
+    const monthAlignedA = makeSeries({
+      ...scaleMonday,
+      values: [200, null, 190],
+      total: 196,
+      meta: {
+        sampleCounts: [2, 0, 1],
+        dayMasks: [(1 << 0) | (1 << 30), 0, 1 << 14],
+      },
+    });
+    const monthAlignedB = makeSeries({
+      ...trendFriday,
+      values: [198, null, 189],
+      total: 194,
+      meta: {
+        sampleCounts: [2, 0, 1],
+        dayMasks: [(1 << 0) | (1 << 30), 0, 1 << 14],
+      },
+    });
+    const monthlyAligned = evaluatePlotFormula(req, {
+      bucketCount: 3,
+      granularity: "month",
+      series: [monthAlignedA, monthAlignedB],
+    });
+    expect(monthlyAligned.values).toEqual([2, null, 1]);
+    expect(monthlyAligned.total).toBe(2);
+    expect(monthlyAligned.formula.warnings).toEqual([]);
+
+    // Equal sampleCounts without dayMasks at week grain fails closed.
+    const missingMasksA = makeSeries({
+      ...scaleMonday,
+      meta: { sampleCounts: [1, 1] },
+    });
+    const missingMasksB = makeSeries({
+      ...trendFriday,
+      meta: { sampleCounts: [1, 1] },
+    });
+    const missingMasks = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [missingMasksA, missingMasksB],
+    });
+    expect(missingMasks.total).toBeNull();
+    expect(
+      missingMasks.formula.warnings.some((w) => w.includes("day coverage")),
+    ).toBe(true);
+
+    // Invalid week mask (bit 7 set) or popcount mismatch with sampleCounts fails closed.
+    const badWeekBit = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [
+        makeSeries({
+          ...scaleMonday,
+          meta: { sampleCounts: [1, 1], dayMasks: [1 << 7, 1] },
+        }),
+        makeSeries({
+          ...trendFriday,
+          meta: { sampleCounts: [1, 1], dayMasks: [1 << 7, 1] },
+        }),
+      ],
+    });
+    expect(badWeekBit.total).toBeNull();
+
+    const badPopcount = evaluatePlotFormula(req, {
+      bucketCount: 2,
+      granularity: "week",
+      series: [
+        makeSeries({
+          ...scaleMonday,
+          meta: { sampleCounts: [2, 1], dayMasks: [0b0000001, 0b0000001] },
+        }),
+        makeSeries({
+          ...trendFriday,
+          meta: { sampleCounts: [2, 1], dayMasks: [0b0000001, 0b0000001] },
+        }),
+      ],
+    });
+    expect(badPopcount.total).toBeNull();
+  });
 });
 
 describe("evaluatePlotFormula averaged ratio_of_sums (Opus D)", () => {
@@ -1474,13 +1651,13 @@ describe("evaluatePlotFormula averaged ratio_of_sums (Opus D)", () => {
       ...remDay,
       values: [1, 4],
       total: 11 / 8,
-      meta: { sampleCounts: [7, 1] },
+      meta: { sampleCounts: [7, 1], dayMasks: [0x7f, 0b0000001] },
     });
     const asleepWeek = makeSeries({
       ...asleepDay,
       values: [8, 8],
       total: 8,
-      meta: { sampleCounts: [7, 1] },
+      meta: { sampleCounts: [7, 1], dayMasks: [0x7f, 0b0000001] },
     });
 
     const weekOut = evaluatePlotFormula(req, {

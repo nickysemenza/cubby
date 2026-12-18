@@ -184,10 +184,15 @@ export function bucketDaily(
   values: (number | null)[];
   sampleCount: number;
   sampleCounts: number[];
+  dayMasks?: number[];
   total: number | null;
 } {
   const sums = Array<number>(spine.buckets.length).fill(0);
   const counts = Array<number>(spine.buckets.length).fill(0);
+  const trackDayMasks = granularity === "week" || granularity === "month";
+  const dayMasks = trackDayMasks
+    ? Array<number>(spine.buckets.length).fill(0)
+    : undefined;
   let sampleCount = 0;
   let periodSum = 0;
   for (const [day, value] of dayMap) {
@@ -202,6 +207,12 @@ export function bucketDaily(
     if (index === undefined) continue;
     sums[index]! += value;
     counts[index]! += 1;
+    if (dayMasks) {
+      const offset = plainDateDaysBetween(spine.buckets[index]!.start, day);
+      if (offset >= 0 && offset < 31) {
+        dayMasks[index] = dayMasks[index]! | (1 << offset);
+      }
+    }
     sampleCount++;
     periodSum += value;
   }
@@ -211,6 +222,7 @@ export function bucketDaily(
     values: sums.map((sum, index) => aggregate(sum, counts[index]!)),
     sampleCount,
     sampleCounts: counts,
+    ...(dayMasks ? { dayMasks } : {}),
     total: aggregate(periodSum, sampleCount),
   };
 }

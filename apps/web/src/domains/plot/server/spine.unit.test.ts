@@ -177,6 +177,7 @@ it("buckets only observed finite days within partial periods", () => {
     values: [3, null, 9],
     sampleCount: 3,
     sampleCounts: [2, 0, 1],
+    dayMasks: [(1 << 2) | (1 << 3), 0, 1 << 0],
     total: 5,
   });
   expect(
@@ -188,6 +189,52 @@ it("buckets only observed finite days within partial periods", () => {
     values: [0, null, 9],
     sampleCount: 2,
     sampleCounts: [1, 0, 1],
+    dayMasks: [1 << 3, 0, 1 << 0],
     total: 9,
   });
+});
+
+it("emits compact 31-bit dayMasks only at week and month grains", () => {
+  // Day grain omits dayMasks entirely.
+  const daySpine = buildTimeSpine("2026-01-05", "2026-01-06", "day");
+  const dayOut = bucketDaily(
+    new Map([
+      ["2026-01-05", 10],
+      ["2026-01-06", 20],
+    ]),
+    daySpine,
+    "day",
+    "avg",
+  );
+  expect("dayMasks" in dayOut).toBe(false);
+
+  // Week grain uses Mon=0..Sun=6 offsets.
+  // 2026-01-05 is Monday (bit 0), 2026-01-09 is Friday (bit 4), 2026-01-11 is Sunday (bit 6).
+  const weekSpine = buildTimeSpine("2026-01-05", "2026-01-11", "week");
+  const weekOut = bucketDaily(
+    new Map([
+      ["2026-01-05", 10],
+      ["2026-01-09", 20],
+      ["2026-01-11", 30],
+    ]),
+    weekSpine,
+    "week",
+    "avg",
+  );
+  expect(weekOut.dayMasks).toEqual([(1 << 0) | (1 << 4) | (1 << 6)]);
+
+  // Month grain supports full 31-day months (day 31 -> bit 30, non-negative int32).
+  const monthSpine = buildTimeSpine("2026-01-01", "2026-01-31", "month");
+  const monthOut = bucketDaily(
+    new Map([
+      ["2026-01-01", 10],
+      ["2026-01-31", 30],
+    ]),
+    monthSpine,
+    "month",
+    "avg",
+  );
+  expect(monthOut.dayMasks).toEqual([(1 << 0) | (1 << 30)]);
+  expect(monthOut.dayMasks![0]).toBeGreaterThan(0);
+  expect(monthOut.dayMasks![0]).toBeLessThanOrEqual(0x7fffffff);
 });

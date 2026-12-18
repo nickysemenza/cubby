@@ -417,6 +417,8 @@ const plotSeriesMetaSchema = z
     sampleCount: z.number().int().nonnegative().optional(),
     sampleCounts: z.array(z.number().int().nonnegative()).optional(),
     eligibleCounts: z.array(z.number().int().nonnegative()).optional(),
+    /** Compact per-bucket 31-bit day-of-bucket coverage bitmask (week/month grain only). */
+    dayMasks: z.array(z.number().int().min(0).max(0x7fffffff)).optional(),
     exclusions: z
       .array(
         z.object({ reason: z.string(), count: z.number().int().nonnegative() }),

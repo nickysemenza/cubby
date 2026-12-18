@@ -164,7 +164,7 @@ export async function runHealthPlotSource(
           !previous?.values.some((v) => v != null && v > 0)
         )
           return [];
-        const { values, total, sampleCount, sampleCounts } = current;
+        const { values, total, sampleCount, sampleCounts, dayMasks } = current;
         return [
           plotSeries(ctx, {
             id: `${ctx.requestId}:${key}`,
@@ -179,7 +179,11 @@ export async function runHealthPlotSource(
               ? pairCompareValues(previous.values, values.length)
               : null,
             compareTotal: previous?.total ?? null,
-            meta: { sampleCount, sampleCounts },
+            meta: {
+              sampleCount,
+              sampleCounts,
+              ...(dayMasks ? { dayMasks } : {}),
+            },
           }),
         ];
       },
@@ -231,6 +235,7 @@ export async function runHealthPlotSource(
         meta: {
           sampleCount: current.sampleCount,
           sampleCounts: current.sampleCounts,
+          ...(current.dayMasks ? { dayMasks: current.dayMasks } : {}),
         },
       }),
     ],

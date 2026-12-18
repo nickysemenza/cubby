@@ -144,6 +144,9 @@ export async function runCoachingPlotSource(
     meta: {
       sampleCount: currentProjected.sampleCount,
       sampleCounts: currentProjected.sampleCounts,
+      ...(currentProjected.dayMasks
+        ? { dayMasks: currentProjected.dayMasks }
+        : {}),
     },
   });
 

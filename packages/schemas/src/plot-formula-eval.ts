@@ -48,6 +48,7 @@ export interface PlotFormulaSourceSeries {
     readonly sampleCount?: number;
     readonly sampleCounts?: readonly number[];
     readonly eligibleCounts?: readonly number[];
+    readonly dayMasks?: readonly number[];
     readonly quality?: readonly PlotFormulaQuality[];
   };
 }
@@ -1583,6 +1584,143 @@ function collectReferencedSeries(
   return refs;
 }
 
+const MAX_WEEK_DAY_MASK = 0x7f;
+const MAX_MONTH_DAY_MASK = 0x7fffffff;
+
+function isValidDayMask(mask: number, granularity: "week" | "month"): boolean {
+  const maxMask =
+    granularity === "week" ? MAX_WEEK_DAY_MASK : MAX_MONTH_DAY_MASK;
+  return Number.isInteger(mask) && mask >= 0 && mask <= maxMask;
+}
+
+function countMaskBits(mask: number): number {
+  let n = mask;
+  let count = 0;
+  while (n > 0) {
+    n &= n - 1;
+    count += 1;
+  }
+  return count;
+}
+
+function checkSampleCountAlignment(
+  refs: readonly PlotFormulaSourceSeries[],
+  bucketCount: number,
+  granularity: "week" | "month",
+  label: string,
+): ProviderTotalAlignmentResult {
+  const firstCounts = refs[0]!.meta?.sampleCounts;
+  if (!firstCounts || firstCounts.length !== bucketCount) {
+    return {
+      aligned: false,
+      reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
+    };
+  }
+
+  for (let i = 1; i < refs.length; i++) {
+    const otherCounts = refs[i]!.meta?.sampleCounts;
+    if (!otherCounts || otherCounts.length !== bucketCount) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
+      };
+    }
+    for (let b = 0; b < bucketCount; b++) {
+      if (firstCounts[b] !== otherCounts[b]) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable at ${granularity} granularity because referenced series have different per-bucket sampleCounts.`,
+        };
+      }
+    }
+  }
+
+  return { aligned: true };
+}
+
+function validateSeriesDayMasks(
+  series: PlotFormulaSourceSeries,
+  bucketCount: number,
+  granularity: "week" | "month",
+  label: string,
+): ProviderTotalAlignmentResult {
+  const masks = series.meta?.dayMasks;
+  if (!masks) {
+    return {
+      aligned: false,
+      reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is missing.`,
+    };
+  }
+  if (masks.length !== bucketCount) {
+    return {
+      aligned: false,
+      reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is incomplete.`,
+    };
+  }
+  const counts = series.meta?.sampleCounts;
+  for (let b = 0; b < bucketCount; b++) {
+    const mask = masks[b]!;
+    if (!isValidDayMask(mask, granularity)) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is invalid.`,
+      };
+    }
+    const hasValue = hasFiniteBucketValue(series.values, b);
+    if (hasValue && mask === 0) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is incomplete.`,
+      };
+    }
+    if (!hasValue && mask !== 0) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is inconsistent with bucket values.`,
+      };
+    }
+    if (counts && countMaskBits(mask) !== counts[b]) {
+      return {
+        aligned: false,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage is inconsistent with sampleCounts.`,
+      };
+    }
+  }
+  return { aligned: true };
+}
+
+function checkDayMaskAlignment(
+  refs: readonly PlotFormulaSourceSeries[],
+  bucketCount: number,
+  granularity: "week" | "month",
+  label: string,
+): ProviderTotalAlignmentResult {
+  for (const series of refs) {
+    const valid = validateSeriesDayMasks(
+      series,
+      bucketCount,
+      granularity,
+      label,
+    );
+    if (!valid.aligned) return valid;
+  }
+
+  const firstMasks = refs[0]!.meta!.dayMasks!;
+  for (let i = 1; i < refs.length; i++) {
+    const otherMasks = refs[i]!.meta!.dayMasks!;
+    for (let b = 0; b < bucketCount; b++) {
+      if (firstMasks[b] !== otherMasks[b]) {
+        return {
+          aligned: false,
+          reason: `${label} is unavailable at ${granularity} granularity because referenced series cover different days within a bucket.`,
+        };
+      }
+    }
+  }
+
+  return { aligned: true };
+}
+
 function checkProviderTotalAlignment(
   refs: readonly PlotFormulaSourceSeries[],
   bucketCount: number,
@@ -1623,53 +1761,41 @@ function checkProviderTotalAlignment(
   if (granularity === "week" || granularity === "month") {
     const hasAveraged = refs.some((s) => s.aggregation === "avg");
     if (useCompare) {
-      // PlotFormulaSourceSeries only carries current-period meta.sampleCounts;
-      // comparison per-bucket sampleCounts are unavailable, so averaged
-      // multi-series comparison totals at week/month grain cannot be verified.
+      // PlotFormulaSourceSeries only carries current-period meta.sampleCounts
+      // and meta.dayMasks; comparison per-bucket coverage is unavailable, so
+      // averaged multi-series comparison totals at week/month grain cannot be
+      // verified.
       if (hasAveraged) {
         return {
           aligned: false,
-          reason: `${label} is unavailable at ${granularity} granularity because comparison per-bucket sampleCounts are unavailable.`,
+          reason: `${label} is unavailable at ${granularity} granularity because comparison per-bucket day coverage is unavailable.`,
         };
       }
       return { aligned: true };
     }
 
     const anyHasSampleCounts = refs.some((s) => s.meta?.sampleCounts != null);
-    if (!anyHasSampleCounts) {
-      if (hasAveraged) {
-        return {
-          aligned: false,
-          reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are missing.`,
-        };
-      }
-      return { aligned: true };
-    }
+    const anyHasDayMasks = refs.some((s) => s.meta?.dayMasks != null);
 
-    const firstCounts = first.meta?.sampleCounts;
-    if (!firstCounts || firstCounts.length !== bucketCount) {
+    if (!anyHasSampleCounts && hasAveraged && !anyHasDayMasks) {
       return {
         aligned: false,
-        reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
+        reason: `${label} is unavailable at ${granularity} granularity because per-bucket day coverage and sampleCounts are missing.`,
       };
     }
 
-    for (let i = 1; i < refs.length; i++) {
-      const otherCounts = refs[i]!.meta?.sampleCounts;
-      if (!otherCounts || otherCounts.length !== bucketCount) {
-        return {
-          aligned: false,
-          reason: `${label} is unavailable at ${granularity} granularity because per-bucket sampleCounts are incomplete.`,
-        };
-      }
-      for (let b = 0; b < bucketCount; b++) {
-        if (firstCounts[b] !== otherCounts[b]) {
-          return {
-            aligned: false,
-            reason: `${label} is unavailable at ${granularity} granularity because referenced series have different per-bucket sampleCounts.`,
-          };
-        }
-      }
+    if (anyHasSampleCounts) {
+      const countsAligned = checkSampleCountAlignment(
+        refs,
+        bucketCount,
+        granularity,
+        label,
+      );
+      if (!countsAligned.aligned) return countsAligned;
+    }
+
+    if (hasAveraged || anyHasDayMasks) {
+      return checkDayMaskAlignment(refs, bucketCount, granularity, label);
     }
   }
 
