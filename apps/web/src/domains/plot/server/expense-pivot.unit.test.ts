@@ -5,6 +5,7 @@ import {
   UNCATEGORIZED_BUCKET,
   UNCLASSIFIED_BUCKET,
 } from "~/domains/expense/server/repo/spending-category-root";
+import { AppError } from "~/server/errors/app-error";
 
 import {
   EXPENSE_GROUP_FILTER_IDS,
@@ -13,6 +14,7 @@ import {
 } from "./expense-drill";
 import {
   encodeInternalPathKey,
+  EXACT_PIVOT_TOP_N,
   materializeExpensePivotSeries,
   planExpensePivotTree,
   type ExpenseOtherCountResult,
@@ -28,6 +30,7 @@ interface SyntheticShare {
   bucketKey: string;
   attributedCents: number;
   unpriced?: boolean;
+  future?: boolean;
   dims: Record<ExpensePlotDimension, { key: string; label: string }>;
 }
 
@@ -54,6 +57,7 @@ function aggregateSyntheticShares(
       creditsIds: Set<string>;
       netIds: Set<string>;
       unpricedIds: Set<string>;
+      futureIds: Set<string>;
     }
   >();
 
@@ -79,6 +83,7 @@ function aggregateSyntheticShares(
         creditsIds: new Set(),
         netIds: new Set(),
         unpricedIds: new Set(),
+        futureIds: new Set(),
       };
       buckets.set(mapKey, entry);
     }
@@ -93,6 +98,9 @@ function aggregateSyntheticShares(
     }
     if (share.unpriced) {
       entry.unpricedIds.add(share.expenseId);
+    }
+    if (share.future) {
+      entry.futureIds.add(share.expenseId);
     }
   };
 
@@ -117,6 +125,7 @@ function aggregateSyntheticShares(
     creditsCount: entry.creditsIds.size,
     netCount: entry.netIds.size,
     unpricedCount: entry.unpricedIds.size,
+    futureCount: entry.futureIds.size,
   }));
 }
 
@@ -626,5 +635,570 @@ describe("expense pivot engine", () => {
     expect(series!.count).toBe(2);
     expect(series!.meta?.sampleCounts).toEqual([1, 1]);
     expect(series!.meta?.quality).toEqual(["observed", "partial"]);
+  });
+
+  it("includes zero-netting groups in Other and emits an exact Other lookup (#7)", () => {
+    const shares: SyntheticShare[] = [
+      share(
+        "E1",
+        "2025-01",
+        10000,
+        ["CAT-A", "Alpha"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "E2",
+        "2025-01",
+        5000,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      // CAT-C nets to zero (+$10 / -$10) in the same month.
+      share(
+        "E3",
+        "2025-01",
+        1000,
+        ["CAT-C", "Gamma"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "E4",
+        "2025-01",
+        -1000,
+        ["CAT-C", "Gamma"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    ];
+
+    const dimensions: ExpensePlotDimension[] = ["spendingCategory"];
+    const plan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_net",
+      topN: 1,
+      spine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(shares, dimensions),
+      previousRows: null,
+    });
+
+    // Both CAT-B and zero-netting CAT-C fold into Other, requiring an exact lookup.
+    expect(plan.otherCountSpecs).toHaveLength(1);
+    expect(plan.otherCountSpecs[0]!.excludedKeys).toEqual(["CAT-A"]);
+
+    const otherCounts = new Map<string, ExpenseOtherCountResult>([
+      [
+        plan.otherCountSpecs[0]!.otherId,
+        {
+          totalCount: 3,
+          bucketCounts: [3, 0],
+          grossCents: 6000,
+          creditsCents: 1000,
+          unpricedCount: 0,
+        },
+      ],
+    ]);
+
+    const series = materializeExpensePivotSeries({
+      plan,
+      ctx: makeCtx({
+        metric: "expense.spending_net",
+        dimensions,
+        topN: 1,
+        spine,
+      }),
+      otherCounts,
+      today: "2025-06-01",
+    });
+
+    const other = series.find((s) => s.role === "other")!;
+    expect(other.breakdownLabel).toBe("Other (2)");
+    expect(other.total).toBe(5000);
+    expect(other.count).toBe(3);
+    expect(other.meta?.grossCents).toBe(6000);
+    expect(other.meta?.creditsCents).toBe(1000);
+
+    // When only a zero-netting group is folded, Other still appears without extra SQL.
+    const soloZeroPlan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_net",
+      topN: 1,
+      spine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(
+        [shares[0]!, shares[2]!, shares[3]!],
+        dimensions,
+      ),
+      previousRows: null,
+    });
+    expect(soloZeroPlan.otherCountSpecs).toHaveLength(0);
+    const soloZeroSeries = materializeExpensePivotSeries({
+      plan: soloZeroPlan,
+      ctx: makeCtx({
+        metric: "expense.spending_net",
+        dimensions,
+        topN: 1,
+        spine,
+      }),
+      today: "2025-06-01",
+    });
+    const soloOther = soloZeroSeries.find((s) => s.role === "other")!;
+    expect(soloOther.breakdownLabel).toBe("Other (1)");
+    expect(soloOther.total).toBe(0);
+    expect(soloOther.count).toBe(2);
+    expect(soloOther.meta?.grossCents).toBe(1000);
+    expect(soloOther.meta?.creditsCents).toBe(1000);
+
+    // Gross metric ignores credit-only groups with zero gross activity.
+    const grossPlan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_gross",
+      topN: 1,
+      spine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(
+        [shares[0]!, shares[1]!, shares[3]!],
+        dimensions,
+      ),
+      previousRows: null,
+    });
+    expect(grossPlan.otherCountSpecs).toHaveLength(0);
+    const grossSeries = materializeExpensePivotSeries({
+      plan: grossPlan,
+      ctx: makeCtx({
+        metric: "expense.spending_gross",
+        dimensions,
+        topN: 1,
+        spine,
+      }),
+      today: "2025-06-01",
+    });
+    const grossOther = grossSeries.find((s) => s.role === "other")!;
+    expect(grossOther.breakdownLabel).toBe("Other (1)");
+    expect(grossOther.total).toBe(5000);
+    expect(grossOther.count).toBe(1);
+  });
+
+  it("preserves prior-only groups in expense.spending_count comparisons (#8)", () => {
+    const dimensions: ExpensePlotDimension[] = ["spendingCategory"];
+    const currentShares: SyntheticShare[] = [
+      share(
+        "C1",
+        "2025-01",
+        2000,
+        ["CAT-A", "Alpha"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    ];
+    const singlePriorShares: SyntheticShare[] = [
+      share(
+        "P1",
+        "2024-11",
+        1000,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "P2",
+        "2024-11",
+        1000,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "P3",
+        "2024-12",
+        1000,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    ];
+
+    // Single prior-only group resolves directly without an extra compare SQL lookup.
+    const singlePlan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_count",
+      topN: 7,
+      spine,
+      compareSpine: priorSpine,
+      currentRows: aggregateSyntheticShares(currentShares, dimensions),
+      previousRows: aggregateSyntheticShares(singlePriorShares, dimensions),
+    });
+    expect(singlePlan.compareOtherCountSpecs).toHaveLength(0);
+
+    const singleSeries = materializeExpensePivotSeries({
+      plan: singlePlan,
+      ctx: makeCtx({
+        metric: "expense.spending_count",
+        dimensions,
+        topN: 7,
+        spine,
+        compareSpine: priorSpine,
+      }),
+      today: "2025-06-01",
+    });
+    const singleOther = singleSeries.find((s) => s.role === "other")!;
+    expect(singleOther.breakdownLabel).toBe("Other (prior only)");
+    expect(singleOther.total).toBe(0);
+    expect(singleOther.compareTotal).toBe(3);
+    expect(singleOther.compareValues).toEqual([2, 1]);
+
+    // Multiple prior-only groups emit a compareOtherCountSpecs lookup for exact distinct count.
+    const multiPriorShares: SyntheticShare[] = [
+      share(
+        "P1",
+        "2024-11",
+        1000,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      // P2 spans CAT-B and CAT-C -> distinct prior Other count is 2, not 3.
+      share(
+        "P2",
+        "2024-11",
+        500,
+        ["CAT-B", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "P2",
+        "2024-11",
+        500,
+        ["CAT-C", "Gamma"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    ];
+
+    const multiPlan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_count",
+      topN: 7,
+      spine,
+      compareSpine: priorSpine,
+      currentRows: aggregateSyntheticShares(currentShares, dimensions),
+      previousRows: aggregateSyntheticShares(multiPriorShares, dimensions),
+    });
+    expect(multiPlan.compareOtherCountSpecs).toHaveLength(1);
+    expect(multiPlan.compareOtherCountSpecs[0]!.excludedKeys).toEqual([
+      "CAT-A",
+    ]);
+
+    const compareOtherCounts = new Map<string, ExpenseOtherCountResult>([
+      [
+        multiPlan.compareOtherCountSpecs[0]!.otherId,
+        {
+          totalCount: 2,
+          bucketCounts: [2, 0],
+          grossCents: 2000,
+          creditsCents: 0,
+          unpricedCount: 0,
+        },
+      ],
+    ]);
+
+    const multiSeries = materializeExpensePivotSeries({
+      plan: multiPlan,
+      ctx: makeCtx({
+        metric: "expense.spending_count",
+        dimensions,
+        topN: 7,
+        spine,
+        compareSpine: priorSpine,
+      }),
+      compareOtherCounts,
+      today: "2025-06-01",
+    });
+    const multiOther = multiSeries.find((s) => s.role === "other")!;
+    expect(multiOther.breakdownLabel).toBe("Other (prior only)");
+    expect(multiOther.compareTotal).toBe(2);
+    expect(multiOther.compareValues).toEqual([2, 0]);
+
+    // When current period is completely empty, prior parent count is exact with 0 SQL lookups.
+    const emptyCurrentPlan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_count",
+      topN: 7,
+      spine,
+      compareSpine: priorSpine,
+      currentRows: [],
+      previousRows: aggregateSyntheticShares(multiPriorShares, dimensions),
+    });
+    expect(emptyCurrentPlan.compareOtherCountSpecs).toHaveLength(0);
+    const emptyCurrentSeries = materializeExpensePivotSeries({
+      plan: emptyCurrentPlan,
+      ctx: makeCtx({
+        metric: "expense.spending_count",
+        dimensions,
+        topN: 7,
+        spine,
+        compareSpine: priorSpine,
+      }),
+      today: "2025-06-01",
+    });
+    expect(
+      emptyCurrentSeries.find((s) => s.role === "other")?.compareTotal,
+    ).toBe(2);
+  });
+
+  it("budgets depth before extra SQL and tree materialization, caps cells and Other lookups, and honors exactPivot without folding (#5)", () => {
+    const dimensions: ExpensePlotDimension[] = [
+      "spendingCategory",
+      "vendor",
+      "project",
+    ];
+    // Synthetic 25x25x25-like fan-out (10x10x10 = 1,000 leaves -> 1 + 10 + 100 = 111 Other groups at topN=7).
+    const denseShares: SyntheticShare[] = [];
+    for (let c = 0; c < 10; c++) {
+      for (let v = 0; v < 10; v++) {
+        for (let p = 0; p < 10; p++) {
+          denseShares.push(
+            share(
+              `E-${c}-${v}-${p}`,
+              "2025-01",
+              100 + c * 10 + v + p,
+              [`CAT-${c}`, `Cat ${c}`],
+              [`VND-${v}`, `Vendor ${v}`],
+              [`PRJ-${p}`, `Project ${p}`],
+            ),
+          );
+        }
+      }
+    }
+    const denseRows = aggregateSyntheticShares(denseShares, dimensions);
+
+    // 1. Exceeds bounded Other lookups (topN=7 -> 1 + 7 + 49 = 57 > 50).
+    let otherErr: unknown;
+    try {
+      planExpensePivotTree({
+        dimensions,
+        metric: "expense.spending_net",
+        topN: 7,
+        spine,
+        compareSpine: null,
+        currentRows: denseRows,
+        previousRows: null,
+      });
+    } catch (err) {
+      otherErr = err;
+    }
+    expect(otherErr).toBeInstanceOf(AppError);
+    expect((otherErr as AppError).reason).toBe("CONSTRAINT_VIOLATION");
+    expect((otherErr as AppError).message).toMatch(/Other-group lookups/i);
+    expect((otherErr as AppError).message).toMatch(/Lower topN/i);
+
+    // 2. Exceeds 100,000-cell cap across a wide spine (topN=10 -> 0 Other lookups, 1,111 series x 240 buckets > 100,000; never silently truncates).
+    const wideSpine = buildTimeSpine("2010-01-01", "2029-12-31", "month");
+    expect(wideSpine.buckets.length).toBe(240);
+    let cellErr: unknown;
+    try {
+      planExpensePivotTree({
+        dimensions,
+        metric: "expense.spending_net",
+        topN: 10,
+        spine: wideSpine,
+        compareSpine: null,
+        currentRows: denseRows,
+        previousRows: null,
+      });
+    } catch (err) {
+      cellErr = err;
+    }
+    expect(cellErr).toBeInstanceOf(AppError);
+    expect((cellErr as AppError).reason).toBe("CONSTRAINT_VIOLATION");
+    expect((cellErr as AppError).message).toMatch(/100,000-cell limit/i);
+
+    // 3. Exact pivot mode (topN = 10000) avoids folding when within cell cap.
+    const exactShares: SyntheticShare[] = Array.from({ length: 30 }, (_, i) =>
+      share(
+        `EX-${i}`,
+        "2025-01",
+        (30 - i) * 100,
+        [`CAT-${String(i).padStart(2, "0")}`, `Category ${i}`],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    );
+    const exactPlan = planExpensePivotTree({
+      dimensions: ["spendingCategory"],
+      metric: "expense.spending_net",
+      topN: EXACT_PIVOT_TOP_N,
+      spine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(exactShares, ["spendingCategory"]),
+      previousRows: null,
+    });
+    expect(exactPlan.otherCountSpecs).toHaveLength(0);
+    expect(exactPlan.entries.filter((e) => e.role === "other")).toHaveLength(0);
+    expect(exactPlan.entries.filter((e) => e.role === "named")).toHaveLength(
+      30,
+    );
+
+    // 4. Exact pivot mode refuses with explicit remedy if it exceeds cell cap (never folds or truncates).
+    let exactErr: unknown;
+    try {
+      planExpensePivotTree({
+        dimensions: ["spendingCategory"],
+        metric: "expense.spending_net",
+        topN: EXACT_PIVOT_TOP_N,
+        spine,
+        compareSpine: null,
+        currentRows: aggregateSyntheticShares(exactShares, [
+          "spendingCategory",
+        ]),
+        previousRows: null,
+        bounds: { maxCells: 20 },
+      });
+    } catch (err) {
+      exactErr = err;
+    }
+    expect(exactErr).toBeInstanceOf(AppError);
+    expect((exactErr as AppError).reason).toBe("CONSTRAINT_VIOLATION");
+    expect((exactErr as AppError).message).toMatch(/Turn off exact pivot/i);
+  });
+
+  it("derives meta.quality from future buckets, included commitments, unpriced expenses, and clamped ranges (#12)", () => {
+    // Clamped mid-month range: Jan 15 .. May 10, with today = Apr 15.
+    // Buckets: Jan (clamped -> partial), Feb (observed unless unpriced/future), Mar (observed), Apr (isPartial -> partial), May (future -> projected).
+    const clampedSpine = buildTimeSpine(
+      "2025-01-15",
+      "2025-05-10",
+      "month",
+      "2025-04-15",
+    );
+    const shares: SyntheticShare[] = [
+      // Jan: normal expense in clamped month
+      share(
+        "E1",
+        "2025-01",
+        1000,
+        ["CAT-1", "Alpha"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      // Feb: unpriced expense -> partial
+      {
+        ...share(
+          "E2",
+          "2025-02",
+          0,
+          ["CAT-1", "Alpha"],
+          ["VND-1", "V1"],
+          ["PRJ-1", "P1"],
+        ),
+        unpriced: true,
+      },
+      // Mar: included future commitment -> projected
+      {
+        ...share(
+          "E3",
+          "2025-03",
+          2500,
+          ["CAT-1", "Alpha"],
+          ["VND-1", "V1"],
+          ["PRJ-1", "P1"],
+        ),
+        future: true,
+      },
+      // Clean category in Feb and Mar only -> observed in Feb and Mar
+      share(
+        "E4",
+        "2025-02",
+        500,
+        ["CAT-2", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+      share(
+        "E5",
+        "2025-03",
+        500,
+        ["CAT-2", "Beta"],
+        ["VND-1", "V1"],
+        ["PRJ-1", "P1"],
+      ),
+    ];
+
+    const dimensions: ExpensePlotDimension[] = ["spendingCategory"];
+    const plan = planExpensePivotTree({
+      dimensions,
+      metric: "expense.spending_net",
+      topN: 7,
+      spine: clampedSpine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares(shares, dimensions),
+      previousRows: null,
+    });
+    const series = materializeExpensePivotSeries({
+      plan,
+      ctx: makeCtx({
+        metric: "expense.spending_net",
+        dimensions,
+        spine: clampedSpine,
+      }),
+      today: "2025-04-15",
+    });
+
+    const cat1 = series.find((s) => s.breakdownKey === "CAT-1")!;
+    const cat2 = series.find((s) => s.breakdownKey === "CAT-2")!;
+    const grand = series.find((s) => s.role === "rollup")!;
+
+    expect(cat1.meta?.quality).toEqual([
+      "partial", // Jan clamped by dateFrom=2025-01-15
+      "partial", // Feb has unpriced expense
+      "projected", // Mar has included future commitment
+      "partial", // Apr is current in-progress month
+      "projected", // May starts after today (2025-04-15)
+    ]);
+    expect(cat2.meta?.quality).toEqual([
+      "partial", // Jan clamped
+      "observed", // Feb clean
+      "observed", // Mar clean
+      "partial", // Apr in-progress
+      "projected", // May future
+    ]);
+    expect(grand.meta?.quality).toEqual([
+      "partial",
+      "partial",
+      "projected",
+      "partial",
+      "projected",
+    ]);
+
+    // Cumulative series carries uncertainty forward.
+    const cumPlan = planExpensePivotTree({
+      dimensions: [],
+      metric: "expense.spending_cumulative",
+      topN: 7,
+      spine: clampedSpine,
+      compareSpine: null,
+      currentRows: aggregateSyntheticShares([shares[3]!, shares[4]!], []),
+      previousRows: null,
+    });
+    const [cumSeries] = materializeExpensePivotSeries({
+      plan: cumPlan,
+      ctx: makeCtx({
+        metric: "expense.spending_cumulative",
+        dimensions: [],
+        spine: clampedSpine,
+      }),
+      today: "2025-04-15",
+    });
+    expect(cumSeries!.meta?.quality).toEqual([
+      "partial", // Jan clamped
+      "partial", // carries forward Jan clamped partial
+      "partial", // carries forward
+      "partial",
+      "projected",
+    ]);
   });
 });

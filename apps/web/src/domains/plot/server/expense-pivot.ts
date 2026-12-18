@@ -1,6 +1,10 @@
 import { COST_TYPE_LABELS, type CostType } from "@cubby/schemas/expense-fields";
 import type { PlotSeriesOut } from "@cubby/schemas/plot";
 
+import { householdLocalDate } from "~/lib/household-date";
+import { formatCount } from "~/lib/number-format";
+import { constraintViolation } from "~/server/errors/app-error";
+
 import {
   buildExpenseDrillTarget,
   isReservedExpenseKey,
@@ -13,6 +17,15 @@ import { OTHER_BUCKET, ROLLUP_BUCKET } from "./fold";
 import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
 import { pairCompareValues, type TimeSpine } from "./spine";
 import { plotSeries, sumNumbers, type PlotSourceContext } from "./types";
+
+export const MAX_EXPENSE_PIVOT_CELLS = 100_000;
+export const MAX_EXPENSE_PIVOT_OTHER_LOOKUPS = 50;
+export const EXACT_PIVOT_TOP_N = 10_000;
+
+export interface ExpensePivotBounds {
+  readonly maxCells?: number;
+  readonly maxOtherLookups?: number;
+}
 
 export interface ExpensePivotAggRow {
   /** Number of active dimension keys in this GROUPING SETS row (0..dimensions.length). */
@@ -30,6 +43,7 @@ export interface ExpensePivotAggRow {
   creditsCount: number;
   netCount: number;
   unpricedCount: number;
+  futureCount?: number;
 }
 
 export interface ExpenseOtherCountSpec {
@@ -49,6 +63,8 @@ export interface ExpenseOtherCountResult {
   grossCents: number;
   creditsCents: number;
   unpricedCount: number;
+  bucketUnpricedCounts?: number[];
+  bucketFutureCounts?: number[];
 }
 
 export type ExpenseOtherCountLookup = ReadonlyMap<
@@ -61,6 +77,8 @@ interface PivotNodeFacts {
   path: ExpensePivotPathSegment[];
   values: number[];
   sampleCounts: number[];
+  bucketUnpricedCounts: number[];
+  bucketFutureCounts: number[];
   total: number;
   count: number;
   grossCents: number;
@@ -83,6 +101,8 @@ export interface PlannedPivotEntry {
   total: number;
   count: number | null;
   sampleCounts: number[] | null;
+  bucketUnpricedCounts: number[];
+  bucketFutureCounts: number[];
   compareValues: number[] | null;
   compareTotal: number | null;
   meta: {
@@ -178,6 +198,14 @@ function hasNonZero(values: readonly number[], total: number): boolean {
   return total !== 0 || values.some((v) => v !== 0);
 }
 
+function hasMetricActivity(node: PivotNodeFacts): boolean {
+  return (
+    hasNonZero(node.values, node.total) ||
+    node.count > 0 ||
+    node.sampleCounts.some((c) => c > 0)
+  );
+}
+
 function cumulativeValues(values: readonly number[]): number[] {
   let running = 0;
   return values.map((v) => {
@@ -195,6 +223,8 @@ function emptyNode(
     path,
     values: zeroArray(bucketCount),
     sampleCounts: zeroArray(bucketCount),
+    bucketUnpricedCounts: zeroArray(bucketCount),
+    bucketFutureCounts: zeroArray(bucketCount),
     total: 0,
     count: 0,
     grossCents: 0,
@@ -268,6 +298,8 @@ function buildPeriodPivotStore(
       node.values[idx]! += val;
       // Per-bucket rows are already grouped by canonical bucket key in SQL.
       node.sampleCounts[idx] = cnt;
+      node.bucketUnpricedCounts[idx] = row.unpricedCount;
+      node.bucketFutureCounts[idx] = row.futureCount ?? 0;
     }
   }
 
@@ -295,6 +327,74 @@ function subtractValues(
   );
 }
 
+function sumBucketField(
+  nodes: readonly PivotNodeFacts[],
+  bucketCount: number,
+  field: "bucketUnpricedCounts" | "bucketFutureCounts",
+): number[] {
+  if (nodes.length === 0) return zeroArray(bucketCount);
+  if (nodes.length === 1) return nodes[0]![field];
+  return zeroArray(bucketCount).map((_, i) =>
+    nodes.reduce((sum, n) => sum + (n[field][i] ?? 0), 0),
+  );
+}
+
+function computePreviousOther(params: {
+  metric: ExpensePlotMetricId;
+  previousParent: PivotNodeFacts | null;
+  previousBucketCount: number;
+  keptPreviousNodes: readonly PivotNodeFacts[];
+  priorNonKeptChildren: readonly PivotNodeFacts[];
+  keptKeyCount: number;
+}): {
+  values: number[] | null;
+  total: number | null;
+  needsCompareLookup: boolean;
+} {
+  const {
+    metric,
+    previousParent,
+    previousBucketCount,
+    keptPreviousNodes,
+    priorNonKeptChildren,
+    keptKeyCount,
+  } = params;
+  if (!previousParent) {
+    return { values: null, total: null, needsCompareLookup: false };
+  }
+  if (metric !== "expense.spending_count") {
+    return {
+      values: subtractValues(previousParent.values, keptPreviousNodes),
+      total:
+        previousParent.total -
+        keptPreviousNodes.reduce((sum, node) => sum + node.total, 0),
+      needsCompareLookup: false,
+    };
+  }
+  if (priorNonKeptChildren.length === 0) {
+    return {
+      values: zeroArray(previousBucketCount),
+      total: 0,
+      needsCompareLookup: false,
+    };
+  }
+  if (priorNonKeptChildren.length === 1) {
+    return {
+      values: [...priorNonKeptChildren[0]!.values],
+      total: priorNonKeptChildren[0]!.total,
+      needsCompareLookup: false,
+    };
+  }
+  if (keptKeyCount === 0) {
+    return {
+      values: [...previousParent.values],
+      total: previousParent.total,
+      needsCompareLookup: false,
+    };
+  }
+  return { values: null, total: null, needsCompareLookup: true };
+}
+
 export function planExpensePivotTree(input: {
   dimensions: readonly ExpensePlotDimension[];
   metric: ExpensePlotMetricId;
@@ -303,6 +403,7 @@ export function planExpensePivotTree(input: {
   compareSpine: TimeSpine | null;
   currentRows: readonly ExpensePivotAggRow[];
   previousRows: readonly ExpensePivotAggRow[] | null;
+  bounds?: ExpensePivotBounds;
 }): PlannedExpensePivot {
   const {
     dimensions,
@@ -312,7 +413,37 @@ export function planExpensePivotTree(input: {
     compareSpine,
     currentRows,
     previousRows,
+    bounds,
   } = input;
+  const maxCells = bounds?.maxCells ?? MAX_EXPENSE_PIVOT_CELLS;
+  const maxOtherLookups =
+    bounds?.maxOtherLookups ?? MAX_EXPENSE_PIVOT_OTHER_LOOKUPS;
+  const windowSize = Math.max(
+    1,
+    spine.buckets.length + (compareSpine ? compareSpine.buckets.length : 0),
+  );
+  const maxSeries = Math.floor(maxCells / windowSize);
+
+  const assertSeriesBudget = (projectedSeries: number) => {
+    if (projectedSeries * windowSize > maxCells) {
+      const remedy =
+        topN >= EXACT_PIVOT_TOP_N
+          ? "Turn off exact pivot, narrow the date range, add a filter, use fewer breakdown dimensions, or choose a coarser interval."
+          : "Narrow the date range, add a filter, use fewer breakdown dimensions, lower topN, or choose a coarser interval.";
+      constraintViolation(
+        `This expense pivot exceeds the ${formatCount(maxCells)}-cell limit (more than ${formatCount(maxSeries)} series across ${windowSize} buckets). ${remedy}`,
+      );
+    }
+  };
+
+  const assertOtherLookupBudget = (projectedLookups: number) => {
+    if (projectedLookups > maxOtherLookups) {
+      constraintViolation(
+        `This expense pivot requires more than ${maxOtherLookups} exact Other-group lookups across ${dimensions.length} dimensions. Lower topN, use fewer breakdown dimensions, narrow the date range, or add a filter.`,
+      );
+    }
+  };
+
   const current = buildPeriodPivotStore(dimensions, metric, spine, currentRows);
   const previous =
     previousRows && compareSpine
@@ -345,6 +476,7 @@ export function planExpensePivotTree(input: {
   const rootPrevious = previous?.nodes.get("") ?? null;
 
   if (dimensions.length === 0) {
+    assertSeriesBudget(1);
     const values =
       metric === "expense.spending_cumulative"
         ? cumulativeValues(rootCurrent.values)
@@ -365,6 +497,8 @@ export function planExpensePivotTree(input: {
           : rootCurrent.total,
       count: rootCurrent.count,
       sampleCounts: rootCurrent.sampleCounts,
+      bucketUnpricedCounts: rootCurrent.bucketUnpricedCounts,
+      bucketFutureCounts: rootCurrent.bucketFutureCounts,
       compareValues: prevValues
         ? pairCompareValues(prevValues, current.bucketCount)
         : null,
@@ -388,6 +522,11 @@ export function planExpensePivotTree(input: {
       emojiLookups,
     };
   }
+
+  // Reserve 1 slot for the trailing grand-total rollup before expanding depth.
+  let committedSeries = 1;
+  let committedOtherLookups = 0;
+  assertSeriesBudget(committedSeries);
 
   const planLevel = (
     parentPath: ExpensePivotPathSegment[],
@@ -427,13 +566,13 @@ export function planExpensePivotTree(input: {
     const named = currentChildren
       .filter((node) => {
         const key = node.path[depth]!.key;
-        return (
-          !isReservedExpenseKey(key) && hasNonZero(node.values, node.total)
-        );
+        return !isReservedExpenseKey(key) && hasMetricActivity(node);
       })
       .sort(
         (a, b) =>
           Math.abs(b.total) - Math.abs(a.total) ||
+          b.grossCents + b.creditsCents - (a.grossCents + a.creditsCents) ||
+          b.count - a.count ||
           a.path[depth]!.key.localeCompare(b.path[depth]!.key),
       );
 
@@ -456,6 +595,14 @@ export function planExpensePivotTree(input: {
           .filter((n): n is PivotNodeFacts => n !== undefined)
       : [];
 
+    const priorNonKeptChildren = previous
+      ? [...previousChildrenByKey.entries()]
+          .filter(
+            ([key, node]) => !keptKeySet.has(key) && hasMetricActivity(node),
+          )
+          .map(([, node]) => node)
+      : [];
+
     // Compute exact Other complement for additive cents metrics.
     const currentOtherValues =
       metric === "expense.spending_count"
@@ -472,26 +619,39 @@ export function planExpensePivotTree(input: {
         : currentParent.total -
           keptAll.reduce((sum, node) => sum + node.total, 0);
 
-    const previousOtherValues = previousParent
-      ? metric === "expense.spending_count"
-        ? null
-        : subtractValues(previousParent.values, keptPreviousNodes)
-      : null;
-
-    const previousOtherTotal = previousParent
-      ? metric === "expense.spending_count"
-        ? null
-        : previousParent.total -
-          keptPreviousNodes.reduce((sum, node) => sum + node.total, 0)
-      : null;
+    const prevOther = computePreviousOther({
+      metric,
+      previousParent,
+      previousBucketCount: previous?.bucketCount ?? 0,
+      keptPreviousNodes,
+      priorNonKeptChildren,
+      keptKeyCount: keptKeySet.size,
+    });
+    const previousOtherValues = prevOther.values;
+    const previousOtherTotal = prevOther.total;
+    const needsCompareLookup = prevOther.needsCompareLookup;
 
     const foldedCount = foldedNamed.length;
     const hasCurrentOther =
       hasNonZero(currentOtherValues, currentOtherTotal) || foldedCount > 0;
     const hasPreviousOther =
-      previousOtherValues !== null &&
-      hasNonZero(previousOtherValues, previousOtherTotal ?? 0);
+      priorNonKeptChildren.length > 0 ||
+      (previousOtherValues !== null &&
+        hasNonZero(previousOtherValues, previousOtherTotal ?? 0));
     const hasOther = hasCurrentOther || hasPreviousOther;
+
+    const needsLookup = hasOther && foldedCount >= 2;
+    const levelSeriesCount =
+      keptMain.length + (hasOther ? 1 : 0) + unresolved.length;
+    const levelOtherLookupCount =
+      (needsLookup ? 1 : 0) + (hasOther && needsCompareLookup ? 1 : 0);
+
+    committedSeries += levelSeriesCount;
+    assertSeriesBudget(committedSeries);
+    if (levelOtherLookupCount > 0) {
+      committedOtherLookups += levelOtherLookupCount;
+      assertOtherLookupBudget(committedOtherLookups);
+    }
 
     const isLeafLevel = depth === dimensions.length - 1;
 
@@ -513,6 +673,8 @@ export function planExpensePivotTree(input: {
           total: node.total,
           count: node.count,
           sampleCounts: node.sampleCounts,
+          bucketUnpricedCounts: node.bucketUnpricedCounts,
+          bucketFutureCounts: node.bucketFutureCounts,
           compareValues: priorValues
             ? pairCompareValues(priorValues, current.bucketCount)
             : null,
@@ -533,6 +695,8 @@ export function planExpensePivotTree(input: {
           total: node.total,
           count: node.count,
           sampleCounts: node.sampleCounts,
+          bucketUnpricedCounts: node.bucketUnpricedCounts,
+          bucketFutureCounts: node.bucketFutureCounts,
           compareValues: priorValues
             ? pairCompareValues(priorValues, current.bucketCount)
             : null,
@@ -563,7 +727,6 @@ export function planExpensePivotTree(input: {
         { dimension: dim, key: OTHER_BUCKET, label: otherLabel },
       ];
       const otherId = encodeInternalPathKey(otherPath);
-      const needsLookup = foldedCount >= 2;
       if (needsLookup) {
         otherCountSpecs.push({
           otherId,
@@ -572,7 +735,7 @@ export function planExpensePivotTree(input: {
           excludedKeys: [...keptKeySet],
         });
       }
-      if (previous && metric === "expense.spending_count") {
+      if (needsCompareLookup) {
         compareOtherCountSpecs.push({
           otherId,
           prefix: parentPath,
@@ -591,6 +754,16 @@ export function planExpensePivotTree(input: {
         0,
       );
       const combinedUnpriced = singleFolded ? singleFolded.unpricedCount : 0;
+      const combinedBucketUnpriced = sumBucketField(
+        foldedNamed,
+        current.bucketCount,
+        "bucketUnpricedCounts",
+      );
+      const combinedBucketFuture = sumBucketField(
+        foldedNamed,
+        current.bucketCount,
+        "bucketFutureCounts",
+      );
 
       entries.push({
         kind: "leaf",
@@ -605,6 +778,8 @@ export function planExpensePivotTree(input: {
             : singleFolded
               ? singleFolded.sampleCounts
               : null,
+        bucketUnpricedCounts: combinedBucketUnpriced,
+        bucketFutureCounts: combinedBucketFuture,
         compareValues: previousOtherValues
           ? pairCompareValues(previousOtherValues, current.bucketCount)
           : null,
@@ -639,6 +814,8 @@ export function planExpensePivotTree(input: {
         : rootCurrent.total,
     count: rootCurrent.count,
     sampleCounts: rootCurrent.sampleCounts,
+    bucketUnpricedCounts: rootCurrent.bucketUnpricedCounts,
+    bucketFutureCounts: rootCurrent.bucketFutureCounts,
     compareValues: rootPriorValues
       ? pairCompareValues(rootPriorValues, current.bucketCount)
       : null,
@@ -670,15 +847,49 @@ export function materializeExpensePivotSeries(params: {
   otherCounts?: ExpenseOtherCountLookup;
   compareOtherCounts?: ExpenseOtherCountLookup;
   emojis?: ReadonlyMap<string, string | null>;
+  today?: string;
 }): PlotSeriesOut[] {
-  const { plan, ctx, otherCounts, compareOtherCounts, emojis } = params;
+  const {
+    plan,
+    ctx,
+    otherCounts,
+    compareOtherCounts,
+    emojis,
+    today = householdLocalDate(),
+  } = params;
   const { dimensions, metric } = plan;
   const semanticTone: PlotSeriesOut["semanticTone"] =
     metric === "expense.spending_credits" ? "positive" : null;
-  const quality: NonNullable<PlotSeriesOut["meta"]>["quality"] =
-    ctx.spine.buckets.map((bucket) =>
-      bucket.isPartial ? "partial" : "observed",
-    );
+  const effectiveDateFrom = ctx.dateFrom || ctx.spine.effectiveDateFrom;
+  const effectiveDateTo = ctx.dateTo || ctx.spine.effectiveDateTo;
+
+  const qualityForEntry = (
+    entry: PlannedPivotEntry,
+  ): NonNullable<PlotSeriesOut["meta"]>["quality"] => {
+    const raw = ctx.spine.buckets.map((bucket, i) => {
+      const hasFutureCommitment = (entry.bucketFutureCounts[i] ?? 0) > 0;
+      if (bucket.start > today || hasFutureCommitment) {
+        return "projected" as const;
+      }
+      const isClamped =
+        bucket.start < effectiveDateFrom || bucket.end > effectiveDateTo;
+      const hasUnpriced = (entry.bucketUnpricedCounts[i] ?? 0) > 0;
+      if (bucket.isPartial || isClamped || hasUnpriced) {
+        return "partial" as const;
+      }
+      return "observed" as const;
+    });
+    if (metric !== "expense.spending_cumulative") return raw;
+    let worst: "observed" | "partial" | "projected" = "observed";
+    return raw.map((q) => {
+      if (q === "projected" || worst === "projected") {
+        worst = "projected";
+      } else if (q === "partial" || worst === "partial") {
+        worst = "partial";
+      }
+      return worst;
+    });
+  };
 
   // Resolve any deferred Other distinct counts before calculating denominators.
   const resolvedEntries = plan.entries.map((entry) => {
@@ -691,6 +902,10 @@ export function materializeExpensePivotSeries(params: {
         ...next,
         count: lookedUp.totalCount,
         sampleCounts: lookedUp.bucketCounts,
+        bucketUnpricedCounts:
+          lookedUp.bucketUnpricedCounts ?? next.bucketUnpricedCounts,
+        bucketFutureCounts:
+          lookedUp.bucketFutureCounts ?? next.bucketFutureCounts,
         values:
           metric === "expense.spending_count"
             ? lookedUp.bucketCounts
@@ -737,7 +952,7 @@ export function materializeExpensePivotSeries(params: {
         meta: {
           ...root.meta,
           ...(root.sampleCounts ? { sampleCounts: root.sampleCounts } : {}),
-          quality,
+          quality: qualityForEntry(root),
         },
       }),
     ];
@@ -774,7 +989,7 @@ export function materializeExpensePivotSeries(params: {
           meta: {
             ...entry.meta,
             ...(entry.sampleCounts ? { sampleCounts: entry.sampleCounts } : {}),
-            quality,
+            quality: qualityForEntry(entry),
             positiveShareDenominatorCents,
           },
         }),
@@ -831,7 +1046,7 @@ export function materializeExpensePivotSeries(params: {
         meta: {
           ...entry.meta,
           ...(entry.sampleCounts ? { sampleCounts: entry.sampleCounts } : {}),
-          quality,
+          quality: qualityForEntry(entry),
           positiveShareDenominatorCents,
         },
       }),

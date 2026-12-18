@@ -376,4 +376,252 @@ describe("executePlotExpenseRows", () => {
       deltaItem.output.id,
     ]);
   });
+
+  it("reconciles zero-netting Other groups (#7), prior-only count comparisons (#8), and bucket quality (#12)", async () => {
+    const context = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+
+    const [catA, catB, catC, catPriorOnly] = await Promise.all([
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Q-A",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Q-B",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Q-C",
+      }),
+      insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: "Synthetic Q-Prior",
+      }),
+    ]);
+
+    // Prior period (2024-01 .. 2024-02): 3 expenses in catPriorOnly.
+    await Promise.all([
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic prior 1",
+        cost: 25,
+        date: "2024-01-10",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catPriorOnly.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic prior 2",
+        cost: 30,
+        date: "2024-01-20",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catPriorOnly.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic prior 3",
+        cost: 15,
+        date: "2024-02-12",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catPriorOnly.shortcode,
+        future: false,
+      }),
+    ]);
+
+    // Current period (2024-03 .. 2024-04): A=$100, B=$50, C=+$10/-$10 (nets to $0).
+    await Promise.all([
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic cur A",
+        cost: 100,
+        date: "2024-03-10",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catA.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic cur B",
+        cost: 50,
+        date: "2024-03-12",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catB.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic cur C plus",
+        cost: 10,
+        date: "2024-03-15",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catC.shortcode,
+        future: false,
+      }),
+      createRepoEntity(ctx, "expense", {
+        name: "Synthetic cur C minus",
+        cost: -10,
+        date: "2024-03-16",
+        lineKind: "principal",
+        trade: "other",
+        spendingCategoryId: catC.shortcode,
+        future: false,
+      }),
+    ]);
+
+    // #7: topN=1 folds both B ($50) and zero-netting C (+$10/-$10) into Other, matching drill.
+    const netChart = await executePlotQuery(
+      context,
+      {
+        dateFrom: "2024-03-01",
+        dateTo: "2024-04-30",
+        granularity: "month",
+        compare: "none",
+        series: [
+          {
+            seriesKey: "net",
+            metric: "expense.spending_net",
+            groupBy: "spendingCategory",
+            topN: 1,
+          },
+        ],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    const otherSeries = netChart.series.find((s) => s.role === "other")!;
+    const otherDrill = plotExpenseRowsOutputSchema.parse(
+      await executePlotExpenseRows(context, {
+        metric: "expense.spending_net",
+        dateFrom: "2024-03-01",
+        dateTo: "2024-04-30",
+        path: [
+          {
+            dimension: "spendingCategory",
+            key: OTHER_BUCKET,
+            excludedKeys: [catA.shortcode],
+          },
+        ],
+        mode: "contributions",
+        page: 1,
+        pageSize: 50,
+        sortBy: "date",
+        sortDirection: "asc",
+      }),
+    );
+    expect(otherSeries.breakdownLabel).toBe("Other (2)");
+    expect(otherSeries.count).toBe(3);
+    expect(otherSeries.total).toBe(5000);
+    expect(otherSeries.meta?.grossCents).toBe(6000);
+    expect(otherSeries.meta?.creditsCents).toBe(1000);
+    expect(otherSeries.count).toBe(otherDrill.distinctExpenseCount);
+    expect(otherSeries.meta?.grossCents).toBe(
+      otherDrill.summary.allocatedGrossCents,
+    );
+    expect(otherSeries.meta?.creditsCents).toBe(
+      otherDrill.summary.allocatedCreditsCents,
+    );
+
+    // #8: expense.spending_count comparison preserves prior-only category in Other (prior only).
+    const countCompare = await executePlotQuery(
+      context,
+      {
+        dateFrom: "2024-03-01",
+        dateTo: "2024-04-30",
+        granularity: "month",
+        compare: "previous_period",
+        series: [
+          {
+            seriesKey: "cnt",
+            metric: "expense.spending_count",
+            groupBy: "spendingCategory",
+            topN: 7,
+          },
+        ],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    const priorOnlyOther = countCompare.series.find((s) => s.role === "other")!;
+    const countRollup = countCompare.series.find((s) => s.role === "rollup")!;
+    expect(priorOnlyOther.breakdownLabel).toBe("Other (prior only)");
+    expect(priorOnlyOther.total).toBe(0);
+    expect(priorOnlyOther.compareTotal).toBe(3);
+    expect(priorOnlyOther.compareValues).toEqual([2, 1]);
+    expect(countRollup.compareTotal).toBe(3);
+
+    // #12: Quality reflects clamped range, unpriced expenses, and included commitments.
+    const clampedChart = await executePlotQuery(
+      context,
+      {
+        dateFrom: "2024-02-15",
+        dateTo: "2024-04-15",
+        granularity: "month",
+        compare: "none",
+        series: [{ seriesKey: "q", metric: "expense.spending_net" }],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(clampedChart.series[0]?.meta?.quality).toEqual([
+      "partial", // Feb clamped by dateFrom=2024-02-15
+      "observed", // Mar full month, all priced, actual
+      "partial", // Apr clamped by dateTo=2024-04-15
+    ]);
+
+    // Add an unpriced expense in March -> March becomes partial.
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic unpriced Mar",
+      cost: null,
+      date: "2024-03-20",
+      lineKind: "principal",
+      trade: "other",
+      spendingCategoryId: catA.shortcode,
+      future: false,
+    });
+    const unpricedChart = await executePlotQuery(
+      context,
+      {
+        dateFrom: "2024-03-01",
+        dateTo: "2024-04-30",
+        granularity: "month",
+        compare: "none",
+        series: [{ seriesKey: "u", metric: "expense.spending_net" }],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(unpricedChart.series[0]?.meta?.quality).toEqual([
+      "partial", // Mar has unpriced expense
+      "observed", // Apr has none
+    ]);
+
+    // Add a future commitment in April and includeFuture: true -> April becomes projected.
+    await createRepoEntity(ctx, "expense", {
+      name: "Synthetic commitment Apr",
+      cost: 75,
+      date: "2024-04-20",
+      lineKind: "principal",
+      trade: "other",
+      spendingCategoryId: catA.shortcode,
+      future: true,
+    });
+    const commitmentChart = await executePlotQuery(
+      context,
+      {
+        dateFrom: "2024-03-01",
+        dateTo: "2024-04-30",
+        granularity: "month",
+        compare: "none",
+        series: [
+          {
+            seriesKey: "f",
+            metric: "expense.spending_net",
+            filters: { includeFuture: true },
+          },
+        ],
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(commitmentChart.series[0]?.meta?.quality).toEqual([
+      "partial", // Mar unpriced
+      "projected", // Apr has included future commitment
+    ]);
+  });
 });

@@ -354,6 +354,10 @@ function pivotAggFieldsFromSubquery() {
       sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseCost" IS NULL)::int`.mapWith(
         Number,
       ),
+    futureCount:
+      sql<number>`count(distinct pivot_src."expenseId") filter (where pivot_src."expenseFuture" = true)::int`.mapWith(
+        Number,
+      ),
   };
 }
 
@@ -471,6 +475,7 @@ type RawPivotRow = {
   creditsCount: number;
   netCount: number;
   unpricedCount: number;
+  futureCount: number;
 };
 
 function toPivotAggRows(rows: readonly RawPivotRow[]): ExpensePivotAggRow[] {
@@ -501,6 +506,7 @@ function toPivotAggRows(rows: readonly RawPivotRow[]): ExpensePivotAggRow[] {
       creditsCount: Number(row.creditsCount),
       netCount: Number(row.netCount),
       unpricedCount: Number(row.unpricedCount),
+      futureCount: Number(row.futureCount),
     };
   });
 }
@@ -556,6 +562,8 @@ async function queryExactOtherCounts(params: {
   specs.forEach((spec, index) => {
     const rows = batchResult[`o${index}`] ?? [];
     const bucketCounts = Array<number>(spine.buckets.length).fill(0);
+    const bucketUnpricedCounts = Array<number>(spine.buckets.length).fill(0);
+    const bucketFutureCounts = Array<number>(spine.buckets.length).fill(0);
     let totalCount = 0;
     let grossCents = 0;
     let creditsCents = 0;
@@ -575,7 +583,11 @@ async function queryExactOtherCounts(params: {
         unpricedCount = Number(row.unpricedCount);
       } else {
         const idx = spine.indexByKey.get(row.bucketKey);
-        if (idx !== undefined) bucketCounts[idx] = cnt;
+        if (idx !== undefined) {
+          bucketCounts[idx] = cnt;
+          bucketUnpricedCounts[idx] = Number(row.unpricedCount);
+          bucketFutureCounts[idx] = Number(row.futureCount);
+        }
       }
     }
 
@@ -585,6 +597,8 @@ async function queryExactOtherCounts(params: {
       grossCents,
       creditsCents,
       unpricedCount,
+      bucketUnpricedCounts,
+      bucketFutureCounts,
     });
   });
 
