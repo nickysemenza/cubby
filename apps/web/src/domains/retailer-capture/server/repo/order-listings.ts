@@ -3,6 +3,7 @@ import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
+import { currentOrderObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -115,14 +116,7 @@ export async function orderListings(
         scope,
         memberOwnsPurchase(member),
         notDeleted(purchase),
-        sql`NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" newer
-          WHERE newer."ledgerPartyId" = ${observation.ledgerPartyId}
-            AND newer."orderKey" = ${observation.orderKey}
-            AND (newer."createdAt",newer.id) > (${observation.createdAt},${observation.id}))`,
-        sql`NOT EXISTS (SELECT 1 FROM "DecisionCurrentState" head
-          WHERE head.channel = ${"assignment"} AND head.subject IN (${assignment.subject},substr(${assignment.subject},length('purchaseEvent:')+1))
-            AND head.kind = ${"set"} AND head.field LIKE 'source-head:%'
-            AND jsonb_exists(head.value->'supersedes', ${observation.id}::text))`,
+        currentOrderObservationSql(sql`${assignment.subject}`),
         sql`binding->>'lineIndex' ~ '^[0-9]+$'`,
         sql`${url} is not null`,
         requestedUrl

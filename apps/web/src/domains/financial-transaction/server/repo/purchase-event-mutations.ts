@@ -317,6 +317,8 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
 }
 
 type PurchaseEventWriteOptions = {
+  /** Undo a verified fill without pinning the field to an explicit blank. */
+  releaseOrderId?: boolean;
   skipConservationCheck?: boolean;
   /**
    * Money scope keys naming every record the write touches. Without them the
@@ -457,7 +459,14 @@ export async function updatePurchaseEventRecords<K extends PurchaseEventTable>(
             subject: `${subjectEntity}:${change.id}`,
             slot: field,
             field,
-            kind: value === null ? "none" : "set",
+            kind:
+              value !== null
+                ? "set"
+                : options.releaseOrderId &&
+                    entity === "purchase" &&
+                    field === "orderId"
+                  ? "release"
+                  : "none",
             value: jsonSnapshot.parse(serializeAuditValue(value)),
             actorKind,
             actorId: actor.userId,

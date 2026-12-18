@@ -44,6 +44,7 @@ import {
   productShortcode,
   projectShortcode,
   purchaseShortcode,
+  vendorAccountShortcode,
   spendingCategoryShortcode,
 } from "./identifiers";
 import { expenseLineKindSchema } from "./expense-line-kind";
@@ -275,6 +276,17 @@ export const purchaseUpdateData = z.object({
     .optional()
     .describe(
       "When marking an active order cancelled, identify its original lines and their exact signed reversals on the same purchase. Names are ignored.",
+    ),
+  receiptNumber: z
+    .strictObject({
+      email: emailAtChecksum,
+      vendorAccountId: vendorAccountShortcode,
+      number: z.string().trim().min(1).max(160),
+      undoEntryKey: z.string().min(1).max(256).optional(),
+    })
+    .optional()
+    .describe(
+      "Direct member only. Send alone to fill a blank order ID from one accepted, indexed Email receipt for this account. To undo, repeat the same evidence with the receiptNumber audit entryKey as undoEntryKey. Changed evidence blocks undo.",
     ),
   undoCancellation: z
     .string()

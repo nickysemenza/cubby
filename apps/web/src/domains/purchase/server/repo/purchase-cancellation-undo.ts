@@ -42,8 +42,11 @@ const cancellationReceipt = z.object({
     .max(500),
 });
 
-/** Read under the money lock at cancellation and again before undo. */
-async function readCancellationEvidence(tx: DrizzleTransaction, row: Purchase) {
+/** Read under the money lock at correction and again before undo. */
+export async function readPurchaseUndoEvidence(
+  tx: DrizzleTransaction,
+  row: Purchase,
+) {
   const lines = await tx
     .select()
     .from(expense)
@@ -70,6 +73,7 @@ async function readCancellationEvidence(tx: DrizzleTransaction, row: Purchase) {
     readFoldSources(databaseForTransaction(tx), [row.id]),
   ]);
   return {
+    orders,
     lines: lines.filter((line) => line.deletedAt === null),
     hasSettlement: allocations.some(
       (allocation) => allocation.deletedAt === null,
@@ -91,7 +95,7 @@ export async function manualCancellationReceipt(
     pairs,
     previousStatedTotalMinor: before.statedTotal?.toString() ?? null,
     previousFxStatus: fxOverridden ? before.fxStatus : undefined,
-    evidence: (await readCancellationEvidence(tx, after)).digest,
+    evidence: (await readPurchaseUndoEvidence(tx, after)).digest,
   };
 }
 
@@ -147,7 +151,7 @@ export async function undoManualCancellation(
   )
     throw staleCancellation();
 
-  const evidence = await readCancellationEvidence(tx, row);
+  const evidence = await readPurchaseUndoEvidence(tx, row);
   if (
     evidence.digest !== receipt.data.evidence ||
     evidence.hasSettlement ||

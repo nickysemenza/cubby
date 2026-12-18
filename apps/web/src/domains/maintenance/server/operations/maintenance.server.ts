@@ -22,7 +22,7 @@ import { createAppError } from "~/server/errors/app-error";
 import { requestDerivedRebuild } from "~/server/generic/derived/repo/rebuild";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { isDirectMember } from "~/server/http/member-actor";
+import { isDirectMember } from "~/server/lib/member-actor";
 import {
   clearCronProviderGate,
   getCronGateStub,

@@ -267,6 +267,7 @@ import {
   resolveShortcodes,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { prepareReceiptNumber } from "./order-number-correction";
 import { pendingShipmentEvidence } from "./pending-shipment";
 import {
   manualCancellationReceipt,
@@ -1348,16 +1349,17 @@ export const updatePurchase = defineMutationWriter({
     readOutput,
     db: Database,
     shortcode: PurchaseShortcode,
-    data: PurchaseUpdateData,
+    request: PurchaseUpdateData,
     actor: ActorContext,
     options: { spendingCategoryOrigin?: "source" } = {},
   ) => {
     const id = await resolveOrThrow(db, "purchase", shortcode);
     let detachedImageKeys: string[] = [];
     const scopes =
-      data.lifecycleDisposition === undefined &&
-      data.undoCancellation === undefined
-        ? purchaseUpdateMoneyScopes(id, data)
+      request.lifecycleDisposition === undefined &&
+      request.receiptNumber === undefined &&
+      request.undoCancellation === undefined
+        ? purchaseUpdateMoneyScopes(id, request)
         : undefined;
 
     await withTransaction(db, async (tx) => {
@@ -1371,6 +1373,12 @@ export const updatePurchase = defineMutationWriter({
       if (!before) {
         throw createAppError("PURCHASE_NOT_FOUND", `Purchase not found: ${id}`);
       }
+      const correction = request.receiptNumber
+        ? await prepareReceiptNumber(tx, before, request, actor)
+        : null;
+      const data: PurchaseUpdateData = correction
+        ? { orderId: correction.orderId }
+        : request;
       if (data.undoCancellation !== undefined) {
         if (
           Object.entries(data).some(
@@ -1481,7 +1489,7 @@ export const updatePurchase = defineMutationWriter({
         values,
         eq(purchase.id, id),
         actor,
-        { scopes },
+        { scopes, releaseOrderId: correction?.orderId === null },
       );
       if (!after)
         throw createAppError(
@@ -1526,6 +1534,7 @@ export const updatePurchase = defineMutationWriter({
         await reconcileEmailOrderInputs(databaseForTransaction(tx), {
           purchaseIds: [id],
         });
+      if (correction) await correction.record(after);
       await refreshPurchaseReadSnapshots(tx, [id]);
     });
 
@@ -1548,6 +1557,7 @@ const requiresOrderedPurchaseUpdate = (data: PurchaseUpdateData) =>
     data.lifecycleDisposition,
     data.cancellationOffsets,
     data.undoCancellation,
+    data.receiptNumber,
   ].some((value) => value !== undefined);
 
 async function writeIndependentPurchaseUpdates(
