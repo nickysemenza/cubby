@@ -19,7 +19,10 @@ import {
   mcpRead,
   type ScriptStep,
 } from "tooling/e2e/purchase-agent-script";
-import { startSubscriptionReplay } from "tooling/e2e/subscription-replay";
+import {
+  type ReplayTurnMeasurement,
+  startSubscriptionReplay,
+} from "tooling/e2e/subscription-replay";
 import { localSecret } from "tooling/local-providers/local-secret";
 import type { TestHarness } from "tooling/test/test-runtime";
 import { withTestDb } from "tooling/test/test-setup";
@@ -274,6 +277,10 @@ const catalogOrder = {
     ],
   },
 };
+const variantOrder = {
+  ...catalogOrder,
+  subject: "Your Synthetic Shop order SYN-1001 with product variants",
+};
 const deferredOrder = {
   ...syntheticOwnOrder,
   subject: "Synthetic Shop order SYN-1001 requires Product decisions",
@@ -419,12 +426,13 @@ async function orderEffectGaps(
     .from(productTable)
     .where(notDeleted(productTable));
   const principal = lines.filter((line) => line.kind === "principal");
+  if (products!.count - initialProductCount !== expectedNewProducts)
+    persistenceGaps.push("new_products");
   if (
-    products!.count - initialProductCount !== expectedNewProducts ||
     new Set(principal.map((line) => line.product)).size !== 2 ||
     principal.some((line) => !line.product)
   )
-    persistenceGaps.push("new_products");
+    persistenceGaps.push("principal_product_identity");
   if (
     principal.length !== 2 ||
     !principal.some((line) => line.cost === 1200n && line.quantity === 1) ||
@@ -516,6 +524,7 @@ const scenarioLabels = new Map([
   [citedOrder.subject, " cited order"],
   [hostedReceipt.subject, " hosted receipt"],
   [catalogOrder.subject, " catalog reuse"],
+  [variantOrder.subject, " catalog reuse with competing variants"],
   [deferredOrder.subject, " deferred decisions"],
 ]);
 const synthetic = [
@@ -540,7 +549,7 @@ const synthetic = [
   ...(scripted ? [syntheticAttemptLimit] : []),
   parcelCase,
   citedOrder,
-  ...(subscription ? [hostedReceipt, catalogOrder] : []),
+  ...(subscription ? [hostedReceipt, catalogOrder, variantOrder] : []),
   ...(scripted ? [deferredOrder, handoffOrder] : []),
 ];
 async function readInput() {
@@ -576,6 +585,7 @@ const reports: (MailReplayCaseReport & {
   /** Runtime start, and admission to settlement, in seconds. */
   seconds?: { startup: number; settle: number };
   phaseMs?: Record<string, number>;
+  subscriptionTurns?: ReplayTurnMeasurement[];
 })[] = [];
 function commitShape(value: unknown) {
   const envelope = z.object({ operationId: z.string() }).optional();
@@ -613,6 +623,10 @@ const CASE_BUDGET_MS = (scripted ? 3 : 15) * 60_000;
 const REPORT_RESERVE_MS = 60_000;
 const DIAGNOSTIC_LOGS = 8;
 const DIAGNOSTIC_CHARS = 800;
+// Pi can put the entire refusal inside <harness>. Keep that text for
+// synthetic calls, including ones that succeeded on the next attempt.
+const replayError = (text: string | undefined) =>
+  text?.slice(0, DIAGNOSTIC_CHARS);
 /** A case that never reached observation: its runtime or admission failed. */
 const unavailable = (caseNumber: number, failure: string) => ({
   case: caseNumber,
@@ -694,6 +708,7 @@ describe("isolated Mail coordinator replay", () => {
             1 + (cases[report.case - 1]?.followingEmails?.length ?? 0),
           seconds: report.seconds ?? null,
           phaseMs: report.phaseMs ?? null,
+          subscriptionTurns: report.subscriptionTurns,
           diagnostics: report.diagnostics,
           usage: subscription ? null : (report.usage ?? null),
           // A known subtotal is not a complete cost when usage is unpriced.
@@ -748,9 +763,14 @@ describe("isolated Mail coordinator replay", () => {
           previous = now;
         };
         let completedTurns = () => 0;
+        let subscriptionTurns: ReplayTurnMeasurement[] | undefined;
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
         const persistenceGaps: string[] = [];
+        const variantCase =
+          !inputUrl && sample.subject === variantOrder.subject;
+        const catalogCase =
+          variantCase || (!inputUrl && sample.subject === catalogOrder.subject);
         let followingVerified = false;
         let followingDisagreements: string[] = [];
         const catalogProductIds: Array<typeof productTable.$inferSelect.id> =
@@ -772,6 +792,16 @@ describe("isolated Mail coordinator replay", () => {
                   purchaserOverrideId: party.id,
                 })
               : null;
+          // Insert the same models in other sizes or colors first. Only the
+          // exact variants below count as a correct link.
+          if (variantCase) {
+            for (const name of [
+              mug.replace("350 ml", "500 ml"),
+              towel.replace("sage", "navy"),
+            ]) {
+              await insertFieldsFixture(ctx.db, "product", { name });
+            }
+          }
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
               name,
@@ -940,7 +970,7 @@ describe("isolated Mail coordinator replay", () => {
                     sample.subject === syntheticOwnOrder.subject ||
                     sample.subject === deferredOrder.subject ||
                     sample.subject === handoffOrder.subject ||
-                    sample.subject === catalogOrder.subject) &&
+                    catalogCase) &&
                   status === "completed"
                 ) {
                   const db = getDb(ctx.db);
@@ -985,10 +1015,7 @@ describe("isolated Mail coordinator replay", () => {
                     orders[0].vendorId !== vendor.id
                   )
                     persistenceGaps.push("purchase_identity");
-                  if (
-                    (scripted || sample.subject === catalogOrder.subject) &&
-                    orders.length === 1
-                  ) {
+                  if ((scripted || catalogCase) && orders.length === 1) {
                     persistenceGaps.push(
                       ...(await orderEffectGaps(
                         db,
@@ -1112,7 +1139,7 @@ describe("isolated Mail coordinator replay", () => {
                         (line) =>
                           line.productId === id &&
                           (inputUrl ||
-                            sample.subject !== catalogOrder.subject ||
+                            !catalogCase ||
                             line.name === catalogOrder.catalogProducts[index]),
                       ).length === 1,
                   ).length;
@@ -1190,6 +1217,7 @@ describe("isolated Mail coordinator replay", () => {
                 onPhase("observation");
                 reports.push({
                   phaseMs,
+                  subscriptionTurns,
                   ...report,
                   fields: [
                     ...new Set([
@@ -1210,28 +1238,28 @@ describe("isolated Mail coordinator replay", () => {
             const handoff = sample.subject === handoffOrder.subject;
             const deferProducts =
               handoff || sample.subject === deferredOrder.subject;
+            const decide = (id: string, lines: string[]): ScriptStep => ({
+              call: id,
+              tool: "mcp__cubby__purchase_import",
+              args: {
+                action: "commit",
+                input: {
+                  prepareOperationId: from(
+                    "extract",
+                    "preparation.operationId",
+                  ),
+                  resolutions: lines.map((stableLineId) => ({
+                    stableLineId,
+                    resolution: { kind: "new" },
+                  })),
+                },
+              },
+            });
             const afterExtraction: ScriptStep[] = deferProducts
               ? [
                   { check: "extract", includes: '"needs_resolution"' },
-                  {
-                    call: "decide",
-                    tool: "mcp__cubby__purchase_import",
-                    args: {
-                      action: "commit",
-                      input: {
-                        prepareOperationId: from(
-                          "extract",
-                          "preparation.operationId",
-                        ),
-                        resolutions: ["line-1", "line-2"].map(
-                          (stableLineId) => ({
-                            stableLineId,
-                            resolution: { kind: "new" },
-                          }),
-                        ),
-                      },
-                    },
-                  },
+                  ...(handoff ? [] : [decide("incomplete", ["line-1"])]),
+                  decide("decide", ["line-1", "line-2"]),
                   ...(handoff
                     ? []
                     : [
@@ -1385,8 +1413,12 @@ describe("isolated Mail coordinator replay", () => {
                   ),
                 )
                 .limit(4);
+              const { toolParts } = await transcriptTools(
+                scenario.harness,
+                runId,
+              );
               const spans = readCode
-                ? (await transcriptTools(scenario.harness, runId)).toolParts
+                ? toolParts
                     .filter((part) => part.toolName === "codemode")
                     .flatMap((part) => {
                       const parsed = z
@@ -1406,6 +1438,12 @@ describe("isolated Mail coordinator replay", () => {
                       `nested MCP timing: ${JSON.stringify(mcpReadTiming(spans) ?? null)}`,
                     ]
                   : []),
+                ...toolParts
+                  .filter((part) => part.state === "output-error")
+                  .map(
+                    (part) =>
+                      part.toolName + ": " + replayError(part.errorText),
+                  ),
                 ...scenario.harness
                   .getLogs()
                   .filter((entry) => entry.level === "error")
@@ -1495,6 +1533,7 @@ describe("isolated Mail coordinator replay", () => {
               maxTurns: 16,
             });
             completedTurns = peer.completed;
+            subscriptionTurns = peer.measurements;
             try {
               await withWorkerdRuntime(
                 {
@@ -1507,7 +1546,7 @@ describe("isolated Mail coordinator replay", () => {
                 },
                 async ({ harness }) => {
                   diagnose = async () => [
-                    "Subscription-backed synthetic coordinator. Provider billing and tokens unavailable.",
+                    "Synthetic coordinator. CLI counts include replay instructions. Provider billing unavailable.",
                     "Subscription turns: " + peer.turns(),
                     "Selected tools by turn: " +
                       JSON.stringify(peer.selections()),
@@ -1527,6 +1566,12 @@ describe("isolated Mail coordinator replay", () => {
                             ...(!inputUrl &&
                             part.toolName === EXTRACT_ORDER_TOOL
                               ? {
+                                  verdict: z
+                                    .object({
+                                      kind: z.string(),
+                                      reason: z.string().optional(),
+                                    })
+                                    .safeParse(part.output).data,
                                   decisions: z
                                     .object({
                                       products: z.array(
@@ -1541,9 +1586,7 @@ describe("isolated Mail coordinator replay", () => {
                               : {}),
                             ...(!inputUrl && part.state === "output-error"
                               ? {
-                                  error: part.errorText
-                                    ?.split("<harness>")[0]
-                                    ?.slice(0, DIAGNOSTIC_CHARS),
+                                  error: replayError(part.errorText),
                                 }
                               : {}),
                           }),
@@ -1869,6 +1912,19 @@ describe("isolated Mail coordinator replay", () => {
               },
             );
           }
+          const requiresRefusal =
+            scripted && sample.subject === deferredOrder.subject;
+          expect(
+            !requiresRefusal ||
+              reports
+                .find((report) => report.case === index + 1)
+                ?.diagnostics.some((message) =>
+                  message.includes(
+                    "Supply exactly one decision per required prepared line",
+                  ),
+                ),
+            "The incomplete commit must report why Pi needs a second decision",
+          ).toBe(true);
           expect(observedOutcome).not.toBeNull();
           expect(
             persistenceGaps,

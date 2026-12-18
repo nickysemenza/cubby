@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { accountIndex } from "~/domains/retailer-capture/server/policy/repair-account-index";
+
 import { repairContextPage } from "./repair-context-page";
 
 describe("repair evidence continuation", () => {
@@ -145,7 +147,11 @@ describe("repair evidence continuation", () => {
         shortcode: "ACC-1234",
         vendorName: "Synthetic",
         vendorWebsite: null,
-        savedOrderUrls: [],
+        savedOrderUrls: Array.from(
+          { length: 160 },
+          (_, i) =>
+            "https://store.example/orders/" + i + "/" + "a".repeat(1750),
+        ),
         knownOrderIds: ["SYN-1234"],
         nextAfterPurchase: order.shortcode,
         purchases: [order],
@@ -164,16 +170,7 @@ describe("repair evidence continuation", () => {
       shipments: [],
       products: [],
     }));
-    const large = await repairContextPage({
-      ...input,
-      vendorAccount: {
-        ...input.vendorAccount,
-        purchases: many,
-        remainingPurchases: 3,
-        knownOrderIds: many.map((row) => row.orderId),
-      },
-    });
-    const index = large.vendorAccount!;
+    const index = accountIndex(many, 28);
     expect(index.purchases.length).toBeGreaterThan(0);
     expect(index.purchases.length).toBeLessThan(many.length);
     expect(index.remainingPurchases).toBe(28 - index.purchases.length);
@@ -184,17 +181,20 @@ describe("repair evidence continuation", () => {
     const first = await repairContextPage(input);
     expect(first.nextEvidence).toBeDefined();
     const rows = [];
+    const destinations = [];
     let page = first;
     for (let i = 0; i < 24; i++) {
       const text = JSON.stringify(page);
       expect(text).not.toContain(order.id);
       expect(new TextEncoder().encode(text).length).toBeLessThan(256 * 1024);
       expect(page.vendorAccount?.nextAfterPurchase).toBe(order.shortcode);
+      destinations.push(...page.vendorAccount!.savedOrderUrls);
       rows.push(...(page.vendorAccount?.purchases ?? []));
       if (!page.nextEvidence) break;
       page = await repairContextPage(input, page.nextEvidence);
     }
     expect(page.nextEvidence).toBeUndefined();
+    expect(destinations).toEqual(input.vendorAccount.savedOrderUrls);
     expect(rows.flatMap((row) => row.emails)).toEqual(emails);
     expect(rows.flatMap((row) => row.shopOrders)).toEqual(order.shopOrders);
     expect(

@@ -514,3 +514,54 @@ receipt reads in groups of three. Median retained heap was 82.0 and
 81.8 MiB without tracing, 82.4 and 82.2 MiB with local trace export.
 These cases omit the production database and concurrent queue traffic.
 A hosted memory fix remains unproven.
+
+### Saved receipt links and Product variants
+
+J1 · A shortened account page dropped secondary receipt URLs when the
+server rebuilt its index. In the PostgreSQL fixture, seven orders with
+long notes must return all 14 links exactly once. In a separate synthetic
+account, Terra followed the evidence cursor and then the purchase cursor.
+It returned all three saved paths in three reads and 14.4 seconds without
+opening a browser page. Earlier trials sent an invalid optional field in
+the test response. They provide no evidence about navigation.
+
+J12 · A Luna replay omitted the commit input wrapper and left two exact
+matches unresolved after 27.2 seconds. With an example of the compact
+commit and guidance on comparing printed variants, Luna reused both
+Products twice in case 6 (16.8 and 17.0 seconds). Case 7 adds competing
+sizes and colors. One trial reused both correct Products in 18.4 seconds.
+The repeat failed in 12.3 seconds before any tool ran. The subscription
+adapter rejected invalid JSON inside the model's argument string.
+
+Count all four trials after the change. Three passed in two turns each.
+Check persisted links separately from duplicate creation. Zero new Products
+also occurs when nothing is booked. Settlement excludes harness startup.
+These results leave repeatability and hosted performance open.
+
+### Replay failures and recovery
+
+J1, J2, J12 · The subscription adapter used to reject invalid argument
+text before Pi could read it. With the same argument parser as production,
+one Luna case 7 recovered from six malformed calls, committed once and
+took 84.1 seconds. Keep those calls in the measurement. Both Responses
+and Messages must pass the original text to Pi. The CLI still requires
+a structured outer response. An experiment without that requirement failed
+before the first tool in case 6.
+
+A separate case 7 booked the correct total but left two Products unresolved
+before Pi saw the catalog. When preparation finds candidates, return them
+before accepting either a new or an unresolved Product. Pi may still leave
+the line unresolved at commit. With this check, a run of cases 3, 6 and 7
+took 22.1, 61.3 and 46.4 seconds respectively. The parcel and variant cases
+passed. Case 6 ended unresolved after five attempts. Record the extraction
+verdict alongside the tool state to distinguish refusals from successful
+bookings. Citation feedback identifies the affected field and quote counts.
+
+For subscription measurements, compare settlement time with the sum of
+completed CLI calls. CLI time includes process startup, and token counts
+include the wrapper instructions. Missing counts and costs remain unknown.
+
+After the citation feedback change, both catalog cases passed in two turns
+each. Case 6 took 17.29 seconds (16.32 in the CLI) and case 7 took 16.77
+seconds (15.82 in the CLI). Neither needed a citation correction. This
+pair verifies the stored result and leaves recovery frequency unmeasured.

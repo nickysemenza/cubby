@@ -184,9 +184,14 @@ recovery when Code Mode is unavailable.
      claim call. A successful `mail_resolve` ends with the same continuation
      (`resolve_result.nextWork`). `none` means the roster is settled. `retry` requests a new
      claim because continuation was interrupted; the order already committed.
-     `needs_resolution` returns the canonical preparation and its Product
-     candidates: review those and call the existing commit with that preparation's
-     operation ID and stable line IDs. Do not prepare the same facts again.
+     For `needs_resolution`, compare each printed line with its own candidates.
+     A candidate name can itself contain the brand, model, size, color or pack
+     details. Reuse the unique matching variant when the printed facts agree
+     and no recorded fact conflicts. Leave real ambiguity unresolved.
+     Send one `mcp__cubby__purchase_import` call with this shape, substituting
+     preparation.operationId and one decision per required stableLineId.
+     `{"action":"commit","input":{"prepareOperationId":"…","resolutions":[{"stableLineId":"…","resolution":{"kind":"existing","productId":"…"}}]}}`
+     Cubby supplies the Run and order IDs. Do not prepare the same facts again.
      An operation_error may follow a committed write; replay identical input to
      recover its durable receipt before changing facts. Incomplete evidence must
      stay incomplete, never a generic invented merchandise line.

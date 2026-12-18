@@ -229,3 +229,86 @@ it.runIf(subscription && preload).each([
   },
   150000,
 );
+
+it.runIf(subscription)(
+  "traverses both account cursors before reporting saved receipt pages",
+  async () => {
+    const cursor = {
+      revision:
+        "bd102e72db35b85cdec80b12086313a1aae87d63bcab87b6f23aeb5ad1d6a0dd",
+      offset: 1,
+    };
+    const first = "PUR-2345";
+    const origin = "https://paper.example";
+    const paths = ["/docs/85", "/docs/34", "/docs/26"];
+    const reads: unknown[] = [];
+    const { body, requests } = await investigateFixture(
+      "account destinations",
+      [],
+      "Report all saved order page paths for this account, grouped by order ID. Use only Cubby evidence. Do not open a browser page. Return only JSON mapping each order ID to its array of paths in saved order.",
+      async (selection) => {
+        reads.push(selection);
+        const last = selection.afterPurchase === first;
+        const part = last ? 2 : selection.evidenceCursor ? 1 : 0;
+        const id = last ? "SYN-77" : "SYN-42";
+        const primary = origin + paths[last ? 2 : 0];
+        return purchaseRepairContextMcpResult.parse({
+          targetKind: "vendor_account",
+          mode: "investigate",
+          initialUrl: null,
+          hasConnectedBrowser: true,
+          allowedOrigins: [origin],
+          purchase: null,
+          product: null,
+          ...(part === 0 ? { nextEvidence: cursor } : {}),
+          vendorAccount: {
+            shortcode: "VAC-TEST1",
+            vendorName: "Synthetic paper supplier",
+            vendorWebsite: origin,
+            savedOrderUrls: [origin + paths[part]],
+            knownOrderIds: [id],
+            nextAfterPurchase: last ? null : first,
+            remainingPurchases: last ? 0 : 1,
+            catalogCandidates: [],
+            purchases: [
+              {
+                shortcode: last ? "PUR-3456" : first,
+                vendorName: "Synthetic paper supplier",
+                vendorShortcode: null,
+                vendorAccountShortcode: "VAC-TEST1",
+                vendorWebsite: origin,
+                orderId: id,
+                orderUrl: primary,
+                locatorDetailUrl: primary,
+                purchaseDate: "2026-01-02",
+                statedTotal: null,
+                currency: "USD",
+                notes: null,
+                expenses: [],
+                products: [],
+                linkedTransactions: [],
+                emails: [],
+                shipments: [],
+                shopOrders: [],
+              },
+            ],
+          },
+        });
+      },
+      undefined,
+      undefined,
+      3,
+    );
+    expect(reads).toEqual([
+      {},
+      { evidenceCursor: cursor },
+      { afterPurchase: first },
+    ]);
+    expect(requests).toEqual([]);
+    expect(JSON.parse(body)).toEqual({
+      "SYN-42": paths.slice(0, 2),
+      "SYN-77": paths.slice(2),
+    });
+  },
+  150000,
+);

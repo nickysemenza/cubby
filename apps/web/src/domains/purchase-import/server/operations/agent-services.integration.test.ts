@@ -1723,6 +1723,119 @@ describe("non-agent host service authority", () => {
     expect(await seed(survivor.shortcode, items.slice(0, 2))).toBe(0);
   });
 
+  it("keeps each order's alternate destinations on its own account page", async () => {
+    const { party, env } = await services();
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic paper supplier",
+      website: "https://paper.example",
+      orderEvidence: "online_account",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const urls = new Map<string, string[]>();
+    for (let i = 0; i < 7; i++) {
+      const row = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        vendorAccountId: account.id,
+        date: "2026-10-03",
+        orderId: "PAPER-" + i,
+        notes: "茶".repeat(2600),
+      });
+      const pages = ["detail", "receipt"].map(
+        (name) =>
+          (i === 0 && name === "receipt"
+            ? "https://archive.example"
+            : vendor.website) +
+          "/" +
+          name +
+          "/" +
+          i,
+      );
+      urls.set(row.shortcode, pages);
+      await getDb(ctx.db)
+        .insert(browserOrderLocator)
+        .values(
+          pages.map((detailUrl, j) => ({
+            ledgerPartyId: party.id,
+            vendorId: vendor.id,
+            purchaseId: row.id,
+            orderKey: "page:" + i + "-" + j,
+            detailUrl,
+            verifiedAt: new Date(0),
+            updatedAt: new Date(1000 + 2 * i - j),
+          })),
+        );
+    }
+    const invoke = memberClient();
+    const start = await withCfEnv(
+      {
+        ...env,
+        BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+          send: vi.fn(async () => {}),
+        }),
+      },
+      () =>
+        invoke("run", {
+          action: "start_repair",
+          input: { vendorAccountShortcode: account.shortcode, mode: "repair" },
+        }),
+    );
+    const { runId } = z
+      .object({ runId: z.string() })
+      .parse(start.structuredContent);
+    const result = z.object({
+      allowedOrigins: z.array(z.string()),
+      vendorAccount: z.object({
+        purchases: z.array(
+          z.object({
+            shortcode: z.string(),
+            locatorDetailUrl: z.string(),
+            orderId: z.string(),
+          }),
+        ),
+        savedOrderUrls: z.array(z.string()),
+        knownOrderIds: z.array(z.string()),
+        nextAfterPurchase: z.string().nullable(),
+        remainingPurchases: z.number(),
+      }),
+    });
+    const seen = new Set<string>();
+    let afterPurchase: string | undefined;
+    for (let page = 0; page < urls.size; page++) {
+      const read = await invoke("run_read", {
+        action: "repair_context",
+        input: afterPurchase ? { runId, afterPurchase } : { runId },
+      });
+      const { vendorAccount: index, allowedOrigins } = result.parse(
+        read.structuredContent,
+      );
+      expect(allowedOrigins.toSorted()).toEqual([
+        "archive.example",
+        "paper.example",
+      ]);
+      expect(index.purchases.length).toBeLessThan(urls.size);
+      expect(index.savedOrderUrls.toSorted()).toEqual(
+        index.purchases.flatMap((row) => urls.get(row.shortcode)!).toSorted(),
+      );
+      expect(index.knownOrderIds).toEqual(
+        index.purchases.map((row) => row.orderId),
+      );
+      for (const row of index.purchases) {
+        expect(row.locatorDetailUrl).toBe(urls.get(row.shortcode)![0]);
+        expect(seen.has(row.shortcode)).toBe(false);
+        seen.add(row.shortcode);
+      }
+      expect(index.remainingPurchases).toBe(urls.size - seen.size);
+      if (!index.nextAfterPurchase) break;
+      expect(index.nextAfterPurchase).toBe(index.purchases.at(-1)?.shortcode);
+      afterPurchase = index.nextAfterPurchase;
+    }
+    expect(seen).toEqual(new Set(urls.keys()));
+  });
+
   it("drops account context when a repair target changes owners", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -2192,6 +2305,46 @@ describe("non-agent host service authority", () => {
       purchases.map((p) => p.shortcode).sort(),
     );
     expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
+    // Neither later URL-free fingerprints nor repeated keys for another
+    // order should crowd a verified page out of the member's account.
+    const located = purchases.find(
+      (p) => p.shortcode === first.purchases[0]!.shortcode,
+    )!;
+    const neighbor = purchases.find(
+      (p) => p.shortcode === first.purchases[1]!.shortcode,
+    )!;
+    const detailUrl = "https://shop.example.com/orders/detail";
+    const neighborUrl = "https://shop.example.com/orders/neighbor";
+    await getDb(ctx.db)
+      .insert(browserOrderLocator)
+      .values(
+        Array.from({ length: 42 }, (_, i) => ({
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          purchaseId: i < 2 ? located.id : neighbor.id,
+          orderKey: "page:synthetic-" + i,
+          detailUrl: i < 2 ? [detailUrl, null][i] : neighborUrl,
+          verifiedAt: i === 1 ? null : new Date(i * 1000),
+          updatedAt: new Date(i * 1000),
+        })),
+      );
+    const expectedLocator = {
+      shortcode: located.shortcode,
+      locatorDetailUrl: detailUrl,
+      gaps: expect.not.arrayContaining(["missing_order_url"]),
+    };
+    expect(
+      (await savedOrder(located.shortcode)).structuredContent,
+    ).toMatchObject({ purchase: expectedLocator });
+    expect((await page()).structuredContent).toMatchObject({
+      vendorAccount: {
+        purchases: expect.arrayContaining([
+          expect.objectContaining(expectedLocator),
+        ]),
+        savedOrderUrls: [neighborUrl, detailUrl],
+      },
+    });
+
     const selected = first.purchases.some(
       (row) => row.shortcode === target.shortcode,
     )

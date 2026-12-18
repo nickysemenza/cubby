@@ -5,6 +5,7 @@ import {
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
+import { repairPageBytes as pageBytes } from "~/domains/retailer-capture/server/policy/repair-account-index";
 import { createAppError } from "~/server/errors/app-error";
 
 type Context = z.output<typeof purchaseRepairContextMcpResult>;
@@ -12,10 +13,6 @@ type Cursor = Context["nextEvidence"];
 const encoder = new TextEncoder();
 const bytes = (value: unknown) =>
   encoder.encode(JSON.stringify(value)).byteLength;
-// The direct Pi tool renders one JSON line. Keep ordinary pages below
-// Pi's 50 KiB default, even when a script is unavailable.
-const pageBytes = 44 * 1024;
-
 // Keep the order index and navigation stable. Only the evidence collections
 // advance. Split long timelines at event boundaries, repeating parcel identity.
 function sliceEvidence(context: Context, start: number, end: number) {
@@ -61,6 +58,9 @@ function sliceEvidence(context: Context, start: number, end: number) {
     },
     vendorAccount: account && {
       ...account,
+      // Each purchase keeps its primary destination. Page the full set of
+      // saved links alongside other evidence instead of repeating it.
+      savedOrderUrls: take(account.savedOrderUrls),
       purchases: account.purchases.map(order),
       catalogCandidates: take(account.catalogCandidates),
     },
@@ -72,55 +72,22 @@ function sliceEvidence(context: Context, start: number, end: number) {
   return { result, count: index };
 }
 
-// Notes and other order fields repeat on every evidence page. Keep a
-// prefix of complete orders when these fields alone crowd out the evidence.
-function fitAccountIndex(context: Context) {
-  const account = context.vendorAccount;
-  if (!account) return context;
-  let page = context;
-  let size = account.purchases.length;
-  while (size > 1 && bytes(sliceEvidence(page, 0, 0).result) > pageBytes / 2) {
-    size = Math.ceil(size / 2);
-    const purchases = account.purchases.slice(0, size);
-    page = {
-      ...context,
-      vendorAccount: {
-        ...account,
-        purchases,
-        nextAfterPurchase: purchases.at(-1)!.shortcode,
-        remainingPurchases:
-          (account.remainingPurchases ?? 0) + account.purchases.length - size,
-        knownOrderIds: [
-          ...new Set(
-            purchases.flatMap((row) =>
-              row.orderId?.trim() ? [row.orderId.trim()] : [],
-            ),
-          ),
-        ],
-        savedOrderUrls: [
-          ...new Set(
-            purchases.flatMap((row) =>
-              row.locatorDetailUrl ? [row.locatorDetailUrl] : [],
-            ),
-          ),
-        ],
-      },
-    };
-  }
-  return page;
-}
-
 export async function repairContextPage(
   raw: Context,
   cursor?: Cursor,
 ): Promise<Context> {
   // Strip private IDs before measuring or hashing. Every continuation goes
   // through the normal Run authorization and current ownership checks.
-  const context = fitAccountIndex(purchaseRepairContextMcpResult.parse(raw));
+  const context = purchaseRepairContextMcpResult.parse(raw);
   const encoded = JSON.stringify(context);
   if (!cursor && encoder.encode(encoded).byteLength <= pageBytes)
     return context;
-  const revision = await sha256Hex(encoded);
+  // Earlier account cursors counted evidence without saved destinations.
+  const revision = await sha256Hex(
+    context.vendorAccount?.savedOrderUrls.length
+      ? "account-urls:" + encoded
+      : encoded,
+  );
   const start = cursor?.offset ?? 0;
   const { count, result: fixed } = sliceEvidence(context, 0, 0);
   // Leave room for evidence even when a single order's repeated fields

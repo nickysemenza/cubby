@@ -185,6 +185,7 @@ import {
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
 import { supportsOrderFinding } from "../policy/order-finding";
+import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
 import { coverReceipt, coverRevision } from "../repo/cover-receipt";
@@ -586,14 +587,21 @@ async function planAccountRepair(
     .from(vendor)
     .where(and(eq(vendor.id, accountRow.vendorId), notDeleted(vendor)))
     .limit(1);
-  const locators = await q
-    .select({ detailUrl: browserOrderLocator.detailUrl })
+  // Stored detail URLs are canonical HTTPS. Rank one page per host so
+  // repeated receipts cannot crowd another storefront out of the Run.
+  const host = sql<string>`split_part(${browserOrderLocator.detailUrl}, '/', 3)`;
+  const latestPerHost = q
+    .selectDistinctOn([host], {
+      detailUrl: browserOrderLocator.detailUrl,
+      updatedAt: browserOrderLocator.updatedAt,
+    })
     .from(browserOrderLocator)
     .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
     .where(
       and(
         eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
         eq(browserOrderLocator.vendorId, accountRow.vendorId),
+        isNotNull(browserOrderLocator.detailUrl),
         eq(purchase.vendorAccountId, accountRow.id),
         purchaseWindow(request),
         eq(purchase.vendorId, accountRow.vendorId),
@@ -601,16 +609,28 @@ async function planAccountRepair(
         notDeleted(purchase),
       ),
     )
-    .orderBy(desc(browserOrderLocator.updatedAt))
+    .orderBy(
+      host,
+      desc(browserOrderLocator.updatedAt),
+      asc(browserOrderLocator.detailUrl),
+    )
+    .as("latest_per_host");
+  const locators = await q
+    .select({ detailUrl: latestPerHost.detailUrl })
+    .from(latestPerHost)
+    .orderBy(desc(latestPerHost.updatedAt), asc(latestPerHost.detailUrl))
     .limit(10);
+  const pages = locators.flatMap((row) => {
+    const page = parseVerifiedBrowserUrl(row.detailUrl);
+    return page ? [page] : [];
+  });
+  const website = parseVerifiedBrowserUrl(vendorRow?.website);
   const initialParsed =
-    parseVerifiedBrowserUrl(input.url) ??
-    parseVerifiedBrowserUrl(vendorRow?.website) ??
-    parseVerifiedBrowserUrl(locators[0]?.detailUrl);
+    parseVerifiedBrowserUrl(input.url) ?? website ?? pages[0] ?? null;
   const allowedOrigins = collectOrigins([
     initialParsed?.hostname,
-    parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
-    ...locators.map((loc) => parseVerifiedBrowserUrl(loc.detailUrl)?.hostname),
+    website?.hostname,
+    ...pages.map((page) => page.hostname),
   ]);
   // Revalidate focused Purchase shortcodes against member-owned live rows on this account.
   const focus = await resolveVendorAccountFocusTargets(
@@ -649,6 +669,56 @@ async function planAccountRepair(
     accountId: accountRow.id,
     vendorId: accountRow.vendorId,
   };
+}
+
+// An order can have several page keys, including receipt fingerprints with
+// no URL. Choose the newest usable page per purchase, keeping other verified
+// destinations available for the account investigation.
+async function repairOrderPages(
+  db: Database,
+  member: CaptureMember,
+  ids: PurchaseId[],
+  account?: { vendorId: VendorId; vendorAccountId: VendorAccountId },
+) {
+  const byPurchase = new Map<PurchaseId, string>();
+  const destinations: { purchaseId: PurchaseId; url: string }[] = [];
+  if (ids.length) {
+    const rows = await repositoryQueries(db)
+      .select({
+        purchaseId: purchase.id,
+        detailUrl: browserOrderLocator.detailUrl,
+      })
+      .from(browserOrderLocator)
+      .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
+      .where(
+        and(
+          inArray(purchase.id, ids),
+          eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
+          isNotNull(browserOrderLocator.detailUrl),
+          account &&
+            and(
+              eq(browserOrderLocator.vendorId, account.vendorId),
+              eq(purchase.vendorAccountId, account.vendorAccountId),
+              eq(purchase.vendorId, account.vendorId),
+            ),
+          memberOwnsPurchase(member),
+          notDeleted(purchase),
+        ),
+      )
+      .groupBy(purchase.id, browserOrderLocator.detailUrl)
+      .orderBy(
+        desc(sql`max(${browserOrderLocator.updatedAt})`),
+        asc(purchase.id),
+        asc(browserOrderLocator.detailUrl),
+      );
+    for (const row of rows) {
+      const url = parseVerifiedBrowserUrl(row.detailUrl)?.toString();
+      if (!url) continue;
+      if (!byPurchase.has(row.purchaseId)) byPurchase.set(row.purchaseId, url);
+      if (account) destinations.push({ purchaseId: row.purchaseId, url });
+    }
+  }
+  return { byPurchase, destinations };
 }
 
 // A Vendor resolves to the same account Run as an explicit account start.
@@ -833,25 +903,13 @@ export async function startPurchaseRepairRun(
           .limit(1)
       : [];
 
-    const [locator] = await q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
-      .from(browserOrderLocator)
-      .where(
-        and(
-          eq(browserOrderLocator.ledgerPartyId, party.id),
-          eq(browserOrderLocator.purchaseId, target.id),
-        ),
-      )
-      .orderBy(desc(browserOrderLocator.updatedAt))
-      .limit(1);
-
-    const initialParsed =
-      parseVerifiedBrowserUrl(input.url) ??
-      parseVerifiedBrowserUrl(locator?.detailUrl);
+    const pages = await repairOrderPages(db, member, [target.id]);
+    const saved = parseVerifiedBrowserUrl(pages.byPurchase.get(target.id));
+    const initialParsed = parseVerifiedBrowserUrl(input.url) ?? saved;
 
     const allowedOrigins = collectOrigins([
       initialParsed?.hostname,
-      parseVerifiedBrowserUrl(locator?.detailUrl)?.hostname,
+      saved?.hostname,
       parseVerifiedBrowserUrl(vendorRow?.website)?.hostname,
     ]);
 
@@ -1446,15 +1504,7 @@ async function loadVendorAccountContextPurchases(
     .where(and(scope, after))
     .orderBy(desc(focused), desc(purchase.createdAt), desc(purchase.shortcode))
     .limit(ACCOUNT_CONTEXT_PAGE_SIZE);
-  const remainingPurchases = (rows[0]?.remaining ?? 0) - rows.length;
-  return {
-    rows,
-    remainingPurchases,
-    nextAfterPurchase:
-      remainingPurchases > 0
-        ? rows[ACCOUNT_CONTEXT_PAGE_SIZE - 1]!.shortcode
-        : null,
-  };
+  return rows;
 }
 
 async function loadAccountRepairContextBranch(
@@ -1491,61 +1541,16 @@ async function loadAccountRepairContextBranch(
       input.reconciliation,
     ),
   ]);
-  const purchaseRows = accountPage.rows;
-  const purchaseIds = purchaseRows.map((p) => p.id);
-  const [locators, items, financialAggregates] = await Promise.all([
-    purchaseIds.length
-      ? q
-          .select({
-            purchaseId: browserOrderLocator.purchaseId,
-            detailUrl: browserOrderLocator.detailUrl,
-          })
-          .from(browserOrderLocator)
-          .innerJoin(purchase, eq(purchase.id, browserOrderLocator.purchaseId))
-          .where(
-            and(
-              inArray(purchase.id, purchaseIds),
-              eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-              eq(browserOrderLocator.vendorId, vendorId),
-              eq(purchase.vendorAccountId, vendorAccountId),
-              eq(purchase.vendorId, vendorId),
-              memberOwnsPurchase(member),
-              notDeleted(purchase),
-            ),
-          )
-          .orderBy(desc(browserOrderLocator.updatedAt))
-          .limit(40)
-      : Promise.resolve([]),
-
-    repairPurchaseEvidence(db, member, purchaseIds),
-    loadPurchaseFinancialAggregates(db, purchaseIds, {
-      tenderOwner: member.ledgerPartyId,
-    }),
-  ]);
-
-  const locatorByPurchase = new Map<string, string>();
-  const savedOrderUrls: string[] = [];
-  const seenUrls = new Set<string>();
-  for (const loc of locators) {
-    const verified = parseVerifiedBrowserUrl(loc.detailUrl)?.toString();
-    if (!verified) continue;
-    if (loc.purchaseId && !locatorByPurchase.has(loc.purchaseId)) {
-      locatorByPurchase.set(loc.purchaseId, verified);
-    }
-    if (!seenUrls.has(verified)) {
-      seenUrls.add(verified);
-      savedOrderUrls.push(verified);
-    }
-  }
-
-  const catalogCandidates = await loadRelevantCatalogCandidates(
-    db,
-    items.unlinkedTitles,
-  );
+  const { byPurchase: locatorByPurchase, destinations } =
+    await repairOrderPages(
+      db,
+      member,
+      accountPage.map((row) => row.id),
+      { vendorId, vendorAccountId },
+    );
   const vendorWebsite =
     parseVerifiedBrowserUrl(vendorRow?.website)?.toString() ?? null;
-  const purchases = purchaseRows.map((row) => {
-    const lines = items.forPurchase(row.id);
+  const headers = accountPage.map((row) => {
     const locatorUrl = locatorByPurchase.get(row.id) ?? null;
     const statedTotal =
       row.statedTotal !== null ? Number(row.statedTotal) / 100 : null;
@@ -1563,10 +1568,36 @@ async function loadAccountRepairContextBranch(
       currency: row.sourceCurrency ?? "USD",
       notes: row.notes ?? null,
       locatorDetailUrl: locatorUrl,
+    };
+  });
+  const index = accountIndex(headers, accountPage[0]?.remaining ?? 0);
+  const purchaseIds = index.purchases.map((row) => row.id);
+  const included = new Set(purchaseIds);
+  const savedOrderUrls = [
+    ...new Set(
+      destinations
+        .filter((row) => included.has(row.purchaseId))
+        .map((row) => row.url),
+    ),
+  ];
+  const [items, financialAggregates] = await Promise.all([
+    repairPurchaseEvidence(db, member, purchaseIds),
+    loadPurchaseFinancialAggregates(db, purchaseIds, {
+      tenderOwner: member.ledgerPartyId,
+    }),
+  ]);
+  const catalogCandidates = await loadRelevantCatalogCandidates(
+    db,
+    items.unlinkedTitles,
+  );
+  const purchases = index.purchases.map((row) => {
+    const lines = items.forPurchase(row.id);
+    return {
+      ...row,
       gaps: computePurchaseGaps({
         orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: row.orderId ?? null,
-        orderUrl: locatorUrl,
+        orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
         financialAggregate:
@@ -1589,15 +1620,9 @@ async function loadAccountRepairContextBranch(
       vendorName: vendorRow?.name ?? input.vendorName,
       vendorWebsite,
       savedOrderUrls,
-      knownOrderIds: [
-        ...new Set(
-          purchaseRows.flatMap((row) =>
-            row.orderId?.trim() ? [row.orderId.trim()] : [],
-          ),
-        ),
-      ],
-      nextAfterPurchase: accountPage.nextAfterPurchase,
-      remainingPurchases: accountPage.remainingPurchases,
+      knownOrderIds: index.knownOrderIds,
+      nextAfterPurchase: index.nextAfterPurchase,
+      remainingPurchases: index.remainingPurchases,
       ...(input.focusOrderIds?.length
         ? { focusOrderIds: input.focusOrderIds }
         : {}),
@@ -1749,19 +1774,8 @@ export async function loadSavedOrderContext(
         .limit(1)
     : [];
 
-  const [locator] = await q
-    .select({ detailUrl: browserOrderLocator.detailUrl })
-    .from(browserOrderLocator)
-    .where(
-      and(
-        eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
-        eq(browserOrderLocator.purchaseId, purchaseId),
-      ),
-    )
-    .orderBy(desc(browserOrderLocator.updatedAt))
-    .limit(1);
-
-  const [items, financialAggregates] = await Promise.all([
+  const [pages, items, financialAggregates] = await Promise.all([
+    repairOrderPages(db, member, [purchaseId]),
     repairPurchaseEvidence(db, member, [purchaseId]),
     loadPurchaseFinancialAggregates(db, [purchaseId], {
       tenderOwner: member.ledgerPartyId,
@@ -1772,8 +1786,7 @@ export async function loadSavedOrderContext(
     db,
     items.unlinkedTitles,
   );
-  const locatorDetailUrl =
-    parseVerifiedBrowserUrl(locator?.detailUrl)?.toString() ?? null;
+  const locatorDetailUrl = pages.byPurchase.get(purchaseId) ?? null;
   const orderUrl = locatorDetailUrl ?? verifiedInitialUrl;
   const statedTotal =
     purchaseRow.statedTotal !== null
@@ -2535,53 +2548,31 @@ async function loadPartitionLookupMaps(
           .filter((v): v is NonNullable<typeof v> => Boolean(v)),
       ),
     ];
-    const [expRows, locRows, vendorRows] = await Promise.all([
-      pIds.length > 0
-        ? q
-            .select({
-              purchaseId: expense.purchaseId,
-              shortcode: expense.shortcode,
-              kind: expense.lineKind,
-              productId: expense.productId,
-              title: expense.name,
-            })
-            .from(expense)
-            .where(and(inArray(expense.purchaseId, pIds), notDeleted(expense)))
-        : Promise.resolve([]),
-      pIds.length > 0
-        ? q
-            .select({
-              purchaseId: browserOrderLocator.purchaseId,
-              detailUrl: browserOrderLocator.detailUrl,
-            })
-            .from(browserOrderLocator)
-            .where(
-              and(
-                inArray(browserOrderLocator.purchaseId, pIds),
-                eq(
-                  browserOrderLocator.ledgerPartyId,
-                  loaded.member.ledgerPartyId,
-                ),
-              ),
-            )
-        : Promise.resolve([]),
-      vIds.length > 0
-        ? q
-            .select({ id: vendor.id, name: vendor.name })
-            .from(vendor)
-            .where(and(inArray(vendor.id, vIds), notDeleted(vendor)))
-        : Promise.resolve([]),
-    ]);
+    const [expRows, { byPurchase: locatorByPurchase }, vendorRows] =
+      await Promise.all([
+        pIds.length > 0
+          ? q
+              .select({
+                purchaseId: expense.purchaseId,
+                shortcode: expense.shortcode,
+                kind: expense.lineKind,
+                productId: expense.productId,
+                title: expense.name,
+              })
+              .from(expense)
+              .where(
+                and(inArray(expense.purchaseId, pIds), notDeleted(expense)),
+              )
+          : Promise.resolve([]),
+        repairOrderPages(db, loaded.member, pIds),
+        vIds.length > 0
+          ? q
+              .select({ id: vendor.id, name: vendor.name })
+              .from(vendor)
+              .where(and(inArray(vendor.id, vIds), notDeleted(vendor)))
+          : Promise.resolve([]),
+      ]);
     const vendorNameById = new Map(vendorRows.map((v) => [v.id, v.name]));
-    const locatorByPurchase = new Map<string, string | null>();
-    for (const loc of locRows) {
-      if (loc.purchaseId && !locatorByPurchase.has(loc.purchaseId)) {
-        locatorByPurchase.set(
-          loc.purchaseId,
-          parseVerifiedBrowserUrl(loc.detailUrl)?.toString() ?? null,
-        );
-      }
-    }
     const expByPurchase = new Map<
       string,
       Map<string, { kind: string; productId: ProductId | null; title: string }>

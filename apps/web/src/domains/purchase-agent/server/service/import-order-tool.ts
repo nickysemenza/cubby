@@ -245,9 +245,12 @@ export function importExtractedOrderTool(
           if (!line.requiresProductResolution) return [];
           const position = lineIds.indexOf(line.stableLineId);
           const resolution = args.products[position];
-          // Candidate identity needs a source-backed decision. A proposed new
-          // Product made before preparation has not reviewed these candidates.
-          if (resolution?.kind === "new" && line.candidates.length > 0)
+          // Show the prepared variants before creating a duplicate or
+          // accepting an unresolved link. Pi can still defer at commit.
+          if (
+            line.candidates.length > 0 &&
+            (resolution?.kind === "new" || resolution?.kind === "unresolved")
+          )
             return [];
           return resolution
             ? [
