@@ -46,7 +46,7 @@ import type {
   RunServices,
 } from "~/domains/purchase-agent/server/service/environment";
 import { readRunEmailId } from "~/domains/purchase-import/server/repo/gmail/run-email";
-import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
+import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   findActivePurchaseAgentGrant,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -478,10 +478,10 @@ export function runServicesFor(
           runWithExecutionCtx(ctx, () => productResearch.verify(input)),
         ),
     },
-    admitPaidInference: () =>
+    admitInference: (route) =>
       admissionRead(() =>
         withDatabase(async (db) => {
-          await assertCoordinatorPaidSend(db, runId);
+          await assertCoordinatorSend(db, runId, route);
         }),
       ),
     coordinatorRetired: () =>

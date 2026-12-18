@@ -5821,6 +5821,12 @@ describe("non-agent host service authority", () => {
       includedOnly: true,
     });
     expect(owner.scope.includedOnly).toBe(false);
+    await expect(
+      idle.host.admitInference("included_search"),
+    ).resolves.toBeUndefined();
+    await expect(idle.host.admitInference("paid")).rejects.toThrow(
+      "only allows included",
+    );
     expect(
       await reconcileSettledRun(ctx.db, {
         runId: id,
@@ -6159,7 +6165,7 @@ describe("non-agent host service authority", () => {
     const scope = await host.loadScope();
     expect(scope.includedOnly).toBe(true);
     expect(scope.publicProductResearch).toBeUndefined();
-    await expect(host.admitPaidInference()).rejects.toThrow(
+    await expect(host.admitInference("paid")).rejects.toThrow(
       "only allows included",
     );
     await expect(
@@ -6185,7 +6191,7 @@ describe("non-agent host service authority", () => {
     expect(normal.runId).not.toBe(purchase.runId);
     const normalHost = runServicesFor(bindings, testExecutionCtx, normal.runId);
     expect((await normalHost.loadScope()).includedOnly).toBeUndefined();
-    await expect(normalHost.admitPaidInference()).resolves.toBeUndefined();
+    await expect(normalHost.admitInference("paid")).resolves.toBeUndefined();
 
     const vendorRun = await start({
       vendorShortcode: vendor.shortcode,
@@ -6243,7 +6249,7 @@ describe("non-agent host service authority", () => {
         parseEntityId("run", started.runId),
       );
       expect((await browserHost.loadScope()).includedOnly).toBe(true);
-      await expect(browserHost.admitPaidInference()).rejects.toThrow(
+      await expect(browserHost.admitInference("paid")).rejects.toThrow(
         "only allows included",
       );
     }

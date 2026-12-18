@@ -3394,8 +3394,15 @@ function piActions(
     const funding = element("label", { className: "pi-attachment" });
     const included = element("input");
     included.type = "checkbox";
+    included.className = "pi-included-only";
     included.checked = includedPages.has(info);
     included.addEventListener("change", () => {
+      if (page !== info || !included.isConnected) return;
+      for (const choice of document.querySelectorAll<HTMLInputElement>(
+        ".pi-included-only",
+      )) {
+        choice.checked = included.checked;
+      }
       if (included.checked) includedPages.add(info);
       else includedPages.delete(info);
     });
@@ -3457,7 +3464,9 @@ async function launchInvestigate(options: {
   const to = group?.querySelector<HTMLInputElement>('[name="to"]');
   if ((from && !from.reportValidity()) || (to && !to.reportValidity())) return;
   const mode = group?.querySelector<HTMLSelectElement>(".pi-mode")?.value;
-  const includedOnly = includedPages.has(options.info);
+  const includedOnly =
+    group?.querySelector<HTMLInputElement>(".pi-included-only")?.checked ===
+    true;
   const attach =
     !from?.value &&
     !to?.value &&

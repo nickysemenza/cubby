@@ -89,7 +89,11 @@ type BundleEvidenceDoc = {
 };
 
 /** One order card or row of an order list, with its own detail link. */
-export type BundleOrderRow = { orderId: string; detailUrl: string };
+export type BundleOrderRow = {
+  orderId: string;
+  detailUrl: string;
+  conflictingDetail?: true;
+};
 
 /** Structural provenance measured locally for deterministic passive receipt decisions. */
 type BundlePassiveContext = {
@@ -2621,13 +2625,49 @@ export function compactPageBundle(limits: {
     return [...found.values()];
   };
 
+  type OrderCard = {
+    orderId: string;
+    links: { href: string; strong: boolean }[];
+  };
+  const pairOrderCards = (
+    byRow: Map<Element, OrderCard>,
+    ambiguous: Set<Element>,
+  ): BundleOrderRow[] => {
+    // A later card can contradict either end of a pair. Check every
+    // candidate before limiting the rows we pass to the classifier.
+    const pairs = new Map<string, BundleOrderRow>();
+    const orderByUrl = new Map<string, string>();
+    const conflicts = new Set<string>();
+    for (const [row, { orderId, links }] of byRow) {
+      if (ambiguous.has(row) || orderId.length > 64) continue;
+      const chosen =
+        links.length === 1 ? links : links.filter((link) => link.strong);
+      if (chosen.length !== 1) continue;
+      const detailUrl = chosen[0]!.href;
+      // Match browserOrderKey. Hyphens distinguish AB-123 from AB123.
+      const key = orderId.trim().replace(/^#\s*/u, "").toUpperCase();
+      const previous = pairs.get(key);
+      if (previous && previous.detailUrl !== detailUrl) conflicts.add(key);
+      const other = orderByUrl.get(detailUrl);
+      if (other !== undefined && other !== key) {
+        conflicts.add(other);
+        conflicts.add(key);
+      }
+      orderByUrl.set(detailUrl, key);
+      if (!previous) pairs.set(key, { orderId, detailUrl });
+    }
+    // Keep the list shape even if none of its links can identify an order.
+    for (const key of conflicts) {
+      const pair = pairs.get(key);
+      if (pair) pair.conflictingDetail = true;
+    }
+    return [...pairs.values()].slice(0, 100);
+  };
+
   const readOrderRows = (): BundleOrderRow[] => {
     const here = location.origin + location.pathname + location.search;
     const onListPath = LIST_PATH.test(location.pathname);
-    const byRow = new Map<
-      Element,
-      { orderId: string; links: { href: string; strong: boolean }[] }
-    >();
+    const byRow = new Map<Element, OrderCard>();
     const ambiguous = new Set<Element>();
     for (const anchor of [
       ...document.querySelectorAll<HTMLAnchorElement>("a[href]"),
@@ -2716,26 +2756,7 @@ export function compactPageBundle(limits: {
         }
       }
     }
-    const pairs: BundleOrderRow[] = [];
-    for (const [row, { orderId, links }] of byRow) {
-      if (ambiguous.has(row) || pairs.length >= 100) continue;
-      const chosen =
-        links.length === 1 ? links : links.filter((link) => link.strong);
-      if (chosen.length !== 1) continue;
-      // Keyed as `orderKey` keys it: hyphens stay, so `AB-123` and `AB123`
-      // are two orders.
-      const key = orderId.trim().replace(/^#\s*/u, "").toUpperCase();
-      if (
-        pairs.some(
-          (pair) =>
-            pair.orderId.trim().replace(/^#\s*/u, "").toUpperCase() === key,
-        )
-      )
-        continue;
-      if (orderId.length <= 64)
-        pairs.push({ orderId, detailUrl: chosen[0]!.href });
-    }
-    return pairs;
+    return pairOrderCards(byRow, ambiguous);
   };
 
   const readQueryOrderIds = () => {

@@ -571,7 +571,9 @@ export class PurchaseImportRunAgent
             photo || this.readState(STATE_KEYS.includedOnly) === "1"
               ? undefined
               : "budgeted",
-          beforePaidRequest: () => this.services().admitPaidInference(),
+          beforePaidRequest: () => this.services().admitInference("paid"),
+          beforeHostedSearchRequest: () =>
+            this.services().admitInference("included_search"),
         };
       },
       onTransport: (transport) => {

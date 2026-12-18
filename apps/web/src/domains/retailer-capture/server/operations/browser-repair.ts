@@ -115,7 +115,7 @@ import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
-import { assertCoordinatorPaidSend } from "~/domains/purchase-import/server/service/execution-transport";
+import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   normalizeOrderKey,
   vendorOrderIdsSql,
@@ -2011,7 +2011,7 @@ async function classifyStagedImageWithClef(options: {
     feature: "purchase_import_agent" as const,
     operation: "browser_repair.verify_staged_image",
     beforePaidRequest: () =>
-      assertCoordinatorPaidSend(options.db, options.runId),
+      assertCoordinatorSend(options.db, options.runId, "paid"),
   };
   const models: readonly SupportedDecisionModel[] = [
     FAST_VISION_DECISION_MODEL,

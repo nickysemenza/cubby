@@ -98,7 +98,23 @@ export async function inspectBundle(
   bundle: PageBundle,
 ): Promise<PageInspection> {
   const wasm = await captureWasm();
-  return wasm.inspect_page_bundle(bundle) as PageInspection;
+  const inspection = wasm.inspect_page_bundle(bundle) as PageInspection;
+  // Conflicting cards still identify a list, never an individual receipt.
+  // WASM projects only orderId and detailUrl, so consult the original cards.
+  if (
+    inspection.visibleOrders.length &&
+    bundle.orderRows.some((row) => row.conflictingDetail)
+  ) {
+    const conflicts = new Set(
+      bundle.orderRows
+        .filter((row) => row.conflictingDetail)
+        .map((row) => orderKey(row.orderId)),
+    );
+    inspection.visibleOrders = inspection.visibleOrders.filter(
+      (row) => !conflicts.has(orderKey(row.orderId)),
+    );
+  }
+  return inspection;
 }
 
 /** An unresolved set of order IDs can start account review. It cannot

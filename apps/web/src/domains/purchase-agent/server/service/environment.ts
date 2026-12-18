@@ -119,8 +119,8 @@ export interface RunServices {
    * starts; without one the host pauses the Run for authorization and throws.
    */
   authorize(): Promise<void>;
-  /** Fence one physical paid transmission on the Run's grant, executability and quiet hours. */
-  admitPaidInference(): Promise<void>;
+  /** Check the live Run, grant and funding before a paid request or included search. */
+  admitInference(route: "paid" | "included_search"): Promise<void>;
   /** The Run's public identity: its purpose and agent instance name. */
   loadScope(): Promise<{
     purpose: AgentImportRunPurpose;

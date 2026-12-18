@@ -16,6 +16,7 @@ import {
 import {
   type ChatGptInference,
   type GatewayQuery,
+  type GatewayFetchRequest,
   type GatewayFetchRoutes,
   gatewayFetchThrough,
   SubscriptionRequiredError,
@@ -198,13 +199,16 @@ const COORDINATOR_CALL = {
   operation: "agent.generation",
 } satisfies AiGatewayCallMetadata;
 
-interface AgentFetchOptions extends Pick<
+type AgentTransportPolicy = Pick<
   GatewayFetchRoutes,
   | "subscriptionRequired"
   | "subscriptionFallback"
   | "beforePaidRequest"
+  | "beforeHostedSearchRequest"
   | "beforePlanRequest"
-> {
+>;
+
+interface AgentFetchOptions extends AgentTransportPolicy {
   modelTurn?: (
     input: z.JSONType,
     send: () => Promise<Response>,
@@ -222,13 +226,7 @@ interface AgentFetchOptions extends Pick<
   pinnedModel?: boolean;
   onFundingRefusal?: FundingRefusal;
   /** Pi may open before dispatch binds a Run; resolve its policy per request. */
-  transportPolicy?: () => Pick<
-    GatewayFetchRoutes,
-    | "subscriptionRequired"
-    | "subscriptionFallback"
-    | "beforePaidRequest"
-    | "beforePlanRequest"
-  >;
+  transportPolicy?: () => AgentTransportPolicy;
   gateway: () => AgentGateway;
   testModel?: TestModel;
   subscription?: ChatGptInference;
@@ -254,15 +252,7 @@ export function createCubbyGatewayFetch(
   options: AgentFetchOptions,
 ): typeof fetch {
   const { testModel } = options;
-  const routedFetch = (
-    policy: Pick<
-      GatewayFetchRoutes,
-      | "subscriptionRequired"
-      | "subscriptionFallback"
-      | "beforePaidRequest"
-      | "beforePlanRequest"
-    >,
-  ) =>
+  const routedFetch = (policy: AgentTransportPolicy) =>
     gatewayFetchThrough({
       provider: route,
       funding: options.funding,
@@ -278,7 +268,6 @@ export function createCubbyGatewayFetch(
       // refused attempt before each resend) starved the cap and Mail import
       // Runs stopped settling.
       ...policy,
-      beforeHostedSearchRequest: policy.beforePaidRequest,
       onTransport: options.onTransport,
       onResponse: options.onResponse,
       testPeer: () =>
@@ -318,35 +307,32 @@ export function createCubbyGatewayFetch(
       subscriptionRequired: options.subscriptionRequired,
       subscriptionFallback: options.subscriptionFallback,
       beforePaidRequest: options.beforePaidRequest,
+      beforeHostedSearchRequest: options.beforeHostedSearchRequest,
       beforePlanRequest: options.beforePlanRequest,
       ...options.transportPolicy?.(),
     };
-    const admit = policy.beforePaidRequest;
-    const admitPlan = policy.beforePlanRequest;
     let refusal: { error: unknown } | undefined;
+    function admission<T>(
+      check?: (request: GatewayFetchRequest) => Promise<T>,
+    ) {
+      if (!check) return undefined;
+      return async (request: GatewayFetchRequest) => {
+        try {
+          return await check(request);
+        } catch (error: unknown) {
+          refusal = { error };
+          throw error;
+        }
+      };
+    }
     try {
       return await routedFetch({
         ...policy,
-        beforePaidRequest:
-          admit &&
-          (async (request) => {
-            try {
-              await admit(request);
-            } catch (error: unknown) {
-              refusal = { error };
-              throw error;
-            }
-          }),
-        beforePlanRequest:
-          admitPlan &&
-          (async (request) => {
-            try {
-              return await admitPlan(request);
-            } catch (error: unknown) {
-              refusal = { error };
-              throw error;
-            }
-          }),
+        beforePaidRequest: admission(policy.beforePaidRequest),
+        beforePlanRequest: admission(policy.beforePlanRequest),
+        beforeHostedSearchRequest: admission(
+          policy.beforeHostedSearchRequest ?? policy.beforePaidRequest,
+        ),
       })(input, init);
     } catch (error: unknown) {
       if (refusal)
