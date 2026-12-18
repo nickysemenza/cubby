@@ -1021,7 +1021,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/tooling/test/test-setup.ts"],
+        files: ["apps/web/tooling/test/integration-global-setup.ts"],
         rules: {
           "no-restricted-imports": restrictImports([
             SEED_IMPORTS,
@@ -1030,22 +1030,16 @@ export default defineConfig({
               patterns: [
                 {
                   group: [
+                    "../../src/env",
                     "../../src/server/**",
                     "../../src/domains/*/server/**",
-                    "!../../src/server/db/database",
-                    "!../../src/server/db/database-runtime",
-                    "!../../src/server/db/drizzle-schema",
-                    "!../../src/server/db/db-pg-tracing",
+                    "~/env",
+                    "~/server/**",
+                    "~/domains/*/server/**",
                   ],
                   allowTypeImports: true,
                   message:
-                    "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies, and most of ~/server pulls in env.ts validation that would fail there. Only db/database, db/database-runtime, db/drizzle-schema, and db/db-pg-tracing are safe to import eagerly; import anything else lazily with import() inside the function that needs it.",
-                },
-                {
-                  group: ["../../src/env", "~/env", "~/server/**"],
-                  allowTypeImports: true,
-                  message:
-                    "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies; an eager env/server import fails env.ts validation before it can pass. Import lazily with import() inside the function that needs it.",
+                    "Vitest's globalSetup runs in the main process before test.env applies, so an env or server import fails env.ts validation. Keep this file on the tooling database helpers.",
                 },
               ],
             },

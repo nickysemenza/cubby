@@ -56,7 +56,6 @@ async function ensureTestMailContentStorage() {
   if (testMailContentInstalled) return;
   testMailContentInstalled = true;
   const { setTestBlobStorage } =
-    // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
     await import("~/server/generic/blob-storage/repo/blob-storage");
   const dir = fixtureMailContentDirectory();
   const pathFor = (key: string) =>
@@ -79,13 +78,11 @@ async function ensureTestMailContentStorage() {
   });
 }
 
-// This file's lint scope keeps server modules lazy (see the note above
-// `seedEntity`); the guard loads once the test environment is active.
+// Lazy, like the other server imports here (see the note above `seedEntity`).
 async function ensureOwnedWriteGuard() {
   if (!ownedWriteGuardInstalled) {
     ownedWriteGuardInstalled = true;
     const { guardOwnedWrites } =
-      // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
       await import("../../src/server/db/owned-columns");
     setOwnedWriteGuard(guardOwnedWrites);
   }
@@ -565,7 +562,6 @@ const LOCK_POLL_TIMEOUT_MS = 5_000;
  */
 async function waitForLockWaiter(db: Database): Promise<void> {
   // Lazy, like the other server imports here (see the note above `seedEntity`).
-  // oxlint-disable-next-line no-restricted-imports -- lazy by design, see above
   const { getDb } = await import("../../src/server/db/helpers/core");
   await pollUntil(
     async () => {
@@ -651,10 +647,10 @@ export async function raceUniqueInsert<TWinner, TLoser>(
   }
 }
 
-// NOTE: Server modules load through import(). This file was once Vitest's
-// globalSetup, which runs before test.env applies; that moved to
-// integration-global-setup.ts, but the root lint scope still restricts eager
-// server imports here.
+// NOTE: Server modules load through import(), a holdover from when this file
+// was Vitest's globalSetup and ran before test.env applied. That role moved to
+// integration-global-setup.ts; every importer here runs after test.env, so
+// these can become static imports.
 
 type SeedOverrides<E extends EntityKernelEntity> = Partial<
   EntityCreateInput<E>
@@ -674,17 +670,11 @@ export async function seedEntity<E extends EntityKernelEntity>(
     { ENTITY_KERNEL_ENTITIES },
   ] = await Promise.all([
     import("../factories/build"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/entity-kernel/adapter"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/testing/request-context"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/http/request-context"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/generated/entity-bindings.gen"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/generated/entity-kernel-runtime.gen"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/entity-kernel/contracts"),
   ]);
 

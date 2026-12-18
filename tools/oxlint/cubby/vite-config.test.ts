@@ -30,6 +30,7 @@ const importBans: Record<string, (options: Options) => boolean> = {
   listScaffold: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("db/helpers/query")),
   agentAllowlist: (o) => !!o.patterns?.some((p) => p.group?.includes("!zod")),
+  globalSetup: (o) => !!o.patterns?.some((p) => p.group?.includes("~/env")),
 };
 const propertyBans: Record<string, (bans: Rules[]) => boolean> = {
   queryInvalidation: (b) =>
@@ -95,7 +96,12 @@ const importCases: Record<string, string[]> = {
   "packages/schemas/src/entity-definitions/product.entity.ts": source,
   "apps/web/src/server/db/helpers/query.unit.test.ts": [...always, "seed"],
   "apps/web/tooling/dev/worker.ts": [...always, "pgPool", "seed"],
-  "apps/web/tooling/test/test-setup.ts": [...always, "pgPool", "seed"],
+  "apps/web/tooling/test/integration-global-setup.ts": [
+    ...always,
+    "pgPool",
+    "seed",
+    "globalSetup",
+  ],
 };
 
 test("every import scope keeps the shared bans it inherits", () => {
@@ -163,10 +169,7 @@ test("only the owning modules drop the icon or dialog bans", () => {
     const groupIndex = options.patterns!.findIndex((p) =>
       p.group?.some((glob) => glob.startsWith("!")),
     );
-    if (
-      groupIndex >= 0 &&
-      !files.includes("apps/web/tooling/test/test-setup.ts")
-    )
+    if (groupIndex >= 0)
       assert.equal(groupIndex, options.patterns!.length - 1, files.join(", "));
   }
 });
