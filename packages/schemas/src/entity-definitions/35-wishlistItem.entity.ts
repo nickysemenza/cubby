@@ -14,7 +14,6 @@ import {
   recordBaseFields,
   requiredVal,
 } from "./field-policy";
-import { presenceOptions } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 
 const { definition, readSchemas } = defineEntityModel({
@@ -104,7 +103,7 @@ const { definition, readSchemas } = defineEntityModel({
           id: "mine",
           label: "Mine",
           description: "Items on your personal wishlist",
-          filters: [{ id: "ledgerPartyId", value: "@me" }],
+          filters: [{ id: "ledgerPartyId", value: ["@me"] }],
           view: "shelf",
         },
       ],
@@ -332,7 +331,20 @@ const { definition, readSchemas } = defineEntityModel({
           presence: "boughtAtPresenceFilter",
         },
         placeholder: "Filter by bought...",
-        options: presenceOptions("Bought"),
+        options: [
+          {
+            value: "has",
+            label: "Bought",
+            meta: true,
+            expand: { boughtAtPresenceFilter: "has" },
+          },
+          {
+            value: "none",
+            label: "Not bought",
+            meta: true,
+            expand: { boughtAtPresenceFilter: "none" },
+          },
+        ],
       },
     ],
   },
@@ -354,6 +366,40 @@ const { definition, readSchemas } = defineEntityModel({
     },
     delete: { mode: "soft", bulk: true },
     merge: false,
+    dataQuality: {
+      listHidden: true,
+      displayImage: false,
+      inputs: [
+        {
+          table: "Product",
+          match: { id: "productId" },
+          columns: ["deletedAt"],
+        },
+        {
+          table: "LedgerParty",
+          match: { id: "ledgerPartyId" },
+          columns: ["deletedAt"],
+        },
+      ],
+      checks: [
+        {
+          id: "wishlist_item_product",
+          facet: "linkage",
+          label: "Active product",
+          placement: { field: "productId" },
+          satisfiedLabel: "Active product linked",
+          message: "The linked product is no longer active.",
+        },
+        {
+          id: "wishlist_item_party",
+          facet: "linkage",
+          label: "For",
+          placement: { field: "ledgerPartyId" },
+          satisfiedLabel: "Active member or household linked",
+          message: "The linked member or household is no longer active.",
+        },
+      ],
+    },
   },
   extensions: {
     ports: {
