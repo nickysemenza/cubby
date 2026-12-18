@@ -37,6 +37,7 @@ import {
   type StatementDiffResponse,
 } from "./api.ts";
 import {
+  agentLinksFromBundle,
   buildSeedObservationForTab,
   captureUrlInBackground,
   inspectUrlInBackground,
@@ -59,6 +60,7 @@ import {
 } from "./clip.ts";
 import { waitForStableDom } from "./compact-bundle.ts";
 import {
+  deniedDomains,
   hasHostPermission,
   isConfigFresh,
   isCubbyOrigin,
@@ -794,6 +796,10 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     tab.url,
     inspection.kind === "order_list" || inspection.kind === "order",
   );
+  const navigation = agentLinksFromBundle(
+    bundle,
+    deniedDomains(state.config?.config),
+  );
   const blocks = bundle.evidenceDoc?.blocks ?? [];
   const links = bundle.evidenceDoc?.links ?? [];
   const docImages = bundle.evidenceDoc?.images ?? [];
@@ -846,6 +852,11 @@ async function inspectDebug(tabId: number): Promise<DebugSnapshot | null> {
     compactTextChars: bundle.compactText.length,
     evidenceBlockCount: blocks.length,
     evidenceLinkCount: links.length,
+    reviewKind: reviewKind(inspection),
+    navigationLinkCount: navigation.length,
+    anchoredLinkCount: navigation.filter(
+      (link) => link.textOffset !== undefined,
+    ).length,
     evidenceImageCount: docImages.length,
     images,
     evidencePreview,

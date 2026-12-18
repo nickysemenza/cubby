@@ -33,7 +33,12 @@ type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 /** One visible table, as `browserClipInput.tables` takes it. */
 type BundleTable = { caption?: string; rows: string[][] };
 /** One same-site product, order or recipe link, as `browserClipInput.links` takes it. */
-type BundleLink = { href: string; text?: string; product?: true };
+type BundleLink = {
+  href: string;
+  text?: string;
+  product?: true;
+  textOffset?: number;
+};
 
 /** One order row the page printed, with the link and picture it carries. */
 type BundleLine = {
@@ -630,6 +635,9 @@ export function compactPageBundle(limits: {
     }
     return undefined;
   };
+  // Join by DOM node. Link rank differs from text order, and identical labels
+  // can occur on controls that were excluded from navigation entirely.
+  const selectedAnchors = new Map<Element, BundleLink>();
   const readText = (): string => {
     // Visible text, one line per block, bounded, with `---` breaks across
     // structural section boundaries so order labels never pair across sections.
@@ -715,6 +723,17 @@ export function compactPageBundle(limits: {
         lastElement = parent;
       } else {
         lastElement = parent;
+      }
+      if (anchor && selectedAnchors.size && chunk.trim()) {
+        const selected = selectedAnchors.get(anchor);
+        if (selected) {
+          selectedAnchors.delete(anchor);
+          const prefix = clean(current);
+          selected.textOffset =
+            length +
+            prefix.length +
+            (prefix && (/\s$/u.test(current) || /^\s/u.test(chunk)) ? 1 : 0);
+        }
       }
       current += chunk;
     }
@@ -833,6 +852,7 @@ export function compactPageBundle(limits: {
   const readLinks = (): BundleLink[] => {
     // Interleave landmarks so a long department menu cannot consume the
     // entire observation. Keep pagination independent of menu capacity.
+    const sources = new WeakMap<BundleLink, Element>();
     const menus = new Map<Element, BundleLink[]>();
     const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
@@ -892,17 +912,20 @@ export function compactPageBundle(limits: {
         printed && /\p{L}/u.test(printed) ? printed : label || printed,
         300,
       );
+      const link: BundleLink = { href, text };
+      sources.set(link, anchor);
+
       if (
         text &&
         (next || parsed.searchParams.has("page")) &&
         pages.size < 10
       ) {
-        pages.set(href, { href, text });
+        pages.set(href, link);
         navigation.add(href);
         links.delete(href);
       } else if (menu && room && text && !product && path === "index") {
         const entries = group ?? [];
-        entries.push({ href, text });
+        entries.push(link);
         menus.set(menu, entries);
         navigation.add(href);
         links.delete(href);
@@ -913,7 +936,8 @@ export function compactPageBundle(limits: {
         text &&
         !anchor.closest(SITE_CHROME)
       ) {
-        links.set(href, { href, text, ...(product ? { product: true } : {}) });
+        if (product) link.product = true;
+        links.set(href, link);
       }
     }
     const menuLinks: BundleLink[] = [];
@@ -924,7 +948,12 @@ export function compactPageBundle(limits: {
         if (menuLinks.length === 10) break;
       }
     }
-    return [...menuLinks, ...pages.values(), ...links.values()].slice(0, 50);
+    const ranked = [...menuLinks, ...pages.values(), ...links.values()].slice(
+      0,
+      50,
+    );
+    for (const link of ranked) selectedAnchors.set(sources.get(link)!, link);
+    return ranked;
   };
 
   const SVG_IMAGE_PATH = /\.svg$/iu;
@@ -3244,19 +3273,28 @@ export function compactPageBundle(limits: {
     (mode === "context" &&
       (pageKind !== "page" || orderRows.length > 0 || lines.length > 0));
 
+  const links = mode === "evidence" ? readLinks() : [];
+  const compactText = wantText ? readText() : "";
+  for (const link of links) {
+    if (
+      link.textOffset !== undefined &&
+      (!link.text || !compactText.startsWith(link.text, link.textOffset))
+    )
+      delete link.textOffset;
+  }
   return {
     pageUrl,
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title,
     kind: pageKind,
-    compactText: wantText ? readText() : "",
+    compactText,
     tables: mode === "evidence" ? readTables() : [],
     jsonLd,
     labelEvidenceComplete,
     openGraph,
     ...(mode === "evidence" && recipeHtml ? { recipeHtml } : {}),
     headings,
-    links: mode === "evidence" ? readLinks() : [],
+    links,
     candidateImageUrls: imageResult.urls,
     candidateImageDebug: imageResult.debug,
     identifiers,

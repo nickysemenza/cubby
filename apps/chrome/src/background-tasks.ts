@@ -1532,7 +1532,7 @@ function canonicalAgentHref(
   return verifiedPageUrl(rawHref);
 }
 
-function agentLinksFromBundle(
+export function agentLinksFromBundle(
   bundle: PageBundle,
   extraDenied: readonly string[],
 ) {
@@ -1542,6 +1542,7 @@ function agentLinksFromBundle(
   const links: {
     ref: string;
     label: string;
+    textOffset?: number;
     href: string;
     kind: "product" | "other";
   }[] = [];
@@ -1561,6 +1562,7 @@ function agentLinksFromBundle(
     links.push({
       ref: `l${links.length + 1}`,
       label,
+      ...(link.textOffset !== undefined && { textOffset: link.textOffset }),
       href: cleanHref,
       kind: link.product ? "product" : "other",
     });
@@ -2143,6 +2145,7 @@ export type SeededTabObservation = {
   links: {
     ref: string;
     label: string;
+    textOffset?: number;
     href: string;
     kind: "receipt" | "order" | "product" | "other";
   }[];

@@ -317,3 +317,18 @@ Pi timing starts at submission and Codex timing includes process startup.
 The replay checks tool choices and answers with simulated browser responses.
 Live pickup time, tail latency, production model performance and the 10×
 target remain open.
+
+### Repeated links on a captured page
+
+The synthetic invoice list has two “View details” links with opaque URLs.
+Capture records where each label appears in the page text. Pi sees the
+preceding text when labels repeat. The test reverses the link ranking and
+also removes both positions to check that Pi can abstain.
+
+In the first run only the abstention passed. Pi copied the right URL in
+both other cases, but used a start-page read. Cubby now routes exact copies
+of observed links from the current dispatch through the existing follow
+checks. The rerun passed all three cases with GPT-6.3 Astra at low effort.
+Pi requested only the target invoice in document order (10.33 s) and
+reverse order (9.17 s). It made no request without positions (4.84 s).
+These are single local runs with simulated browser responses.

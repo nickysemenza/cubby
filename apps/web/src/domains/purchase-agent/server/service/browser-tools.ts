@@ -98,6 +98,7 @@ export const MemberApprovalSignal = defineSignal({
 // ---- Durable Conversation Document ---------------------------------------
 
 type StoredPageRecord = {
+  generation?: string;
   requestedUrl?: string;
   commandId?: string;
   evidenceRef?: string;
@@ -283,12 +284,13 @@ async function recordObservationPage(
   api: ToolExecutionApi,
   context: Context,
   observation: BrowserCommandObservation,
+  generation: string,
   commandId: string,
 ): Promise<string> {
   const evidenceRef = await browserEvidenceRef(commandId);
   return api.commit(async (tx) => {
     const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
-    return registerPage(doc, observation, evidenceRef, commandId);
+    return registerPage(doc, observation, evidenceRef, generation, commandId);
   }, context);
 }
 
@@ -296,6 +298,7 @@ function registerPage(
   doc: BrowserInvestigationDocState,
   observation: BrowserCommandObservation,
   evidenceRef: string,
+  generation: string,
   commandId?: string,
 ) {
   const existing = doc.pageOrder.find(
@@ -315,6 +318,7 @@ function registerPage(
   }
   doc.pages[pageRef] = {
     evidenceRef,
+    generation,
     pageRef,
     requestedUrl: observation.url,
     url: observation.finalUrl,
@@ -380,6 +384,29 @@ function summarizeObservationForModel(
     };
   }
 
+  // Repeated labels need their printed context. Never infer a position
+  // from link order or use the excerpt as authority to follow a URL.
+  const labels = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { label } of obs.links) {
+    if (labels.has(label)) repeated.add(label);
+    labels.add(label);
+  }
+  const nearbyText = (link: BrowserCommandLink) => {
+    const offset = link.textOffset;
+    if (
+      offset === undefined ||
+      !repeated.has(link.label) ||
+      !obs.text.startsWith(link.label, offset)
+    )
+      return;
+    const before = obs.text
+      .slice(Math.max(0, offset - 160), offset)
+      .split("\n---\n")
+      .at(-1)
+      ?.trim();
+    return before ? { precedingText: before } : undefined;
+  };
   return {
     pageRef,
     url: obs.finalUrl,
@@ -394,6 +421,7 @@ function summarizeObservationForModel(
       ref: l.ref,
       kind: l.kind,
       label: l.label,
+      ...nearbyText(l),
       href: l.href,
     })),
     images: obs.images.map((img) => ({
@@ -519,6 +547,7 @@ async function executeParkedBrowserCommand(args: {
         api,
         context,
         result.observation,
+        generation,
         checkpoint.commandId,
       );
       await api.details(
@@ -548,9 +577,26 @@ async function executeParkedBrowserCommand(args: {
 
   // Fresh call (or replay before park): memoize commandId so a crash/restart
   // never enqueues a second command.
-  const memo = await api.memo<{ commandId: string }>(
+  // A model may copy the exact observed href into browser_read. Dispatch
+  // the same follow as a pageRef/linkRef. The server still checks the
+  // parent chain on enqueue, lease and report. Freeze the route on replay.
+  let kind = args.kind;
+  if (kind === "read") {
+    const state = await api.snapshot(
+      BrowserInvestigationDoc,
+      api.conversationId,
+      context,
+    );
+    const observed = Object.values(state?.pages ?? {}).some(
+      (page) =>
+        page.generation === generation &&
+        Object.values(page.links).some((link) => link.href === args.url),
+    );
+    if (observed) kind = "follow";
+  }
+  const memo = await api.memo<{ commandId: string; kind?: typeof args.kind }>(
     "browser-command-id",
-    { commandId: crypto.randomUUID() },
+    { commandId: crypto.randomUUID(), kind },
     context,
   );
   const commandId = memo.commandId;
@@ -575,6 +621,7 @@ async function executeParkedBrowserCommand(args: {
       api,
       context,
       saved.observation,
+      generation,
       receipt,
     );
     return jsonResult(
@@ -586,7 +633,7 @@ async function executeParkedBrowserCommand(args: {
     commandId,
     generation,
     piTaskId: String(api.taskId),
-    kind: args.kind,
+    kind: memo.kind ?? args.kind,
     url: args.url,
     ...(args.sectionHint ? { sectionHint: args.sectionHint } : {}),
   });
@@ -603,6 +650,7 @@ async function executeParkedBrowserCommand(args: {
       api,
       context,
       enqueued.observation,
+      generation,
       enqueued.commandId,
     );
     return jsonResult(
@@ -972,7 +1020,12 @@ export function initialInspectionHook(input: {
             const initialPage =
               page &&
               summarizeObservationForModel(
-                registerPage(current, page.observation, page.evidenceRef),
+                registerPage(
+                  current,
+                  page.observation,
+                  page.evidenceRef,
+                  generation,
+                ),
                 page.observation,
               );
             current.initialRead = {
