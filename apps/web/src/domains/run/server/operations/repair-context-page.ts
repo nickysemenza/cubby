@@ -61,6 +61,9 @@ function sliceEvidence(context: Context, start: number, end: number) {
     },
     vendorAccount: account && {
       ...account,
+      // Each purchase keeps its primary destination. Page the full set of
+      // saved links alongside other evidence instead of repeating it.
+      savedOrderUrls: take(account.savedOrderUrls),
       purchases: account.purchases.map(order),
       catalogCandidates: take(account.catalogCandidates),
     },
@@ -120,7 +123,12 @@ export async function repairContextPage(
   const encoded = JSON.stringify(context);
   if (!cursor && encoder.encode(encoded).byteLength <= pageBytes)
     return context;
-  const revision = await sha256Hex(encoded);
+  // Earlier account cursors counted evidence without saved destinations.
+  const revision = await sha256Hex(
+    context.vendorAccount?.savedOrderUrls.length
+      ? "account-urls:" + encoded
+      : encoded,
+  );
   const start = cursor?.offset ?? 0;
   const { count, result: fixed } = sliceEvidence(context, 0, 0);
   // Leave room for evidence even when a single order's repeated fields

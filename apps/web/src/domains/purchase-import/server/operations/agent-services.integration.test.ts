@@ -2192,6 +2192,46 @@ describe("non-agent host service authority", () => {
       purchases.map((p) => p.shortcode).sort(),
     );
     expect(await page(foreign.shortcode)).toMatchObject({ isError: true });
+    // Neither later URL-free fingerprints nor repeated keys for another
+    // order should crowd a verified page out of the member's account.
+    const located = purchases.find(
+      (p) => p.shortcode === first.purchases[0]!.shortcode,
+    )!;
+    const neighbor = purchases.find(
+      (p) => p.shortcode === first.purchases[1]!.shortcode,
+    )!;
+    const detailUrl = "https://shop.example.com/orders/detail";
+    const neighborUrl = "https://shop.example.com/orders/neighbor";
+    await getDb(ctx.db)
+      .insert(browserOrderLocator)
+      .values(
+        Array.from({ length: 42 }, (_, i) => ({
+          ledgerPartyId: party.id,
+          vendorId: vendor.id,
+          purchaseId: i < 2 ? located.id : neighbor.id,
+          orderKey: "page:synthetic-" + i,
+          detailUrl: i < 2 ? [detailUrl, null][i] : neighborUrl,
+          verifiedAt: i === 1 ? null : new Date(i * 1000),
+          updatedAt: new Date(i * 1000),
+        })),
+      );
+    const expectedLocator = {
+      shortcode: located.shortcode,
+      locatorDetailUrl: detailUrl,
+      gaps: expect.not.arrayContaining(["missing_order_url"]),
+    };
+    expect(
+      (await savedOrder(located.shortcode)).structuredContent,
+    ).toMatchObject({ purchase: expectedLocator });
+    expect((await page()).structuredContent).toMatchObject({
+      vendorAccount: {
+        purchases: expect.arrayContaining([
+          expect.objectContaining(expectedLocator),
+        ]),
+        savedOrderUrls: [neighborUrl, detailUrl],
+      },
+    });
+
     const selected = first.purchases.some(
       (row) => row.shortcode === target.shortcode,
     )

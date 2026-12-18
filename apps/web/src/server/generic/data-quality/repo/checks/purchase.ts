@@ -20,7 +20,7 @@ import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/p
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
 /** Bump when the rules or their declared scoring metadata change. */
-const PURCHASE_QUALITY_RULES_VERSION = 11;
+const PURCHASE_QUALITY_RULES_VERSION = 12;
 type PurchaseQualityRecord = Awaited<
   ReturnType<typeof loadPurchaseQualityRecords>
 >[number];
@@ -147,9 +147,11 @@ async function loadPurchaseQualityRecords(
     SELECT orders."boundPurchaseId", orders."orderKey", orders."emailId", orders."ledgerPartyId"
     FROM ${acceptedOrdersBoundToSql((id) => sql`${id} IN (SELECT id FROM ${requested})`)} orders
   `);
+  // sourceOrderKey puts the kind immediately after the vendor. A receipt
+  // locator can itself be a URL containing /order/.
   const accepted = client.$with("quality_accepted_orders", {}).as(sql`
     SELECT orders."boundPurchaseId" AS "purchaseId",
-      bool_or(orders."orderKey" LIKE '%/order/%') AS "expectsOrderId"
+      bool_or(starts_with(orders."orderKey", split_part(orders."orderKey", '/', 1) || '/order/')) AS "expectsOrderId"
     FROM ${acceptedOrders} orders
     GROUP BY orders."boundPurchaseId"
   `);

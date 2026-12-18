@@ -20,6 +20,7 @@ import { readExpense } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import * as settlement from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import {
   linkExpensesToPurchaseWorkflow,
   splitExpenseWorkflow,
@@ -165,6 +166,53 @@ describe("purchase list totals", () => {
     const report = await purchaseOperatorReport(ctx.db, row.id);
     expect(report.operator?.health).toBe("warning");
     expect(report.operator?.summary).toContain("Cancellation reversals");
+  });
+
+  it("distinguishes a receipt locator containing /order/ from an identified order", async () => {
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic receipt merchant",
+    });
+    const row = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-09-01",
+    });
+    const observe = async (orderId: string | null) => {
+      const orderLocator = "https://store.example/order/receipt";
+      await getDb(ctx.db)
+        .insert(sourceOrderObservation)
+        .values({
+          orderKey: sourceOrderKey({
+            vendorId: vendor.id,
+            orderId,
+            orderLocator,
+          }),
+          purchaseId: row.id,
+          vendorId: vendor.id,
+          sourceKind: "vendor_export",
+          sourceExternalKey: orderId ?? orderLocator,
+          checksum: (orderId ? "a" : "b").repeat(64),
+          contentFingerprint: (orderId ? "c" : "d").repeat(64),
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              currency: "USD",
+              merchant: vendor.name,
+              orderedAt: "2026-09-01",
+              printedGrandTotal: 10,
+              lines: [
+                { title: "Synthetic item", amount: 10, lineKind: "principal" },
+              ],
+              payments: [],
+            },
+          },
+          productBindings: [],
+        });
+      return (await purchaseChecks.evaluate(ctx.db, [row.id]))[0]!.checks
+        .order_id;
+    };
+    expect(await observe(null)).toBe("not_applicable");
+    expect(await observe("SYN-1001")).toBe("gap");
   });
 
   it("sums live ledger rows across pages and respects the purchase filter", async () => {
