@@ -133,6 +133,7 @@ function narrowSchemaToEntity(
   schema: JsonObject,
   entity: string,
   actionName: string,
+  output = false,
 ): JsonObject {
   const defs = isRecord(schema.$defs)
     ? schema.$defs
@@ -206,6 +207,38 @@ function narrowSchemaToEntity(
     return node;
   };
 
+  // A full result union can sit beside summary and selected-field projections.
+  // Only specialize the top-level result. Related records keep their own types.
+  const alternatives = schema.anyOf;
+  if (output && Array.isArray(alternatives)) {
+    const variants = alternatives.map((branch) => {
+      const resolved = resolveDef(branch, defs);
+      if (!resolved) return branch;
+      return (
+        narrowCombinator(resolved, "oneOf") ??
+        narrowCombinator(resolved, "anyOf") ??
+        branch
+      );
+    });
+    if (variants.some((branch, i) => branch !== alternatives[i])) {
+      const projections = variants.map((branch, i) => {
+        if (branch !== alternatives[i]) return branch;
+        const resolved = resolveDef(branch, defs);
+        const props = resolved?.properties;
+        if (
+          !isRecord(props) ||
+          !isRecord(props.entity) ||
+          props.entity.type !== "string"
+        )
+          return branch;
+        return {
+          ...resolved,
+          properties: { ...props, entity: { ...props.entity, const: entity } },
+        };
+      });
+      return pruneDefs({ ...schema, anyOf: projections });
+    }
+  }
   const narrowed = narrowNode(schema);
   return narrowed === schema ? schema : pruneDefs(narrowed);
 }
@@ -247,7 +280,7 @@ export function describeMcpActions(
               outputSchema: (() => {
                 const rawOutput = safeToJsonSchema(action.output, "output");
                 return entity
-                  ? narrowSchemaToEntity(rawOutput, entity, name)
+                  ? narrowSchemaToEntity(rawOutput, entity, name, true)
                   : rawOutput;
               })(),
             }

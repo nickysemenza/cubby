@@ -82,7 +82,7 @@ const newProductResolution = z
       .optional(),
   })
   .describe(
-    "Create a Product; exact-name and strong similar brand/item candidates must be reviewed in distinctFrom.",
+    "Create a Product. Only direct members may distinguish exact-name or strong similar candidates with distinctFrom. Delegated Mail must omit distinctFrom and use unresolved if identity is ambiguous.",
   );
 
 export { runPurpose, runStatus, runTrigger } from "./run-fields";

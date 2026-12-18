@@ -126,7 +126,18 @@ export async function recordMailAttempt(
             eq(runOperation.runId, runId),
             eq(runOperation.kind, "mail_extraction_attempt"),
             sql`${runOperation.result}->${"source"} = ${JSON.stringify(input.source)}::jsonb`,
-            matchesAttempt,
+            // A schema change can make a previously malformed proposal parse
+            // between reservation and refusal. Its old key was the call id.
+            // Never release a pending writer or an already rejected attempt
+            // through that alias.
+            input.action === "refused"
+              ? or(
+                  matchesAttempt,
+                  sql`${runOperation.result}->>'identity' = ${input.invocation}
+                  AND ${runOperation.result} @> '{"publicationPossible":false,"pending":false,"charged":true}'::jsonb
+                  AND NOT (${runOperation.result} ? ${"rejected"})`,
+                )
+              : matchesAttempt,
             // A refused call never reached a writer: it releases only its own
             // reservation. Uncharged, it neither reconciles an identical
             // uncertain attempt nor blocks that identity's later replay.
