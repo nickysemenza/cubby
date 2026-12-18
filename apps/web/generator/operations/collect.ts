@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { globSync, readFileSync } from "node:fs";
+import { join, posix, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { z } from "zod";
 import {
@@ -79,24 +79,30 @@ type DeclaredOperation = {
   member: string;
 };
 
-const sourceFiles = (directory: string): string[] =>
-  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(directory, entry.name);
-    if (entry.name.startsWith(".lint-fixture-")) return [];
-    if (entry.isDirectory()) return sourceFiles(path);
-    // Component declarations are rejected by domain-layers. They are not
-    // inputs of the cached contract snapshot.
-    if (/^(?:domains\/[^/]+\/)?ui\/.*\.tsx$/u.test(relative(SOURCE_ROOT, path)))
-      return [];
-    return /\.[jt]sx?$/u.test(entry.name) &&
-      !/\.(?:test|spec)\./u.test(entry.name)
-      ? [path]
-      : [];
-  });
+const CONTRACT_GLOBS = ["contracts/*.contract.ts", "domains/*/*.contract.ts"];
+const OVERRIDE_GLOB = "integrations/tanstack-query/operation-overrides/*.ts";
+const HANDLER_LOADER_REL =
+  "server/operation-runtime/operation-handlers.server.ts";
+const DISCOVERY_EXCLUDES = [
+  "**/*.{test,spec}.*",
+  "**/.lint-fixture-*",
+  "**/.lint-fixture-*/**",
+];
 
-// All three passes inspect the same source tree during a generation run.
-let files: string[] | undefined;
-const webSources = () => (files ??= sourceFiles(SOURCE_ROOT));
+const globFiles = (
+  patterns: string | readonly string[],
+  exclude: readonly string[] = [],
+): string[] =>
+  [
+    ...new Set(
+      globSync(patterns, {
+        cwd: SOURCE_ROOT,
+        exclude: [...DISCOVERY_EXCLUDES, ...exclude],
+      }),
+    ),
+  ]
+    .sort()
+    .map((file) => join(SOURCE_ROOT, file));
 
 const isStringLiteral = (
   expression: Expression | PropertyKey,
@@ -160,6 +166,82 @@ const topLevelVariableDeclarators = (
   return declarators;
 };
 
+const hasTopLevelCall = (
+  path: string,
+  names: readonly string[],
+): string | undefined => {
+  const source = readSource(path);
+  if (!names.some((name) => source.includes(name))) return undefined;
+  for (const { init } of topLevelVariableDeclarators(parseFile(path))) {
+    if (init.type !== "CallExpression") continue;
+    const name = calledName(init.callee);
+    if (name && names.includes(name)) return name;
+  }
+  return undefined;
+};
+
+/**
+ * The runtime handler loader's `import.meta.glob([...])` literal array is the
+ * single source of truth for handler discovery.
+ */
+const readHandlerGlobs = (): { include: string[]; exclude: string[] } => {
+  const loaderPath = join(SOURCE_ROOT, HANDLER_LOADER_REL);
+  const init = topLevelVariableDeclarators(parseFile(loaderPath)).find(
+    ({ exportName }) => exportName === "modules",
+  )?.init;
+  const arg =
+    init?.type === "CallExpression" &&
+    init.callee.type === "MemberExpression" &&
+    !init.callee.computed &&
+    init.callee.object.type === "MetaProperty" &&
+    init.callee.object.meta.name === "import" &&
+    init.callee.object.property.name === "meta" &&
+    init.callee.property.type === "Identifier" &&
+    init.callee.property.name === "glob" &&
+    init.arguments.length === 1
+      ? init.arguments[0]
+      : undefined;
+  if (arg?.type !== "ArrayExpression") {
+    throw new Error(
+      `${relative(ROOT, loaderPath)} must define \`modules = import.meta.glob([...])\` with a literal string array.`,
+    );
+  }
+  const loaderDir = posix.dirname(HANDLER_LOADER_REL);
+  const include: string[] = [];
+  const exclude: string[] = [];
+  for (const element of arg.elements) {
+    if (
+      !element ||
+      element.type === "SpreadElement" ||
+      !isStringLiteral(element)
+    ) {
+      throw new Error(
+        `${relative(ROOT, loaderPath)} \`modules\` glob entries must be string literals.`,
+      );
+    }
+    const negated = element.value.startsWith("!");
+    const raw = negated ? element.value.slice(1) : element.value;
+    if (!raw.startsWith("./") && !raw.startsWith("../")) {
+      throw new Error(
+        `${relative(ROOT, loaderPath)} glob pattern ${JSON.stringify(element.value)} must be relative.`,
+      );
+    }
+    const resolved = posix.normalize(posix.join(loaderDir, raw));
+    if (resolved === "." || resolved === ".." || resolved.startsWith("../")) {
+      throw new Error(
+        `${relative(ROOT, loaderPath)} glob pattern ${JSON.stringify(element.value)} escapes apps/web/src.`,
+      );
+    }
+    (negated ? exclude : include).push(resolved);
+  }
+  if (include.length === 0) {
+    throw new Error(
+      `${relative(ROOT, loaderPath)} \`modules\` glob must include at least one pattern.`,
+    );
+  }
+  return { include, exclude };
+};
+
 /** Named-import bindings of a module: local name -> imported name + source. */
 const importBindings = (
   body: Program["body"],
@@ -211,15 +293,6 @@ export const assertContractPurity = (path: string): void => {
 };
 
 /**
- * The hand-written browser policy that cannot be contract data because it is a
- * function of the call's input: one module per domain.
- */
-const OPERATION_OVERRIDES_DIR = join(
-  SOURCE_ROOT,
-  "integrations/tanstack-query/operation-overrides/",
-);
-
-/**
  * `defineOperationDomain` modules (the typed browser catalog) and the
  * operation overrides they import are loaded by the browser bundle, so a
  * runtime dependency on server-only code (or node builtins) would either crash
@@ -228,22 +301,9 @@ const OPERATION_OVERRIDES_DIR = join(
  * rejected: under verbatimModuleSyntax it emits a runtime `import {}` for its
  * side effects.
  */
-const assertClientSafeImports = (path: string): void => {
-  if (
-    !path.startsWith(OPERATION_OVERRIDES_DIR) &&
-    !readSource(path).includes("defineOperationDomain")
-  )
-    return;
-  const program = parseFile(path);
-  const declaresDomain =
-    path.startsWith(OPERATION_OVERRIDES_DIR) ||
-    topLevelVariableDeclarators(program).some(
-      ({ init }) =>
-        init.type === "CallExpression" &&
-        calledName(init.callee) === "defineOperationDomain",
-    );
-  if (!declaresDomain) return;
-  for (const source of runtimeImportSources(program.body)) {
+const assertClientSafeImports = (path: string, isOverride = false): void => {
+  if (!isOverride && !hasTopLevelCall(path, ["defineOperationDomain"])) return;
+  for (const source of runtimeImportSources(parseFile(path).body)) {
     if (isServerModule(source) || source.startsWith("node:")) {
       throw new Error(
         `${relative(ROOT, path)} is loaded by the browser bundle but has a runtime import of ${JSON.stringify(source)}. The client operation catalog and its overrides must stay free of server code; use \`import type\`, or move the runtime dependency into the domain's implementOperationDomain module.`,
@@ -280,22 +340,8 @@ let cachedContracts: Promise<LoadedContract[]> | undefined;
 export const loadContracts = (): Promise<LoadedContract[]> => {
   cachedContracts ??= (async () => {
     const loaded = new Map<string, LoadedContract>();
-    for (const path of webSources()) {
+    for (const path of globFiles(CONTRACT_GLOBS)) {
       const module = moduleSpecifier(path);
-      if (!/^~\/(?:contracts|domains\/[^/]+)\/[^/]+\.contract$/u.test(module)) {
-        if (
-          readSource(path).includes("defineContract") &&
-          topLevelVariableDeclarators(parseFile(path)).some(
-            ({ init }) =>
-              init.type === "CallExpression" &&
-              calledName(init.callee) === "defineContract",
-          )
-        )
-          throw new Error(
-            `${module} must declare operations in a *.contract.ts module under contracts/ or domains/<name>/.`,
-          );
-        continue;
-      }
       assertContractPurity(path);
       const declarations: object = await import(pathToFileURL(path).href);
       const before = loaded.size;
@@ -424,7 +470,8 @@ export const collectOperationHandlers = (): Promise<CollectedHandlers> => {
       operations: new Map(),
       subscriptions: new Map(),
     };
-    for (const path of webSources()) {
+    const { include, exclude } = readHandlerGlobs();
+    for (const path of globFiles(include, exclude)) {
       if (!isServerModule(moduleSpecifier(path))) continue;
       const source = readSource(path);
       if (
@@ -552,7 +599,8 @@ export const collectOperations = async (): Promise<
       );
     }
   }
-  for (const path of webSources()) assertClientSafeImports(path);
+  for (const path of globFiles(OVERRIDE_GLOB))
+    assertClientSafeImports(path, true);
   return new Map(
     [...declarations].map(([operation, declared]) => [
       operation,
@@ -565,6 +613,38 @@ export const collectOperations = async (): Promise<
       },
     ]),
   );
+};
+
+/**
+ * Full-tree invariant invoked by repo-invariants: generation scans bounded
+ * globs so unrelated edits keep the cached snapshot, while this pass rejects
+ * misplaced contracts/handlers and unsafe browser imports anywhere in src.
+ */
+export const assertOperationDiscoveryInvariants = (): void => {
+  const contractPaths = new Set(globFiles(CONTRACT_GLOBS));
+  const overridePaths = new Set(globFiles(OVERRIDE_GLOB));
+  const { include, exclude } = readHandlerGlobs();
+  const handlerPaths = new Set(
+    globFiles(include, exclude).filter((path) =>
+      isServerModule(moduleSpecifier(path)),
+    ),
+  );
+  for (const path of globFiles("**/*.{ts,tsx,js,jsx}")) {
+    if (!contractPaths.has(path) && hasTopLevelCall(path, ["defineContract"])) {
+      throw new Error(
+        `${moduleSpecifier(path)} must declare operations in a *.contract.ts module under contracts/ or domains/<name>/.`,
+      );
+    }
+    const misplacedImplementer = !handlerPaths.has(path)
+      ? hasTopLevelCall(path, Object.keys(IMPLEMENTERS))
+      : undefined;
+    if (misplacedImplementer) {
+      throw new Error(
+        `${moduleSpecifier(path)} calls ${misplacedImplementer} outside a server handler module matched by ${HANDLER_LOADER_REL}.`,
+      );
+    }
+    assertClientSafeImports(path, overridePaths.has(path));
+  }
 };
 
 /** Every capability and view operation is reachable through shared HTTP. */
