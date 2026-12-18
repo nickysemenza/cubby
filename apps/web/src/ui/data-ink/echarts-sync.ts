@@ -58,6 +58,11 @@ export class BucketSync {
         chart.dispatchAction({ type: "downplay", dataIndex: this.synced });
       }
       if (next === null) {
+        // hideTip only hides the tooltip, leaving a peer's axis pointer visible.
+        chart.dispatchAction({
+          type: "updateAxisPointer",
+          currTrigger: "leave",
+        });
         chart.dispatchAction({ type: "hideTip" });
       } else {
         chart.dispatchAction({

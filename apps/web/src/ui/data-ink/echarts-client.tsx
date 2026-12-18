@@ -95,6 +95,8 @@ export interface EChartProps {
    * Programmatic sync never echoes back through `onBucketFocus`.
    */
   activeBucketIndex?: number | null;
+  /** Keep ECharts' own mouse listener from moving a locked crosshair. */
+  cursorLocked?: boolean;
   /** A series mark under the pointer, or null when it leaves the mark. */
   onMarkHover?: (event: EChartClickEvent | null) => void;
   /** Invoked when a dataZoom window changes. */
@@ -181,6 +183,7 @@ export default function EChartClient({
   onBucketFocus,
   onBucketLeave,
   activeBucketIndex,
+  cursorLocked = false,
   onMarkHover,
   brushSelect = false,
   onBrushRange,
@@ -297,8 +300,20 @@ export default function EChartClient({
       typeof window !== "undefined" &&
       (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ??
         false);
+    const next = withMotionAndBrush(option, tokens, {
+      reducedMotion,
+      brush: brushSelect,
+    });
     chart.setOption(
-      withMotionAndBrush(option, tokens, { reducedMotion, brush: brushSelect }),
+      cursorLocked
+        ? {
+            ...next,
+            axisPointer: {
+              ...(typeof next.axisPointer === "object" ? next.axisPointer : {}),
+              triggerOn: "none",
+            },
+          }
+        : next,
       { notMerge: true, lazyUpdate: true },
     );
     // A fresh option drops the previous tip; the sync effect re-applies it.
@@ -335,7 +350,7 @@ export default function EChartClient({
       easing: "ease-out",
     });
     return () => transition.cancel();
-  }, [option, brushSelect, renderer, sync, tokens]);
+  }, [option, brushSelect, renderer, sync, tokens, cursorLocked]);
 
   // Follow the React-owned cursor. Declared after the option effect so a new
   // option is applied before the tip is restored on it; a lazily applied
@@ -359,7 +374,15 @@ export default function EChartClient({
       apply();
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeBucketIndex, option, renderer, sync, tokens, brushSelect]);
+  }, [
+    activeBucketIndex,
+    option,
+    renderer,
+    sync,
+    tokens,
+    brushSelect,
+    cursorLocked,
+  ]);
 
   return (
     <span

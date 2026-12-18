@@ -48,6 +48,7 @@ export function PeriodChart({
       >
         <EChart
           option={periodOption}
+          cursorLocked={locked}
           activeBucketIndex={selected < 0 ? null : selected}
           onBucketLeave={selection.leave}
           ariaLabel={ariaLabel}

@@ -62,6 +62,7 @@ describe("BucketSync", () => {
     sync.apply(chart, null);
     expect(actions).toEqual([
       { type: "downplay", dataIndex: 3 },
+      { type: "updateAxisPointer", currTrigger: "leave" },
       { type: "hideTip" },
     ]);
   });

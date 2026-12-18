@@ -121,6 +121,7 @@ function WaterfallBody({
         />
         <EChart
           option={option}
+          cursorLocked={locked}
           activeBucketIndex={index < 0 ? null : index}
           onBucketFocus={(at) => {
             const key = keys[at];

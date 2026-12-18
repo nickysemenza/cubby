@@ -1,0 +1,112 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getInstanceByDom } from "echarts/core";
+import { expect, it } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { EChart } from "./echarts";
+import { PeriodChart } from "./period-chart";
+import { SeriesCursorProvider } from "./series-cursor";
+import { EChartSparkBars } from "./spark-echarts";
+
+it("locks a canvas reading from an SVG peer and releases it on Escape", async () => {
+  const periods = ["May", "June", "July"];
+  render(
+    <SeriesCursorProvider periods={periods}>
+      <div style={{ width: 360, height: 240 }}>
+        <PeriodChart
+          ariaLabel="Volume"
+          periods={periods}
+          describe={(index) => String(index + 1)}
+          option={{
+            animation: false,
+            grid: { left: 0, right: 0, top: 0, bottom: 0 },
+            xAxis: { type: "category", data: periods },
+            yAxis: { type: "value" },
+            series: [{ type: "bar", data: [1, 2, 3] }],
+          }}
+        />
+      </div>
+      <EChartSparkBars label="Orders" values={[1, 2, 3]} periods={periods} />
+    </SeriesCursorProvider>,
+  );
+  const plot = await screen.findByRole("img", { name: "Volume" });
+  const spark = screen.getByRole("button", { name: /Orders/ });
+  await waitFor(() => expect(plot.querySelector("canvas")).toBeTruthy());
+  const chart = getInstanceByDom(plot);
+  if (!chart) throw Error("Chart did not mount");
+  const canvas = plot.querySelector("canvas");
+  if (!canvas) throw Error("Missing canvas");
+  const move = () => {
+    const box = canvas.getBoundingClientRect();
+    fireEvent.mouseMove(canvas, {
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+    });
+  };
+  move();
+  await waitFor(() =>
+    expect(spark.getAttribute("aria-label")).toContain("June"),
+  );
+  spark.focus();
+  await userEvent.keyboard("{Home}{Enter}");
+  await waitFor(() =>
+    expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toContain(
+      "May",
+    ),
+  );
+  await waitFor(() =>
+    expect(chart.getOption().axisPointer).toMatchObject([
+      { triggerOn: "none" },
+    ]),
+  );
+  move();
+  expect(spark.getAttribute("aria-label")).toContain("May");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(spark.getAttribute("aria-label")).toContain("July"),
+  );
+  move();
+  await waitFor(() =>
+    expect(spark.getAttribute("aria-label")).toContain("June"),
+  );
+});
+
+it("reports an inclusive brush range only on a chart that opts in", async () => {
+  const ranges: number[][] = [];
+  const chart = (brushSelect: boolean) => (
+    <div style={{ width: 400, height: 200 }}>
+      <EChart
+        ariaLabel="Window"
+        brushSelect={brushSelect}
+        onBrushRange={(start, end) => ranges.push([start, end])}
+        option={{
+          animation: false,
+          grid: { left: 0, right: 0, top: 0, bottom: 0 },
+          xAxis: { type: "category", data: ["May", "June", "July", "August"] },
+          yAxis: { type: "value" },
+          series: [{ type: "bar", data: [1, 2, 3, 4] }],
+        }}
+      />
+    </div>
+  );
+  const view = render(chart(false));
+  const plot = await screen.findByRole("img", { name: "Window" });
+  const drag = async () => {
+    await waitFor(() => expect(plot.querySelector("canvas")).toBeTruthy());
+    const canvas = plot.querySelector("canvas");
+    if (!canvas) throw Error("Chart did not mount");
+    const box = canvas.getBoundingClientRect();
+    const pos = (fraction: number) => ({
+      clientX: box.left + box.width * fraction,
+      clientY: box.top + box.height / 2,
+    });
+    fireEvent.mouseDown(canvas, pos(0.35));
+    fireEvent.mouseMove(canvas, pos(0.65));
+    fireEvent.mouseUp(canvas, pos(0.65));
+  };
+  await drag();
+  expect(ranges).toEqual([]);
+  view.rerender(chart(true));
+  await drag();
+  await waitFor(() => expect(ranges).toEqual([[1, 2]]));
+});
