@@ -19,6 +19,7 @@ import {
   EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
   MAX_DIMENSIONS,
   MAX_SERIES,
+  assignStableSeriesKeys,
   buildExploreLink,
   compatibleGranularities,
   defaultTrendlineForLayout,
@@ -34,6 +35,7 @@ import {
   parseExploreQueryString,
   parseExploreSearch,
   resizeDeskPanels,
+  seriesListsEqual,
   serializeExploreState,
   withSeriesDimensions,
   type BuiltExploreLink,
@@ -54,6 +56,7 @@ export {
   EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
   MAX_DIMENSIONS,
   MAX_SERIES,
+  assignStableSeriesKeys,
   buildExploreLink,
   compatibleGranularities,
   defaultTrendlineForLayout,
@@ -69,6 +72,7 @@ export {
   parseExploreQueryString,
   parseExploreSearch,
   resizeDeskPanels,
+  seriesListsEqual,
   serializeExploreState,
   withSeriesDimensions,
   type BuiltExploreLink,
@@ -307,17 +311,38 @@ export function checkMeasureAddition(
   return { ok: true, canOpenSeparatePanel: false };
 }
 
+export interface PanelFilterConflict {
+  filter: ExploreReportFilter;
+  reason: string;
+  /** Series keys affected by a value-filter conflict (omitted for panel-wide date conflicts). */
+  seriesKeys?: string[];
+}
+
+export interface PanelSeriesFilterStatus {
+  seriesKey: string;
+  metric: PlotMetricId;
+  appliedFilterIds: string[];
+  unaffectedFilterIds: string[];
+  conflictingFilterIds: string[];
+}
+
 export interface PanelFilterResolution {
   appliedFilters: ExploreReportFilter[];
+  /** Filters that applied to at least one series in a multi-series panel, but not every series. */
+  partiallyAppliedFilters: ExploreReportFilter[];
   unaffectedFilters: ExploreReportFilter[];
+  conflicts: PanelFilterConflict[];
+  /** Per-series compatibility and conflict status so UI can label unaffected series explicitly. */
+  seriesStatus: PanelSeriesFilterStatus[];
   effectiveSeries: PlotSeriesRequest[];
   effectiveDateFrom: string;
   effectiveDateTo: string;
 }
 
 /**
- * Apply explicit report filters to one panel, preserving unaffected panels
- * honestly and never silently applying a date filter across unlike date bases.
+ * Apply explicit report filters to one panel by intersecting restrictions,
+ * reporting conflicts explicitly instead of overwriting existing scope or
+ * disjoint date ranges, and tracking compatibility for every series request.
  */
 export function evaluatePanelFilters(
   panel: ExplorePanelState,
@@ -326,10 +351,23 @@ export function evaluatePanelFilters(
   sharedDateTo: string,
   metricById: ReadonlyMap<PlotMetricId, PlotMetricDescriptor>,
 ): PanelFilterResolution {
+  const seriesStatus: PanelSeriesFilterStatus[] = panel.series.map(
+    (s, idx) => ({
+      seriesKey: s.seriesKey ?? `s${idx}`,
+      metric: s.metric,
+      appliedFilterIds: [],
+      unaffectedFilterIds: [],
+      conflictingFilterIds: [],
+    }),
+  );
+
   if (filters.length === 0) {
     return {
       appliedFilters: [],
+      partiallyAppliedFilters: [],
       unaffectedFilters: [],
+      conflicts: [],
+      seriesStatus,
       effectiveSeries: panel.series,
       effectiveDateFrom: sharedDateFrom,
       effectiveDateTo: sharedDateTo,
@@ -337,7 +375,9 @@ export function evaluatePanelFilters(
   }
 
   const appliedFilters: ExploreReportFilter[] = [];
+  const partiallyAppliedFilters: ExploreReportFilter[] = [];
   const unaffectedFilters: ExploreReportFilter[] = [];
+  const conflicts: PanelFilterConflict[] = [];
   let effectiveDateFrom = sharedDateFrom;
   let effectiveDateTo = sharedDateTo;
 
@@ -354,12 +394,21 @@ export function evaluatePanelFilters(
   }));
 
   for (const filter of filters) {
-    let matched = false;
+    let appliedToAny = false;
+    let appliedSeriesCount = 0;
+    let hadDateConflict = false;
+    const conflictingSeriesKeys: string[] = [];
+    const conflictReasons: string[] = [];
 
     if (filter.filterKey && filter.value !== undefined) {
-      for (const req of effectiveSeries) {
+      for (let idx = 0; idx < effectiveSeries.length; idx++) {
+        const req = effectiveSeries[idx]!;
+        const status = seriesStatus[idx]!;
         const desc = metricById.get(req.metric);
-        if (!desc) continue;
+        if (!desc) {
+          status.unaffectedFilterIds.push(filter.id);
+          continue;
+        }
         // Support direct key or mapped alias (e.g. vendor <-> vendorId, ledgerPartyId <-> member).
         const resolvedKey = desc.supportedFilters.includes(filter.filterKey)
           ? filter.filterKey
@@ -373,7 +422,29 @@ export function evaluatePanelFilters(
                   desc.supportedFilters.includes("member")
                 ? "member"
                 : null;
-        if (!resolvedKey) continue;
+        if (!resolvedKey) {
+          status.unaffectedFilterIds.push(filter.id);
+          continue;
+        }
+
+        const existingValue = req.filters
+          ? (req.filters as Record<string, unknown>)[resolvedKey]
+          : undefined;
+        if (existingValue !== undefined) {
+          if (String(existingValue) === String(filter.value)) {
+            appliedToAny = true;
+            appliedSeriesCount += 1;
+            status.appliedFilterIds.push(filter.id);
+          } else {
+            conflictingSeriesKeys.push(status.seriesKey);
+            status.conflictingFilterIds.push(filter.id);
+            conflictReasons.push(
+              `Cannot apply "${filter.label}" to ${desc.shortLabel} because it conflicts with existing ${resolvedKey} scope.`,
+            );
+          }
+          continue;
+        }
+
         const candidateFilters = {
           ...req.filters,
           [resolvedKey]: filter.value,
@@ -384,42 +455,93 @@ export function evaluatePanelFilters(
             filters: candidateFilters,
           }).success
         ) {
+          conflictingSeriesKeys.push(status.seriesKey);
+          status.conflictingFilterIds.push(filter.id);
+          conflictReasons.push(
+            `Filter "${filter.label}" has an invalid ${resolvedKey} value for ${desc.shortLabel}.`,
+          );
           continue;
         }
         req.filters = candidateFilters;
-        matched = true;
+        appliedToAny = true;
+        appliedSeriesCount += 1;
+        status.appliedFilterIds.push(filter.id);
       }
     }
 
     if (filter.dateSpan) {
       // Never silently apply a date filter across unlike date bases.
-      if (panelBases.size === 1 && panelBases.has(filter.dateSpan.basis)) {
-        effectiveDateFrom =
+      if (
+        effectiveSeries.length > 0 &&
+        panelBases.size === 1 &&
+        panelBases.has(filter.dateSpan.basis)
+      ) {
+        const nextFrom =
           filter.dateSpan.from > effectiveDateFrom
             ? filter.dateSpan.from
             : effectiveDateFrom;
-        effectiveDateTo =
+        const nextTo =
           filter.dateSpan.to < effectiveDateTo
             ? filter.dateSpan.to
             : effectiveDateTo;
-        if (effectiveDateFrom > effectiveDateTo) {
-          effectiveDateFrom = filter.dateSpan.from;
-          effectiveDateTo = filter.dateSpan.to;
+        if (nextFrom > nextTo) {
+          hadDateConflict = true;
+          conflicts.push({
+            filter,
+            reason: `Date filter "${filter.label}" does not overlap the active date range (${effectiveDateFrom} to ${effectiveDateTo}).`,
+          });
+          for (const status of seriesStatus) {
+            if (!status.conflictingFilterIds.includes(filter.id)) {
+              status.conflictingFilterIds.push(filter.id);
+            }
+          }
+        } else {
+          effectiveDateFrom = nextFrom;
+          effectiveDateTo = nextTo;
+          appliedToAny = true;
+          appliedSeriesCount = effectiveSeries.length;
+          for (const status of seriesStatus) {
+            if (!status.appliedFilterIds.includes(filter.id)) {
+              status.appliedFilterIds.push(filter.id);
+            }
+          }
         }
-        matched = true;
+      } else if (!filter.filterKey) {
+        for (const status of seriesStatus) {
+          status.unaffectedFilterIds.push(filter.id);
+        }
       }
     }
 
-    if (matched) {
+    if (conflictingSeriesKeys.length > 0) {
+      conflicts.push({
+        filter,
+        reason:
+          conflictReasons[0] ??
+          `Filter "${filter.label}" conflicts with existing panel scope.`,
+        seriesKeys: conflictingSeriesKeys,
+      });
+    }
+
+    if (appliedToAny) {
       appliedFilters.push(filter);
-    } else {
+      if (
+        effectiveSeries.length > 1 &&
+        appliedSeriesCount < effectiveSeries.length
+      ) {
+        partiallyAppliedFilters.push(filter);
+      }
+    } else if (conflictingSeriesKeys.length === 0 && !hadDateConflict) {
       unaffectedFilters.push(filter);
     }
   }
 
   return {
     appliedFilters,
+    partiallyAppliedFilters,
     unaffectedFilters,
+    conflicts,
+    seriesStatus,
     effectiveSeries,
     effectiveDateFrom,
     effectiveDateTo,
@@ -429,6 +551,8 @@ export function evaluatePanelFilters(
 export interface HighlightFilterPreview {
   filter: ExploreReportFilter | null;
   matchingPanelIds: string[];
+  partialPanelIds?: string[];
+  conflictingPanelIds?: string[];
   unaffectedPanelIds: string[];
   reason?: string;
 }
@@ -473,6 +597,8 @@ export function previewHighlightAsFilter(
         label: `${EXPLORE_GROUP_BY_LABELS[highlight.dimension]}: ${highlight.label}`,
       };
       const matchingPanelIds: string[] = [];
+      const partialPanelIds: string[] = [];
+      const conflictingPanelIds: string[] = [];
       const unaffectedPanelIds: string[] = [];
       for (const panel of panels) {
         const res = evaluatePanelFilters(
@@ -482,8 +608,14 @@ export function previewHighlightAsFilter(
           "2099-12-31",
           metricById,
         );
+        if (res.conflicts.length > 0) {
+          conflictingPanelIds.push(panel.id);
+        }
         if (res.appliedFilters.length > 0) {
           matchingPanelIds.push(panel.id);
+          if (res.partiallyAppliedFilters.length > 0) {
+            partialPanelIds.push(panel.id);
+          }
         } else {
           unaffectedPanelIds.push(panel.id);
         }
@@ -491,6 +623,8 @@ export function previewHighlightAsFilter(
       return {
         filter: candidate,
         matchingPanelIds,
+        partialPanelIds,
+        conflictingPanelIds,
         unaffectedPanelIds,
       };
     }
@@ -660,15 +794,15 @@ export function panelDisplayTitle(
   }
   if (panel.presetId) {
     const preset = presets.find((p) => p.id === panel.presetId);
-    if (
-      preset &&
-      JSON.stringify(panel.series) === JSON.stringify(preset.series)
-    ) {
+    if (preset && seriesListsEqual(panel.series, preset.series)) {
       return preset.title;
     }
   }
   if (panel.formulas && panel.formulas.length > 0) {
     return panel.formulas.map((f) => f.label).join(" · ");
+  }
+  if (panel.series.length === 0) {
+    return "No active measures";
   }
   return panel.series
     .map((s) => metricById.get(s.metric)?.shortLabel ?? s.metric)

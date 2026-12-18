@@ -20,12 +20,15 @@ import {
 } from "./explore-link";
 import { exploreSearchSchema } from "./explore-search";
 import {
+  assignStableSeriesKeys,
   buildHighlightFromTarget,
   checkMeasureAddition,
   compatibleCompareModes,
   compatibleGranularities,
   evaluatePanelFilters,
   getSeriesDimensions,
+  panelDisplayTitle,
+  panelFromPreset,
   parseExploreSearch,
   previewHighlightAsFilter,
   resizeDeskPanels,
@@ -1079,5 +1082,442 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(codes).toContain("invalid_relationship_state");
     expect(new Set(repaired.panels.map((p) => p.id)).size).toBe(2);
     expect(repaired.panels[0]!.relationship).toEqual({ lag: 2 });
+  });
+
+  it("assigns stable non-colliding series keys before repair and preserves them across deletion and serialization (#1)", () => {
+    const collided = assignStableSeriesKeys([
+      { metric: "expense.spending_net" },
+      { seriesKey: "s0", metric: "expense.spending_gross" },
+      { seriesKey: "s0", metric: "expense.spending_credits" },
+    ]);
+    expect(collided.map((s) => s.seriesKey)).toEqual(["s1", "s0", "s2"]);
+
+    // Add three unkeyed same-unit measures, reference s1, then remove the first.
+    const initial = assignStableSeriesKeys([
+      { metric: "expense.spending_net" },
+      { metric: "expense.spending_gross" },
+      { metric: "expense.spending_credits" },
+    ]);
+    expect(initial.map((s) => s.seriesKey)).toEqual(["s0", "s1", "s2"]);
+
+    const afterDeleteFirst = assignStableSeriesKeys(initial.slice(1));
+    expect(afterDeleteFirst.map((s) => s.seriesKey)).toEqual(["s1", "s2"]);
+    expect(afterDeleteFirst.map((s) => s.metric)).toEqual([
+      "expense.spending_gross",
+      "expense.spending_credits",
+    ]);
+
+    const refS1Formula: PlotFormulaRequest = {
+      id: "gross-change",
+      label: "Gross change",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "s1" },
+          { op: "change", input: 0, offset: 1, mode: "absolute" },
+        ],
+        root: 1,
+      },
+    };
+    const refRemovedS0Formula: PlotFormulaRequest = {
+      id: "removed-net",
+      label: "Removed net",
+      expression: {
+        nodes: [
+          { op: "ref", requestId: "s0" },
+          { op: "abs", input: 0 },
+        ],
+        root: 1,
+      },
+    };
+
+    const builtAfterDelete = buildExploreLink(
+      {
+        version: 2,
+        deskLayout: "focus",
+        panels: [
+          {
+            id: "p1",
+            series: afterDeleteFirst,
+            formulas: [refS1Formula, refRemovedS0Formula],
+            layout: "overlay",
+            trendline: "none",
+          },
+        ],
+        activePanelId: "p1",
+        granularity: "month",
+        compare: "none",
+        filters: [],
+        view: "chart",
+        overlays: [],
+        repairs: [],
+      },
+      PLOT_PRESETS,
+    );
+
+    const reparsedAfterDelete = parseExploreQueryString(
+      builtAfterDelete.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsedAfterDelete.panels[0]!.series).toEqual(afterDeleteFirst);
+    expect(reparsedAfterDelete.panels[0]!.formulas).toEqual([refS1Formula]);
+    expect(reparsedAfterDelete.repairs.map((r) => r.code)).toContain(
+      "dropped_stale_formula_ref",
+    );
+
+    // Parsing an unkeyed URL where index 0 is dropped during repair must not
+    // shift s2 into s1 and silently retarget a formula referencing s1.
+    const repairedUnkeyed = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          { metric: "coaching.scale_weight" },
+          { metric: "expense.spending_net" },
+          { metric: "expense.spending_gross" },
+        ]),
+        formula: JSON.stringify({
+          v: 1,
+          formulas: [
+            {
+              id: "net-abs",
+              label: "Net abs",
+              expression: {
+                nodes: [
+                  { op: "ref", requestId: "s1" },
+                  { op: "abs", input: 0 },
+                ],
+                root: 1,
+              },
+            },
+            {
+              id: "wt-abs",
+              label: "Weight abs",
+              expression: {
+                nodes: [
+                  { op: "ref", requestId: "s0" },
+                  { op: "abs", input: 0 },
+                ],
+                root: 1,
+              },
+            },
+          ],
+        }),
+        fv: "1",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+      { healthAuthorized: false },
+    );
+
+    expect(repairedUnkeyed.panels[0]!.series).toEqual([
+      { seriesKey: "s1", metric: "expense.spending_net" },
+      { seriesKey: "s2", metric: "expense.spending_gross" },
+    ]);
+    expect(repairedUnkeyed.panels[0]!.formulas?.map((f) => f.id)).toEqual([
+      "net-abs",
+    ]);
+    expect(repairedUnkeyed.repairs.map((r) => r.code)).toContain(
+      "unauthorized_metric",
+    );
+    expect(repairedUnkeyed.repairs.map((r) => r.code)).toContain(
+      "dropped_unauthorized_formula",
+    );
+  });
+
+  it("intersects linked filters, reports conflicts instead of overwriting scope or disjoint dates, and labels partially affected panels (#3)", () => {
+    const carrierA = testShortcode("vendor", "carrier-a");
+    const carrierB = testShortcode("vendor", "carrier-b");
+
+    const scopedPanel: ExplorePanelState = {
+      id: "p1",
+      series: [
+        {
+          seriesKey: "s0",
+          metric: "shipment.count",
+          filters: { carrier: carrierA },
+        },
+      ],
+      layout: "overlay",
+      trendline: "none",
+    };
+
+    const carrierBFilter: ExploreReportFilter = {
+      id: `carrier:${carrierB}`,
+      filterKey: "carrier",
+      value: carrierB,
+      label: "Carrier: Parcel Beta",
+    };
+    const conflictRes = evaluatePanelFilters(
+      scopedPanel,
+      [carrierBFilter],
+      "2026-01-01",
+      "2026-06-30",
+      METRIC_BY_ID,
+    );
+    expect(conflictRes.effectiveSeries[0]!.filters?.carrier).toBe(carrierA);
+    expect(conflictRes.appliedFilters).toEqual([]);
+    expect(conflictRes.conflicts).toHaveLength(1);
+    expect(conflictRes.conflicts[0]!.seriesKeys).toEqual(["s0"]);
+    expect(conflictRes.seriesStatus[0]!.conflictingFilterIds).toEqual([
+      carrierBFilter.id,
+    ]);
+
+    // Matching restriction intersects cleanly without conflict
+    const carrierAFilter: ExploreReportFilter = {
+      id: `carrier:${carrierA}`,
+      filterKey: "carrier",
+      value: carrierA,
+      label: "Carrier: Parcel Alpha",
+    };
+    const sameRes = evaluatePanelFilters(
+      scopedPanel,
+      [carrierAFilter],
+      "2026-01-01",
+      "2026-06-30",
+      METRIC_BY_ID,
+    );
+    expect(sameRes.conflicts).toEqual([]);
+    expect(sameRes.appliedFilters).toEqual([carrierAFilter]);
+    expect(sameRes.effectiveSeries[0]!.filters?.carrier).toBe(carrierA);
+
+    // Mixed-domain panel marks carrier filter as partially applied and labels unaffected series
+    const mixedPanel: ExplorePanelState = {
+      id: "p-mixed",
+      series: assignStableSeriesKeys([
+        { metric: "shipment.count" },
+        { metric: "expense.spending_net" },
+      ]),
+      layout: "lanes",
+      trendline: "none",
+    };
+    const mixedRes = evaluatePanelFilters(
+      mixedPanel,
+      [carrierBFilter],
+      "2026-01-01",
+      "2026-06-30",
+      METRIC_BY_ID,
+    );
+    expect(mixedRes.appliedFilters).toEqual([carrierBFilter]);
+    expect(mixedRes.partiallyAppliedFilters).toEqual([carrierBFilter]);
+    expect(mixedRes.effectiveSeries[0]!.filters?.carrier).toBe(carrierB);
+    expect(mixedRes.effectiveSeries[1]!.filters).toBeUndefined();
+    expect(mixedRes.seriesStatus[0]!.appliedFilterIds).toEqual([
+      carrierBFilter.id,
+    ]);
+    expect(mixedRes.seriesStatus[1]!.unaffectedFilterIds).toEqual([
+      carrierBFilter.id,
+    ]);
+
+    // Disjoint date filters report a conflict instead of replacing with the last filter's range
+    const febFilter: ExploreReportFilter = {
+      id: "date:shipment_activity:2026-02-01..2026-02-28",
+      label: "Feb 2026",
+      dateSpan: {
+        from: "2026-02-01",
+        to: "2026-02-28",
+        basis: "shipment_activity",
+        label: "Feb 2026",
+      },
+    };
+    const aprFilter: ExploreReportFilter = {
+      id: "date:shipment_activity:2026-04-01..2026-04-30",
+      label: "Apr 2026",
+      dateSpan: {
+        from: "2026-04-01",
+        to: "2026-04-30",
+        basis: "shipment_activity",
+        label: "Apr 2026",
+      },
+    };
+    const disjointRes = evaluatePanelFilters(
+      scopedPanel,
+      [febFilter, aprFilter],
+      "2026-01-01",
+      "2026-06-30",
+      METRIC_BY_ID,
+    );
+    expect(disjointRes.effectiveDateFrom).toBe("2026-02-01");
+    expect(disjointRes.effectiveDateTo).toBe("2026-02-28");
+    expect(disjointRes.appliedFilters).toEqual([febFilter]);
+    expect(disjointRes.conflicts).toHaveLength(1);
+    expect(disjointRes.conflicts[0]!.filter.id).toBe(aprFilter.id);
+  });
+
+  it("rejects series with invalid linked filters without restoring unrestricted data (#5)", () => {
+    const badCarrier = parseExploreSearch(
+      exploreSearchSchema.parse({
+        preset: "shipments-carrier-volume",
+        series: JSON.stringify([
+          {
+            metric: "shipment.count",
+            filters: { carrier: "not-a-valid-shortcode" },
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(badCarrier.panels[0]!.series).toEqual([]);
+    expect(badCarrier.repairs.map((r) => r.code)).toContain(
+      "dropped_invalid_series_filter",
+    );
+    expect(badCarrier.repairs.map((r) => r.code)).not.toContain(
+      "repaired_series_dimensions",
+    );
+
+    const badMember = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          {
+            metric: "health.steps",
+            filters: { member: "invalid-member" },
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(badMember.panels[0]!.series).toEqual([]);
+    expect(badMember.repairs.map((r) => r.code)).toContain(
+      "dropped_invalid_series_filter",
+    );
+
+    // Unknown filter keys must not be silently stripped to unrestricted data
+    const unknownFilterKey = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          {
+            metric: "shipment.count",
+            filters: { unknownFilter: "abc" },
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(unknownFilterKey.panels[0]!.series).toEqual([]);
+    expect(unknownFilterKey.repairs.map((r) => r.code)).toContain(
+      "dropped_invalid_series_filter",
+    );
+
+    // Mixed series: invalid-filter series is dropped while valid sibling keeps its stable key
+    const validCarrier = testShortcode("vendor", "carrier-valid");
+    const mixedInvalid = parseExploreSearch(
+      exploreSearchSchema.parse({
+        series: JSON.stringify([
+          {
+            metric: "shipment.count",
+            filters: { carrier: "malformed" },
+          },
+          {
+            metric: "shipment.order_to_delivery_p50_days",
+            filters: { carrier: validCarrier },
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(mixedInvalid.panels[0]!.series).toEqual([
+      {
+        seriesKey: "s1",
+        metric: "shipment.order_to_delivery_p50_days",
+        filters: { carrier: validCarrier },
+      },
+    ]);
+    expect(mixedInvalid.repairs.map((r) => r.code)).toContain(
+      "dropped_invalid_series_filter",
+    );
+
+    // Multi-panel: invalid-filter panel stays empty without restoring preset fallback
+    const multiInvalid = parseExploreSearch(
+      exploreSearchSchema.parse({
+        v: 2,
+        desk: "pair",
+        panels: JSON.stringify([
+          {
+            id: "p1",
+            presetId: "shipments-carrier-volume",
+            series: [
+              {
+                metric: "shipment.count",
+                filters: { carrier: "malformed" },
+              },
+            ],
+          },
+          {
+            id: "p2",
+            series: [{ metric: "expense.spending_net" }],
+          },
+        ]),
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(multiInvalid.panels[0]!.series).toEqual([]);
+    expect(multiInvalid.panels[1]!.series).toEqual([
+      { seriesKey: "s0", metric: "expense.spending_net" },
+    ]);
+    expect(multiInvalid.repairs.map((r) => r.code)).toContain(
+      "dropped_invalid_series_filter",
+    );
+  });
+
+  it("serializes explicit compare:none and layout:auto overrides relative to matched preset defaults (#10)", () => {
+    const ytdPreset = PLOT_PRESETS.find(
+      (p) => p.id === "finance-ytd-cumulative",
+    )!;
+    expect(ytdPreset.compare).toBe("prior_year");
+    expect(ytdPreset.layout).toBe("overlay");
+
+    const panel = panelFromPreset("p1", ytdPreset);
+    expect(panelDisplayTitle(panel, PLOT_PRESETS, METRIC_BY_ID)).toBe(
+      ytdPreset.title,
+    );
+
+    // Preset defaults are omitted cleanly
+    const defaultState: ExploreDeskState = {
+      version: 2,
+      deskLayout: "focus",
+      panels: [panel],
+      activePanelId: "p1",
+      granularity: ytdPreset.granularity,
+      compare: ytdPreset.compare,
+      filters: [],
+      view: "chart",
+      overlays: [],
+      repairs: [],
+    };
+    const defaultSerialized = serializeExploreState(defaultState, PLOT_PRESETS);
+    expect(defaultSerialized.preset).toBe(ytdPreset.id);
+    expect(defaultSerialized.compare).toBeUndefined();
+    expect(defaultSerialized.layout).toBeUndefined();
+
+    // Explicit overrides (compare: "none", layout: "auto") survive round-trip
+    const overriddenState: ExploreDeskState = {
+      ...defaultState,
+      panels: [{ ...panel, layout: "auto", trendline: "none" }],
+      compare: "none",
+      report: {
+        id: "forgotten-favorites",
+        recipePool: "all",
+        maxRank: 25,
+        minDaysSinceEaten: 45,
+      },
+    };
+    const built = buildExploreLink(overriddenState, PLOT_PRESETS);
+    expect(built.search.preset).toBe(ytdPreset.id);
+    expect(built.search.compare).toBe("none");
+    expect(built.search.layout).toBe("auto");
+
+    const reparsed = parseExploreQueryString(
+      built.queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reparsed.repairs).toEqual([]);
+    expect(reparsed.compare).toBe("none");
+    expect(reparsed.panels[0]!.layout).toBe("auto");
+    expect(reparsed.panels[0]!.presetId).toBe(ytdPreset.id);
+    expect(reparsed.report).toEqual(overriddenState.report);
   });
 });

@@ -297,7 +297,7 @@ export function panelFromPreset(
   return {
     id,
     presetId: preset.id,
-    series: preset.series.map((s) => ({ ...s })),
+    series: assignStableSeriesKeys(preset.series.map(cloneSeriesRequest)),
     layout: preset.layout,
     trendline: defaultTrendlineForLayout(preset.layout),
   };
@@ -334,7 +334,7 @@ export function resizeDeskPanels(
     } else {
       next.push({
         id: nextId,
-        series: DEFAULT_SERIES.map((s) => ({ ...s })),
+        series: assignStableSeriesKeys(DEFAULT_SERIES.map(cloneSeriesRequest)),
         layout: "auto",
         trendline: "none",
       });
@@ -357,6 +357,78 @@ function isValidPlainDate(value: string): boolean {
 
 function isHealthRestrictedMetric(metric: string): boolean {
   return metric.startsWith("health.") || metric.startsWith("coaching.");
+}
+
+function normalizeExplicitSeriesKey(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) return undefined;
+  return trimmed;
+}
+
+function allocateNextFallbackKey(used: Set<string>): string {
+  let n = 0;
+  while (used.has(`s${n}`)) {
+    n += 1;
+  }
+  const key = `s${n}`;
+  used.add(key);
+  return key;
+}
+
+/**
+ * Fill explicit stable fallback keys (`s0`, `s1`, ...) for any series without
+ * a unique explicit `seriesKey`, avoiding collisions with existing keys so
+ * deleting or repairing an earlier measure never retargets formulas.
+ */
+export function assignStableSeriesKeys(
+  series: readonly PlotSeriesRequest[],
+): PlotSeriesRequest[] {
+  if (series.length === 0) return [];
+  const reserved = new Set<string>();
+  for (const s of series) {
+    const key = normalizeExplicitSeriesKey(s.seriesKey);
+    if (key) reserved.add(key);
+  }
+  const emitted = new Set<string>();
+  return series.map((s) => {
+    const explicit = normalizeExplicitSeriesKey(s.seriesKey);
+    const seriesKey =
+      explicit && !emitted.has(explicit)
+        ? explicit
+        : allocateNextFallbackKey(reserved);
+    emitted.add(seriesKey);
+    reserved.add(seriesKey);
+    return cloneSeriesRequest({ ...s, seriesKey });
+  });
+}
+
+function assignRawSeriesKeys(rawList: readonly unknown[]): string[] {
+  const reserved = new Set<string>();
+  for (const item of rawList) {
+    if (item && typeof item === "object" && "seriesKey" in item) {
+      const key = normalizeExplicitSeriesKey(
+        (item as Record<string, unknown>).seriesKey,
+      );
+      if (key) reserved.add(key);
+    }
+  }
+  const emitted = new Set<string>();
+  return rawList.map((item) => {
+    const explicit =
+      item && typeof item === "object" && "seriesKey" in item
+        ? normalizeExplicitSeriesKey(
+            (item as Record<string, unknown>).seriesKey,
+          )
+        : undefined;
+    const key =
+      explicit && !emitted.has(explicit)
+        ? explicit
+        : allocateNextFallbackKey(reserved);
+    emitted.add(key);
+    reserved.add(key);
+    return key;
+  });
 }
 
 function cloneSeriesRequest(s: PlotSeriesRequest): PlotSeriesRequest {
@@ -407,7 +479,7 @@ export function panelFromStarter(
   return {
     id,
     starterId: starter.id,
-    series: starterSeriesToRequests(starter.series),
+    series: assignStableSeriesKeys(starterSeriesToRequests(starter.series)),
     ...(starter.formulas.length > 0
       ? { formulas: starter.formulas.map(cloneFormulaRequest) }
       : {}),
@@ -439,13 +511,13 @@ function canonicalSeriesForCompare(
   });
 }
 
-function seriesListsEqual(
+export function seriesListsEqual(
   a: readonly PlotSeriesRequest[],
   b: readonly PlotSeriesRequest[],
 ): boolean {
   return (
-    JSON.stringify(canonicalSeriesForCompare(a)) ===
-    JSON.stringify(canonicalSeriesForCompare(b))
+    JSON.stringify(canonicalSeriesForCompare(assignStableSeriesKeys(a))) ===
+    JSON.stringify(canonicalSeriesForCompare(assignStableSeriesKeys(b)))
   );
 }
 
@@ -540,6 +612,44 @@ interface RepairSeriesResult {
   series: PlotSeriesRequest[];
   droppedRequestIds: Set<string>;
   unauthorizedRequestIds: Set<string>;
+  droppedInvalidFilterCount: number;
+}
+
+function validateRawSeriesFilters(
+  metric: PlotMetricId,
+  rawFilters: unknown,
+): { ok: true; filters?: PlotSeriesRequest["filters"] } | { ok: false } {
+  if (rawFilters === undefined) {
+    return { ok: true, filters: undefined };
+  }
+  if (
+    rawFilters === null ||
+    typeof rawFilters !== "object" ||
+    Array.isArray(rawFilters)
+  ) {
+    return { ok: false };
+  }
+  const rawRecord = rawFilters as Record<string, unknown>;
+  const definedKeys = Object.keys(rawRecord).filter(
+    (key) => rawRecord[key] !== undefined,
+  );
+  if (definedKeys.length === 0) {
+    return { ok: true, filters: undefined };
+  }
+  const check = plotSeriesRequestSchema.safeParse({
+    metric,
+    filters: rawRecord,
+  });
+  if (!check.success || !check.data.filters) {
+    return { ok: false };
+  }
+  const parsedFilters = check.data.filters as Record<string, unknown>;
+  for (const key of definedKeys) {
+    if (parsedFilters[key] === undefined) {
+      return { ok: false };
+    }
+  }
+  return { ok: true, filters: check.data.filters };
 }
 
 /** Repair a raw series array against the live metric catalog and access scope, preserving `seriesKey` and `filters`. */
@@ -552,34 +662,33 @@ function repairSeriesList(
   const repaired: PlotSeriesRequest[] = [];
   const droppedRequestIds = new Set<string>();
   const unauthorizedRequestIds = new Set<string>();
+  let droppedInvalidFilterCount = 0;
 
   const slice = rawList.slice(0, MAX_SERIES);
+  // Assign stable fallback keys BEFORE any item is dropped or repaired so
+  // surviving series never shift indices and formulas never silently retarget.
+  const assignedKeys = assignRawSeriesKeys(slice);
+
   for (let idx = 0; idx < slice.length; idx++) {
     const item = slice[idx];
-    const rawKey =
-      item &&
-      typeof item === "object" &&
-      "seriesKey" in item &&
-      typeof (item as Record<string, unknown>).seriesKey === "string"
-        ? ((item as Record<string, unknown>).seriesKey as string)
-        : `s${idx}`;
+    const assignedKey = assignedKeys[idx]!;
+    const rawObj =
+      item && typeof item === "object" && !Array.isArray(item)
+        ? (item as Record<string, unknown>)
+        : null;
 
-    const parsed = plotSeriesRequestSchema.safeParse(item);
+    const parsed = plotSeriesRequestSchema.safeParse(
+      rawObj ? { ...rawObj, seriesKey: assignedKey } : item,
+    );
     if (!parsed.success) {
-      if (
-        item &&
-        typeof item === "object" &&
-        "metric" in item &&
-        typeof (item as Record<string, unknown>).metric === "string"
-      ) {
-        const rawObj = item as Record<string, unknown>;
+      if (rawObj && typeof rawObj.metric === "string") {
         const candidateMetric = rawObj.metric as PlotMetricId;
         if (
           options?.healthAuthorized === false &&
           isHealthRestrictedMetric(candidateMetric)
         ) {
-          unauthorizedRequestIds.add(rawKey);
-          droppedRequestIds.add(rawKey);
+          unauthorizedRequestIds.add(assignedKey);
+          droppedRequestIds.add(assignedKey);
           repairs.push({
             code: "unauthorized_metric",
             message: `Skipped "${candidateMetric}" because health data access is not enabled.`,
@@ -587,6 +696,21 @@ function repairSeriesList(
           continue;
         }
         const desc = metricById.get(candidateMetric);
+        if (rawObj.filters !== undefined) {
+          const filterCheck = validateRawSeriesFilters(
+            candidateMetric,
+            rawObj.filters,
+          );
+          if (!filterCheck.ok) {
+            droppedInvalidFilterCount += 1;
+            droppedRequestIds.add(assignedKey);
+            repairs.push({
+              code: "dropped_invalid_series_filter",
+              message: `Skipped "${desc?.shortLabel ?? candidateMetric}" because its linked filter is invalid; did not broaden to unrestricted data.`,
+            });
+            continue;
+          }
+        }
         if (desc) {
           const rawDims = Array.isArray(rawObj.dimensions)
             ? rawObj.dimensions.filter((d): d is PlotGroupBy =>
@@ -597,12 +721,8 @@ function repairSeriesList(
               ? [rawObj.groupBy as PlotGroupBy]
               : [];
           const baseReq: PlotSeriesRequest = {
+            seriesKey: assignedKey,
             metric: candidateMetric,
-            ...(typeof rawObj.seriesKey === "string" &&
-            rawObj.seriesKey.length > 0 &&
-            rawObj.seriesKey.length <= 64
-              ? { seriesKey: rawObj.seriesKey }
-              : {}),
             ...(typeof rawObj.topN === "number" &&
             Number.isInteger(rawObj.topN) &&
             rawObj.topN >= 1 &&
@@ -610,16 +730,18 @@ function repairSeriesList(
               ? { topN: rawObj.topN }
               : {}),
           };
-          if (rawObj.filters && typeof rawObj.filters === "object") {
-            const filterCheck = plotSeriesRequestSchema.safeParse({
-              metric: candidateMetric,
-              filters: rawObj.filters,
-            });
-            if (filterCheck.success && filterCheck.data.filters) {
-              baseReq.filters = filterCheck.data.filters;
+          if (rawObj.filters !== undefined) {
+            const filterCheck = validateRawSeriesFilters(
+              candidateMetric,
+              rawObj.filters,
+            );
+            if (filterCheck.ok && filterCheck.filters) {
+              baseReq.filters = filterCheck.filters;
             }
           }
-          repaired.push(withSeriesDimensions(baseReq, rawDims));
+          repaired.push(
+            cloneSeriesRequest(withSeriesDimensions(baseReq, rawDims)),
+          );
           repairs.push({
             code: "repaired_series_dimensions",
             message: `Repaired breakdown dimensions for ${desc.shortLabel}.`,
@@ -627,7 +749,7 @@ function repairSeriesList(
           continue;
         }
       }
-      droppedRequestIds.add(rawKey);
+      droppedRequestIds.add(assignedKey);
       repairs.push({
         code: "dropped_invalid_series",
         message: "Removed an unrecognized or invalid measure from the link.",
@@ -635,15 +757,17 @@ function repairSeriesList(
       continue;
     }
 
-    const req = parsed.data;
-    const reqKey = req.seriesKey ?? `s${idx}`;
+    const req: PlotSeriesRequest = {
+      ...parsed.data,
+      seriesKey: assignedKey,
+    };
 
     if (
       options?.healthAuthorized === false &&
       isHealthRestrictedMetric(req.metric)
     ) {
-      unauthorizedRequestIds.add(reqKey);
-      droppedRequestIds.add(reqKey);
+      unauthorizedRequestIds.add(assignedKey);
+      droppedRequestIds.add(assignedKey);
       repairs.push({
         code: "unauthorized_metric",
         message: `Skipped "${req.metric}" because health data access is not enabled.`,
@@ -651,9 +775,23 @@ function repairSeriesList(
       continue;
     }
 
+    if (rawObj && rawObj.filters !== undefined) {
+      const filterCheck = validateRawSeriesFilters(req.metric, rawObj.filters);
+      if (!filterCheck.ok) {
+        const desc = metricById.get(req.metric);
+        droppedInvalidFilterCount += 1;
+        droppedRequestIds.add(assignedKey);
+        repairs.push({
+          code: "dropped_invalid_series_filter",
+          message: `Skipped "${desc?.shortLabel ?? req.metric}" because its linked filter is invalid; did not broaden to unrestricted data.`,
+        });
+        continue;
+      }
+    }
+
     const desc = metricById.get(req.metric);
     if (metricById.size > 0 && !desc) {
-      droppedRequestIds.add(reqKey);
+      droppedRequestIds.add(assignedKey);
       repairs.push({
         code: "dropped_unavailable_metric",
         message: `Skipped unavailable measure "${req.metric}".`,
@@ -694,7 +832,12 @@ function repairSeriesList(
     }
   }
 
-  return { series: repaired, droppedRequestIds, unauthorizedRequestIds };
+  return {
+    series: repaired,
+    droppedRequestIds,
+    unauthorizedRequestIds,
+    droppedInvalidFilterCount,
+  };
 }
 
 /** Validate and filter formulas against schema and the panel's resolved series keys. */
@@ -965,14 +1108,21 @@ function parsePanelsParam(
         series: repairedSeries,
         droppedRequestIds,
         unauthorizedRequestIds,
+        droppedInvalidFilterCount,
       } = repairSeriesList(rawSeriesInput, metricById, repairs, options);
 
       const fallbackPreset = matchedPreset ?? presets[0];
+      // Do not fall back to unrestricted preset/default series when all series
+      // were rejected due to invalid linked filters.
       const series =
         repairedSeries.length > 0
           ? repairedSeries
-          : (fallbackPreset?.series.map(cloneSeriesRequest) ??
-            DEFAULT_SERIES.map(cloneSeriesRequest));
+          : droppedInvalidFilterCount > 0
+            ? []
+            : assignStableSeriesKeys(
+                fallbackPreset?.series.map(cloneSeriesRequest) ??
+                  DEFAULT_SERIES.map(cloneSeriesRequest),
+              );
 
       const rawFormulasInput =
         rawPanel.formulas !== undefined
@@ -1050,6 +1200,7 @@ function parseLegacySeriesParam(
       series: [],
       droppedRequestIds: new Set(),
       unauthorizedRequestIds: new Set(),
+      droppedInvalidFilterCount: 0,
     };
   }
   try {
@@ -1065,6 +1216,7 @@ function parseLegacySeriesParam(
       series: [],
       droppedRequestIds: new Set(),
       unauthorizedRequestIds: new Set(),
+      droppedInvalidFilterCount: 0,
     };
   } catch {
     // SILENT: malformed URL JSON is reported to the user as an actionable repair notice.
@@ -1076,6 +1228,7 @@ function parseLegacySeriesParam(
       series: [],
       droppedRequestIds: new Set(),
       unauthorizedRequestIds: new Set(),
+      droppedInvalidFilterCount: 0,
     };
   }
 }
@@ -1272,6 +1425,9 @@ function buildSinglePanelFromSearch(params: {
 
   if (parsedSeriesRes.series.length > 0) {
     primarySeries = parsedSeriesRes.series;
+  } else if (parsedSeriesRes.droppedInvalidFilterCount > 0) {
+    // Honor filtered intent: do not fall back to an unrestricted preset/starter/default.
+    primarySeries = [];
   } else if (matchedStarter) {
     const starterSeriesRes = repairSeriesList(
       starterSeriesToRequests(matchedStarter.series),
@@ -1290,8 +1446,12 @@ function buildSinglePanelFromSearch(params: {
     primarySeries =
       starterSeriesRes.series.length > 0
         ? starterSeriesRes.series
-        : (presets[0]?.series.map(cloneSeriesRequest) ??
-          DEFAULT_SERIES.map(cloneSeriesRequest));
+        : starterSeriesRes.droppedInvalidFilterCount > 0
+          ? []
+          : assignStableSeriesKeys(
+              presets[0]?.series.map(cloneSeriesRequest) ??
+                DEFAULT_SERIES.map(cloneSeriesRequest),
+            );
   } else if (matchedPreset) {
     const presetSeriesRes = repairSeriesList(
       matchedPreset.series,
@@ -1302,9 +1462,13 @@ function buildSinglePanelFromSearch(params: {
     primarySeries =
       presetSeriesRes.series.length > 0
         ? presetSeriesRes.series
-        : DEFAULT_SERIES.map(cloneSeriesRequest);
+        : presetSeriesRes.droppedInvalidFilterCount > 0
+          ? []
+          : assignStableSeriesKeys(DEFAULT_SERIES.map(cloneSeriesRequest));
   } else {
-    primarySeries = DEFAULT_SERIES.map(cloneSeriesRequest);
+    primarySeries = assignStableSeriesKeys(
+      DEFAULT_SERIES.map(cloneSeriesRequest),
+    );
   }
 
   const formulas = repairFormulasList(
@@ -1508,6 +1672,92 @@ export function parseExploreSearch(
  *   `relationship`, and `report`.
  * - NEVER writes transient highlights, tooltips, or private event payloads.
  */
+function serializeMultiPanelEntry(
+  p: ExplorePanelState,
+  presets: readonly PlotPreset[],
+  starters: ReadonlyMap<string, PlotFormulaStarter>,
+) {
+  const panelStarter = p.starterId ? starters.get(p.starterId) : undefined;
+  const panelPreset =
+    !panelStarter && p.presetId
+      ? presets.find((pr) => pr.id === p.presetId)
+      : undefined;
+
+  const matchesStarterSeries =
+    Boolean(panelStarter) && isStarterSeriesMatch(p.series, panelStarter!);
+  const matchesPresetSeries =
+    Boolean(panelPreset) && seriesListsEqual(p.series, panelPreset!.series);
+  const matchesStarterFormulas =
+    Boolean(panelStarter) && isStarterFormulasMatch(p.formulas, panelStarter!);
+
+  const defaultLayout = panelStarter?.layout ?? panelPreset?.layout ?? "auto";
+  const scaleMode = normalizeScaleMode(p.scaleMode);
+  const gapMode = normalizeGapMode(p.gapMode);
+  const relationship = normalizeRelationshipState(p.relationship);
+
+  return {
+    id: p.id,
+    ...(p.title ? { title: p.title } : {}),
+    ...(panelStarter ? { starterId: panelStarter.id } : {}),
+    ...(panelPreset ? { presetId: panelPreset.id } : {}),
+    ...(!matchesStarterSeries && !matchesPresetSeries && p.series.length > 0
+      ? {
+          series: assignStableSeriesKeys(p.series).map(cloneSeriesRequest),
+        }
+      : {}),
+    ...(!matchesStarterFormulas &&
+    ((p.formulas && p.formulas.length > 0) ||
+      (panelStarter && panelStarter.formulas.length > 0))
+      ? { formulas: (p.formulas ?? []).map(cloneFormulaRequest) }
+      : {}),
+    ...(p.granularity ? { granularity: p.granularity } : {}),
+    ...(p.compare ? { compare: p.compare } : {}),
+    ...(p.layout !== defaultLayout ? { layout: p.layout } : {}),
+    ...(p.trendline !== defaultTrendlineForLayout(p.layout)
+      ? { trendline: p.trendline }
+      : {}),
+    ...(scaleMode ? { scaleMode } : {}),
+    ...(gapMode ? { gapMode } : {}),
+    ...(relationship ? { relationship } : {}),
+  };
+}
+
+function serializeMultiPanelExploreState(
+  state: ExploreDeskState,
+  presets: readonly PlotPreset[],
+  starters: ReadonlyMap<string, PlotFormulaStarter>,
+  serializedFilters: string | undefined,
+  serializedReport: string | undefined,
+): ExploreSearch {
+  const deskCompare =
+    state.from === ALL_TIME_SEARCH_VALUE ? "none" : state.compare;
+  const validActivePanel =
+    state.activePanelId &&
+    state.panels.some((p) => p.id === state.activePanelId) &&
+    state.activePanelId !== state.panels[0]?.id
+      ? state.activePanelId
+      : undefined;
+
+  const serializedPanels = JSON.stringify(
+    state.panels.map((p) => serializeMultiPanelEntry(p, presets, starters)),
+  );
+
+  return {
+    v: EXPLORE_URL_VERSION,
+    from: state.from,
+    to: state.to,
+    granularity: state.granularity,
+    compare: deskCompare !== "none" ? deskCompare : undefined,
+    desk: state.deskLayout !== "focus" ? state.deskLayout : undefined,
+    active: validActivePanel,
+    panels: serializedPanels,
+    filters: serializedFilters,
+    view: state.view !== "chart" ? state.view : undefined,
+    overlays: state.overlays.length > 0 ? state.overlays.join(",") : undefined,
+    report: serializedReport,
+  };
+}
+
 export function serializeExploreState(
   state: ExploreDeskState,
   presets: readonly PlotPreset[] = PLOT_PRESETS,
@@ -1537,81 +1787,13 @@ export function serializeExploreState(
   const serializedReport = hasReport ? JSON.stringify(state.report) : undefined;
 
   if (isMultiPanel) {
-    const deskCompare =
-      state.from === ALL_TIME_SEARCH_VALUE ? "none" : state.compare;
-    const validActivePanel =
-      state.activePanelId &&
-      state.panels.some((p) => p.id === state.activePanelId) &&
-      state.activePanelId !== state.panels[0]?.id
-        ? state.activePanelId
-        : undefined;
-
-    const serializedPanels = JSON.stringify(
-      state.panels.map((p) => {
-        const panelStarter = p.starterId
-          ? starters.get(p.starterId)
-          : undefined;
-        const panelPreset =
-          !panelStarter && p.presetId
-            ? presets.find((pr) => pr.id === p.presetId)
-            : undefined;
-
-        const matchesStarterSeries =
-          Boolean(panelStarter) &&
-          isStarterSeriesMatch(p.series, panelStarter!);
-        const matchesPresetSeries =
-          Boolean(panelPreset) &&
-          seriesListsEqual(p.series, panelPreset!.series);
-        const matchesStarterFormulas =
-          Boolean(panelStarter) &&
-          isStarterFormulasMatch(p.formulas, panelStarter!);
-
-        const defaultLayout =
-          panelStarter?.layout ?? panelPreset?.layout ?? "auto";
-        const scaleMode = normalizeScaleMode(p.scaleMode);
-        const gapMode = normalizeGapMode(p.gapMode);
-        const relationship = normalizeRelationshipState(p.relationship);
-
-        return {
-          id: p.id,
-          ...(p.title ? { title: p.title } : {}),
-          ...(panelStarter ? { starterId: panelStarter.id } : {}),
-          ...(panelPreset ? { presetId: panelPreset.id } : {}),
-          ...(!matchesStarterSeries && !matchesPresetSeries
-            ? { series: p.series.map(cloneSeriesRequest) }
-            : {}),
-          ...(!matchesStarterFormulas &&
-          ((p.formulas && p.formulas.length > 0) ||
-            (panelStarter && panelStarter.formulas.length > 0))
-            ? { formulas: (p.formulas ?? []).map(cloneFormulaRequest) }
-            : {}),
-          ...(p.granularity ? { granularity: p.granularity } : {}),
-          ...(p.compare ? { compare: p.compare } : {}),
-          ...(p.layout !== defaultLayout ? { layout: p.layout } : {}),
-          ...(p.trendline !== defaultTrendlineForLayout(p.layout)
-            ? { trendline: p.trendline }
-            : {}),
-          ...(scaleMode ? { scaleMode } : {}),
-          ...(gapMode ? { gapMode } : {}),
-          ...(relationship ? { relationship } : {}),
-        };
-      }),
+    return serializeMultiPanelExploreState(
+      state,
+      presets,
+      starters,
+      serializedFilters,
+      serializedReport,
     );
-
-    return {
-      v: EXPLORE_URL_VERSION,
-      from: state.from,
-      to: state.to,
-      granularity: state.granularity,
-      compare: deskCompare !== "none" ? deskCompare : undefined,
-      desk: state.deskLayout !== "focus" ? state.deskLayout : undefined,
-      active: validActivePanel,
-      panels: serializedPanels,
-      filters: serializedFilters,
-      view: hasCustomView ? state.view : undefined,
-      overlays: hasOverlays ? state.overlays.join(",") : undefined,
-      report: serializedReport,
-    };
   }
 
   // Single-panel focus mode.
@@ -1642,6 +1824,7 @@ export function serializeExploreState(
 
   // Starter or formula-backed single-panel link via shared starter URL codec.
   if (matchedStarter || hasCustomFormulas) {
+    const stablePrimarySeries = assignStableSeriesKeys(primary.series);
     const encoded = encodeStarterUrlState(
       {
         starterId: matchedStarter?.id,
@@ -1650,7 +1833,7 @@ export function serializeExploreState(
         granularity: primaryGranularity,
         compare: primaryCompare,
         layout: primary.layout,
-        series: primary.series.map((s) => ({
+        series: stablePrimarySeries.map((s) => ({
           ...(s.seriesKey ? { seriesKey: s.seriesKey } : {}),
           metric: s.metric,
           ...(s.groupBy ? { groupBy: s.groupBy } : {}),
@@ -1663,13 +1846,14 @@ export function serializeExploreState(
 
     const seriesMatchesStarter =
       Boolean(matchedStarter) &&
-      isStarterSeriesMatch(primary.series, matchedStarter!);
+      isStarterSeriesMatch(stablePrimarySeries, matchedStarter!);
 
     // Preserve full PlotSeriesRequest (including `dimensions`, `filters`, `seriesKey`)
     // whenever the panel's series differ from the starter's defaults.
-    const serializedSeries = !seriesMatchesStarter
-      ? JSON.stringify(primary.series.map(cloneSeriesRequest))
-      : undefined;
+    const serializedSeries =
+      !seriesMatchesStarter && stablePrimarySeries.length > 0
+        ? JSON.stringify(stablePrimarySeries.map(cloneSeriesRequest))
+        : undefined;
 
     return {
       v: needsV2 ? EXPLORE_URL_VERSION : undefined,
@@ -1700,6 +1884,10 @@ export function serializeExploreState(
   const seriesMatchesPreset =
     Boolean(matchedPreset) &&
     seriesListsEqual(primary.series, matchedPreset!.series);
+  const defaultCompare: PlotCompareMode =
+    seriesMatchesPreset && matchedPreset ? matchedPreset.compare : "none";
+  const defaultLayout: PlotLayoutMode =
+    seriesMatchesPreset && matchedPreset ? matchedPreset.layout : "auto";
 
   return {
     v: needsV2 ? EXPLORE_URL_VERSION : undefined,
@@ -1707,15 +1895,23 @@ export function serializeExploreState(
     from: state.from,
     to: state.to,
     granularity: primaryGranularity,
-    compare: primaryCompare !== "none" ? primaryCompare : undefined,
-    layout: primary.layout !== "auto" ? primary.layout : undefined,
+    compare:
+      state.from === ALL_TIME_SEARCH_VALUE
+        ? undefined
+        : primaryCompare !== defaultCompare
+          ? primaryCompare
+          : undefined,
+    layout: primary.layout !== defaultLayout ? primary.layout : undefined,
     trendline: explicitTrendline,
     scale: scaleMode,
     gap: gapMode,
     rel: serializedRel,
-    series: !seriesMatchesPreset
-      ? JSON.stringify(primary.series.map(cloneSeriesRequest))
-      : undefined,
+    series:
+      !seriesMatchesPreset && primary.series.length > 0
+        ? JSON.stringify(
+            assignStableSeriesKeys(primary.series).map(cloneSeriesRequest),
+          )
+        : undefined,
     filters: serializedFilters,
     view: hasCustomView ? state.view : undefined,
     overlays: hasOverlays ? state.overlays.join(",") : undefined,
