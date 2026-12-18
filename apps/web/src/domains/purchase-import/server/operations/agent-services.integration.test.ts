@@ -452,6 +452,128 @@ describe("non-agent host service authority", () => {
     ).toMatchObject({ status: "queued" });
   });
 
+  it("keeps savedOrders for completed vendor account Reconcile now Runs without leaking pendingIntervention or bypassing fences", async () => {
+    const { party, owned, env } = await services();
+    const db = getDb(ctx.db);
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic store",
+      website: "https://shop1.example.com/",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const target = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic kettle",
+    });
+    const accountInput: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "vendor_account",
+      mode: "repair",
+      vendorAccountId: account.id,
+      vendorAccountShortcode: account.shortcode,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      initialUrl: null,
+      allowedOrigins: ["shop1.example.com"],
+      reconciliation: {
+        mode: "fill_gaps",
+        from: "2026-09-01",
+        to: "2026-09-30",
+      },
+    };
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        status: "completed",
+        input: accountInput,
+      })
+      .where(eq(run.id, owned.id));
+    const readProgress = vi.fn(() =>
+      Response.json({
+        savedOrders: {
+          loaded: 77,
+          total: 77,
+          afterPurchase: "private cursor",
+        },
+        pendingIntervention: {
+          interventionId: "stale-sign-in",
+          taskId: "1",
+          kind: "missing_url",
+        },
+      }),
+    );
+    setCfEnv({
+      ...env,
+      PURCHASE_IMPORT_RUN: fromPartial<Env["PURCHASE_IMPORT_RUN"]>({
+        getByName: () =>
+          fromPartial({
+            fetch: async () => readProgress(),
+          }),
+      }),
+    });
+    const status = () =>
+      readBrowserRunStatusForGrant(
+        ctx.db,
+        {
+          grantId: crypto.randomUUID(),
+          deviceLabel: "Companion",
+          memberName: party.name,
+          member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+        },
+        owned.shortcode,
+      );
+
+    const completed = await status();
+    expect(completed?.status).toBe("completed");
+    expect(completed?.stage).toBe("completed");
+    expect(completed?.reconciliation).toEqual(accountInput.reconciliation);
+    expect(completed?.savedOrders).toEqual({ loaded: 77, total: 77 });
+    expect(completed?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(vendorAccount)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendorAccount.id, account.id));
+    const fenced = await status();
+    expect(fenced?.reconciliation).toBeUndefined();
+    expect(fenced?.savedOrders).toBeUndefined();
+    expect(fenced?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    await db
+      .update(vendorAccount)
+      .set({ deletedAt: null })
+      .where(eq(vendorAccount.id, account.id));
+    await db.update(run).set({ status: "failed" }).where(eq(run.id, owned.id));
+    const failed = await status();
+    expect(failed?.savedOrders).toBeUndefined();
+    expect(failed?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+
+    const productInput: PurchaseRepairRunInput = {
+      kind: "purchase_repair",
+      targetKind: "product",
+      mode: "investigate",
+      productId: target.id,
+      productShortcode: target.shortcode,
+      productName: target.name,
+      vendorId: null,
+      initialUrl: null,
+      allowedOrigins: ["shop1.example.com"],
+    };
+    await db
+      .update(run)
+      .set({ status: "completed", input: productInput })
+      .where(eq(run.id, owned.id));
+    const completedProduct = await status();
+    expect(completedProduct?.savedOrders).toBeUndefined();
+    expect(completedProduct?.pendingIntervention).toBeNull();
+    expect(readProgress).toHaveBeenCalledTimes(1);
+  });
+
   it("admits only current private repair context through the Run MCP transport", async () => {
     const { owned, host, party } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

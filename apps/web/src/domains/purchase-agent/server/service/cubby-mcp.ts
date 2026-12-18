@@ -741,17 +741,26 @@ async function recordRepairRead(
   const page = result.isError
     ? null
     : purchaseRepairContextMcpResult.safeParse(data);
-  const refused =
+  const drift =
     result.isError &&
-    result.diagnostics?.some(
-      (item) => item.code === "cubby:RUN_CONTROL_REFUSED",
+    result.diagnostics?.find(
+      (item) =>
+        item.code === "cubby:REPAIR_ACCOUNT_CHANGED" ||
+        item.code === "cubby:REPAIR_EVIDENCE_CHANGED",
     );
-  if (selection.success && (page?.success || refused)) {
+  if (selection.success && (page?.success || drift)) {
     const input = selection.data;
     await api.commit(async (tx) => {
       const doc = await tx.doc(BrowserInvestigationDoc, api.conversationId);
       if (page?.success) recordSavedEvidence(doc, page.data, input);
-      else discardRefusedContinuation(doc, input);
+      else if (drift)
+        discardRefusedContinuation(
+          doc,
+          input,
+          drift.code === "cubby:REPAIR_ACCOUNT_CHANGED"
+            ? "account"
+            : "evidence",
+        );
     }, context);
   }
 }

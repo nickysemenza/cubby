@@ -1635,7 +1635,7 @@ async function loadAccountRepairContextBranch(
     (selection.accountRevision && selection.accountRevision !== accountRevision)
   )
     throw createAppError(
-      "RUN_CONTROL_REFUSED",
+      "REPAIR_ACCOUNT_CHANGED",
       "The account page changed. Restart from the first page.",
     );
   const pages = accountPage.flatMap((row) =>
@@ -7895,6 +7895,13 @@ export async function readBrowserRunStatusForGrant(
   if (!row) return null;
 
   const parsedInput = purchaseRepairRunInput.safeParse(row.input);
+  const canReadSavedOrders =
+    row.currentTarget &&
+    parsedInput.success &&
+    parsedInput.data.targetKind === "vendor_account";
+  const shouldReadProgress =
+    row.status === "running" ||
+    (row.status === "completed" && canReadSavedOrders);
 
   const [latestProposal, commands, progress, attachedScreenshots] =
     await Promise.all([
@@ -7923,7 +7930,7 @@ export async function readBrowserRunStatusForGrant(
         .where(eq(browserAgentCommand.runId, row.id))
         .orderBy(asc(browserAgentCommand.createdAt))
         .limit(12),
-      row.status === "running"
+      shouldReadProgress
         ? readBrowserProgressFromAgent(row.id)
         : Promise.resolve(null),
       q
@@ -7939,7 +7946,8 @@ export async function readBrowserRunStatusForGrant(
         .orderBy(desc(browserRunScreenshot.createdAt))
         .limit(10),
     ]);
-  const pendingIntervention = progress?.pendingIntervention;
+  const pendingIntervention =
+    row.status === "running" ? progress?.pendingIntervention : null;
   let targetShortcode: string | null = null;
   let targetLabel: string | null = null;
   if (parsedInput.success) {

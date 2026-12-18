@@ -119,7 +119,7 @@ export async function repairContextPage(
   );
   if (cursor && (cursor.revision !== revision || start >= count))
     throw createAppError(
-      "RUN_CONTROL_REFUSED",
+      "REPAIR_EVIDENCE_CHANGED",
       "The evidence changed. Restart this purchase page.",
     );
   const page = (end: number) => {

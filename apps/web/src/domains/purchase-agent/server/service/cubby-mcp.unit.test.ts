@@ -1028,6 +1028,8 @@ it("drops only a refused scan continuation on direct inspection", async () => {
   await expect(read("SERVICE_UNAVAILABLE")).rejects.toThrow("Refused");
   expect(doc.accountScan.loaded).toBe(25);
   await expect(read("RUN_CONTROL_REFUSED")).rejects.toThrow("Refused");
+  expect(doc.accountScan.loaded).toBe(25);
+  await expect(read("REPAIR_ACCOUNT_CHANGED")).rejects.toThrow("Refused");
   expect(doc.accountScan).toBeUndefined();
 });
 
@@ -1129,33 +1131,43 @@ it("rechecks a later saved listing before offering a member handoff", async () =
     evidenceCursor: { revision: "a".repeat(64), offset: 13 },
   };
   const openUrl = "https://shop.example/item/abc";
+  const stalePage = {
+    evidenceCursor: { revision: "b".repeat(64), offset: 14 },
+  };
+  const reads: unknown[] = [];
   const tool = browserRepairExtension({
     services: () => {
       throw Error("No browser needed");
     },
     generationFor: async () => "synthetic-generation",
-    loadContext: async (_api, _context, page) => ({
-      targetKind: "product",
-      mode: "investigate",
-      purchase: null,
-      vendorAccount: null,
-      product: {
-        shortcode: "PRD-1234",
-        name: "Kettle",
-        notes: null,
-        brand: null,
-        hasImage: false,
-        listingUrls: page?.evidenceCursor?.offset === 13 ? [openUrl] : [],
-        externalIds: [],
-      },
-      allowedOrigins: [],
-      initialUrl: null,
-      hasConnectedBrowser: false,
-    }),
+    loadContext: async (_api, _context, page) => {
+      reads.push(page);
+      if (page?.evidenceCursor?.offset === 14)
+        throw new Error("Stale selection");
+      return {
+        targetKind: "product",
+        mode: "investigate",
+        purchase: null,
+        vendorAccount: null,
+        product: {
+          shortcode: "PRD-1234",
+          name: "Kettle",
+          notes: null,
+          brand: null,
+          hasImage: false,
+          listingUrls: page?.evidenceCursor?.offset === 13 ? [openUrl] : [],
+          externalIds: [],
+        },
+        allowedOrigins: [],
+        initialUrl: null,
+        hasConnectedBrowser: false,
+      };
+    },
   }).tools?.find((t) => t.name === "ask_member");
   if (!tool) throw Error("Missing member tool");
   const memo = vi.fn().mockRejectedValue(new Error("Reached verified handoff"));
-  const api = fromPartial<ToolExecutionApi>({ snapshot: vi.fn(), memo });
+  const snapshot = vi.fn();
+  const api = fromPartial<ToolExecutionApi>({ snapshot, memo });
   const args = { kind: "sign_in", prompt: "Sign in", openUrl };
   await tool.execute(args, api, BACKGROUND_CONTEXT);
   await tool.execute(
@@ -1167,6 +1179,19 @@ it("rechecks a later saved listing before offering a member handoff", async () =
   await expect(
     tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Reached verified handoff");
+  const observed = (generation: string) =>
+    snapshot.mockResolvedValue({
+      pages: { p1: { generation, url: openUrl, links: {} } },
+    });
+  observed("old-generation");
+  await expect(
+    tool.execute({ ...args, sourcePage: stalePage }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow("Stale selection");
+  observed("synthetic-generation");
+  await expect(
+    tool.execute({ ...args, sourcePage: stalePage }, api, BACKGROUND_CONTEXT),
+  ).rejects.toThrow("Reached verified handoff");
+  expect(reads.at(-1)).toBeUndefined();
 });
 
 it("parks on the shared browser command and its original deadline", async () => {
