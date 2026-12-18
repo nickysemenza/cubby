@@ -102,7 +102,11 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
         optimizeDeps: {
           // Lazy route imports escape the entry scan. Discover their dependencies
           // together instead of repeatedly rebuilding and reloading workerd.
-          entries: ["src/routes/**/*.tsx", "!src/**/*.test.*"],
+          entries: [
+            "src/routes/**/*.tsx",
+            "src/ui/icons/*.gen.ts",
+            "!src/**/*.test.*",
+          ],
         },
         build: {
           // Sentry consumes these maps; build-cf excludes them from cf upload.
