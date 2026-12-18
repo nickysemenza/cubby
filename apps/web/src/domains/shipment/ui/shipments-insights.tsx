@@ -30,7 +30,13 @@ import {
 } from "~/domains/plot/ui/plot-layout";
 import { useAnalyticsWindow } from "~/domains/plot/ui/use-analytics-window";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
+import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { formatPercent } from "~/lib/number-format";
+import {
+  ChartCard,
+  ChartSwatch,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
@@ -39,7 +45,6 @@ import { TransitTimeIcon } from "~/ui/icons/transit-time.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { VendorIcon } from "~/ui/icons/vendor.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
-import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 const P50 = "shipment.transit_p50_hours";
@@ -90,12 +95,14 @@ function TransitPill({
   scale,
   label,
   width = 120,
+  color,
 }: {
   p50: number | null;
   p90: number | null;
   scale: number;
   label: string;
   width?: number;
+  color?: string;
 }) {
   if (p50 == null || p90 == null || scale <= 0) return null;
   return (
@@ -107,6 +114,7 @@ function TransitPill({
       p50={p50}
       width={width}
       height={16}
+      color={color}
       label={`${label}: median ${formatPlotValue(p50, "hours")}, 90th percentile ${formatPlotValue(p90, "hours")}`}
     />
   );
@@ -118,6 +126,7 @@ function shipmentGranularity(spanDays: number): PlotGranularity {
 }
 
 export function ShipmentsInsights() {
+  const tokens = useChartTokens();
   const analyticsWindow = useAnalyticsWindow({
     defaultRange: "1y",
     granularityFor: shipmentGranularity,
@@ -201,6 +210,42 @@ export function ShipmentsInsights() {
   const transit = useMemo(
     () => carrierTransit(carrierTransitQuery.data),
     [carrierTransitQuery.data],
+  );
+  const carrierColorByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    const { plotted } = splitRollupSeries(volumeQuery.data?.series ?? []);
+    for (const s of plotted) {
+      if (s.breakdownKey !== null) {
+        map.set(s.breakdownKey, resolvePlotSeriesStyle(s, tokens).color);
+      }
+    }
+    return map;
+  }, [volumeQuery.data, tokens]);
+  const transitRows = useMemo(
+    () =>
+      transit.rows.map((row) => ({
+        ...row,
+        color:
+          carrierColorByKey.get(row.key) ??
+          resolvePlotSeriesStyle(row.series, tokens).color,
+      })),
+    [transit.rows, carrierColorByKey, tokens],
+  );
+  const transitChartRows = useMemo<ChartRowsDatum[]>(
+    () =>
+      transitRows.map((row) => ({
+        key: row.key,
+        label: row.series.label,
+        value: row.p50,
+        color: row.color,
+        detail: [
+          row.p90 != null ? `p90 ${formatPlotValue(row.p90, "hours")}` : null,
+          formatSeriesSampleCount(row.series, row.series.count ?? 0),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+    [transitRows],
   );
   const transitScale = Math.max(
     0,
@@ -429,22 +474,36 @@ export function ShipmentsInsights() {
             />
           ) : null}
 
-          {transit.rows.length > 0 ? (
-            <Section
-              headingAs="h3"
-              compact
-              title="Transit by carrier"
-              caption="Median to 90th percentile hours across the window, on one shared scale."
+          {transitRows.length > 0 ? (
+            <ChartCard
+              eyebrow="Transit by carrier · median to p90"
+              hero={
+                transit.overall.p50 != null
+                  ? formatPlotValue(transit.overall.p50, "hours")
+                  : undefined
+              }
+              meta={
+                transit.overall.p90 != null
+                  ? `p90 ${formatPlotValue(transit.overall.p90, "hours")} · ${formatPlotValue(transit.overall.count, "count")} verified across the window on one shared scale`
+                  : "Median to 90th percentile hours across the window, on one shared scale."
+              }
+              rows={transitChartRows}
+              rowsLabel="Median transit time by carrier"
+              formatValue={(value) => formatPlotValue(value, "hours")}
+              total={null}
             >
               <ul aria-label="Transit by carrier" className="flex flex-col">
-                {transit.rows.map((row) => (
+                {transitRows.map((row) => (
                   <li
                     key={row.key}
-                    className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-border/60 text-sm"
+                    className="grid min-h-9 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-hairline-soft text-sm last:border-b-0"
                   >
-                    <span className="min-w-0">
-                      <span className="truncate">{row.series.label}</span>
-                      <span className="ml-2 text-xs text-muted-foreground">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ChartSwatch color={row.color} />
+                      <span className="min-w-0 truncate font-medium text-foreground-strong">
+                        {row.series.label}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
                         {formatSeriesSampleCount(
                           row.series,
                           row.series.count ?? 0,
@@ -456,6 +515,7 @@ export function ShipmentsInsights() {
                       p90={row.p90}
                       scale={transitScale}
                       label={row.series.label}
+                      color={row.color}
                     />
                     <span className="w-36 text-right font-mono text-xs tabular-nums">
                       {formatPlotValue(row.p50, "hours")} ·{" "}
@@ -466,7 +526,7 @@ export function ShipmentsInsights() {
                   </li>
                 ))}
               </ul>
-            </Section>
+            </ChartCard>
           ) : null}
         </Stack>
       </SeriesCursorProvider>

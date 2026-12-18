@@ -17,6 +17,7 @@ import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
 import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { WaterfallChart } from "~/ui/data-ink/waterfall-chart";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 
 export interface MoneyMonth {
@@ -132,7 +133,12 @@ export function MoneyTimeline({
             barMaxWidth: 36,
             data: visible.map((m) => ({
               value: m.value,
-              itemStyle: { color: (m.value ?? 0) < 0 ? credit : blue },
+              itemStyle: {
+                color: (m.value ?? 0) < 0 ? credit : blue,
+                borderColor: tokens.card,
+                borderWidth: 1,
+                borderRadius: (m.value ?? 0) < 0 ? [2, 2, 4, 4] : [4, 4, 2, 2],
+              },
             })),
           },
         ]),
@@ -195,42 +201,44 @@ export function MoneyTimeline({
       className="@container min-w-0 border-y border-border py-2"
       aria-label={projection ? "Projection by month" : "Monthly net"}
     >
-      <div className="flex flex-wrap items-center gap-1">
-        <h3 className="mr-auto text-sm font-semibold">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <h3 className="mr-auto text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
           {projection ? "Drivers" : "Monthly net"}
         </h3>
         {peak && (
           <button
             type="button"
-            className="text-xs text-link hover:underline"
+            className="rounded-full px-2 py-0.5 font-mono text-xs text-link tabular-nums transition-colors hover:bg-fill-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             onClick={() => select(visible.indexOf(peak))}
           >
             Peak {monthLabel(peak.month)} · {amount(peak.value)}
           </button>
         )}
-        {!projection &&
-          months.length > 6 &&
-          [6, 12, 0]
-            .filter((n) => n < months.length)
-            .map((n) => (
-              <Button
-                key={n}
-                size="sm"
-                variant={range === n ? "outline" : "ghost"}
-                aria-pressed={range === n}
-                onClick={() => {
-                  setRange(n);
-                  release();
-                }}
-              >
-                {n ? n + "M" : "All"}
-              </Button>
-            ))}
+        {!projection && months.length > 6 && (
+          <Picker
+            mode="segmented"
+            compact
+            label="Timeline range"
+            value={String(range)}
+            onValueChange={(next) => {
+              if (next == null) return;
+              setRange(Number(next));
+              release();
+            }}
+            options={[6, 12, 0]
+              .filter((n) => n < months.length)
+              .map((n) => ({
+                value: String(n),
+                label: n ? `${n}M` : "All",
+              }))}
+          />
+        )}
         <Button
-          variant="ghost"
-          size="sm"
+          variant={rows ? "secondary" : "outline"}
+          size="xs"
           aria-pressed={rows}
           onClick={() => setRows(!rows)}
+          className="rounded-full px-2.5 font-sans"
         >
           Monthly rows
         </Button>
@@ -240,7 +248,11 @@ export function MoneyTimeline({
           current.details.some(
             (detail) => detail.key === segment.seriesId && detail.open,
           ) && (
-            <Button size="sm" onClick={() => onClick(segment)}>
+            <Button
+              size="xs"
+              className="rounded-full px-2.5"
+              onClick={() => onClick(segment)}
+            >
               Inspect {segment.seriesName}
             </Button>
           )}
@@ -256,10 +268,10 @@ export function MoneyTimeline({
           visible.some((m) => (m.bridge?.length ?? 0) > 0) ? (
             <Button
               size="xs"
-              variant={showBridge ? "outline" : "ghost"}
+              variant={showBridge ? "secondary" : "outline"}
               aria-pressed={showBridge}
               onClick={() => setShowBridge(!showBridge)}
-              className="font-sans"
+              className="rounded-full px-2.5 font-sans"
             >
               Bridge
             </Button>
@@ -332,20 +344,22 @@ export function MoneyTimeline({
           <div className="flex items-center justify-between gap-1 py-1 font-semibold">
             <Button
               variant="ghost"
-              size="sm"
+              size="xs"
               aria-label="Previous month"
               disabled={!index}
               onClick={() => select(index - 1)}
+              className="rounded-full"
             >
               ‹
             </Button>
             {monthLabel(current.month)}
             <Button
               variant="ghost"
-              size="sm"
+              size="xs"
               aria-label="Next month"
               disabled={index === visible.length - 1}
               onClick={() => select(index + 1)}
+              className="rounded-full"
             >
               ›
             </Button>
