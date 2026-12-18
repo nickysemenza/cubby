@@ -212,6 +212,10 @@ export async function investigateFixture(
     "saveBrowserRepairProposal" | "applyBrowserRepairProposal"
   >,
   expectedReads = 1,
+  mcp?: {
+    codeMode: boolean;
+    install: (registry: ReturnType<typeof createRegistry>) => void;
+  },
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
     throw new Error("Local synthetic subscription only");
@@ -253,6 +257,7 @@ export async function investigateFixture(
     }))
       models.setProvider(provider);
     const registry = createRegistry();
+    mcp?.install(registry);
     const reads: Array<typeof repairContextSelection._input> = [];
     const snapshotRead = async (
       selection: typeof repairContextSelection._input = {},
@@ -355,7 +360,9 @@ export async function investigateFixture(
         {
           model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
           instructions:
-            workflowForRun("purchase_repair", "RUN-TEST1").instructions +
+            workflowForRun("purchase_repair", "RUN-TEST1", {
+              readCode: mcp?.codeMode ?? false,
+            }).instructions +
             (repair
               ? ""
               : "\nThis investigation is read-only. Finish with the requested report in place of a proposal. No writes or member questions."),
@@ -375,6 +382,7 @@ export async function investigateFixture(
         JSON.stringify({
           kind: "browser-investigation",
           fixture: label,
+          codeModeAvailable: mcp?.codeMode ?? false,
           requestedModel: replay.requestedModel,
           reads: reads.length,
           ...(expectedReads > 1 && { selectionsByPage: reads }),
