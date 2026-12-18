@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Backs the `apple` Nx targets (apps/apple/project.json) that `pnpm apple
-# check` and CI run. Run from the workspace root.
+# Backs `pnpm apple check` and Apple CI. Run from the workspace root.
 #
 #   host    CubbyKit, CLI and design system tests on macOS (Apple PRs and manual CI)
 #   safari  Compile and verify CubbySafariExtension-macOS and CubbySafariExtension-iOS (Apple PRs)

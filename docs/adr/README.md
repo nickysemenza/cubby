@@ -47,3 +47,4 @@ live contract details in place.
 | [0034](0034-durable-object-run-actors-and-provider-gates.md)          | Run actors, provider gates and household machinery on Durable Objects              |
 | [0035](0035-cooked-vs-raw-nutrition-and-yield-transforms.md)          | Cooked-vs-raw nutrition, yield transforms, and costing guardrails                  |
 | [0036](0036-direct-domain-reconciliation-and-machinery-retirement.md) | Direct domain reconciliation and machinery retirement                              |
+| [0037](0037-vite-task.md)                                             | Share CI results and Worker builds through Vite Task                               |

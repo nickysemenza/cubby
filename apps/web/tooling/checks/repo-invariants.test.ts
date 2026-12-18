@@ -18,6 +18,7 @@ import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
 import { isServerModule } from "../web-paths.ts";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
+import config from "../../../../vite.config.ts";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -116,14 +117,13 @@ test("apps/web/src/styles.css overrides every literal color in dark mode with un
   );
 });
 
-test("Nx restores only the private contract snapshot, never live generated files", () => {
-  const project = JSON.parse(
-    read("project.json").replace(/^\s*\/\/.*$/gmu, ""),
-  );
-  assert.deepEqual(project.targets["gen-contracts"].outputs, [
-    `{workspaceRoot}/${CONTRACT_SNAPSHOT}`,
-  ]);
-  assert.equal(project.targets.generate.cache, false);
+test("the task cache restores only the private contract snapshot, never live generated files", () => {
+  const { snapshot, contracts } = config.run?.tasks ?? {};
+  assert.ok(snapshot && typeof snapshot === "object" && "cache" in snapshot);
+  assert.ok(typeof snapshot.cache === "object");
+  assert.deepEqual(snapshot.cache.output, [CONTRACT_SNAPSHOT]);
+  assert.ok(contracts && typeof contracts === "object" && "cache" in contracts);
+  assert.equal(contracts.cache, false);
 });
 
 test("parse_statement_csv.py emits batches matching recordSourceTransactionRecordsInput", () => {

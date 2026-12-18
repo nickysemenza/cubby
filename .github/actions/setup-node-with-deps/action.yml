@@ -17,31 +17,6 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # The one remote-cache seam (docs/adr/0020-cache-routed-ci.md): the workflow exposes the
-    # NX_CACHE_URL/NX_CACHE_TOKEN secrets, and Nx reads them under its own
-    # names. A fork PR receives no secrets, so both stay unset and Nx uses
-    # only its local cache.
-    - name: Connect the shared Nx cache
-      shell: bash
-      run: |
-        if [[ -n "${NX_CACHE_URL:-}" && -n "${NX_CACHE_TOKEN:-}" ]]; then
-          # Nx fails a task on any remote-cache error other than a 404 miss,
-          # so an unreachable cache must not be connected: lanes then run
-          # for real against the local cache instead of failing.
-          status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
-            -H "authorization: Bearer $NX_CACHE_TOKEN" "$NX_CACHE_URL/healthz" || true)"
-          if [[ "$status" != "204" ]]; then
-            echo "::warning::Shared Nx cache unavailable (HTTP $status); using the local cache only."
-            exit 0
-          fi
-          {
-            echo "NX_SELF_HOSTED_REMOTE_CACHE_SERVER=$NX_CACHE_URL"
-            echo "NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=$NX_CACHE_TOKEN"
-          } >> "$GITHUB_ENV"
-        else
-          echo "No shared Nx cache credentials; using the local cache only."
-        fi
-
     # Sets up Vite+, the Node.js version from .nvmrc, and pnpm from packageManager.
     # Dependencies are installed in the step below to preserve workspace filters,
     # skip-script controls, and ffmpeg-static retries.

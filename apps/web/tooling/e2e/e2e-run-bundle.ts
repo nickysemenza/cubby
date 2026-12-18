@@ -6,8 +6,9 @@ import { readSourceIdentity, worktreeDirty } from "../workerd/source-identity";
 import { walkFiles } from "cubby/tooling/tree-digest";
 
 /**
- * The checkout a run tested. Nx builds the Worker from this content (its
- * build-cf key), so a clean, unchanged checkout identifies the build too.
+ * The checkout a run tested. The build-cf task builds the Worker from this
+ * content (its cache key), so a clean, unchanged checkout identifies the
+ * build too.
  */
 export interface E2ERunIdentity {
   commit: string;
@@ -38,7 +39,7 @@ export interface E2ERunBundleInput {
   phases?: Array<{ name: string; durationMs: number }>;
   /** Checkout observed before tests start, including watch/UI runs. */
   started?: E2ERunIdentity;
-  /** Lane-owned artifacts (native app binaries) beyond the Nx-built Worker. */
+  /** Lane-owned artifacts (native app binaries) beyond the task-built Worker. */
   build?: {
     fingerprint: string | null;
     matchesSource: boolean;

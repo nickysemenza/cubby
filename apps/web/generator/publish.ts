@@ -29,7 +29,7 @@ const snapshot = z
   .nonempty();
 
 async function readSnapshot() {
-  // Another Nx process can replace the private file while we open it.
+  // A concurrent task run can replace the private file while we open it.
   // Retry only absent or incomplete JSON. Invalid artifacts fail before pruning.
   for (let attempt = 0; ; attempt++) {
     try {

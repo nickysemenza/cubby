@@ -174,7 +174,6 @@ beside the code they exercise. See [how the layers fit together](docs/adr/0019-d
 | [apps/web](apps/web)                             | Web UI, operation HTTP API, CalDAV and MCP server          |
 | [apps/apple](apps/apple)                         | iOS and macOS apps, CubbyKit and the native CLI            |
 | [apps/chrome](apps/chrome)                       | Capture extension sources and the Chrome and Safari builds |
-| [apps/nx-cache](apps/nx-cache)                   | Worker that serves the CI cache and test reports           |
 | [packages/schemas](packages/schemas)             | Wire schemas, cross-client values and shared test vectors  |
 | [packages/design-tokens](packages/design-tokens) | Colors, spacing and other design values                    |
 | [crates](crates)                                 | Rust libraries, Swift bindings and WASM entry points       |
@@ -264,7 +263,7 @@ pnpm --dir apps/web exec vp test run --project scripts --lastFailed
 Use `--changed` for quick feedback. Run the relevant projects in full after changes
 to generated files or WASM. Use `pnpm test:postgres` for database-backed tests.
 To inspect tasks, run `pnpm exec vp run --json`. Put runner flags before the task
-name, as in `pnpm exec vp run --dry-run --json build`.
+name, as in `pnpm exec vp run --dry-run --json build-cf`.
 
 After switching worktrees, `pnpm exec vp hooks status` should show an installed
 dispatcher at `.vite-hooks/_`. Run `pnpm install --frozen-lockfile` in each fresh

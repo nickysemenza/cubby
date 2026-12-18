@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ROOT, command, rustFingerprint } from "./rust-fingerprint.ts";
 
 // Both wasm-pack and Cargo's fingerprint read these inputs.
-const wasmBuilds: readonly {
+const WASM_BUILDS: readonly {
   crate: string;
   output: string;
   directory?: string;
@@ -30,13 +30,18 @@ const wasmBuilds: readonly {
   },
 ];
 
-export function prepareWasm(mode: string, artifact: string) {
-  const builds = wasmBuilds.filter(({ output }) =>
+/** `wasm` is every module the web app loads; the others name one output. */
+const selectBuilds = (artifact: string) => {
+  const builds = WASM_BUILDS.filter(({ output }) =>
     artifact === "wasm" ? output !== "capture-web" : output === artifact,
   );
   if (builds.length === 0)
     throw new Error(`Unknown WASM artifact: ${artifact}`);
-  // Fingerprinting and building use these same settings.
+  return builds;
+};
+
+// Fingerprinting and building use these same settings.
+function applyBuildSettings() {
   process.env.CARGO_TARGET_DIR ??= join(homedir(), ".cache/cubby/cargo-target");
   if (!process.env.CI) {
     process.env.CARGO_BUILD_JOBS ??= "3";
@@ -48,68 +53,95 @@ export function prepareWasm(mode: string, artifact: string) {
     CARGO_PROFILE_RELEASE_PANIC: "abort",
     CARGO_PROFILE_RELEASE_INCREMENTAL: "false",
   });
-  if (mode === "--fingerprint") {
-    const tools = [command("wasm-pack", ["--version"])];
-    try {
-      tools.push(command("wasm-opt", ["--version"]));
-    } catch {
-      tools.push("wasm-pack-managed optimizer");
-    }
-    const member = builds.length === 1 ? builds[0] : undefined;
-    const manifest = member
-      ? join(ROOT, "crates", member.directory ?? member.crate, "Cargo.toml")
-      : join(ROOT, "Cargo.toml");
-    console.log(
-      rustFingerprint(
-        manifest,
-        builds.map(({ crate }) => crate),
-        [...tools, artifact],
-        builds.flatMap(({ crate, feature }) =>
-          feature ? [`${crate}/${feature}`] : [],
-        ),
-        ["CARGO_TARGET_DIR"],
-        true,
-      ),
-    );
-  } else if (mode === "--build") {
-    for (const {
-      crate,
-      directory = crate,
-      output,
-      feature,
-      target,
-    } of builds) {
-      // `--log-level warn` drops wasm-pack's info banner, which names the
-      // absolute output directory. Nx replays a cached task's log in every
-      // checkout, so that path would point at whichever worktree built it.
-      // Warnings, errors and cargo's own output still print, and a failure
-      // still throws.
-      execFileSync(
-        "wasm-pack",
-        [
-          "--log-level",
-          "warn",
-          "build",
-          "--no-pack",
-          "--out-dir",
-          join(ROOT, "packages/wasm", output),
-          join(ROOT, "crates", directory),
-          ...(target ? ["--target", target] : []),
-          ...(feature ? ["--", "--features", feature] : []),
-        ],
-        { cwd: ROOT, stdio: "inherit" },
-      );
-      // A zero-byte cookbook module was restored as a successful Nx hit.
-      // Reject invalid wasm-pack output before Nx can cache it.
-      const binary = join(
-        ROOT,
-        "packages/wasm",
-        output,
-        `${crate.replaceAll("-", "_")}_bg.wasm`,
-      );
-      if (!WebAssembly.validate(readFileSync(binary)))
-        throw new Error(`Invalid WASM module: ${binary}`);
-      console.log(`wasm: built packages/wasm/${output}`);
-    }
+}
+
+/** Everything a build reads outside the checkout; tools/ensure.ts keys each cached build with it. */
+export function wasmFingerprint(artifact: string): string {
+  const builds = selectBuilds(artifact);
+  applyBuildSettings();
+  const tools = [command("wasm-pack", ["--version"])];
+  try {
+    tools.push(command("wasm-opt", ["--version"]));
+  } catch {
+    tools.push("wasm-pack-managed optimizer");
   }
+  const member = builds.length === 1 ? builds[0] : undefined;
+  const manifest = member
+    ? join(ROOT, "crates", member.directory ?? member.crate, "Cargo.toml")
+    : join(ROOT, "Cargo.toml");
+  return rustFingerprint(
+    manifest,
+    builds.map(({ crate }) => crate),
+    [...tools, artifact],
+    builds.flatMap(({ crate, feature }) =>
+      feature ? [`${crate}/${feature}`] : [],
+    ),
+    ["CARGO_TARGET_DIR"],
+    true,
+  );
+}
+
+const moduleFile = ({ crate, output }: (typeof WASM_BUILDS)[number]) =>
+  join(ROOT, "packages/wasm", output, `${crate.replaceAll("-", "_")}_bg.wasm`);
+
+const isValidModule = (path: string) => {
+  try {
+    return WebAssembly.validate(readFileSync(path));
+  } catch {
+    return false;
+  }
+};
+
+function buildWasm(builds: readonly (typeof WASM_BUILDS)[number][]) {
+  applyBuildSettings();
+  for (const build of builds) {
+    const { crate, directory = crate, output, feature, target } = build;
+    // `--log-level warn` drops wasm-pack's info banner, which names the
+    // absolute output directory. A cache hit replays the log in every
+    // checkout, so that path would point at whichever worktree built it.
+    // Warnings, errors and cargo's own output still print, and a failure
+    // still throws.
+    execFileSync(
+      "wasm-pack",
+      [
+        "--log-level",
+        "warn",
+        "build",
+        "--no-pack",
+        "--out-dir",
+        join(ROOT, "packages/wasm", output),
+        join(ROOT, "crates", directory),
+        ...(target ? ["--target", target] : []),
+        ...(feature ? ["--", "--features", feature] : []),
+      ],
+      { cwd: ROOT, stdio: "inherit" },
+    );
+    // A zero-byte cookbook module was once restored as a successful cache
+    // hit. Reject invalid wasm-pack output before the task can be cached.
+    if (!isValidModule(moduleFile(build)))
+      throw new Error(`Invalid WASM module: ${moduleFile(build)}`);
+    console.log(`wasm: built packages/wasm/${output}`);
+  }
+}
+
+/**
+ * Every module, including the extension's, must be a valid WebAssembly
+ * binary after the graph runs. A cache restore or local edit that left one
+ * missing or invalid is rebuilt in place.
+ */
+function validateWasm() {
+  const broken = WASM_BUILDS.filter(
+    (build) => !isValidModule(moduleFile(build)),
+  );
+  for (const { output } of broken)
+    console.warn(
+      `wasm: packages/wasm/${output} is missing or invalid; rebuilding`,
+    );
+  buildWasm(broken);
+}
+
+export function prepareWasm(mode: string, artifact: string) {
+  if (mode === "--fingerprint") console.log(wasmFingerprint(artifact));
+  else if (mode === "--build") buildWasm(selectBuilds(artifact));
+  else if (mode === "--validate") validateWasm();
 }

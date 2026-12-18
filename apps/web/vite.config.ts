@@ -228,7 +228,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       // Sentry bundle-size tree-shaking only. Debug ID injection, source-path
       // rewriting, client map archiving, and post-deploy uploads run in
       // tooling/workerd/build-cf.ts and tooling/workerd/upload-sentry-sourcemaps.ts so PR CI's
-      // Nx-cached build output deploys directly without rebuilding on main.
+      // task-cached build output deploys directly without rebuilding on main.
       ...(command === "build" && !previewBuild
         ? [
             sentryTanstackStart({

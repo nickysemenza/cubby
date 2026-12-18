@@ -63,10 +63,12 @@ const uniffiBindgenFingerprint = () =>
     ["CARGO_TARGET_DIR"],
   );
 
-export function prepareAppleFfi(
-  mode: string | undefined,
-  runTarget: () => void,
-) {
+/**
+ * With no mode, builds only when the framework's marker names another
+ * fingerprint. The native output stays out of the task cache: restoring it
+ * would touch the shim and framework Xcode compiles against.
+ */
+export function prepareAppleFfi(mode: string | undefined) {
   if (mode === "--bindgen-fingerprint") {
     console.log(uniffiBindgenFingerprint());
     return;
@@ -79,21 +81,22 @@ export function prepareAppleFfi(
     "apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/.fingerprint",
   );
   if (mode === "--fingerprint") console.log(key);
-  else if (mode === "--build") {
-    execFileSync(
-      join(ROOT, "apps/apple/tooling/build-rust.sh"),
-      ["--profile", profile, "--targets", targets],
-      { cwd: ROOT, stdio: "inherit" },
-    );
-    writeFileSync(marker, `${key}\n`);
-  } else if (
+  else if (
+    mode === undefined &&
     existsSync(
       join(ROOT, "apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift"),
     ) &&
     existsSync(marker) &&
     readFileSync(marker, "utf8").trim() === key
   ) {
-    // Avoid touching shim mtimes and triggering native recompilation on replay.
+    // Avoid touching shim mtimes and triggering native recompilation.
     console.log("apple-ffi: CubbyFFI.xcframework is current");
-  } else runTarget();
+  } else {
+    execFileSync(
+      join(ROOT, "apps/apple/tooling/build-rust.sh"),
+      ["--profile", profile, "--targets", targets],
+      { cwd: ROOT, stdio: "inherit" },
+    );
+    writeFileSync(marker, `${key}\n`);
+  }
 }

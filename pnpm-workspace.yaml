@@ -24,7 +24,6 @@ allowBuilds:
   esbuild: true
   ffmpeg-static@5.3.0: true
   msw: false
-  nx: false
   prisma: false
   protobufjs: false
   workerd: false
@@ -38,7 +37,7 @@ overrides:
   "@cloudflare/vite-plugin": 2.0.1
   # GHSA-6qxp-vccf-f47h: bind MCP OAuth credentials to their issuer.
   "@modelcontextprotocol/sdk": ^1.32.1
-  # Patched recursive brace parsing used by Nx and transitive minimatch.
+  # Patched recursive brace parsing used by transitive minimatch.
   # Covers GHSA-qhr7-859c-m2p7, GHSA-6j4f-fj2g-mc7p, GHSA-q2hr-2g5m-vwhr.
   brace-expansion: ^5.0.12
   esbuild: ^0.28.2

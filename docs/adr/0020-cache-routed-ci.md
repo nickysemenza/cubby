@@ -4,6 +4,8 @@ Status: Accepted. Supersedes [ADR 0014](0014-path-routed-ci-lanes.md); amends
 [ADR 0009](0009-content-hash-merge-gate.md), whose content-hashed Nx cache
 still decides whether a started lane reruns.
 
+[ADR 0037](0037-vite-task.md) replaces Nx and changes cache access.
+
 ## Context
 
 ADR 0014 generated a 217-line path filter from every lane's Nx inputs

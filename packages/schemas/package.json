@@ -339,19 +339,5 @@
   "devDependencies": {
     "@types/pluralize": "^0.0.33",
     "vite-plus": "catalog:"
-  },
-  "nx": {
-    "targets": {
-      "typecheck": {
-        "dependsOn": [
-          {
-            "projects": [
-              "cubby-checks"
-            ],
-            "target": "generate"
-          }
-        ]
-      }
-    }
   }
 }

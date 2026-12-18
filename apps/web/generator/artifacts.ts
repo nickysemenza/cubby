@@ -345,7 +345,8 @@ export const removeExtraArtifacts = (
     "apps/apple/Generated/**/*.swift",
   ]);
 
-export const CONTRACT_SNAPSHOT = ".nx/cubby/contracts.json";
+/** Cached snapshot published by the contracts task in the root vite.config.ts. */
+export const CONTRACT_SNAPSHOT = ".cubby-tasks/contracts.json";
 
 export const writeArtifacts = async (
   root: string,

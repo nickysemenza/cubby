@@ -25,8 +25,8 @@ permissions:
   actions: read
 
 env:
-  NX_CACHE_URL: https://cubby-nx-cache.nicky.workers.dev
-  NX_CACHE_TOKEN: ${{ secrets.NX_CACHE_TOKEN }}
+  VP_REMOTE_CACHE_URL: https://cubby-vp-cache.nicky.workers.dev/projects/cubby
+  VP_REMOTE_CACHE: read
 
 jobs:
   # Decides whether to publish and, when publishing, generates the gitignored

@@ -12,7 +12,7 @@ Read [features/README.md](features/README.md) and follow the matching journey.
 Start with synthetic component tests. Neither needs a server.
 
 - Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits: it reruns affected tests on save, and `r` reruns them all. Never relaunch per edit; a fresh run pays Chromium and Vite startup again. Press `q` when the component is done.
-- Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm exec nx run @cubby/web:vitest-ci` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
+- Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm verify:local` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
 - SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.

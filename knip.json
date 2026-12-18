@@ -103,16 +103,6 @@
       "vite": { "config": [] },
       "playwright": { "config": "playwright.config.ts" }
     },
-    "apps/nx-cache": {
-      // Native config names the Worker entry as a string; static HTML loads
-      // the dashboard.
-      "entry": [
-        "src/index.ts!",
-        "public/dashboard.js!",
-        "cloudflare.config.ts!"
-      ],
-      "project": ["{src,public}/**/*.{ts,js}!", "tests/**/*.mjs", "*.ts"]
-    },
     "packages/schemas": {
       // Private package: an export no workspace imports is dead, not public API.
       "includeEntryExports": true,

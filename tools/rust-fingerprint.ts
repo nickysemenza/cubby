@@ -1,7 +1,8 @@
-// Content fingerprint for a Rust build whose inputs live outside Nx's
-// workspace: Cargo resolution, every local path dependency (including the
-// `[patch]` checkouts in ~/.cargo/config.toml), Cargo configuration, the
-// compiler, and the build-affecting environment. Used by ensure.ts for both artifacts.
+// Content fingerprint for a Rust build whose inputs Vite Task cannot hash:
+// Cargo resolution, every local path dependency (including the `[patch]`
+// checkouts in ~/.cargo/config.toml), Cargo configuration, the compiler, and
+// the build-affecting environment. tools/ensure.ts writes it into the key
+// files cached Rust tasks read; apple-ffi.ts keys its marker with it.
 // A metadata failure must fail closed; restoring an old artifact would hide an
 // incompatible local parser checkout.
 import { execFileSync } from "node:child_process";
@@ -71,7 +72,7 @@ type CargoMetadata = {
 
 // Cargo metadata omits profiles and inherited lints in a virtual workspace.
 // Include shared package settings too: member manifests only name inheritance.
-// These settings participate in the marker fast path as well as Nx's key.
+// These settings participate in the marker fast path as well as the task keys.
 const workspaceBuildSettings = (manifest: string): string =>
   [
     ...manifest.matchAll(
@@ -92,9 +93,9 @@ const workspaceBuildSettings = (manifest: string): string =>
 const parseCargoMetadata = (input: string): CargoMetadata =>
   JSON.parse(input) as CargoMetadata;
 
-// Nx hashes a runtime input's stderr with its stdout, so progress output
-// (Cargo's crate downloads, rustup's toolchain sync) must stay captured: it
-// varies between cold and warm runners. A failure throws with it attached.
+// Progress output (Cargo's crate downloads, rustup's toolchain sync) stays
+// captured: it varies between cold and warm runners and must never reach a
+// key. A failure throws with it attached.
 export const command = (program: string, args: string[]) =>
   execFileSync(program, args, {
     cwd: ROOT,
