@@ -28,6 +28,26 @@ const toolInputs = photoInventoryToolInputs;
 type ToolInputs = typeof toolInputs;
 type ToolName = keyof ToolInputs;
 
+export function mailClaimProgress(operationId: string, output: unknown) {
+  const claimed = z
+    .object({
+      kind: z.literal("email"),
+      email: z.object({ subject: z.string().nullable().optional() }),
+    })
+    .safeParse(output);
+  const subject = claimed.success
+    ? claimed.data.email.subject?.trim().slice(0, 500)
+    : undefined;
+  return {
+    eventId: `${operationId}:progress`,
+    phase: claimed.success ? "investigating" : "reconciling",
+    ...(subject ? { currentItem: subject } : {}),
+    detail: claimed.success
+      ? "Processing admitted Email evidence"
+      : "Checking Email import outcomes",
+  } as const;
+}
+
 const claimStopped = (output: JsonValue) =>
   z.object({ kind: z.literal("stopped") }).safeParse(output).success;
 
@@ -256,25 +276,11 @@ export function runAgentTools(
           services().claimNextWork({ operationId }),
         );
         if (purpose === "mail_import" && !claimStopped(output)) {
-          const claimed = z
-            .object({
-              kind: z.literal("email"),
-              email: z.object({ subject: z.string().nullable().optional() }),
-            })
-            .safeParse(output);
-          const subject = claimed.success
-            ? claimed.data.email.subject?.trim().slice(0, 500)
-            : undefined;
           try {
             await step(api, context, "claim-progress", async () =>
               services().updateAgentProgress({
                 ...(await progressStamp(api, context)),
-                eventId: `${operationId}:progress`,
-                phase: claimed.success ? "investigating" : "reconciling",
-                ...(subject ? { currentItem: subject } : {}),
-                detail: claimed.success
-                  ? "Processing admitted Email evidence"
-                  : "Checking Email import outcomes",
+                ...mailClaimProgress(operationId, output),
               }),
             );
           } catch (error) {

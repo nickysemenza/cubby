@@ -102,11 +102,13 @@ import type {
 import {
   coordinatorEscalation,
   coordinatorModelsFor,
+  emailWorkItemKey,
   type CoordinatorEscalation,
   type EscalationRequest,
 } from "./escalation";
 import { importExtractedOrderTool } from "./import-order-tool";
 import { workflowForRun } from "./import-run-workflows";
+import { initialMailEvidence, withInitialMail } from "./initial-mail";
 import {
   CURRENT_MAIL_SOURCE_KEY,
   isMailExtractionCall,
@@ -119,7 +121,11 @@ import { readCodeExtension } from "./read-code";
 import { RunSettlement, SETTLEMENT_POLL_MS } from "./run-settlement";
 import { renderSignal } from "./signals";
 import { CLAIM_IMPORT_WORK_TOOL } from "./tool-protocol";
-import { continueMailImportOnYield, runAgentTools } from "./tools";
+import {
+  continueMailImportOnYield,
+  mailClaimProgress,
+  runAgentTools,
+} from "./tools";
 import {
   coordinatorWebResearch,
   WEB_RESEARCH_PROMPT,
@@ -229,6 +235,8 @@ const STATE_KEYS = {
   publicProductResearch: "public_product_research",
   includedOnly: "included_only",
   latestSubmission: "latest_submission",
+  firstMailSubmission: "first_mail_submission",
+  initialMail: "initial_mail",
   receivedEvents: "received_events",
   progressSequence: "progress_sequence",
   /** The submission whose last model turn found no paid funding, if any. */
@@ -961,6 +969,7 @@ export class PurchaseImportRunAgent
                       } catch {
                         // SILENT: an unreadable claim grants no source budget.
                       }
+                      this.writeState(STATE_KEYS.initialMail, "");
                       attempts.observeClaim(value);
                       if (
                         !result.isError &&
@@ -1050,6 +1059,44 @@ export class PurchaseImportRunAgent
                 `request-generation:${api.taskId}`,
                 z.object({ generation: z.string() }).parse(memo).generation,
               );
+              const initial =
+                attempts &&
+                input?.requestId &&
+                api.conversationId === ROOT_CONVERSATION_ID &&
+                input.requestId ===
+                  this.readState(STATE_KEYS.firstMailSubmission)
+                  ? await initialMailEvidence({
+                      messages: request.messages,
+                      generation: this.requestGeneration,
+                      requestId: input.requestId,
+                      services: this.services(),
+                      current: () =>
+                        input.requestId ===
+                        this.readState(STATE_KEYS.latestSubmission),
+                      saved: this.readState(STATE_KEYS.initialMail),
+                      save: (value) =>
+                        this.writeState(STATE_KEYS.initialMail, value),
+                      progress: async (operationId, work) => {
+                        try {
+                          await this.services().updateAgentProgress({
+                            ...this.allocateProgressStamp(generation),
+                            ...mailClaimProgress(operationId, work),
+                          });
+                        } catch (error) {
+                          this.report(error);
+                        }
+                      },
+                      observe: (work) => {
+                        attempts.observeClaim(work);
+                        const source = attempts.source();
+                        if (!source) return false;
+                        const key = emailWorkItemKey(source);
+                        escalation.observeEmail(key);
+                        webResearch.observeEmail(key);
+                        return true;
+                      },
+                    })
+                  : undefined;
               let settlementRefusal: string | undefined;
               let attemptLimitSettled = false;
               const exhausted = this.readState("mail-attempt-limit-pending");
@@ -1101,7 +1148,9 @@ export class PurchaseImportRunAgent
               );
               const messages =
                 manifest.workItemContext === "current"
-                  ? currentWorkItemMessages(requestMessages)
+                  ? currentWorkItemMessages(
+                      withInitialMail(requestMessages, initial),
+                    )
                   : currentPhotoWorkItemMessages(requestMessages);
               this.attachmentImages.retain(messages);
               const settlementNotices: string[] = [];
@@ -1369,6 +1418,11 @@ export class PurchaseImportRunAgent
         if (scope.publicProductResearch)
           this.writeState(STATE_KEYS.publicProductResearch, "1");
       }
+      if (
+        identity.purpose === "mail_import" &&
+        input.signal.type === "purchase-import.start_or_resume"
+      )
+        this.writeState(STATE_KEYS.firstMailSubmission, input.operationId);
       this.writeState(STATE_KEYS.identity, JSON.stringify(identity));
     }
     await this.ensureRunReady(identity);
@@ -1384,6 +1438,11 @@ export class PurchaseImportRunAgent
         `submission-generation:${input.operationId}`,
         input.generation,
       );
+      if (
+        identity.purpose === "mail_import" &&
+        input.operationId !== this.readState(STATE_KEYS.firstMailSubmission)
+      )
+        this.writeState(STATE_KEYS.initialMail, "");
       this.writeState(STATE_KEYS.latestSubmission, input.operationId);
     }
     const rendered = renderSignal(signal);

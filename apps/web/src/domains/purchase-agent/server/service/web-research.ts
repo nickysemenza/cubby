@@ -124,16 +124,20 @@ export function coordinatorWebResearch(input: {
     return refusal(answer);
   }
 
+  function observeEmail(key: string) {
+    if (item() !== key) store.write(KEYS.item, key);
+  }
+
   return {
     research,
+    observeEmail,
     /** A claim changes the Email the budget is counted against. */
     afterTool(
       call: { id: string; name: string },
       result: ToolExecutionResult,
     ): undefined {
       if (call.name !== CLAIM_IMPORT_WORK_TOOL) return undefined;
-      const key = claimedWorkItem(call, result);
-      if (item() !== key) store.write(KEYS.item, key);
+      observeEmail(claimedWorkItem(call, result));
       return undefined;
     },
   };

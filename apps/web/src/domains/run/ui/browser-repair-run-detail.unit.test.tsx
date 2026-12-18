@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { vi, it, expect } from "vite-plus/test";
+import { afterAll, vi, it, expect } from "vite-plus/test";
 
 import { BrowserRepairRunView } from "./browser-repair-run-detail";
+
+// The timing suite can load this view before the reference mock in a shared worker.
+vi.hoisted(() => vi.resetModules());
+afterAll(() => vi.resetModules());
 
 vi.mock("~/domains/browser-companion/ui/chrome-bridge", () => ({
   useChromeBridgeStatus: () => ({ status: null }),
@@ -47,7 +51,11 @@ it("distinguishes uncommitted suggestions from a clean investigation", () => {
 });
 
 vi.mock("~/entity/components/entity-ref-link", () => ({
-  EntityRefLink: ({ entity }: { entity: string }) => <span>{entity}</span>,
+  EntityRefLink: ({ entity, id }: { entity: string; id: string }) => (
+    <span>
+      {entity} {id}
+    </span>
+  ),
 }));
 it("shows the source and whole parcel before member approval", () => {
   render(
@@ -69,6 +77,11 @@ it("shows the source and whole parcel before member approval", () => {
                   kind: "attach_parcel_line",
                   label: "Two blue cups",
                   id: "cups",
+                  rationale: "Packing slip confirms the parcel contents",
+                  purchaseShortcode: "PUR-TEST2",
+                  shipmentShortcode: "SHIP-TEST2",
+                  expenseShortcode: "EXP-TEST2",
+                  productShortcode: "PRD-TEST2",
                   trackingNumber: "TESTTRACKA",
                   sourceUrl: "https://store.example/orders/test",
                   evidenceQuote: "TESTTRACKA contains two blue cups",
@@ -86,6 +99,11 @@ it("shows the source and whole parcel before member approval", () => {
     screen.getByText(/store.example.*TESTTRACKA contains two blue cups/),
   ).toBeTruthy();
   expect(screen.getByText("Attach 2 · TESTTRACKA")).toBeTruthy();
-  for (const entity of ["product", "expense", "shipment"])
+  for (const entity of [
+    "purchase PUR-TEST2",
+    "product PRD-TEST2",
+    "expense EXP-TEST2",
+    "shipment SHIP-TEST2",
+  ])
     expect(screen.getByText(entity)).toBeTruthy();
 });
