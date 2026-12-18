@@ -88,22 +88,22 @@ export function ExploreWatchlist({
   const activePanel = panels.find((p) => p.id === activePanelId) ?? panels[0]!;
 
   // Resolve primary swatch & summary figure per metric from active query data.
-  const summaryByMetric = new Map<
-    PlotMetricId,
+  const summaryByRequest = new Map<
+    string,
     { swatch: string; total: number | null; compareTotal: number | null }
   >();
   for (const s of activePanelData?.series ?? []) {
     if (s.role === "rollup") {
       if (s.path?.length) continue;
-      summaryByMetric.set(s.metric, {
+      summaryByRequest.set(s.requestId, {
         swatch: resolvePlotSeriesStyle(s, tokens).color,
         total: s.total,
         compareTotal: s.compareTotal,
       });
       continue;
     }
-    if (!summaryByMetric.has(s.metric)) {
-      summaryByMetric.set(s.metric, {
+    if (!summaryByRequest.has(s.requestId)) {
+      summaryByRequest.set(s.requestId, {
         swatch: resolvePlotSeriesStyle(s, tokens).color,
         total: s.total,
         compareTotal: s.compareTotal,
@@ -128,7 +128,7 @@ export function ExploreWatchlist({
           {activePanel.series.map((req, idx) => {
             const desc = metricById.get(req.metric);
             const MetricIcon = PLOT_METRIC_ICONS[req.metric];
-            const summary = summaryByMetric.get(req.metric);
+            const summary = summaryByRequest.get(req.seriesKey ?? "s" + idx);
             const swatch =
               summary?.swatch ??
               tokens.palette[idx % tokens.palette.length] ??

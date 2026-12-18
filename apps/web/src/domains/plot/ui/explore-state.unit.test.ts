@@ -333,7 +333,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
         {
           id: "carrier:vnd_alpha",
           filterKey: "carrier" as const,
-          value: "vnd_alpha",
+          value: testShortcode("vendor", "alpha"),
           label: "Carrier: Parcel Alpha",
         },
       ],
@@ -888,7 +888,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       (_, idx) => ({
         id: `vendor:VEN-${1000 + idx}`,
         filterKey: "vendor" as const,
-        value: `VEN-${1000 + idx}`,
+        value: testShortcode("vendor", "synthetic" + idx),
         label: `Vendor Synthetic Merchant Number ${idx + 1}`,
       }),
     );
@@ -1526,5 +1526,104 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(reparsed.panels[0]!.layout).toBe("auto");
     expect(reparsed.panels[0]!.presetId).toBe(ytdPreset.id);
     expect(reparsed.report).toEqual(overriddenState.report);
+  });
+});
+
+describe("scope after unrelated desk edits", () => {
+  it("resolves mixed legacy keys by original position and rejects ambiguous operands", () => {
+    const parse = (key: string) =>
+      parseExploreSearch(
+        {
+          series: JSON.stringify([
+            { metric: "expense.spending_gross", seriesKey: key },
+            { metric: "expense.spending_net" },
+            { metric: "expense.spending_credits" },
+          ]),
+          formula: JSON.stringify({
+            v: 1,
+            formulas: [
+              {
+                id: "linked",
+                label: "Linked",
+                expression: { nodes: [{ op: "ref", requestId: "s1" }] },
+              },
+            ],
+          }),
+        },
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+    const good = parse("gross").panels[0]!;
+    expect(good.series.map((s) => s.seriesKey)).toEqual(["gross", "s1", "s2"]);
+    expect(good.formulas?.[0]?.id).toBe("linked");
+    const collided = parse("s1");
+    expect(collided.repairs.map((r) => r.code)).toContain(
+      "ambiguous_series_key",
+    );
+    expect(collided.panels[0]?.series.some((s) => s.seriesKey === "s1")).toBe(
+      false,
+    );
+  });
+  it.each([
+    {
+      series: JSON.stringify([
+        { metric: "shipment.count", filters: { carrier: "invalid" } },
+      ]),
+    },
+    {
+      series: JSON.stringify([
+        {
+          metric: "ai.calls_count",
+          filters: { carrier: testShortcode("vendor", "valid") },
+        },
+      ]),
+    },
+    { filters: "{bad" },
+    {
+      filters: JSON.stringify([
+        { id: "f", k: "unsupported", v: "foo", l: "Filter" },
+      ]),
+    },
+  ])("does not repopulate blocked data on view changes", (search) => {
+    const original = parseExploreSearch(search, PLOT_PRESETS, PLOT_METRICS);
+    expect(original.panels[0]?.series).toEqual([]);
+    const url = buildExploreLink({ ...original, view: "pivot" });
+    expect(
+      parseExploreQueryString(url.queryString, PLOT_PRESETS, PLOT_METRICS)
+        .panels[0]?.series,
+    ).toEqual([]);
+  });
+  it("retains ledger controls and breakdown display through focus, pair and pivot navigation", () => {
+    const ledger = {
+      sort: { column: "total" as const, direction: "desc" as const },
+      search: "synthetic",
+      flipped: true,
+      heat: true,
+      page: 2,
+      selectedKey: "c",
+      expandedKeys: ["*", "a"],
+    };
+    const original = parseExploreSearch(
+      { view: "pivot", ledger, breakdown: "percent" },
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    for (const deskLayout of ["focus", "pair"] as const) {
+      const changed = {
+        ...original,
+        deskLayout,
+        panels: resizeDeskPanels(original.panels, deskLayout, PLOT_PRESETS),
+        view: "rows" as const,
+      };
+      const reparsed = parseExploreQueryString(
+        buildExploreLink(changed).queryString,
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(reparsed.panels[0]).toMatchObject({
+        ledger,
+        breakdown: "percent",
+      });
+    }
   });
 });

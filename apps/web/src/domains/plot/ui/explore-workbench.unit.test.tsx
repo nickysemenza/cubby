@@ -4,6 +4,7 @@ import {
   type PlotQueryInput,
   type PlotQueryOutput,
 } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -93,7 +94,9 @@ function buildSyntheticQueryOutput(input: PlotQueryInput): PlotQueryOutput {
           ? ["shipment", "shipments"]
           : ["expense", "expenses"],
         semanticTone: null,
-        breakdownKey: isShipment ? "VEN-2345" : "CAT-2345",
+        breakdownKey: isShipment
+          ? testShortcode("vendor", "parcel")
+          : testShortcode("spendingCategory", "category"),
         breakdownLabel: isShipment ? "Parcel Alpha" : "Category Alpha",
         emoji: null,
         values: carrierFilter ? [2, 3] : [5, 7],

@@ -45,6 +45,10 @@ export const plotRelationshipStateSchema = z.object({
  * can repair the URL cleanly.
  */
 export const exploreSearchSchema = z.object({
+  breakdown: z
+    .enum(["amount", "percent", "trends"])
+    .optional()
+    .catch(undefined),
   ledger: z
     .object({
       sort: z

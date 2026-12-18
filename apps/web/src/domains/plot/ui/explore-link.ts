@@ -3,6 +3,7 @@ import {
   PLOT_FORMULA_STARTER_BY_ID,
   PLOT_FORMULA_URL_MAX_LENGTH,
   PLOT_PRESETS,
+  PLOT_METRIC_BY_ID,
   decodeStarterUrlState,
   encodeStarterUrlState,
   plotCompareModeSchema,
@@ -86,6 +87,8 @@ export interface ExplorePanelState {
   scaleMode?: PlotScaleMode;
   gapMode?: PlotGapMode;
   relationship?: PlotRelationshipState;
+  ledger?: ExploreSearch["ledger"];
+  breakdown?: ExploreSearch["breakdown"];
 }
 
 interface ExploreDateSpanFilter {
@@ -401,31 +404,14 @@ export function assignStableSeriesKeys(
   });
 }
 
+// Historical links resolve implicit keys by original position, even among named inputs.
 function assignRawSeriesKeys(rawList: readonly unknown[]): string[] {
-  const reserved = new Set<string>();
-  for (const item of rawList) {
-    if (item && typeof item === "object" && "seriesKey" in item) {
-      const key = normalizeExplicitSeriesKey(
-        (item as Record<string, unknown>).seriesKey,
-      );
-      if (key) reserved.add(key);
-    }
-  }
-  const emitted = new Set<string>();
-  return rawList.map((item) => {
+  return rawList.map((item, index) => {
     const explicit =
       item && typeof item === "object" && "seriesKey" in item
-        ? normalizeExplicitSeriesKey(
-            (item as Record<string, unknown>).seriesKey,
-          )
+        ? normalizeExplicitSeriesKey(item.seriesKey)
         : undefined;
-    const key =
-      explicit && !emitted.has(explicit)
-        ? explicit
-        : allocateNextFallbackKey(reserved);
-    emitted.add(key);
-    reserved.add(key);
-    return key;
+    return explicit ?? "s" + index;
   });
 }
 
@@ -571,7 +557,7 @@ const serializedPanelSchema = z.object({
   title: z.string().max(120).optional(),
   presetId: z.string().max(80).optional(),
   starterId: z.string().max(64).optional(),
-  series: z.array(z.unknown()).min(1).max(MAX_SERIES).optional(),
+  series: z.array(z.unknown()).max(MAX_SERIES).optional(),
   formulas: z.array(z.unknown()).max(PLOT_FORMULA_MAX_FORMULAS).optional(),
   granularity: plotGranularitySchema.optional(),
   compare: plotCompareModeSchema.optional(),
@@ -580,6 +566,8 @@ const serializedPanelSchema = z.object({
   scaleMode: plotScaleModeSchema.optional(),
   gapMode: plotGapModeSchema.optional(),
   relationship: z.unknown().optional(),
+  ledger: exploreSearchSchema.shape.ledger,
+  breakdown: exploreSearchSchema.shape.breakdown,
 });
 
 /** Compact JSON schema for serialized report filters in `?filters=`. */
@@ -634,6 +622,14 @@ function validateRawSeriesFilters(
   if (definedKeys.length === 0) {
     return { ok: true, filters: undefined };
   }
+  const descriptor = PLOT_METRIC_BY_ID.get(metric);
+  if (
+    descriptor &&
+    definedKeys.some(
+      (key) => !descriptor.supportedFilters.includes(key as ExploreFilterKey),
+    )
+  )
+    return { ok: false };
   const check = plotSeriesRequestSchema.safeParse({
     metric,
     filters: rawRecord,
@@ -666,10 +662,24 @@ function repairSeriesList(
   // Assign stable fallback keys BEFORE any item is dropped or repaired so
   // surviving series never shift indices and formulas never silently retarget.
   const assignedKeys = assignRawSeriesKeys(slice);
+  const duplicates = new Set(
+    assignedKeys.filter((key, index) => assignedKeys.indexOf(key) !== index),
+  );
+  if (duplicates.size)
+    repairs.push({
+      code: "ambiguous_series_key",
+      message:
+        "Duplicate measure keys. Choose a starter or repair the link before using these formulas.",
+    });
 
   for (let idx = 0; idx < slice.length; idx++) {
     const item = slice[idx];
     const assignedKey = assignedKeys[idx]!;
+    if (duplicates.has(assignedKey)) {
+      droppedRequestIds.add(assignedKey);
+      droppedInvalidFilterCount++;
+      continue;
+    }
     const rawObj =
       item && typeof item === "object" && !Array.isArray(item)
         ? (item as Record<string, unknown>)
@@ -1115,7 +1125,7 @@ function parsePanelsParam(
       const series =
         repairedSeries.length > 0
           ? repairedSeries
-          : droppedInvalidFilterCount > 0
+          : droppedInvalidFilterCount > 0 || rawPanel.series?.length === 0
             ? []
             : assignStableSeriesKeys(
                 fallbackPreset?.series.map(cloneSeriesRequest) ??
@@ -1163,6 +1173,8 @@ function parsePanelsParam(
 
       return {
         id: panelId,
+        ledger: rawPanel.ledger,
+        breakdown: rawPanel.breakdown,
         ...(rawPanel.title ? { title: rawPanel.title } : {}),
         ...(matchedPreset ? { presetId: matchedPreset.id } : {}),
         ...(matchedStarter ? { starterId: matchedStarter.id } : {}),
@@ -1231,6 +1243,17 @@ function parseLegacySeriesParam(
   }
 }
 
+function validFilterValue(key: string, value: string) {
+  const result = plotSeriesRequestSchema.safeParse({
+    metric: "shipment.count",
+    filters: { [key]: value },
+  });
+  return (
+    result.success &&
+    !!result.data.filters &&
+    Object.hasOwn(result.data.filters, key)
+  );
+}
 function parseFiltersParam(
   rawFilters: string | undefined,
   repairs: ExploreRepairNotice[],
@@ -1250,7 +1273,9 @@ function parseFiltersParam(
     for (const item of parsed.data) {
       if (
         item.d &&
-        (!isValidPlainDate(item.d.from) || !isValidPlainDate(item.d.to))
+        (!isValidPlainDate(item.d.from) ||
+          !isValidPlainDate(item.d.to) ||
+          item.d.from > item.d.to)
       ) {
         repairs.push({
           code: "invalid_filter_date",
@@ -1258,7 +1283,17 @@ function parseFiltersParam(
         });
         continue;
       }
-      if (!item.k && !item.d) continue;
+      if (
+        (!item.k && !item.d) ||
+        (item.k && (!item.v || !validFilterValue(item.k, item.v)))
+      ) {
+        repairs.push({
+          code: "invalid_filters_param",
+          message:
+            "This report filter is invalid. Choose a starter to reset it.",
+        });
+        continue;
+      }
       filters.push({
         id: item.id,
         filterKey: item.k as ExploreFilterKey | undefined,
@@ -1423,7 +1458,10 @@ function buildSinglePanelFromSearch(params: {
 
   if (parsedSeriesRes.series.length > 0) {
     primarySeries = parsedSeriesRes.series;
-  } else if (parsedSeriesRes.droppedInvalidFilterCount > 0) {
+  } else if (
+    parsedSeriesRes.droppedInvalidFilterCount > 0 ||
+    search.series?.trim() === "[]"
+  ) {
     // Honor filtered intent: do not fall back to an unrestricted preset/starter/default.
     primarySeries = [];
   } else if (matchedStarter) {
@@ -1488,6 +1526,8 @@ function buildSinglePanelFromSearch(params: {
         ? { presetId: matchedPreset.id }
         : {}),
     series: primarySeries,
+    ledger: search.ledger,
+    breakdown: search.breakdown,
     ...(formulas ? { formulas } : {}),
     layout: baseLayout,
     trendline: baseTrendline,
@@ -1624,7 +1664,22 @@ export function parseExploreSearch(
   );
 
   const activePanelId = resolveActivePanelId(search.active, panels, repairs);
+  const beforeFilters = repairs.length;
   const filters = parseFiltersParam(search.filters, repairs);
+  const blocked = repairs.length > beforeFilters;
+  if (blocked) {
+    panels = panels.map((p) => ({
+      ...p,
+      series: [],
+      formulas: undefined,
+      presetId: undefined,
+      starterId: undefined,
+    }));
+    repairs.push({
+      code: "blocked_report",
+      message: "Report paused. Repair the filters or choose a starter.",
+    });
+  }
   const overlays = parseOverlaysParam(
     search.overlays,
     options?.allowedOverlays,
@@ -1650,8 +1705,8 @@ export function parseExploreSearch(
     compare: baseCompare,
     filters,
     view: search.view ?? "chart",
-    overlays,
-    ...(report !== undefined ? { report } : {}),
+    overlays: blocked ? [] : overlays,
+    ...(!blocked && report !== undefined ? { report } : {}),
     repairs,
   };
 }
@@ -1695,10 +1750,12 @@ function serializeMultiPanelEntry(
 
   return {
     id: p.id,
+    ledger: p.ledger,
+    breakdown: p.breakdown,
     ...(p.title ? { title: p.title } : {}),
     ...(panelStarter ? { starterId: panelStarter.id } : {}),
     ...(panelPreset ? { presetId: panelPreset.id } : {}),
-    ...(!matchesStarterSeries && !matchesPresetSeries && p.series.length > 0
+    ...((!matchesStarterSeries && !matchesPresetSeries) || !p.series.length
       ? {
           series: assignStableSeriesKeys(p.series).map(cloneSeriesRequest),
         }
@@ -1849,7 +1906,7 @@ export function serializeExploreState(
     // Preserve full PlotSeriesRequest (including `dimensions`, `filters`, `seriesKey`)
     // whenever the panel's series differ from the starter's defaults.
     const serializedSeries =
-      !seriesMatchesStarter && stablePrimarySeries.length > 0
+      !seriesMatchesStarter || !stablePrimarySeries.length
         ? JSON.stringify(stablePrimarySeries.map(cloneSeriesRequest))
         : undefined;
 
@@ -1865,6 +1922,8 @@ export function serializeExploreState(
       scale: scaleMode,
       gap: gapMode,
       rel: serializedRel,
+      ledger: primary.ledger,
+      breakdown: primary.breakdown,
       series: serializedSeries,
       formula: encoded.params.formula,
       fv: encoded.params.fv,
@@ -1904,8 +1963,10 @@ export function serializeExploreState(
     scale: scaleMode,
     gap: gapMode,
     rel: serializedRel,
+    ledger: primary.ledger,
+    breakdown: primary.breakdown,
     series:
-      !seriesMatchesPreset && primary.series.length > 0
+      !seriesMatchesPreset || !primary.series.length
         ? JSON.stringify(
             assignStableSeriesKeys(primary.series).map(cloneSeriesRequest),
           )
@@ -1927,7 +1988,10 @@ export function buildExploreLink(
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(search)) {
     if (value === undefined) continue;
-    params.set(key, String(value));
+    params.set(
+      key,
+      typeof value === "object" ? JSON.stringify(value) : String(value),
+    );
   }
   const queryString = params.toString();
   const length = queryString.length;
@@ -1950,9 +2014,16 @@ export function parseExploreQueryString(
     ? queryString.slice(1)
     : queryString;
   const params = new URLSearchParams(normalized);
-  const raw: Record<string, string> = {};
+  const raw: Record<string, unknown> = {};
   for (const [key, value] of params.entries()) {
-    raw[key] = value;
+    if (key === "ledger") {
+      try {
+        raw[key] = JSON.parse(value);
+      } catch {
+        // SILENT: Invalid optional ledger presentation resets to defaults without altering data scope.
+        raw[key] = undefined;
+      }
+    } else raw[key] = value;
   }
   const validated = exploreSearchSchema.parse(raw);
   return parseExploreSearch(validated, presets, metrics, options);

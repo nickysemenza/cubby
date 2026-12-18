@@ -505,6 +505,7 @@ export function ExploreWorkbench({
           ...panel,
           presetId: undefined,
           series: assignStableSeriesKeys(nextSeries),
+          ledger: undefined,
           starterId: undefined,
           granularity: nextGranularity
             ? isSingle
@@ -853,10 +854,19 @@ export function ExploreWorkbench({
       </Row>
     );
 
+    const localPeriods = query.data?.buckets.map((b) => b.key) ?? [];
+    const sharedAxis =
+      localPeriods.length === sharedPeriods.length &&
+      localPeriods.every((key, i) => key === sharedPeriods[i]) &&
+      panelGranularity ===
+        (deskState.panels[0]?.granularity ?? deskState.granularity);
     const canvasProps: PlotCanvasProps | null = query.data
       ? {
           data: query.data,
           layout: panel.layout,
+          breakdownMode: panel.breakdown ?? "amount",
+          onBreakdownModeChange: (breakdown) =>
+            updatePanelAt(index, (p) => ({ ...p, breakdown })),
           onBrushRange: handleBrushWindow,
           highlight,
           scaleMode: panel.scaleMode,
@@ -905,6 +915,9 @@ export function ExploreWorkbench({
       <section
         key={panel.id}
         aria-label={title}
+        onKeyDownCapture={(event) => {
+          if (event.key === "Escape" && highlight) setHighlight(null);
+        }}
         onFocusCapture={() => {
           if (isMulti && !isActive) setActivePanelId(panel.id);
         }}
@@ -929,10 +942,12 @@ export function ExploreWorkbench({
                 ))}
               </Row>
             ) : null}
-            {renderCanvas ? (
-              renderCanvas(canvasProps)
+            {sharedAxis ? (
+              drawPanel(canvasProps, renderCanvas)
             ) : (
-              <PlotCanvas {...canvasProps} />
+              <SeriesCursorProvider periods={localPeriods}>
+                {drawPanel(canvasProps, renderCanvas)}
+              </SeriesCursorProvider>
             )}
           </Stack>
         ) : null}
@@ -1565,9 +1580,17 @@ export function ExploreWorkbench({
                   <Suspense fallback={<Skeleton className="h-32" />}>
                     <ExactLedger
                       key={activePanel.id}
-                      state={search.ledger}
+                      state={activePanel.ledger}
                       onStateChange={(ledger) =>
-                        onSearchChange({ ...search, ledger }, { replace: true })
+                        commitState(
+                          {
+                            ...deskState,
+                            panels: deskState.panels.map((p) =>
+                              p.id === activePanel.id ? { ...p, ledger } : p,
+                            ),
+                          },
+                          { replace: true, skipUndo: true },
+                        )
                       }
                       input={{
                         dateFrom: activeResolution.effectiveDateFrom,
@@ -2178,4 +2201,11 @@ function PanelScope({
         ))}
     </output>
   );
+}
+
+function drawPanel(
+  props: PlotCanvasProps,
+  renderCanvas?: (props: PlotCanvasProps) => ReactNode,
+) {
+  return renderCanvas ? renderCanvas(props) : <PlotCanvas {...props} />;
 }
