@@ -795,8 +795,17 @@ export function compactPageBundle(limits: {
 
   // Only observed links can be followed. Keep navigation reachable even
   // when a storefront renders a full product grid before its account menu.
-  const HISTORY_LABEL =
-    /^(?:(?:view|see|show) )?(?:(?:your|my|all|past|recent|earlier|older|more) )?(?:orders|purchases|(?:purchase|order) history|(?:order|purchase) details)$/iu;
+  // Let Pi interpret navigation labels in any language. A generic menu
+  // destination must be a plain index path, never an opaque account key.
+  const indexPath = (url: URL) =>
+    !url.search &&
+    url.pathname.split("/").every((segment) => {
+      const forms = decodeStrict(segment);
+      const name = forms?.at(-1);
+      return (
+        name !== undefined && /^[\p{L}-]*$/u.test(name) && !secretValue(name)
+      );
+    });
   const LINK_ACTION =
     /\b(?:sign\s*(?:in|out)|log\s*(?:in|out)|cancel|return|refund|delete|remove|reorder|buy|add\s+to\s+cart|checkout|submit|confirm|approve|subscribe|pay|save\s+changes|send|message|edit|update|write|review|reset)\b/iu;
   const inactiveLink = (anchor: HTMLAnchorElement) =>
@@ -804,19 +813,39 @@ export function compactPageBundle(limits: {
       '[inert],[aria-disabled="true"],[download],[role="button"],form',
     ) || LINK_ACTION.test(anchor.getAttribute("aria-label") ?? "");
   const readLinks = (): BundleLink[] => {
-    const navigation = new Map<string, BundleLink>();
+    // Interleave landmarks so a long department menu cannot consume the
+    // entire observation. Keep pagination independent of menu capacity.
+    const menus = new Map<Element, BundleLink[]>();
+    const navigation = new Set<string>();
     const pages = new Map<string, BundleLink>();
     const links = new Map<string, BundleLink>();
     const here = safeUrl(location.href);
     for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
       "a[href]",
     )) {
-      if (navigation.size >= 10 && pages.size >= 10 && links.size >= 50) break;
       const next =
         anchor.relList.contains("next") || anchor.relList.contains("prev");
-      const menu = anchor.closest("nav,[role=navigation]");
-      if (links.size >= 50 && !next && !menu && !anchor.search) continue;
-      if (!visible(anchor) || inactiveLink(anchor)) continue;
+      const menu = anchor.closest(
+        "nav,[role=navigation],header,[role=banner],[role=menu]",
+      );
+      const group = menu && menus.get(menu);
+      const room = menu && (group ? group.length < 10 : menus.size < 10);
+      if (
+        links.size >= 50 &&
+        !room &&
+        (pages.size >= 10 || (!next && !anchor.search))
+      )
+        continue;
+      if (
+        !visible(anchor) ||
+        inactiveLink(anchor) ||
+        anchor.hasAttribute("onclick") ||
+        !anchor.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+      )
+        continue;
       const rawHref = anchor.getAttribute("href");
       const href = safeUrl(rawHref);
       if (
@@ -835,12 +864,19 @@ export function compactPageBundle(limits: {
         printed && /\p{L}/u.test(printed) ? printed : label || printed,
         300,
       );
-      if (navigation.size < 10 && (next || HISTORY_LABEL.test(text)) && text) {
-        navigation.set(href, { href, text, navigation: true });
-        pages.delete(href);
-        links.delete(href);
-      } else if (pages.size < 10 && parsed.searchParams.has("page") && text) {
+      if (
+        text &&
+        (next || parsed.searchParams.has("page")) &&
+        pages.size < 10
+      ) {
         pages.set(href, { href, text, navigation: true });
+        navigation.add(href);
+        links.delete(href);
+      } else if (menu && room && text && indexPath(parsed)) {
+        const entries = group ?? [];
+        entries.push({ href, text, navigation: true });
+        menus.set(menu, entries);
+        navigation.add(href);
         links.delete(href);
       } else if (
         !pages.has(href) &&
@@ -854,10 +890,15 @@ export function compactPageBundle(limits: {
         links.set(href, { href, ...(text ? { text } : {}) });
       }
     }
-    return [...navigation.values(), ...pages.values(), ...links.values()].slice(
-      0,
-      50,
-    );
+    const menuLinks: BundleLink[] = [];
+    for (let row = 0; row < 10 && menuLinks.length < 10; row++) {
+      for (const entries of menus.values()) {
+        const entry = entries[row];
+        if (entry) menuLinks.push(entry);
+        if (menuLinks.length === 10) break;
+      }
+    }
+    return [...menuLinks, ...pages.values(), ...links.values()].slice(0, 50);
   };
 
   const SVG_IMAGE_PATH = /\.svg$/iu;

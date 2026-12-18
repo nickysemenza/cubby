@@ -289,6 +289,35 @@ for (const scenario of [
     }
   });
 
+test("a large menu cannot crowd out another landmark or a page continuation", async ({
+  page,
+}) => {
+  const categories = Array.from(
+    "abcdefghijklmnopqrst",
+    (key) => `<a href="/department/${key}">Category ${key}</a>`,
+  ).join("");
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<meta charset="utf-8"><nav>${categories}</nav>
+      <header><a href="/livres">Ma bibliothèque</a></header>
+      <nav><a href="/archive">Mes commandes</a></nav>
+      <main><a rel="next" href="/suite">Suite</a></main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/index");
+  const { links } = await page.evaluate(compactPageBundle, {
+    text: 900,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(links?.map((l) => l.text)).toEqual(
+    expect.arrayContaining(["Mes commandes", "Suite", "Ma bibliothèque"]),
+  );
+  expect(links?.length).toBeLessThanOrEqual(20);
+});
+
 test("a crowded unfamiliar storefront keeps history and its next page reachable", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -304,7 +333,14 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
     await harness.serve(
       url,
       `<main><h1>Reading room</h1>${offers}</main>
-    <nav aria-label="Account"><a href="/archive">Purchase history</a></nav>
+    <nav aria-label="Account"><a href="/archive">Purchase history</a>
+      <a href="/shelves/ledger">Mes achats</a>
+      <a href="/session/AbCdEfGh1234567890AbCdEfGh">Private session</a>
+      <a href="/shelves/edit" aria-label="Edit address">Address book</a>
+      <a href="/shelves/returns" role="button">My books</a>
+      <a href="/shelves/popover" onclick="return false">Popover</a>
+      <a href="/shelves/hidden" style="opacity:0">Hidden</a>
+    </nav>
     <nav aria-label="Pages">
       <a href="/shelf/older" rel="next" aria-label="Earlier entries">&rarr;</a>
       <a href="/shelf/older" rel="next">Older purchases</a>
@@ -338,6 +374,7 @@ test("a crowded unfamiliar storefront keeps history and its next page reachable"
         .map((link) => [link.href, link.label]),
     ).toEqual([
       ["https://books.example.com/archive", "Purchase history"],
+      ["https://books.example.com/shelves/ledger", "Mes achats"],
       ["https://books.example.com/shelf/older", "Earlier entries"],
     ]);
     expect(links.length).toBeLessThanOrEqual(40);
