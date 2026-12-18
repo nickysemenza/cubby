@@ -11,7 +11,8 @@ export const schemaViewSchema = z.enum([
 export type SchemaView = z.infer<typeof schemaViewSchema>;
 
 export const schemaSearchSchema = z.object({
-  ...entityRecordsInputSchema.omit({ direction: true }).partial().shape,
+  ...entityRecordsInputSchema.omit({ direction: true, ids: true }).partial()
+    .shape,
   recordsDirection: z.enum(["asc", "desc"]).optional(),
   // Single flattened level-2 view switcher; `entities` is the default and stays off the URL.
   view: schemaViewSchema.optional().catch(undefined),

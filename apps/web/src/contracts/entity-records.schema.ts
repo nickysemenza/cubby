@@ -19,6 +19,8 @@ const missingCount = z.coerce.number().int().min(0);
 const date = z.iso.date().optional();
 export const entityRecordsInputSchema = z.object({
   q: z.string().max(200).optional(),
+  /** Exactly these records, for a report that names its rows by shortcode. */
+  ids: z.array(z.string().max(64)).max(200).optional(),
   ...valueListFilterFields("kinds", z.array(entitySchema).optional()),
   image: z.enum(["has", "none"]).optional(),
   missingMin: missingCount.optional(),
@@ -30,7 +32,7 @@ export const entityRecordsInputSchema = z.object({
   orderBy: entityRecordSortSchema.default("updatedAt"),
   direction: sortDirection.default("desc"),
   page: z.coerce.number().int().positive().default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 export type EntityRecordsInput = z.infer<typeof entityRecordsInputSchema>;
 export const entityRecordSchema = z.object({

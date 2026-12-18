@@ -5,6 +5,7 @@ import {
   entityManifest,
 } from "@cubby/schemas/entity-manifest";
 import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { getTableColumns, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -15,7 +16,10 @@ import {
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
-import { householdDayRangeConditions } from "~/server/db/helpers/query";
+import {
+  householdDayRangeConditions,
+  textArrayParam,
+} from "~/server/db/helpers/query";
 import {
   entityDisplayImagePresenceSql,
   resolveEntityDisplayImageLists,
@@ -39,11 +43,15 @@ const privateRowSchema = entityRecordSchema
 async function buildEntityRecordsQuery(
   input: EntityRecordsInput,
 ): Promise<SQL> {
+  // Named records visit only the payload tables their prefixes name.
+  const idKinds = input.ids
+    ? new Set(input.ids.map((id) => parseShortcode(id)?.type))
+    : undefined;
   const kinds = includeExcludeValues(
     shortcodeEntities,
     input.kinds,
     input.kindsExclude,
-  );
+  ).filter((kind) => !idKinds || idKinds.has(kind));
   if (kinds.length === 0)
     return sql`SELECT 0 AS "totalCount", '[]'::json AS items`;
   const earlyName = Boolean(input.q) || input.orderBy === "name";
@@ -96,6 +104,7 @@ async function buildEntityRecordsQuery(
       FROM "Entity" identity JOIN ${payload} ON ${id} = identity.id
       WHERE identity.kind = ${kind} AND ${notDeleted("identity")}
         AND identity."mergedIntoId" IS NULL AND ${notDeleted(SHORTCODE_TABLE[kind])}
+        ${input.ids ? sql`AND identity.shortcode = ANY(${textArrayParam(input.ids)})` : sql``}
     `;
     }),
   );
