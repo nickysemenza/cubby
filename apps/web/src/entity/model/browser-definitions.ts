@@ -3,14 +3,8 @@ import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { Icon } from "~/ui/icon";
 
 import { ENTITY_ICONS } from "../generated/entity-icon-data.gen";
-import {
-  generatedBrowserRoutes,
-  generatedBrowserCrudEntities,
-} from "../generated/entity-routes.gen";
+import { generatedBrowserRoutes } from "../generated/entity-routes.gen";
 import type { EntityColor } from "../types";
-
-export type GeneratedBrowserCrudEntity =
-  (typeof generatedBrowserCrudEntities)[number];
 
 export const generatedBrowserDefinitions = (color: EntityColor) => {
   // SAFETY: each generated route key has a roster entry and an imported icon.

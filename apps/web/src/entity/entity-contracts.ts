@@ -16,17 +16,14 @@ import {
   executeEntityMutationCommand,
   type EntityMutationTransport,
 } from "./entity-mutation-command";
-import {
-  type GeneratedBrowserCrudEntity,
-  generatedBrowserCrudEntities,
-} from "./generated/entity-routes.gen";
+import { generatedBrowserCrudEntities } from "./generated/entity-routes.gen";
 
 const unparsedEntityMutationVariablesSchema = z.unknown();
 type UnparsedEntityMutationVariables = z.input<
   typeof unparsedEntityMutationVariablesSchema
 >;
 
-export type StandardEntity = GeneratedBrowserCrudEntity;
+export type StandardEntity = (typeof generatedBrowserCrudEntities)[number];
 export type StandardAction = "create" | "update" | "delete" | "bulkUpdate";
 type CommandFor<
   E extends StandardEntity,
@@ -197,5 +194,5 @@ export function entityMutationOptionsFactory<E extends StandardEntity>(
 
 export const isGeneratedBrowserCrudEntity = (
   entity: string,
-): entity is GeneratedBrowserCrudEntity =>
+): entity is StandardEntity =>
   generatedBrowserCrudEntities.some((candidate) => candidate === entity);
