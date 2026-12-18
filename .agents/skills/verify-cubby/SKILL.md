@@ -11,7 +11,7 @@ Read [features/README.md](features/README.md) and follow the matching journey.
 
 Start with synthetic component tests. Neither needs a server.
 
-- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits (`r` reruns all); relaunching pays Chromium and Vite startup again.
+- Web: start one watcher with `pnpm --dir apps/web exec vp test --watch --project preview src/entity/fields/field-explanation.preview.test.tsx`, substituting the preview file. Keep it running across edits (`r` reruns all, `q` quits); relaunching pays Chromium and Vite startup again.
 - Chromium capability specs: routine `pnpm test` skips the required specs listed in `requiredCapabilityTests` (`apps/web/vitest.config.ts`). CI and `pnpm verify:local` still run them. After a change to rendering, layout or a component those specs cover, run `pnpm --dir apps/web exec vp test run --project capability`.
 - SwiftUI: `swift test --package-path apps/apple/CubbyFeatures --filter CheckOutcomeTests` renders marks and wrapping on the host. Verify gestures, appearance and accessibility on device.
 
@@ -19,7 +19,7 @@ Run affected journeys for cross-screen changes, writes, permissions, persistence
 
 ## Type-check loop
 
-Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`; `pnpm --dir apps/web typecheck` also reruns the generator after each source edit (~20 s CPU). Run `pnpm generate` in a fresh checkout and after route, entity, operation, schema or contract changes. Finish with `pnpm check`.
+In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and WASM). Check web edits directly with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, skipping task prep. Run `pnpm generate` after route, entity, operation, schema or contract changes. Finish with `pnpm check`.
 
 ## Launch
 

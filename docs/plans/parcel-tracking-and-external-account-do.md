@@ -168,7 +168,7 @@ flowchart LR
 1. **Codegen & Static Checks:**
    - `pnpm generate`
    - `pnpm exec oxlint .`
-   - `pnpm --dir apps/web run typecheck:app`
+   - `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`
    - `pnpm exec oxfmt --check <touched files>`
    - `pnpm apple check lint` (if Apple generated contracts/views are touched)
 2. **Targeted Tests (Synthetic Data Only):**

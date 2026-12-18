@@ -117,7 +117,7 @@ Prerequisite: bump `ingredient`, `recipe-types`, `recipe-scraper`, and `cookbook
 ### PR 2 Verification Gates
 
 - Run `pnpm generate` if contracts/generated files change.
-- Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm ensure wasm` (and compare gzipped `.wasm` sizes for `browser`, `worker`, `cookbook`).
-- Web: `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <changed-files>`, targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>`, and client bundle check (`check-client-bundle.ts` verifying WASM stays out of the initial entry chunk).
+- Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `node tools/ensure.ts wasm` (and compare gzipped `.wasm` sizes for `browser`, `worker`, `cookbook`).
+- Web: `pnpm exec oxlint .`, `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, `pnpm exec oxfmt --check <changed-files>`, targeted `pnpm --dir apps/web exec vitest run --project <unit|ui|mcp-contract>`, and client bundle check (`check-client-bundle.ts` verifying WASM stays out of the initial entry chunk).
 - Apple: `pnpm apple check lint`, Swift unit tests covering `CubbyKit`/`CubbyFFI` golden vectors, `PerceptualHash`/`HashIndex`, `DiagnosticScrubber`, `SourceMoneyFormat`, and drift fixes.
 - Post-merge: watch deploy to production, verify live endpoints, UI, Sentry, and Cloudflare metrics, and trigger the Apple TestFlight workflow on `main`.

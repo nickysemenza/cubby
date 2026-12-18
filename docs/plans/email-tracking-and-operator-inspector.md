@@ -2,7 +2,7 @@
 
 Comprehensive multi-front execution plan consolidated into **2 PRs** (PR 1: Backend Email, Tracking, Link Scraping & Convergence; PR 2: Universal Operator Inspector Ethos & Delivery UX) across web and Apple.
 
-**Execution constraint:** Delegate all mechanical implementation work to `model:claudeAgent/claude-opus-5-5`. Ship in **2 consolidated PRs** (PR 1 lands and deploys urgent backend fixes + live backfill with no Apple CI wait; PR 2 lands the full Web + Apple Operator Inspector & Delivery UX in one pass with one TestFlight trigger), following `AGENTS.md` checks (`pnpm generate`, `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check`, targeted `vitest`, and `pnpm apple check lint` for Apple edits) and live production verification after each deploy.
+**Execution constraint:** Delegate all mechanical implementation work to `model:claudeAgent/claude-opus-5-5`. Ship in **2 consolidated PRs** (PR 1 lands and deploys urgent backend fixes + live backfill with no Apple CI wait; PR 2 lands the full Web + Apple Operator Inspector & Delivery UX in one pass with one TestFlight trigger), following `AGENTS.md` checks (`pnpm generate`, `pnpm exec oxlint .`, `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, `pnpm exec oxfmt --check`, targeted `vitest`, and `pnpm apple check lint` for Apple edits) and live production verification after each deploy.
 
 ---
 
@@ -164,7 +164,7 @@ Ships the generic `<entity>.operator` framework, deep pipeline inspectors across
 
 ## 4. Verification & Done Criteria
 
-- **Code checks (every wave):** `pnpm generate` (after schema/contract changes), `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check <files>`, targeted `vitest` (`unit`, `ui`, `mcp-contract`, plus synthetic predecessor migration tests for any schema migration), and `pnpm apple check lint` for Apple edits.
+- **Code checks (every wave):** `pnpm generate` (after schema/contract changes), `pnpm exec oxlint .`, `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, `pnpm exec oxfmt --check <files>`, targeted `vitest` (`unit`, `ui`, `mcp-contract`, plus synthetic predecessor migration tests for any schema migration), and `pnpm apple check lint` for Apple edits.
 - **Live production proof (after merge + deploy):**
   - Confirm `shop_sync` runs cleanly without `localDeferralCount` deadlocks or stale reaping.
   - Confirm all 4 reference failure classes converge cleanly in production DB & UI (label-pending ESP link unwrap, order-level delivery propagation to `effectiveDeliveryStatus`, Amazon Shipping `TBA` + Shopify ID convergence, and transient-failure recovery).
