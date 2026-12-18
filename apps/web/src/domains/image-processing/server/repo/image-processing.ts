@@ -381,7 +381,7 @@ export async function getUploadedImageProcessingSource(
     .from(image)
     .where(and(eq(image.id, imageId), notDeleted(image)))
     .limit(1);
-  const [source] = await (lock ? query.for("update") : query);
+  const [source] = lock ? await query.for("update") : await query;
   if (!source || source.status !== "UPLOADED" || !source.sha256) return null;
   return {
     id: parseEntityId("image", source.id),

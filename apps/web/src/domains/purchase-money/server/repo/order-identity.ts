@@ -62,7 +62,7 @@ export async function findVendorOrderOwner(
       ),
     )
     .orderBy(asc(purchase.id));
-  const purchases = await (options.lock ? query.for(options.lock) : query);
+  const purchases = options.lock ? await query.for(options.lock) : await query;
   const [first, ...rest] = purchases;
   if (!first) return { kind: "none" };
   return rest.length

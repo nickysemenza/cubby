@@ -96,14 +96,14 @@ async function manualGap(
         notDeleted(product),
       ),
     );
-  const [target] = await (lock ? targetQuery.for("update") : targetQuery);
+  const [target] = lock ? await targetQuery.for("update") : await targetQuery;
   if (!target?.model || !target.brandId) return null;
 
   const brandQuery = getDb(db)
     .select({ name: vendor.name })
     .from(vendor)
     .where(and(eq(vendor.id, target.brandId), notDeleted(vendor)));
-  const [brand] = await (lock ? brandQuery.for("share") : brandQuery);
+  const [brand] = lock ? await brandQuery.for("share") : await brandQuery;
   const identity = publicManualIdentity.safeParse({
     brand: brand?.name,
     model: target.model,

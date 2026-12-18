@@ -96,7 +96,9 @@ export async function readImportSourceClaimFamily(
     .select()
     .from(importSourceClaim)
     .where(eq(importSourceClaim.id, rootId));
-  const [root] = await (options.lock ? rootQuery.for(options.lock) : rootQuery);
+  const [root] = options.lock
+    ? await rootQuery.for(options.lock)
+    : await rootQuery;
   if (
     !root ||
     root.canonicalClaimId !== null ||
@@ -114,9 +116,9 @@ export async function readImportSourceClaimFamily(
       ),
     )
     .orderBy(asc(importSourceClaim.id));
-  const members = await (options.lock
-    ? membersQuery.for(options.lock)
-    : membersQuery);
+  const members = options.lock
+    ? await membersQuery.for(options.lock)
+    : await membersQuery;
   if (
     !members.some((member) => member.id === selected.id) ||
     members.some(
@@ -205,7 +207,7 @@ async function readLiveFamilyOrders(
     .orderBy(asc(importSourceOrder.id))
     .limit(options.limit);
   // The SQL predicate selects; the guard only narrows the row type.
-  return (await (options.lock ? query.for(options.lock) : query)).filter(
+  return (options.lock ? await query.for(options.lock) : await query).filter(
     isLiveSourceOrder,
   );
 }

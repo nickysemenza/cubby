@@ -253,7 +253,7 @@ export async function readUnchangedMailSource(
       ),
     )
     .limit(1);
-  const [retained] = await (lock ? query.for("share") : query);
+  const [retained] = lock ? await query.for("share") : await query;
   const usable =
     retained &&
     retained.message.orderMailId === retained.mail.id &&

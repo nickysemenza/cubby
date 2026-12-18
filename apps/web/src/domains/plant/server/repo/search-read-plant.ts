@@ -41,9 +41,10 @@ async function loadEmbeddingText(
           : undefined,
       ),
     );
-  const rows = await (options.limit === undefined
-    ? query
-    : query.limit(options.limit));
+  const rows =
+    options.limit === undefined
+      ? await query
+      : await query.limit(options.limit);
   return rows.map((row) => ({
     entityKind: "plant",
     entityId: row.id,

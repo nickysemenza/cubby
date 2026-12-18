@@ -333,9 +333,9 @@ export async function loadAgentMcpAuth(
     )
     .where(eq(runTable.id, parsedRunId))
     .limit(1);
-  const [row] = await (lockRun
-    ? query.for(lockRun === true ? "share" : lockRun, { of: runTable })
-    : query);
+  const [row] = lockRun
+    ? await query.for(lockRun === true ? "share" : lockRun, { of: runTable })
+    : await query;
   // Only runs that group AI work lack a party, and they have no import scope.
   if (!row || !row.agentId || !row.actorUserId || !row.ledgerPartyId)
     throw createAppError(

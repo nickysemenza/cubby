@@ -595,7 +595,7 @@ export function createPostgresCoachingRepository(
           ),
         )
         .orderBy(desc(coachingCheckIn.checkInDate));
-      return limit == null ? query : query.limit(limit);
+      return limit == null ? await query : await query.limit(limit);
     },
 
     async getCheckInByDate(memberId, checkInDate) {

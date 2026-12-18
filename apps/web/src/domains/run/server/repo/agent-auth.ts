@@ -177,7 +177,7 @@ export async function findActivePurchaseAgentGrant(
     )
     .orderBy(desc(oauthRefreshToken.createdAt))
     .limit(1);
-  const [grant] = await (options?.lock ? query.for("share") : query);
+  const [grant] = options?.lock ? await query.for("share") : await query;
   return grant ?? null;
 }
 

@@ -384,7 +384,9 @@ export async function lockAndLoadSourceIntake(
         .orderBy(sourceTransactionRecord.id)
     : null;
   const locked = lockedQuery
-    ? await (lock ? lockedQuery.for("update") : lockedQuery)
+    ? lock
+      ? await lockedQuery.for("update")
+      : await lockedQuery
     : [];
   for (const owner of locked) {
     if (

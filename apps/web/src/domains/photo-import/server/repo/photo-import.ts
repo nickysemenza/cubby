@@ -199,7 +199,7 @@ async function loadImportImageRows(
     })
     .from(image)
     .where(and(inArray(image.shortcode, [...shortcodes]), notDeleted(image)));
-  return lock ? query.orderBy(image.id).for("update") : query;
+  return lock ? await query.orderBy(image.id).for("update") : await query;
 }
 
 /** Lock existing location destinations before Images, matching attachment writers. */

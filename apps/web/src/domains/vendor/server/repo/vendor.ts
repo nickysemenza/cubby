@@ -1367,7 +1367,9 @@ async function planVendorPurchaseFolds(
     .orderBy(vendorAccount.createdAt);
   const accounts = new Map(
     (accountIds.length
-      ? await (lock ? accountQuery.for("update") : accountQuery)
+      ? lock
+        ? await accountQuery.for("update")
+        : await accountQuery
       : []
     ).map((row) => [row.id, row]),
   );

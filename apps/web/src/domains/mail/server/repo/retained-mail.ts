@@ -182,7 +182,7 @@ export async function readRetainedMail(
     .innerJoin(emailTable, retainedMailJoin)
     .where(retainedMailCondition(input))
     .orderBy(asc(orderMail.id));
-  const rows = await (lock ? query.for(lock) : query);
+  const rows = lock ? await query.for(lock) : await query;
   return hydrateRetainedMailRows(rows, storage);
 }
 
@@ -197,7 +197,7 @@ export async function readRetainedMailIdentity(
     .innerJoin(emailTable, retainedMailJoin)
     .where(retainedMailCondition(input))
     .orderBy(asc(orderMail.id));
-  return lock ? query.for(lock) : query;
+  return lock ? await query.for(lock) : await query;
 }
 
 export type RetainedMail = Awaited<ReturnType<typeof readRetainedMail>>[number];
