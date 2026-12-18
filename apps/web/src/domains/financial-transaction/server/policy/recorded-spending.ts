@@ -86,3 +86,74 @@ export function availableSpendingMinor(
     other.reduce((sum, entry) => sum + entry.amountMinor, 0n)
   );
 }
+
+export type AuthoritativeCapacityGraph = {
+  lines: readonly (CapacityRead["lines"][number] & {
+    offsetsExpenseId: string | null;
+  })[];
+  settlements: CapacityRead["settlements"];
+};
+
+export type AuthoritativeOrderCapacity = {
+  orderTotalMinor: number;
+  settledMinor: number;
+  remainingCapacityMinor: number;
+};
+
+/**
+ * Authoritative remaining positive settlement capacity for an itemized order
+ * Purchase. Reuses `availableSpendingMinor` (live incurred vendor Expense
+ * costs, refusing unpriced/unclassified lines and invalid/expected/void/split
+ * settlements) and refuses cancellation offsets and unsupported refund graphs.
+ * Never trusts `statedTotalMinor` over incurred Expense costs.
+ */
+export function computeAuthoritativeOrderCapacity(
+  graph: AuthoritativeCapacityGraph,
+): AuthoritativeOrderCapacity | null {
+  if (graph.lines.some((line) => line.offsetsExpenseId !== null)) {
+    return null;
+  }
+  const vendorLines = graph.lines.filter(
+    (line) => !line.future && line.economicRole === "vendor",
+  );
+  if (
+    vendorLines.length === 0 ||
+    vendorLines.some(
+      (line) =>
+        line.costMinor === null ||
+        line.lineKind === "unclassified" ||
+        (line.costMinor < 0n && line.lineKind === "principal"),
+    )
+  ) {
+    return null;
+  }
+  const pairs = capacityRefundPairs(graph);
+  if (vendorLines.some((line) => isRefundPairedLine(line, pairs))) {
+    return null;
+  }
+  if (
+    graph.settlements.some(
+      (entry) => entry.amountMinor <= 0n || entry.kind === "refund",
+    )
+  ) {
+    return null;
+  }
+
+  const remaining = availableSpendingMinor(graph, 1n);
+  if (remaining === null || remaining <= 0n) return null;
+
+  const incurredTotal = vendorLines.reduce(
+    (sum, line) => sum + (line.costMinor ?? 0n),
+    0n,
+  );
+  if (incurredTotal <= 0n) return null;
+
+  const settled = incurredTotal - remaining;
+  if (settled < 0n) return null;
+
+  return {
+    orderTotalMinor: Number(incurredTotal),
+    settledMinor: Number(settled),
+    remainingCapacityMinor: Number(remaining),
+  };
+}

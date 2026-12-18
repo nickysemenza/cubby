@@ -1,47 +1,60 @@
 import { randomUUID } from "node:crypto";
 
+import { vendorCreateInput } from "@cubby/schemas/entities/vendor";
 import {
   parseShortcodeFor,
   type FinancialAccountId,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { and, eq } from "drizzle-orm";
+import { and, eq, like } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
+import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
 import { orderObservationFactKeys } from "~/domains/purchase-money/server/policy/payment-keys";
 import { applyFinancialSettlementAllocation } from "~/domains/purchase-money/server/repo/financial-settlement-allocation";
 import {
+  applyGroupedDuplicateSettlementReconcile,
   openGroupedDuplicateSettlementReview,
   reconcilePurchaseOrder,
+  undoGroupedDuplicateSettlementReconcile,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
 import {
+  createVendor,
   findOrCreateVendor,
   suggestVendorDescriptorMatches,
   updateVendor,
 } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
+import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityIdentity } from "~/server/db/retained-tables";
 import {
+  auditLog,
+  entityAttachment,
   expense,
   financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
   purchase,
   sourceOrderObservation,
+  task,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import {
   findUnsettledOrdersWithBankDuplicates,
   findUnsettledOrdersWithBankDuplicatesDetailed,
 } from "~/server/generic/problems/repo/detectors-integrity";
 import { findDuplicateVendors } from "~/server/generic/problems/repo/detectors-label-variants";
+import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 describe("descriptor collision checks and grouped duplicate-settlement review", () => {
   const ctx = withTestDb();
@@ -265,9 +278,12 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .select()
       .from(needsYouQuestion)
       .where(
-        eq(
-          needsYouQuestion.dedupeKey,
-          `settlement:order-duplicates:${carrierOrder.id}`,
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${carrierOrder.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
     expect(card).toBeDefined();
@@ -479,30 +495,46 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       "keep_distinct",
     ]);
 
-    // Review card offers final-receipt retrieval and keep distinct, never blind reconciliation.
-    const opened = await openGroupedDuplicateSettlementReview(ctx.db, order.id);
-    expect(opened.kind).toBe("review_opened");
+    // Review card was automatically materialized by reconcilePurchaseOrder, offering
+    // final-receipt retrieval, per-group keep distinct, and "Keep all distinct", never blind reconciliation.
     const [card] = await db
       .select()
       .from(needsYouQuestion)
       .where(
-        eq(
-          needsYouQuestion.dedupeKey,
-          `settlement:order-duplicates:${order.id}`,
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${order.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
+    expect(card).toBeDefined();
     expect(card!.actions.map((a) => a.kind)).toEqual([
       "upload_evidence",
       "keep_distinct",
+      "keep_distinct",
+      "keep_distinct",
     ]);
+    expect(card!.actions.some((a) => a.label === "Keep all distinct")).toBe(
+      true,
+    );
 
     // Stale digest check: mutating a lump invalidates the card and refreshes it.
+    await db
+      .update(financialTransaction)
+      .set({ amount: 4002n })
+      .where(eq(financialTransaction.id, plusCentTx.id));
+    await db
+      .update(expense)
+      .set({ cost: 4002n })
+      .where(eq(expense.purchaseId, plusCentLump.id));
     await db
       .update(financialTransactionAllocation)
       .set({ amountMinor: 4002n })
       .where(eq(financialTransactionAllocation.purchaseId, plusCentLump.id));
     const keepDistinctAction = card!.actions.find(
-      (a) => a.kind === "keep_distinct",
+      (a) => a.kind === "keep_distinct" && a.label === "Keep all distinct",
     )!;
     await expect(
       answerNeedsYouQuestion(ctx.db, ctx.actor, {
@@ -511,18 +543,22 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       }),
     ).rejects.toThrow(/duplicate-settlement candidates changed/u);
 
-    // Answering the refreshed card with "Keep distinct" persists DecisionCurrentState and survives replay.
+    // Answering the refreshed card with "Keep all distinct" persists DecisionCurrentState and survives replay.
     const [refreshedCard] = await db
       .select()
       .from(needsYouQuestion)
       .where(
-        eq(
-          needsYouQuestion.dedupeKey,
-          `settlement:order-duplicates:${order.id}`,
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${order.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
+    expect(refreshedCard).toBeDefined();
     const refreshedDistinct = refreshedCard!.actions.find(
-      (a) => a.kind === "keep_distinct",
+      (a) => a.kind === "keep_distinct" && a.label === "Keep all distinct",
     )!;
     await answerNeedsYouQuestion(ctx.db, ctx.actor, {
       questionId: refreshedCard!.id,
@@ -633,9 +669,12 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .select()
       .from(needsYouQuestion)
       .where(
-        eq(
-          needsYouQuestion.dedupeKey,
-          `settlement:order-duplicates:${partialOrder.id}`,
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${partialOrder.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         ),
       );
     const multiReconcile = card!.actions.find(
@@ -666,5 +705,995 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
       .where(and(eq(purchase.id, delayedA.id), notDeleted(purchase)));
     expect(liveLumps).toHaveLength(0);
     expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
+  });
+
+  it("refuses unpriced order lines (even with statedTotal), expected transactions, and cancellation offsets when computing capacity (P1 #1)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Capacity Store",
+    });
+
+    // Order with statedTotal = $100, $80 priced line + 1 unpriced (null cost) line.
+    const [unpricedOrder] = await createPurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [
+        {
+          vendorId: vendor.id,
+          date: "2026-11-01",
+          statedTotal: 10000n,
+          orderId: "SYNTH-UNPRICED-1",
+          purchaserOverrideId: member.id,
+          itemizationExpectation: "required",
+        },
+      ],
+    );
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: unpricedOrder!.id,
+        name: "Synthetic priced item",
+        date: "2026-11-01",
+        cost: 8000n,
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        lineBasis: "item_line",
+        lineKind: "principal",
+      },
+      {
+        purchaseId: unpricedOrder!.id,
+        name: "Synthetic unpriced item",
+        date: "2026-11-01",
+        cost: null,
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        lineBasis: "item_line",
+        lineKind: "principal",
+      },
+    ]);
+    await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-02",
+      amountMinor: 10000n,
+    });
+
+    // Must NOT surface or allow reconciliation for unknown capacity.
+    expect(
+      await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+        orderPurchaseId: unpricedOrder!.id,
+      }),
+    ).toEqual([]);
+    expect(
+      await openGroupedDuplicateSettlementReview(ctx.db, unpricedOrder!.id),
+    ).toEqual({
+      kind: "noop",
+      reason: "no_duplicate_settlement_candidates",
+    });
+
+    // Order with an `expected` settlement transaction must also be refused.
+    const { order: expectedOrder } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-EXPECTED-2",
+      date: "2026-11-05",
+      totalMinor: 10000n,
+    });
+    const expectedTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "expected",
+      transactionDate: "2026-11-05",
+      postedDate: null,
+      amount: 4000n,
+    });
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId: expectedOrder.id,
+        transactionId: expectedTx.id,
+        amountMinor: 4000n,
+        confirmsMerchant: true,
+      },
+    ]);
+    await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-06",
+      amountMinor: 6000n,
+    });
+    expect(
+      await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+        orderPurchaseId: expectedOrder.id,
+      }),
+    ).toEqual([]);
+  });
+
+  it("rejects mixed purchase+refund donors ($110 + -$10) and split-transaction donors allocated to another Purchase (P1 #2)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Donor Guard Store",
+    });
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-DONOR-100",
+      date: "2026-11-10",
+      totalMinor: 10000n,
+    });
+
+    // (b) Donor with $110 purchase + -$10 refund netting to $100.
+    const purchaseTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-11",
+      postedDate: "2026-11-11",
+      amount: 11000n,
+    });
+    const refundTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "refund",
+      status: "posted",
+      transactionDate: "2026-11-11",
+      postedDate: "2026-11-11",
+      amount: -1000n,
+    });
+    const [mixedDonor] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: vendor.id,
+        date: "2026-11-11",
+        statedTotal: null,
+        orderId: null,
+        purchaserOverrideId: member.id,
+        itemizationExpectation: "required",
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: mixedDonor!.id,
+        name: vendor.name,
+        date: "2026-11-11",
+        cost: 10000n,
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        lineBasis: "allocation",
+        lineKind: "principal",
+        bookingTransactionCode: purchaseTx.shortcode,
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId: mixedDonor!.id,
+        transactionId: purchaseTx.id,
+        amountMinor: 11000n,
+        confirmsMerchant: true,
+      },
+      {
+        purchaseId: mixedDonor!.id,
+        transactionId: refundTx.id,
+        amountMinor: -1000n,
+        confirmsMerchant: true,
+      },
+    ]);
+
+    // (c) Donor backed by a $140 transaction split $100 onto donor and $40 onto another Purchase.
+    const { order: otherPurchase } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-OTHER-40",
+      date: "2026-11-11",
+      totalMinor: 4000n,
+    });
+    const splitTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-11",
+      postedDate: "2026-11-11",
+      amount: 14000n,
+    });
+    const [splitDonor] = await createPurchaseEventRecords(ctx.db, "purchase", [
+      {
+        vendorId: vendor.id,
+        date: "2026-11-11",
+        statedTotal: null,
+        orderId: null,
+        purchaserOverrideId: member.id,
+        itemizationExpectation: "required",
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "expense", [
+      {
+        purchaseId: splitDonor!.id,
+        name: vendor.name,
+        date: "2026-11-11",
+        cost: 10000n,
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        lineBasis: "allocation",
+        lineKind: "principal",
+        bookingTransactionCode: splitTx.shortcode,
+      },
+    ]);
+    await createPurchaseEventRecords(ctx.db, "FinancialTransactionAllocation", [
+      {
+        purchaseId: splitDonor!.id,
+        transactionId: splitTx.id,
+        amountMinor: 10000n,
+        confirmsMerchant: true,
+      },
+      {
+        purchaseId: otherPurchase.id,
+        transactionId: splitTx.id,
+        amountMinor: 4000n,
+        confirmsMerchant: true,
+      },
+    ]);
+
+    expect(
+      await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+        orderPurchaseId: order.id,
+      }),
+    ).toEqual([]);
+  });
+
+  it("invalidates reviewDigest and refuses reconciliation when a 2-lump subset shifts from $40+$60 to $45+$55 (P1 #3)", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Digest Shift Carrier",
+    });
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-DIGEST-100",
+      date: "2026-11-12",
+      totalMinor: 10000n,
+    });
+    const { lump: legA, tx: txA } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-13",
+      amountMinor: 4000n,
+    });
+    const { lump: legB, tx: txB } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-14",
+      amountMinor: 6000n,
+    });
+
+    const opened = await openGroupedDuplicateSettlementReview(ctx.db, order.id);
+    expect(opened.kind).toBe("review_opened");
+    const [card] = await db
+      .select()
+      .from(needsYouQuestion)
+      .where(
+        and(
+          like(
+            needsYouQuestion.dedupeKey,
+            `settlement:order-duplicates:${order.id}:%`,
+          ),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+    const reconcileAction = card!.actions.find((a) => a.kind === "merge_same")!;
+
+    // Shift legs from $40+$60 to $45+$55 (identical $100 total and same shortcodes).
+    await db
+      .update(financialTransaction)
+      .set({ amount: 4500n })
+      .where(eq(financialTransaction.id, txA.id));
+    await db
+      .update(expense)
+      .set({ cost: 4500n })
+      .where(eq(expense.purchaseId, legA.id));
+    await db
+      .update(financialTransactionAllocation)
+      .set({ amountMinor: 4500n })
+      .where(eq(financialTransactionAllocation.purchaseId, legA.id));
+
+    await db
+      .update(financialTransaction)
+      .set({ amount: 5500n })
+      .where(eq(financialTransaction.id, txB.id));
+    await db
+      .update(expense)
+      .set({ cost: 5500n })
+      .where(eq(expense.purchaseId, legB.id));
+    await db
+      .update(financialTransactionAllocation)
+      .set({ amountMinor: 5500n })
+      .where(eq(financialTransactionAllocation.purchaseId, legB.id));
+
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: card!.id,
+        actionId: reconcileAction.id,
+      }),
+    ).rejects.toThrow(/duplicate-settlement candidates changed/u);
+
+    // Order must remain untouched with 0 allocations.
+    const orderAllocs = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.purchaseId, order.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(orderAllocs).toHaveLength(0);
+  });
+
+  it("blocks merchant inference contamination from both explicit-true member portal links and card-only order-side attachments (P1 #4)", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic policy reviewer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic Card 4242",
+      identity: { kind: "credit_card", network: "visa" },
+      cardNumbers: [
+        {
+          last4: "4242",
+          kind: "physical_card",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+      ledgerPartyId: member.id,
+    });
+    const portalVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Beacon Travel Portal",
+    });
+    const carrierVendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cascade Air Express",
+    });
+
+    // (1) Member explicitly requests confirmsMerchant: true when linking a
+    // portal charge onto carrierVendor -> centralized policy forces false.
+    const { order: manualCarrierOrder } = await seedItemizedOrder({
+      vendorId: carrierVendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-POLICY-1",
+      date: "2026-11-15",
+      totalMinor: 31000n,
+    });
+    const portalTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: "Beacon Travel Portal",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-15",
+      postedDate: "2026-11-15",
+      amount: 31000n,
+    });
+    const manualRes = await applyFinancialSettlementAllocation(
+      ctx.db,
+      {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          portalTx.shortcode,
+        ),
+        priorAllocations: [],
+        allocations: [
+          {
+            purchaseId: parseShortcodeFor(
+              "purchase",
+              manualCarrierOrder.shortcode,
+            ),
+            amount: 310,
+            confirmsMerchant: true,
+          },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(manualRes.allocations[0]?.confirmsMerchant).toBe(false);
+    expect(
+      await merchantVendorInferenceFor(ctx.db, "Beacon Travel Portal"),
+    ).toEqual({ status: "none", candidates: [] });
+
+    // (2) Card last-4 order-side attachment where the bank charge carries an
+    // unmatched/third-party merchant text -> attaches with confirmsMerchant: false.
+    const cardOnlyTx = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: "Unrelated Payment Gateway LLC",
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-11-16",
+      postedDate: "2026-11-16",
+      amount: 18500n,
+    });
+    const obsId = randomUUID();
+    const candidate: ExtractedOrderCandidate = {
+      orderId: "SYNTH-CARD-ONLY-2",
+      merchant: carrierVendor.name,
+      orderedAt: "2026-11-16",
+      currency: "USD",
+      printedGrandTotal: 185,
+      lines: [
+        { title: "Synthetic ticket", amount: 185, lineKind: "principal" },
+      ],
+      payments: [
+        {
+          amount: 185,
+          chargedAt: "2026-11-16T12:00:00.000Z",
+          cardLastFour: "4242",
+          tender: "card",
+        },
+      ],
+    };
+    const obs = {
+      id: obsId,
+      vendorId: carrierVendor.id,
+      orderKey: "SYNTH-CARD-ONLY-2",
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:card-only-attach",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: { status: "ready" as const, candidate },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...obs,
+      checksum: "e".repeat(64),
+      contentFingerprint: "e".repeat(64),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${obsId}`,
+        ...orderObservationFactKeys(obs),
+      ],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obsId },
+      { actor: ctx.actor },
+    );
+
+    const [attachedAlloc] = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, cardOnlyTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(attachedAlloc).toBeDefined();
+    expect(attachedAlloc!.confirmsMerchant).toBe(false);
+    expect(
+      await merchantVendorInferenceFor(ctx.db, "Unrelated Payment Gateway LLC"),
+    ).toEqual({ status: "none", candidates: [] });
+    expect(portalVendor.id).toBeTruthy();
+  });
+
+  it("materializes grouped duplicate-settlement cards in Work from ordinary reconciliation and catch-up without manual open calls (P1 #5, P2 #1, P2 #5)", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Production Pipeline Store",
+    });
+
+    // Seed a +1c lump AND a 2-lump subset ($20 + $30 = $50) so ordinary single-lump
+    // enrichment cannot auto-settle the $50 order, forcing grouped duplicate review.
+    const { lump: plusOneLump } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-18",
+      amountMinor: 5001n,
+    });
+    const { lump: splitLegA } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-18",
+      amountMinor: 2000n,
+    });
+    const { lump: splitLegB } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-18",
+      amountMinor: 3000n,
+    });
+
+    // Ordinary order ingestion via reconcilePurchaseOrder (NO manual openGroupedDuplicateSettlementReview!).
+    const obsId = randomUUID();
+    const candidate: ExtractedOrderCandidate = {
+      orderId: "SYNTH-PROD-E2E-1",
+      merchant: vendor.name,
+      orderedAt: "2026-11-17",
+      currency: "USD",
+      printedGrandTotal: 50,
+      lines: [{ title: "Synthetic kit", amount: 50, lineKind: "principal" }],
+      payments: [],
+    };
+    const obs = {
+      id: obsId,
+      vendorId: vendor.id,
+      orderKey: "SYNTH-PROD-E2E-1",
+      sourceKind: "vendor_export" as const,
+      sourceExternalKey: "synthetic:prod-e2e-1",
+      sourceClaimId: null,
+      ledgerPartyId: member.id,
+      extraction: { status: "ready" as const, candidate },
+    };
+    await db.insert(sourceOrderObservation).values({
+      ...obs,
+      checksum: "f".repeat(64),
+      contentFingerprint: "f".repeat(64),
+      productBindings: [],
+      factKeys: [
+        `row:SourceOrderObservation:${obsId}`,
+        ...orderObservationFactKeys(obs),
+      ],
+    });
+    await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: obsId },
+      { actor: ctx.actor },
+    );
+
+    // Also run convergeFinanceDuplicatesPage to verify catch-up idempotency.
+    await convergeFinanceDuplicatesPage(ctx.db);
+
+    // Card is visible through ordinary Work read (`readNeedsYouQuestions`).
+    const workList = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: member.id,
+    });
+    const orderCard = workList.items.find(
+      (item) =>
+        item.primaryRef.entity === "purchase" &&
+        item.clusterKey.startsWith("settlement:order-duplicates:"),
+    );
+    expect(orderCard).toBeDefined();
+
+    // Per-group keep distinct rejects only plusOneLump and refreshes card with exactLump remaining.
+    const perGroupDistinct = orderCard!.actions.find(
+      (a) =>
+        a.kind === "keep_distinct" && a.label.includes(plusOneLump.shortcode),
+    );
+    expect(perGroupDistinct).toBeDefined();
+    await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: orderCard!.id,
+      actionId: perGroupDistinct!.id,
+    });
+
+    const afterPerGroup = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: member.id,
+    });
+    const remainingCard = afterPerGroup.items.find(
+      (item) =>
+        item.primaryRef.id === orderCard!.primaryRef.id &&
+        item.clusterKey.startsWith("settlement:order-duplicates:"),
+    );
+    expect(remainingCard).toBeDefined();
+    expect(
+      remainingCard!.actions.some(
+        (a) =>
+          a.kind === "merge_same" &&
+          a.label.includes(splitLegA.shortcode) &&
+          a.label.includes(splitLegB.shortcode),
+      ),
+    ).toBe(true);
+
+    // Answering "Retrieve final receipt" (`upload_evidence`) creates a real household Task.
+    const receiptAction = remainingCard!.actions.find(
+      (a) => a.kind === "upload_evidence",
+    )!;
+    const receiptResult = await answerNeedsYouQuestion(ctx.db, ctx.actor, {
+      questionId: remainingCard!.id,
+      actionId: receiptAction.id,
+    });
+    expect(receiptResult.notice).toMatch(/Created task TSK-/u);
+    const createdTasks = await db.select().from(task).where(notDeleted(task));
+    expect(
+      createdTasks.some((t) =>
+        t.name.includes(
+          `Retrieve final receipt for ${orderCard!.primaryRef.id}`,
+        ),
+      ),
+    ).toBe(true);
+
+    // When a new bank lump arrives later (materially changing the graph), a fresh
+    // versioned review card opens automatically while plusOneLump stays suppressed.
+    const { lump: laterLump } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-20",
+      amountMinor: 5000n,
+    });
+    await convergeFinanceDuplicatesPage(ctx.db);
+    const reopenedWork = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: member.id,
+    });
+    const reopenedCard = reopenedWork.items.find(
+      (item) =>
+        item.primaryRef.id === orderCard!.primaryRef.id &&
+        item.clusterKey.startsWith("settlement:order-duplicates:"),
+    );
+    expect(reopenedCard).toBeDefined();
+    expect(reopenedCard!.id).not.toBe(remainingCard!.id);
+    if (reopenedCard?.kind !== "duplicate_or_conflict") {
+      throw new Error("Expected reopenedCard to be duplicate_or_conflict");
+    }
+    expect(
+      reopenedCard.candidateRefs?.some((c) => c.id === laterLump.shortcode),
+    ).toBe(true);
+    expect(
+      reopenedCard.candidateRefs?.some((c) => c.id === plusOneLump.shortcode),
+    ).toBe(false);
+  });
+
+  it("serializes concurrent ordinary createVendor and mixed createVendor + findOrCreateVendor compact-name collisions (P1 #6)", async () => {
+    const db = getDb(ctx.db);
+
+    const ordinaryResults = await Promise.allSettled([
+      createVendor(
+        ctx.db,
+        vendorCreateInput.parse({ name: "Test Market" }),
+        ctx.actor,
+      ),
+      createVendor(
+        ctx.db,
+        vendorCreateInput.parse({ name: "TestMarket" }),
+        ctx.actor,
+      ),
+    ]);
+    const ordinaryFulfilled = ordinaryResults.filter(
+      (r) => r.status === "fulfilled",
+    );
+    const ordinaryRejected = ordinaryResults.filter(
+      (r) => r.status === "rejected",
+    );
+    expect(ordinaryFulfilled).toHaveLength(1);
+    expect(ordinaryRejected).toHaveLength(1);
+
+    const mixedResults = await Promise.allSettled([
+      createVendor(
+        ctx.db,
+        vendorCreateInput.parse({ name: "North Star Goods" }),
+        ctx.actor,
+      ),
+      findOrCreateVendor(ctx.db, "NorthStar Goods"),
+    ]);
+    const mixedFulfilled = mixedResults.filter((r) => r.status === "fulfilled");
+    const mixedRejected = mixedResults.filter((r) => r.status === "rejected");
+    expect(mixedFulfilled).toHaveLength(1);
+    expect(mixedRejected).toHaveLength(1);
+
+    const liveVendors = await db
+      .select({ name: vendorTable.name })
+      .from(vendorTable)
+      .where(notDeleted(vendorTable));
+    expect(
+      liveVendors.filter((v) => ["Test Market", "TestMarket"].includes(v.name)),
+    ).toHaveLength(1);
+    expect(
+      liveVendors.filter((v) =>
+        ["North Star Goods", "NorthStar Goods"].includes(v.name),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("folds donors via purchase-fold preserving notes and linked documents, enforces dependency-tested undo, and refuses unsupported dependencies (P1 #7, P2 #6)", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Fold And Undo Store",
+    });
+
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-FOLD-1",
+      date: "2026-11-22",
+      totalMinor: 7500n,
+    });
+    await db
+      .update(purchase)
+      .set({ notes: "Order note before fold" })
+      .where(eq(purchase.id, order.id));
+
+    // Donor carries a member note, a linked document, and confirmsMerchant: false (P2 #6).
+    const {
+      lump,
+      tx: lumpTx,
+      allocExpense,
+    } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-23",
+      amountMinor: 7500n,
+      confirmsMerchant: false,
+    });
+    await db
+      .update(purchase)
+      .set({ notes: "Donor receipt note" })
+      .where(eq(purchase.id, lump.id));
+    const docImage = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic-docs/donor-receipt.pdf",
+      filename: "donor-receipt.pdf",
+      contentType: "application/pdf",
+      size: 128,
+      status: "UPLOADED",
+    });
+    await insertAndReturn(ctx.db, entityAttachment, {
+      entityId: lump.id,
+      entityKind: "purchase",
+      imageId: docImage.id,
+    });
+
+    const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      {
+        orderPurchaseId: order.id,
+      },
+    );
+    expect(group).toBeDefined();
+
+    const reconciled = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        candidateKey: group!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: group!.item.reviewDigest,
+      },
+    );
+
+    // P2 #6: Same-Vendor lump with confirmsMerchant: false must NOT report/audit true.
+    expect(reconciled.confirmsMerchant).toBe(false);
+    const orderAudits = await db
+      .select()
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "purchase"),
+          eq(auditLog.entityId, order.id),
+        ),
+      );
+    const reconcileAudit = orderAudits.find(
+      (entry) => entry.changes?.reconcileId !== undefined,
+    );
+    expect(reconcileAudit?.changes?.confirmsMerchant).toEqual({
+      from: null,
+      to: false,
+    });
+
+    // Survivor preserves both notes, carries donor's linked document, and donor redirects to survivor.
+    const [survivorAfter] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, order.id));
+    expect(survivorAfter!.notes).toContain("Order note before fold");
+    expect(survivorAfter!.notes).toContain("Donor receipt note");
+
+    const survivorDocs = await db
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, order.id),
+          notDeleted(entityAttachment),
+        ),
+      );
+    expect(survivorDocs.map((d) => d.imageId)).toEqual([docImage.id]);
+
+    const [donorEntity] = await db
+      .select()
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, lump.id));
+    expect(donorEntity?.mergedIntoId).toBe(order.id);
+
+    // Clean undo restores donor Purchase, Expense, allocation, attachment, survivor notes, and clears redirect.
+    const undone = await undoGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        reconcileId: reconciled.reconcileId,
+      },
+    );
+    expect(undone.replayed).toBe(false);
+    expect(undone.restoredBankPurchaseIds).toEqual([lump.shortcode]);
+
+    // Replay is idempotent.
+    const replayed = await undoGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        reconcileId: reconciled.reconcileId,
+      },
+    );
+    expect(replayed.replayed).toBe(true);
+
+    const [restoredOrder] = await db
+      .select()
+      .from(purchase)
+      .where(eq(purchase.id, order.id));
+    expect(restoredOrder!.notes).toBe("Order note before fold");
+
+    const [restoredLump] = await db
+      .select()
+      .from(purchase)
+      .where(and(eq(purchase.id, lump.id), notDeleted(purchase)));
+    expect(restoredLump).toBeDefined();
+
+    const [restoredExpense] = await db
+      .select()
+      .from(expense)
+      .where(and(eq(expense.id, allocExpense.id), notDeleted(expense)));
+    expect(restoredExpense).toBeDefined();
+
+    const [restoredAlloc] = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          eq(financialTransactionAllocation.transactionId, lumpTx.id),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(restoredAlloc).toMatchObject({
+      purchaseId: lump.id,
+      confirmsMerchant: false,
+    });
+
+    const [restoredEntity] = await db
+      .select()
+      .from(entityIdentity)
+      .where(eq(entityIdentity.id, lump.id));
+    expect(restoredEntity?.mergedIntoId).toBeNull();
+    expect(restoredEntity?.deletedAt).toBeNull();
+
+    const donorDocsAfterUndo = await db
+      .select()
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, lump.id),
+          notDeleted(entityAttachment),
+        ),
+      );
+    expect(donorDocsAfterUndo.map((d) => d.imageId)).toEqual([docImage.id]);
+
+    // Re-reconcile, then make a dependent edit on the survivor -> undo must refuse.
+    const [groupAgain] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    const reconciledAgain = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        candidateKey: groupAgain!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: groupAgain!.item.reviewDigest,
+      },
+    );
+    await db
+      .update(purchase)
+      .set({ notes: "Edited after reconcile" })
+      .where(eq(purchase.id, order.id));
+    await expect(
+      undoGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: order.id,
+        reconcileId: reconciledAgain.reconcileId,
+      }),
+    ).rejects.toThrow(/changed afterward/u);
+
+    // Donor carrying an unsupported dependency (e.g. Shipment) is refused before fold.
+    const { order: orderWithShipDonor } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-UNSUPP-DEP",
+      date: "2026-11-25",
+      totalMinor: 3300n,
+    });
+    const { lump: shipDonor } = await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date: "2026-11-26",
+      amountMinor: 3300n,
+    });
+    await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic donor shipment",
+      purchaseId: shipDonor.id,
+      trackingNumber: null,
+    });
+    const [shipGroup] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: orderWithShipDonor.id },
+    );
+    await expect(
+      applyGroupedDuplicateSettlementReconcile(ctx.db, ctx.actor, {
+        orderPurchaseId: orderWithShipDonor.id,
+        candidateKey: shipGroup!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: shipGroup!.item.reviewDigest,
+      }),
+    ).rejects.toThrow(/unsupported linked dependencies/u);
+  });
+
+  it("keeps overflow-only grouped duplicate-settlement cards visible in Work (P2 #2, P2 #3)", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Overflow Carrier",
+    });
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "SYNTH-OVERFLOW-100",
+      date: "2026-11-28",
+      totalMinor: 10000n,
+    });
+    for (let i = 0; i < 5; i++) {
+      await seedBankLump({
+        accountId: account.id,
+        vendorId: vendor.id,
+        memberId: member.id,
+        merchant: vendor.name,
+        date: "2026-11-29",
+        amountMinor: 2000n,
+      });
+    }
+
+    const opened = await openGroupedDuplicateSettlementReview(
+      ctx.db,
+      order.id,
+      {
+        config: { maxSubsetSize: 4 },
+      },
+    );
+    expect(opened).toMatchObject({
+      kind: "review_opened",
+      candidateCount: 0,
+      subsetSearchOverflow: true,
+    });
+
+    const work = await readNeedsYouQuestions(ctx.db, {
+      memberPartyId: member.id,
+    });
+    const overflowCard = work.items.find(
+      (item) => item.primaryRef.id === order.shortcode,
+    );
+    if (overflowCard?.kind !== "duplicate_or_conflict") {
+      throw new Error("Expected overflowCard to be duplicate_or_conflict");
+    }
+    expect(overflowCard.candidateRefs).toHaveLength(5);
+    expect(overflowCard.actions.map((a) => a.kind)).toEqual([
+      "upload_evidence",
+      "keep_distinct",
+    ]);
   });
 });

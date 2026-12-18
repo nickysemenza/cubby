@@ -1000,6 +1000,9 @@ export const createVendor = vendorReader.createWriter(
     tx,
     input: VendorCreateInput & { distinctFrom?: readonly VendorShortcode[] },
   ) => {
+    // Serialize Vendor identity/compact-name collision checks and insertion
+    // under the same money lock used by `findOrCreateVendor` and alias updates.
+    await enterVendorNameWrite(tx);
     const { distinctFrom, ...data } = input;
     const values = await ENTITY_STORED_WRITES.vendor.create(tx, data);
     const candidateNames = [values.name, ...(values.aliases ?? [])];

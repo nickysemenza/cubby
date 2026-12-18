@@ -275,4 +275,137 @@ describe("buildGroupedDuplicateSettlementCandidates", () => {
       }),
     ).toEqual([]);
   });
+
+  it("excludes a 2-transaction donor if ANY of its transactions is marked distinct from the order", () => {
+    const order = makeOrder({ orderTotalMinor: 10000 });
+    const twoTxLump = makeLump(1, {
+      bankTotalMinor: 10000,
+      transactionIds: [
+        "30000000-0000-4000-8000-000000000201",
+        "30000000-0000-4000-8000-000000000202",
+      ],
+    });
+
+    // Without any distinct decision, the donor is eligible in the pure planner.
+    expect(
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [order],
+        bankLumps: [twoTxLump],
+        distinctPurchasePairs: new Set(),
+      }),
+    ).toHaveLength(1);
+
+    // Marking just ONE of the two transactions distinct excludes the entire donor.
+    expect(
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [order],
+        bankLumps: [twoTxLump],
+        distinctPurchasePairs: new Set(),
+        distinctTxPurchasePairs: new Set([
+          txPurchasePairKey(twoTxLump.transactionIds[0]!, order.id),
+        ]),
+      }),
+    ).toEqual([]);
+  });
+
+  it("invalidates reviewDigest when a 2-lump subset shifts from $40+$60 to $45+$55 or swaps a transaction/date with the same total", () => {
+    const order = makeOrder({ orderTotalMinor: 10000 });
+    const [baseline] = buildGroupedDuplicateSettlementCandidates({
+      orders: [order],
+      bankLumps: [
+        makeLump(1, { bankTotalMinor: 4000, date: "2026-08-11" }),
+        makeLump(2, { bankTotalMinor: 6000, date: "2026-08-12" }),
+      ],
+      distinctPurchasePairs: new Set(),
+    });
+    const [shiftedAmounts] = buildGroupedDuplicateSettlementCandidates({
+      orders: [order],
+      bankLumps: [
+        makeLump(1, { bankTotalMinor: 4500, date: "2026-08-11" }),
+        makeLump(2, { bankTotalMinor: 5500, date: "2026-08-12" }),
+      ],
+      distinctPurchasePairs: new Set(),
+    });
+    const [swappedDateAndTx] = buildGroupedDuplicateSettlementCandidates({
+      orders: [order],
+      bankLumps: [
+        makeLump(1, {
+          bankTotalMinor: 4000,
+          date: "2026-08-13",
+          transactionIds: ["30000000-0000-4000-8000-000000000999"],
+        }),
+        makeLump(2, { bankTotalMinor: 6000, date: "2026-08-12" }),
+      ],
+      distinctPurchasePairs: new Set(),
+    });
+
+    expect(baseline!.item.reviewDigest).not.toBe(
+      shiftedAmounts!.item.reviewDigest,
+    );
+    expect(baseline!.item.reviewDigest).not.toBe(
+      swappedDateAndTx!.item.reviewDigest,
+    );
+  });
+
+  it("flags subsetSearchOverflow when 5 x $20 legs against a $100 order hit maxSubsetSize depth", () => {
+    const order = makeOrder({ orderTotalMinor: 10000 });
+    const fiveTwenties = Array.from({ length: 5 }, (_, i) =>
+      makeLump(i + 1, { bankTotalMinor: 2000 }),
+    );
+
+    const [group] = buildGroupedDuplicateSettlementCandidates(
+      {
+        orders: [order],
+        bankLumps: fiveTwenties,
+        distinctPurchasePairs: new Set(),
+      },
+      { maxSubsetSize: 4 },
+    );
+
+    expect(group).toBeDefined();
+    expect(group!.item.subsetSearchOverflow).toBe(true);
+    expect(group!.item.ambiguityReasons).toContain("subset_search_overflow");
+    expect(group!.item.recommendedActions).toContain("retrieve_final_receipt");
+    expect(group!.overflowLumps).toHaveLength(5);
+  });
+
+  it("excludes an unrelated cross-Vendor exact charge at day 30 with unknown purchaser and no corroboration", () => {
+    const order = makeOrder({
+      vendorId: "10000000-0000-4000-8000-000000000001",
+      vendorShortcode: "VEN-AA22",
+      vendorName: "Aurora Regional Air",
+      date: "2026-08-01",
+      effectivePurchaserId: null,
+      orderTotalMinor: 15000,
+    });
+    const unrelatedDay30 = makeLump(1, {
+      vendorId: "10000000-0000-4000-8000-000000000099",
+      vendorShortcode: "VEN-ZZ99",
+      vendorName: "Unrelated Hardware Co",
+      merchantLabels: ["Unrelated Hardware Co"],
+      date: "2026-08-31",
+      effectivePurchaserId: null,
+      bankTotalMinor: 15000,
+    });
+
+    expect(
+      buildGroupedDuplicateSettlementCandidates({
+        orders: [order],
+        bankLumps: [unrelatedDay30],
+        distinctPurchasePairs: new Set(),
+      }),
+    ).toEqual([]);
+
+    // Adding card last-4 corroboration admits the cross-Vendor candidate as non-confirming.
+    const [corroborated] = buildGroupedDuplicateSettlementCandidates({
+      orders: [{ ...order, paymentCardLastFours: ["4242"] }],
+      bankLumps: [{ ...unrelatedDay30, accountCardLastFours: ["4242"] }],
+      distinctPurchasePairs: new Set(),
+    });
+    expect(corroborated).toBeDefined();
+    expect(corroborated!.item.candidates[0]).toMatchObject({
+      vendorRelation: "cross_vendor",
+      requiresNonConfirmingMerchant: true,
+    });
+  });
 });

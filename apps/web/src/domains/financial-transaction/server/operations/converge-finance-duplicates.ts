@@ -44,7 +44,9 @@ import {
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
+  dismissStaleGroupedDuplicateSettlementReviews,
   loadProtectedExpenseIds,
+  openGroupedDuplicateSettlementReview,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
@@ -60,6 +62,7 @@ import { expense, financialTransaction, purchase } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
+import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { createLogger } from "~/server/observability/log";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
@@ -371,6 +374,7 @@ export async function convergeFinanceDuplicatesPage(
     ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
     : null;
   await dismissStaleDuplicatePurchaseQuestions(db);
+  await dismissStaleGroupedDuplicateSettlementReviews(db);
   // Recheck under the same money lock as retirement and allocation moves.
   // Run before twin detection so each ticket is covered by its reservation.
   const actor = systemActor();
@@ -510,6 +514,25 @@ export async function convergeFinanceDuplicatesPage(
     if (questionsOpened >= maxQuestions) break;
     if (asked.has(question.dedupeKey)) continue;
     if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
+  }
+
+  // Materialize grouped duplicate-settlement reviews for any remaining
+  // unsettled or partially settled itemized orders (multi-lump subsets,
+  // signed USD deltas, delayed forward-window charges, compact-name and
+  // corroborated cross-Vendor candidates, or subset-search overflow).
+  if (questionsOpened < maxQuestions) {
+    const groupedReviews =
+      await findUnsettledOrdersWithBankDuplicatesDetailed(db);
+    for (const group of groupedReviews) {
+      if (questionsOpened >= maxQuestions) break;
+      const opened = await openGroupedDuplicateSettlementReview(
+        db,
+        group.orderUuid,
+      );
+      if (opened.kind === "review_opened" && opened.opened) {
+        questionsOpened += 1;
+      }
+    }
   }
 
   const { applied, ...progress } = page.result();

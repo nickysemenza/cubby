@@ -8,14 +8,15 @@ import { updateFinancialTransaction } from "~/domains/financial-transaction/serv
 import { readAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import { transactionSettlementConflicts } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
 import { convergeFinancialEvidence } from "~/domains/purchase-money/server/repo/financial-convergence";
-import { vendorNameResolution } from "~/domains/vendor/server/policy/vendor-identity";
-import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchant-vendor-inference";
-import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
+import {
+  loadMerchantConfirmationContext,
+  resolveAllocationConfirmsMerchant,
+} from "~/domains/purchase-money/server/repo/merchant-confirmation-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { financialTransaction, purchase, vendor } from "~/server/db/schema";
+import { financialTransaction, purchase } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -67,42 +68,32 @@ const canonicalAllocations = (
   );
 
 /**
- * Cross-Vendor payment links (e.g., a payment/travel portal charge settling an
- * operating carrier Purchase) must not confirm merchant->Vendor inference on
- * the target Purchase unless the caller explicitly passed `confirmsMerchant`.
+ * Applies the centralized merchant-confirmation policy to every outgoing
+ * settlement allocation so portal/cross-Vendor, ambiguous-history, or
+ * unmatched-merchant links never write `confirmsMerchant: true` or leave
+ * `confirmsMerchant` omitted for member-default promotion.
  */
-async function guardCrossVendorMerchantConfirmation(
+async function resolveSettlementMerchantConfirmations(
   tx: DrizzleTransaction,
   transactionId: FinancialTransactionId,
   allocations: FinancialSettlementAllocationInput["allocations"],
 ) {
-  if (!allocations.some((row) => row.confirmsMerchant === undefined)) {
-    return allocations;
-  }
-  const [ftRow] = await tx
-    .select({ merchant: financialTransaction.merchant })
-    .from(financialTransaction)
-    .where(
-      and(
-        eq(financialTransaction.id, transactionId),
-        notDeleted(financialTransaction),
-      ),
-    )
-    .limit(1);
-  const merchant = ftRow?.merchant?.trim();
-  if (!merchant) return allocations;
-
-  const [liveVendors, distinctVendors, targetPurchases] = await Promise.all([
+  if (allocations.length === 0) return allocations;
+  const [[ftRow], context, targetPurchases] = await Promise.all([
     tx
       .select({
-        id: vendor.id,
-        name: vendor.name,
-        shortcode: vendor.shortcode,
-        aliases: vendor.aliases,
+        merchant: financialTransaction.merchant,
+        rawDescription: financialTransaction.rawDescription,
       })
-      .from(vendor)
-      .where(notDeleted(vendor)),
-    readDistinctVendorPairs(tx),
+      .from(financialTransaction)
+      .where(
+        and(
+          eq(financialTransaction.id, transactionId),
+          notDeleted(financialTransaction),
+        ),
+      )
+      .limit(1),
+    loadMerchantConfirmationContext(tx),
     tx
       .select({ shortcode: purchase.shortcode, vendorId: purchase.vendorId })
       .from(purchase)
@@ -116,35 +107,21 @@ async function guardCrossVendorMerchantConfirmation(
         ),
       ),
   ]);
-  const merchantMatch = vendorNameResolution(
-    liveVendors,
-    merchant,
-    distinctVendors,
-  );
-  let knownMerchantVendorId: string | null =
-    merchantMatch.kind === "match" ? merchantMatch.row.id : null;
-  if (!knownMerchantVendorId) {
-    const inferred = await merchantVendorInferenceFor(tx, merchant);
-    if (inferred.status === "suggested" && inferred.candidates[0]) {
-      const inferredVendorCode = inferred.candidates[0].vendorId;
-      const inferredRow = liveVendors.find(
-        (v) => v.shortcode === inferredVendorCode,
-      );
-      knownMerchantVendorId = inferredRow?.id ?? null;
-    }
-  }
-  if (!knownMerchantVendorId) return allocations;
   const vendorByCode = new Map(
     targetPurchases.map((row) => [row.shortcode, row.vendorId]),
   );
-  return allocations.map((row) => {
-    if (row.confirmsMerchant !== undefined) return row;
-    const targetVendorId = vendorByCode.get(row.purchaseId);
-    if (targetVendorId && targetVendorId !== knownMerchantVendorId) {
-      return { ...row, confirmsMerchant: false };
-    }
-    return row;
-  });
+  return Promise.all(
+    allocations.map(async (row) => {
+      const confirmsMerchant = await resolveAllocationConfirmsMerchant(tx, {
+        merchant: ftRow?.merchant,
+        rawDescription: ftRow?.rawDescription,
+        targetVendorId: vendorByCode.get(row.purchaseId) ?? null,
+        requested: row.confirmsMerchant,
+        context,
+      });
+      return { ...row, confirmsMerchant };
+    }),
+  );
 }
 
 /** Compare the exact graph displayed at selection under the ordinary writer's
@@ -202,7 +179,7 @@ export async function applyFinancialSettlementAllocation(
       const acknowledged = note
         ? await conflictsToAcknowledge(tx, id, input.allocations, current)
         : [];
-      const guardedAllocations = await guardCrossVendorMerchantConfirmation(
+      const guardedAllocations = await resolveSettlementMerchantConfirmations(
         tx,
         id,
         input.allocations,

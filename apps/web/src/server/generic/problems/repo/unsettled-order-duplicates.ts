@@ -3,12 +3,19 @@ import { createHash } from "node:crypto";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
+import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import {
   financialTransactionStatus,
   ORDER_BANK_MATCH_WINDOW_DAYS,
   purchaseSettlementKinds,
 } from "@cubby/schemas/financial-transaction";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type ExpenseId,
+  type FinancialAccountId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import {
   problemDetectors,
   type ProblemItem,
@@ -19,13 +26,26 @@ import {
   MIN_COMPACT_MERCHANT_KEY_LENGTH,
   statementMerchantKey,
 } from "@cubby/schemas/statement-answers";
-import { sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  auditLog,
+  decisionCurrentState,
+  entityLink,
+  expense,
+  financialAccount,
+  financialTransaction,
+  financialTransactionAllocation,
+  ledgerSourceClaim,
+  purchasePaymentEvidence,
+} from "~/server/db/schema";
+import { loadIntegrityProblemHooks } from "~/server/entity-kernel/plugins";
 
 const STANDARD_DUPLICATE_WINDOW_DAYS = ORDER_BANK_MATCH_WINDOW_DAYS;
 const DELAYED_FORWARD_WINDOW_DAYS = 30;
@@ -33,6 +53,32 @@ const DEFAULT_MAX_SUBSET_SIZE = 4;
 const DEFAULT_MAX_SUBSET_POOL_SIZE = 12;
 const DEFAULT_MAX_SUBSET_STATES = 256;
 const DEFAULT_MAX_CANDIDATES_PER_ORDER = 8;
+
+type OrderExpenseDigestEvidence = {
+  id: string;
+  costMinor: string | null;
+  economicRole: string;
+  lineKind: string;
+  lineBasis: string;
+  future: boolean;
+  offsetsExpenseId: string | null;
+  bookingTransactionCode: string | null;
+  updatedAt: string;
+};
+
+type AllocationDigestEvidence = {
+  id: string;
+  transactionId: string;
+  amountMinor: string;
+  confirmsMerchant: boolean;
+  transactionDate: string | null;
+  postedDate: string | null;
+  merchant: string | null;
+  status: string;
+  kind: string;
+  accountId: string | null;
+  updatedAt: string;
+};
 
 export type DuplicateSettlementOrderInput = {
   id: string;
@@ -45,6 +91,14 @@ export type DuplicateSettlementOrderInput = {
   effectivePurchaserId: string | null;
   orderTotalMinor: number;
   settledMinor: number;
+  lifecycleDisposition?: string;
+  statedTotalMinor?: number | null;
+  orderId?: string | null;
+  paymentCardLastFours?: readonly string[];
+  paymentAccountIds?: readonly string[];
+  corroboratedTransactionIds?: readonly string[];
+  expenses?: readonly OrderExpenseDigestEvidence[];
+  allocations?: readonly AllocationDigestEvidence[];
 };
 
 export type DuplicateSettlementBankLumpInput = {
@@ -59,6 +113,12 @@ export type DuplicateSettlementBankLumpInput = {
   effectivePurchaserId: string | null;
   bankTotalMinor: number;
   transactionIds: readonly string[];
+  accountId?: string | null;
+  accountCardLastFours?: readonly string[];
+  statedTotalMinor?: number | null;
+  updatedAt?: string | null;
+  expenses?: readonly OrderExpenseDigestEvidence[];
+  allocations?: readonly AllocationDigestEvidence[];
 };
 
 export type GroupedDuplicateSettlementConfig = {
@@ -70,10 +130,19 @@ export type GroupedDuplicateSettlementConfig = {
   maxCandidatesPerOrder?: number;
 };
 
+type OverflowLumpSummary = {
+  id: string;
+  shortcode: string;
+  vendorName: string;
+  date: string;
+  amountMinor: number;
+};
+
 export type GroupedDuplicateSettlementResult = {
   orderUuid: string;
   item: ProblemItem<"unsettledOrdersWithBankDuplicates">;
   lumpUuidsByShortcode: Map<string, string>;
+  overflowLumps: OverflowLumpSummary[];
 };
 
 type VendorRelation = "same_vendor" | "compact_name_collision" | "cross_vendor";
@@ -184,6 +253,44 @@ function classifyVendorRelation(
   return "cross_vendor";
 }
 
+function hasCrossVendorCorroboration(
+  order: DuplicateSettlementOrderInput,
+  lump: DuplicateSettlementBankLumpInput,
+): boolean {
+  if (
+    order.effectivePurchaserId !== null &&
+    lump.effectivePurchaserId !== null &&
+    order.effectivePurchaserId === lump.effectivePurchaserId
+  ) {
+    return true;
+  }
+  if (
+    order.paymentCardLastFours?.length &&
+    lump.accountCardLastFours?.length &&
+    order.paymentCardLastFours.some((card) =>
+      lump.accountCardLastFours!.includes(card),
+    )
+  ) {
+    return true;
+  }
+  if (
+    lump.accountId &&
+    order.paymentAccountIds?.length &&
+    order.paymentAccountIds.includes(lump.accountId)
+  ) {
+    return true;
+  }
+  if (
+    order.corroboratedTransactionIds?.length &&
+    lump.transactionIds.some((txId) =>
+      order.corroboratedTransactionIds!.includes(txId),
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function formatSignedDollars(minor: number): string {
   const sign = minor > 0 ? "+" : minor < 0 ? "-" : "";
   return `${sign}$${(Math.abs(minor) / 100).toFixed(2)}`;
@@ -193,21 +300,64 @@ function formatDollars(minor: number): string {
   return `$${(minor / 100).toFixed(2)}`;
 }
 
+function lumpDigestEvidence(
+  lump: EligibleLump,
+  order: DuplicateSettlementOrderInput,
+) {
+  return {
+    purchaseId: lump.id,
+    shortcode: lump.shortcode,
+    vendorId: lump.vendorId,
+    purchaserId: lump.effectivePurchaserId,
+    date: lump.date,
+    bankTotalMinor: lump.bankTotalMinor,
+    statedTotalMinor: lump.statedTotalMinor ?? null,
+    updatedAt: lump.updatedAt ?? null,
+    vendorRelation: lump.vendorRelation,
+    isDelayed: lump.isDelayed,
+    corroborated:
+      lump.vendorRelation === "cross_vendor"
+        ? hasCrossVendorCorroboration(order, lump)
+        : true,
+    transactionIds: [...lump.transactionIds].toSorted(),
+    merchantLabels: [...lump.merchantLabels].toSorted(),
+    expenses: [...(lump.expenses ?? [])].toSorted((a, b) =>
+      a.id.localeCompare(b.id),
+    ),
+    allocations: [...(lump.allocations ?? [])].toSorted((a, b) =>
+      a.id.localeCompare(b.id),
+    ),
+  };
+}
+
 function digestDuplicateSettlementReview(payload: {
-  orderPurchaseId: string;
-  orderTotalMinor: number;
-  settledMinor: number;
-  remainingCapacityMinor: number;
+  order: {
+    id: string;
+    shortcode: string;
+    vendorId: string;
+    purchaserId: string | null;
+    lifecycleDisposition: string;
+    statedTotalMinor: number | null;
+    orderId: string | null;
+    date: string;
+    orderTotalMinor: number;
+    settledMinor: number;
+    remainingCapacityMinor: number;
+    expenses: readonly OrderExpenseDigestEvidence[];
+    allocations: readonly AllocationDigestEvidence[];
+  };
   subsetSearchOverflow: boolean;
-  candidates: readonly Pick<
-    Candidate,
-    | "candidateKey"
-    | "bankPurchaseIds"
-    | "bankTotalMinor"
-    | "signedDeltaMinor"
-    | "vendorRelation"
-    | "evidenceReasons"
-  >[];
+  overflowLumps: readonly ReturnType<typeof lumpDigestEvidence>[];
+  candidates: readonly {
+    candidateKey: string;
+    bankPurchaseIds: readonly string[];
+    bankTotalMinor: number;
+    signedDeltaMinor: number;
+    vendorRelation: VendorRelation;
+    evidenceReasons: readonly EvidenceReason[];
+    requiresNonConfirmingMerchant: boolean;
+    legs: readonly ReturnType<typeof lumpDigestEvidence>[];
+  }[];
 }): string {
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
@@ -222,7 +372,7 @@ function buildCandidate(
   order: DuplicateSettlementOrderInput,
   remainingCapacityMinor: number,
   lumps: readonly EligibleLump[],
-): Candidate {
+): { candidate: Candidate; orderedLumps: EligibleLump[] } {
   const orderedLumps = lumps.toSorted(
     (a, b) =>
       a.shortcode.localeCompare(b.shortcode) || a.id.localeCompare(b.id),
@@ -258,23 +408,26 @@ function buildCandidate(
   if (isDelayed) evidenceReasons.push("delayed_settlement");
 
   return {
-    candidateKey: bankPurchaseIds.join("+"),
-    bankPurchaseIds,
-    lumps: orderedLumps.map((lump) => ({
-      purchaseId: parseShortcodeFor("purchase", lump.shortcode),
-      vendorId: parseShortcodeFor("vendor", lump.vendorShortcode),
-      vendorName: lump.vendorName,
-      date: lump.date,
-      amountMinor: lump.bankTotalMinor,
-      dayOffsetFromOrder: lump.dayOffsetFromOrder,
-    })),
-    bankTotalMinor,
-    signedDeltaMinor,
-    vendorRelation,
-    isMultiLump,
-    isDelayed,
-    evidenceReasons,
-    requiresNonConfirmingMerchant: vendorRelation !== "same_vendor",
+    orderedLumps,
+    candidate: {
+      candidateKey: bankPurchaseIds.join("+"),
+      bankPurchaseIds,
+      lumps: orderedLumps.map((lump) => ({
+        purchaseId: parseShortcodeFor("purchase", lump.shortcode),
+        vendorId: parseShortcodeFor("vendor", lump.vendorShortcode),
+        vendorName: lump.vendorName,
+        date: lump.date,
+        amountMinor: lump.bankTotalMinor,
+        dayOffsetFromOrder: lump.dayOffsetFromOrder,
+      })),
+      bankTotalMinor,
+      signedDeltaMinor,
+      vendorRelation,
+      isMultiLump,
+      isDelayed,
+      evidenceReasons,
+      requiresNonConfirmingMerchant: vendorRelation !== "same_vendor",
+    },
   };
 }
 
@@ -325,9 +478,9 @@ function collectEligibleLumpsForOrder(
     if (distinctPurchasePairs.has(purchasePairKey(order.id, lump.id))) {
       continue;
     }
+    // Exclude a donor lump if ANY of its transactions is marked distinct from the order.
     if (
-      lump.transactionIds.length > 0 &&
-      lump.transactionIds.every((txId) =>
+      lump.transactionIds.some((txId) =>
         distinctTxPurchasePairs.has(txPurchasePairKey(txId, order.id)),
       )
     ) {
@@ -340,11 +493,26 @@ function collectEligibleLumpsForOrder(
     ) {
       continue;
     }
+    const vendorRelation = classifyVendorRelation(
+      order,
+      lump,
+      distinctVendorPairs,
+    );
+    const isDelayed = dayOffset > config.standardWindowDays;
+    // Unrelated cross-Vendor charges require corroborating evidence (compatible
+    // non-null purchaser, payment card last-4/account match, or order/portal
+    // corroboration) before being offered as duplicate-settlement candidates.
+    if (
+      vendorRelation === "cross_vendor" &&
+      !hasCrossVendorCorroboration(order, lump)
+    ) {
+      continue;
+    }
     eligible.push({
       ...lump,
       dayOffsetFromOrder: dayOffset,
-      vendorRelation: classifyVendorRelation(order, lump, distinctVendorPairs),
-      isDelayed: dayOffset > config.standardWindowDays,
+      vendorRelation,
+      isDelayed,
     });
   }
   return eligible;
@@ -398,8 +566,12 @@ function searchPoolSubsets(
   remainingCapacityMinor: number,
   pools: readonly { relation: VendorRelation; lumps: EligibleLump[] }[],
   config: ResolvedDuplicateConfig,
-  candidateMap: Map<string, Candidate>,
+  candidateMap: Map<
+    string,
+    { candidate: Candidate; orderedLumps: EligibleLump[] }
+  >,
   lumpUuidsByShortcode: Map<string, string>,
+  overflowLumpById: Map<string, EligibleLump>,
 ): boolean {
   let subsetSearchOverflow = false;
   let statesVisited = 0;
@@ -410,6 +582,7 @@ function searchPoolSubsets(
         ? crossVendorToleranceMinor(remainingCapacityMinor, false)
         : sameVendorToleranceMinor(remainingCapacityMinor);
     const upperBound = remainingCapacityMinor + maxTolerance;
+    const lowerBound = Math.max(0, remainingCapacityMinor - maxTolerance);
     const filtered = pool.lumps
       .filter((lump) => lump.bankTotalMinor < upperBound)
       .toSorted(
@@ -420,8 +593,10 @@ function searchPoolSubsets(
       );
     if (filtered.length < 2) continue;
 
+    let poolOverflowed = false;
     let bounded = filtered;
     if (filtered.length > config.maxSubsetPoolSize) {
+      poolOverflowed = true;
       subsetSearchOverflow = true;
       bounded = filtered.slice(0, config.maxSubsetPoolSize);
     }
@@ -431,10 +606,18 @@ function searchPoolSubsets(
         a.bankTotalMinor - b.bankTotalMinor ||
         a.shortcode.localeCompare(b.shortcode),
     );
+    const suffixSum: number[] = Array.from(
+      { length: searchPool.length + 1 },
+      () => 0,
+    );
+    for (let i = searchPool.length - 1; i >= 0; i--) {
+      suffixSum[i] = suffixSum[i + 1]! + searchPool[i]!.bankTotalMinor;
+    }
 
     const picked: EligibleLump[] = [];
     const dfs = (startIndex: number, runningSum: number) => {
       if (statesVisited >= config.maxSubsetStates) {
+        poolOverflowed = true;
         subsetSearchOverflow = true;
         return;
       }
@@ -449,21 +632,30 @@ function searchPoolSubsets(
           subsetDelayed,
         );
         if (Math.abs(runningSum - remainingCapacityMinor) <= subsetTolerance) {
-          const candidate = buildCandidate(
-            order,
-            remainingCapacityMinor,
-            picked,
-          );
-          candidateMap.set(candidate.candidateKey, candidate);
+          const built = buildCandidate(order, remainingCapacityMinor, picked);
+          candidateMap.set(built.candidate.candidateKey, built);
           for (const lump of picked) {
             lumpUuidsByShortcode.set(lump.shortcode, lump.id);
           }
         }
       }
 
-      if (picked.length >= config.maxSubsetSize) return;
+      if (picked.length >= config.maxSubsetSize) {
+        // Flag depth overflow whenever remaining candidates could still reach
+        // the target window [lowerBound, upperBound] at deeper cardinality.
+        if (
+          startIndex < searchPool.length &&
+          runningSum + searchPool[startIndex]!.bankTotalMinor <= upperBound &&
+          runningSum + suffixSum[startIndex]! >= lowerBound
+        ) {
+          poolOverflowed = true;
+          subsetSearchOverflow = true;
+        }
+        return;
+      }
       for (let i = startIndex; i < searchPool.length; i++) {
         if (statesVisited >= config.maxSubsetStates) {
+          poolOverflowed = true;
           subsetSearchOverflow = true;
           return;
         }
@@ -477,6 +669,13 @@ function searchPoolSubsets(
     };
 
     dfs(0, 0);
+
+    if (poolOverflowed) {
+      for (const lump of filtered) {
+        overflowLumpById.set(lump.id, lump);
+        lumpUuidsByShortcode.set(lump.shortcode, lump.id);
+      }
+    }
   }
 
   return subsetSearchOverflow;
@@ -569,9 +768,9 @@ function buildOrderGroupDescription(
  *
  * Groups single-lump and bounded multi-lump bank duplicate candidates against
  * each order's remaining unallocated capacity, including partially settled
- * orders, compact-name collisions, credible cross-Vendor matches, and delayed
- * forward-window charges. Never treats the first candidate as proof and
- * surfaces subset-search overflow explicitly as ambiguity.
+ * orders, compact-name collisions, corroborated cross-Vendor matches, and
+ * delayed forward-window charges. Never treats the first candidate as proof
+ * and surfaces subset-search overflow explicitly as ambiguity.
  */
 export function buildGroupedDuplicateSettlementCandidates(
   input: {
@@ -614,8 +813,12 @@ export function buildGroupedDuplicateSettlementCandidates(
     );
     if (eligibleLumps.length === 0) continue;
 
-    const candidateMap = new Map<string, Candidate>();
+    const candidateMap = new Map<
+      string,
+      { candidate: Candidate; orderedLumps: EligibleLump[] }
+    >();
     const lumpUuidsByShortcode = new Map<string, string>();
+    const overflowLumpById = new Map<string, EligibleLump>();
 
     for (const lump of eligibleLumps) {
       const tolerance = toleranceFor(
@@ -624,8 +827,8 @@ export function buildGroupedDuplicateSettlementCandidates(
         lump.isDelayed,
       );
       if (Math.abs(lump.bankTotalMinor - remainingCapacityMinor) <= tolerance) {
-        const candidate = buildCandidate(order, remainingCapacityMinor, [lump]);
-        candidateMap.set(candidate.candidateKey, candidate);
+        const built = buildCandidate(order, remainingCapacityMinor, [lump]);
+        candidateMap.set(built.candidate.candidateKey, built);
         lumpUuidsByShortcode.set(lump.shortcode, lump.id);
       }
     }
@@ -637,21 +840,26 @@ export function buildGroupedDuplicateSettlementCandidates(
       config,
       candidateMap,
       lumpUuidsByShortcode,
+      overflowLumpById,
     );
 
-    const sortedCandidates = [...candidateMap.values()].toSorted(
-      compareCandidates,
+    const sortedBuilt = [...candidateMap.values()].toSorted((a, b) =>
+      compareCandidates(a.candidate, b.candidate),
     );
-    const competingCandidateCount = sortedCandidates.length;
+    const competingCandidateCount = sortedBuilt.length;
     if (competingCandidateCount === 0 && !subsetSearchOverflow) continue;
 
-    if (sortedCandidates.length > config.maxCandidatesPerOrder) {
+    if (sortedBuilt.length > config.maxCandidatesPerOrder) {
       subsetSearchOverflow = true;
+      for (const dropped of sortedBuilt.slice(config.maxCandidatesPerOrder)) {
+        for (const lump of dropped.orderedLumps) {
+          overflowLumpById.set(lump.id, lump);
+          lumpUuidsByShortcode.set(lump.shortcode, lump.id);
+        }
+      }
     }
-    const shownCandidates = sortedCandidates.slice(
-      0,
-      config.maxCandidatesPerOrder,
-    );
+    const shownBuilt = sortedBuilt.slice(0, config.maxCandidatesPerOrder);
+    const shownCandidates = shownBuilt.map((entry) => entry.candidate);
 
     const { ambiguityReasons, recommendedActions } =
       summarizeAmbiguityAndActions(
@@ -660,21 +868,46 @@ export function buildGroupedDuplicateSettlementCandidates(
         subsetSearchOverflow,
       );
 
+    const orderedOverflowLumps = [...overflowLumpById.values()].toSorted(
+      (a, b) =>
+        a.shortcode.localeCompare(b.shortcode) || a.id.localeCompare(b.id),
+    );
+
     const orderPurchaseId = parseShortcodeFor("purchase", order.shortcode);
     const vendorId = parseShortcodeFor("vendor", order.vendorShortcode);
     const reviewDigest = digestDuplicateSettlementReview({
-      orderPurchaseId,
-      orderTotalMinor: order.orderTotalMinor,
-      settledMinor: order.settledMinor,
-      remainingCapacityMinor,
+      order: {
+        id: order.id,
+        shortcode: orderPurchaseId,
+        vendorId: order.vendorId,
+        purchaserId: order.effectivePurchaserId,
+        lifecycleDisposition: order.lifecycleDisposition ?? "active",
+        statedTotalMinor: order.statedTotalMinor ?? null,
+        orderId: order.orderId ?? null,
+        date: order.date,
+        orderTotalMinor: order.orderTotalMinor,
+        settledMinor: order.settledMinor,
+        remainingCapacityMinor,
+        expenses: [...(order.expenses ?? [])].toSorted((a, b) =>
+          a.id.localeCompare(b.id),
+        ),
+        allocations: [...(order.allocations ?? [])].toSorted((a, b) =>
+          a.id.localeCompare(b.id),
+        ),
+      },
       subsetSearchOverflow,
-      candidates: shownCandidates.map((c) => ({
+      overflowLumps: orderedOverflowLumps.map((lump) =>
+        lumpDigestEvidence(lump, order),
+      ),
+      candidates: shownBuilt.map(({ candidate: c, orderedLumps }) => ({
         candidateKey: c.candidateKey,
         bankPurchaseIds: c.bankPurchaseIds,
         bankTotalMinor: c.bankTotalMinor,
         signedDeltaMinor: c.signedDeltaMinor,
         vendorRelation: c.vendorRelation,
         evidenceReasons: c.evidenceReasons,
+        requiresNonConfirmingMerchant: c.requiresNonConfirmingMerchant,
+        legs: orderedLumps.map((lump) => lumpDigestEvidence(lump, order)),
       })),
     });
 
@@ -707,6 +940,13 @@ export function buildGroupedDuplicateSettlementCandidates(
       orderUuid: order.id,
       item,
       lumpUuidsByShortcode,
+      overflowLumps: orderedOverflowLumps.map((lump) => ({
+        id: lump.id,
+        shortcode: lump.shortcode,
+        vendorName: lump.vendorName,
+        date: lump.date,
+        amountMinor: lump.bankTotalMinor,
+      })),
     });
   }
 
@@ -719,7 +959,7 @@ export function buildGroupedDuplicateSettlementCandidates(
 
 const ROW_CAP = 500;
 
-type UnsettledOrderCandidateRow = {
+type CandidateOrderHeaderRow = {
   id: string;
   shortcode: string;
   vendorId: string;
@@ -728,22 +968,22 @@ type UnsettledOrderCandidateRow = {
   vendorAliases: string[] | null;
   orderDate: string;
   effectivePurchaserId: string | null;
-  orderTotalMinor: string | number;
-  settledMinor: string | number;
+  lifecycleDisposition: string;
+  statedTotalMinor: string | number | null;
+  orderId: string | null;
 };
 
-type BankLumpCandidateRow = {
+type CandidateLumpHeaderRow = {
   id: string;
   shortcode: string;
   vendorId: string;
   vendorShortcode: string;
   vendorName: string;
   vendorAliases: string[] | null;
-  merchantLabels: string[] | null;
-  transactionIds: string[] | null;
   bankDate: string;
   effectivePurchaserId: string | null;
-  bankTotalMinor: string | number;
+  statedTotalMinor: string | number | null;
+  updatedAt: Date | string;
 };
 
 type DistinctIdentityPairRow = {
@@ -751,32 +991,69 @@ type DistinctIdentityPairRow = {
   other: string;
 };
 
-/**
- * Loads unsettled or partially settled itemized accepted-order Purchases and
- * groups candidate bank-booked lump Purchases (single-lump, bounded multi-lump
- * subsets, signed USD deltas, compact-name/cross-Vendor, and delayed
- * forward-window charges), honoring current `DecisionCurrentState` `distinct`
- * decisions.
- */
-export async function findUnsettledOrdersWithBankDuplicatesDetailed(
+async function loadProtectedBankLumpExpenseIds(
   db: Database,
-  options?: {
-    orderPurchaseId?: string;
-    config?: GroupedDuplicateSettlementConfig;
-  },
-): Promise<GroupedDuplicateSettlementResult[]> {
-  const settlementKindsSql = sql.raw(
-    purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
-  );
-  const orderFilter = options?.orderPurchaseId
-    ? sql`AND p.id = ${options.orderPurchaseId}`
-    : sql``;
-  const standardWindowDays =
-    options?.config?.standardWindowDays ?? STANDARD_DUPLICATE_WINDOW_DAYS;
-  const delayedForwardWindowDays =
-    options?.config?.delayedForwardWindowDays ?? DELAYED_FORWARD_WINDOW_DAYS;
+  expenseIds: readonly ExpenseId[],
+): Promise<Set<string>> {
+  if (expenseIds.length === 0) return new Set();
+  const q = repositoryQueries(db);
+  const subjects = expenseIds.map((id) => `expense:${id}`);
+  const [auditRows, decisionRows, claims] = await Promise.all([
+    q
+      .select({ entityId: auditLog.entityId })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "expense"),
+          inArray(auditLog.entityId, [...expenseIds]),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+        ),
+      ),
+    q
+      .select({ subject: decisionCurrentState.subject })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          inArray(decisionCurrentState.subject, subjects),
+          ne(decisionCurrentState.kind, "release"),
+        ),
+      ),
+    q
+      .select({ id: ledgerSourceClaim.expenseId })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, [...expenseIds]),
+          notDeleted(ledgerSourceClaim),
+        ),
+      ),
+  ]);
+  const protectedIds = new Set<string>(auditRows.map((r) => r.entityId));
+  for (const claim of claims) if (claim.id) protectedIds.add(claim.id);
+  for (const row of decisionRows) {
+    if (row.subject.startsWith("expense:")) {
+      protectedIds.add(row.subject.slice("expense:".length));
+    }
+  }
+  return protectedIds;
+}
 
-  const orderResult = await getDb(db).execute<UnsettledOrderCandidateRow>(sql`
+type IntegrityDuplicateHooks = Awaited<
+  ReturnType<typeof loadIntegrityProblemHooks>
+>;
+
+async function loadAuthoritativeUnsettledOrders(
+  db: Database,
+  orderPurchaseId: string | undefined,
+  hooks: Pick<IntegrityDuplicateHooks, "computeAuthoritativeOrderCapacity">,
+): Promise<DuplicateSettlementOrderInput[]> {
+  const orderFilter = orderPurchaseId
+    ? sql`AND p.id = ${orderPurchaseId}`
+    : sql``;
+  const orderHeaderResult = await getDb(db)
+    .execute<CandidateOrderHeaderRow>(sql`
     WITH accepted_purchase_ids AS MATERIALIZED (
       SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
       FROM "SourceOrderObservation" o
@@ -790,24 +1067,6 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
         AND reimport.field = 'reimport-purchase'
         AND reimport.kind = ${decisionKind.enum.set}
         AND reimport.value->>'observationId' IS NOT NULL
-    ),
-    settled_purchase_totals AS MATERIALIZED (
-      SELECT
-        fta."purchaseId" AS purchase_id,
-        coalesce(
-          sum(fta."amountMinor") FILTER (
-            WHERE ft.status NOT IN (${financialTransactionStatus.enum.void}, ${financialTransactionStatus.enum.expected})
-              AND fta."amountMinor" > 0
-          ),
-          0
-        )::bigint AS settled_positive_minor
-      FROM "FinancialTransactionAllocation" fta
-      JOIN "FinancialTransaction" ft
-        ON ft.id = fta."transactionId"
-       AND ${notDeleted("ft")}
-       AND ft.kind IN (${settlementKindsSql})
-      WHERE ${notDeleted("fta")}
-      GROUP BY fta."purchaseId"
     )
     SELECT
       p.id::text AS id,
@@ -818,61 +1077,202 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
       v.aliases AS "vendorAliases",
       p.date::text AS "orderDate",
       coalesce(p."purchaserOverrideId", va."ledgerPartyId")::text AS "effectivePurchaserId",
-      coalesce(
-        p."statedTotalMinor",
-        sum(e."costMinor") FILTER (
-          WHERE NOT e.future
-            AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-            AND e."costMinor" IS NOT NULL
-        )
-      )::bigint AS "orderTotalMinor",
-      coalesce(spt.settled_positive_minor, 0)::bigint AS "settledMinor"
+      p."lifecycleDisposition" AS "lifecycleDisposition",
+      p."statedTotalMinor" AS "statedTotalMinor",
+      p."orderId" AS "orderId"
     FROM "Purchase" p
     JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
     LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
     LEFT JOIN accepted_purchase_ids ap ON ap.purchase_id = p.id
-    LEFT JOIN settled_purchase_totals spt ON spt.purchase_id = p.id
-    JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
     WHERE ${notDeleted("p")}
       AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
       AND p.date IS NOT NULL
       AND (p."orderId" IS NOT NULL OR ap.purchase_id IS NOT NULL)
+      AND EXISTS (
+        SELECT 1 FROM "Expense" e
+        WHERE e."purchaseId" = p.id
+          AND ${notDeleted("e")}
+          AND e."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
+      )
       ${orderFilter}
-    GROUP BY
-      p.id,
-      p.shortcode,
-      p."vendorId",
-      v.shortcode,
-      v.name,
-      v.aliases,
-      p.date,
-      p."purchaserOverrideId",
-      va."ledgerPartyId",
-      p."statedTotalMinor",
-      spt.settled_positive_minor
-    HAVING bool_or(e."lineBasis" = ${expenseLineBasisSchema.enum.item_line})
-       AND coalesce(
-             p."statedTotalMinor",
-             sum(e."costMinor") FILTER (
-               WHERE NOT e.future
-                 AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-                 AND e."costMinor" IS NOT NULL
-             )
-           ) > coalesce(spt.settled_positive_minor, 0)
-       AND coalesce(
-             p."statedTotalMinor",
-             sum(e."costMinor") FILTER (
-               WHERE NOT e.future
-                 AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-                 AND e."costMinor" IS NOT NULL
-             )
-           ) > 0
   `);
 
-  if (orderResult.rows.length === 0) return [];
+  if (orderHeaderResult.rows.length === 0) return [];
 
-  const orders: DuplicateSettlementOrderInput[] = orderResult.rows.map(
-    (row) => ({
+  const q = repositoryQueries(db);
+  const candidateOrderIds = orderHeaderResult.rows.map((row) =>
+    parseEntityId("purchase", row.id),
+  );
+
+  const [orderExpenses, orderAllocs, orderPaymentEvidences, orderAccountLinks] =
+    await Promise.all([
+      q
+        .select()
+        .from(expense)
+        .where(
+          and(
+            inArray(expense.purchaseId, candidateOrderIds),
+            notDeleted(expense),
+          ),
+        ),
+      q
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.purchaseId,
+              candidateOrderIds,
+            ),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+      q
+        .select({
+          purchaseId: purchasePaymentEvidence.purchaseId,
+          cardLastFour: purchasePaymentEvidence.cardLastFour,
+        })
+        .from(purchasePaymentEvidence)
+        .where(
+          and(
+            inArray(purchasePaymentEvidence.purchaseId, candidateOrderIds),
+            notDeleted(purchasePaymentEvidence),
+          ),
+        ),
+      q
+        .select({
+          purchaseId: entityLink.fromEntityId,
+          accountId: entityLink.toEntityId,
+        })
+        .from(entityLink)
+        .where(
+          and(
+            eq(entityLink.kind, "purchasePaymentAccount"),
+            inArray(entityLink.fromEntityId, candidateOrderIds),
+            notDeleted(entityLink),
+          ),
+        ),
+    ]);
+
+  const orderTxIds = [...new Set(orderAllocs.map((row) => row.transactionId))];
+  const [orderLinkedTxs, orderTxAllAllocs] =
+    orderTxIds.length > 0
+      ? await Promise.all([
+          // includes-deleted: capacity checks inspect deleted flag explicitly.
+          q
+            .select()
+            .from(financialTransaction)
+            .where(inArray(financialTransaction.id, orderTxIds)),
+          q
+            .select()
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                inArray(
+                  financialTransactionAllocation.transactionId,
+                  orderTxIds,
+                ),
+                notDeleted(financialTransactionAllocation),
+              ),
+            ),
+        ])
+      : [[], []];
+
+  const orderAccountIds = [
+    ...new Set(orderLinkedTxs.map((row) => row.accountId)),
+  ];
+  const orderAccounts =
+    orderAccountIds.length > 0
+      ? // includes-deleted: capacity checks inspect accountDeleted flag explicitly.
+        await q
+          .select({
+            id: financialAccount.id,
+            deletedAt: financialAccount.deletedAt,
+          })
+          .from(financialAccount)
+          .where(inArray(financialAccount.id, orderAccountIds))
+      : [];
+
+  const orderTxById = new Map(orderLinkedTxs.map((row) => [row.id, row]));
+  const orderAccountDeletedById = new Map(
+    orderAccounts.map((row) => [row.id, row.deletedAt !== null]),
+  );
+  const orderAllocatedByTxId = new Map<string, bigint>();
+  for (const alloc of orderTxAllAllocs) {
+    orderAllocatedByTxId.set(
+      alloc.transactionId,
+      (orderAllocatedByTxId.get(alloc.transactionId) ?? 0n) + alloc.amountMinor,
+    );
+  }
+
+  const orderExpensesByPurchase = new Map<
+    string,
+    (typeof expense.$inferSelect)[]
+  >();
+  for (const row of orderExpenses) {
+    if (!row.purchaseId) continue;
+    const list = orderExpensesByPurchase.get(row.purchaseId) ?? [];
+    list.push(row);
+    orderExpensesByPurchase.set(row.purchaseId, list);
+  }
+  const orderAllocsByPurchase = new Map<
+    string,
+    (typeof financialTransactionAllocation.$inferSelect)[]
+  >();
+  for (const row of orderAllocs) {
+    const list = orderAllocsByPurchase.get(row.purchaseId) ?? [];
+    list.push(row);
+    orderAllocsByPurchase.set(row.purchaseId, list);
+  }
+  const orderCardsByPurchase = new Map<string, Set<string>>();
+  for (const row of orderPaymentEvidences) {
+    if (!row.purchaseId || !row.cardLastFour) continue;
+    const cards = orderCardsByPurchase.get(row.purchaseId) ?? new Set();
+    cards.add(row.cardLastFour);
+    orderCardsByPurchase.set(row.purchaseId, cards);
+  }
+  const orderAccountsByPurchase = new Map<string, Set<string>>();
+  for (const row of orderAccountLinks) {
+    const accounts = orderAccountsByPurchase.get(row.purchaseId) ?? new Set();
+    accounts.add(row.accountId);
+    orderAccountsByPurchase.set(row.purchaseId, accounts);
+  }
+
+  const orders: DuplicateSettlementOrderInput[] = [];
+  for (const row of orderHeaderResult.rows) {
+    const pExpenses = orderExpensesByPurchase.get(row.id) ?? [];
+    const pAllocs = orderAllocsByPurchase.get(row.id) ?? [];
+
+    const capacity = hooks.computeAuthoritativeOrderCapacity({
+      lines: pExpenses.map((e) => ({
+        costMinor: e.cost,
+        lineKind: e.lineKind,
+        future: e.future,
+        economicRole: e.economicRole,
+        bookingTransactionCode: e.bookingTransactionCode,
+        offsetsExpenseId: e.offsetsExpenseId,
+      })),
+      settlements: pAllocs.map((a) => {
+        const linked = orderTxById.get(a.transactionId);
+        return {
+          transactionId: a.transactionId,
+          transactionCode: linked?.shortcode ?? "",
+          amountMinor: a.amountMinor,
+          transactionAmountMinor: linked?.amount ?? 0n,
+          allocatedMinor: orderAllocatedByTxId.get(a.transactionId) ?? 0n,
+          deleted: !linked || linked.deletedAt !== null,
+          accountDeleted: linked
+            ? (orderAccountDeletedById.get(linked.accountId) ?? true)
+            : true,
+          status: linked?.status ?? "void",
+          ledgerTransferId: linked?.ledgerTransferId ?? null,
+          kind: linked?.kind ?? "other",
+        };
+      }),
+    });
+    if (!capacity) continue;
+
+    orders.push({
       id: row.id,
       shortcode: row.shortcode,
       vendorId: row.vendorId,
@@ -881,138 +1281,261 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
       vendorAliases: row.vendorAliases ?? [],
       date: row.orderDate,
       effectivePurchaserId: row.effectivePurchaserId,
-      orderTotalMinor: Number(row.orderTotalMinor),
-      settledMinor: Number(row.settledMinor),
-    }),
-  );
-
-  let minOrderDate = orders[0]!.date;
-  let maxOrderDate = orders[0]!.date;
-  for (const order of orders) {
-    if (order.date < minOrderDate) minOrderDate = order.date;
-    if (order.date > maxOrderDate) maxOrderDate = order.date;
+      orderTotalMinor: capacity.orderTotalMinor,
+      settledMinor: capacity.settledMinor,
+      lifecycleDisposition: row.lifecycleDisposition,
+      statedTotalMinor:
+        row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),
+      orderId: row.orderId,
+      paymentCardLastFours: [...(orderCardsByPurchase.get(row.id) ?? [])],
+      paymentAccountIds: [...(orderAccountsByPurchase.get(row.id) ?? [])],
+      expenses: pExpenses.map((e) => ({
+        id: e.id,
+        costMinor: e.cost === null ? null : e.cost.toString(),
+        economicRole: e.economicRole,
+        lineKind: e.lineKind,
+        lineBasis: e.lineBasis,
+        future: e.future,
+        offsetsExpenseId: e.offsetsExpenseId,
+        bookingTransactionCode: e.bookingTransactionCode,
+        updatedAt: e.updatedAt.toISOString(),
+      })),
+      allocations: pAllocs.map((a) => {
+        const linked = orderTxById.get(a.transactionId);
+        return {
+          id: a.id,
+          transactionId: a.transactionId,
+          amountMinor: a.amountMinor.toString(),
+          confirmsMerchant: a.confirmsMerchant,
+          transactionDate: linked?.transactionDate ?? null,
+          postedDate: linked?.postedDate ?? null,
+          merchant: linked?.merchant ?? null,
+          status: linked?.status ?? "void",
+          kind: linked?.kind ?? "other",
+          accountId: linked?.accountId ?? null,
+          updatedAt: a.updatedAt.toISOString(),
+        };
+      }),
+    });
   }
-  const minBankDate = shiftPlainDate(minOrderDate, -standardWindowDays);
-  const maxBankDate = shiftPlainDate(maxOrderDate, delayedForwardWindowDays);
+  return orders;
+}
 
-  const orderSubjects = orders.map((order) => `purchase:${order.id}`);
-  const orderVendorSubjects = [
-    ...new Set(orders.map((order) => `vendor:${order.vendorId}`)),
-  ];
-  const decisionSubjects = [...orderSubjects, ...orderVendorSubjects];
-
-  const [lumpResult, distinctResult] = await Promise.all([
-    getDb(db).execute<BankLumpCandidateRow>(sql`
-      WITH accepted_purchase_ids AS MATERIALIZED (
-        SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
-        FROM "SourceOrderObservation" o
-        LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
-        WHERE o."purchaseId" IS NOT NULL
-        UNION
-        SELECT DISTINCT coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS purchase_id
-        FROM "Decision" reimport
-        LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
-        WHERE reimport.channel = ${decisionChannel.enum.assignment}
-          AND reimport.field = 'reimport-purchase'
-          AND reimport.kind = ${decisionKind.enum.set}
-          AND reimport.value->>'observationId' IS NOT NULL
+async function loadEligibleBankLumps(
+  db: Database,
+  lumpHeaders: readonly CandidateLumpHeaderRow[],
+  hooks: Pick<IntegrityDuplicateHooks, "isReplaceableBankLumpPurchase">,
+): Promise<DuplicateSettlementBankLumpInput[]> {
+  if (lumpHeaders.length === 0) return [];
+  const q = repositoryQueries(db);
+  const candidateLumpIds: PurchaseId[] = lumpHeaders.map((row) =>
+    parseEntityId("purchase", row.id),
+  );
+  const [lumpExpenses, lumpAllocs] = await Promise.all([
+    q
+      .select()
+      .from(expense)
+      .where(
+        and(inArray(expense.purchaseId, candidateLumpIds), notDeleted(expense)),
       ),
-      posted_lump_totals AS MATERIALIZED (
-        SELECT
-          fta."purchaseId" AS purchase_id,
-          coalesce(
-            sum(fta."amountMinor") FILTER (WHERE ft.status = ${financialTransactionStatus.enum.posted}),
-            0
-          )::bigint AS posted_minor,
-          array_agg(DISTINCT ft.id::text) FILTER (WHERE ft.status = ${financialTransactionStatus.enum.posted}) AS transaction_ids,
-          array_agg(DISTINCT ft.merchant) FILTER (WHERE ft.status = ${financialTransactionStatus.enum.posted} AND ft.merchant IS NOT NULL) AS merchant_labels
-        FROM "FinancialTransactionAllocation" fta
-        JOIN "FinancialTransaction" ft
-          ON ft.id = fta."transactionId"
-         AND ${notDeleted("ft")}
-         AND ft.kind IN (${settlementKindsSql})
-        WHERE ${notDeleted("fta")}
-        GROUP BY fta."purchaseId"
-      )
-      SELECT
-        p.id::text AS id,
-        p.shortcode,
-        p."vendorId"::text AS "vendorId",
-        v.shortcode AS "vendorShortcode",
-        v.name AS "vendorName",
-        v.aliases AS "vendorAliases",
-        plt.merchant_labels AS "merchantLabels",
-        plt.transaction_ids AS "transactionIds",
-        p.date::text AS "bankDate",
-        coalesce(p."purchaserOverrideId", va."ledgerPartyId")::text AS "effectivePurchaserId",
-        plt.posted_minor AS "bankTotalMinor"
-      FROM "Purchase" p
-      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
-      JOIN posted_lump_totals plt ON plt.purchase_id = p.id AND plt.posted_minor > 0
-      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
-      LEFT JOIN accepted_purchase_ids ap ON ap.purchase_id = p.id
-      JOIN "Expense" e ON e."purchaseId" = p.id AND ${notDeleted("e")}
-      WHERE ${notDeleted("p")}
-        AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
-        AND p."orderId" IS NULL
-        AND p.date IS NOT NULL
-        AND p.date >= ${minBankDate}::date
-        AND p.date <= ${maxBankDate}::date
-        AND ap.purchase_id IS NULL
-      GROUP BY
-        p.id,
-        p.shortcode,
-        p."vendorId",
-        v.shortcode,
-        v.name,
-        v.aliases,
-        plt.merchant_labels,
-        plt.transaction_ids,
-        p.date,
-        p."purchaserOverrideId",
-        va."ledgerPartyId",
-        plt.posted_minor
-      HAVING count(e.id) = 1
-         AND bool_and(
-           e."lineBasis" = ${expenseLineBasisSchema.enum.allocation}
-           AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-         )
-    `),
-    getDb(db).execute<DistinctIdentityPairRow>(sql`
-      SELECT d.subject, d.other
-      FROM "DecisionCurrentState" d
-      WHERE d.channel = ${decisionChannel.enum.identity}
-        AND d.kind = ${decisionKind.enum.distinct}
-        AND d.other IS NOT NULL
-        AND (
-          d.subject = ANY(${textArrayParam(decisionSubjects)})
-          OR d.other = ANY(${textArrayParam(decisionSubjects)})
-        )
-    `),
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.purchaseId, candidateLumpIds),
+          notDeleted(financialTransactionAllocation),
+        ),
+      ),
   ]);
 
-  if (lumpResult.rows.length === 0) return [];
+  const lumpTxIds = [...new Set(lumpAllocs.map((row) => row.transactionId))];
+  const [lumpTxs, allAllocsOnLumpTxs, protectedLumpExpenseIds] =
+    await Promise.all([
+      lumpTxIds.length > 0
+        ? q
+            .select()
+            .from(financialTransaction)
+            .where(inArray(financialTransaction.id, lumpTxIds))
+        : [],
+      lumpTxIds.length > 0
+        ? q
+            .select({
+              transactionId: financialTransactionAllocation.transactionId,
+              amountMinor: financialTransactionAllocation.amountMinor,
+            })
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                inArray(
+                  financialTransactionAllocation.transactionId,
+                  lumpTxIds,
+                ),
+                notDeleted(financialTransactionAllocation),
+              ),
+            )
+        : [],
+      loadProtectedBankLumpExpenseIds(
+        db,
+        lumpExpenses.map((row) => row.id),
+      ),
+    ]);
 
-  const bankLumps: DuplicateSettlementBankLumpInput[] = lumpResult.rows.map(
-    (row) => ({
+  const lumpAccountIds: FinancialAccountId[] = [
+    ...new Set(lumpTxs.map((row) => row.accountId)),
+  ];
+  const lumpAccounts =
+    lumpAccountIds.length > 0
+      ? await q
+          .select({
+            id: financialAccount.id,
+            deletedAt: financialAccount.deletedAt,
+            cardNumbers: financialAccount.cardNumbers,
+          })
+          .from(financialAccount)
+          .where(inArray(financialAccount.id, lumpAccountIds))
+      : [];
+
+  const lumpTxById = new Map(lumpTxs.map((row) => [row.id, row]));
+  const lumpAccountById = new Map(lumpAccounts.map((row) => [row.id, row]));
+  const lumpTxAllocStats = new Map<
+    string,
+    { count: number; totalMinor: bigint }
+  >();
+  for (const row of allAllocsOnLumpTxs) {
+    const stats = lumpTxAllocStats.get(row.transactionId) ?? {
+      count: 0,
+      totalMinor: 0n,
+    };
+    stats.count += 1;
+    stats.totalMinor += row.amountMinor;
+    lumpTxAllocStats.set(row.transactionId, stats);
+  }
+
+  const lumpExpensesByPurchase = new Map<
+    string,
+    (typeof expense.$inferSelect)[]
+  >();
+  for (const row of lumpExpenses) {
+    if (!row.purchaseId) continue;
+    const list = lumpExpensesByPurchase.get(row.purchaseId) ?? [];
+    list.push(row);
+    lumpExpensesByPurchase.set(row.purchaseId, list);
+  }
+  const lumpAllocsByPurchase = new Map<
+    string,
+    (typeof financialTransactionAllocation.$inferSelect)[]
+  >();
+  for (const row of lumpAllocs) {
+    const list = lumpAllocsByPurchase.get(row.purchaseId) ?? [];
+    list.push(row);
+    lumpAllocsByPurchase.set(row.purchaseId, list);
+  }
+
+  const bankLumps: DuplicateSettlementBankLumpInput[] = [];
+  for (const row of lumpHeaders) {
+    const ownExpenses = lumpExpensesByPurchase.get(row.id) ?? [];
+    const ownAllocs = lumpAllocsByPurchase.get(row.id) ?? [];
+
+    if (ownAllocs.length !== 1 || ownExpenses.length !== 1) continue;
+    const soleAlloc = ownAllocs[0]!;
+    const soleExpense = ownExpenses[0]!;
+    if (soleAlloc.amountMinor <= 0n) continue;
+
+    const linkedTx = lumpTxById.get(soleAlloc.transactionId);
+    const account = linkedTx ? lumpAccountById.get(linkedTx.accountId) : null;
+    const txStats = linkedTx ? lumpTxAllocStats.get(linkedTx.id) : null;
+    const validSingleTx =
+      linkedTx !== undefined &&
+      linkedTx.deletedAt === null &&
+      linkedTx.status === financialTransactionStatus.enum.posted &&
+      linkedTx.kind === "purchase" &&
+      linkedTx.ledgerTransferId === null &&
+      linkedTx.amount > 0n &&
+      linkedTx.amount === soleAlloc.amountMinor &&
+      account !== null &&
+      account !== undefined &&
+      account.deletedAt === null &&
+      txStats !== null &&
+      txStats !== undefined &&
+      txStats.count === 1 &&
+      txStats.totalMinor === linkedTx.amount;
+    if (!validSingleTx) continue;
+
+    if (
+      soleExpense.cost === null ||
+      soleExpense.economicRole !== expenseEconomicRoleSchema.enum.vendor ||
+      soleExpense.future ||
+      soleExpense.offsetsExpenseId !== null ||
+      soleExpense.cost !== soleAlloc.amountMinor ||
+      soleExpense.bookingTransactionCode !== linkedTx.shortcode ||
+      !hooks.isReplaceableBankLumpPurchase(ownExpenses, protectedLumpExpenseIds)
+    ) {
+      continue;
+    }
+
+    const txDate =
+      linkedTx.transactionDate ?? linkedTx.postedDate ?? row.bankDate;
+    const accountCards = cardLastFoursOn(account.cardNumbers, txDate);
+
+    bankLumps.push({
       id: row.id,
       shortcode: row.shortcode,
       vendorId: row.vendorId,
       vendorShortcode: row.vendorShortcode,
       vendorName: row.vendorName,
       vendorAliases: row.vendorAliases ?? [],
-      merchantLabels: row.merchantLabels ?? [],
-      transactionIds: row.transactionIds ?? [],
+      merchantLabels: linkedTx.merchant ? [linkedTx.merchant] : [],
+      transactionIds: [linkedTx.id],
       date: row.bankDate,
       effectivePurchaserId: row.effectivePurchaserId,
-      bankTotalMinor: Number(row.bankTotalMinor),
-    }),
-  );
+      bankTotalMinor: Number(soleAlloc.amountMinor),
+      accountId: linkedTx.accountId,
+      accountCardLastFours: accountCards,
+      statedTotalMinor:
+        row.statedTotalMinor === null ? null : Number(row.statedTotalMinor),
+      updatedAt:
+        row.updatedAt instanceof Date
+          ? row.updatedAt.toISOString()
+          : String(row.updatedAt),
+      expenses: [
+        {
+          id: soleExpense.id,
+          costMinor: soleExpense.cost.toString(),
+          economicRole: soleExpense.economicRole,
+          lineKind: soleExpense.lineKind,
+          lineBasis: soleExpense.lineBasis,
+          future: soleExpense.future,
+          offsetsExpenseId: soleExpense.offsetsExpenseId,
+          bookingTransactionCode: soleExpense.bookingTransactionCode,
+          updatedAt: soleExpense.updatedAt.toISOString(),
+        },
+      ],
+      allocations: [
+        {
+          id: soleAlloc.id,
+          transactionId: soleAlloc.transactionId,
+          amountMinor: soleAlloc.amountMinor.toString(),
+          confirmsMerchant: soleAlloc.confirmsMerchant,
+          transactionDate: linkedTx.transactionDate,
+          postedDate: linkedTx.postedDate,
+          merchant: linkedTx.merchant,
+          status: linkedTx.status,
+          kind: linkedTx.kind,
+          accountId: linkedTx.accountId,
+          updatedAt: soleAlloc.updatedAt.toISOString(),
+        },
+      ],
+    });
+  }
+  return bankLumps;
+}
 
+function parseDistinctIdentityPairs(rows: readonly DistinctIdentityPairRow[]) {
   const distinctPurchasePairs = new Set<string>();
   const distinctTxPurchasePairs = new Set<string>();
   const distinctVendorPairs = new Set<string>();
-  for (const row of distinctResult.rows) {
+  for (const row of rows) {
     const pair =
       row.subject < row.other
         ? `${row.subject}|${row.other}`
@@ -1036,6 +1559,132 @@ export async function findUnsettledOrdersWithBankDuplicatesDetailed(
       distinctTxPurchasePairs.add(pair);
     }
   }
+  return {
+    distinctPurchasePairs,
+    distinctTxPurchasePairs,
+    distinctVendorPairs,
+  };
+}
+
+/**
+ * Loads unsettled or partially settled itemized accepted-order Purchases using
+ * authoritative `availableSpendingMinor` capacity and groups candidate
+ * single-transaction replaceable bank-booked lump Purchases, honoring current
+ * `DecisionCurrentState` `distinct` decisions.
+ */
+export async function findUnsettledOrdersWithBankDuplicatesDetailed(
+  db: Database,
+  options?: {
+    orderPurchaseId?: string;
+    config?: GroupedDuplicateSettlementConfig;
+  },
+): Promise<GroupedDuplicateSettlementResult[]> {
+  const hooks = await loadIntegrityProblemHooks();
+  const orders = await loadAuthoritativeUnsettledOrders(
+    db,
+    options?.orderPurchaseId,
+    hooks,
+  );
+  if (orders.length === 0) return [];
+
+  const standardWindowDays =
+    options?.config?.standardWindowDays ?? STANDARD_DUPLICATE_WINDOW_DAYS;
+  const delayedForwardWindowDays =
+    options?.config?.delayedForwardWindowDays ?? DELAYED_FORWARD_WINDOW_DAYS;
+
+  let minOrderDate = orders[0]!.date;
+  let maxOrderDate = orders[0]!.date;
+  for (const order of orders) {
+    if (order.date < minOrderDate) minOrderDate = order.date;
+    if (order.date > maxOrderDate) maxOrderDate = order.date;
+  }
+  const minBankDate = shiftPlainDate(minOrderDate, -standardWindowDays);
+  const maxBankDate = shiftPlainDate(maxOrderDate, delayedForwardWindowDays);
+
+  const orderSubjects = orders.map((order) => `purchase:${order.id}`);
+  const orderVendorSubjects = [
+    ...new Set(orders.map((order) => `vendor:${order.vendorId}`)),
+  ];
+  const decisionSubjects = [...orderSubjects, ...orderVendorSubjects];
+  const settlementKindsSql = sql.raw(
+    purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "),
+  );
+
+  const [lumpHeaderResult, distinctResult] = await Promise.all([
+    getDb(db).execute<CandidateLumpHeaderRow>(sql`
+      WITH accepted_purchase_ids AS MATERIALIZED (
+        SELECT DISTINCT coalesce(owner."mergedIntoId", o."purchaseId") AS purchase_id
+        FROM "SourceOrderObservation" o
+        LEFT JOIN "Entity" owner ON owner.id = o."purchaseId"
+        WHERE o."purchaseId" IS NOT NULL
+        UNION
+        SELECT DISTINCT coalesce(owner."mergedIntoId", (reimport.value->>'purchaseId')::uuid) AS purchase_id
+        FROM "Decision" reimport
+        LEFT JOIN "Entity" owner ON owner.id = (reimport.value->>'purchaseId')::uuid
+        WHERE reimport.channel = ${decisionChannel.enum.assignment}
+          AND reimport.field = 'reimport-purchase'
+          AND reimport.kind = ${decisionKind.enum.set}
+          AND reimport.value->>'observationId' IS NOT NULL
+      )
+      SELECT
+        p.id::text AS id,
+        p.shortcode,
+        p."vendorId"::text AS "vendorId",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        v.aliases AS "vendorAliases",
+        p.date::text AS "bankDate",
+        coalesce(p."purchaserOverrideId", va."ledgerPartyId")::text AS "effectivePurchaserId",
+        p."statedTotalMinor" AS "statedTotalMinor",
+        p."updatedAt" AS "updatedAt"
+      FROM "Purchase" p
+      JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
+      LEFT JOIN "VendorAccount" va ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
+      LEFT JOIN accepted_purchase_ids ap ON ap.purchase_id = p.id
+      WHERE ${notDeleted("p")}
+        AND p."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}
+        AND p."orderId" IS NULL
+        AND p.date IS NOT NULL
+        AND p.date >= ${minBankDate}::date
+        AND p.date <= ${maxBankDate}::date
+        AND ap.purchase_id IS NULL
+        AND EXISTS (
+          SELECT 1
+          FROM "FinancialTransactionAllocation" fta
+          JOIN "FinancialTransaction" ft
+            ON ft.id = fta."transactionId"
+           AND ${notDeleted("ft")}
+           AND ft.status = ${financialTransactionStatus.enum.posted}
+           AND ft.kind IN (${settlementKindsSql})
+          WHERE fta."purchaseId" = p.id
+            AND ${notDeleted("fta")}
+        )
+    `),
+    getDb(db).execute<DistinctIdentityPairRow>(sql`
+      SELECT d.subject, d.other
+      FROM "DecisionCurrentState" d
+      WHERE d.channel = ${decisionChannel.enum.identity}
+        AND d.kind = ${decisionKind.enum.distinct}
+        AND d.other IS NOT NULL
+        AND (
+          d.subject = ANY(${textArrayParam(decisionSubjects)})
+          OR d.other = ANY(${textArrayParam(decisionSubjects)})
+        )
+    `),
+  ]);
+
+  const bankLumps = await loadEligibleBankLumps(
+    db,
+    lumpHeaderResult.rows,
+    hooks,
+  );
+  if (bankLumps.length === 0) return [];
+
+  const {
+    distinctPurchasePairs,
+    distinctTxPurchasePairs,
+    distinctVendorPairs,
+  } = parseDistinctIdentityPairs(distinctResult.rows);
 
   const grouped = buildGroupedDuplicateSettlementCandidates(
     {

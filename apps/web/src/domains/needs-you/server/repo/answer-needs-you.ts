@@ -40,6 +40,7 @@ import {
   recordStandingRuleHit,
   saveMemberStandingRule,
 } from "~/domains/standing-rules/server/repo/standing-rules";
+import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -551,6 +552,14 @@ async function applyKeepDistinctAction(
       { kind: "order", observationId: row.primaryEntityId },
       { actor },
     );
+  } else if (
+    row.primaryEntity === "purchase" &&
+    secondaryEntity === "purchase" &&
+    typeof row.metadata?.duplicateSettlementReviewKey === "string"
+  ) {
+    // Re-evaluate remaining grouped candidates after per-group rejection so
+    // unaffected competing groups stay reviewable while rejected ones drop out.
+    await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
   } else if (
     row.primaryEntity === "purchase" &&
     secondaryEntity === "purchase" &&
@@ -1096,7 +1105,29 @@ async function applyUploadEvidenceAction(
     row.primaryEntity === "purchase" &&
     typeof row.metadata?.duplicateSettlementReviewKey === "string"
   ) {
-    return `Ready for final receipt on ${row.primaryShortcode}. Import or attach the final receipt to reconcile.`;
+    const created = await createTask(
+      tx,
+      {
+        name: `Retrieve final receipt for ${row.primaryShortcode}`,
+        status: "not_started",
+        trade: "other",
+        due: null,
+        parentTaskId: null,
+        projectId: null,
+        sortOrder: 0,
+        subjectProductId: null,
+      },
+      actor,
+    );
+    await logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: row.primaryEntityId,
+      action: "update",
+      changes: {
+        receiptFollowUpTask: { from: null, to: created.output.id },
+      },
+    });
+    return `Created task ${created.output.id} to retrieve final receipt for ${row.primaryShortcode}.`;
   }
   const recordIds = await uploadEvidenceRecordIds(tx, row);
   if (!recordIds.length)
@@ -1208,11 +1239,8 @@ export async function answerNeedsYouQuestion(
             "CONSTRAINT_VIOLATION",
             "The duplicate-settlement candidates changed. Refresh before answering.",
           );
-          if (current.kind === "review_opened") {
-            await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
-            return { error };
-          }
-          throw error;
+          await openGroupedDuplicateSettlementReview(tx, row.primaryEntityId);
+          return { error };
         }
       }
 

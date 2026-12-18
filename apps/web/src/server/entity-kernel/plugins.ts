@@ -301,9 +301,20 @@ export async function loadFinancialProblemHooks() {
 }
 
 export async function loadIntegrityProblemHooks() {
-  const { emailLinkDecisionsForPurchasesSql } =
-    await import("~/domains/email/server/repo/email-decision-sql");
-  return { emailLinkDecisionsForPurchasesSql };
+  const [
+    { emailLinkDecisionsForPurchasesSql },
+    { computeAuthoritativeOrderCapacity },
+    { isReplaceableBankLumpPurchase },
+  ] = await Promise.all([
+    import("~/domains/email/server/repo/email-decision-sql"),
+    import("~/domains/financial-transaction/server/policy/recorded-spending"),
+    import("~/domains/purchase-money/server/policy/order-enrichment"),
+  ]);
+  return {
+    emailLinkDecisionsForPurchasesSql,
+    computeAuthoritativeOrderCapacity,
+    isReplaceableBankLumpPurchase,
+  };
 }
 
 export async function loadVendorDuplicateProblemHooks() {
