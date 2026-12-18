@@ -79,6 +79,9 @@ const withProjectAndProductNameOnly = {
     product: {
       columns: { name: true, shortcode: true, deletedAt: true },
     },
+    outing: {
+      columns: { name: true, shortcode: true, deletedAt: true },
+    },
     purchase: {
       columns: {
         id: true,

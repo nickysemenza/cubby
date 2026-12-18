@@ -42,6 +42,9 @@ export const ICONS = {
   // ── Entities (key = entity key in camelCase) ───────────────────────────
   cookbook: { phosphor: "BookOpen", sfSymbol: "book.closed", emoji: "📖" },
   wishlistItem: { phosphor: "Heart", sfSymbol: "heart", emoji: "❤️" },
+  artist: { phosphor: "MicrophoneStage", sfSymbol: "music.mic", emoji: "🎤" },
+  place: { phosphor: "MapPinArea", sfSymbol: "mappin.circle", emoji: "🏟️" },
+  outing: { phosphor: "Ticket", sfSymbol: "ticket", emoji: "🎟️" },
   device: { phosphor: "DeviceMobile", sfSymbol: "iphone", emoji: "📱" },
   deviceInstall: { phosphor: "AppWindow", sfSymbol: "app.badge", emoji: "📲" },
   email: { phosphor: "Envelope", sfSymbol: "envelope", emoji: "✉️" },
@@ -112,6 +115,7 @@ export const ICONS = {
   today: { phosphor: "SunHorizon", sfSymbol: "sun.horizon" },
   work: { phosphor: "Pulse", sfSymbol: "waveform.path.ecg" },
   calendar: { phosphor: "CalendarBlank", sfSymbol: "calendar" },
+  rankings: { phosphor: "Trophy", sfSymbol: "trophy" },
   cook: {
     phosphor: "CookingPot",
     sfSymbol: "frying.pan",

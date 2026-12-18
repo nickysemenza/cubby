@@ -41,6 +41,7 @@ import {
   financialAccountShortcode,
   financialTransactionShortcode,
   imageShortcode,
+  outingShortcode,
   productShortcode,
   projectShortcode,
   purchaseShortcode,
@@ -517,6 +518,7 @@ export const splitExpenseInput = z.object({
         trade: tradeSchema.nullable(),
         projectId: projectShortcode.nullable().default(null),
         productId: productShortcode.nullable().default(null),
+        outingId: outingShortcode.nullable().optional(),
         // Signed, zero only on a negative cost — same rule as
         // `Expense.productQuantity`. The cost-dependent half is enforced by
         // `assertQuantitySignMatchesCost` on the write path.

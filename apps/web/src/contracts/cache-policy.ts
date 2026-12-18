@@ -93,6 +93,10 @@ export type RippleKey =
   | "shipment"
   | "device"
   | "wishlistItem"
+  | "artist"
+  | "place"
+  | "outing"
+  | "ranking"
   | "browserCompanion"
   | "problems";
 

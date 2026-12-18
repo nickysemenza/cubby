@@ -516,6 +516,20 @@ export const ripple = {
 
   wishlistItem: rippleTags([["wishlistItem"], ["product"], ["ledgerParty"]]),
 
+  artist: rippleTags([["artist"], ["outing"], ["product"], ["ranking"]]),
+
+  place: rippleTags([["place"], ["outing"], ["ranking"]]),
+
+  outing: rippleTags([
+    ["outing"],
+    ["artist"],
+    ["place"],
+    ["expense"],
+    ["ranking"],
+  ]),
+
+  ranking: rippleTags([["ranking"]]),
+
   /** A member's browser keys and capture defaults. */
   browserCompanion: exactRippleTags([["browserCompanion"]]),
 

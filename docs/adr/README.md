@@ -48,3 +48,4 @@ live contract details in place.
 | [0035](0035-cooked-vs-raw-nutrition-and-yield-transforms.md)          | Cooked-vs-raw nutrition, yield transforms, and costing guardrails                  |
 | [0036](0036-direct-domain-reconciliation-and-machinery-retirement.md) | Direct domain reconciliation and machinery retirement                              |
 | [0037](0037-vite-task.md)                                             | Share CI results and Worker builds through Vite Task                               |
+| [0038](0038-outings-artists-places-and-rankings.md)                   | Outings, Artists, Places, and pairwise rankings                                    |

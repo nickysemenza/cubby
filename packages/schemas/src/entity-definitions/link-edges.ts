@@ -353,4 +353,124 @@ export const declaredLinkEdges = [
       },
     },
   }),
+  linkEdge({
+    linkKind: "artistMember",
+    from: "artist",
+    to: "artist",
+    forbidSelfLink: true,
+    acyclic: true,
+    fromEnd: {
+      role: "composition",
+      label: "members",
+      description:
+        "Individual or sub-group artists who belong to this group, duo, or collective.",
+    },
+    toEnd: {
+      role: "composition",
+      label: "groups",
+      description:
+        "Groups, duos, or collectives that include this artist as a member.",
+    },
+    policies: {
+      from: {
+        order: 2,
+        delete: {
+          code: "soft-delete-artist-membership",
+          effect: "soft-delete",
+          description:
+            "Membership edges naming the deleted group are soft-deleted; the member artists remain.",
+        },
+        merge: {
+          code: "repoint-or-dedupe-artist-members",
+          effect: "move-dedupe",
+          description:
+            "Member edges move onto the surviving artist, dropping self-links and checking acyclicity.",
+          handler: {
+            module: "~/domains/artist/server/repo/artist",
+            export: "artistMergeEdgeHandlers",
+            member: "moveMemberLinks",
+          },
+        },
+      },
+      to: {
+        order: 3,
+        delete: {
+          code: "soft-delete-artist-membership",
+          effect: "soft-delete",
+          description:
+            "Membership edges naming the deleted member artist are soft-deleted; the groups remain.",
+        },
+        merge: {
+          code: "repoint-or-dedupe-artist-groups",
+          effect: "move-dedupe",
+          description:
+            "Group memberships move onto the surviving artist, dropping self-links and checking acyclicity.",
+          handler: {
+            module: "~/domains/artist/server/repo/artist",
+            export: "artistMergeEdgeHandlers",
+            member: "moveGroupLinks",
+          },
+        },
+      },
+    },
+  }),
+  linkEdge({
+    linkKind: "productArtist",
+    from: "product",
+    to: "artist",
+    fromEnd: {
+      role: "association",
+      label: "artists",
+      description:
+        "Artists associated with this product (merch, vinyl, poster, tour book, or signature gear).",
+    },
+    toEnd: {
+      role: "association",
+      label: "products",
+      description:
+        "Catalog products associated with this artist (merch, vinyl, posters, or gear).",
+    },
+    policies: {
+      from: {
+        order: 18,
+        delete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Product-artist links are soft-deleted with the product; the artists remain.",
+        },
+        merge: {
+          code: "repoint-or-dedupe-product-artists",
+          effect: "move-dedupe",
+          description:
+            "A merged product's artist links move onto the survivor, skipping artists already linked there.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "moveProductArtists",
+          },
+        },
+      },
+      to: {
+        order: 4,
+        delete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description:
+            "Product-artist links are soft-deleted with the artist; the products remain.",
+        },
+        merge: {
+          code: "repoint-or-dedupe-artist-products",
+          effect: "move-dedupe",
+          description:
+            "A merged artist's product links move onto the survivor, skipping products already linked there.",
+          handler: {
+            module: "~/domains/artist/server/repo/artist",
+            export: "artistMergeEdgeHandlers",
+            member: "moveArtistProducts",
+          },
+        },
+      },
+    },
+  }),
 ] as const;

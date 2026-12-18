@@ -200,6 +200,60 @@ const { definition, readSchemas } = defineEntityModel(
             "Image associations are soft-deleted with the recipe, and each file is\n      deleted too unless something else still references it.",
         },
       }),
+      fkEdge({
+        column: "RankingComparison.recipeAId",
+        from: "row:RankingComparison",
+        to: "recipe",
+        ownership: {
+          kind: "excluded",
+          reason: "Append-only pairwise ranking vote, not entity ownership.",
+        },
+        toEnd: {
+          role: "history",
+          label: "ranking comparisons (A)",
+          description:
+            "Pairwise ranking comparisons referencing this recipe as target A.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Deleting a recipe voids active ranking comparisons referencing it while keeping the immutable vote audit log.",
+          },
+        },
+        order: 6,
+        onDelete: {
+          code: "void-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Active pairwise ranking comparisons referencing the deleted recipe are voided before deletion inside removeRecipeGrandchildren.",
+        },
+      }),
+      fkEdge({
+        column: "RankingComparison.recipeBId",
+        from: "row:RankingComparison",
+        to: "recipe",
+        ownership: {
+          kind: "excluded",
+          reason: "Append-only pairwise ranking vote, not entity ownership.",
+        },
+        toEnd: {
+          role: "history",
+          label: "ranking comparisons (B)",
+          description:
+            "Pairwise ranking comparisons referencing this recipe as target B.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Deleting a recipe voids active ranking comparisons referencing it while keeping the immutable vote audit log.",
+          },
+        },
+        order: 7,
+        onDelete: {
+          code: "void-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Active pairwise ranking comparisons referencing the deleted recipe are voided before deletion inside removeRecipeGrandchildren.",
+        },
+      }),
     ],
 
     names: { singular: "Recipe", plural: "Recipes" },

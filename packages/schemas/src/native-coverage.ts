@@ -506,6 +506,21 @@ export const nativeCoverage = {
       { section: "spending-classification", label: "Classify spending on web" },
       "A category's spending mapping changes only after a historical-impact review, which web draws.",
     ),
+    "artist.artist-activity": handoff(
+      { section: "artist-activity", label: "Manage artist activity on web" },
+      "Artist member hierarchy, sets seen, and linked merch are edited on web in Wave 1.",
+    ),
+    "place.place-outings": handoff(
+      { section: "place-outings", label: "View place outings on web" },
+      "Place ancestor breadcrumbs, sub-places, and rolled-up outings are viewed on web in Wave 1.",
+    ),
+    "outing.outing-sets-attendance": handoff(
+      {
+        section: "outing-sets-attendance",
+        label: "Manage outing sets & tickets on web",
+      },
+      "Outing sets, per-member attendance/ratings, and linked ticket expenses are edited on web in Wave 1.",
+    ),
     "run.decisions": handoff(
       { section: "decisions", label: "Open decisions on web" },
       "A Run's published decisions, their evidence and facets are reviewed on web.",

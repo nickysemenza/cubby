@@ -1,6 +1,7 @@
 import { isPurchaseAdjustmentExpense } from "@cubby/schemas/expense-line-kind";
 import type {
   ExpenseId,
+  OutingId,
   ProductId,
   ProjectId,
   PurchaseId,
@@ -125,12 +126,14 @@ type ExpenseRow = {
   projectAllocations?: ExpenseProjectAllocationRow[];
   spendingCategoryAllocations?: ExpenseSpendingAllocationRow[];
   productId: ProductId | null;
+  outingId: OutingId | null;
   productQuantity: number | null;
   purchaseId: PurchaseId | null;
   createdAt: Date;
   updatedAt: Date;
   project: { name: string; shortcode: string; deletedAt: Date | null } | null;
   product: { name: string; shortcode: string; deletedAt: Date | null } | null;
+  outing: { name: string; shortcode: string; deletedAt: Date | null } | null;
   purchase:
     | (Pick<
         typeof purchase.$inferSelect,
@@ -548,6 +551,11 @@ export const expenseRelationFields = (row: ExpenseRow) => {
       resolveLiveJoinShortcode(row.product),
     ),
     productName: resolveLiveJoinName(row.product),
+    outingId: brandJoinShortcode(
+      "outing",
+      resolveLiveJoinShortcode(row.outing),
+    ),
+    outingName: resolveLiveJoinName(row.outing),
     purchaseId: purchaseRow
       ? parseShortcodeFor("purchase", purchaseRow.shortcode)
       : null,

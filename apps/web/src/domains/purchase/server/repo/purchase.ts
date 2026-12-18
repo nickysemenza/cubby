@@ -14,6 +14,7 @@ import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import {
   type ExpenseId,
   type LedgerPartyId,
+  type OutingId,
   type ProductId,
   type ProjectId,
   type PurchaseId,
@@ -217,6 +218,7 @@ import {
   importSourceOrder,
   importSourceProduct,
   ledgerSourceClaim,
+  outing,
   product,
   project,
   purchase,
@@ -2139,9 +2141,47 @@ export const splitExpense = async (
               );
         }),
       );
+      const outingShortcodes = uniq(
+        parts
+          .map((part) => part.outingId)
+          .filter(
+            (code): code is NonNullable<typeof code> =>
+              code !== null && code !== undefined,
+          ),
+      );
+      const resolvedOutingIds = await resolveAllOrThrow(
+        tx,
+        "outing",
+        outingShortcodes,
+      );
+      if (resolvedOutingIds.length !== outingShortcodes.length) {
+        throw new Error("Outing shortcode resolution lost its correlation");
+      }
+      const explicitOutingIds = new Map<
+        (typeof outingShortcodes)[number],
+        OutingId
+      >();
+      outingShortcodes.forEach((code, index) => {
+        const resolvedId = resolvedOutingIds[index];
+        if (!resolvedId) {
+          throw new Error(`Outing shortcode resolution lost ${code}`);
+        }
+        explicitOutingIds.set(code, resolvedId);
+      });
+      const partOutingIds = parts.map((part) => {
+        // Deliberately never blind-copy original.outingId onto split parts;
+        // an aggregated purchase may span multiple shows or merch lines.
+        if (!part.outingId) return null;
+        const outingId = explicitOutingIds.get(part.outingId);
+        if (!outingId) {
+          throw new Error(`Outing shortcode resolution lost ${part.outingId}`);
+        }
+        return outingId;
+      });
       const preparedParts = parts.map((part, index) => {
         const productId = partProductIds[index] ?? null;
         const projectId = projectIds[index];
+        const outingId = partOutingIds[index] ?? null;
         if (projectId === undefined) {
           throw new Error(
             `Default project resolution lost part ${String(index + 1)}`,
@@ -2169,6 +2209,7 @@ export const splitExpense = async (
           part,
           productId,
           projectId,
+          outingId,
           lineKind,
           spendingCategoryId: spendingCategoryIds[index] ?? null,
         };
@@ -2190,6 +2231,7 @@ export const splitExpense = async (
         part,
         productId,
         projectId,
+        outingId,
         lineKind,
         spendingCategoryId,
       } of preparedParts) {
@@ -2219,6 +2261,7 @@ export const splitExpense = async (
             future: original.future,
             projectId,
             productId,
+            outingId,
             productQuantity: part.productQuantity,
             purchaseId: chargeId,
             sourceCurrency: splitSource ? splitSource.currency : null,
@@ -2310,6 +2353,14 @@ export const splitExpense = async (
         ].filter((value) => value !== null),
       );
       await touchUpdatedAt(tx, purchase, [chargeId]);
+      await touchUpdatedAt(
+        tx,
+        outing,
+        [
+          original.outingId,
+          ...preparedParts.map((part) => part.outingId),
+        ].filter((value) => value !== null),
+      );
 
       await logAuditEntries(tx, actor, auditEntries);
 

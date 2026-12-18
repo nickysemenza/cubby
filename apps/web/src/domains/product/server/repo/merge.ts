@@ -2305,6 +2305,16 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       });
       summary.purchaseLinksMoved = result.moved;
     },
+    moveProductArtists: async () => {
+      if (plan.loserIds.length === 0) return;
+      await repointLinkEnd(tx, {
+        kind: "productArtist",
+        end: "from",
+        keepId,
+        loserIds: plan.loserIds,
+        now,
+      });
+    },
     moveWishlistItems: async () => {
       if (plan.loserIds.length === 0) return;
       const survivorRows = await tx

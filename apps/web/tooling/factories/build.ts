@@ -72,6 +72,7 @@ const DOMAIN_DEFAULTS = {
   }),
   gardenEntry: () => ({ observedOn: SOME_DAY }),
   device: () => ({ platform: "ios" }),
+  outing: () => ({ startDate: SOME_DAY }),
 } satisfies {
   [E in CreatableEntity]?: (filler: Filler) => EntityOverrides<E>;
 };
