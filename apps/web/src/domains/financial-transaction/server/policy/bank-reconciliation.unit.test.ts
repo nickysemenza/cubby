@@ -268,6 +268,12 @@ describe("bank record admission & inspection guards", () => {
             slot: "currentObservationId",
             value: revisedId,
           }),
+          makeDecision({
+            slot: "currentObservationId",
+            value: baseRecord.id,
+          }),
+          makeDecision({ slot: "disposition", value: "open" }),
+          makeDecision({ slot: "disposition", value: "ignored" }),
         ],
       }),
     ).toEqual({ kind: "admitted" });
@@ -314,6 +320,7 @@ describe("bank record admission & inspection guards", () => {
         owner: { ...baseOwner, reviewState: "pending" },
         decisions: [
           makeDecision({ slot: "disposition", value: "ignored" }),
+          makeDecision({ slot: "disposition", value: "open" }),
           makeDecision({ channel: "rejection", kind: "reject" }),
         ],
       }),
@@ -406,6 +413,7 @@ describe("bank record admission & inspection guards", () => {
             kind: "set",
             value: CHECKING_ACCOUNT.shortcode,
           }),
+          makeDecision({ slot: "accountId", kind: "none" }),
         ],
         existingTransactionAccountId: CARD_ACCOUNT.id,
         ownerAccountId: CARD_ACCOUNT.id,
@@ -420,7 +428,14 @@ describe("bank record admission & inspection guards", () => {
 
     expect(
       resolveBankAccountWithDecisions({
-        decisions: [makeDecision({ slot: "accountId", kind: "none" })],
+        decisions: [
+          makeDecision({ slot: "accountId", kind: "none" }),
+          makeDecision({
+            slot: "accountId",
+            kind: "set",
+            value: CHECKING_ACCOUNT.shortcode,
+          }),
+        ],
         existingTransactionAccountId: CARD_ACCOUNT.id,
         ownerAccountId: CARD_ACCOUNT.id,
         statementRow,
@@ -567,6 +582,12 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
           kind: "set",
           value: "purchase",
         }),
+        makeDecision({
+          channel: "assignment",
+          slot: "kind",
+          kind: "set",
+          value: "refund",
+        }),
       ],
     });
 
@@ -584,49 +605,50 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       promotedToPosted: true,
     });
 
-    // Replay with pending transaction-dated observation never downgrades status or postedDate.
+    // Replay with pending observation never downgrades status or postedDate, even with invalid/cleared kind decisions.
+    const postedAcceptedTx = {
+      kind: "purchase" as const,
+      proofTier: "proven" as const,
+      status: "posted" as const,
+      transactionDate: "2026-05-09",
+      postedDate: "2026-05-11",
+      merchant: "Harbor Bakery",
+      rawDescription: "HARBOR BAKERY #12",
+      sourceCategory: "Dining",
+    };
+    const pendingRefreshRecord = {
+      providerStatus: "pending" as const,
+      statementDate: "2026-05-10",
+      merchant: "New Name",
+      sourceCategory: "Other",
+    };
     const replayed = planAcceptedTransactionRefresh({
-      acceptedTx: {
-        kind: "purchase",
-        proofTier: "proven",
-        status: "posted",
-        transactionDate: "2026-05-09",
-        postedDate: "2026-05-11",
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR BAKERY #12",
-        sourceCategory: "Dining",
-      },
-      record: {
-        providerStatus: "pending",
-        statementDate: "2026-05-10",
-        merchant: "New Name",
-        sourceCategory: "Other",
-      },
+      acceptedTx: postedAcceptedTx,
+      record: pendingRefreshRecord,
       observationDescription: "",
       dateKind: "transaction",
       decisions: [
-        makeDecision({
-          channel: "assignment",
-          slot: "kind",
-          kind: "set",
-          value: "not_a_real_kind",
-        }),
+        makeDecision({ slot: "kind", kind: "set", value: "not_a_real_kind" }),
+        makeDecision({ slot: "kind", kind: "set", value: "refund" }),
       ],
     });
-
     expect(replayed).toEqual({
-      patchValues: {
-        kind: "purchase",
-        proofTier: "proven",
-        status: "posted",
-        transactionDate: "2026-05-10",
-        postedDate: "2026-05-11",
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR BAKERY #12",
-        sourceCategory: "Dining",
-      },
+      patchValues: { ...postedAcceptedTx, transactionDate: "2026-05-10" },
       promotedToPosted: false,
     });
+
+    expect(
+      planAcceptedTransactionRefresh({
+        acceptedTx: postedAcceptedTx,
+        record: pendingRefreshRecord,
+        observationDescription: "IGNORED",
+        dateKind: "posted",
+        decisions: [
+          makeDecision({ slot: "kind", kind: "none" }),
+          makeDecision({ slot: "kind", kind: "set", value: "refund" }),
+        ],
+      }),
+    ).toEqual({ patchValues: postedAcceptedTx, promotedToPosted: false });
   });
 
   it("upgrades settlement on attach regardless of pin, but upgrades descriptions only on higher authority", () => {
@@ -649,121 +671,128 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       }),
     ).toBe(true);
 
-    const pinnedSettlement = planAttachedBookingUpgrade({
-      target: {
-        status: "pending",
-        postedDate: null,
-        proofTier: "member_pinned",
-        memberDecided: false,
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR",
-        sourceCategory: "Food",
-      },
-      record: {
-        source: "apple-card",
-        providerStatus: "posted",
-        statementDate: "2026-05-12",
-        merchant: "Harbor Artisan Bakery",
-        rawDescription: "HARBOR ARTISAN BAKERY",
-        sourceCategory: "Bakery",
-      },
-      dateKind: "posted",
-      existingSourceTier: 1,
-      isPaymentApp: false,
-    });
-    expect(pinnedSettlement).toEqual({
-      patch: { status: "posted", postedDate: "2026-05-12" },
-      promotedToPosted: true,
-    });
+    const pendingTarget = {
+      status: "pending" as const,
+      postedDate: null,
+      proofTier: "member_pinned" as const,
+      memberDecided: false,
+      merchant: "Harbor",
+      rawDescription: "HARBOR",
+      sourceCategory: "Food",
+    };
+    const postedTarget = {
+      status: "posted" as const,
+      postedDate: "2026-05-12",
+      proofTier: "proven" as const,
+      memberDecided: false,
+      merchant: "Harbor",
+      rawDescription: "HARBOR",
+      sourceCategory: "Food",
+    };
+    const issuerRecord = {
+      source: "apple-card",
+      providerStatus: "posted" as const,
+      statementDate: "2026-05-12",
+      merchant: "Harbor Bakery",
+      rawDescription: "HARBOR BAKERY SEATTLE",
+      sourceCategory: "Bakery",
+    };
 
-    // Issuer export (tier 3) supersedes aggregator CSV (tier 1) on non-pinned booking.
-    const issuerUpgrade = planAttachedBookingUpgrade({
-      target: {
-        status: "posted",
-        postedDate: "2026-05-12",
-        proofTier: "proven",
-        memberDecided: false,
-        merchant: "Harbor",
-        rawDescription: "HARBOR",
-        sourceCategory: "Food",
-      },
-      record: {
-        source: "apple-card",
-        providerStatus: "posted",
-        statementDate: "2026-05-12",
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR BAKERY SEATTLE",
-        sourceCategory: "Bakery",
-      },
-      dateKind: "posted",
-      existingSourceTier: 1,
-      isPaymentApp: false,
-    });
-    expect(issuerUpgrade).toEqual({
+    // Member pin or manual member decision blocks description upgrades while still promoting settlement.
+    for (const target of [
+      pendingTarget,
+      { ...pendingTarget, proofTier: "proven" as const, memberDecided: true },
+    ]) {
+      expect(
+        planAttachedBookingUpgrade({
+          target,
+          record: issuerRecord,
+          dateKind: "posted",
+          existingSourceTier: 1,
+          isPaymentApp: false,
+        }),
+      ).toEqual({
+        patch: { status: "posted", postedDate: "2026-05-12" },
+        promotedToPosted: true,
+      });
+    }
+
+    // Issuer export (tier 3) supersedes aggregator CSV (tier 1) and prefers non-empty observationDescription.
+    expect(
+      planAttachedBookingUpgrade({
+        target: postedTarget,
+        record: issuerRecord,
+        observationDescription: "HARBOR BAKERY #12",
+        dateKind: "posted",
+        existingSourceTier: 1,
+        isPaymentApp: false,
+      }),
+    ).toEqual({
       patch: {
         merchant: "Harbor Bakery",
-        rawDescription: "HARBOR BAKERY SEATTLE",
+        rawDescription: "HARBOR BAKERY #12",
         sourceCategory: "Bakery",
       },
       promotedToPosted: false,
     });
 
-    // Payment-app accounts never overwrite merchant with a person's name.
-    const p2pUpgrade = planAttachedBookingUpgrade({
-      target: {
-        status: "posted",
-        postedDate: "2026-05-12",
-        proofTier: "inferred",
-        memberDecided: false,
-        merchant: "Venmo",
-        rawDescription: "VENMO PAYMENT",
-        sourceCategory: null,
-      },
-      record: {
-        source: "monarch",
-        providerStatus: "posted",
-        statementDate: "2026-05-12",
-        merchant: "Sam Rivera",
-        rawDescription: 'Sam Rivera "Dinner"',
-        sourceCategory: "Dining",
-      },
-      dateKind: "posted",
-      isLiveSync: true,
-      existingSourceTier: 1,
-      isPaymentApp: true,
-    });
-    expect(p2pUpgrade).toEqual({
+    // Payment-app accounts never overwrite merchant with a person's name; empty observationDescription falls back.
+    expect(
+      planAttachedBookingUpgrade({
+        target: {
+          ...postedTarget,
+          proofTier: "inferred",
+          merchant: "Venmo",
+          rawDescription: "VENMO PAYMENT",
+          sourceCategory: null,
+        },
+        record: {
+          source: "monarch",
+          providerStatus: "posted",
+          statementDate: "2026-05-12",
+          merchant: "Sam Rivera",
+          rawDescription: 'Sam Rivera "Dinner"',
+          sourceCategory: "Dining",
+        },
+        observationDescription: "",
+        dateKind: "posted",
+        isLiveSync: true,
+        existingSourceTier: 1,
+        isPaymentApp: true,
+      }),
+    ).toEqual({
       patch: {
         rawDescription: 'Sam Rivera "Dinner"',
         sourceCategory: "Dining",
       },
       promotedToPosted: false,
     });
+
+    // Missing existingSourceTier blocks description upgrades; pending incoming never downgrades posted.
+    expect(
+      planAttachedBookingUpgrade({
+        target: postedTarget,
+        record: {
+          ...issuerRecord,
+          providerStatus: "pending",
+          statementDate: "2026-05-10",
+        },
+        observationDescription: "HARBOR BAKERY #12",
+        dateKind: "posted",
+        isPaymentApp: false,
+      }),
+    ).toEqual({ patch: {}, promotedToPosted: false });
 
     // Equal authority tier never churns descriptive fields.
-    const equalTier = planAttachedBookingUpgrade({
-      target: {
-        status: "posted",
-        postedDate: "2026-05-12",
-        proofTier: "proven",
-        memberDecided: false,
-        merchant: "Harbor",
-        rawDescription: "HARBOR",
-        sourceCategory: "Food",
-      },
-      record: {
-        source: "copilot",
-        providerStatus: "posted",
-        statementDate: "2026-05-12",
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR BAKERY",
-        sourceCategory: "Bakery",
-      },
-      dateKind: "posted",
-      existingSourceTier: 1,
-      isPaymentApp: false,
-    });
-    expect(equalTier).toEqual({ patch: {}, promotedToPosted: false });
+    expect(
+      planAttachedBookingUpgrade({
+        target: postedTarget,
+        record: { ...issuerRecord, source: "copilot" },
+        dateKind: "posted",
+        existingSourceTier: 1,
+        isPaymentApp: false,
+      }),
+    ).toEqual({ patch: {}, promotedToPosted: false });
   });
 
   it("enriches twin-merge keeper from loser while preserving keeper postedDate on equal status", () => {
@@ -798,36 +827,50 @@ describe("settlement refresh, attached booking upgrade, and twin merge enrichmen
       promotedToPosted: true,
     });
 
+    const postedKeeper = {
+      status: "posted" as const,
+      transactionDate: "2026-05-09",
+      postedDate: "2026-05-10",
+      merchant: "Harbor Bakery",
+      rawDescription: "HARBOR",
+      sourceCategory: "Food",
+    };
+    const postedLoser = {
+      status: "posted" as const,
+      transactionDate: "2026-05-09",
+      postedDate: "2026-05-12",
+      merchant: "Different",
+      rawDescription: "DIFFERENT",
+      sourceCategory: "Other",
+    };
+    expect(
+      planTwinMergeKeeperEnrichment({
+        keeper: postedKeeper,
+        loser: postedLoser,
+      }),
+    ).toEqual({ enrichedKeeper: postedKeeper, promotedToPosted: false });
+
+    // Pending loser never downgrades a posted keeper, while missing dates inherit from loser.
+    expect(
+      planTwinMergeKeeperEnrichment({
+        keeper: { ...postedKeeper, transactionDate: null },
+        loser: { ...postedLoser, status: "pending" },
+      }),
+    ).toEqual({ enrichedKeeper: postedKeeper, promotedToPosted: false });
+
     expect(
       planTwinMergeKeeperEnrichment({
         keeper: {
           status: "posted",
-          transactionDate: "2026-05-09",
-          postedDate: "2026-05-10",
-          merchant: "Harbor Bakery",
-          rawDescription: "HARBOR",
-          sourceCategory: "Food",
+          transactionDate: null,
+          postedDate: null,
+          merchant: null,
+          rawDescription: null,
+          sourceCategory: null,
         },
-        loser: {
-          status: "posted",
-          transactionDate: "2026-05-09",
-          postedDate: "2026-05-12",
-          merchant: "Different",
-          rawDescription: "DIFFERENT",
-          sourceCategory: "Other",
-        },
+        loser: postedLoser,
       }),
-    ).toEqual({
-      enrichedKeeper: {
-        status: "posted",
-        transactionDate: "2026-05-09",
-        postedDate: "2026-05-10",
-        merchant: "Harbor Bakery",
-        rawDescription: "HARBOR",
-        sourceCategory: "Food",
-      },
-      promotedToPosted: false,
-    });
+    ).toEqual({ enrichedKeeper: postedLoser, promotedToPosted: false });
   });
 });
 
@@ -862,16 +905,29 @@ describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
       p2pApp: "Venmo",
     });
 
-    // Invalid kind decision leaves automatic triage enabled.
-    expect(
-      evaluateBankTriageGate({
-        ...baseGate,
-        decisions: [makeDecision({ slot: "kind", value: "invalid_kind" })],
-      }).automatic,
-    ).toBe(true);
+    // Cleared or invalid latest kind decision overrides older valid ones and keeps automatic triage on.
+    for (const decisions of [
+      [
+        makeDecision({ slot: "kind", value: "invalid_kind" }),
+        makeDecision({ slot: "kind", value: "purchase" }),
+      ],
+      [
+        makeDecision({ slot: "kind", kind: "none" }),
+        makeDecision({ slot: "kind", value: "purchase" }),
+      ],
+    ]) {
+      expect(evaluateBankTriageGate({ ...baseGate, decisions }).automatic).toBe(
+        true,
+      );
+    }
 
     for (const disabled of [
-      { decisions: [makeDecision({ slot: "kind", value: "purchase" })] },
+      {
+        decisions: [
+          makeDecision({ slot: "kind", value: "purchase" }),
+          makeDecision({ slot: "kind", kind: "none" }),
+        ],
+      },
       { kindHint: "purchase" as const },
       { allowSignKind: true },
       { requireHistoricalAttach: true },
@@ -944,12 +1000,28 @@ describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
       }),
     ).toEqual({ route: "ownership_conflict" });
 
-    // Proven attach clearing history passes through.
+    // Proven attach clearing history passes through; without requireHistoricalAttach, create_new and attach pass through.
     expect(
       resolveBankDedupRoute({
         dedup: { kind: "attach", candidate: tx1, rule: "one_to_one_copy" },
         requireHistoricalAttach: true,
         hasUnresolvedHistory: false,
+        fungibleRow: row,
+        ownerId: row.id,
+        peers: [],
+      }),
+    ).toEqual({ route: "attach", candidate: tx1, rule: "one_to_one_copy" });
+    expect(
+      resolveBankDedupRoute({
+        dedup: { kind: "create_new" },
+        fungibleRow: row,
+        ownerId: row.id,
+        peers: [],
+      }),
+    ).toEqual({ route: "continue", ambiguous: null });
+    expect(
+      resolveBankDedupRoute({
+        dedup: { kind: "attach", candidate: tx1, rule: "one_to_one_copy" },
         fungibleRow: row,
         ownerId: row.id,
         peers: [],
@@ -1063,6 +1135,24 @@ describe("ambiguous duplicate settlement", () => {
       kind: "attach",
       candidate: crossSourceTx,
       rule: "ai_duplicate_judge",
+    });
+
+    // Missing same-amount count withholds auto-attach and returns an attach suggestion.
+    expect(
+      decideAmbiguousDuplicateSettlement({
+        row,
+        effectiveAmount: 2_450n,
+        candidates: [crossSourceTx],
+        verdict: attachVerdict,
+        bookAlways: false,
+      }),
+    ).toEqual({
+      kind: "ask",
+      suggestion: {
+        actionId: `same:${crossSourceTx.id}`,
+        confidence: 0.92,
+        rationale: "Same merchant and day across exports.",
+      },
     });
 
     // Same-source attach fails collision gate and returns ask with suggestion when not bookAlways.
@@ -1196,16 +1286,23 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       },
     });
 
-    // 1. Member Decision outranks StandingRule and P2P member match.
+    const basePriority = {
+      record: { merchant: "Jordan Taylor" },
+      observationDescription: 'Jordan Taylor "Shared groceries"',
+      resolvedAccount: VENMO_ACCOUNT,
+      accounts: ALL_ACCOUNTS,
+      movementClass: "standard" as const,
+    };
+
+    // 1. Member Decision (latest-first) outranks StandingRule and P2P member match.
     expect(
       resolvePriorityBankCreatePlan({
-        decisions: [makeDecision({ slot: "kind", value: "refund" })],
+        ...basePriority,
+        decisions: [
+          makeDecision({ slot: "kind", value: "refund" }),
+          makeDecision({ slot: "kind", value: "fee" }),
+        ],
         rule,
-        record: { merchant: "Jordan Taylor" },
-        observationDescription: 'Jordan Taylor "Groceries"',
-        resolvedAccount: VENMO_ACCOUNT,
-        accounts: ALL_ACCOUNTS,
-        movementClass: "standard",
       }),
     ).toEqual({
       createKind: { kind: "create", transactionKind: "refund" },
@@ -1214,35 +1311,35 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       notes: null,
     });
 
-    // 2. StandingRule outranks P2P member match and preserves branded category shortcode.
-    expect(
-      resolvePriorityBankCreatePlan({
-        decisions: [],
-        rule,
-        record: { merchant: "Jordan Taylor" },
-        observationDescription: 'Jordan Taylor "Groceries"',
-        resolvedAccount: VENMO_ACCOUNT,
-        accounts: ALL_ACCOUNTS,
-        movementClass: "standard",
-      }),
-    ).toEqual({
-      createKind: { kind: "create", transactionKind: "fee" },
-      proofTier: "inferred",
-      kindSource: "standing_rule:RUL-SYN01",
-      notes: null,
-      spendingCategoryShortcode: categoryCode,
-    });
+    // 2. StandingRule outranks P2P member match, including after cleared/invalid latest kind decisions.
+    for (const decisions of [
+      [],
+      [
+        makeDecision({ slot: "kind", kind: "none" }),
+        makeDecision({ slot: "kind", value: "refund" }),
+      ],
+      [
+        makeDecision({ slot: "kind", value: "invalid_kind" }),
+        makeDecision({ slot: "kind", value: "refund" }),
+      ],
+    ]) {
+      expect(
+        resolvePriorityBankCreatePlan({ ...basePriority, decisions, rule }),
+      ).toEqual({
+        createKind: { kind: "create", transactionKind: "fee" },
+        proofTier: "inferred",
+        kindSource: "standing_rule:RUL-SYN01",
+        notes: null,
+        spendingCategoryShortcode: categoryCode,
+      });
+    }
 
     // 3. Household member P2P match books as proven account_transfer with app merchant override.
     expect(
       resolvePriorityBankCreatePlan({
+        ...basePriority,
         decisions: [],
         rule: null,
-        record: { merchant: "Jordan Taylor" },
-        observationDescription: 'Jordan Taylor "Shared groceries"',
-        resolvedAccount: VENMO_ACCOUNT,
-        accounts: ALL_ACCOUNTS,
-        movementClass: "standard",
       }),
     ).toEqual({
       createKind: { kind: "create", transactionKind: "account_transfer" },
@@ -1251,6 +1348,22 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       notes: "Jordan Taylor — Shared groceries",
       merchantOverride: "Venmo",
     });
+
+    // Caller options or loan movement gate automatic P2P member matching off.
+    for (const gated of [
+      { kindHint: "purchase" as const },
+      { allowSignKind: true },
+      { movementClass: "loan_payment" as const },
+    ]) {
+      expect(
+        resolvePriorityBankCreatePlan({
+          ...basePriority,
+          decisions: [],
+          rule: null,
+          ...gated,
+        }),
+      ).toBeNull();
+    }
 
     // 4. Non-member returns null so category/history rules run.
     expect(
@@ -1312,6 +1425,19 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       options: { allowSignKind: true },
     });
     expect(hintedKind).toEqual({ kind: "create", transactionKind: "purchase" });
+    expect(
+      decideBankCreateKind({
+        explicitKind: "fee",
+        amountMinor: 3_000n,
+        sourceCategory: null,
+        rawDescription: "UNKNOWN SHOP",
+        merchant: "Unknown Shop",
+        accountKind: "bank_account",
+        movementClass: "standard",
+        historyKind: null,
+        transfer: null,
+      }),
+    ).toEqual({ kind: "create", transactionKind: "fee" });
 
     expect(
       resolveCategoryBankCreatePlan({
@@ -1380,6 +1506,52 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         kindSource: "p2p_triage:person_reimbursement_credit",
         notes: "Casey Friend — Concert ticket",
         merchantOverride: "Venmo",
+      },
+    });
+
+    // Confident business merchant keeps its own merchant (merchantOverride: null).
+    expect(
+      resolveP2pTriageOutcome({
+        amountMinor: 5_000n,
+        p2pApp: "Venmo",
+        classification: {
+          counterparty: "business",
+          personName: null,
+          memo: null,
+          confidence: 0.94,
+          rationale: "Retail merchant paid via app.",
+        },
+      }),
+    ).toEqual({
+      kind: "plan",
+      plan: {
+        createKind: { kind: "create", transactionKind: "purchase" },
+        proofTier: "inferred",
+        kindSource: "p2p_triage:business_purchase",
+        notes: null,
+        merchantOverride: null,
+      },
+    });
+    expect(
+      resolveP2pTriageOutcome({
+        amountMinor: -5_000n,
+        p2pApp: "Venmo",
+        classification: {
+          counterparty: "business",
+          personName: null,
+          memo: null,
+          confidence: 0.94,
+          rationale: "Merchant refund via app.",
+        },
+      }),
+    ).toEqual({
+      kind: "plan",
+      plan: {
+        createKind: { kind: "create", transactionKind: "refund" },
+        proofTier: "inferred",
+        kindSource: "p2p_triage:business_purchase",
+        notes: null,
+        merchantOverride: null,
       },
     });
 
@@ -1522,6 +1694,14 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         p2pApp: null,
       }),
     ).toBe(false);
+    expect(
+      needsPriorMerchantPurchaseForFallback({
+        effectiveAmount: -4_500n,
+        accountKind: "credit_card",
+        movementClass: "standard",
+        p2pApp: "Venmo",
+      }),
+    ).toBe(false);
 
     expect(
       planBookAlwaysFallback({
@@ -1554,11 +1734,54 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       merchantOverride: "Venmo",
     });
 
+    // Loan movement fallback never books as spending or refund.
+    expect(
+      planBookAlwaysFallback({
+        p2pApp: null,
+        effectiveAmount: 4_500n,
+        accountKind: "bank_account",
+        movementClass: "loan_payment",
+        hasPriorMerchantPurchase: false,
+      }),
+    ).toEqual({
+      createKind: { kind: "create", transactionKind: "other" },
+      proofTier: "assumed",
+      kindSource: "assumed_fallback",
+      notes: null,
+    });
+
     expect(
       assumedFallbackKind({
         p2pApp: null,
         effectiveAmount: 4_500n,
         accountKind: "other",
+        loanMovement: false,
+        hasPriorMerchantPurchase: false,
+      }),
+    ).toBe("other");
+    expect(
+      assumedFallbackKind({
+        p2pApp: null,
+        effectiveAmount: -4_500n,
+        accountKind: "credit_card",
+        loanMovement: true,
+        hasPriorMerchantPurchase: true,
+      }),
+    ).toBe("other");
+    expect(
+      assumedFallbackKind({
+        p2pApp: null,
+        effectiveAmount: 4_500n,
+        accountKind: "credit_card",
+        loanMovement: false,
+        hasPriorMerchantPurchase: false,
+      }),
+    ).toBe("purchase");
+    expect(
+      assumedFallbackKind({
+        p2pApp: null,
+        effectiveAmount: -4_500n,
+        accountKind: "credit_card",
         loanMovement: false,
         hasPriorMerchantPurchase: false,
       }),
@@ -1593,6 +1816,7 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
         statementDate: "2026-05-10",
         providerStatus: "pending",
         merchant: "Harbor Bakery",
+        merchantOverride: null,
         observationDescription: "HARBOR BAKERY",
         sourceCategory: "Dining",
       }),
