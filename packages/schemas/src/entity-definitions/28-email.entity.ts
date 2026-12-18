@@ -1636,5 +1636,3 @@ export default defineEntity(
   ],
   readSchemas,
 );
-
-export { definition };

@@ -110,7 +110,7 @@ const captureFields = [
   "imageOrder",
 ] as const;
 
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "product",
     edges: [
@@ -3271,3 +3271,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

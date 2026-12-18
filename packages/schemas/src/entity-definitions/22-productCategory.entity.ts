@@ -25,7 +25,7 @@ import {
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { labelField } from "./label-field.js";
 
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "productCategory",
   edges: [
     fkEdge({
@@ -1030,3 +1030,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

@@ -105,7 +105,7 @@ Write clean, deep domain modules behind minimal interfaces, backed by synthetic 
 
 ## Verification & Post-Deploy Validation
 
-1. **Pre-merge checks:** `pnpm generate`, `pnpm exec oxlint .`, `pnpm --dir apps/web run typecheck:app`, `pnpm exec oxfmt --check`, `pnpm apple check lint`, migration integration test with synthetic predecessor data, and targeted `vitest` (`unit`, `ui`, `mcp-contract`) including money-conservation and out-of-order convergence suites.
+1. **Pre-merge checks:** `pnpm generate`, `pnpm exec vp lint .`, `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`, `pnpm exec vp fmt --check`, `pnpm apple check lint`, migration integration test with synthetic predecessor data, and targeted `pnpm --dir apps/web exec vp test run` (`unit`, `ui`, `mcp-contract`) including money-conservation and out-of-order convergence suites.
 2. **Post-deploy production verification:**
    - Confirm Neon migration applied cleanly and Cloudflare Worker deployed with old DO tombstones.
    - Verify stale `bankEvent`, `Drift`, and self-sent forward holds clear and pending receipts classify/import cleanly.

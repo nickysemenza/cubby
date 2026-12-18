@@ -57,7 +57,7 @@ const captureFields = [
   "notes",
 ] as const;
 
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "financialTransaction",
     edges: [
@@ -1779,3 +1779,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

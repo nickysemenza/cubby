@@ -237,8 +237,16 @@ const PURCHASE_AGENT_IMPORTS: ImportBans = {
 const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
   "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See docs/entities.md.";
 
-// Only cache products shared across jobs and expensive web checks.
-// Vite hashes ignored files too, including generated modules and WASM.
+// Vite hashes ignored files too, including generated modules and WASM, so
+// exclude what builds, tests and local tools write next to sources.
+const noise = [
+  "!**/{node_modules,.cloudflare,.wrangler,.tanstack,.vinxi,dist,dist-ssr,coverage,test-results,playwright-report,blob-report,.e2e,.bundle-cache,.vitest,artifacts,.impeccable,.lint-fixture-*}/**",
+  "!**/playwright/{.auth,.cache}/**",
+  "!**/*.{log,tsbuildinfo}",
+  "!**/{tsconfig.vitest-temp.json,.vitest-results.json,.DS_Store}",
+];
+// Only cache products shared across jobs and expensive web checks. Tests and
+// checks read everything the Worker build reads.
 const source = [
   "apps/web/**",
   "packages/**",
@@ -249,13 +257,27 @@ const source = [
   "docs/guide/**",
   ".agents/skills/**",
   "*.{ts,json,jsonc,yaml,toml}",
-  ".npmrc",
+  ".{gitignore,nvmrc,npmrc}",
   ".github/**",
   "**/.env*",
-  "!**/{node_modules,.cloudflare,.wrangler,.tanstack,.vinxi,dist,dist-ssr,coverage,test-results,playwright-report,blob-report,.e2e,.bundle-cache,.vitest}/**",
-  "!**/playwright/{.auth,.cache}/**",
-  "!**/*.{log,tsbuildinfo}",
-  "!**/{tsconfig.vitest-temp.json,.vitest-results.json}",
+  ...noise,
+];
+// What the Worker build reads under file tracking. Tailwind scans all of
+// apps/web, tests included, and the bundle embeds docs/guide, skill references
+// and WASM. Workflows, Chrome, Apple tooling and lint config stay out.
+const workerSource = [
+  "apps/web/**",
+  "packages/**",
+  "tools/**",
+  "!tools/oxlint/**",
+  "apps/*/package.json",
+  "docs/guide/**",
+  ".agents/skills/**",
+  "{package,tsconfig}.json",
+  "pnpm-{lock,workspace}.yaml",
+  ".{gitignore,nvmrc,npmrc}",
+  "**/.env*",
+  ...noise,
 ];
 const runtime = [
   "CI",
@@ -277,20 +299,27 @@ const worker = [
   "apps/web/.cloudflare/sourcemaps",
 ];
 const web = ["contracts", "modules"];
+// Under file tracing, Postgres and Playwright shards read only Worker sources
+// and root configs (PostCSS probes the root). Workflows provision their Node,
+// Chromium and Postgres, and crates build their WASM.
+const testSource = [
+  "*.{ts,json,jsonc,yaml,toml}",
+  ".github/**",
+  ...workerSource,
+];
 
-function test(command: string, shard?: string, browser = false) {
+function test(
+  command: string,
+  shard?: string,
+  browser = false,
+  files = testSource,
+) {
   return {
     command: "CUBBY_TASK=1 pnpm run " + command,
     cwd: "apps/web",
     dependsOn: browser ? ["build-cf"] : web,
     cache: {
-      input: [
-        ...source,
-        "crates/**",
-        "!crates/**/target/**",
-        "docs/**",
-        ".agents/**",
-      ],
+      input: [...files, "crates/**", "!crates/**/target/**"],
       env: [
         ...runtime,
         "CUBBY_TEST_SHUFFLE_SEED",
@@ -335,21 +364,23 @@ export default defineConfig({
       snapshot: {
         command:
           "CUBBY_TASK=1 vpx --tsconfig apps/web/tsconfig.json apps/web/generator/main.ts",
+        // Key on what the generator reads: modules it imports, declaration
+        // and route files, and the directories it lists, so new or deleted
+        // files there miss. Dependencies come from the lockfile. Generated
+        // files it reads are ones it writes itself; publication repairs them.
+        // It reads no Cubby runtime env, so preview and shell runs share hits.
         cache: {
           input: [
-            "apps/web/{generator,src,tooling}/**",
-            "apps/web/*.{ts,json}",
-            "!apps/web/{tsconfig.vitest-temp.json,.vitest-results.json}",
-            "packages/schemas/**",
-            "packages/design-tokens/tokens.json",
+            { auto: true },
             "package.json",
             "pnpm-lock.yaml",
-            "!**/node_modules/**",
+            ".nvmrc",
+            ...noise,
             "!**/*.gen.{ts,json}",
             "!apps/web/src/routes/_authenticated/*generated*/**",
-            "!**/*.test.{ts,tsx}",
+            "!.cubby-tasks/contracts.json",
           ],
-          env: runtime,
+          env: ["CI", "ImageVersion", "TZ", "LANG", "LC_ALL", "NODE_OPTIONS"],
           output: [".cubby-tasks/contracts.json"],
         },
       },
@@ -397,8 +428,6 @@ export default defineConfig({
         cache: {
           input: [
             ...source,
-            ".gitignore",
-            ".nvmrc",
             ".claude/workflows/**",
             "apps/chrome/{native-host,tests}/**",
             "apps/chrome/playwright.config.ts",
@@ -414,12 +443,19 @@ export default defineConfig({
         cwd: "apps/web",
         dependsOn: [...web, "clean-worker"],
         cache: {
-          input: source,
-          env: runtime,
+          input: workerSource,
+          // A preview build re-derives its checkout identity from the instance.
+          env: [...runtime, "CUBBY_DEV_INSTANCE"],
           output: worker.map((path) => path + "/**"),
         },
       },
-      "vitest-browser": test("test --project workers --project capability"),
+      // Repository invariant tests can read any source or doc.
+      "vitest-browser": test(
+        "test --project workers --project capability",
+        undefined,
+        false,
+        [...source, "docs/**", ".agents/**"],
+      ),
       "vitest-integration": test(
         'test:postgres --shard="${CUBBY_VITEST_SHARD:-1/1}"',
         "CUBBY_VITEST_SHARD",
@@ -985,7 +1021,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/tooling/test/test-setup.ts"],
+        files: ["apps/web/tooling/test/integration-global-setup.ts"],
         rules: {
           "no-restricted-imports": restrictImports([
             SEED_IMPORTS,
@@ -994,22 +1030,16 @@ export default defineConfig({
               patterns: [
                 {
                   group: [
+                    "../../src/env",
                     "../../src/server/**",
                     "../../src/domains/*/server/**",
-                    "!../../src/server/db/database",
-                    "!../../src/server/db/database-runtime",
-                    "!../../src/server/db/drizzle-schema",
-                    "!../../src/server/db/db-pg-tracing",
+                    "~/env",
+                    "~/server/**",
+                    "~/domains/*/server/**",
                   ],
                   allowTypeImports: true,
                   message:
-                    "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies, and most of ~/server pulls in env.ts validation that would fail there. Only db/database, db/database-runtime, db/drizzle-schema, and db/db-pg-tracing are safe to import eagerly; import anything else lazily with import() inside the function that needs it.",
-                },
-                {
-                  group: ["../../src/env", "~/env", "~/server/**"],
-                  allowTypeImports: true,
-                  message:
-                    "test-setup.ts doubles as vitest's globalSetup, which runs before test.env applies; an eager env/server import fails env.ts validation before it can pass. Import lazily with import() inside the function that needs it.",
+                    "Vitest's globalSetup runs in the main process before test.env applies, so an env or server import fails env.ts validation. Keep this file on the tooling database helpers.",
                 },
               ],
             },

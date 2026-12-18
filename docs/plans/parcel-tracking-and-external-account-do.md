@@ -167,13 +167,13 @@ flowchart LR
 
 1. **Codegen & Static Checks:**
    - `pnpm generate`
-   - `pnpm exec oxlint .`
-   - `pnpm --dir apps/web run typecheck:app`
-   - `pnpm exec oxfmt --check <touched files>`
+   - `pnpm exec vp lint .`
+   - `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`
+   - `pnpm exec vp fmt --check <touched files>`
    - `pnpm apple check lint` (if Apple generated contracts/views are touched)
 2. **Targeted Tests (Synthetic Data Only):**
-   - `ExternalAccountDurableObject` workers tests (`vitest run --project workers`): Shop OAuth/429 parity, Parcel rolling quota windows (`18/hr`, `15/day` counting failures), 429 backoff + `clearRateLimit`, 15-min daytime burst alarm + quiet-hours suppression.
-   - Parcel normalization unit tests (`vitest run --project unit`): all 4 date formats, Amazon weekday+month+day year inference across Dec 30 → Jan 2, `status_code=0` empty-events safeguard, `amzlus` `(orderId, shipmentId)` convergence, `carrier-map` rejecting `amzlus` on register.
+   - `ExternalAccountDurableObject` workers tests (`pnpm --dir apps/web exec vp test run --project workers`): Shop OAuth/429 parity, Parcel rolling quota windows (`18/hr`, `15/day` counting failures), 429 backoff + `clearRateLimit`, 15-min daytime burst alarm + quiet-hours suppression.
+   - Parcel normalization unit tests (`pnpm --dir apps/web exec vp test run --project unit`): all 4 date formats, Amazon weekday+month+day year inference across Dec 30 → Jan 2, `status_code=0` empty-events safeguard, `amzlus` `(orderId, shipmentId)` convergence, `carrier-map` rejecting `amzlus` on register.
    - Integration test for `recordShipmentEvidence` `kind: "carrier_api"` idempotency and standalone Amazon shipment convergence with Gmail receipts.
 3. **Post-Deploy Live Verification:**
    - Re-connect Shop OAuth once in Account Settings (expected due to `ShopAccountDurableObject` tombstone).

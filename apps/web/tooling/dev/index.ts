@@ -317,13 +317,13 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
   const step = (
     command: string,
     args: string[],
-    extra: Record<string, string> = {},
+    env = devProcessEnvironment(profile),
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
         const { exited } = yield* ownedChild(command, args, {
           cwd: profile.repoRoot,
-          env: { ...devProcessEnvironment(profile), ...extra },
+          env,
           stdio: "inherit",
         });
         const status = yield* Effect.promise(() => exited);
@@ -331,10 +331,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
           throw new Error(`${command} ${args[0]} exited ${status}`);
       }),
     );
-  const build = step("pnpm", ["--dir", profile.webRoot, "run", "build:cf"], {
-    CUBBY_DEV_PREVIEW_BUILD: "true",
-    CUBBY_VITE_ENSURED: "1",
-  });
   /** One runtime launch through its exit; true when a startup port collision needs another. */
   const launch = (attempt: number) =>
     Effect.scoped(
@@ -449,14 +445,30 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       );
       yield* Effect.promise(() => migrateDev(server.url, profile));
     });
-    yield* phase(
-      "database",
-      Effect.all(
-        [database, step(process.execPath, ["tools/ensure.ts", "web"])],
-        { concurrency: "unbounded" },
-      ),
-    );
-    if (preview) yield* phase("build", build);
+    // build-cf depends on the generated web artifacts, so a preview builds in
+    // place of the HMR preparation step. Neither reads the database.
+    //
+    // The build-cf task restores an unchanged build from this checkout's task
+    // cache, keyed on the checkout identity. Vars resolve from the runtime
+    // environment; the output holds only the fixed local Hyperdrive fallback
+    // (the checkout's database URL and its fixed development password), so it
+    // stays local. The runtime origin is per port: leave it out of the build's
+    // environment and key so one build serves any port, collision retries
+    // included.
+    const { R2_PUBLIC_URL: _runtimeOrigin, ...buildEnvironment } =
+      devProcessEnvironment(profile);
+    const prepare = preview
+      ? phase(
+          "build",
+          step("vp", ["run", "--remote-cache", "off", "build-cf"], {
+            ...buildEnvironment,
+            CUBBY_DEV_PREVIEW_BUILD: "true",
+          }),
+        )
+      : phase("prepare", step(process.execPath, ["tools/ensure.ts", "web"]));
+    yield* Effect.all([phase("database", database), prepare], {
+      concurrency: "unbounded",
+    });
     for (let attempt = 0; yield* launch(attempt); attempt++) {
       const port = yield* Effect.promise(() =>
         freePort(profile.port + 1, false),
@@ -477,8 +489,6 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
       console.log(
         `[dev] Runtime port collision; relaunch ${attempt + 1}/3 on ${profile.origin}, inspector ${profile.inspectorPort}`,
       );
-      // Preview consumes immutable Build Output; rebuild only if a retry changes bindings.
-      if (preview) yield* build;
     }
   });
   // Interrupting the run closes every scope, which stops each owned child.

@@ -29,11 +29,10 @@ const productionR2PublicUrl = readR2PublicUrl();
 /**
  * The client's transform gate must name the host the SERVER stamps on image
  * URLs, or `transformedImageUrl` passes every URL through untouched. Builds
- * take cloudflare.config.ts; local development takes the supervisor's local origin
- * so image transformations and storage URLs agree with the Worker.
+ * take cloudflare.config.ts; local runtimes stamp the supervisor's origin, and
+ * the gate compares only its hostname, so the port stays out of the bundle.
  */
-const resolveR2PublicUrl = (localOrigin: string | undefined) =>
-  localOrigin ?? productionR2PublicUrl;
+const localR2PublicUrl = "http://localhost";
 
 export default defineConfig(async ({ command }): Promise<UserConfig> => {
   const local =
@@ -43,7 +42,14 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
     throw new Error(
       "Start local development with pnpm dev (the supervisor prepares the database and local resources)",
     );
-  const r2PublicUrl = resolveR2PublicUrl(profile?.origin);
+  // Worker, queue and Durable Object names embed the checkout identity. The
+  // build-cf task forwards only its tracked environment, so refuse a preview
+  // build whose identity differs from the session it is cached for.
+  if (profile && profile.id !== process.env.CUBBY_DEV_ID)
+    throw new Error(
+      `Local build identity ${profile.id} differs from CUBBY_DEV_ID ${process.env.CUBBY_DEV_ID}; build through pnpm dev`,
+    );
+  const r2PublicUrl = profile ? localR2PublicUrl : productionR2PublicUrl;
   // Development and production share the Cloudflare Vite Environment runtime.
   const { cloudflare } = await import("@cloudflare/vite-plugin");
   const deployPlugin = cloudflare({

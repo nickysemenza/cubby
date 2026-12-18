@@ -10,7 +10,6 @@ import type {
   EntityTableRelation,
   EntityStorageField,
 } from "../declarations.ts";
-import { declarationModules, EntityDeclarationError } from "../declarations.ts";
 import { sqlTemplate } from "../table-storage.ts";
 import {
   renderStorageColumn,
@@ -465,7 +464,65 @@ export const renderEntityTableRelationsArtifact = (
   };
 };
 
-/** Type-only FK edges of non-entity Drizzle tables for `relationship-catalog.ts`. */
+type TableEdge = { key: string; from: string; to: string | null };
+
+/** One sorted literal union per edge set; a `null` target keeps its key with `to: never`. */
+const renderTableEdgeUnion = (
+  name: string,
+  edges: Iterable<TableEdge>,
+): string => {
+  const unique = new Map<string, TableEdge>();
+  for (const edge of edges) unique.set(`${edge.key}\0${edge.to}`, edge);
+  const members = [...unique.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([, { key, from, to }]) =>
+        `  | { key: ${JSON.stringify(key)}; from: ${JSON.stringify(from)}; to: ${to === null ? "never" : JSON.stringify(to)} }`,
+    );
+  return members.length
+    ? `export type ${name} =\n${members.join("\n")};\n`
+    : `export type ${name} = never;\n`;
+};
+
+/**
+ * Entity reference columns: stored singular identifier fields plus table
+ * columns that declare a reference. A target without a table keeps its key
+ * with `to: never`.
+ */
+const entityFieldEdges = (entities: readonly CompiledEntity[]): TableEdge[] => {
+  const tableByKey = new Map(
+    entities.map((entity) => [entity.key, entity.table?.name ?? null]),
+  );
+  return entities.flatMap(({ table, fieldModel }) => {
+    if (!table) return [];
+    const edge = (key: string, target: string): TableEdge => ({
+      key: `${table.name}.${key}`,
+      from: table.name,
+      to: tableByKey.get(target) ?? null,
+    });
+    const stored = new Set([
+      ...fieldModel.storage.flatMap(({ key, reference }) =>
+        reference === null ? [] : [key],
+      ),
+      ...table.columns.map(({ key }) => key),
+    ]);
+    return [
+      ...fieldModel.fields.flatMap(({ key, kind, reference }) =>
+        kind === "identifier" &&
+        reference !== null &&
+        !reference.multiple &&
+        stored.has(key)
+          ? [edge(key, reference.entity)]
+          : [],
+      ),
+      ...table.columns.flatMap(({ key, reference }) =>
+        reference === null ? [] : [edge(key, reference)],
+      ),
+    ];
+  });
+};
+
+/** Type-only entity tables and FK edges for `relationship-catalog.ts`. */
 export const renderChildEdgesArtifact = (
   entities: readonly CompiledEntity[],
   schemaModule: Record<string, unknown>,
@@ -473,7 +530,7 @@ export const renderChildEdgesArtifact = (
   const entityTableNames = new Set(
     entities.flatMap((entity) => (entity.table ? [entity.table.name] : [])),
   );
-  const edges = new Map<string, { key: string; from: string; to: string }>();
+  const childEdges: TableEdge[] = [];
   for (const value of Object.values(schemaModule)) {
     if (!is(value, PgTable)) continue;
     const config = getTableConfig(value);
@@ -481,35 +538,25 @@ export const renderChildEdgesArtifact = (
     for (const fk of config.foreignKeys) {
       const ref = fk.reference();
       const target = getTableName(ref.foreignTable);
-      for (const column of ref.columns) {
-        const key = `${config.name}.${column.name}`;
-        edges.set(`${key}->${target}`, { key, from: config.name, to: target });
-      }
+      for (const column of ref.columns)
+        childEdges.push({
+          key: `${config.name}.${column.name}`,
+          from: config.name,
+          to: target,
+        });
     }
   }
-  const members = [...edges.values()]
-    .sort((a, b) => `${a.key}\0${a.to}`.localeCompare(`${b.key}\0${b.to}`))
-    .map(
-      ({ key, from, to }) =>
-        `  | { key: ${JSON.stringify(key)}; from: ${JSON.stringify(from)}; to: ${JSON.stringify(to)} }`,
-    );
-  const body = members.length
-    ? `export type ChildTableEdge =\n${members.join("\n")};\n`
-    : "export type ChildTableEdge = never;\n";
-  const definitions = entities.map(({ key }) => {
-    const declaration = declarationModules.get(key);
-    if (!declaration)
-      throw new EntityDeclarationError(`Missing declaration for ${key}`);
-    return `  | typeof import(${JSON.stringify(declaration.path)}).definition`;
-  });
+  const entityTables = entities.map(
+    ({ key, table }) =>
+      `  readonly ${JSON.stringify(key)}: ${table ? JSON.stringify(table.name) : "never"};`,
+  );
   return {
     relativePath: "packages/schemas/src/entity-definitions/child-edges.gen.ts",
     source: rawSource(
       generatedHeader +
-        body +
-        `
-export type EntityDefinitions =
-${definitions.join("\n")};\n`,
+        renderTableEdgeUnion("ChildTableEdge", childEdges) +
+        `\nexport type EntityTableByKey = {\n${entityTables.join("\n")}\n};\n\n` +
+        renderTableEdgeUnion("EntityFieldEdge", entityFieldEdges(entities)),
     ),
   };
 };

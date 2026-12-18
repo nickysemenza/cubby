@@ -1,15 +1,12 @@
-import { shopTestUpstream } from "./tooling/workerd/shop-test-upstream.ts";
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
-import { ICONS, type IconSpec } from "@cubby/schemas/values/icons";
 import { join } from "node:path";
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { playwright } from "vite-plus/test/browser-playwright";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
+import { parseCLI } from "vite-plus/test/node";
 import { readR2PublicUrl } from "./tooling/workerd/cloudflare-public-config.ts";
+import { browserPlugins } from "./tooling/test/vitest-browser-plugins.ts";
 import { testShuffleSeed } from "./tooling/test/test-seed.ts";
-import { testWorker } from "./tooling/workerd/workers-test.cloudflare.config.ts";
+import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 
 // Direct Vitest runs (including editor tests) and Knip load this config
 // independently. Prepare generated files and the @cubby/recipebridge WASM
@@ -23,69 +20,31 @@ try {
   process.exit(1);
 }
 
-/** Keep PostgreSQL opt-in while supporting both direct and full-suite commands. */
-function workersTestPluginOptions(): Parameters<typeof cloudflareTest>[0] {
-  const durableObjects = Object.fromEntries(
-    Object.entries(testWorker.env).flatMap(([name, binding]) =>
-      binding.type === "durable-object"
-        ? [
-            [
-              name,
-              {
-                className: binding.exportName,
-                useSQLite:
-                  new Map(Object.entries(testWorker.exports)).get(
-                    binding.exportName,
-                  )?.storage === "sqlite",
-              },
-            ],
-          ]
-        : [],
-    ),
-  );
-  return {
-    miniflare: {
-      // The beta pool renames its runner without retargeting native self bindings.
-      durableObjects,
-      outboundService: async (request) => {
-        if (
-          ["https://accounts.shop.app", "https://mcp.shop.com"].includes(
-            new URL(request.url).origin,
-          )
-        ) {
-          return shopTestUpstream(
-            request.url,
-            await request.text(),
-            new Headers([...request.headers]),
-          );
-        }
-        if (
-          request.url === "https://auth.openai.com/api/accounts/oauth/token"
-        ) {
-          return new Response("synthetic token rejection", { status: 400 });
-        }
-        // Miniflare's Request is not Node's native Request class.
-        return fetch(request.url, {
-          method: request.method,
-          headers: [...request.headers],
-          redirect: request.redirect,
-          body:
-            request.method === "GET" || request.method === "HEAD"
-              ? undefined
-              : await request.arrayBuffer(),
-        });
-      },
-    },
-    config: join(
-      import.meta.dirname,
-      "tooling/workerd/workers-test.cloudflare.config.ts",
-    ),
-  };
-}
+/**
+ * Exact `--project`/`-p` names of a direct Vitest CLI run. Vitest builds every
+ * defined project's plugins before it applies `--project`, so a run that names
+ * its projects defines only those. Knip, editors, wildcards and negations get
+ * the default set and leave the match to Vitest.
+ */
+const cliProjects = ((): ReadonlySet<string> | undefined => {
+  if (!process.argv[1]?.endsWith("vitest.mjs")) return undefined;
+  try {
+    const { project = [] } = parseCLI([
+      "vitest",
+      ...process.argv.slice(2),
+    ]).options;
+    const names = [project].flat();
+    return names.length > 0 && names.every((name) => /^[\w-]+$/.test(name))
+      ? new Set(names)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+})();
 
-function wantsIntegrationTier(name: string): boolean {
-  if (process.env.CUBBY_TEST_INTEGRATION === "1") return true;
-  return explicitlySelectsProject(name);
+/** Whether this run defines a project; `byDefault` covers runs without exact names. */
+function definesProject(name: string, byDefault = true): boolean {
+  return cliProjects ? cliProjects.has(name) : byDefault;
 }
 
 /**
@@ -97,26 +56,16 @@ function wantsIntegrationTier(name: string): boolean {
  * other projects' `include` globs, which vitest still resolves by path even
  * when this project is otherwise filtered out.
  */
-function wantsPreviewTier(): boolean {
-  if (explicitlySelectsProject("preview")) return true;
-  return process.argv.some((arg) => arg.includes(".preview.test.tsx"));
-}
-
-function explicitlySelectsProject(name: string): boolean {
-  return process.argv.some(
-    (arg, i) =>
-      arg === `--project=${name}` ||
-      (arg === "--project" && process.argv[i + 1] === name),
-  );
-}
+const definesPreview = definesProject(
+  "preview",
+  process.argv.some((arg) => arg.includes(".preview.test.tsx")),
+);
+const browser =
+  definesPreview || definesProject("capability")
+    ? await browserPlugins()
+    : undefined;
 
 // One required owner per migrated capability; other previews remain opt-in.
-
-// Prebundle the same glyphs as the generator without rereading its output.
-const iconDependencies = Object.values(ICONS).flatMap((spec: IconSpec) =>
-  spec.phosphor ? [`@phosphor-icons/react/dist/csr/${spec.phosphor}`] : [],
-);
-
 const requiredCapabilityTests = [
   "src/lib/test/browser-harness.preview.test.tsx",
   "src/entity/entity-list/list-capabilities.preview.test.tsx",
@@ -156,7 +105,7 @@ if (!Number.isSafeInteger(nodeMaxWorkers) || nodeMaxWorkers < 1) {
 }
 const integrationProject = {
   retry: serviceRetry,
-  globalSetup: ["./tooling/test/test-setup.ts"],
+  globalSetup: ["./tooling/test/integration-global-setup.ts"],
   // File-scoped `afterAll` that drops this file's database.
   // Must be a setupFile, not something `withTestDb()`
   // registers — see `closeTestDb` in tooling/test/test-setup.ts.
@@ -204,17 +153,13 @@ export default defineConfig({
     // Dependency prebundling regresses this import-heavy graph; remeasure before
     // enabling it. WASM initialization is not the material cost.
 
-    // The default reporter covers terminal output; JSON preserves failed
-    // tests when output is truncated. CI also emits GitHub annotations; a
-    // failed shard uploads the JSON, screenshots and attachments.
+    // The default reporter covers terminal output. CI also emits GitHub
+    // annotations without job summaries; a failed shard uploads screenshots
+    // and attachments.
     reporters:
       process.env.GITHUB_ACTIONS === "true"
-        ? [
-            "default",
-            ["github-actions", { jobSummary: { enabled: false } }],
-            ["json", { outputFile: ".vitest-results.json" }],
-          ]
-        : ["default", ["json", { outputFile: ".vitest-results.json" }]],
+        ? ["default", ["github-actions", { jobSummary: { enabled: false } }]]
+        : ["default"],
     // Passing fixtures intentionally exercise error logging and transport
     // tracing. Printing those expected messages dominates terminal I/O in the
     // shared-graph suite; failed tests still retain their console output.
@@ -294,104 +239,106 @@ export default defineConfig({
             sequence: { groupOrder: 2 },
           },
         },
-        ...["preview", "capability"].map(
-          (name) =>
-            ({
-              // Real Chromium via the Playwright provider — not jsdom. Renders
-              // components at real device widths and reads real layout (bounding
-              // boxes, `getComputedStyle`, whether a rerender changed an
-              // element's height) that jsdom cannot: jsdom has no layout engine,
-              // so every box is 0x0 and CSS media queries never match a width.
-              // Tailwind (unlike `unit`/`ui`, which never render real layout)
-              // has to actually generate the utility classes the components use
-              // — a real browser's layout engine reads them for real, so a
-              // width invariant is only meaningful if `min-h-11`, `md:min-w-0`,
-              // etc. actually apply. `preview-test-setup.ts` imports the app's
-              // real `styles.css` entry point to feed it.
-              plugins: [react(), tailwindcss()],
-              resolve: {
-                alias: {
-                  "@tanstack/start-storage-context": join(
-                    import.meta.dirname,
-                    "tooling/test/preview-start-storage.fixtures.ts",
-                  ),
-                },
-              },
-              // Vite's default dependency scanner (no `index.html` here) falls
-              // back to crawling the whole `src` tree for an entry, which reaches
-              // `#tanstack-start-entry`/`#tanstack-router-entry` — virtual
-              // specifiers only `@tanstack/react-start`'s own Vite plugin
-              // resolves (that plugin isn't loaded here; the real app's
-              // `vite.config.ts` is a separate config this one never imports).
-              // Unlike the `ui`/`unit` projects, browser mode can't fall back to
-              // skipping a failed scan (it needs a real prebundle to serve to
-              // the browser), so a scan failure is fatal here. Pointing the
-              // scanner's entries at only the preview test files keeps the crawl
-              // out of server-only modules it was never going to test, while
-              // still discovering (and properly CJS-interop-converting) every
-              // dependency those files actually reach.
-              optimizeDeps: {
-                // Lazy feature imports must be prebundled before a test starts;
-                // discovering them mid-test reloads the tab and loses assertions.
-                include: [
-                  "@hookform/resolvers/zod",
-                  ...iconDependencies,
-                  "@tanstack/react-virtual",
-                  "echarts/charts",
-                  "echarts/components",
-                  "echarts/core",
-                  "echarts/features",
-                  "echarts/renderers",
-                  "liveline",
-                  "react-activity-calendar",
-                ],
-                entries: [
-                  join(import.meta.dirname, "src/**/*.preview.test.tsx"),
-                ],
-                exclude: [
-                  // Member Pi loads this runtime builtin only in workerd.
-                  "cloudflare:workers",
-                  "@tanstack/react-start",
-                  "@tanstack/react-start-server",
-                  "@tanstack/start-server-core",
-                ],
-              },
-              test: {
-                name,
-                env: webTestEnv,
-                include:
-                  name === "capability"
-                    ? requiredCapabilityTests
-                    : ["src/**/*.preview.test.tsx"],
-                // A direct file argument enables preview implicitly. Required
-                // files already run in capability; explicit preview still runs all.
-                exclude:
-                  name === "preview" && !explicitlySelectsProject("preview")
-                    ? requiredCapabilityTests
-                    : [],
-                setupFiles: ["./tooling/test/preview-test-setup.ts"],
-                browser: {
-                  enabled: true,
-                  headless: true,
-                  provider: playwright(),
-                  instances: [{ browser: "chromium" }],
-                  // Beside the attachments a failed CI shard uploads.
-                  screenshotDirectory: ".vitest/screenshots",
-                },
-                // Chromium launch + page navigation per file is slower than a
-                // shared jsdom graph; give it real room instead of flaking on
-                // the fast tiers' 5s/10s budget.
-                testTimeout: 20_000,
-                retry: serviceRetry,
-                isolate: false,
-                // Cap both Chromium browser projects to one worker so preview
-                // runs do not launch `availableParallelism() - 1` headless
-                // browsers at once.
-                maxWorkers: 1,
-                sequence: { groupOrder: name === "capability" ? 3 : 5 },
-              },
-            }) satisfies TestProjectConfiguration,
-        ),
+        ...(browser
+          ? ["preview", "capability"].map(
+              (name) =>
+                ({
+                  // Real Chromium via the Playwright provider — not jsdom. Renders
+                  // components at real device widths and reads real layout (bounding
+                  // boxes, `getComputedStyle`, whether a rerender changed an
+                  // element's height) that jsdom cannot: jsdom has no layout engine,
+                  // so every box is 0x0 and CSS media queries never match a width.
+                  // Tailwind (unlike `unit`/`ui`, which never render real layout)
+                  // has to actually generate the utility classes the components use
+                  // — a real browser's layout engine reads them for real, so a
+                  // width invariant is only meaningful if `min-h-11`, `md:min-w-0`,
+                  // etc. actually apply. `preview-test-setup.ts` imports the app's
+                  // real `styles.css` entry point to feed it.
+                  plugins: browser.plugins(),
+                  resolve: {
+                    alias: {
+                      "@tanstack/start-storage-context": join(
+                        import.meta.dirname,
+                        "tooling/test/preview-start-storage.fixtures.ts",
+                      ),
+                    },
+                  },
+                  // Vite's default dependency scanner (no `index.html` here) falls
+                  // back to crawling the whole `src` tree for an entry, which reaches
+                  // `#tanstack-start-entry`/`#tanstack-router-entry` — virtual
+                  // specifiers only `@tanstack/react-start`'s own Vite plugin
+                  // resolves (that plugin isn't loaded here; the real app's
+                  // `vite.config.ts` is a separate config this one never imports).
+                  // Unlike the `ui`/`unit` projects, browser mode can't fall back to
+                  // skipping a failed scan (it needs a real prebundle to serve to
+                  // the browser), so a scan failure is fatal here. Pointing the
+                  // scanner's entries at only the preview test files keeps the crawl
+                  // out of server-only modules it was never going to test, while
+                  // still discovering (and properly CJS-interop-converting) every
+                  // dependency those files actually reach.
+                  optimizeDeps: {
+                    // Lazy feature imports must be prebundled before a test starts;
+                    // discovering them mid-test reloads the tab and loses assertions.
+                    include: [
+                      "@hookform/resolvers/zod",
+                      ...browser.iconDependencies,
+                      "@tanstack/react-virtual",
+                      "echarts/charts",
+                      "echarts/components",
+                      "echarts/core",
+                      "echarts/features",
+                      "echarts/renderers",
+                      "liveline",
+                      "react-activity-calendar",
+                    ],
+                    entries: [
+                      join(import.meta.dirname, "src/**/*.preview.test.tsx"),
+                    ],
+                    exclude: [
+                      // Member Pi loads this runtime builtin only in workerd.
+                      "cloudflare:workers",
+                      "@tanstack/react-start",
+                      "@tanstack/react-start-server",
+                      "@tanstack/start-server-core",
+                    ],
+                  },
+                  test: {
+                    name,
+                    env: webTestEnv,
+                    include:
+                      name === "capability"
+                        ? requiredCapabilityTests
+                        : ["src/**/*.preview.test.tsx"],
+                    // A direct file argument enables preview implicitly. Required
+                    // files already run in capability; explicit preview still runs all.
+                    exclude:
+                      name === "preview" && !cliProjects?.has("preview")
+                        ? requiredCapabilityTests
+                        : [],
+                    setupFiles: ["./tooling/test/preview-test-setup.ts"],
+                    browser: {
+                      enabled: true,
+                      headless: true,
+                      provider: browser.provider(),
+                      instances: [{ browser: "chromium" }],
+                      // Beside the attachments a failed CI shard uploads.
+                      screenshotDirectory: ".vitest/screenshots",
+                    },
+                    // Chromium launch + page navigation per file is slower than a
+                    // shared jsdom graph; give it real room instead of flaking on
+                    // the fast tiers' 5s/10s budget.
+                    testTimeout: 20_000,
+                    retry: serviceRetry,
+                    isolate: false,
+                    // Cap both Chromium browser projects to one worker so preview
+                    // runs do not launch `availableParallelism() - 1` headless
+                    // browsers at once.
+                    maxWorkers: 1,
+                    sequence: { groupOrder: name === "capability" ? 3 : 5 },
+                  },
+                }) satisfies TestProjectConfiguration,
+            )
+          : []),
         {
           test: {
             ...integrationProject,
@@ -446,7 +393,7 @@ export default defineConfig({
         {
           // workerd has its own module runner and bindings. Skip the web test environment.
           extends: false,
-          plugins: [cloudflareTest(workersTestPluginOptions())],
+          plugins: [definesProject("workers") && workersPlugin()],
           resolve: { tsconfigPaths: true },
           test: {
             name: "workers",
@@ -470,7 +417,7 @@ export default defineConfig({
           // Opt-in, billed model evals (`*.live-eval.test.ts`) on the integration
           // database harness. Never part of test:postgres; select explicitly.
           test: {
-            globalSetup: ["./tooling/test/test-setup.ts"],
+            globalSetup: ["./tooling/test/integration-global-setup.ts"],
             setupFiles: ["./tooling/test/integration-teardown.ts"],
             name: "live-eval",
             env: webTestEnv,
@@ -484,13 +431,13 @@ export default defineConfig({
           },
         },
       ] satisfies TestProjectConfiguration[]
-    ).filter((project) => {
-      if (project.test.name === "integration")
-        return wantsIntegrationTier(project.test.name);
-      if (project.test.name === "preview") return wantsPreviewTier();
-      if (project.test.name === "live-eval")
-        return explicitlySelectsProject("live-eval");
-      return true;
+    ).filter(({ test: { name } }) => {
+      if (name === "integration")
+        return definesProject(name, process.env.CUBBY_TEST_INTEGRATION === "1");
+      if (name === "preview") return definesPreview;
+      // Billed: only an exact `--project live-eval` defines it.
+      if (name === "live-eval") return definesProject(name, false);
+      return definesProject(name);
     }),
   },
 });

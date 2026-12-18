@@ -31,7 +31,7 @@ import {
 } from "@cubby/schemas/location-fields";
 import { z } from "zod";
 import { dateTime } from "../codec";
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "location",
     edges: [
@@ -1292,3 +1292,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

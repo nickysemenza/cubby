@@ -37,7 +37,7 @@ const generatedImageStorageStatusValues = [
   "metadata_mismatch",
 ] as const;
 const imageSourceValues = ["own", "catalog", "unknown", "screenshot"] as const;
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "image",
     edges: [
@@ -1488,3 +1488,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

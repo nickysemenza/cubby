@@ -37,7 +37,7 @@ const enumPresentation = (values: readonly string[], quiet?: string) => ({
   },
 });
 
-export const { definition, readSchemas } = defineEntityModel({
+const { definition, readSchemas } = defineEntityModel({
   key: "sourceTransactionRecord",
   edges: [
     fkEdge({
@@ -1558,3 +1558,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

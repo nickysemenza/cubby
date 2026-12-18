@@ -1,6 +1,6 @@
 # ADR 0037: Share CI results and Worker builds through Vite Task
 
-Status: Proposed. Amends [ADR 0009](0009-content-hash-merge-gate.md)
+Status: Accepted. Amends [ADR 0009](0009-content-hash-merge-gate.md)
 and [ADR 0020](0020-cache-routed-ci.md).
 
 ## Decision

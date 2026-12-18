@@ -26,7 +26,7 @@ import {
 } from "../codec.js";
 import { z } from "zod";
 
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "ingredient",
     edges: [
@@ -1094,3 +1094,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

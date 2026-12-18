@@ -6,6 +6,7 @@ import { z } from "zod";
 import { entityListFor } from "~/entity/entity-list-query";
 import { readRecordField } from "~/entity/entity-references";
 import { listEntities, type ListEntity } from "~/entity/model/list-contracts";
+import type { CubbyOperationMeta } from "~/integrations/tanstack-query/operation-meta";
 import type { RecordPillFact } from "~/ui/domain/record-pill";
 
 import { recordFact, recordQualifier } from "../record-pill-identity";
@@ -31,10 +32,7 @@ type Waiter = {
   reject: (error: unknown) => void;
 };
 
-const metaByEntity = new Map<
-  ListEntity,
-  ReturnType<ReturnType<typeof entityListFor>["selectedListQueryPlan"]>["meta"]
->();
+const metaByEntity = new Map<ListEntity, CubbyOperationMeta>();
 const pending = new Map<ListEntity, Map<string, Waiter[]>>();
 let scheduled: ReturnType<typeof setTimeout> | undefined;
 

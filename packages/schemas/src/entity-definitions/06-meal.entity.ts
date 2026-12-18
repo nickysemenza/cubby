@@ -32,7 +32,7 @@ import { mealDate } from "@cubby/schemas/meal-shared";
 import { imageOut } from "./field-primitives.js";
 import { labelField } from "./label-field.js";
 import { z } from "zod";
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "meal",
     edges: [
@@ -1050,3 +1050,5 @@ export default defineEntity(
   ],
   readSchemas,
 );
+
+export { readSchemas };

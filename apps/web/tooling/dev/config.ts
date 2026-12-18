@@ -70,11 +70,11 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     }),
     env: {
       ...env,
+      // Values come from the launching process (devProcessEnvironment), so a
+      // preview build holds no origin, port, migration, release or auth value
+      // and serves any port without recompiling.
       ...Object.fromEntries(
-        Object.entries(profile.vars).map(([key, value]) => [
-          key,
-          bindings.text(value),
-        ]),
+        Object.keys(profile.vars).map((key) => [key, bindings.secret()]),
       ),
       HYPERDRIVE: bindings.hyperdrive({
         id: "00000000000000000000000000000000",

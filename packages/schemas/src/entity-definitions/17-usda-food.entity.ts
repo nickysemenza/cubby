@@ -15,7 +15,7 @@ import {
 } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import { rawProductOutput as productTopLevelOut } from "../product-raw-read.js";
-export const { definition, readSchemas } = defineEntityModel(
+const { definition, readSchemas } = defineEntityModel(
   {
     key: "usda-food",
     names: { singular: "USDA Food", plural: "USDA Foods" },
@@ -353,3 +353,5 @@ export const { definition, readSchemas } = defineEntityModel(
 );
 
 export default defineEntity(definition, () => [], readSchemas);
+
+export { readSchemas };

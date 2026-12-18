@@ -12,17 +12,13 @@ import {
   type DatabaseLease,
   leaseDatabase,
   leaseTemplateDatabase,
-  prepareTemplate,
 } from "./test-database-lease";
 import {
   fixtureMailContentDirectory,
   prepareFixtureTemplate,
-  setupFixtureRun,
-  teardownFixtureRun,
 } from "./test-fixture-template";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TestProject } from "vite-plus/test/node";
 import {
   BASE_HOME_ID,
   BASE_HOME_SHORTCODE,
@@ -60,7 +56,6 @@ async function ensureTestMailContentStorage() {
   if (testMailContentInstalled) return;
   testMailContentInstalled = true;
   const { setTestBlobStorage } =
-    // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
     await import("~/server/generic/blob-storage/repo/blob-storage");
   const dir = fixtureMailContentDirectory();
   const pathFor = (key: string) =>
@@ -83,13 +78,11 @@ async function ensureTestMailContentStorage() {
   });
 }
 
-// globalSetup runs before test.env; the owned-column guard must stay lazy so
-// it loads only after the test environment is active.
+// Lazy, like the other server imports here (see the note above `seedEntity`).
 async function ensureOwnedWriteGuard() {
   if (!ownedWriteGuardInstalled) {
     ownedWriteGuardInstalled = true;
     const { guardOwnedWrites } =
-      // oxlint-disable-next-line no-restricted-imports -- Called only after the test environment is installed.
       await import("../../src/server/db/owned-columns");
     setOwnedWriteGuard(guardOwnedWrites);
   }
@@ -133,16 +126,6 @@ export const TEST_HOME_SHORTCODE = BASE_HOME_SHORTCODE;
 export const TEST_ACTOR: ActorContext = buildActorContext(
   testUserId(TEST_USER_ID),
 );
-
-/**
- * Vitest `globalSetup`: prepare the template every integration file leases
- * from, and name the run that owns {@link TestDbContext.fixture} templates.
- */
-export async function setup(project: TestProject) {
-  await prepareTemplate("vitest");
-  const run = setupFixtureRun(project);
-  return () => teardownFixtureRun(run);
-}
 
 /**
  * The rows the template does not carry. `AuditLog.userId` is NOT NULL ->
@@ -578,10 +561,7 @@ const LOCK_POLL_TIMEOUT_MS = 5_000;
  * fast with a clear message instead of hanging the test.
  */
 async function waitForLockWaiter(db: Database): Promise<void> {
-  // Lazy: this module is also vitest's `globalSetup`, which runs in the main
-  // process before `test.env` applies, and `db/helpers/core` pulls in
-  // `env.ts`, whose validation would fail there.
-  // oxlint-disable-next-line no-restricted-imports -- lazy by design, see above
+  // Lazy, like the other server imports here (see the note above `seedEntity`).
   const { getDb } = await import("../../src/server/db/helpers/core");
   await pollUntil(
     async () => {
@@ -667,8 +647,10 @@ export async function raceUniqueInsert<TWinner, TLoser>(
   }
 }
 
-// NOTE: We use dynamic imports for repo modules to avoid loading env.js
-// during vitest globalSetup phase (before test.env variables are applied)
+// NOTE: Server modules load through import(), a holdover from when this file
+// was Vitest's globalSetup and ran before test.env applied. That role moved to
+// integration-global-setup.ts; every importer here runs after test.env, so
+// these can become static imports.
 
 type SeedOverrides<E extends EntityKernelEntity> = Partial<
   EntityCreateInput<E>
@@ -688,17 +670,11 @@ export async function seedEntity<E extends EntityKernelEntity>(
     { ENTITY_KERNEL_ENTITIES },
   ] = await Promise.all([
     import("../factories/build"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/entity-kernel/adapter"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/testing/request-context"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/http/request-context"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/generated/entity-bindings.gen"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/generated/entity-kernel-runtime.gen"),
-    // oxlint-disable-next-line no-restricted-imports -- lazy by design, see note above
     import("../../src/server/entity-kernel/contracts"),
   ]);
 

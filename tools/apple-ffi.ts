@@ -68,7 +68,9 @@ const uniffiBindgenFingerprint = () =>
  * fingerprint. The native output stays out of the task cache: restoring it
  * would touch the shim and framework Xcode compiles against.
  */
-export function prepareAppleFfi(mode: string | undefined) {
+export function prepareAppleFfi(
+  mode: "--build" | "--bindgen-fingerprint" | undefined,
+) {
   if (mode === "--bindgen-fingerprint") {
     console.log(uniffiBindgenFingerprint());
     return;
@@ -80,8 +82,7 @@ export function prepareAppleFfi(mode: string | undefined) {
     ROOT,
     "apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework/.fingerprint",
   );
-  if (mode === "--fingerprint") console.log(key);
-  else if (
+  if (
     mode === undefined &&
     existsSync(
       join(ROOT, "apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift"),

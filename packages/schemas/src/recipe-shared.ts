@@ -463,12 +463,19 @@ export const rawRecipeTopLevelFields = {
 export const rawRecipeTopLevel = z.object(rawRecipeTopLevelFields);
 export type RawRecipeTopLevel = z.infer<typeof rawRecipeTopLevel>;
 
-type RecipeRead = import("./entity-field-envelopes").EntityFieldEnvelopeRead<
-  "recipe",
-  "detail"
->;
-export type RecipeServingBasis = Pick<RecipeRead, "yield"> & {
-  fields: Pick<RecipeRead["fields"], "servings">;
+/**
+ * The detail read's yield and servings envelope. Servings is stored and read
+ * through the same nullish schema, so its envelope derives from it directly
+ * instead of importing every entity's envelope graph.
+ */
+type RecipeServingsSchema = (typeof rawRecipeTopLevelFields)["servings"];
+export type RecipeServingBasis = Pick<RawRecipeTopLevel, "yield"> & {
+  fields: {
+    servings: import("./field-envelope").FieldEnvelope<
+      RecipeServingsSchema,
+      RecipeServingsSchema
+    >;
+  };
 };
 
 /**
