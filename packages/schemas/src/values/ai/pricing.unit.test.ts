@@ -394,9 +394,15 @@ describe("createAiModelPricing", () => {
     const fetch = vi.fn(
       (_url: RequestInfo | URL, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () =>
-            reject(init.signal?.reason),
-          );
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => {
+            const reason: unknown = signal.reason;
+            reject(
+              reason instanceof Error
+                ? reason
+                : new Error("Pricing request aborted", { cause: reason }),
+            );
+          });
         }),
     );
     const pricing = createAiModelPricing({

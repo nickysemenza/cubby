@@ -267,7 +267,7 @@ type PublicReadOutput<S extends z.ZodType, P extends z.ZodRawShape> = {
 export function withFieldEnvelopes<
   ReadFields extends z.ZodRawShape,
   Stored extends StoredFieldSchemas,
-  Public extends z.ZodRawShape = {},
+  Public extends z.ZodRawShape = Record<never, never>,
 >(
   schema: z.ZodObject<ReadFields>,
   storedFields: Stored,
@@ -289,7 +289,7 @@ export function withFieldEnvelopes<
 export function withFieldEnvelopes<
   S extends z.ZodType,
   Stored extends StoredFieldSchemas,
-  Public extends z.ZodRawShape = {},
+  Public extends z.ZodRawShape = Record<never, never>,
 >(
   schema: S,
   storedFields: Stored,

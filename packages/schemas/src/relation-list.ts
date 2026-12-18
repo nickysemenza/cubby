@@ -146,7 +146,7 @@ interface RelationFilterSpec {
   readonly range?: {
     readonly from: string;
     readonly to: string;
-    readonly number?: {};
+    readonly number?: NonNullable<unknown>;
   };
 }
 

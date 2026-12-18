@@ -723,6 +723,8 @@ const presentationJSON = (
             title: slot.title,
             kind: { chart: { viewKey: slot.viewKey } },
           };
+        default:
+          return [];
       }
     }),
     heroBreadcrumb: detail.hero.breadcrumb ?? null,

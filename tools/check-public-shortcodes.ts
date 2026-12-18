@@ -59,7 +59,7 @@ function findDisallowedShortcodes(text: string): string[] {
 
 function main(): void {
   const args = process.argv.slice(2);
-  let text = "";
+  let text: string;
   if (args[0] === "--file" && args[1]) {
     text = fs.readFileSync(args[1], "utf8");
   } else if (args.length > 0) {

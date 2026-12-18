@@ -41,5 +41,7 @@ export const stabilize = (payload: z.core.util.JSONType) => {
 };
 
 /** A value as it crosses the wire: `Date`s become instants, `undefined` keys drop. */
-export const wireJson = <Value>(value: Value) =>
-  z.json().parse(JSON.parse(JSON.stringify(value)));
+export const wireJson = <Value>(value: Value) => {
+  const encoded = JSON.stringify(value);
+  return z.json().parse(JSON.parse(encoded));
+};

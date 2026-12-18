@@ -217,7 +217,6 @@ export async function investigateFixture(
       reads++;
       return load();
     };
-    let pi: Harness;
     const browser = browserRepairExtension({
       initialInspection: preload
         ? initialInspectionHook({
@@ -292,7 +291,7 @@ export async function investigateFixture(
           Boolean(repair && t.name === "propose_purchase_repair"),
       ),
     });
-    pi = await Harness.open(
+    const pi = await Harness.open(
       new MemoryStorage(),
       {
         models,

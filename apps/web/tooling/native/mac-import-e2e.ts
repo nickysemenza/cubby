@@ -482,7 +482,11 @@ async function main(): Promise<void> {
     },
   });
   console.log(`[${lane}] E2E artifact: ${manifest}`);
-  if (failure !== undefined) throw failure;
+  if (failure !== undefined) {
+    throw failure instanceof Error
+      ? failure
+      : new Error("Native Mac import E2E failed", { cause: failure });
+  }
 }
 
 await main();

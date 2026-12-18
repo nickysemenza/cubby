@@ -317,7 +317,7 @@ function resolveValue(
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      resolveValue(item as ScriptValue, input, stepId, requestBody),
+      resolveValue(item, input, stepId, requestBody),
     ]),
   );
 }

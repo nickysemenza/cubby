@@ -108,7 +108,7 @@ function fixture(failure?: { text: string; code: string; times: number }) {
     }
     return { rows, rowCount: rows.length, command: "", oid: 0, fields: [] };
   };
-  client.query = vi.fn(queryImpl) as unknown as typeof client.query;
+  client.query = vi.fn(queryImpl);
   return {
     db: drizzle({ client: client, paramsInErrors: true }),
     migrationsFolder,

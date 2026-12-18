@@ -314,10 +314,12 @@ export const renderSearchArtifacts = (
         fields.push(["view", ["c", [...viewChoices, ...viewAliases]]]);
       for (const key of slotKeys) fields.push([key, "s"]);
       if (timeline) {
-        fields.push(["timelineFrom", "d"]);
-        fields.push(["timelineTo", "d"]);
-        fields.push(["timelineOrder", ["c", ["asc", "desc"]]]);
-        fields.push(["timelineMode", ["c", ["events", "lifecycles"]]]);
+        fields.push(
+          ["timelineFrom", "d"],
+          ["timelineTo", "d"],
+          ["timelineOrder", ["c", ["asc", "desc"]]],
+          ["timelineMode", ["c", ["events", "lifecycles"]]],
+        );
       }
       // The nested/flat switch and the Group by choice are URL state, so a
       // reload or shared link keeps the presentation; absent is the default.

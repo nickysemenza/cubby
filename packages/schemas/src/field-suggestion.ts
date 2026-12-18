@@ -85,11 +85,11 @@ export function fieldSuggestionResolutionContext(
       }),
   );
   // The JSON boundary normalizes Date-valued field inputs to their wire strings.
-  return JSON.stringify(
-    z
-      .record(z.string(), fieldSuggestionResolutionEvidence)
-      .parse(JSON.parse(JSON.stringify(evidence))),
-  );
+  const encoded = JSON.stringify(evidence);
+  const normalized = z
+    .record(z.string(), fieldSuggestionResolutionEvidence)
+    .parse(JSON.parse(encoded));
+  return JSON.stringify(normalized);
 }
 
 const basisIdSchema = z.object({ id: z.string() });

@@ -9,7 +9,7 @@ import {
   RouterProvider,
   useSearch,
 } from "@tanstack/react-router";
-import { StrictMode, useMemo } from "react";
+import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { z } from "zod";
 
@@ -139,24 +139,31 @@ function PreviewToolbar({
   );
 }
 
+const previewLists = new Map(
+  PREVIEW_ENTITIES.map((entity) => [
+    entity,
+    new Map(
+      PREVIEW_STATES.map((state) => {
+        const ListPage = listPage({
+          entity,
+          override: listOverrides[entity],
+          operations: { list: previewListOperation(entity, state) },
+        });
+        return [state, <ListPage key={`${entity}:${state}`} />] as const;
+      }),
+    ),
+  ]),
+);
+
 function PreviewPage() {
   const { entity, state } = previewSearchSchema.parse(
     useSearch({ strict: false }),
-  );
-  const ListPage = useMemo(
-    () =>
-      listPage({
-        entity,
-        override: listOverrides[entity],
-        operations: { list: previewListOperation(entity, state) },
-      }),
-    [entity, state],
   );
   return (
     <div className="flex min-h-dvh flex-col">
       <PreviewToolbar entity={entity} state={state} />
       <main className="w-full flex-1 px-2 pt-4 pb-4 md:px-6">
-        <ListPage key={`${entity}:${state}`} />
+        {previewLists.get(entity)?.get(state)}
       </main>
     </div>
   );

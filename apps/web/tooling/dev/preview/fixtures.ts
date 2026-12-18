@@ -61,15 +61,23 @@ export function previewListOperation(
   entity: PreviewEntity,
   state: PreviewState,
 ): ListQueryOptionsFn<object, BaseListRow> {
-  const rows = state === "edge" ? edgeRows(entity) : [];
+  let rows: BaseListRow[] | undefined;
   return (params) => ({
     queryKey: ["dev-preview", entity, state, params],
     execute: (signal) => {
       if (state === "loading")
-        return new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason)),
-        );
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            const reason: unknown = signal.reason;
+            reject(
+              reason instanceof Error
+                ? reason
+                : new Error("Preview aborted", { cause: reason }),
+            );
+          });
+        });
       if (state === "error") return Promise.reject(previewFailure(entity));
+      rows ??= state === "edge" ? edgeRows(entity) : [];
       return Promise.resolve({
         items: rows,
         meta: {

@@ -2,7 +2,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { relationalSchema } from "~/server/db/schema";
 import { createDatabase } from "~/server/db/database-runtime";
 import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
-import "../support/build-constants";
+import { installBuildConstants } from "../support/build-constants";
 import { buildActorContext } from "@cubby/schemas/context";
 import { testUserId } from "@cubby/schemas/testing";
 import type { Page } from "@playwright/test";
@@ -27,6 +27,8 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { e2eFaker } from "../support/e2e-helpers";
+
+installBuildConstants();
 
 type CreatedEntity = { id: string };
 

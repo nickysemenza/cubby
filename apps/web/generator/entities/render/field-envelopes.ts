@@ -475,11 +475,7 @@ export const renderFieldEnvelopeArtifacts = (
           const omitted = edges.map((edge) => `${edge.key}: true`).join(",");
           lines.push(
             `const ${projection}EnvelopeBase = withFieldEnvelopes(${source}.omit({${omitted}}), ${name}FieldEnvelopeFields, ${name}PublicReadFields);`,
-          );
-          lines.push(
             `type ${node} = z.output<typeof ${projection}EnvelopeBase> & {${edges.map((edge) => edge.type).join(";")}};`,
-          );
-          lines.push(
             `const ${projection}EnvelopeRead: z.ZodObject<typeof ${projection}EnvelopeBase.shape & {${edges.map((edge) => edge.shape).join(";")}}> = ${projection}EnvelopeBase.extend({${edges.map((edge) => edge.schema).join(",")}});`,
           );
           if (projection === "detail")

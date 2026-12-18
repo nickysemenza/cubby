@@ -214,7 +214,7 @@ function staticImportGraph(webSrc: string, relativeFiles: string[]) {
   const files = relativeFiles.map((file) => join(webSrc, file));
   const fileSet = new Set(files);
   const resolveImport = (from: string, spec: string): string | null => {
-    let base: string | null = null;
+    let base: string;
     if (spec.startsWith("~/")) base = join(webSrc, spec.slice(2));
     else if (spec.startsWith(".")) base = resolve(dirname(from), spec);
     else return null;

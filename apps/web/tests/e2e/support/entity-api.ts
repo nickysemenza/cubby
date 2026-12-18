@@ -44,7 +44,7 @@ export function entityApi(request: APIRequestContext) {
             : envelope
         : envelope;
     return Object.assign(response, {
-      parsedBody: body as unknown,
+      parsedBody: body,
       json: async () => body,
     });
   };

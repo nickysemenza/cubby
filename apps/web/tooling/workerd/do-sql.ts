@@ -187,7 +187,8 @@ async function execute(
         SQL: DurableSqlEntrypointRpc;
       }>();
       // Materialize the reply while Miniflare can still resolve the RPC stub.
-      return JSON.parse(JSON.stringify(await SQL.execute(target, op)));
+      const encoded = JSON.stringify(await SQL.execute(target, op));
+      return JSON.parse(encoded);
     } finally {
       await runtime.dispose();
     }
