@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { JsonObject } from "@earendil-works/pi-ai";
+import { validateToolArguments, type JsonObject } from "@earendil-works/pi-ai";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
@@ -221,6 +221,108 @@ function writerPeer(
 const zObject = (value: unknown) => z.record(z.string(), z.json()).parse(value);
 
 describe("ordinary Email extraction", () => {
+  it("binds each quote to its row without changing retained attempt identity", async () => {
+    const candidate = extraction.extraction.candidate;
+    const {
+      lines,
+      payments: _payments,
+      ...header
+    } = candidate.sourceReferences;
+    const cited = {
+      ...candidate,
+      sourceReferences: header,
+      lines: candidate.lines.map((line, i) => ({ ...line, quote: lines[i] })),
+      payments: [{ amount: 12, quote: "Paid by card" }],
+    };
+    const input = (value: unknown) => ({
+      ...extraction,
+      extraction: { status: "ready", candidate: value },
+    });
+    const parsed = extractedMailOrderInput.parse(input(cited));
+    const retained = extractedMailOrderInput.parse(
+      input({
+        ...candidate,
+        payments: [{ amount: 12 }],
+        sourceReferences: {
+          ...candidate.sourceReferences,
+          payments: ["Paid by card"],
+        },
+      }),
+    );
+    expect(JSON.stringify(parsed)).toEqual(JSON.stringify(retained));
+    expect(await extractionProposalIdentity(parsed)).toBe(
+      await extractionProposalIdentity(retained),
+    );
+    for (const invalid of [
+      { ...cited, lines: candidate.lines },
+      { ...cited, payments: [{ amount: 12 }] },
+      { ...cited, sourceReferences: candidate.sourceReferences },
+      { ...cited, sourceReferences: { ...header, lines } },
+    ])
+      expect(extractedMailOrderInput.safeParse(input(invalid)).success).toBe(
+        false,
+      );
+    const peer = writerPeer();
+    const tool = importExtractedOrderTool(runId, () => ordinaryMail);
+    // Durable model calls pass through both steps before admission.
+    const validate = (args: unknown) =>
+      validateToolArguments(tool, {
+        type: "toolCall",
+        id: "recovery",
+        name: tool.name,
+        arguments: zObject(
+          tool.prepareArguments ? tool.prepareArguments(args) : args,
+        ),
+      });
+    const before = JSON.stringify(retained);
+    const replayed = validate(retained);
+    expect(JSON.stringify(extractedMailOrderInput.parse(replayed))).toBe(
+      before,
+    );
+    expect(JSON.stringify(retained)).toBe(before);
+    expect(validate(replayed)).toEqual(replayed);
+    expect(() =>
+      validate(
+        input({ ...cited, sourceReferences: candidate.sourceReferences }),
+      ),
+    ).toThrow("unknown field");
+    expect(() =>
+      validate(
+        input({
+          ...candidate,
+          sourceReferences: {
+            ...candidate.sourceReferences,
+            lines: [...lines, "extra"],
+          },
+        }),
+      ),
+    ).toThrow("one quote per retained line and payment");
+    const missing = await tool.execute(
+      zObject(input({ ...cited, lines: candidate.lines })),
+      peer.api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(missing.structuredOutput).toMatchObject({
+      kind: "incomplete",
+      reason: expect.stringContaining("lines.0.quote"),
+    });
+    const result = await tool.execute(
+      zObject(input(cited)),
+      peer.api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(result.structuredOutput).toMatchObject({
+      kind: "incomplete",
+      reason: expect.stringContaining("payments[0].quote"),
+    });
+    expect(peer.effects).toEqual([]);
+    const valid = await tool.execute(
+      zObject(input({ ...cited, payments: [] })),
+      peer.api,
+      BACKGROUND_CONTEXT,
+    );
+    expect(valid.structuredOutput).toMatchObject({ kind: "commit_result" });
+  });
   it("prepares omitted decisions without booking a Product and replays as explicit nulls", async () => {
     const { products: _products, ...facts } = extraction;
     const peer = writerPeer({ candidate: true });

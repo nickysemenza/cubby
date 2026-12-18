@@ -679,3 +679,30 @@ J8 · Two Pi tasks joined one browser visit. The old pending signal key
 retained only one recipient. The PostgreSQL regression checks that replay
 keeps both task addresses for that visit. Live delivery to both tasks
 after a coordinator restart remains unverified.
+
+### Mail decisions for a basket of variants
+
+Subscription case 8 adds six competing sizes or colors, a multi-unit
+line and sales tax. Require one Purchase, the six exact existing Products,
+no new Products, matching quantities and totals, and creation history.
+Check that Mail discovery describes the receipt-bound commit. In a scripted
+control, clipping one copied order key refused the write. The same decisions
+using only line IDs and the preparation receipt passed.
+
+Keep failed turns in the comparison. With the revised guidance, one Luna
+diagnostic stopped before any tool ran. A second linked all six in 46 seconds
+after retrying an extra quote. Case 8 passed in two turns and 27 seconds.
+Both successes went straight to commit after preparation. Neither measured
+the effect of calling describe. Repeat before inferring a latency change.
+
+Case 8 with a quote on each line and payment passed twice on Luna.
+The first run took 25.5 seconds and two turns. The second took 63.9
+seconds and four turns, including two malformed JSON calls before the
+first preparation. Both reused all six Products without a quote-count
+retry. The subscription peer asks for JSON arguments inside a string.
+Compare malformed calls with provider traces before attributing the
+delay to production. Keep failed calls in the latency measurement.
+
+A retained proposal uses ordered quote lists. Verify that both input
+formats produce byte-identical stored proposals and retry identities.
+Reject mixed formats, missing quotes and invented excerpts before a write.
