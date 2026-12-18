@@ -703,6 +703,7 @@ export function FilterRefLink<const TTo extends EntityListRoute>({
       to={to}
       search={search}
       aria-label={label}
+      onClick={(e) => e.stopPropagation()}
       className={cn(
         display === "value"
           ? "group/filter inline-flex max-w-full items-center text-primary underline decoration-border/70 decoration-dotted underline-offset-2 transition-colors hover:decoration-primary hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
