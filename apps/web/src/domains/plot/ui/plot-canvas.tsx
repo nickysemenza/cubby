@@ -113,6 +113,11 @@ import {
   type BuiltTrendlineSeries,
   type PlotTrendlineMode,
 } from "./plot-trendline";
+import {
+  resolveSeriesDisplay,
+  type ResolvedSeriesDisplay,
+  type SeriesDisplay,
+} from "./series-display";
 
 export type { BreakdownDisplayMode } from "./plot-options";
 
@@ -206,6 +211,8 @@ export interface PlotCanvasProps {
   onInspectPair?: (target: PlotRelationshipPairInspection) => void;
   /** Optional linked highlight from Explore desk; emphasizes compatible marks without changing axes or totals. */
   highlight?: ExploreHighlight | null;
+  /** Per-series display overrides keyed by `requestId` (smoothing/fit, gap, scale, comparison). */
+  seriesDisplay?: SeriesDisplay;
 }
 
 function PlotEmptyCard({
@@ -550,6 +557,7 @@ function formatReadoutBucketContext(opts: {
   index: number;
   bucket: PlotBucket;
   primaryTrend: BuiltTrendlineSeries | null;
+  showCompare?: boolean;
 }): string | undefined {
   const { data, source, index, bucket, primaryTrend } = opts;
   const parts: string[] = [];
@@ -569,7 +577,9 @@ function formatReadoutBucketContext(opts: {
   }
 
   const compareVal =
-    data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+    opts.showCompare !== false && data.compare !== "none"
+      ? (source.compareValues?.[index] ?? null)
+      : null;
   if (compareVal !== null) {
     parts.push(
       `${compareNoun(data)}: ${formatPlotValue(compareVal, source.unit)}`,
@@ -614,6 +624,7 @@ function PlotReadout({
   locked,
   multiple,
   primaryTrend,
+  showCompare = true,
   importHorizonDate,
   polarity,
   onUnlock,
@@ -626,6 +637,7 @@ function PlotReadout({
   /** Several measures drawn: name the one the figure reads. */
   multiple: boolean;
   primaryTrend: BuiltTrendlineSeries | null;
+  showCompare?: boolean;
   importHorizonDate?: string | null;
   polarity?: PlotDeltaPolarity;
   onUnlock: () => void;
@@ -635,11 +647,9 @@ function PlotReadout({
   const named =
     multiple && source.series ? seriesDisplayLabel(source.series) + " " : "";
   if (!bucket) {
-    const delta = formatPlotDelta(
-      source.total,
-      source.compareTotal,
-      source.unit,
-    );
+    const delta = showCompare
+      ? formatPlotDelta(source.total, source.compareTotal, source.unit)
+      : null;
     return (
       <LiveReadout
         state="idle"
@@ -661,7 +671,9 @@ function PlotReadout({
   }
   const value = source.values[index] ?? null;
   const compareVal =
-    data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+    showCompare && data.compare !== "none"
+      ? (source.compareValues?.[index] ?? null)
+      : null;
   const compareDelta =
     compareVal !== null
       ? formatPlotDelta(value, compareVal, source.unit)
@@ -709,6 +721,7 @@ function PlotReadout({
         index,
         bucket,
         primaryTrend,
+        showCompare,
       })}
       onUnlock={onUnlock}
       action={drill}
@@ -723,6 +736,7 @@ function bucketValueText(
   primaryTrend: BuiltTrendlineSeries | null,
   index: number,
   locked: boolean,
+  showCompare = true,
 ): string {
   const bucket = data.buckets[index];
   if (!bucket) return "";
@@ -738,7 +752,9 @@ function bucketValueText(
       );
     }
     const compareVal =
-      data.compare !== "none" ? (source.compareValues?.[index] ?? null) : null;
+      showCompare && data.compare !== "none"
+        ? (source.compareValues?.[index] ?? null)
+        : null;
     if (compareVal !== null) {
       parts.push(
         `${compareNoun(data)} ${formatPlotValue(compareVal, source.unit)}`,
@@ -929,19 +945,33 @@ function laneFocus(series: PlotSeriesOut) {
 }
 function LaneFocusNotices({
   series,
+  panelScaleMode,
+  resolvedDisplayById,
   onReset,
 }: {
   series: readonly PlotSeriesOut[];
+  panelScaleMode: PlotScaleMode;
+  resolvedDisplayById: ReadonlyMap<string, ResolvedSeriesDisplay>;
   onReset: () => void;
 }) {
   return (
     <>
       {series.map((s) => {
+        const resolved = resolvedDisplayById.get(s.id);
+        const effectiveMode = resolved?.effectiveScaleMode ?? panelScaleMode;
+        if (effectiveMode !== "focus") return null;
         const { bounds } = laneFocus(s);
+        const inheritedFromPanel =
+          resolved?.entry?.scaleMode === undefined &&
+          panelScaleMode === "focus";
         return bounds ? (
           <div key={s.id}>
             <span className="text-xs">{seriesDisplayLabel(s)}</span>
-            <PlotFocusBanner {...bounds} unit={s.unit} onReset={onReset} />
+            <PlotFocusBanner
+              {...bounds}
+              unit={s.unit}
+              onReset={inheritedFromPanel ? onReset : undefined}
+            />
           </div>
         ) : null;
       })}
@@ -961,7 +991,7 @@ function PlotFocusBanner({
   aboveCount: number;
   belowCount: number;
   unit: PlotSeriesOut["unit"];
-  onReset: () => void;
+  onReset?: () => void;
 }) {
   const counts = [
     aboveCount > 0 ? `${formatCount(aboveCount)} above` : null,
@@ -977,9 +1007,11 @@ function PlotFocusBanner({
         <span className="font-mono text-foreground tabular-nums">{counts}</span>{" "}
         bounds
       </span>
-      <Button type="button" size="xs" variant="outline" onClick={onReset}>
-        Return to full range
-      </Button>
+      {onReset ? (
+        <Button type="button" size="xs" variant="outline" onClick={onReset}>
+          Return to full range
+        </Button>
+      ) : null}
     </output>
   );
 }
@@ -991,7 +1023,9 @@ function usePlotScaleAndTrendState({
   breakdownMode,
   primaryUnit,
   scaleMode,
+  gapMode,
   trendline,
+  seriesDisplay,
   readout,
   isolatedSeriesId,
 }: {
@@ -1001,7 +1035,9 @@ function usePlotScaleAndTrendState({
   breakdownMode: BreakdownDisplayMode;
   primaryUnit: PlotSeriesOut["unit"];
   scaleMode: PlotScaleMode;
+  gapMode: PlotGapMode;
   trendline: PlotTrendlineMode;
+  seriesDisplay?: SeriesDisplay;
   readout: PlotReadoutSource | null;
   isolatedSeriesId: string | null;
 }) {
@@ -1026,15 +1062,64 @@ function usePlotScaleAndTrendState({
     plotted[0]!.additive;
   const scaleAllowed =
     effectiveLayout === "overlay" || effectiveLayout === "lanes";
+  const resolvedDisplayById = useMemo(() => {
+    const sharedOverlayAxis =
+      effectiveLayout === "overlay" && plotted.length > 1;
+    const map = new Map<string, ResolvedSeriesDisplay>();
+    for (const s of plotted) {
+      const useBar =
+        effectiveLayout === "overlay"
+          ? plotted.length === 1 && isBarSeriesForPlot(s)
+          : isBarSeriesForPlot(s);
+      map.set(
+        s.id,
+        resolveSeriesDisplay({
+          series: s,
+          display: seriesDisplay,
+          panel: {
+            trendline,
+            gapMode,
+            scaleMode,
+            compareMode: data.compare,
+          },
+          layout: effectiveLayout,
+          useBar,
+          sharedOverlayAxis,
+        }),
+      );
+    }
+    return map;
+  }, [
+    data.compare,
+    effectiveLayout,
+    gapMode,
+    plotted,
+    scaleMode,
+    seriesDisplay,
+    trendline,
+  ]);
+
+  const effectiveOverlayScaleMode: PlotScaleMode =
+    effectiveLayout === "overlay" && plotted.length === 1
+      ? (resolvedDisplayById.get(plotted[0]!.id)?.effectiveScaleMode ??
+        scaleMode)
+      : scaleMode;
+
   const resolvedScale = useMemo(
     () =>
       resolveYAxisScale({
-        mode: scaleAllowed ? scaleMode : "auto",
+        mode: scaleAllowed ? effectiveOverlayScaleMode : "auto",
         unit: primaryUnit,
         seriesList: primaryUnitSeries,
         barsPresent: singleBarOverlay,
       }),
-    [primaryUnit, primaryUnitSeries, scaleAllowed, scaleMode, singleBarOverlay],
+    [
+      effectiveOverlayScaleMode,
+      primaryUnit,
+      primaryUnitSeries,
+      scaleAllowed,
+      singleBarOverlay,
+    ],
   );
   const logEligibility = useMemo(
     () =>
@@ -1065,26 +1150,95 @@ function usePlotScaleAndTrendState({
       ),
     [plotted, scaleAllowed, singleBarOverlay],
   );
+  const anyGapBridgeActive = useMemo(
+    () =>
+      scaleAllowed &&
+      plotted.some((s) => {
+        const effectiveGap = resolvedDisplayById.get(s.id)?.gapMode ?? gapMode;
+        const useBar =
+          effectiveLayout === "overlay"
+            ? singleBarOverlay
+            : isBarSeriesForPlot(s);
+        return (
+          effectiveGap === "bridge_single" &&
+          isGapBridgeEligible(s, useBar) &&
+          findSingleInternalGaps(s.values).length > 0
+        );
+      }),
+    [
+      effectiveLayout,
+      gapMode,
+      plotted,
+      resolvedDisplayById,
+      scaleAllowed,
+      singleBarOverlay,
+    ],
+  );
   const primaryTrend = useMemo<BuiltTrendlineSeries | null>(() => {
     const series = readout?.series;
-    if (!series || trendline === "none") return null;
+    if (!series) return null;
+    const effectiveMode =
+      resolvedDisplayById.get(series.id)?.trendline ?? trendline;
+    if (effectiveMode === "none") return null;
     const mode: PlotTrendlineMode =
-      trendline === "rolling" && isModeledTrendMetric(series.metric)
+      effectiveMode === "rolling" && isModeledTrendMetric(series.metric)
         ? "none"
-        : trendline;
+        : effectiveMode;
     return buildTrendlineSeries(series.values, mode, data.granularity);
-  }, [data.granularity, readout, trendline]);
+  }, [data.granularity, readout, resolvedDisplayById, trendline]);
+
+  const seriesDisplayNotice = useMemo<string | null>(() => {
+    const items: string[] = [];
+    for (const s of plotted) {
+      const resolved = resolvedDisplayById.get(s.id);
+      if (!resolved || resolved.notices.length === 0) continue;
+      for (const notice of resolved.notices) {
+        const text =
+          plotted.length > 1 ? `${seriesDisplayLabel(s)}: ${notice}` : notice;
+        if (!items.includes(text)) items.push(text);
+      }
+    }
+    return items.length > 0 ? items.join(" · ") : null;
+  }, [plotted, resolvedDisplayById]);
+
+  const anyLaneFocusActive = useMemo(
+    () =>
+      effectiveLayout === "lanes" &&
+      plotted.some(
+        (s) =>
+          (resolvedDisplayById.get(s.id)?.effectiveScaleMode ?? scaleMode) ===
+          "focus",
+      ),
+    [effectiveLayout, plotted, resolvedDisplayById, scaleMode],
+  );
+
+  const readoutTrendline = readout?.series
+    ? (resolvedDisplayById.get(readout.series.id)?.trendline ?? trendline)
+    : trendline;
+  const readoutShowCompare = readout?.series
+    ? resolvedDisplayById.get(readout.series.id)?.showCompare !== false
+    : true;
+  const combinedScaleNote =
+    [resolvedScale.fallbackReason, seriesDisplayNotice]
+      .filter((note): note is string => Boolean(note))
+      .join(" · ") || null;
 
   return {
     activeIsolatedSeriesId,
     canIsolateSeries,
     singleBarOverlay,
     scaleAllowed,
+    resolvedDisplayById,
     resolvedScale,
     logEligibility,
     focusEligibility,
     hasGapBridgeCandidates,
+    anyGapBridgeActive,
     primaryTrend,
+    readoutTrendline,
+    readoutShowCompare,
+    combinedScaleNote,
+    anyLaneFocusActive,
   };
 }
 
@@ -1133,6 +1287,7 @@ function PlotCanvasBody({
   relationshipContext,
   onInspectPair,
   highlight = null,
+  seriesDisplay,
 }: PlotCanvasProps & { periods: readonly string[] }) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
@@ -1251,11 +1406,17 @@ function PlotCanvasBody({
     canIsolateSeries,
     singleBarOverlay,
     scaleAllowed,
+    resolvedDisplayById,
     resolvedScale,
     logEligibility,
     focusEligibility,
     hasGapBridgeCandidates,
+    anyGapBridgeActive,
     primaryTrend,
+    readoutTrendline,
+    readoutShowCompare,
+    combinedScaleNote,
+    anyLaneFocusActive,
   } = usePlotScaleAndTrendState({
     data,
     plotted,
@@ -1263,7 +1424,9 @@ function PlotCanvasBody({
     breakdownMode,
     primaryUnit,
     scaleMode,
+    gapMode,
     trendline,
+    seriesDisplay,
     readout,
     isolatedSeriesId,
   });
@@ -1314,6 +1477,7 @@ function PlotCanvasBody({
       gapMode,
       showFloatingTooltip,
       isolatedSeriesId: activeIsolatedSeriesId,
+      seriesDisplay,
     });
   }, [
     activeIsolatedSeriesId,
@@ -1332,6 +1496,7 @@ function PlotCanvasBody({
     primaryUnit,
     scaleMode,
     seriesById,
+    seriesDisplay,
     showFloatingTooltip,
     styles,
     tokens,
@@ -1349,6 +1514,7 @@ function PlotCanvasBody({
       trendline,
       scaleMode,
       gapMode,
+      seriesDisplay,
       showFloatingTooltip,
       importHorizonDate,
     });
@@ -1359,6 +1525,7 @@ function PlotCanvasBody({
     importHorizonDate,
     plotted,
     scaleMode,
+    seriesDisplay,
     showFloatingTooltip,
     styles,
     tokens,
@@ -1460,10 +1627,11 @@ function PlotCanvasBody({
   if (effectiveLayout === "lanes") {
     return (
       <>
-        {" "}
-        {scaleMode === "focus" && (
+        {anyLaneFocusActive && (
           <LaneFocusNotices
             series={plotted}
+            panelScaleMode={scaleMode}
+            resolvedDisplayById={resolvedDisplayById}
             onReset={() => setScaleMode("auto")}
           />
         )}
@@ -1473,6 +1641,8 @@ function PlotCanvasBody({
           plotted={plotted}
           styles={styles}
           laneOptions={laneOptions}
+          panelScaleMode={scaleMode}
+          resolvedDisplayById={resolvedDisplayById}
           title={title}
           subtitle={subtitle}
           controls={
@@ -1507,7 +1677,7 @@ function PlotCanvasBody({
         aboveCount={resolvedScale.focusInfo.aboveCount}
         belowCount={resolvedScale.focusInfo.belowCount}
         unit={primaryUnit}
-        onReset={() => setScaleMode("auto")}
+        onReset={scaleMode === "focus" ? () => setScaleMode("auto") : undefined}
       />
     ) : null;
 
@@ -1541,6 +1711,7 @@ function PlotCanvasBody({
       showPivotTable={showPivotTable}
       mainOption={mainOption}
       readout={readout}
+      readoutShowCompare={readoutShowCompare}
       primaryTrend={primaryTrend}
       timeAxis={timeAxis}
       height={height}
@@ -1558,17 +1729,17 @@ function PlotCanvasBody({
         data.buckets,
       )}
       trendNote={formatLinearTrendNote(
-        trendline,
+        readoutTrendline,
         primaryTrend,
         readout?.series,
         data.granularity,
       )}
       gapBridgeNote={
-        gapMode === "bridge_single" && hasGapBridgeCandidates
+        anyGapBridgeActive
           ? "Dashed segments bridge single-bucket gaps only; no values are inserted."
           : null
       }
-      scaleNote={resolvedScale.fallbackReason}
+      scaleNote={combinedScaleNote}
       focusBanner={focusBanner}
       canIsolateSeries={canIsolateSeries}
       isolatedSeriesId={activeIsolatedSeriesId}
@@ -1623,6 +1794,7 @@ function PlotSingleCanvasCard({
   showPivotTable,
   mainOption,
   readout,
+  readoutShowCompare,
   primaryTrend,
   timeAxis,
   height,
@@ -1684,6 +1856,7 @@ function PlotSingleCanvasCard({
   showPivotTable: boolean;
   mainOption: EChartsCoreOption | null;
   readout: PlotReadoutSource | null;
+  readoutShowCompare: boolean;
   primaryTrend: BuiltTrendlineSeries | null;
   timeAxis: boolean;
   height: number;
@@ -1828,6 +2001,7 @@ function PlotSingleCanvasCard({
             styles={styles}
             option={mainOption}
             readout={readout}
+            readoutShowCompare={readoutShowCompare}
             primaryTrend={primaryTrend}
             timeAxis={timeAxis}
             height={height}
@@ -1861,6 +2035,7 @@ function PlotMainChart({
   styles,
   option,
   readout,
+  readoutShowCompare,
   primaryTrend,
   timeAxis,
   height,
@@ -1886,6 +2061,7 @@ function PlotMainChart({
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   option: EChartsCoreOption;
   readout: PlotReadoutSource | null;
+  readoutShowCompare: boolean;
   primaryTrend: BuiltTrendlineSeries | null;
   timeAxis: boolean;
   height: number;
@@ -1992,6 +2168,7 @@ function PlotMainChart({
                   primaryTrend,
                   cursorAt < 0 ? periods.length - 1 : cursorAt,
                   locked,
+                  readoutShowCompare,
                 )} · ${highlightResolution.summary}`
               : bucketValueText(
                   data,
@@ -1999,6 +2176,7 @@ function PlotMainChart({
                   primaryTrend,
                   cursorAt < 0 ? periods.length - 1 : cursorAt,
                   locked,
+                  readoutShowCompare,
                 )
           }
         />
@@ -2026,6 +2204,7 @@ function PlotMainChart({
         locked={locked}
         multiple={plotted.length > 1 && readout.kind === "series"}
         primaryTrend={primaryTrend}
+        showCompare={readoutShowCompare}
         importHorizonDate={importHorizonDate}
         polarity={deltaPolarity}
         onUnlock={selection.clear}
@@ -2176,15 +2355,19 @@ function LaneFigure({
   s,
   index,
   polarity,
+  showCompare = true,
 }: {
   data: PlotQueryOutput;
   s: PlotSeriesOut;
   index: number;
   polarity?: PlotDeltaPolarity;
+  showCompare?: boolean;
 }) {
   const bucket = index >= 0 ? data.buckets[index] : undefined;
   if (!bucket) {
-    const delta = formatPlotDelta(s.total, s.compareTotal, s.unit);
+    const delta = showCompare
+      ? formatPlotDelta(s.total, s.compareTotal, s.unit)
+      : null;
     return (
       <Row gap="xs" align="baseline">
         <span className="font-mono text-sm font-medium text-foreground-strong tabular-nums">
@@ -2237,6 +2420,8 @@ function PlotLanesView({
   plotted,
   styles,
   laneOptions,
+  panelScaleMode,
+  resolvedDisplayById,
   title,
   subtitle,
   controls,
@@ -2255,6 +2440,8 @@ function PlotLanesView({
   plotted: readonly PlotSeriesOut[];
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   laneOptions: readonly EChartsCoreOption[];
+  panelScaleMode: PlotScaleMode;
+  resolvedDisplayById: ReadonlyMap<string, ResolvedSeriesDisplay>;
   title?: string;
   subtitle?: string;
   controls: ReactNode;
@@ -2399,6 +2586,17 @@ function PlotLanesView({
                 data,
                 isBarSeries: isBarSeriesForPlot(s),
               });
+              const resolved = resolvedDisplayById.get(s.id);
+              const laneScaleFallback = resolveYAxisScale({
+                mode: resolved?.effectiveScaleMode ?? panelScaleMode,
+                unit: s.unit,
+                seriesList: [s],
+                barsPresent: isBarSeriesForPlot(s),
+              }).fallbackReason;
+              const laneNotices = [
+                ...(resolved?.notices ?? []),
+                ...(laneScaleFallback ? [laneScaleFallback] : []),
+              ];
               return (
                 <Panel
                   tone="default"
@@ -2427,9 +2625,15 @@ function PlotLanesView({
                         s={s}
                         index={index}
                         polarity={polarity}
+                        showCompare={resolved?.showCompare !== false}
                       />
                     </span>
                   </Row>
+                  {laneNotices.length > 0 ? (
+                    <output className="mb-1 block text-2xs text-muted-foreground">
+                      {laneNotices.join(" · ")}
+                    </output>
+                  ) : null}
                   <div
                     style={{ height: idx === lastNonEmptyIdx ? 132 : 112 }}
                     onPointerLeave={selection.leave}

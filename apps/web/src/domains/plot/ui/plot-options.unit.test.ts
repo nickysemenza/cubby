@@ -217,4 +217,151 @@ describe("plot-options safeguards", () => {
       210, 140,
     ]);
   });
+
+  it("draws straight segments (smooth: 0) on breakdown prior-total and net-total lines", () => {
+    const s = makeSeries({
+      id: "r0:a",
+      requestId: "r0",
+      metric: "expense.spending_net",
+      label: "Category A",
+      unit: "currency_cents",
+      breakdownKey: "a",
+      values: [5000, 4000, 3000],
+      total: 12000,
+    });
+    const opt = buildMain({
+      layout: "breakdown",
+      plotted: [s],
+      primaryUnit: "currency_cents",
+      compareTotal: [4500, 4200, 3100],
+      netTotal: [4800, 3900, 2900],
+    });
+
+    const priorLine = opt.series?.find((item) => item.id === "__prior_total__");
+    const netLine = opt.series?.find((item) => item.id === "__net_total__");
+    expect(priorLine?.smooth).toBe(0);
+    expect(netLine?.smooth).toBe(0);
+  });
+
+  it("applies per-series trendline, gap, scale, and comparison visibility independently in synced lanes", () => {
+    const buckets = Array.from({ length: 5 }, (_, i) => ({
+      key: `2030-01-0${i + 1}`,
+      label: `Jan ${i + 1}`,
+      start: `2030-01-0${i + 1}`,
+      end: `2030-01-0${i + 1}`,
+      isPartial: false,
+    }));
+    const sA = makeSeries({
+      id: "sA",
+      requestId: "reqA",
+      metric: "coaching.scale_weight",
+      label: "Series A",
+      unit: "pounds",
+      missingPolicy: "gap",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [160, null, 162, 165, 168],
+      compareValues: [158, 159, 160, 161, 162],
+      total: 163.75,
+    });
+    const sB = makeSeries({
+      id: "sB",
+      requestId: "reqB",
+      metric: "health.sleep_duration",
+      label: "Series B",
+      unit: "hours",
+      missingPolicy: "gap",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [7.0, null, 7.5, 7.2, 7.8],
+      compareValues: [6.8, 7.0, 7.1, 7.0, 7.2],
+      total: 7.38,
+    });
+    const plotData: PlotQueryOutput = {
+      ...makePlotData([sA, sB]),
+      buckets,
+      series: [sA, sB],
+    };
+
+    const laneOpts = buildPlotLaneOptions({
+      data: plotData,
+      plotted: [sA, sB],
+      tokens: TEST_CHART_TOKENS,
+      styles: resolveSeriesStyles([sA, sB], TEST_CHART_TOKENS),
+      trendline: "none",
+      scaleMode: "auto",
+      gapMode: "open",
+      seriesDisplay: {
+        reqA: {
+          trendline: "linear",
+          gapMode: "bridge_single",
+          scaleMode: "log",
+          showCompare: false,
+        },
+      },
+    }) as Array<{
+      yAxis?: { type?: string };
+      series?: Array<Record<string, unknown>>;
+    }>;
+
+    // Lane A gets log scale, linear trend, gap bridge, and hides comparison.
+    expect(laneOpts[0]?.yAxis?.type).toBe("log");
+    expect(laneOpts[0]?.series?.some((s) => s.id === "sA__trend")).toBe(true);
+    expect(laneOpts[0]?.series?.some((s) => s.id === "sA__gap_bridge")).toBe(
+      true,
+    );
+    expect(laneOpts[0]?.series?.some((s) => s.id === "sA__compare")).toBe(
+      false,
+    );
+
+    // Lane B inherits panel defaults (value scale, no trend, open gap, compare visible).
+    expect(laneOpts[1]?.yAxis?.type).toBe("value");
+    expect(laneOpts[1]?.series?.some((s) => s.id === "sB__trend")).toBe(false);
+    expect(laneOpts[1]?.series?.some((s) => s.id === "sB__gap_bridge")).toBe(
+      false,
+    );
+    expect(laneOpts[1]?.series?.some((s) => s.id === "sB__compare")).toBe(true);
+  });
+
+  it("keeps a single shared Y-axis on multi-series overlay even when one series overrides scaleMode", () => {
+    const sA = makeSeries({
+      id: "sA",
+      requestId: "reqA",
+      metric: "coaching.scale_weight",
+      label: "Series A",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [160, 165, 170],
+      total: 165,
+    });
+    const sB = makeSeries({
+      id: "sB",
+      requestId: "reqB",
+      metric: "coaching.trend_weight",
+      label: "Series B",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [161, 164, 169],
+      total: 164.6,
+    });
+
+    const opt = buildMain({
+      layout: "overlay",
+      plotted: [sA, sB],
+      primaryUnit: "pounds",
+      scaleMode: "linear",
+      seriesDisplay: {
+        reqA: { scaleMode: "log" },
+      },
+    });
+
+    expect(Array.isArray(opt.yAxis)).toBe(false);
+    expect(opt.yAxis).toMatchObject({ position: "left", type: "value" });
+  });
 });

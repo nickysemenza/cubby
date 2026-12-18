@@ -433,4 +433,110 @@ describe("PlotCanvas unified pointer, second-tap, and keyboard interactions", ()
     expect(onInspect).toHaveBeenCalledTimes(2);
     expect(onInspect.mock.calls[1]?.[0].bucketIndex).toBe(1);
   });
+
+  it("applies per-series display overrides in synced lanes and surfaces unavailable comparison notices", () => {
+    const buckets = Array.from({ length: 10 }, (_, i) => ({
+      key: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      label: `Jan ${i + 1}`,
+      start: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      end: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      isPartial: false,
+    }));
+    const weight = makeSeries({
+      id: "w",
+      requestId: "req_w",
+      metric: "coaching.scale_weight",
+      label: "Series W",
+      unit: "pounds",
+      missingPolicy: "gap",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [170, 170.2, 170.1, 170.3, 170.0, 170.2, 170.1, 170.4, 215, 140],
+      compareValues: null,
+      total: 171.6,
+    });
+    const sleep = makeSeries({
+      id: "sl",
+      requestId: "req_sl",
+      metric: "health.sleep_duration",
+      label: "Series S",
+      unit: "hours",
+      missingPolicy: "gap",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [7.1, 7.2, 7.0, 7.3, 7.1, 7.2, 7.0, 7.4, 7.2, 7.1],
+      compareValues: [7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0, 7.0],
+      total: 7.16,
+    });
+    const plotData = {
+      ...makePlotData([weight, sleep]),
+      compare: "none" as const,
+      buckets,
+      series: [weight, sleep],
+    };
+
+    render(
+      <PlotCanvas
+        data={plotData}
+        layout="lanes"
+        title="Synced metrics"
+        seriesDisplay={{
+          req_w: { scaleMode: "focus", showCompare: true },
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/Focused Y range/i)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Comparison baseline unavailable: enable Compare on the panel/i,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("explicitly indicates overlay scale incompatibility when a series overrides scaleMode on a shared overlay axis", () => {
+    const sA = makeSeries({
+      id: "sA",
+      requestId: "reqA",
+      metric: "coaching.scale_weight",
+      label: "Metric A",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [160, 165, 170],
+      total: 165,
+    });
+    const sB = makeSeries({
+      id: "sB",
+      requestId: "reqB",
+      metric: "coaching.trend_weight",
+      label: "Metric B",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [161, 164, 169],
+      total: 164.6,
+    });
+
+    render(
+      <PlotCanvas
+        data={makePlotData([sA, sB])}
+        layout="overlay"
+        title="Overlay metrics"
+        seriesDisplay={{
+          reqA: { scaleMode: "log" },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText(
+        /Per-series scale applies in synced lanes; overlay shares one Y-axis/i,
+      ),
+    ).toBeTruthy();
+  });
 });

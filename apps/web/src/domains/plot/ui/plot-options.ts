@@ -57,6 +57,7 @@ import {
   type BuiltTrendlineSeries,
   type PlotTrendlineMode,
 } from "./plot-trendline";
+import { resolveSeriesDisplay, type SeriesDisplay } from "./series-display";
 
 export type BreakdownDisplayMode = "amount" | "percent" | "trends";
 
@@ -372,6 +373,7 @@ function buildSeriesEntries(
     style: PlotSeriesStyle;
     trendline: PlotTrendlineMode;
     gapMode?: PlotGapMode;
+    showCompare?: boolean;
     dimmed?: boolean;
     useBar: boolean;
     yAxisIndex?: number;
@@ -528,8 +530,10 @@ function buildSeriesEntries(
       }),
     );
   }
-  const compare = buildCompareLine(s, data, color, yAxisIndex, dimmed);
-  if (compare) out.push(compare);
+  if (opts.showCompare !== false) {
+    const compare = buildCompareLine(s, data, color, yAxisIndex, dimmed);
+    if (compare) out.push(compare);
+  }
   return out;
 }
 
@@ -573,6 +577,8 @@ export interface PlotMainOptionInput {
   showFloatingTooltip?: boolean;
   /** Dim non-matching series so the user can isolate one series without changing totals. */
   isolatedSeriesId?: string | null;
+  /** Per-series display overrides keyed by `requestId`. */
+  seriesDisplay?: SeriesDisplay;
 }
 
 /** Rich numeric tooltip for time-series charts when `showFloatingTooltip` is enabled. */
@@ -582,21 +588,23 @@ function buildAxisTooltipOption(opts: {
   tokens: ChartTokens;
   styles: ReadonlyMap<string, PlotSeriesStyle>;
   trendline: PlotTrendlineMode;
+  seriesDisplay?: SeriesDisplay;
   showFloatingTooltip?: boolean;
 }): Record<string, unknown> {
   if (!opts.showFloatingTooltip) {
     return silentAxisTooltip(opts.tokens);
   }
   const trendsById = new Map<string, BuiltTrendlineSeries>();
-  if (opts.trendline !== "none") {
-    for (const s of opts.plotted) {
-      const mode =
-        opts.trendline === "rolling" && isModeledTrendMetric(s.metric)
-          ? "none"
-          : opts.trendline;
-      const built = buildTrendlineSeries(s.values, mode, opts.data.granularity);
-      if (built) trendsById.set(s.id, built);
-    }
+  for (const s of opts.plotted) {
+    const requested =
+      opts.seriesDisplay?.[s.requestId]?.trendline ?? opts.trendline;
+    if (requested === "none") continue;
+    const mode =
+      requested === "rolling" && isModeledTrendMetric(s.metric)
+        ? "none"
+        : requested;
+    const built = buildTrendlineSeries(s.values, mode, opts.data.granularity);
+    if (built) trendsById.set(s.id, built);
   }
   return {
     ...orchardTooltipOption(opts.tokens),
@@ -626,8 +634,12 @@ function buildAxisTooltipOption(opts: {
       for (const s of opts.plotted) {
         const style = styleOf(opts.styles, s, opts.tokens);
         const raw = s.values[bi] ?? null;
+        const allowCompare =
+          opts.seriesDisplay?.[s.requestId]?.showCompare !== false;
         const compareVal =
-          opts.data.compare !== "none" ? (s.compareValues?.[bi] ?? null) : null;
+          allowCompare && opts.data.compare !== "none"
+            ? (s.compareValues?.[bi] ?? null)
+            : null;
         const delta =
           compareVal !== null ? formatPlotDelta(raw, compareVal, s.unit) : null;
         const meta = readSeriesBucketMeta(s, bi);
@@ -1139,7 +1151,7 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
           : "Prior period total",
       type: "line",
       silent: true,
-      smooth: false,
+      smooth: 0,
       showSymbol: false,
       z: 9,
       lineStyle: { color: compareColor, width: 1.5, type: [4, 3] },
@@ -1154,7 +1166,7 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       name: "Net total",
       type: "line",
       silent: true,
-      smooth: false,
+      smooth: 0,
       symbol: "circle",
       symbolSize: 4,
       z: 10,
@@ -1245,9 +1257,16 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
     lines.length === 1 &&
     prefersBars(lines[0]!) &&
     !isCumulativeMetric(lines[0]!);
+  const sharedOverlayAxis = plotted.length > 1;
+  const overlayScaleMode =
+    !sharedOverlayAxis && plotted.length === 1
+      ? (input.seriesDisplay?.[plotted[0]!.requestId]?.scaleMode ??
+        input.scaleMode ??
+        "auto")
+      : (input.scaleMode ?? "auto");
 
   const resolvedScale = resolveYAxisScale({
-    mode: input.scaleMode ?? "auto",
+    mode: overlayScaleMode,
     unit,
     seriesList: plotted,
     barsPresent,
@@ -1285,15 +1304,31 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
   }
   for (const s of lines) {
     const dimmed = Boolean(isolatedSeriesId && isolatedSeriesId !== s.id);
+    const useBar =
+      lines.length === 1 && prefersBars(s) && !isCumulativeMetric(s);
+    const resolvedDisplay = resolveSeriesDisplay({
+      series: s,
+      display: input.seriesDisplay,
+      panel: {
+        trendline: input.trendline,
+        gapMode: input.gapMode ?? "open",
+        scaleMode: input.scaleMode ?? "auto",
+        compareMode: data.compare,
+      },
+      layout: "overlay",
+      useBar,
+      sharedOverlayAxis,
+    });
     eSeries.push(
       ...buildSeriesEntries(s, {
         data,
         tokens,
         style: styleOf(styles, s, tokens),
-        trendline: input.trendline,
-        gapMode: input.gapMode,
+        trendline: resolvedDisplay.trendline,
+        gapMode: resolvedDisplay.gapMode,
+        showCompare: resolvedDisplay.showCompare,
         dimmed,
-        useBar: lines.length === 1 && prefersBars(s) && !isCumulativeMetric(s),
+        useBar,
         barMaxWidth: 36,
         showSymbols: false,
         endLabel: lines.length === 1 || s === lines[0],
@@ -1325,6 +1360,7 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
       tokens,
       styles,
       trendline: input.trendline,
+      seriesDisplay: input.seriesDisplay,
       showFloatingTooltip: input.showFloatingTooltip,
     }),
     xAxis: { ...axis.xAxis, type: "category", data: labels },
@@ -1366,6 +1402,7 @@ export function buildPlotLaneOptions(input: {
   trendline: PlotTrendlineMode;
   scaleMode?: PlotScaleMode;
   gapMode?: PlotGapMode;
+  seriesDisplay?: SeriesDisplay;
   showFloatingTooltip?: boolean;
   importHorizonDate?: string | null;
 }): EChartsCoreOption[] {
@@ -1378,8 +1415,21 @@ export function buildPlotLaneOptions(input: {
   return plotted.map((s, idx) => {
     const isLast = idx === lastNonEmptyIdx;
     const useBar = prefersBars(s) && !isCumulativeMetric(s);
+    const resolvedDisplay = resolveSeriesDisplay({
+      series: s,
+      display: input.seriesDisplay,
+      panel: {
+        trendline,
+        gapMode: input.gapMode ?? "open",
+        scaleMode: input.scaleMode ?? "auto",
+        compareMode: data.compare,
+      },
+      layout: "lanes",
+      useBar,
+      sharedOverlayAxis: false,
+    });
     const resolvedScale = resolveYAxisScale({
-      mode: input.scaleMode ?? "auto",
+      mode: resolvedDisplay.effectiveScaleMode,
       unit: s.unit,
       seriesList: [s],
       barsPresent: useBar,
@@ -1397,7 +1447,8 @@ export function buildPlotLaneOptions(input: {
         plotted: [s],
         tokens,
         styles,
-        trendline,
+        trendline: resolvedDisplay.trendline,
+        seriesDisplay: input.seriesDisplay,
         showFloatingTooltip: input.showFloatingTooltip,
       }),
       xAxis: {
@@ -1427,8 +1478,9 @@ export function buildPlotLaneOptions(input: {
           data,
           tokens,
           style: styleOf(styles, s, tokens),
-          trendline,
-          gapMode: input.gapMode,
+          trendline: resolvedDisplay.trendline,
+          gapMode: resolvedDisplay.gapMode,
+          showCompare: resolvedDisplay.showCompare,
           useBar,
           barMaxWidth: 28,
           showSymbols: false,
