@@ -1,6 +1,6 @@
 import { decisionChannel } from "@cubby/schemas/field-provenance";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, isNotNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, gte, isNotNull, lte, sql, type SQL } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
 import {
@@ -159,6 +159,7 @@ const storedScopeCondition = (scope: ExpenseAllocationScope): SQL =>
     scope.expenseIds
       ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
       : undefined,
+    scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
     scope.includeFuture ? undefined : actualExpense(),
     isNotNull(expense.cost),

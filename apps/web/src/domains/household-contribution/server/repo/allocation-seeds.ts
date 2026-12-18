@@ -7,7 +7,7 @@ import type {
   ProjectId,
 } from "@cubby/schemas/identifiers";
 import { contributionRole, ledgerPartyKind } from "@cubby/schemas/ledger-party";
-import { and, isNotNull, lte, type SQL, sql } from "drizzle-orm";
+import { and, gte, isNotNull, lte, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
@@ -84,6 +84,7 @@ export type ExpenseAllocationRow = {
 
 export type ExpenseAllocationScope = {
   expenseIds?: readonly ExpenseId[];
+  since?: string;
   asOf?: string;
   projectIds?: readonly ProjectId[];
   includeFuture?: boolean;
@@ -98,6 +99,7 @@ const scopeCondition = (
     scope.expenseIds
       ? sql`${expense.id} = ANY(${uuidArrayParam(scope.expenseIds)})`
       : undefined,
+    scope.since ? gte(expense.date, scope.since) : undefined,
     scope.asOf ? lte(expense.date, scope.asOf) : undefined,
     scope.includeFuture ? undefined : actualExpense(),
     includeUnpriced ? undefined : isNotNull(expense.cost),

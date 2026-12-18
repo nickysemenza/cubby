@@ -9,7 +9,7 @@ import {
 import type { LedgerPartyId, ProjectId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { minorToMoney as money } from "@cubby/schemas/values/money";
-import { and, lte, sql } from "drizzle-orm";
+import { and, gte, lte, sql } from "drizzle-orm";
 
 import { expenseDerivedCostsSql } from "~/domains/expense/server/repo/expense-derived-read";
 import { loadProjectSubtreeIds } from "~/domains/project/server/repo/subtree";
@@ -24,6 +24,7 @@ import {
   ledgerParty,
   ledgerTransfer,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { splitExpenseSpend } from "~/server/lib/spend";
 
@@ -90,6 +91,7 @@ async function loadExpenseFacts(
     ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds })}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
     WHERE ${and(
       notDeleted(expense),
+      scope.since ? gte(expense.date, scope.since) : undefined,
       scope.asOf ? lte(expense.date, scope.asOf) : undefined,
       scope.includeFuture ? undefined : actualExpense(),
     )}
@@ -211,6 +213,7 @@ type TransferRow = {
 async function loadTransfers(
   db: Database | DrizzleTransaction,
   asOf: string,
+  since?: string,
 ): Promise<TransferRow[]> {
   const result = await unwrapDb(db).execute<TransferRow>(sql`
     SELECT
@@ -222,7 +225,9 @@ async function loadTransfers(
     FROM ${ledgerTransfer} t
     LEFT JOIN ${financialTransaction} e
       ON e."ledgerTransferId" = t.id AND ${notDeleted("e")}
-    WHERE ${notDeleted("t")} AND t.date <= ${asOf}
+    WHERE ${notDeleted("t")}
+      AND t.date <= ${asOf}
+      ${since ? sql`AND t.date >= ${since}` : sql``}
     GROUP BY t.id
     ORDER BY t.date, t.shortcode
   `);
@@ -233,13 +238,24 @@ export async function householdContributionLedger(
   db: Database,
   input: HouseholdContributionLedgerInput,
 ): Promise<HouseholdContributionLedgerOut> {
+  const since = input.since;
   const asOf = input.asOf ?? householdLocalDate();
-  const scope = { asOf, includeFuture: false } satisfies ExpenseAllocationScope;
+  if (since && since > asOf) {
+    throw createAppError(
+      "INVALID_INPUT",
+      "Start date must be on or before as-of date.",
+    );
+  }
+  const scope = {
+    since,
+    asOf,
+    includeFuture: false,
+  } satisfies ExpenseAllocationScope;
   const [directory, allocations, expenseFacts, transfers] = await Promise.all([
     loadPartyDirectory(db),
     loadExpenseAllocations(db, scope),
     loadExpenseFacts(db, scope),
-    loadTransfers(db, asOf),
+    loadTransfers(db, asOf, since),
   ]);
 
   const balances = new Map<
@@ -365,6 +381,7 @@ export async function householdContributionLedger(
   const gapLimit = 200;
 
   return householdContributionLedgerOut.parse({
+    since: since ?? null,
     asOf,
     parties,
     unattributed: {
