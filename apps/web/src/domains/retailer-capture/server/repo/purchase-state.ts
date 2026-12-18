@@ -9,7 +9,6 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { importExtractionReviewReason } from "@cubby/schemas/purchase-import";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -20,6 +19,8 @@ import {
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+
+import { captureProductExpectedSql } from "./product-link-policy";
 
 /**
  * An observation still held for the member's review by the Browser
@@ -165,7 +166,7 @@ export async function readPurchaseStates(
       .select({
         purchaseId: expense.purchaseId,
         lineKind: expense.lineKind,
-        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+        productExpected: captureProductExpectedSql(),
         productId: expense.productId,
         covered: sql<
           boolean | null

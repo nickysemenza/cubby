@@ -6,7 +6,6 @@ import {
   purchaseEmailSourcesSql,
   historyHeldEmailSql,
 } from "~/domains/email/server/repo/email-sql";
-import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { parcelItemProblems } from "~/domains/shipment/server/repo/item-integrity";
 import { reconcileShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
@@ -36,6 +35,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 
 import type { CaptureMember } from "./grants";
 import { orderListings } from "./order-listings";
+import { captureProductExpectedSql } from "./product-link-policy";
 import { memberOwnsPurchase } from "./purchase-scope";
 
 // Ownership of an order does not grant access to another member's bank
@@ -255,7 +255,7 @@ export async function repairPurchaseEvidence(
         future: expense.future,
         quantity: expense.productQuantity,
         kind: expense.lineKind,
-        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+        productExpected: captureProductExpectedSql(),
         productId: expense.productId,
       })
       .from(expense)

@@ -38,7 +38,6 @@ import { ingestRetailerCapture } from "~/domains/purchase-import/server/operatio
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
-import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import {
   extractFromTextWorkflow,
   insertImportWorkflow,
@@ -130,6 +129,7 @@ import {
   type KnownPurchase,
 } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
+import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
 import { readMemberSettings } from "../repo/settings";
@@ -613,7 +613,7 @@ function clipPorts(
                     eq(expense.id, expenseId),
                     eq(expense.purchaseId, purchaseId),
                     isNull(expense.deletedAt),
-                    expenseProductExpectedSql("Expense"),
+                    captureProductExpectedSql(),
                   ),
                 )
                 .for("update");

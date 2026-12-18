@@ -100,6 +100,7 @@ import {
   entityAttachment,
   auditLog,
   entityExternalId,
+  dataExceptionRecord,
   externalSource,
   product,
   purchase,
@@ -1326,6 +1327,9 @@ describe("non-agent host service authority", () => {
     "service",
     "not_expected",
     "not_allowed",
+    "waived",
+    "member decline",
+    "released",
     "member edit",
   ] as const)(
     "rechecks product policy after reading the receipt (%s)",
@@ -1358,14 +1362,44 @@ describe("non-agent host service authority", () => {
           })
           .where(target);
       }
-      const eligible = scenario === "item" || scenario === "member edit";
+      const [line] = await db
+        .select({ id: expense.id })
+        .from(expense)
+        .where(target);
+      if (scenario === "waived") {
+        await db.insert(dataExceptionRecord).values({
+          entityKind: "expense",
+          entityId: line!.id,
+          check: "expense_product_resolution",
+          reason: "insufficient_detail",
+          note: "The receipt has no model number.",
+        });
+      }
+      if (scenario === "member decline" || scenario === "released") {
+        const assignment = {
+          channel: "assignment",
+          subject: "expense:" + line!.id,
+          slot: "productId",
+          field: "productId",
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          value: null,
+        } as const;
+        await db
+          .insert(decision)
+          .values({ ...assignment, kind: "none", at: new Date("2026-01-01") });
+        if (scenario === "released")
+          await db.insert(decision).values({
+            ...assignment,
+            kind: "release",
+            at: new Date("2026-01-02"),
+          });
+      }
+      const eligible =
+        scenario === "item" ||
+        scenario === "member edit" ||
+        scenario === "released";
       const current = (await load()).purchase;
-      expect(current?.gaps?.includes("unlinked_expense")).toBe(eligible);
-      expect(
-        current?.catalogCandidates.some(
-          (row) => row.shortcode === blue.productId,
-        ),
-      ).toBe(eligible);
       const proposalId = crypto.randomUUID();
       const result = await saveBrowserRepairProposal(ctx.db, owned.id, {
         generation,
@@ -1396,6 +1430,12 @@ describe("non-agent host service authority", () => {
       expect((await read())?.productShortcode).toBe(
         eligible ? blue.productId : null,
       );
+      expect(current?.gaps?.includes("unlinked_expense")).toBe(eligible);
+      expect(
+        current?.catalogCandidates.some(
+          (row) => row.shortcode === blue.productId,
+        ),
+      ).toBe(eligible);
       if (!eligible) return;
       if (scenario === "member edit")
         await db.update(expense).set({ productQuantity: 3 }).where(target);

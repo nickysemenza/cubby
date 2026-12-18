@@ -116,7 +116,6 @@ import {
   normalizeOrderKey,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
-import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import {
   emptyPurchaseFinancialAggregate,
   loadPurchaseFinancialAggregates,
@@ -208,6 +207,7 @@ import {
   recordProductEvidence,
   repairProductSources,
 } from "../repo/product-evidence";
+import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase, purchaseWindow } from "../repo/purchase-scope";
 import { repairPurchaseEvidence } from "../repo/repair-purchase-evidence";
 import { readMemberSettings } from "../repo/settings";
@@ -2620,7 +2620,7 @@ async function loadPartitionLookupMaps(
                 purchaseId: expense.purchaseId,
                 shortcode: expense.shortcode,
                 kind: expense.lineKind,
-                productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+                productExpected: captureProductExpectedSql(),
                 productId: expense.productId,
                 title: expense.name,
               })
@@ -5247,7 +5247,7 @@ async function applyLinkExpenseProductAction(
     const [liveExp] = await repositoryQueries(ctx.db)
       .select({
         productId: expense.productId,
-        productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+        productExpected: captureProductExpectedSql(),
       })
       .from(expense)
       .where(
@@ -5354,7 +5354,7 @@ async function applyLinkExpenseProductAction(
     .select({
       productId: expense.productId,
       productQuantity: expense.productQuantity,
-      productExpected: sql<boolean>`${expenseProductExpectedSql("Expense")}`,
+      productExpected: captureProductExpectedSql(),
     })
     .from(expense)
     .where(
