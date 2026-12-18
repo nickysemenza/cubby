@@ -93,6 +93,9 @@ function getProbeElement(scheme: ChartScheme): HTMLSpanElement | null {
     probes.set(scheme, probeEl);
     if (scheme) probeEl.dataset.theme = scheme;
     probeEl.setAttribute("aria-hidden", "true");
+    // Even the 0.01ms reduced-motion rule makes consecutive computed reads
+    // return the previous color when a browser has not painted between them.
+    probeEl.style.setProperty("transition-property", "none", "important");
     probeEl.style.position = "fixed";
     probeEl.style.visibility = "hidden";
     probeEl.style.pointerEvents = "none";

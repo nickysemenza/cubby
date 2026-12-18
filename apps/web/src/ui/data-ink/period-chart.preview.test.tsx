@@ -3,7 +3,7 @@ import { getInstanceByDom } from "echarts/core";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { importHorizonMarkArea } from "~/lib/chart-theme";
+import { importHorizonMarkArea, useChartTokens } from "~/lib/chart-theme";
 
 import { TEST_CHART_TOKENS as tokens } from "./chart-tokens.fixtures";
 import { EChart } from "./echarts";
@@ -175,4 +175,26 @@ it("paints alternating hatch and paper inside the stale import horizon", async (
     const alpha = data.filter((_, i) => i % 4 === 3);
     expect(Math.max(...alpha) - Math.min(...alpha)).toBeGreaterThan(20);
   });
+});
+
+it("resolves distinct chart colors within one frame under reduced motion", () => {
+  function Probe() {
+    const ink = useChartTokens();
+    return (
+      <output>
+        {ink.resolveColor("#ff0000")} / {ink.resolveColor("#0000ff")}
+      </output>
+    );
+  }
+  const style = document.createElement("style");
+  style.textContent = "html > span { transition-duration: 0.01ms !important; }";
+  document.head.append(style);
+  try {
+    render(<Probe />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "rgb(255, 0, 0) / rgb(0, 0, 255)",
+    );
+  } finally {
+    style.remove();
+  }
 });
