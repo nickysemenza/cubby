@@ -1321,6 +1321,37 @@ for (const interactive of [false, true]) {
           ),
         ).toEqual(["ups"]);
         await page.reload();
+        const alert = page.locator("#tracking-pauses");
+        if (interactive) {
+          await expect(alert).toContainText("UPS tracking paused");
+          await expect(alert).toContainText("verification");
+          await expect(page.locator("#open-handoff button")).toBeVisible();
+          await page.locator("#history-heading").click();
+          await page.getByRole("button", { name: "Retry parcel" }).click();
+          await expect(
+            page.getByText(
+              "Resume tracking at the top of Capture before retrying.",
+            ),
+          ).toBeVisible();
+          await page.setViewportSize({ width: 345, height: 680 });
+          await expect
+            .poll(() => page.evaluate(() => chrome.action.getBadgeText({})))
+            .toBe("!");
+          await expect(alert).toBeInViewport();
+          await expect(page.locator("#verification")).not.toHaveCSS(
+            "display",
+            "none",
+          );
+          await page.evaluate(() =>
+            chrome.storage.session.remove("evidenceHandoff"),
+          );
+          await expect(page.locator("#access-handoff")).toBeHidden();
+          await expect(alert).toContainText("tracking page");
+          await page.goto(
+            `chrome-extension://${fixture.harness.extensionId}/options.html?surface=sidepanel`,
+          );
+          await expect(alert).toBeVisible();
+        } else await expect(alert).toBeHidden();
         await page.locator("#settings > summary").click();
         await expect(
           page.getByRole("checkbox", { name: "UPS", exact: true }),
@@ -1328,6 +1359,23 @@ for (const interactive of [false, true]) {
         await expect(
           page.getByRole("button", { name: "Resume ups.com" }),
         ).toHaveCount(interactive ? 1 : 0);
+        if (interactive) {
+          // A pause on a different grant must not keep this toolbar alert alive.
+          await page.evaluate(() =>
+            chrome.storage.local.set({
+              "parcelReview:other": ["ups"],
+              "evidencePause:other:https://www.ups.com": true,
+            }),
+          );
+          await alert.getByRole("button", { name: "Resume ups.com" }).click();
+          await expect(alert).toBeHidden();
+          await expect
+            .poll(() => page.evaluate(() => chrome.action.getBadgeText({})))
+            .toBe("");
+          await expect(
+            page.getByRole("checkbox", { name: "UPS", exact: true }),
+          ).toBeChecked();
+        }
       } finally {
         await fixture.harness.cleanup();
       }

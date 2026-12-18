@@ -176,9 +176,11 @@ through the Cubby app's native bridge. These order and parcel checks
 require Chrome.
 
 **Check now** asks for eligible work. It can return **No new check started**
-when nothing is available. Follow the verification prompt if a site requires
-sign-in or a challenge, then resume the affected account or carrier in
-**Capture settings**. Restore Chrome site access if permission was removed.
+when nothing is available. When a carrier pauses tracking, the Capture
+icon shows **!** unless the current page has its own badge. Open Capture
+to see which carrier needs attention. Open the verification tab there if it’s still available, or open
+the carrier’s tracking page in Chrome. Complete verification and choose
+**Resume** for that carrier. Restore Chrome site access if needed.
 Choose **Retry parcel** in **Recent activity** to retry just the failed
 parcel, even during quiet hours. The carrier must still be enabled.
 Automatic checks respect quiet hours.

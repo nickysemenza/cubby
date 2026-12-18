@@ -1286,14 +1286,16 @@ async function renderEvidenceControls(
       { signal },
     );
   }
+  const pauses = byId("tracking-pauses");
+  pauses.replaceChildren();
+  pauses.hidden = true;
   const tracking = byId("tracking-sites");
   tracking.hidden = !currentGrantId;
   if (currentGrantId) {
     const enabled = await enabledCarriers(currentGrantId);
     if (version !== revision) return;
     const boxes = Array.from(tracking.querySelectorAll("input"));
-    for (const button of tracking.querySelectorAll("[data-resume]"))
-      button.remove();
+
     for (const site of enabled) {
       const origin = browserCarrierOrigins[site];
       const paused = await evidencePaused(currentGrantId, origin);
@@ -1311,7 +1313,7 @@ async function renderEvidenceControls(
             : "Allow " + host,
       });
       resume.type = "button";
-      resume.dataset.resume = "true";
+
       resume.disabled = denied;
       resume.addEventListener(
         "click",
@@ -1335,7 +1337,26 @@ async function renderEvidenceControls(
         },
         { signal },
       );
-      tracking.append(resume);
+      const carrier =
+        boxes
+          .find((box) => box.value === site)
+          ?.labels?.[0]?.textContent?.trim() || host;
+      const notice = document.createElement("div");
+      notice.append(
+        element("strong", { text: carrier + " tracking paused" }),
+        element("span", {
+          text: denied
+            ? "This site is blocked in Capture settings."
+            : !permitted
+              ? "Allow site access to check incoming packages."
+              : "Finish verification on the " +
+                carrier +
+                " tracking page, then resume here. For this package, choose Retry parcel in Recent activity.",
+        }),
+        resume,
+      );
+      pauses.append(notice);
+      pauses.hidden = false;
     }
     for (const box of boxes) {
       box.checked = enabled.some((site) => site === box.value);
@@ -3036,6 +3057,15 @@ function activityRow(
       ) {
         feedback.textContent =
           "Enable the carrier in settings after verification.";
+        retry.disabled = false;
+        return;
+      }
+      if (
+        retryCarrier &&
+        (await evidencePaused(grantId, browserCarrierOrigins[retryCarrier]))
+      ) {
+        feedback.textContent =
+          "Resume tracking at the top of Capture before retrying.";
         retry.disabled = false;
         return;
       }
@@ -6010,10 +6040,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
         (key) =>
           ["connection", "config", "paused", "activity"].includes(key) ||
           key.startsWith("orderHistoryProfiles:") ||
+          key.startsWith("parcelReview:") ||
           key.startsWith("evidencePause:"),
       )) ||
     (area === "session" &&
-      (Object.hasOwn(changes, "activeRun") ||
+      (Object.hasOwn(changes, "evidenceHandoff") ||
+        Object.hasOwn(changes, "activeRun") ||
         Object.hasOwn(changes, "activeRuns") ||
         Object.hasOwn(changes, "selectedRunShortcode")))
   ) {

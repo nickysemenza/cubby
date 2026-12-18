@@ -2474,9 +2474,7 @@ async function executeEvidenceClaim(
             ? (ack.verifiedStatus?.replaceAll("_", " ") ??
               "Couldn’t verify the current parcel status")
             : paused
-              ? "Tracking paused. " +
-                (explanation ?? "Check site access") +
-                ". Resume after verification."
+              ? "Tracking paused. Complete sign-in or verification on the carrier’s tracking page in Chrome, then resume tracking in Capture."
               : result.kind === "refused"
                 ? "Check stopped: " + (explanation ?? result.reason)
                 : result.orderFound
