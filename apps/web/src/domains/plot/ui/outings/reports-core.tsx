@@ -299,7 +299,7 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
     return (
       <Panel tone="default" flush className="p-6 text-center">
         <p className="text-sm text-muted-foreground">
-          No festival outings recorded yet.
+          {report.attendanceSummary.note}
         </p>
       </Panel>
     );

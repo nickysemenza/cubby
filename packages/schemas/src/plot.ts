@@ -1123,7 +1123,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "ai.standard_cost",
@@ -1142,7 +1142,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider", "aiTransport"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
   {
     id: "ai.calls_count",
@@ -1161,7 +1161,7 @@ export const PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     supportedGroupBys: ["aiFeature", "aiModel", "aiProvider"],
     supportedFilters: NO_FILTERS,
     requiresHealthAccess: false,
-    supportsCompare: false,
+    supportsCompare: true,
   },
 ];
 

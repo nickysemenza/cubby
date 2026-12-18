@@ -590,9 +590,6 @@ export function computePlotOutings(
   const outingById = new Map<OutingId, RawOuting>(
     dataset.outings.map((o) => [o.id, o]),
   );
-  const outingByShortcode = new Map<OutingShortcode, RawOuting>(
-    dataset.outings.map((o) => [o.shortcode, o]),
-  );
   const outingRef = (o: RawOuting): OutingSummaryRef => ({
     id: o.shortcode,
     name: o.name,
@@ -946,7 +943,6 @@ export function computePlotOutings(
           dataset,
           input,
           memberScopeLabel,
-          outingByShortcode,
           outingRef,
           setsByOuting,
           billedArtistIdsBySet,
@@ -1355,7 +1351,6 @@ function computeFestivalRecap(args: {
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   memberScopeLabel: string;
-  outingByShortcode: Map<OutingShortcode, RawOuting>;
   outingRef: (o: RawOuting) => OutingSummaryRef;
   setsByOuting: Map<OutingId, RawOutingSet[]>;
   billedArtistIdsBySet: Map<OutingSetId, ArtistId[]>;
@@ -1379,15 +1374,10 @@ function computeFestivalRecap(args: {
     outingOverlapsRange(o, args.input.dateFrom, args.input.dateTo),
   );
 
-  const selected =
-    (args.input.festivalId
-      ? args.outingByShortcode.get(args.input.festivalId)
-      : null) ??
-    windowFestivals[0] ??
-    allFestivals[0] ??
-    null;
-
-  const availableFestivals = allFestivals.map(args.outingRef);
+  const selected = args.input.festivalId
+    ? windowFestivals.find((o) => o.shortcode === args.input.festivalId)
+    : windowFestivals[0];
+  const availableFestivals = windowFestivals.map(args.outingRef);
 
   if (!selected) {
     return {
@@ -1404,7 +1394,7 @@ function computeFestivalRecap(args: {
         sharedSetsCount: 0,
         individualSetsCount: 0,
         unrecordedSetsCount: 0,
-        note: "No festival outings recorded yet.",
+        note: "No matching festival in this period. Change the dates or choose another festival.",
       },
       howCalculated: {
         formula:
@@ -1413,7 +1403,9 @@ function computeFestivalRecap(args: {
           "Outing (kind = festival), OutingSet, OutingAttendance, OutingSetAttendance",
         dateBasis:
           "OutingSet civil date in recorded sortOrder (no invented time slots).",
-        exclusions: ["No festival records available."],
+        exclusions: [
+          "Only festivals overlapping the selected dates are eligible.",
+        ],
       },
     };
   }

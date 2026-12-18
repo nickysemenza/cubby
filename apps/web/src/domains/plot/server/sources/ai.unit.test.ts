@@ -428,7 +428,7 @@ describe("AI plot source multi-dimensional pivot", () => {
       }),
     ];
 
-    // 1. Default catalog (supportsCompare: false) must not query or populate compare.
+    // 1. Disabled descriptor (supportsCompare: false) must not query or populate compare.
     const cacheDisabled = new Map<string, Promise<unknown>>([
       [
         JSON.stringify(["ai", currentRange.dateFrom, currentRange.dateTo]),
@@ -443,6 +443,7 @@ describe("AI plot source multi-dimensional pivot", () => {
         dimensions: ["aiFeature", "aiModel"],
         compare: "previous_period",
         compareRange: priorRange,
+        supportsCompare: false,
         queryCache: cacheDisabled,
       }),
     );
@@ -472,7 +473,6 @@ describe("AI plot source multi-dimensional pivot", () => {
         topN: 5,
         compare: "previous_period",
         compareRange: priorRange,
-        supportsCompare: true,
         queryCache: cacheEnabled,
       }),
     );

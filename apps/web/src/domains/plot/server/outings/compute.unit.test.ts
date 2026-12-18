@@ -635,6 +635,30 @@ describe("computePlotOutings", () => {
     expect(household.member).toBeNull();
   });
 
+  it("never substitutes a festival for a missing, non-festival or out-of-window choice", () => {
+    for (const [dateTo, festivalId] of [
+      ["2025-06-29", undefined],
+      ["2025-06-29", testShortcode("outing", "OUT-FEST")],
+      ["2025-12-31", testShortcode("outing", "OUT-CLUB")],
+      ["2025-12-31", testShortcode("outing", "OUT-MISSING")],
+    ] as const) {
+      const result = computePlotOutings(
+        buildSyntheticDataset(),
+        plotOutingsInputSchema.parse({
+          dateFrom: "2025-01-01",
+          dateTo,
+          festivalId,
+          report: "festival_recap",
+        }),
+      );
+      expect(result.festivalRecap).toMatchObject({
+        selectedFestival: null,
+        sets: [],
+        heatmap: [],
+      });
+    }
+  });
+
   it("never infers set attendance from a festival visit and counts set-only attendees", () => {
     const dataset = buildSyntheticDataset();
     // Remove all set attendances from the festival, leaving only OutingAttendance for Alex & Sam

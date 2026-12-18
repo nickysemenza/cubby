@@ -3,7 +3,7 @@ import type { PlotShipmentRowsInput } from "@cubby/schemas/plot";
 import { z } from "zod";
 
 import type { BreakdownDisplayMode } from "~/domains/plot/ui/plot-canvas";
-import { ALL_TIME_SEARCH_VALUE } from "~/domains/plot/ui/plot-format";
+import { ALL_TIME_SEARCH_VALUE } from "~/domains/plot/ui/plot-window";
 
 const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 

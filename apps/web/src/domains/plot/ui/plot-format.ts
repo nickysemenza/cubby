@@ -258,7 +258,7 @@ export function downloadPlotCsv(
 }
 
 /** URL search token for "All time" presets across analytics hubs. */
-export const ALL_TIME_SEARCH_VALUE = "all";
+export { ALL_TIME_SEARCH_VALUE } from "./plot-window";
 /** Lookback days for "All time" queries (~20 years; stays within 240 monthly buckets). */
 export const ALL_TIME_LOOKBACK_DAYS = 7270;
 

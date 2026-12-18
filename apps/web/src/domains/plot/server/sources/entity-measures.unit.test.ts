@@ -183,7 +183,9 @@ describe("entity-measures dimensions[] execution", () => {
     );
     expect(queries[0]?.values.slice(-2)).toEqual([0, 0]);
 
-    const rollup = result.series.find((s) => s.role === "rollup");
+    const rollup = result.series.find(
+      (s) => s.role === "rollup" && !s.path?.length,
+    );
     expect(rollup).toMatchObject({
       breakdownKey: ROLLUP_BUCKET,
       values: [2, 2],
@@ -195,6 +197,7 @@ describe("entity-measures dimensions[] execution", () => {
       (s) => s.path?.length === 1 && s.path[0]?.key === "VND-CAR1",
     );
     expect(carrierSubtotal).toMatchObject({
+      role: "rollup",
       values: [2, 1],
       total: 3,
       drill: {

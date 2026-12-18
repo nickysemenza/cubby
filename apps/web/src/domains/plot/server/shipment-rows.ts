@@ -283,14 +283,17 @@ export async function queryShipmentTimingFacts(
         WHERE si."shipmentId" = ${shipment.id}
           AND p2.date IS NOT NULL
       )`,
-      itemMerchantCount: includeDetails
+      merchantCount: includeDetails
         ? sql<number>`(
-        SELECT count(DISTINCT p2."vendorId")::int
+        SELECT count(DISTINCT merchants.id)::int FROM (
+        SELECT ${purchase.vendorId} AS id
+        UNION ALL
+        SELECT p2."vendorId"
         FROM "ShipmentItem" si
         JOIN "Expense" ex ON ex.id = si."expenseId" AND ${notDeleted("ex")}
         JOIN "Purchase" p2 ON p2.id = ex."purchaseId" AND ${notDeleted("p2")}
         WHERE si."shipmentId" = ${shipment.id}
-          AND p2."vendorId" IS NOT NULL
+        ) merchants
       )`
         : sql<number>`0`,
     })
@@ -380,10 +383,7 @@ export async function queryShipmentTimingFacts(
   }
 
   return rows.map((r) => {
-    const merchantCount = Math.max(
-      Number(r.itemMerchantCount ?? 0),
-      r.merchantCode ? 1 : 0,
-    );
+    const merchantCount = Number(r.merchantCount) || (r.merchantCode ? 1 : 0);
     return evaluateShipmentTiming({
       id: r.id,
       shortcode: r.shortcode,
