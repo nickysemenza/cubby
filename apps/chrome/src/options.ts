@@ -2813,6 +2813,7 @@ function renderDebugBody() {
   copyBtn.disabled = false;
   const dedupedImages = dedupeDebugImages(snap.images);
   const counts = snap.navigationDiagnostics;
+  const refs = counts?.orderReferences;
   const excluded: [number, string][] = counts
     ? [
         [counts.hidden, "hidden or private"],
@@ -2845,6 +2846,15 @@ function renderDebugBody() {
                 .filter(([count]) => count > 0)
                 .map(([count, label]) => `${count} ${label}`),
             ].join(" · "),
+          ] as [string, string],
+        ]
+      : []),
+    ...(refs
+      ? [
+          ["Order numbers in text", String(refs.printed)] as [string, string],
+          [
+            "Links containing those numbers",
+            `${refs.selected} selected · ${refs.otherOrigin} other origin · ${refs.changedQuery} query would change · ${refs.excluded} otherwise excluded`,
           ] as [string, string],
         ]
       : []),

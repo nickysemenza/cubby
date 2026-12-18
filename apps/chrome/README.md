@@ -236,6 +236,10 @@ does not reset the three attempts per page or extend the approval.
   They require no DevTools connection. The `navigationDiagnostics` counts
   show where links dropped out, without saving rejected URLs. Compare
   `selected` with `navigationLinkCount` for further filtering before Pi.
+  When the text labels order numbers, `orderReferences` counts distinct
+  printed numbers and visible links containing one as a whole path segment
+  or query value. Multiple links may refer to one order. These counts
+  cannot authorize a visit or associate a purchase.
   A zero count does not prove that an order is absent. On order pages,
   `accountProof` distinguishes a missing marker, an invalid or conflicting
   marker, a change during inspection, and recognized profile sources.

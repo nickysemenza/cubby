@@ -676,3 +676,46 @@ test("local diagnostics explain excluded navigation without exposing destination
     selected: 1,
   });
 });
+
+test("local diagnostics count exact printed order references without restoring rejected links", async ({
+  page,
+}) => {
+  await page.route("https://fixture.test/**", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main>
+    <p>Order #SYN-1001</p><p>Order #SYN-1002</p>
+    <a href="/orders/SYN-1001">View details</a>
+    <a href="https://detail.fixture.test/detail?id=SYN-1002">Other host</a>
+    <a href="/detail?private=SYN-1002">Private query</a>
+    <a href="/orders/SYN-1002" onclick="return false">Scripted</a>
+    <a href="https://other.test/orders/SYN-1002-3">Different order</a>
+    <a href="https://other.test/orders/SYN-1002" hidden>Hidden</a>
+    </main>`,
+    }),
+  );
+  await page.goto("https://fixture.test/history");
+  const limits = {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  };
+  const ordinary = await page.evaluate(compactPageBundle, limits);
+  const debug = await page.evaluate(compactPageBundle, {
+    ...limits,
+    diagnostics: true,
+  });
+  expect(debug.links).toEqual(ordinary.links);
+  expect(ordinary).not.toHaveProperty("navigationDiagnostics");
+  expect(debug.navigationDiagnostics?.orderReferences).toEqual({
+    printed: 2,
+    selected: 1,
+    otherOrigin: 1,
+    changedQuery: 1,
+    excluded: 1,
+  });
+  expect(JSON.stringify(debug.navigationDiagnostics)).not.toMatch(
+    /SYN|fixture|private/u,
+  );
+});
