@@ -43,6 +43,8 @@ it("locks on a real purchase and never substitutes a different date on a sparse 
       name: /Receipt prices per stock unit/,
     });
     if (!chart) throw new Error("Missing first product chart");
+    await waitFor(() => expect(chart.querySelector("svg path")).toBeTruthy());
+    expect(chart.querySelector("canvas")).toBeNull();
     chart.focus();
     await userEvent.keyboard("{Home}{Enter}");
     await waitFor(() =>
@@ -78,6 +80,8 @@ it("restores after a finger scrub and drops a lock outside the filtered axis", a
   }));
   const view = render(<PeriodBars label="Orders" points={points} />);
   const chart = screen.getByRole("button", { name: "Orders, July" });
+  await waitFor(() => expect(chart.querySelector("svg path")).toBeTruthy());
+  expect(chart.querySelector("canvas")).toBeNull();
   const { left, right } = chart.getBoundingClientRect();
   const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
   fireEvent.pointerDown(chart, { ...touch, clientX: right });

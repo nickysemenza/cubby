@@ -644,11 +644,7 @@ export function orchardAxisPointer(tokens: ChartTokens) {
 export function silentAxisTooltip(tokens: ChartTokens) {
   return {
     trigger: "axis" as const,
-    formatter: () => "",
-    borderWidth: 0,
-    padding: 0,
-    backgroundColor: "transparent",
-    extraCssText: "display:none",
+    showContent: false,
     axisPointer: orchardAxisPointer(tokens),
   };
 }

@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+
+import { silentAxisTooltip, useChartTokens } from "~/lib/chart-theme";
 
 import { EChart, type EChartProps } from "./echarts";
 import { useSeriesCursor } from "./series-cursor";
@@ -17,6 +19,11 @@ export function PeriodChart({
   source?: (period: string, series?: string) => ReactNode;
   initial?: string;
 }) {
+  const tokens = useChartTokens();
+  const periodOption = useMemo(
+    () => ({ ...option, tooltip: silentAxisTooltip(tokens) }),
+    [option, tokens],
+  );
   const selection = useSeriesCursor((period) => periods.includes(period));
   const [mark, setMark] = useState<{ period: string; series?: string }>();
   const selected = selection.cursor
@@ -40,7 +47,9 @@ export function PeriodChart({
         onPointerCancel={selection.leave}
       >
         <EChart
-          option={option}
+          option={periodOption}
+          activeBucketIndex={selected < 0 ? null : selected}
+          onBucketLeave={selection.leave}
           ariaLabel={ariaLabel}
           interactive
           onBucketFocus={(i) => {
@@ -73,6 +82,10 @@ export function PeriodChart({
             }
           }}
           onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              toggle(period);
+            }
             if (event.key === "Escape" && selection.cursor) {
               event.stopPropagation();
               selection.clear();

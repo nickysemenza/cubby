@@ -85,8 +85,8 @@ describe("Orchard precision helpers", () => {
     });
     const tooltip = silentAxisTooltip(tokens);
     expect(tooltip.trigger).toBe("axis");
-    expect(tooltip.formatter()).toBe("");
-    expect(tooltip.extraCssText).toBe("display:none");
+    expect(tooltip.showContent).toBe(false);
+    expect(tooltip.axisPointer).toEqual(orchardAxisPointer(tokens));
   });
 
   it("formats the latest value in an end label pill", () => {
