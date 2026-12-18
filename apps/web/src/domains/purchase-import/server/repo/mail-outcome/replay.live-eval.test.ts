@@ -1321,9 +1321,13 @@ describe("isolated Mail coordinator replay", () => {
                     )
                     .slice(-DIAGNOSTIC_LOGS)
                     .map((log) => log.message.slice(0, DIAGNOSTIC_CHARS));
-                  const peer = await harness
+                  // Consume the response before another workerd request.
+                  // A missing usage summary must not erase the tool trace.
+                  const peerUsage = await harness
                     .getWorker("cubby-test-model")
-                    .fetch("https://model.test/usage");
+                    .fetch("https://model.test/usage")
+                    .then((response) => response.text())
+                    .catch(() => null);
                   const { toolParts, conversation } = await transcriptTools(
                     harness,
                     runId,
@@ -1514,7 +1518,9 @@ describe("isolated Mail coordinator replay", () => {
                         ]
                       : []),
                     `request context: ${JSON.stringify(conversation.messages.flatMap((message) => message.metadata?.contextBreakdown?.calls ?? []))}`,
-                    `peer usage: ${await peer.text()}`,
+                    peerUsage === null
+                      ? "peer usage unavailable"
+                      : `peer usage: ${peerUsage}`,
                     `code usage: ${JSON.stringify({ calls: calls.length, errors: calls.filter((part) => part.state === "output-error").length, failures: calls.filter((part) => part.state === "output-error").map((part) => part.errorText?.slice(0, DIAGNOSTIC_CHARS)) })}`,
                   ];
                 };

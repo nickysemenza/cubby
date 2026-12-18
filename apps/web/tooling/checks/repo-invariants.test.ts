@@ -9,17 +9,15 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { alg, Graph } from "@dagrejs/graphlib";
 import { parseSync } from "oxc-parser";
 import { test } from "vite-plus/test";
 import { isServerModule } from "../web-paths.ts";
 import { CONTRACT_SNAPSHOT } from "../../generator/artifacts.ts";
-import { SKILLS_ROOT } from "../../generator/playbook-skills.ts";
 
 const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -430,60 +428,4 @@ test("documentation and skills stay within word budgets and avoid dated or dupli
     }
   }
   assert.deepEqual(errors, [], errors.join("\n"));
-});
-
-test("Pi workflow prompts stay within character budgets", async () => {
-  const rootUrl = pathToFileURL(`${repoRoot}/`);
-  const workflowUrl = new URL(
-    "apps/web/src/domains/purchase-agent/server/service/import-run-workflows.ts",
-    rootUrl,
-  );
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      const match = /^cubby\/agent-skills\/(.+\.md)\?raw$/u.exec(specifier);
-      return match
-        ? {
-            url: new URL(`${SKILLS_ROOT}/${match[1]}`, rootUrl).href,
-            shortCircuit: true,
-          }
-        : next(specifier, context);
-    },
-    load(url, context, next) {
-      return url.startsWith(new URL(`${SKILLS_ROOT}/`, rootUrl).href) &&
-        url.endsWith(".md")
-        ? {
-            format: "module",
-            source: `export default ${JSON.stringify(readFileSync(new URL(url), "utf8"))};`,
-            shortCircuit: true,
-          }
-        : next(url, context);
-    },
-  });
-  try {
-    const { workflowForRun } = (await import(workflowUrl.href)) as {
-      workflowForRun: (
-        purpose: "mail_import" | "photo_inventory",
-        runId: string,
-        options: { escalation: boolean },
-      ) => { instructions: string };
-    };
-    const budgets = {
-      mail_import: 65_000,
-      photo_inventory: 3_600,
-    } as const;
-    const errors: string[] = [];
-    for (const purpose of ["mail_import", "photo_inventory"] as const) {
-      const budget = budgets[purpose];
-      const prompt = workflowForRun(purpose, "RUN-XXXXXXXX", {
-        escalation: true,
-      }).instructions;
-      if (prompt.length > budget)
-        errors.push(
-          `Pi ${purpose}: ${prompt.length} characters, budget ${budget}`,
-        );
-    }
-    assert.deepEqual(errors, [], errors.join("\n"));
-  } finally {
-    hooks.deregister();
-  }
 });

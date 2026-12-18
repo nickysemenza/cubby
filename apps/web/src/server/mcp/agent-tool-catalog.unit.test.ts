@@ -79,9 +79,15 @@ describe("agent tool catalog", () => {
     expect(
       shipmentEvidence.parse(JSON.parse(packet ?? "null")).observations,
     ).toHaveLength(1);
+    expect(mail).not.toContain("escalate_import_work");
     expect(
-      workflowForRun("photo_inventory", "RUN-TEST").instructions,
-    ).not.toContain("commit_group");
+      workflowForRun("mail_import", "RUN-TEST", { escalation: true })
+        .instructions,
+    ).toContain("escalate_import_work");
+    const photo = workflowForRun("photo_inventory", "RUN-TEST").instructions;
+    expect(photo).toContain("run.propose_groups");
+    expect(photo).toContain("RUN-TEST");
+    expect(photo).not.toContain("commit_group");
   });
 
   it("publishes only private context and catalog matches to a repair Run and its scripts", () => {

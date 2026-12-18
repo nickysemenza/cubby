@@ -4,6 +4,8 @@
 
 This is the living acceptance record for [Pi household outcomes](../plans/pi-household-outcomes.md). Update the affected rows in the change that alters behavior. Recheck after deployment and whenever the model, prompt, tool contract, grant, client, fixture or funding route changes. Keep old measurements in the history. Mark affected proof stale until repeated. Add a regression case when a new failure changes the definition of success.
 
+Measure the full model request, including tools and evidence. Judge instruction changes by verified outcomes, calls, input tokens, latency and cost. A character count alone cannot predict whether an example saves a model turn.
+
 ## What would earn a win?
 
 Compare each alternative separately on the same eligible cases. Keep absolute product goals even if every alternative is slow. These targets are proposed until calibrated against the first matched panel.
@@ -260,3 +262,11 @@ Each trial matched both semantic outcomes. Only the parcel case matched exact wo
 A separate ambiguity run took 22.61 seconds. Before resolving the first Email, Luna read the other two. Before resolving the third, it read the first two. Synthetic replay now records fixture positions, offsets and attachment flags so we can distinguish sibling reads from page turns without retaining message IDs.
 
 In a follow-up experiment, we exposed the checksum of each readable sibling and instructed Luna to reuse complete, matching reads. It still read both siblings before every resolution. Both semantic outcomes passed with zero rejected calls. Settlement took 24.78 and 25.86 seconds. We dropped the extra metadata. Test providing a shared batch of evidence once, measuring how often Pi needs another read while still verifying each original independently.
+
+### Mail handoffs · J1 and J2
+
+Pi resets context between Emails. A checksum alone cannot restore text lost in the reset. For a claim without an indexed order, include up to two complete, attachment-free sibling reads from the same frozen roster, each at most 4 KiB. The current Email still needs independent proof.
+
+In two synthetic Luna trials the ambiguity case needed three resolutions and zero additional reads. Earlier it needed three resolutions and six reads. First input grew from 23,003 to 23,397 tokens. Settlement took 16.57 and 17.58 seconds compared with 24.23 seconds earlier. The unresolved category matched for every original. Reason wording varied.
+
+The parcel trial took 39.76 seconds with prefetch enabled. With indexed orders excluded it took 38.30 seconds, then 17.32 seconds on repeat. All three matched exactly. The middle trial lost tool diagnostics. The repeat captured four calls without errors. Host load varied. These measurements support fewer model calls on ambiguous batches, with no demonstrated parcel speedup.

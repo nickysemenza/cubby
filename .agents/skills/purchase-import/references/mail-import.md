@@ -46,7 +46,10 @@ recovery when Code Mode is unavailable.
    `purchase_import_read` `mail_read` only for an attachment's original (`attachmentId`,
    when the order details live in a PDF or image), a later page, or a relevant
    `known.siblings[].mailRead` reference. Before reporting a missing receipt,
-   read likely confirmations once, even when the notice has no order number.
+   check likely confirmations once, even when the notice has no order number.
+   A sibling's `evidence` is its complete, attachment-free read. Use it directly
+   without another mail_read. It is context only. Never use a sibling's
+   checksum or body as proof for the current Email.
    Sender, thread and timing are leads only. Compare the actual contents and
    verify each original independently. A contextual read grants no right to
    import or resolve that sibling. Note the
