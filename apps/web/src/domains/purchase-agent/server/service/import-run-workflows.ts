@@ -98,7 +98,10 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
      For not_expected, skip missing order IDs and links. A null policy leaves
      online history unknown. Use saved links when relevant. A vendor homepage
      alone does not establish an order history.
-   - Only when a needed online source is established but lacks a URL, call \`ask_member\` with \`kind: "missing_url"\`.
+   - For a dated account selection, use saved pages and verified links within
+     the window. Reread visited pages by reference. Report a missing source
+     instead of asking for a new starting URL. For other selections, only
+     when a needed online source is established but lacks a URL, call \`ask_member\` with \`kind: "missing_url"\`.
    - Keep observations focused (budget: ${BROWSER_COMMAND_MAX_OBSERVATIONS} max; 1–5 is usually plenty).
 4. Before proposing ANY staged cover image (\`attach_product_cover\` or
    \`createProduct.stagedMediaKey\`), call \`verify_staged_image\` (Clef vision)

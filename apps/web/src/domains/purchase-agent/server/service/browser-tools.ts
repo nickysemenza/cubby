@@ -1493,6 +1493,26 @@ export function browserRepairExtension(input: {
             });
           }
 
+          // A new start cannot establish its own date. Do not park a task
+          // for a URL the member cannot authorize through this selection.
+          const selection =
+            parsed.kind === "missing_url"
+              ? await loadContext(api, context, parsed.sourcePage)
+              : undefined;
+          if (
+            selection?.targetKind === "vendor_account" &&
+            (selection.reconciliation?.from || selection.reconciliation?.to)
+          ) {
+            return jsonResult(
+              {
+                ok: false,
+                error:
+                  "Use saved pages, follow verified links or reread a visited page for this date range. Report any remaining gap.",
+              },
+              { isError: true },
+            );
+          }
+
           let verifiedOpenUrl = "";
           if (parsed.openUrl) {
             const candidate = normalizeHttpsUrl(parsed.openUrl);
@@ -1512,7 +1532,7 @@ export function browserRepairExtension(input: {
                 api.conversationId,
                 context,
               ),
-              loadContext(api, context, parsed.sourcePage),
+              selection ?? loadContext(api, context, parsed.sourcePage),
             ]);
             const allowedUrls = new Set<string>();
             const addUrl = (raw: string | null | undefined) => {

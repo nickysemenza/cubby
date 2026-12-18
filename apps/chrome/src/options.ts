@@ -763,6 +763,9 @@ async function pollActiveRunOnce() {
 
 function resetMemberCachesOnConnectionChange(currentConnKey: string | null) {
   lastSearchConnectionKey = currentConnKey;
+  interventionDraft = { id: "", url: "", note: "" };
+  lastRenderedRunSig = "";
+  runActionMessage = null;
   clearSearch();
   ++projectSaveSearchSeq;
   ++projectSaveSubmitSeq;
@@ -1736,24 +1739,26 @@ function buildRunInterventionBox(
   runShortcode: string,
   iv: RunIntervention,
 ): HTMLElement {
+  const grantId = activeSearchGrantId;
+  const draft = interventionDraft;
   const ivBox = element("div", { className: "run-intervention-box" });
   const ivInputs = element("div", { className: "run-intervention-inputs" });
   if (iv.kind === "missing_url") {
     const urlInput = element("input");
     urlInput.type = "text";
     urlInput.placeholder = "Paste order URL (optional)";
-    urlInput.value = interventionDraft.url;
+    urlInput.value = draft.url;
     urlInput.addEventListener("input", () => {
-      interventionDraft.url = urlInput.value;
+      draft.url = urlInput.value;
     });
     ivInputs.append(urlInput);
   }
   const noteInput = element("input");
   noteInput.type = "text";
   noteInput.placeholder = "Note for Pi (optional)";
-  noteInput.value = interventionDraft.note;
+  noteInput.value = draft.note;
   noteInput.addEventListener("input", () => {
-    interventionDraft.note = noteInput.value;
+    draft.note = noteInput.value;
   });
   ivInputs.append(noteInput);
   ivBox.append(ivInputs);
@@ -1772,12 +1777,20 @@ function buildRunInterventionBox(
     ivBtns.append(openSiteBtn);
   }
   const sendIv = (action: "continue" | "cancel") => {
-    if (!iv.interventionId || !iv.taskId || runActionBusy) return;
+    if (
+      !iv.interventionId ||
+      !iv.taskId ||
+      runActionBusy ||
+      !grantId ||
+      grantId !== activeSearchGrantId ||
+      draft !== interventionDraft
+    )
+      return;
     const submittedUrl =
       action === "continue" && iv.kind === "missing_url"
-        ? interventionDraft.url.trim()
+        ? draft.url.trim()
         : "";
-    const submittedNote = interventionDraft.note.trim();
+    const submittedNote = draft.note.trim();
     if (submittedUrl && !isHttpsUrl(submittedUrl)) {
       runActionMessage = {
         runShortcode,
@@ -1800,7 +1813,7 @@ function buildRunInterventionBox(
     >({
       type: "run-intervention",
       runShortcode,
-      ...(activeSearchGrantId ? { expectedGrantId: activeSearchGrantId } : {}),
+      expectedGrantId: grantId,
       intervention: {
         interventionId: iv.interventionId,
         taskId: iv.taskId,
@@ -1812,6 +1825,10 @@ function buildRunInterventionBox(
       .catch(() => null)
       .then((res) => {
         runActionBusy = false;
+        if (draft !== interventionDraft || grantId !== activeSearchGrantId) {
+          void render();
+          return;
+        }
         const accepted =
           res?.ok && res.result.accepted && res.result.action === action;
         runActionMessage = accepted
@@ -2406,6 +2423,7 @@ function renderActiveRun(state: ExtensionState, session: SessionState) {
   }));
 
   const sig = JSON.stringify({
+    grantId: activeSearchGrantId,
     code: run.runShortcode,
     runsSummary,
     status,

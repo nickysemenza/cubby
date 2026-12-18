@@ -957,6 +957,35 @@ it("keeps the current Run and generation when inspecting the next evidence page"
   ]);
 });
 
+it("avoids a missing URL wait when either account date bounds new starts", async () => {
+  const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
+  const api = fromPartial<ToolExecutionApi>({ memo });
+  const ask = (bounds: { from?: string; to?: string }) => {
+    const tool = browserRepairExtension({
+      services: () => {
+        throw Error("No browser needed");
+      },
+      generationFor: async () => "synthetic-generation",
+      loadContext: async () =>
+        fromPartial({
+          targetKind: "vendor_account",
+          reconciliation: { mode: "fill_gaps", ...bounds },
+        }),
+    }).tools?.find((t) => t.name === "ask_member");
+    if (!tool) throw Error("Missing member tool");
+    return tool.execute(
+      { kind: "missing_url", prompt: "Supply the order page" },
+      api,
+      BACKGROUND_CONTEXT,
+    );
+  };
+  for (const bounds of [{ from: "2026-01-01" }, { to: "2026-02-01" }]) {
+    expect(await ask(bounds)).toMatchObject({ isError: true });
+  }
+  expect(memo).not.toHaveBeenCalled();
+  await expect(ask({})).rejects.toThrow("Reached handoff");
+});
+
 it("rechecks a later saved listing before offering a member handoff", async () => {
   const sourcePage = {
     evidenceCursor: { revision: "a".repeat(64), offset: 13 },

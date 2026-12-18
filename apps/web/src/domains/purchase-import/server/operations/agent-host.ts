@@ -48,6 +48,7 @@ import {
   CoordinatorTurnBoundary,
   TurnBoundaryReached,
 } from "./coordinator-turn-boundary";
+import { repairSignalKey } from "./repair-signal";
 
 type AgentServicesModule = typeof import("./agent-services");
 type HostRuntimeDeps = {
@@ -621,7 +622,7 @@ class PurchaseImportRunAgentHost
           }
         }
         await this.ctx.storage.put(
-          `${SIGNAL_PREFIX}${body.signalKind}:${body.key}`,
+          `${SIGNAL_PREFIX}${repairSignalKey(body.signalKind, body.key, body.taskId)}`,
           JSON.stringify(body),
         );
         const { wakeWaitingDispatch } = await this.loadAgentServices();
@@ -877,7 +878,11 @@ class PurchaseImportRunAgentHost
               this.runId(),
             );
             for (const sig of settled) {
-              const suffix = `${sig.signalKind}:${sig.key}`;
+              const suffix = repairSignalKey(
+                sig.signalKind,
+                sig.key,
+                sig.taskId,
+              );
               const alreadyDelivered = await this.ctx.storage.get<boolean>(
                 `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
               );

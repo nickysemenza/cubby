@@ -4358,7 +4358,7 @@ export async function respondBrowserIntervention(
       )
         throw createAppError(
           "RUN_CONTROL_REFUSED",
-          "This page is outside the current order selection.",
+          "Cubby can’t verify this page for the current order selection. Use a saved link or skip this wait.",
         );
       await tx
         .update(runTable)

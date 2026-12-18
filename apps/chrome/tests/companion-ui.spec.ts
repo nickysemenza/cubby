@@ -335,6 +335,25 @@ test("panel never sends a rejected member URL when skipping a wait", async () =>
     };
     const box = panel.locator(".run-intervention-box");
     const input = box.getByPlaceholder("Paste order URL (optional)");
+    await input.fill(ORDER_URL);
+    const note = box.getByPlaceholder("Note for Pi (optional)");
+    await note.fill("Original browser");
+    const switchGrant = async (id?: string) =>
+      harness.worker.evaluate(async (next) => {
+        const cached = (await chrome.storage.local.get("config")).config as {
+          config: { grant: { id: string } };
+        };
+        const grant = cached.config.grant;
+        const prior = grant.id;
+        grant.id = next ?? crypto.randomUUID();
+        await chrome.storage.local.set({ config: cached });
+        return prior;
+      }, id);
+    const original = await switchGrant();
+    await expect(input).toBeHidden();
+    await switchGrant(original);
+    await expect(input).toHaveValue("");
+    await expect(note).toHaveValue("");
     await input.fill("http://shop.example.com");
     await box.getByRole("button", { name: "Continue" }).click();
     await expect(

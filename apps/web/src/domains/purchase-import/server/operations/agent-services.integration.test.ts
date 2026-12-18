@@ -134,6 +134,7 @@ import {
   fenceDispatchOnDb,
   runServicesFor,
 } from "./agent-services";
+import { repairSignalKey } from "./repair-signal";
 import { reconcileSettledRun } from "./run-review";
 
 // Integration files share a worker's module graph, and the pricing client
@@ -787,7 +788,7 @@ describe("non-agent host service authority", () => {
       enqueueBrowserCommand(ctx.db, owned.id, {
         commandId: crypto.randomUUID(),
         generation,
-        piTaskId: crypto.randomUUID(),
+        piTaskId: "10",
         kind,
         url: page,
       });
@@ -969,7 +970,7 @@ describe("non-agent host service authority", () => {
     const joining = {
       commandId: crypto.randomUUID(),
       generation,
-      piTaskId: crypto.randomUUID(),
+      piTaskId: "11",
       kind: "read" as const,
       url,
     };
@@ -1035,14 +1036,15 @@ describe("non-agent host service authority", () => {
       status: "already_completed",
       commandId: joined.commandId,
     });
-    expect(
-      await listSettledPurchaseRepairSignals(ctx.db, owned.id),
-    ).toContainEqual(
-      expect.objectContaining({
-        taskId: joining.piTaskId,
-        key: joined.commandId,
-      }),
+    const pending = new Map(
+      (await listSettledPurchaseRepairSignals(ctx.db, owned.id))
+        .filter((sig) => sig.key === joined.commandId)
+        .map((sig) => [
+          repairSignalKey(sig.signalKind, sig.key, sig.taskId),
+          sig.taskId,
+        ]),
     );
+    expect([...pending.values()].sort()).toEqual(["10", "11"]);
     expect(await read("reread")).toMatchObject({
       status: "queued",
       commandId: expect.not.stringMatching(String(joined.commandId)),

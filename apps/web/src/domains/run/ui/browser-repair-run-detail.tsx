@@ -702,7 +702,10 @@ function RunHeaderSummary({
   );
 }
 
+type InterventionDraft = { url: string; note: string };
 function InterventionBanner({
+  draft,
+  onDraftChange,
   intervention,
   runId,
   chromeConnected,
@@ -711,6 +714,8 @@ function InterventionBanner({
   onOpenInChrome,
   onRefresh,
 }: {
+  draft: InterventionDraft;
+  onDraftChange: (draft: InterventionDraft | null) => void;
   intervention: NonNullable<BrowserLiveState["pendingIntervention"]>;
   runId: RunDetail["publicId"];
   chromeConnected: boolean;
@@ -719,8 +724,7 @@ function InterventionBanner({
   onOpenInChrome: (url: string) => void;
   onRefresh?: () => void;
 }) {
-  const [interventionUrl, setInterventionUrl] = useState("");
-  const [interventionNote, setInterventionNote] = useState("");
+  const { url: interventionUrl, note: interventionNote } = draft;
   const handleIntervention = async (action: "continue" | "cancel") => {
     setSubmitting(true);
     try {
@@ -755,8 +759,7 @@ function InterventionBanner({
         toast.error(err?.error ?? "Could not submit response.");
         return;
       }
-      setInterventionUrl("");
-      setInterventionNote("");
+      onDraftChange(null);
       toast.success(
         action === "continue"
           ? "Resuming investigation…"
@@ -789,7 +792,7 @@ function InterventionBanner({
               type="url"
               placeholder="https://store.example.com/orders/..."
               value={interventionUrl}
-              onChange={(e) => setInterventionUrl(e.target.value)}
+              onChange={(e) => onDraftChange({ ...draft, url: e.target.value })}
               className="h-8 max-w-sm text-xs"
             />
           ) : null}
@@ -797,7 +800,7 @@ function InterventionBanner({
             type="text"
             placeholder="Optional note…"
             value={interventionNote}
-            onChange={(e) => setInterventionNote(e.target.value)}
+            onChange={(e) => onDraftChange({ ...draft, note: e.target.value })}
             className="h-8 max-w-xs text-xs"
           />
         </Row>
@@ -1022,6 +1025,17 @@ export function BrowserRepairRunView({
 
   const proposal = browserState?.latestProposal ?? null;
   const intervention = browserState?.pendingIntervention ?? null;
+  // A transient status read can omit a pending question. Keep one draft
+  // in the Run view and only restore it for the same task and question.
+  const [reply, setReply] = useState<{
+    key: string;
+    draft: InterventionDraft;
+  } | null>(null);
+  const replyKey = JSON.stringify([
+    run.publicId,
+    intervention?.taskId,
+    intervention?.interventionId,
+  ]);
   const stage = browserState?.stage;
 
   const pendingReviewActionIds =
@@ -1238,11 +1252,16 @@ export function BrowserRepairRunView({
 
         {intervention ? (
           <InterventionBanner
-            key={JSON.stringify([
-              run.publicId,
-              intervention.taskId,
-              intervention.interventionId,
-            ])}
+            key={replyKey}
+            draft={
+              reply?.key === replyKey ? reply.draft : { url: "", note: "" }
+            }
+            onDraftChange={(draft) => {
+              if (draft) setReply({ key: replyKey, draft });
+              // Only clear the submitted revision. The next question can
+              // arrive before the previous response reaches the browser.
+              else setReply((current) => (current === reply ? null : current));
+            }}
             intervention={intervention}
             runId={run.publicId}
             chromeConnected={Boolean(chromeStatus?.connected)}

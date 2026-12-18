@@ -108,7 +108,7 @@ it("shows the source and whole parcel before member approval", () => {
 
 it("keeps the draft on refusal, skips without the URL and resets for a new request", async () => {
   const client = new QueryClient();
-  const view = (interventionId: string) => (
+  const view = (interventionId: string | null) => (
     <QueryClientProvider client={client}>
       <BrowserRepairRunView
         run={fromPartial({
@@ -117,12 +117,14 @@ it("keeps the draft on refusal, skips without the URL and resets for a new reque
         })}
         browserState={fromPartial({
           visitedPages: [],
-          pendingIntervention: {
-            kind: "missing_url",
-            interventionId,
-            taskId: "1",
-            prompt: "Which page?",
-          },
+          pendingIntervention: interventionId
+            ? {
+                kind: "missing_url",
+                interventionId,
+                taskId: "1",
+                prompt: "Which page?",
+              }
+            : null,
         })}
       />
     </QueryClientProvider>
@@ -141,6 +143,11 @@ it("keeps the draft on refusal, skips without the URL and resets for a new reque
       target: { value: "https://shop.example.com/items" },
     });
     fireEvent.change(note(), { target: { value: "First page" } });
+    rerender(view(null));
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    rerender(view("first"));
+    expect(url()).toHaveValue("https://shop.example.com/items");
+    expect(note()).toHaveValue("First page");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
       expect(
@@ -166,9 +173,20 @@ it("keeps the draft on refusal, skips without the URL and resets for a new reque
         note: "First page",
       },
     });
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", () => response.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Skip wait" }));
     rerender(view("second"));
     expect(url()).toHaveValue("");
     expect(note()).toHaveValue("");
+    fireEvent.change(note(), { target: { value: "Second page" } });
+    response.resolve(Response.json({ accepted: true }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Continue" }),
+      ).not.toBeDisabled(),
+    );
+    expect(note()).toHaveValue("Second page");
   } finally {
     vi.unstubAllGlobals();
   }

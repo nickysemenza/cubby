@@ -669,3 +669,13 @@ Run refuses an arbitrary page even on an approved host.
 In the web view and a disposable Chrome profile, submitting a refused URL
 then choosing **Skip wait** sent the URL twice before the fix. Both clients
 now omit it from the second request. Live member handoff remains open.
+
+A synthetic account with either date bound reached a request for a new URL
+that could not authorize a read. Pi now reports the missing source or reuses
+a verified page. The web draft survives a missing poll response. Switching
+Chrome grants and switching back clears the previous draft.
+
+J8 · Two Pi tasks joined one browser visit. The old pending signal key
+retained only one recipient. The PostgreSQL regression checks that replay
+keeps both task addresses for that visit. Live delivery to both tasks
+after a coordinator restart remains unverified.
