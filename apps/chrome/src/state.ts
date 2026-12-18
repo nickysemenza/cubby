@@ -725,16 +725,14 @@ export async function parcelChecksPaused(grantId: string): Promise<boolean> {
   const key = parcelChecksPausedKey(grantId);
   return (await chrome.storage.local.get(key))[key] === true;
 }
-export function setParcelChecksPaused(
-  grantId: string,
-  paused: boolean,
-): Promise<boolean> {
+export function setParcelChecksPaused(grantId: string, paused: boolean) {
+  const key = parcelChecksPausedKey(grantId);
+  // Submit the stop immediately, even if the popup closes on the next tick.
+  // Resuming requires the same grant to still be active.
+  if (paused) return chrome.storage.local.set({ [key]: true });
   return writeInOrder(async () => {
-    if (!isActiveGrant(await readState(), null, grantId)) return false;
-    const key = parcelChecksPausedKey(grantId);
-    if (paused) await chrome.storage.local.set({ [key]: true });
-    else await chrome.storage.local.remove(key);
-    return true;
+    if (isActiveGrant(await readState(), null, grantId))
+      await chrome.storage.local.remove(key);
   });
 }
 export async function effectiveCarriers(

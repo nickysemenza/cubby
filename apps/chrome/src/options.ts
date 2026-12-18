@@ -1322,17 +1322,23 @@ async function renderEvidenceControls(
   const trackingControls = byId("tracking-controls");
   const trackingSiteList = byId("tracking-site-list");
   tracking.hidden = !currentGrantId;
-  trackingControls.replaceChildren();
-  trackingControls.hidden = true;
-  trackingSiteList.replaceChildren();
+  if (trackingSiteList.dataset.grant !== currentGrantId) {
+    trackingControls.replaceChildren();
+    trackingControls.hidden = true;
+    trackingSiteList.replaceChildren();
+    trackingSiteList.dataset.grant = currentGrantId ?? "";
+  }
   if (currentGrantId) {
     const [enabled, packagesPaused] = await Promise.all([
       enabledCarriers(currentGrantId),
       parcelChecksPaused(currentGrantId),
     ]);
     if (signal.aborted || version !== revision) return;
-    if (enabled.length) {
-      const selected = enabled.map(carrierLabel).join(", ");
+    trackingControls.replaceChildren();
+    trackingControls.hidden = !enabled.length && !packagesPaused;
+    if (!trackingControls.hidden) {
+      const selected =
+        enabled.map(carrierLabel).join(", ") || "No sites selected";
       trackingControls.append(
         element("span", {
           className: "muted",
@@ -1366,40 +1372,34 @@ async function renderEvidenceControls(
         { signal },
       );
       trackingControls.append(toggle);
-      trackingControls.hidden = false;
     }
-    const boxes: HTMLInputElement[] = [];
+    // Keep keyboard focus across storage updates. Listeners stay with the
+    // controls for this grant and disappear when its list is replaced.
     for (const site of carrierSites) {
-      const label = element("label");
-      const box = element("input");
-      box.type = "checkbox";
-      box.value = site;
+      let box = trackingSiteList.querySelector<HTMLInputElement>(
+        `input[value="${site}"]`,
+      );
+      if (!box) {
+        const label = element("label");
+        box = element("input");
+        box.type = "checkbox";
+        box.value = site;
+        box.addEventListener("change", () => {
+          const selected = Array.from(
+            trackingSiteList.querySelectorAll<HTMLInputElement>(
+              "input:checked",
+            ),
+            (input) => input.value,
+          );
+          if (trackingSiteList.dataset.grant === currentGrantId)
+            void chrome.storage.local.set({
+              ["parcelReview:" + currentGrantId]: selected,
+            });
+        });
+        label.append(box, " " + carrierLabel(site));
+        trackingSiteList.append(label);
+      }
       box.checked = enabled.includes(site);
-      boxes.push(box);
-      label.append(box, " " + carrierLabel(site));
-      trackingSiteList.append(label);
-    }
-    for (const box of boxes) {
-      signal.addEventListener(
-        "abort",
-        () => {
-          box.disabled = true;
-        },
-        { once: true },
-      );
-      box.addEventListener(
-        "change",
-        () => {
-          void chrome.storage.local
-            .set({
-              ["parcelReview:" + currentGrantId]: boxes
-                .filter((item) => item.checked)
-                .map((item) => item.value),
-            })
-            .then(() => render());
-        },
-        { signal },
-      );
     }
 
     for (const site of packagesPaused ? [] : enabled) {
@@ -3147,18 +3147,18 @@ function activityRow(
         retry.disabled = false;
         return;
       }
+      if (await parcelChecksPaused(grantId)) {
+        feedback.textContent =
+          "Resume package checks in Capture settings before retrying.";
+        retry.disabled = false;
+        return;
+      }
       if (
         retryCarrier &&
         (await evidencePaused(grantId, browserCarrierOrigins[retryCarrier]))
       ) {
         feedback.textContent =
           "Resume tracking at the top of Capture before retrying.";
-        retry.disabled = false;
-        return;
-      }
-      if (await parcelChecksPaused(grantId)) {
-        feedback.textContent =
-          "Resume package checks in Capture settings before retrying.";
         retry.disabled = false;
         return;
       }

@@ -1120,6 +1120,16 @@ test("Check now uses the saved carriers once inside the discovery interval", asy
     });
     await expect(resume).toBeVisible();
     await expect(toggle.getByRole("checkbox")).toHaveCount(0);
+    await toggle.locator("summary").click();
+    const selected = toggle.getByRole("checkbox", { name: "USPS" });
+    await selected.focus();
+    await selected.press("Space");
+    await expect(toggle).toContainText("No sites selected");
+    await expect(selected).toBeFocused();
+    await expect(resume).toBeVisible();
+    await selected.press("Space");
+    await expect(toggle).toContainText("Package checks paused (USPS)");
+    await expect(selected).toBeFocused();
     await page.getByRole("button", { name: "Check now", exact: true }).click();
     await expect(page.locator("#check-now-status")).not.toBeEmpty();
     expect(
@@ -1195,6 +1205,28 @@ for (const activity of [
       ).toBeVisible();
       await page.locator("#tracking-sites summary").click();
       await page.getByRole("checkbox", { name: "UPS", exact: true }).check();
+      if (activity.pausedCarrier) {
+        await page.evaluate(() =>
+          chrome.storage.local.set({
+            "parcelChecksPaused:00000000-0000-4000-8000-000000000001": true,
+            "evidencePause:00000000-0000-4000-8000-000000000001:https://www.ups.com": true,
+          }),
+        );
+        const resume = page.getByRole("button", {
+          name: "Resume package checks",
+        });
+        await expect(resume).toBeVisible();
+        await expect(page.locator("#tracking-pauses")).toBeHidden();
+        await button.click();
+        await expect(
+          page.getByText(
+            "Resume package checks in Capture settings before retrying.",
+          ),
+        ).toBeVisible();
+        await resume.click();
+        await page.getByRole("button", { name: "Resume ups.com" }).click();
+        await expect(page.locator("#tracking-pauses")).toBeHidden();
+      }
       await button.click();
       await expect
         .poll(() =>
