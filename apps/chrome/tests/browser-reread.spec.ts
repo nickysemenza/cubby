@@ -1,7 +1,7 @@
 import { connect, fireAlarm, launch } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
 import { expect, test } from "@playwright/test";
-import { compactPageBundle } from "../src/compact-bundle.ts";
+import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
 
 test("a Run can revisit a visible section beyond the text limit without widening private access", async ({
   page,
@@ -783,4 +783,61 @@ test("a commanded read pairs sibling order details while refusing untrusted and 
   } finally {
     await harness.cleanup();
   }
+});
+
+test("repeated identical attributes do not delay a ready page or fake hydration", async ({
+  page,
+}) => {
+  await page.setContent(
+    '<main class="ready">' + "Synthetic details ".repeat(10) + "</main>",
+  );
+  await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    setInterval(() => main.setAttribute("class", "ready"), 20);
+  });
+  const options = { quietMs: 120, maxWaitMs: 900 };
+  expect(await page.evaluate(waitForStableDom, options)).toMatchObject({
+    settled: true,
+    ready: true,
+    mutated: false,
+  });
+  expect(
+    await page.evaluate(waitForStableDom, {
+      ...options,
+      waitForMutation: true,
+    }),
+  ).toMatchObject({
+    settled: false,
+    ready: true,
+    mutated: false,
+  });
+});
+
+test("a labelled overlay pairs the order link with visible text only", async ({
+  page,
+}) => {
+  await page.route("https://www.store.example/history", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<main><article><h2 id="product">Synthetic kettle</h2>
+      <p>Order number: SYN-1001</p>
+      <a style="display:block;height:30px" aria-labelledby="product" href="https://order.store.example/ord/show?orderId=SYN-1001&amp;purchaseOrderId=123-456"></a></article>
+      <article><h2 hidden id="private">Secret</h2>
+      <p>Order number: SYN-1002</p>
+      <a style="display:block;height:30px" aria-labelledby="private" href="https://order.store.example/ord/show?orderId=SYN-1002"></a></article>
+      <article><p id="action">Cancel order</p><p>Order number: SYN-1003</p>
+      <a style="display:block;height:30px" aria-labelledby="action" href="https://order.store.example/ord/show?orderId=SYN-1003"></a></article></main>`,
+    }),
+  );
+  await page.goto("https://www.store.example/history");
+  const bundle = await page.evaluate(compactPageBundle, {
+    text: 4000,
+    recipeHtml: 0,
+    mode: "evidence" as const,
+    diagnostics: true,
+    orderLinkDomain: "store.example",
+    jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
+  });
+  expect(bundle.links.map((link) => link.text)).toEqual(["Synthetic kettle"]);
+  expect(bundle.navigationDiagnostics?.orderReferences?.selected).toBe(1);
 });
