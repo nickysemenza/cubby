@@ -273,6 +273,25 @@ describe("Work quality coverage", () => {
       itemizationExpectation: "required",
     });
     const composition = await workQueueComposition();
+    const summary = async (party: typeof member.id) =>
+      (
+        await readWorkCausesWith(
+          ctx.db,
+          {
+            ...composition,
+            sources: composition.sources.filter(
+              (source) => source.id === "quality:purchase",
+            ),
+          },
+          {
+            memberPartyId: party,
+            memberOnly: true,
+            recordsOnly: true,
+            pageSummary: true,
+            input: {},
+          },
+        )
+      ).causes.map(({ key, count }) => [key, count]);
     const rows = async (cause: string, party = member.id) =>
       (
         await readWorkCausesWith(ctx.db, composition, {
@@ -283,6 +302,10 @@ describe("Work quality coverage", () => {
         })
       ).items;
     await publishQualityFixtures(ctx.db, "purchase");
+    expect(await summary(member.id)).toEqual([
+      ["quality:purchase///evidence_wait", 1],
+    ]);
+    expect(await summary(other.id)).toEqual([]);
     for (const source of ["quality:purchase", "quality-settlement:purchase"]) {
       const wait = source + "///evidence_wait";
       expect(await rows(wait)).toMatchObject([
@@ -307,6 +330,10 @@ describe("Work quality coverage", () => {
         { id: order.shortcode },
       ]);
     }
+    expect(await summary(member.id)).toEqual([
+      ["quality:purchase///agent_work", 1],
+    ]);
+    expect(await summary(other.id)).toEqual([]);
     const line = await insertFieldsFixture(ctx.db, "expense", {
       name: "Synthetic plan",
       purchaseId: order.id,
