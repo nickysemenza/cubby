@@ -6,10 +6,6 @@ import {
   imageProcessingJob,
 } from "~/server/db/schema";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  createImageProcessingJob,
-  saveImageDescriptionAnalysis,
-} from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_IDENTIFICATION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import {
   imageDescriptionInputFingerprint,
@@ -27,21 +23,32 @@ import {
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
 import { getFixtureDb, fixtureUserId } from "./fixtures/core";
-import { seedImagePrerequisite } from "./fixtures/photos";
-import { seedProductPrerequisite } from "./fixtures/catalog";
+import { deferredImport } from "./support/deferred-import";
+
+const photosFixtures = await deferredImport(() => import("./fixtures/photos"));
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
+const imageProcessing = await deferredImport(
+  () => import("~/domains/image-processing/server/repo/image-processing"),
+);
 
 // Device prose cannot displace preferred cloud prose or confirmed text; identity observations never attach automatically.
 test("image results compare descriptions and require explicit attachment confirmation", async ({
   page,
   e2eRuntime,
 }) => {
+  const { seedImagePrerequisite } = await photosFixtures();
   const source = await seedImagePrerequisite(
     "synthetic-image-understanding",
     e2eRuntime.objectStorageUrl,
   );
+  const { seedProductPrerequisite } = await catalogFixtures();
   const target = await seedProductPrerequisite(page, {
     name: "Synthetic utility jacket",
   });
+  const { createImageProcessingJob, saveImageDescriptionAnalysis } =
+    await imageProcessing();
   const db = getFixtureDb();
   const [row] = await getDb(db)
     .select()

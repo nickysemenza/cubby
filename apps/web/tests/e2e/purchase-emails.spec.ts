@@ -4,14 +4,17 @@
  * not); a dismissal must survive a reload; Link must replace it; the Email page
  * must keep the Gmail original. Exact order numbers link automatically.
  */
-import { seedVendorMailReviewPrerequisite } from "./fixtures/mail";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const mailFixtures = await deferredImport(() => import("./fixtures/mail"));
 
 test("reviews an Email's Purchase link from the Purchase's Emails section", async ({
   page,
   e2eRuntime,
 }) => {
+  const { seedVendorMailReviewPrerequisite } = await mailFixtures();
   const seed = await seedVendorMailReviewPrerequisite(
     page,
     `Synthetic Outfitters ${Date.now()}`,

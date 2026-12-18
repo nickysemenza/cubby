@@ -17,8 +17,12 @@ import { browserOperationPath } from "~/lib/browser-operation-path";
 
 import { expect, test } from "./support/e2e-test";
 import { uniqueName } from "./support/e2e-helpers";
-import { seedProductPrerequisite } from "./fixtures/catalog";
 import { createEntityFixture } from "./fixtures/core";
+import { deferredImport } from "./support/deferred-import";
+
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
 
 // The native app owns scan, recount, sweep, and the location photo pass; the
 // web screens that used to exercise these endpoints are gone. These tests keep
@@ -147,6 +151,7 @@ test("scanning a product already on the shelf confirms it without changing its a
     type: "shelf",
     parentId: null,
   });
+  const { seedProductPrerequisite } = await catalogFixtures();
   const product = await seedProductPrerequisite(page, {
     name: uniqueName(testInfo, "Synthetic sweep level"),
   });
@@ -185,6 +190,7 @@ test("a recount commits its resolutions against the loaded snapshot and refuses 
     type: "shelf",
     parentId: null,
   });
+  const { seedProductPrerequisite } = await catalogFixtures();
   const product = await seedProductPrerequisite(page, {
     name: uniqueName(testInfo, "Synthetic recount wrench"),
   });

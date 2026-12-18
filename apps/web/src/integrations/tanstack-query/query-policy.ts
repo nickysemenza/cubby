@@ -46,7 +46,10 @@ export type ResolvedOperationCachePolicy = {
 /**
  * The complete cache-policy vocabulary for operation descriptors. Freshness
  * comes from `household.changed` notifications and the interaction catch-up,
- * so browsing reads stay cached; status reads reread on every mount.
+ * so browsing reads stay cached; `live-status` (`staleTime: 0`) is immediately
+ * stale for explicit `fetchQuery`/`prefetchQuery` calls, while remounts by
+ * default only refetch invalidated cached data unless a caller opts in
+ * (avoiding duplicating settled SSR data).
  */
 const OPERATION_CACHE_PROFILES: Readonly<
   Record<OperationCacheProfile, ResolvedOperationCachePolicy>

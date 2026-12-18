@@ -1,13 +1,18 @@
-import { seedRelationshipReviewPrerequisite } from "./fixtures/finance";
 import {
   escapeRegExp,
   expectViewportBounded,
   gotoAuthenticatedPage,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const financeFixtures = await deferredImport(
+  () => import("./fixtures/finance"),
+);
 
 test("assigned expense explores multiple levels", async ({ page }) => {
   const name = `e2e relationship review ${Date.now()}`;
+  const { seedRelationshipReviewPrerequisite } = await financeFixtures();
   const fixture = await seedRelationshipReviewPrerequisite(page, name);
   await gotoAuthenticatedPage(page, `/finance/expenses/${fixture.expense.id}`);
 

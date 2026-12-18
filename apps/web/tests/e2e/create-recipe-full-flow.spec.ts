@@ -1,4 +1,3 @@
-import { seedCostedIngredientPrerequisite } from "./fixtures/recipes";
 import {
   SHORTCODE,
   fillInput,
@@ -9,6 +8,11 @@ import {
   waitForFormHydration,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const recipesFixtures = await deferredImport(
+  () => import("./fixtures/recipes"),
+);
 
 test.describe("Create Recipe - Full Flow", () => {
   test("creates a recipe whose cost comes from the linked product", async ({
@@ -18,6 +22,7 @@ test.describe("Create Recipe - Full Flow", () => {
     // through the form, and its derived cost and weight, are the behavior.
     const ingredientName = uniqueName(testInfo, "Recipe flow flour");
     const recipeName = uniqueName(testInfo, "Recipe Flow Cookies");
+    const { seedCostedIngredientPrerequisite } = await recipesFixtures();
     await seedCostedIngredientPrerequisite(page, ingredientName);
 
     await page.goto("/recipes/new");

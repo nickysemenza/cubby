@@ -71,7 +71,10 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
       ? ['import { captureRequest } from "~/entity/editing/editor-requests";']
       : []),
     ...(listed
-      ? ['import { entityListLoader } from "~/entity/entity-list-ssr";']
+      ? [
+          'import { listLoaderDeps } from "~/entity/entity-list/list-loader-deps";',
+          'import { entityListLoader } from "~/entity/entity-list-ssr";',
+        ]
       : []),
     `import { search as entitySearch } from "~/entity/generated/entity-search.${entity.key}.gen";`,
     'import { pageTitle } from "~/lib/page-title";',
@@ -98,9 +101,10 @@ const renderIndexRoute = (entity: RoutedEntity, listed: boolean): string => {
     `  beforeLoad: ({ context }) => ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}).then(() => undefined),\n` +
     `  validateSearch: entitySearch.validate,\n` +
     `  search: { middlewares: [stripSearchParams(entitySearch.defaults)] },\n` +
-    // Only kernel-backed list routes share the eager opening-page plan.
+    // Only kernel-backed list routes share the eager opening-page plan; its
+    // deps drop the keys that plan never reads (`listLoaderDeps`).
     (listed
-      ? `  loaderDeps: ({ search }) => search,\n  loader: ${page}Loader,\n`
+      ? `  loaderDeps: listLoaderDeps,\n  loader: ${page}Loader,\n`
       : "") +
     `  head: () => ({ meta: [{ title: pageTitle(${JSON.stringify(plural)}) }] }),\n` +
     `  component: ${page},\n` +

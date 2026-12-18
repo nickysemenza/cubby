@@ -1,6 +1,10 @@
-import { seedWardrobePrerequisites } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
 
 // Wardrobe is the generic Inventory list narrowed to an owner and the apparel
 // category family; the same list answers for any member.
@@ -11,6 +15,7 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
   page,
 }) => {
   const name = `Wardrobe ${Date.now()}`;
+  const { seedWardrobePrerequisites } = await catalogFixtures();
   const { owner, entry, location } = await seedWardrobePrerequisites(
     page,
     name,

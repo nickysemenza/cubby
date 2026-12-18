@@ -1,6 +1,5 @@
 import type { Locator } from "@playwright/test";
 import { browserOperationPath } from "~/lib/browser-operation-path";
-import { seedMealNutritionPrerequisite } from "./fixtures/recipes";
 import {
   openDetailActions,
   selectComboboxItem,
@@ -8,6 +7,11 @@ import {
   showDetailSection,
 } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const recipesFixtures = await deferredImport(
+  () => import("./fixtures/recipes"),
+);
 
 async function expectMacro(
   person: Locator,
@@ -32,6 +36,7 @@ test("meal product nutrition preserves entered amounts through creation, edits a
   page,
 }, testInfo) => {
   const name = `Nutrition ${Date.now().toString(36).slice(-5)}-${testInfo.workerIndex}`;
+  const { seedMealNutritionPrerequisite } = await recipesFixtures();
   const fixture = await seedMealNutritionPrerequisite(page, name);
   await gotoAuthenticatedPage(page, `/meals/${fixture.meal.id}`);
 

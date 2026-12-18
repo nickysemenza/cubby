@@ -1,5 +1,4 @@
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
-import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
 import { emailImportOut } from "@cubby/schemas/email-actions";
 import { importRunAgentManifest } from "@cubby/schemas/import-run-agent";
 import { CHAT_TIER_MODELS } from "@cubby/schemas/values/ai/models";
@@ -9,11 +8,6 @@ import { eq, inArray } from "drizzle-orm";
 import * as schema from "~/server/db/schema";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
-import {
-  enableSyntheticMailImport,
-  authorizePurchaseAgent,
-  workerdDiagnostic,
-} from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { operationCall } from "./support/operation";
 import { getDb } from "~/server/db/helpers/core";
 
@@ -44,12 +38,21 @@ import {
   showDetailSection,
   waitForAppHydration,
 } from "./support/e2e-helpers";
+import { deferredImport } from "./support/deferred-import";
 import { expect, test } from "./support/e2e-test";
 
 // Only external model judgment is scripted. Admission, Pi's tools, in-process
 // MCP (purchase_import.mail_read, purchase_import, purchase_import.mail_resolve), the report commands
 // and the writer run in the Worker.
 test.use({ workerdProfile: "purchase-agent" });
+
+const purchaseAgentFixtures = await deferredImport(
+  () =>
+    import("~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures"),
+);
+const runDetail = await deferredImport(
+  () => import("~/domains/run/server/repo/run-detail"),
+);
 
 type Seed = Awaited<ReturnType<typeof seedUnimportedOrderMail>>;
 
@@ -164,6 +167,7 @@ async function enableSeedMailImport(
     orderMailIds: [seed.events[0]!.orderMailId],
   });
   if (!source) throw new Error("Synthetic original is missing");
+  const { enableSyntheticMailImport } = await purchaseAgentFixtures();
   return enableSyntheticMailImport(context, source.mailboxId);
 }
 
@@ -215,8 +219,10 @@ async function runByShortcode(shortcode: string) {
 
 async function completedRun(shortcode: string) {
   const run = await runByShortcode(shortcode);
-  if (["failed", "needs_review"].includes(run.status))
+  if (["failed", "needs_review"].includes(run.status)) {
+    const { workerdDiagnostic } = await purchaseAgentFixtures();
     throw new Error(await workerdDiagnostic(getFixtureDb(), run.id, undefined));
+  }
   return run.status;
 }
 
@@ -230,6 +236,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
     `Synthetic import vendor ${Date.now()}`,
     e2eRuntime.objectStorageUrl,
   );
+  const { authorizePurchaseAgent } = await purchaseAgentFixtures();
   await authorizePurchaseAgent(getFixtureDb(), await fixtureUserId(page));
   await enableSeedMailImport(await createEvidenceHarnessContext(page), seed);
   const [claimed] = await claimOrder(seed);
@@ -354,6 +361,7 @@ test("imports saved order mail from its Email page and follows the live Run to t
       .from(schema.email)
       .where(eq(schema.email.orderMailId, source.id)),
   ).toEqual([{ runId: run.id, status: "completed", checksum }]);
+  const { loadRunDetail } = await runDetail();
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(
       ({ state }) => ({
@@ -401,6 +409,7 @@ test("admits several retained confirmations as separate tasks in the same Run", 
     e2eRuntime.objectStorageUrl,
     2,
   );
+  const { authorizePurchaseAgent } = await purchaseAgentFixtures();
   await authorizePurchaseAgent(getFixtureDb(), await fixtureUserId(page));
   await enableSeedMailImport(await createEvidenceHarnessContext(page), seed);
   const [first, second] = await claimOrder(seed);
@@ -435,6 +444,7 @@ test("admits several retained confirmations as separate tasks in the same Run", 
   const runShortcode = runIds[0]!;
   const run = await runByShortcode(runShortcode);
   const db = getDb(getFixtureDb());
+  const { loadRunDetail } = await runDetail();
   // The frozen admission roster preserves every Email independently.
   expect(
     (await loadRunDetail(getFixtureDb(), runShortcode)).targets.map(

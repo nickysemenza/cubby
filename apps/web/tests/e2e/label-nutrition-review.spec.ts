@@ -4,15 +4,13 @@ import {
   showDetailSection,
 } from "./support/e2e-helpers";
 import { createEntityFixture } from "./fixtures/core";
-import {
-  seedImagePrerequisite,
-  attachProductImagePrerequisite,
-} from "./fixtures/photos";
-import {
-  seedDetectedLabelNutrition,
-  readStoredLabelNutrition,
-} from "./fixtures/label-nutrition";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const photosFixtures = await deferredImport(() => import("./fixtures/photos"));
+const labelNutritionFixtures = await deferredImport(
+  () => import("./fixtures/label-nutrition"),
+);
 
 async function seedLabelReview(page: Page, objectStorageUrl: string) {
   const name = `E2E label panel ${Date.now()}`;
@@ -25,11 +23,14 @@ async function seedLabelReview(page: Page, objectStorageUrl: string) {
       source: "Synthetic prior label",
     },
   });
+  const { seedImagePrerequisite, attachProductImagePrerequisite } =
+    await photosFixtures();
   const label = await seedImagePrerequisite(
     "synthetic-wardrobe-label",
     objectStorageUrl,
   );
   await attachProductImagePrerequisite(page, label.id, product.id, "label");
+  const { seedDetectedLabelNutrition } = await labelNutritionFixtures();
   const imageCode = await seedDetectedLabelNutrition(name);
   await gotoAuthenticatedPage(page, `/products/${product.id}`);
   await showDetailSection(page, "labels");
@@ -64,6 +65,7 @@ test("detected label nutrition stays editable and Save persists the panel eviden
     .getByRole("button", { name: "Save changes", exact: true })
     .click();
   await expect(dialog).not.toBeVisible();
+  const { readStoredLabelNutrition } = await labelNutritionFixtures();
   const saved = await readStoredLabelNutrition(name);
   expect(saved?.servingGrams).toBe(45);
   expect(saved?.nutrients).toEqual({ kcal: 120, protein: 4, sodium: 0 });

@@ -1,13 +1,18 @@
 import { waitForDndMutation } from "./support/dnd-helpers";
-import { seedTaskPrerequisite } from "./fixtures/catalog";
 import { gotoAuthenticatedPage } from "./support/e2e-helpers";
 import { expect, test } from "./support/e2e-test";
+import { deferredImport } from "./support/deferred-import";
+
+const catalogFixtures = await deferredImport(
+  () => import("./fixtures/catalog"),
+);
 
 test("calendar events open under their day in the floating inspector, edit through the dialog, and step back on Escape", async ({
   page,
 }, testInfo) => {
   const name = `e2e inline calendar task ${Date.now()}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}`;
   const updatedName = `${name} edited`;
+  const { seedTaskPrerequisite } = await catalogFixtures();
   await seedTaskPrerequisite(page, {
     name,
     due: { start: "2026-07-16", end: null },

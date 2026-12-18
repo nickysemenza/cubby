@@ -14,15 +14,15 @@ import { z } from "zod";
 import {
   deterministicToken,
   FAKER_SEED_ANNOTATION,
-  fakerFromSeed,
   hashSeed,
-} from "#web/tooling/factories/faker.ts";
+} from "#web/tooling/factories/seed.ts";
 
 import {
   NAVIGATION_ANNOTATION,
   NAVIGATION_PHASES_ANNOTATION,
 } from "./navigation-timing";
 import { dispatchesOperation, operationResult } from "./dispatch-wire";
+import { deferredImport } from "./deferred-import";
 
 /** A bulk verb: on the selection bar, or under its More menu past the first three. */
 export async function clickBulkAction(page: Page, name: string) {
@@ -78,14 +78,18 @@ export function uniqueName(testInfo: TestInfo, label: string): string {
   return `${label} ${token}`;
 }
 
-const testFakers = new WeakMap<TestInfo, Faker>();
+const fakerModule = await deferredImport(
+  () => import("#web/tooling/factories/faker.ts"),
+);
+
+const testFakers = new WeakMap<TestInfo, Promise<Faker>>();
 /**
  * The running test's seeded Faker, for filler fields no assertion reads. Seeded
  * from the test's title path, so it replays; one instance per test, so
  * successive draws differ. The seed is recorded as a `faker-seed` annotation,
  * which the HTML report shows beside a failure.
  */
-export function e2eFaker(): Faker {
+export function e2eFaker(): Promise<Faker> {
   const info = test.info();
   const existing = testFakers.get(info);
   if (existing) return existing;
@@ -94,7 +98,7 @@ export function e2eFaker(): Faker {
     type: FAKER_SEED_ANNOTATION,
     description: String(seed),
   });
-  const faker = fakerFromSeed(seed);
+  const faker = fakerModule().then(({ fakerFromSeed }) => fakerFromSeed(seed));
   testFakers.set(info, faker);
   return faker;
 }

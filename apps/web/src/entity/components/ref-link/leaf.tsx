@@ -3,7 +3,13 @@ import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import type { ImageUrlSummary } from "@cubby/schemas/image-summary";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { Link, type LinkProps, useParams } from "@tanstack/react-router";
+import {
+  Link,
+  type LinkProps,
+  type RegisteredRouter,
+  type SearchParamOptions,
+  useParams,
+} from "@tanstack/react-router";
 import { cva } from "class-variance-authority";
 import { cn } from "cn";
 import type { ComponentProps } from "react";
@@ -664,7 +670,11 @@ export function AuditRefLink({
 
 // ── filter ─────────────────────────────────────────────────────────────────
 
-type FilterRefLinkProps = LinkProps & {
+type EntityListRoute = (typeof entities)[BrowserRoutedEntity]["routes"]["list"];
+
+type FilterRefLinkProps<TTo extends EntityListRoute = EntityListRoute> = {
+  to: TTo;
+  search?: SearchParamOptions<RegisteredRouter, string, TTo>["search"];
   /** Accessible action text, also shown in the icon display's tooltip. */
   label: string;
   /** Wrap a readable value, or render the secondary filter action beside it. */
@@ -680,42 +690,39 @@ type FilterRefLinkProps = LinkProps & {
  * Editable values and entity relationships keep their primary interaction and
  * place the `icon` display beside it instead, so controls are never nested.
  */
-export function FilterRefLink({
+export function FilterRefLink<const TTo extends EntityListRoute>({
+  to,
+  search,
   label,
   display = "icon",
   children,
   className,
-  ...linkProps
-}: FilterRefLinkProps) {
-  if (display === "value") {
-    return (
-      <Link
-        {...linkProps}
-        aria-label={label}
-        className={cn(
-          "group/filter inline-flex max-w-full items-center text-primary underline decoration-border/70 decoration-dotted underline-offset-2 transition-colors hover:decoration-primary hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-          className,
-        )}
-      >
-        {children}
-      </Link>
-    );
-  }
-
+}: FilterRefLinkProps<TTo>) {
   const link = (
     <Link
-      {...linkProps}
+      to={to}
+      search={search}
       aria-label={label}
       className={cn(
-        "inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-well hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-7",
+        display === "value"
+          ? "group/filter inline-flex max-w-full items-center text-primary underline decoration-border/70 decoration-dotted underline-offset-2 transition-colors hover:decoration-primary hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          : "inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-well hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:size-7",
         className,
       )}
     >
-      <FilterIcon aria-hidden className="size-3.5" />
+      {display === "value" ? (
+        children
+      ) : (
+        <FilterIcon aria-hidden className="size-3.5" />
+      )}
     </Link>
   );
 
-  return <LazyTooltip content={label}>{link}</LazyTooltip>;
+  return display === "value" ? (
+    link
+  ) : (
+    <LazyTooltip content={label}>{link}</LazyTooltip>
+  );
 }
 
 // ── order ──────────────────────────────────────────────────────────────────
