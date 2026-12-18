@@ -3594,6 +3594,7 @@ describe("non-agent host service authority", () => {
     vendorId: VendorId,
     marker: string,
     bodyText = "Synthetic private body for SYN-0",
+    eventNumber: string | null = "SYN-0",
   ) {
     await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: partyId,
@@ -3621,7 +3622,7 @@ describe("non-agent host service authority", () => {
     const event = await insertAndReturn(ctx.db, orderMailEvent, {
       orderMailId: mail.id,
       event: "placed",
-      orderId: "SYN-0",
+      orderId: eventNumber,
       sourceKey: "synthetic-" + marker,
     });
     await seedEmailLinkDecision(ctx.db, {
@@ -3635,7 +3636,7 @@ describe("non-agent host service authority", () => {
     return mail;
   }
 
-  it("limits linked receipt text to the current member, active repair and order window", async () => {
+  async function receiptFixture(number = "SYN-0") {
     const { vendor, account, party, owned, host } = await paperAccount();
     const db = getDb(ctx.db);
     const order = await insertWithShortcode(ctx.db, "purchase", {
@@ -3644,7 +3645,14 @@ describe("non-agent host service authority", () => {
       date: "2026-10-01",
       orderId: null,
     });
-    const mail = await linkedSources(party.id, order.id, vendor.id, "receipt");
+    const mail = await linkedSources(
+      party.id,
+      order.id,
+      vendor.id,
+      "receipt",
+      "Synthetic private body for " + number,
+      number === "SYN-0" ? number : null,
+    );
     const [source] = await db
       .update(emailTable)
       .set({ classification: "related", status: "completed" })
@@ -3697,6 +3705,135 @@ describe("non-agent host service authority", () => {
         action,
         input: { runId: owned.shortcode, ...input, ...extra },
       });
+    return {
+      vendor,
+      account,
+      party,
+      owned,
+      db,
+      order,
+      source,
+      generation,
+      target,
+      input,
+      action,
+      read,
+      member,
+      direct,
+    };
+  }
+
+  it.each(["empty", "edited", "already filled", "mail dependency"] as const)(
+    "receipt number review protects member edits and undo (%s)",
+    async (scenario) => {
+      const number = scenario === "mail dependency" ? "SYN-0" : "SYN-495";
+      const { party, owned, db, order, source, generation, read } =
+        await receiptFixture(number);
+      const member = {
+        ...party,
+        shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+      };
+      const receipt = await read();
+      expect(receipt.structuredContent).toMatchObject({
+        text: "Synthetic private body for " + number,
+        truncated: false,
+      });
+      const proposalId = crypto.randomUUID();
+      const saved = await saveBrowserRepairProposal(ctx.db, owned.id, {
+        generation,
+        proposalId,
+        piTaskId: "receipt",
+        proposal: {
+          summary: "Review the order number",
+          findings: [],
+          actions: [
+            {
+              id: "number",
+              label: "Fill missing order number",
+              kind: "update_purchase_metadata",
+              orderId: number,
+              purchaseShortcode: order.shortcode,
+              rationale:
+                "The retained receipt " +
+                source.shortcode +
+                " identifies " +
+                number +
+                ".",
+            },
+          ],
+        },
+      });
+      const current = async () =>
+        (
+          await db
+            .select({ number: purchase.orderId })
+            .from(purchase)
+            .where(eq(purchase.id, order.id))
+        )[0]?.number;
+      expect(saved.pendingReviewActionIds).toEqual(["number"]);
+      expect(await current()).toBeNull();
+      await expect(
+        decideBrowserRepairProposal(
+          ctx.db,
+          ctx.actor,
+          member,
+          owned.shortcode,
+          { proposalId, decision: "approved", approvedActionIds: ["number"] },
+        ),
+      ).rejects.toThrow(/decision was saved/);
+      if (scenario === "edited" || scenario === "already filled")
+        await db
+          .update(purchase)
+          .set({ orderId: scenario === "edited" ? "MEMBER-1" : number })
+          .where(eq(purchase.id, order.id));
+      const apply = () =>
+        applyBrowserRepairProposal(ctx.db, owned.id, {
+          generation,
+          proposalId,
+          operationId: "apply",
+        });
+      const applied = await apply();
+      expect(applied.summary.appliedCount).toBe(scenario === "empty" ? 1 : 0);
+      expect(applied.summary.failedCount).toBe(
+        scenario === "edited" || scenario === "mail dependency" ? 1 : 0,
+      );
+      expect((await apply()).summary).toEqual(applied.summary);
+      expect(await current()).toBe(
+        scenario === "edited"
+          ? "MEMBER-1"
+          : scenario === "mail dependency"
+            ? null
+            : number,
+      );
+      if (scenario !== "empty") return;
+      const undo = await undoBrowserRepairProposal(
+        ctx.db,
+        ctx.actor,
+        member,
+        owned.shortcode,
+        { proposalId },
+      );
+      expect(undo.undoneCount).toBe(1);
+      expect(await current()).toBeNull();
+    },
+  );
+
+  it("limits linked receipt text to the current member, active repair and order window", async () => {
+    const {
+      vendor,
+      account,
+      party,
+      owned,
+      db,
+      order,
+      source,
+      target,
+      input,
+      action,
+      read,
+      member,
+      direct,
+    } = await receiptFixture();
     const linked = async (
       owner: LedgerPartyId,
       marker: string,

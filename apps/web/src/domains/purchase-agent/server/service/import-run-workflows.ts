@@ -60,7 +60,9 @@ Clef, and propose typed repairs with citations. Cubby applies the member’s pol
    Before opening a browser for a missing fact, check the relevant linked receipt.
    In Code Mode call \`tools.mcp__cubby__run_read({action:"repair_receipt",input:{purchaseShortcode,emailShortcode}})\`
    using the same order’s shortcode and emails[].shortcode. Follow continuation
-   with both shortcodes. Cite the Email and leave gaps open if evidence is incomplete.
+   with both shortcodes. For receipt evidence, cite the Email shortcode in the
+   action rationale or finding detail. Explain which facts match the purchase.
+   Leave gaps open if evidence is incomplete.
    Product gaps here describe missing catalog facts in scope, not household
    quality or permission to override decisions. Check identifiers by issuer
    and kind before choosing a variant. A model family alone is insufficient.

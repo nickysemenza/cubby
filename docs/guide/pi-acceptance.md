@@ -715,6 +715,11 @@ context page contains no message body and that a long receipt round-trips
 across UTF-8 page boundaries. Refuse a sibling’s receipt, another party’s
 message, a changed checksum, a cleared body, an excluded date and a closed Run.
 
+Review a suggested number with its linked Email and rationale visible. Apply
+the approved fill twice and undo it once. A member edit between approval and
+apply must survive, including a member entering the same number. Hold a fill
+that would also reconcile Mail because the action cannot undo that effect.
+
 For a live comparison, use an authorized private Run with a missing fact and
 a linked receipt. Record time to the first verified fact, browser visits and
 any refusal. Count a receipt as useful only when its text settles the fact.

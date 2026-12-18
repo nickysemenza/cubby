@@ -55,6 +55,57 @@ vi.mock("~/entity/components/entity-ref-link", () => ({
     </span>
   ),
 }));
+it("keeps the exact proposed order number beside Pi's linked receipt rationale", () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BrowserRepairRunView
+        run={fromPartial({
+          status: "running",
+          startedAt: "2026-01-02T00:00:00Z",
+        })}
+        browserState={fromPartial({
+          visitedPages: [],
+          latestProposal: {
+            status: "proposed",
+            proposal: {
+              summary: "One number needs review",
+              findings: [
+                {
+                  id: "other",
+                  severity: "gap",
+                  title: "Conflicting confirmation",
+                  detail: "Check EML-23456 before accepting.",
+                },
+              ],
+              actions: [
+                {
+                  kind: "update_purchase_metadata",
+                  id: "number",
+                  purchaseShortcode: "PUR-TEST2",
+                  label: "Fill missing order number",
+                  orderId: "SYN-123456",
+                  rationale:
+                    "Receipt EML-34567 prints the number beside the matching total.",
+                },
+              ],
+            },
+          },
+        })}
+      />
+    </QueryClientProvider>,
+  );
+  expect(
+    screen.getByRole("checkbox", { name: "Fill missing order number" }),
+  ).toBeTruthy();
+  expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
+  expect(screen.getByText("email EML-34567")).toBeTruthy();
+  fireEvent.click(screen.getByText(/Evidence · .*1 finding/));
+  expect(screen.getByText("email EML-23456")).toBeTruthy();
+  expect(
+    screen.getByText(/prints the number beside the matching total/),
+  ).toBeTruthy();
+});
+
 it("shows the source and whole parcel before member approval", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>

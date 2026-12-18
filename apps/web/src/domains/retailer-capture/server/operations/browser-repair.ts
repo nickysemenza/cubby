@@ -5676,23 +5676,24 @@ async function applyUpdatePurchaseMetadataAction(
   > | null = null;
 
   const patch: Record<string, unknown> = {};
-  if (action.orderId) {
-    if (
-      ctx.requireUnlinkedForAuto &&
-      beforeOrderId &&
-      beforeOrderId !== action.orderId
-    ) {
-      return {
-        actionId: action.id,
-        kind: action.kind,
-        status: "failed",
-        detail: `${ctx.purchaseRow.shortcode} already has orderId ${beforeOrderId}; refusing automatic overwrite.`,
-        decisionSource: ctx.decisionSource,
-        ...(ctx.tier ? { tier: ctx.tier } : {}),
-      };
-    }
-    patch.orderId = action.orderId;
-    ctx.runningOrderId.value = action.orderId;
+  // The proposal names a missing value, not a previous number that the
+  // member agreed to replace. Recheck under the purchase lock on every apply.
+  const fillNumber =
+    action.orderId && action.orderId !== beforeOrderId ? action.orderId : null;
+  if (fillNumber) {
+    if (beforeOrderId !== null)
+      throw new Error(
+        "This purchase already has a different order number. Review the current purchase.",
+      );
+    // Mail reconciliation has its own effects that this action cannot undo.
+    await checkRepairMailEffects(
+      ctx.db,
+      ctx.member.ledgerPartyId,
+      ctx.vendorId,
+      [fillNumber],
+    );
+    patch.orderId = fillNumber;
+    ctx.runningOrderId.value = fillNumber;
   }
   if (action.notes) {
     ctx.runningNotes.value = ctx.runningNotes.value
@@ -5711,16 +5712,12 @@ async function applyUpdatePurchaseMetadataAction(
         data: patch,
       }),
     );
-    if (
-      ctx.decisionSource === "auto" &&
-      action.orderId &&
-      action.orderId !== beforeOrderId
-    )
+    if (fillNumber)
       await checkRepairMailEffects(
         ctx.db,
         ctx.member.ledgerPartyId,
         ctx.vendorId,
-        [action.orderId],
+        [fillNumber],
       );
     changed = true;
   }
