@@ -719,6 +719,35 @@ async function evidenceDispatchId(
   ].join("-");
 }
 
+// The grant lock spans discovery and leasing. Use the same live scope
+// for both so a busy profile cannot block the next eligible account.
+const active = alias(run, "active_evidence");
+const activeApproval = sql`${active.input}->'approval'`;
+const activeLease = (grant: ActiveGrant, now: Date) =>
+  and(
+    eq(active.purpose, "background"),
+    eq(active.status, "paused_offline"),
+    notDeleted(active),
+    isNull(active.retiredAt),
+    sql`${active.input}->>'kind' = ${KIND}`,
+    sql`${active.input}->>'grantId' = ${grant.grantId}`,
+    sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
+  );
+
+async function busyEvidenceScopes(tx: Database, grant: ActiveGrant, now: Date) {
+  const rows = await repositoryQueries(tx)
+    .select({
+      digest: sql<string | null>`${activeApproval}->>'accountIdentityDigest'`,
+      carrier: sql<string | null>`${activeApproval}->>'carrier'`,
+    })
+    .from(active)
+    .where(activeLease(grant, now));
+  return {
+    profile: (digest: string) => rows.some((row) => row.digest === digest),
+    carrier: (carrier: string) => rows.some((row) => row.carrier === carrier),
+  };
+}
+
 async function claimBrowserEvidence(
   tx: Database,
   grant: ActiveGrant,
@@ -731,8 +760,6 @@ async function claimBrowserEvidence(
   const action = "claim";
   const version = BROWSER_EVIDENCE_VERSION;
   const q = repositoryQueries(tx);
-  const active = alias(run, "active_evidence");
-  const activeApproval = sql`${active.input}->'approval'`;
   const approval = sql`${run.input}->'approval'`;
   // The grant is locked for this transaction. A concurrent poll sees its
   // predecessor's lease before it can take another job for that scope.
@@ -742,13 +769,7 @@ async function claimBrowserEvidence(
     .from(active)
     .where(
       and(
-        eq(active.purpose, "background"),
-        eq(active.status, "paused_offline"),
-        notDeleted(active),
-        isNull(active.retiredAt),
-        sql`${active.input}->>'kind' = ${KIND}`,
-        sql`${active.input}->>'grantId' = ${grant.grantId}`,
-        sql`${active.input}->>'leaseUntil' > ${now.toISOString()}`,
+        activeLease(grant, now),
         sql`(
           ${activeApproval}->>'carrier' = ${approval}->>'carrier'
           or ${activeApproval}->>'accountIdentityDigest' = ${approval}->>'accountIdentityDigest'
@@ -983,6 +1004,12 @@ async function discoverEvidence(
       claimBrowserEvidence(tx, grant, scope, now, false, false, true);
     const pending = await claim();
     if (resume || pending.claim) return pending;
+    if (
+      (await busyEvidenceScopes(tx, grant, now)).profile(
+        profile.accountIdentityDigest,
+      )
+    )
+      return none;
     const [selected] = await orderDiscoveries(tx, grant.member, {
       action: request.action,
       version: request.version,
@@ -1103,8 +1130,14 @@ async function discoverEvidence(
     request.parcelLinks,
   );
   if (pending.claim || request.pendingOnly) return pending;
-  for (const discovery of await orderDiscoveries(tx, grant.member, request))
-    if (await discoverOrders(discovery, tx, grant, now))
+  const discoveries = await orderDiscoveries(tx, grant.member, request);
+  if (!discoveries.length && !carriers.length) return pending;
+  const busy = await busyEvidenceScopes(tx, grant, now);
+  for (const discovery of discoveries)
+    if (
+      !busy.profile(discovery.digest) &&
+      (await discoverOrders(discovery, tx, grant, now))
+    )
       return claimBrowserEvidence(
         tx,
         grant,
@@ -1115,11 +1148,13 @@ async function discoverEvidence(
       );
   if (!carriers.length) return pending;
   const settings = await lockMemberSettings(tx, grant.member, "share");
-  const enabled = carriers.filter((carrier) =>
-    isAllowedBrowserHost(
-      new URL(browserCarrierOrigins[carrier]).hostname,
-      settings,
-    ),
+  const enabled = carriers.filter(
+    (carrier) =>
+      !busy.carrier(carrier) &&
+      isAllowedBrowserHost(
+        new URL(browserCarrierOrigins[carrier]).hostname,
+        settings,
+      ),
   );
   if (!enabled.length) return pending;
   for (const { code, carrier } of await carrierCandidates(
