@@ -1,4 +1,4 @@
-type Line = {
+export type CancellationLine = {
   id: string;
   offsetsExpenseId: string | null;
   purchaseId: string | null;
@@ -11,7 +11,7 @@ type Line = {
   productQuantity: number | null;
 };
 
-export function reversibleLine(row: Line) {
+export function reversibleLine(row: CancellationLine) {
   return (
     !row.future &&
     row.economicRole === "vendor" &&
@@ -21,7 +21,9 @@ export function reversibleLine(row: Line) {
 }
 
 // Only a complete one-to-one inverse permits replay or bank-proven restoration.
-export function hasCompleteCancellationOffsets(rows: readonly Line[]) {
+export function hasCompleteCancellationOffsets(
+  rows: readonly CancellationLine[],
+) {
   const originals = new Map(
     rows.filter((row) => !row.offsetsExpenseId).map((row) => [row.id, row]),
   );

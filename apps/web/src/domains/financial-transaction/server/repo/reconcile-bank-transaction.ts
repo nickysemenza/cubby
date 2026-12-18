@@ -1,5 +1,4 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import type { FinancialAccountIdentity } from "@cubby/schemas/financial-account-fields";
 import {
   financialTransactionKind,
   type FinancialTransactionKind,
@@ -7,7 +6,6 @@ import {
 import {
   financialTransactionProofTier,
   financialTransactionStatus,
-  PROOF_TIER_RANK,
   type FinancialTransactionProofTier,
 } from "@cubby/schemas/financial-transaction-fields";
 import {
@@ -46,8 +44,6 @@ import {
   type BankAttachmentRule,
   type StatementAccountRow,
   computeObservationAliasKey,
-  evaluateBankRecordCurrentGuard,
-  resolveDeterministicBankAccount,
   type BankDedupOwner,
   type BankDedupCandidate,
   type BankDedupPeer,
@@ -57,31 +53,45 @@ import {
   validateTwinTransactionMerge,
 } from "~/domains/financial-transaction/server/policy/bank-identity";
 import {
-  promoteBankStatus,
-  resolveBankPostedDate,
-} from "~/domains/financial-transaction/server/policy/bank-status";
-import { isZeroAmountStatementRow } from "~/domains/financial-transaction/server/policy/bipartite-dedup";
+  bankAccountNames,
+  canUpgradeAttachedBookingDescriptions,
+  decideAmbiguousDuplicateSettlement,
+  evaluateBankAcceptedAdmission,
+  evaluateBankMovementAdmission,
+  evaluateBankRecordAdmission,
+  evaluateBankTriageGate,
+  extractBankIdentityDecisions,
+  filterWindowDedupCandidates,
+  findDuplicateAttachTarget,
+  needsPriorMerchantPurchaseForFallback,
+  otherHouseholdMemberNames,
+  planAcceptedTransactionRefresh,
+  planAttachedBookingUpgrade,
+  planBookAlwaysFallback,
+  planTwinMergeKeeperEnrichment,
+  resolveBankAccountWithDecisions,
+  resolveBankCreateFields,
+  resolveBankDedupRoute,
+  resolveCategoryBankCreatePlan,
+  resolveP2pTriageOutcome,
+  resolvePriorityBankCreatePlan,
+  resolveStatementKindTriageOutcome,
+  standingRuleIgnoreOutcome,
+  weakerProofTier,
+  type BankCardSuggestion,
+  type BankCreatePlan,
+} from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 import {
-  canSupersedeAutomatedBooking,
-  fungibleMerchantKey,
-  isDuplicateAttachAllowed,
-  pickFungibleAttachCandidate,
   sourceAuthorityTier,
-  type FungibleExistingTx,
   type SourceAuthorityTier,
 } from "~/domains/financial-transaction/server/policy/fungible-dedup";
 import {
   isStoredValueP2pAccount,
-  matchHouseholdMemberP2p,
   matchesP2pPassThrough,
   paymentAppVendorName,
-  planP2pBooking,
   type PaymentAppVendorName,
 } from "~/domains/financial-transaction/server/policy/p2p-stored-value";
-import {
-  POSTING_WINDOW_DAYS,
-  withinPostingDateWindow,
-} from "~/domains/financial-transaction/server/policy/settlement-window";
+import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
 import { matchStatementAccount } from "~/domains/financial-transaction/server/policy/statement-account";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
@@ -93,10 +103,7 @@ import {
   type UpsertNeedsYouQuestionInput,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
-import {
-  financeClusterKey,
-  matchFinanceStandingRule,
-} from "~/domains/standing-rules/server/policy/match-standing-rule";
+import { matchFinanceStandingRule } from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   loadActiveStandingRules,
   recordStandingRuleHit,
@@ -108,23 +115,15 @@ import {
   statementLoanInput,
   type StatementEffectiveMovement,
 } from "~/domains/transaction-import/server/policy/statement-effective-movement";
-import {
-  decideStatementKind,
-  ownAccountNamed,
-  statementTransactionKind,
-  type OwnAccount,
-} from "~/domains/transaction-import/server/policy/statement-transaction-kind";
 import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
-import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
+import { shiftPlainDate } from "~/lib/household-date";
 import {
   duplicateJudgeSubject,
-  isAutoApplyEligible,
   p2pCounterpartySubject,
   statementKindSubject,
   type BankTriageBudget,
   type BankTriageJudge,
   type BankTriagePrompts,
-  type TriageStatementKind,
 } from "~/server/ai/policy/triage-features";
 import { sourceOccurrenceHasUnresolvedHistory } from "~/server/db/computed/source-occurrence-history-sql";
 import type { Database } from "~/server/db/database";
@@ -161,6 +160,14 @@ import {
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
+
+export {
+  assumedFallbackKind,
+  closestFungibleCandidate,
+  decideBankCreateKind,
+  settleFungibleDuplicate,
+  type FungibleDuplicateRow,
+} from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 
 const uuidSchema = z.uuid();
 const SPENDING_DOWNSTREAM_KINDS = new Set<FinancialTransactionKind>([
@@ -392,14 +399,6 @@ export async function loadLiveEnrichedAccounts(
       institutions: issuer ? [issuer.name, ...issuer.aliases] : [],
     };
   });
-}
-
-function latestDecision(
-  rows: readonly (typeof decision.$inferSelect)[],
-  channel: string,
-  slot: string,
-): typeof decision.$inferSelect | undefined {
-  return rows.find((d) => d.channel === channel && d.slot === slot);
 }
 
 async function loadLegacyProviderPartner(
@@ -1447,45 +1446,16 @@ async function refreshAcceptedBankTransaction(
   const pageCache = options?.pageCache;
   const q = repositoryQueries(tx);
   const nextAccountId = parseEntityId("financialAccount", resolvedAccount.id);
-  const nextStatus = promoteBankStatus(
-    acceptedTx.status,
-    record.providerStatus,
-  );
-  const nextPostedDate = resolveBankPostedDate({
-    currentStatus: acceptedTx.status,
-    incomingStatus: record.providerStatus,
-    currentPostedDate: acceptedTx.postedDate,
-    incomingPostedDate: dateKind === "posted" ? record.statementDate : null,
+  const refresh = planAcceptedTransactionRefresh({
+    acceptedTx,
+    record,
+    observationDescription,
+    dateKind,
+    decisions,
   });
-  const nextTransactionDate =
-    dateKind === "transaction"
-      ? record.statementDate
-      : acceptedTx.transactionDate;
-  const kindDecision = latestDecision(decisions, "assignment", "kind");
-  const parsedKindDecision =
-    kindDecision?.kind === "set"
-      ? financialTransactionKind.safeParse(kindDecision.value)
-      : null;
-  const memberKind = parsedKindDecision?.success
-    ? parsedKindDecision.data
-    : null;
-  // A member's kind Decision always applies and pins the booking.
-  const next = memberKind
-    ? { kind: memberKind, proofTier: "member_pinned" as const }
-    : { kind: acceptedTx.kind, proofTier: acceptedTx.proofTier };
-  const nextKind = next.kind;
-
   const patchValues = {
     accountId: nextAccountId,
-    kind: nextKind,
-    proofTier: next.proofTier,
-    status: nextStatus,
-    transactionDate: nextTransactionDate,
-    postedDate: nextPostedDate,
-    merchant: acceptedTx.merchant ?? record.merchant ?? null,
-    rawDescription:
-      acceptedTx.rawDescription ?? (observationDescription || null),
-    sourceCategory: acceptedTx.sourceCategory ?? record.sourceCategory ?? null,
+    ...refresh.patchValues,
   };
   const changes = computeChanges(acceptedTx, patchValues, [
     "accountId",
@@ -1520,11 +1490,11 @@ async function refreshAcceptedBankTransaction(
   await dismissOpenNeedsYou(tx, record.id, pageCache);
   await runDownstreamConvergence(
     tx,
-    { id: acceptedTx.id, kind: nextKind },
+    { id: acceptedTx.id, kind: refresh.patchValues.kind },
     actor,
     skipDownstream,
   );
-  if (acceptedTx.status !== "posted" && nextStatus === "posted") {
+  if (refresh.promotedToPosted) {
     await snapAllocatedForeignPurchasesAfterCommit(tx, acceptedTx.id);
   }
   return {
@@ -1761,37 +1731,16 @@ async function loadBankDedupContext(
     ...window,
   });
 
-  const sameDecisionTxIds = new Set<string>();
-  const distinctDecisionTxIds = new Set<string>();
-  const seenIdentityTargets = new Set<string>();
-  for (const rowDecision of decisions) {
-    if (rowDecision.channel !== "identity") continue;
-    const peer = rowDecision.field?.startsWith("financialTransaction:")
-      ? rowDecision.field
-      : rowDecision.other?.startsWith("financialTransaction:")
-        ? rowDecision.other
-        : rowDecision.subject.startsWith("financialTransaction:")
-          ? rowDecision.subject
-          : null;
-    if (!peer) continue;
-    const targetId = peer.slice("financialTransaction:".length);
-    if (seenIdentityTargets.has(targetId)) continue;
-    seenIdentityTargets.add(targetId);
-    if (rowDecision.kind === "same") sameDecisionTxIds.add(targetId);
-    else if (rowDecision.kind === "distinct") {
-      distinctDecisionTxIds.add(targetId);
-    }
-  }
-
-  const inWindow = candidateTxs.filter((row) => {
-    const d = row.transactionDate ?? row.postedDate;
-    return d !== null && withinPostingDateWindow(observation.statementDate, d);
+  const { sameDecisionTxIds, distinctDecisionTxIds } =
+    extractBankIdentityDecisions(decisions);
+  const { inWindow, missingSameTargetIds } = filterWindowDedupCandidates({
+    candidates: candidateTxs,
+    statementDate: observation.statementDate,
+    sameDecisionTxIds,
   });
   // A member's "same" outranks the posting window and follows a merge.
   const pinned = await loadMemberSameTargets(tx, {
-    targetIds: [...sameDecisionTxIds].filter(
-      (id) => !inWindow.some((row) => row.id === id),
-    ),
+    targetIds: missingSameTargetIds,
     accountId: resolvedAccount.id,
     amount: effectiveAmount,
   });
@@ -1949,78 +1898,7 @@ async function loadBankDedupContext(
   };
 }
 
-export type BankCreateKind =
-  | { kind: "create"; transactionKind: FinancialTransactionKind }
-  | { kind: "hold"; reason: "unclassified_statement_kind" };
-
-/**
- * The kind a new bank transaction is created with, or a hold when only the
- * amount's sign spoke to it and no member chose or allowed a kind.
- */
-export function decideBankCreateKind(input: {
-  /** A member's `kind` Decision for this row. */
-  explicitKind: FinancialTransactionKind | null;
-  /** Cubby convention: positive is money out of the account. */
-  amountMinor: bigint;
-  sourceCategory: string | null;
-  rawDescription: string;
-  merchant: string | null;
-  accountKind: FinancialAccountIdentity["kind"];
-  movementClass: StatementEffectiveMovement["movementClass"];
-  historyKind: FinancialTransactionKind | "mixed" | null;
-  transfer: ReturnType<typeof ownAccountNamed>;
-  options?: Pick<
-    ReconcileBankTransactionOptions,
-    "kindHint" | "counterpartyHint" | "allowSignKind"
-  >;
-}): BankCreateKind {
-  if (input.explicitKind)
-    return { kind: "create", transactionKind: input.explicitKind };
-  const ruleResult = statementTransactionKind({
-    amountMinor: input.amountMinor,
-    sourceCategory: input.sourceCategory,
-    rawDescription: input.rawDescription,
-    merchant: input.merchant,
-    accountKind: input.accountKind,
-    movementClass: input.movementClass,
-  });
-  const kindOutcome = decideStatementKind({
-    amountMinor: input.amountMinor,
-    votes: {
-      rule: ruleResult.kindSource === "rule" ? ruleResult.kind : null,
-      label: input.options?.kindHint ?? null,
-      history: input.historyKind,
-    },
-    counterparty: {
-      label: input.options?.counterpartyHint ?? null,
-      history: null,
-      storedValue: input.accountKind === "stored_value",
-    },
-    transfer: input.transfer,
-    descriptor: {
-      rawDescription: input.rawDescription,
-      merchant: input.merchant,
-    },
-  });
-  if (
-    kindOutcome.kindSource === "sign" &&
-    !input.options?.kindHint &&
-    !input.options?.allowSignKind
-  )
-    return { kind: "hold", reason: "unclassified_statement_kind" };
-  return { kind: "create", transactionKind: kindOutcome.kind };
-}
-
 type SourceRecordRow = typeof sourceTransactionRecord.$inferSelect;
-
-/** Every name a payment-app account goes by: its own, its issuer's and its export aliases. */
-function accountNames(account: EnrichedAccount): string[] {
-  return [
-    account.name,
-    ...account.institutions,
-    ...account.sourceAliases.map((alias) => alias.alias),
-  ];
-}
 
 /**
  * Ignores a statement record without booking it. The disposition sits on the
@@ -2220,56 +2098,21 @@ async function upgradeAttachedBooking(
     )
     .limit(1);
   if (!target) return { promotedToPosted: false };
-  const status = promoteBankStatus(target.status, record.providerStatus);
-  const postedDate = resolveBankPostedDate({
-    currentStatus: target.status,
-    incomingStatus: record.providerStatus,
-    currentPostedDate: target.postedDate,
-    incomingPostedDate:
-      input.dateKind === "posted" ? record.statementDate : null,
+  const existingSourceTier = canUpgradeAttachedBookingDescriptions(target)
+    ? await bookedSourceTier(tx, targetTxId, input.owner.id)
+    : undefined;
+  const { patch, promotedToPosted } = planAttachedBookingUpgrade({
+    target,
+    record,
+    observationDescription: input.observationDescription,
+    dateKind: input.dateKind,
+    isLiveSync: input.isLiveSync,
+    existingSourceTier,
+    isPaymentApp: isStoredValueP2pAccount({
+      kind: input.resolvedAccount.identity.kind,
+      names: bankAccountNames(input.resolvedAccount),
+    }),
   });
-  const patch: Partial<
-    Pick<
-      FinancialTransactionRow,
-      "status" | "postedDate" | "merchant" | "rawDescription" | "sourceCategory"
-    >
-  > = {};
-  if (status !== target.status) patch.status = status;
-  if (postedDate !== target.postedDate) patch.postedDate = postedDate;
-  if (target.proofTier !== "member_pinned" && !target.memberDecided) {
-    const incomingSourceTier = sourceAuthorityTier({
-      source: record.source,
-      isLiveSync: input.isLiveSync === true,
-    });
-    const existingSourceTier = await bookedSourceTier(
-      tx,
-      targetTxId,
-      input.owner.id,
-    );
-    if (
-      canSupersedeAutomatedBooking({
-        existingProofTier: target.proofTier,
-        incomingProofTier: target.proofTier,
-        existingSourceTier,
-        incomingSourceTier,
-      })
-    ) {
-      const paymentApp = isStoredValueP2pAccount({
-        kind: input.resolvedAccount.identity.kind,
-        names: accountNames(input.resolvedAccount),
-      });
-      const description = input.observationDescription || record.rawDescription;
-      if (!paymentApp && record.merchant && record.merchant !== target.merchant)
-        patch.merchant = record.merchant;
-      if (description && description !== target.rawDescription)
-        patch.rawDescription = description;
-      if (
-        record.sourceCategory &&
-        record.sourceCategory !== target.sourceCategory
-      )
-        patch.sourceCategory = record.sourceCategory;
-    }
-  }
   const changes = computeChanges(target, { ...target, ...patch }, [
     "status",
     "postedDate",
@@ -2299,9 +2142,7 @@ async function upgradeAttachedBooking(
       updated,
     );
   }
-  return {
-    promotedToPosted: target.status !== "posted" && status === "posted",
-  };
+  return { promotedToPosted };
 }
 
 /** Links the record to an existing transaction and converges it downstream. */
@@ -2428,15 +2269,7 @@ async function attachBankRecord(
   };
 }
 
-/** The stored AI recommendation on a NeedsYou card. */
-type CardSuggestion = {
-  actionId: string;
-  confidence: number;
-  rationale: string;
-  proposedRule?: unknown;
-};
-
-const suggestionMetadata = (suggestion: CardSuggestion | null) =>
+const suggestionMetadata = (suggestion: BankCardSuggestion | null) =>
   suggestion
     ? {
         aiSuggestion: {
@@ -2460,7 +2293,7 @@ async function openDuplicateQuestion(
     resolvedAccount: EnrichedAccount;
     candidates: readonly BankDedupCandidate[];
     clusterKey: string;
-    suggestion: CardSuggestion | null;
+    suggestion: BankCardSuggestion | null;
     pageCache: BankReconcilePageCache | undefined;
   },
 ): Promise<void> {
@@ -2541,7 +2374,7 @@ async function openTriageQuestion(
     resolvedAccount: EnrichedAccount;
     clusterKey: string;
     suggestedKind: FinancialTransactionKind | null;
-    suggestion: Omit<CardSuggestion, "actionId"> | null;
+    suggestion: Omit<BankCardSuggestion, "actionId"> | null;
     metadata?: Record<string, unknown>;
     pageCache: BankReconcilePageCache | undefined;
   },
@@ -2592,32 +2425,6 @@ async function openTriageQuestion(
   input.pageCache?.openNeedsYouRecordIds.add(record.id);
 }
 
-/** The StandingRule a confident kind answer proposes for its descriptor. */
-function proposedKindRule(
-  answer: TriageStatementKind,
-  input: {
-    accountId: string;
-    direction: "inflow" | "outflow";
-    kind: FinancialTransactionKind;
-  },
-) {
-  const pattern = answer.suggestedRulePattern?.trim().slice(0, 200);
-  return pattern
-    ? {
-        label: `${pattern} → ${input.kind.replaceAll("_", " ")}`.slice(0, 200),
-        match: {
-          domain: "finance" as const,
-          accountId: input.accountId,
-          direction: input.direction,
-          field: "descriptor" as const,
-          patternKind: "contains" as const,
-          pattern,
-        },
-        outcome: { domain: "finance" as const, kind: input.kind },
-      }
-    : null;
-}
-
 type AttachOrCreateInput = {
   record: SourceRecordRow;
   owner: SourceRecordRow;
@@ -2648,58 +2455,6 @@ type BankTriageContext = {
   /** The payment app of a stored-value account, when automatic. */
   p2pApp: PaymentAppVendorName | null;
 };
-
-type BankCreatePlan = {
-  createKind: BankCreateKind;
-  /** How firmly the kind is known; the booking is stamped with it. */
-  proofTier: FinancialTransactionProofTier;
-  /** Who chose the kind when it was not a member or the category rules. */
-  kindSource: string | null;
-  notes: string | null;
-  /** Payment-app Vendor override for person P2P rows so a person never becomes a Vendor. */
-  merchantOverride?: string | null;
-  /** Optional spending category UUID from a matching StandingRule. */
-  spendingCategoryId?: string | null;
-};
-
-/** The weaker of two proof tiers. */
-const weakerProofTier = (
-  left: FinancialTransactionProofTier,
-  right: FinancialTransactionProofTier,
-): FinancialTransactionProofTier =>
-  PROOF_TIER_RANK[left] <= PROOF_TIER_RANK[right] ? left : right;
-
-/** Account kinds whose unexplained outflows book as spending. */
-const ASSUMED_SPENDING_ACCOUNT_KINDS = new Set<
-  FinancialAccountIdentity["kind"]
->(["credit_card", "bank_account", "stored_value", "cash"]);
-
-/**
- * The safest kind for a row nothing could classify: `other` for a loan
- * movement (never spending) or on a payment app (its merchant stays the app,
- * never a person); spending for an outflow on a spending account so totals
- * never under-count, else `other`; a refund for a card inflow at a merchant
- * it bought from, else `other`.
- */
-export function assumedFallbackKind(input: {
-  p2pApp: PaymentAppVendorName | null;
-  /** Cubby convention: positive is money out of the account. */
-  effectiveAmount: bigint;
-  accountKind: FinancialAccountIdentity["kind"];
-  /** The row moves a loan balance (escrow, principal, payoff). */
-  loanMovement: boolean;
-  /** An earlier purchase at the row's merchant that this inflow could refund. */
-  hasPriorMerchantPurchase: boolean;
-}): FinancialTransactionKind {
-  if (input.loanMovement || input.p2pApp) return "other";
-  if (input.effectiveAmount > 0n)
-    return ASSUMED_SPENDING_ACCOUNT_KINDS.has(input.accountKind)
-      ? "purchase"
-      : "other";
-  return input.accountKind === "credit_card" && input.hasPriorMerchantPurchase
-    ? "refund"
-    : "other";
-}
 
 /** A best-guess (`assumed`) booking raises an alert from `$500`… */
 const LARGE_ASSUMED_ALERT_MIN_MINOR = 50_000n;
@@ -2884,154 +2639,6 @@ export async function openBookingSignals(
   for (const signal of signals) await upsertNeedsYouQuestion(tx, signal);
 }
 
-/**
- * A statement row's snapshot: `source:legacy:<batchId>` for unpositioned
- * legacy rows, else `source:<physicalImportId ?? batchId ?? source>`.
- */
-const snapshotKeyOf = (row: {
-  source: string;
-  identityKind?: string | null;
-  physicalImportId: string | null;
-  batchId: string | null;
-}) =>
-  row.identityKind === "legacy"
-    ? `${row.source}:legacy:${row.batchId ?? row.physicalImportId ?? row.source}`
-    : `${row.source}:${row.physicalImportId ?? row.batchId ?? row.source}`;
-
-/** The statement row a Tier 1 fungible match reads. */
-export type FungibleDuplicateRow = {
-  id: string;
-  source: string;
-  identityKind?: string | null;
-  batchId: string;
-  physicalImportId: string | null;
-  statementDate: string;
-  providerAmount: bigint;
-  merchant: string | null;
-  rawDescription: string | null;
-};
-
-/**
- * Tier 1 for an ambiguous duplicate. When the row and every candidate share
- * one fungible class (same account and amount by construction, same
- * normalized merchant), `pickFungibleAttachCandidate` settles it: attach to
- * the closest-dated twin this snapshot has not booked, or book a distinct
- * charge when this snapshot already booked them all. `ask` sends anything
- * else (another merchant, an undated candidate, or open same-snapshot peers
- * across several dates) on to the duplicate judge.
- */
-export function settleFungibleDuplicate(input: {
-  row: FungibleDuplicateRow;
-  ownerId: string;
-  candidates: readonly BankDedupCandidate[];
-  peers: readonly BankDedupPeer[];
-}):
-  | { kind: "attach"; candidate: BankDedupCandidate }
-  | { kind: "create_distinct" }
-  | { kind: "ask" } {
-  const { row } = input;
-  const merchantKey = fungibleMerchantKey(row.merchant, row.rawDescription);
-  if (!merchantKey || input.candidates.length === 0) return { kind: "ask" };
-  const existing: FungibleExistingTx[] = [];
-  for (const candidate of input.candidates) {
-    const date = candidate.transactionDate ?? candidate.postedDate;
-    if (
-      !date ||
-      fungibleMerchantKey(candidate.merchant, candidate.rawDescription) !==
-        merchantKey
-    )
-      return { kind: "ask" };
-    existing.push({
-      id: candidate.id,
-      date,
-      bookedBySnapshots: candidate.owners.map(snapshotKeyOf),
-      bookedBySources: candidate.owners.map((owner) => owner.source),
-    });
-  }
-  const rowSnapshot = snapshotKeyOf(row);
-  const sameSnapshotPeerCount = input.peers.filter(
-    (peer) =>
-      peer.occurrenceId !== input.ownerId &&
-      peer.transactionId === null &&
-      peer.disposition === "open" &&
-      peer.reviewState === "ready" &&
-      peer.onSameAccount &&
-      snapshotKeyOf({
-        source: peer.source,
-        identityKind: peer.identityKind,
-        batchId: peer.batchId,
-        physicalImportId: peer.physicalImportId ?? null,
-      }) === rowSnapshot &&
-      peer.providerAmount === row.providerAmount &&
-      fungibleMerchantKey(peer.merchant, peer.rawDescription) === merchantKey,
-  ).length;
-  const pick = pickFungibleAttachCandidate({
-    incoming: {
-      id: row.id,
-      date: row.statementDate,
-      snapshotKey: snapshotKeyOf(row),
-      source: row.source,
-    },
-    candidates: existing,
-    windowDays: POSTING_WINDOW_DAYS,
-    sameSnapshotPeerCount,
-  });
-  if (pick.kind === "ambiguous") return { kind: "ask" };
-  if (pick.kind === "create_distinct") return pick;
-  return {
-    kind: "attach",
-    candidate: input.candidates.find(
-      (candidate) => candidate.id === pick.existingTxId,
-    )!,
-  };
-}
-
-/**
- * The book-always fallback for a duplicate no tier settled: the closest-dated
- * candidate (then earliest, then lowest id) at the row's normalized merchant
- * that neither the row's snapshot nor its source already books, or null to
- * book the row as its own assumed charge.
- */
-export function closestFungibleCandidate(
-  row: FungibleDuplicateRow,
-  candidates: readonly BankDedupCandidate[],
-): BankDedupCandidate | null {
-  const merchantKey = fungibleMerchantKey(row.merchant, row.rawDescription);
-  if (!merchantKey) return null;
-  const snapshot = snapshotKeyOf(row);
-  const ranked = candidates.flatMap((candidate) => {
-    const date = candidate.transactionDate ?? candidate.postedDate;
-    if (
-      !date ||
-      fungibleMerchantKey(candidate.merchant, candidate.rawDescription) !==
-        merchantKey ||
-      candidate.owners.some(
-        (owner) =>
-          snapshotKeyOf(owner) === snapshot || owner.source === row.source,
-      )
-    )
-      return [];
-    return [
-      {
-        candidate,
-        date,
-        distance: Math.abs(plainDateDaysBetween(row.statementDate, date)),
-      },
-    ];
-  });
-  ranked.sort(
-    (left, right) =>
-      left.distance - right.distance ||
-      (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
-      (left.candidate.id < right.candidate.id
-        ? -1
-        : left.candidate.id > right.candidate.id
-          ? 1
-          : 0),
-  );
-  return ranked[0]?.candidate ?? null;
-}
-
 /** The duplicate judge's question for an ambiguous row and its candidates. */
 function ambiguousDuplicateSubject(
   input: AttachOrCreateInput,
@@ -3055,36 +2662,6 @@ function ambiguousDuplicateSubject(
       bookedBySources: candidate.owners.map((booked) => booked.source),
     })),
   );
-}
-
-/** Other household members' full and short names visible from the account roster. */
-function otherHouseholdMemberNames(
-  accounts: readonly EnrichedAccount[],
-  resolvedAccount: EnrichedAccount,
-): { fullNames: string[]; shortNames: string[]; allNames: string[] } {
-  const fullNames = new Set<string>();
-  const shortNames = new Set<string>();
-  for (const acc of accounts) {
-    const party = acc.ledgerParty;
-    if (!party || party.kind !== "member") continue;
-    if (
-      resolvedAccount.ledgerPartyId &&
-      party.id === resolvedAccount.ledgerPartyId
-    )
-      continue;
-    const full = acc.ledgerPartyFullName?.trim();
-    const short = party.name.trim();
-    if (full) fullNames.add(full);
-    if (short) shortNames.add(short);
-  }
-  const allNames = [...new Set([...fullNames, ...shortNames])].sort((a, b) =>
-    a.localeCompare(b),
-  );
-  return {
-    fullNames: [...fullNames].sort((a, b) => a.localeCompare(b)),
-    shortNames: [...shortNames].sort((a, b) => a.localeCompare(b)),
-    allNames,
-  };
 }
 
 /** The counterparty question for a held payment-app row. */
@@ -3173,60 +2750,28 @@ export async function settleAmbiguousDuplicate(
         context.budget,
       )
     : null;
-  const target =
-    verdict?.verdict === "attach"
-      ? candidates.find(
-          (candidate) => candidate.id === verdict.targetTransactionId,
-        )
+  const target = findDuplicateAttachTarget(verdict, candidates);
+  const sameAmountCountOnAccountIn30d =
+    target && verdict
+      ? await countSameAmountOnAccount(tx, {
+          accountId: resolvedAccount.id,
+          amount: effectiveAmount,
+          date: record.statementDate,
+        })
       : undefined;
-  if (
-    target &&
-    verdict &&
-    isDuplicateAttachAllowed({
-      confidence: verdict.confidence,
-      sameAmountCountOnAccountIn30d: await countSameAmountOnAccount(tx, {
-        accountId: resolvedAccount.id,
-        amount: effectiveAmount,
-        date: record.statementDate,
-      }),
-      sameMerchantAndAmount:
-        fungibleMerchantKey(record.merchant, input.observationDescription) ===
-        fungibleMerchantKey(target.merchant, target.rawDescription),
-      crossSource: !target.owners.some(
-        (owner) => owner.source === record.source,
-      ),
-    })
-  ) {
-    return attach(target, "ai_duplicate_judge");
+  const decisionOutcome = decideAmbiguousDuplicateSettlement({
+    row: { ...record, rawDescription: input.observationDescription },
+    effectiveAmount,
+    candidates,
+    verdict,
+    sameAmountCountOnAccountIn30d,
+    bookAlways: input.options?.bookAlways === true,
+  });
+  if (decisionOutcome.kind === "attach") {
+    return attach(decisionOutcome.candidate, decisionOutcome.rule);
   }
-  if (
-    verdict?.verdict === "distinct" &&
-    isAutoApplyEligible({
-      confidence: verdict.confidence,
-      absAmountMinor: effectiveAmount,
-      kind: "duplicate_distinct",
-    })
-  ) {
-    return { create: "inferred" };
-  }
-  if (input.options?.bookAlways) {
-    // Only a cross-source twin may absorb the row: two same-source rows are
-    // two real charges until a gate-admitted verdict or a member says not.
-    const closest = closestFungibleCandidate(
-      { ...record, rawDescription: input.observationDescription },
-      candidates,
-    );
-    if (closest && !closest.owners.some((o) => o.source === record.source))
-      return attach(closest, "book_always_fallback");
-    // Same-source twins alone are separate charges in one export (two
-    // transit taps): the row keeps its kind's tier. An unmatched cross-source
-    // candidate leaves its existence a guess.
-    const sameSourceOnly = candidates.every(
-      (candidate) =>
-        candidate.owners.length > 0 &&
-        candidate.owners.every((owner) => owner.source === record.source),
-    );
-    return { create: sameSourceOnly ? "inferred" : "assumed" };
+  if (decisionOutcome.kind === "create") {
+    return { create: decisionOutcome.existenceTier };
   }
   await openDuplicateQuestion(tx, {
     record,
@@ -3235,14 +2780,7 @@ export async function settleAmbiguousDuplicate(
     candidates,
     clusterKey: context.clusterKey,
     pageCache: input.options?.pageCache,
-    suggestion:
-      verdict && (target || verdict.verdict === "distinct")
-        ? {
-            actionId: target ? `same:${target.id}` : "distinct",
-            confidence: verdict.confidence,
-            rationale: verdict.rationale,
-          }
-        : null,
+    suggestion: decisionOutcome.suggestion,
   });
   return {
     kind: "ambiguous_duplicate",
@@ -3258,124 +2796,66 @@ async function baseCreatePlan(
   rule: StandingRuleRecord | null,
 ): Promise<BankCreatePlan> {
   const { record, resolvedAccount, accounts, observationDescription } = input;
-  const kindDecision = latestDecision(input.decisions, "assignment", "kind");
-  const explicitKind =
-    kindDecision?.kind === "set"
-      ? financialTransactionKind.safeParse(kindDecision.value)
-      : null;
-  if (explicitKind?.success) {
-    return {
-      createKind: { kind: "create", transactionKind: explicitKind.data },
-      proofTier: "member_pinned",
-      kindSource: null,
-      notes: null,
-    };
-  }
-  const ruleOutcome = rule?.outcome.domain === "finance" ? rule.outcome : null;
-  const ruleKind = ruleOutcome?.kind ?? null;
-  if (rule && ruleKind) {
-    let resolvedCategoryId: string | null = null;
-    if (ruleOutcome?.spendingCategoryId) {
+  const priority = resolvePriorityBankCreatePlan({
+    decisions: input.decisions,
+    rule,
+    record,
+    observationDescription,
+    resolvedAccount,
+    accounts,
+    movementClass: input.movementClass,
+    kindHint: input.options?.kindHint,
+    allowSignKind: input.options?.allowSignKind,
+  });
+  if (priority) {
+    if (priority.spendingCategoryShortcode) {
       const [categoryRow] = await repositoryQueries(tx)
         .select({ id: spendingCategory.id })
         .from(spendingCategory)
         .where(
           and(
-            eq(spendingCategory.shortcode, ruleOutcome.spendingCategoryId),
+            eq(spendingCategory.shortcode, priority.spendingCategoryShortcode),
             notDeleted(spendingCategory),
           ),
         )
         .limit(1);
-      resolvedCategoryId = categoryRow?.id ?? null;
+      return {
+        createKind: priority.createKind,
+        proofTier: priority.proofTier,
+        kindSource: priority.kindSource,
+        notes: priority.notes,
+        spendingCategoryId: categoryRow?.id ?? null,
+      };
     }
     return {
-      createKind: { kind: "create", transactionKind: ruleKind },
-      proofTier: "inferred",
-      kindSource: `standing_rule:${rule.shortcode}`,
-      notes: null,
-      spendingCategoryId: resolvedCategoryId,
+      createKind: priority.createKind,
+      proofTier: priority.proofTier,
+      kindSource: priority.kindSource,
+      notes: priority.notes,
+      ...(priority.merchantOverride !== undefined
+        ? { merchantOverride: priority.merchantOverride }
+        : {}),
+      ...(priority.spendingCategoryShortcode !== undefined
+        ? { spendingCategoryId: null }
+        : {}),
     };
   }
-  if (
-    !input.options?.kindHint &&
-    !input.options?.allowSignKind &&
-    input.movementClass === "standard"
-  ) {
-    const names = accountNames(resolvedAccount);
-    const p2pApp = isStoredValueP2pAccount({
-      kind: resolvedAccount.identity.kind,
-      names,
-    })
-      ? paymentAppVendorName(names)
-      : null;
-    if (p2pApp) {
-      const members = otherHouseholdMemberNames(accounts, resolvedAccount);
-      const memberMatch = matchHouseholdMemberP2p({
-        merchant: record.merchant,
-        rawDescription: observationDescription,
-        memberFullNames: members.fullNames,
-        memberShortNames: members.shortNames,
-      });
-      if (memberMatch) {
-        return {
-          createKind: { kind: "create", transactionKind: "account_transfer" },
-          proofTier: "proven",
-          kindSource: "p2p_member_match",
-          notes: memberMatch.memo
-            ? `${memberMatch.memberName} — ${memberMatch.memo}`
-            : null,
-          merchantOverride: p2pApp,
-        };
-      }
-    }
-  }
-  const ownAccounts: OwnAccount[] = accounts.map((acc) => ({
-    id: acc.id,
-    kind: acc.identity.kind,
-    names: [
-      acc.name,
-      acc.vendorName ?? "",
-      ...(acc.vendorAliases ?? []),
-      ...acc.sourceAliases.map((a) => a.alias),
-    ],
-    ledgerPartyId: acc.ledgerPartyId,
-  }));
-  const selfOwn = ownAccounts.find((a) => a.id === resolvedAccount.id);
-  const transferMove = selfOwn
-    ? ownAccountNamed(
-        `${observationDescription} ${record.merchant ?? ""}`,
-        selfOwn,
-        ownAccounts,
-      )
-    : null;
   const historyKind = await loadMerchantHistoryKind(
     tx,
     record.merchant,
     input.effectiveAmount,
     input.options?.pageCache,
   );
-  return {
-    createKind: decideBankCreateKind({
-      explicitKind: null,
-      amountMinor: input.effectiveAmount,
-      sourceCategory: record.sourceCategory,
-      rawDescription: observationDescription,
-      merchant: record.merchant,
-      accountKind: resolvedAccount.identity.kind,
-      movementClass: input.movementClass,
-      historyKind,
-      transfer: transferMove,
-      options: input.options,
-    }),
-    // A caller's kind or a member's go-ahead pins it; otherwise the category
-    // rules, loan movement or unanimous merchant history proved it.
-    proofTier:
-      input.options?.kindHint || input.options?.allowSignKind
-        ? "member_pinned"
-        : "proven",
-    kindSource: null,
-    notes: null,
-  };
+  return resolveCategoryBankCreatePlan({
+    record,
+    observationDescription,
+    effectiveAmount: input.effectiveAmount,
+    movementClass: input.movementClass,
+    resolvedAccount,
+    accounts,
+    historyKind,
+    options: input.options,
+  });
 }
 
 /**
@@ -3400,90 +2880,34 @@ async function triageHeldRow(
     clusterKey: context.clusterKey,
     pageCache: input.options?.pageCache,
   };
-  if (context.p2pApp) {
-    const classification = await context.triage.p2pCounterparty(
-      heldRowP2pSubject(input, context.direction, context.p2pApp),
-      context.budget,
-    );
-    if (!classification) return null;
-    const plan = planP2pBooking({
-      amountMinor: effectiveAmount,
-      vendorName: context.p2pApp,
-      passThrough: false,
-      classification,
-    });
-    if (plan.kind === "hold_for_review") {
-      if (!openCard) return "held";
-      await openTriageQuestion(tx, {
-        ...card,
-        suggestedKind: plan.recommendation?.transactionKind ?? null,
-        suggestion: {
-          confidence: classification.confidence,
-          rationale: classification.rationale,
-        },
-        metadata: { p2pPlan: plan },
+  const outcome = context.p2pApp
+    ? resolveP2pTriageOutcome({
+        amountMinor: effectiveAmount,
+        p2pApp: context.p2pApp,
+        classification: await context.triage.p2pCounterparty(
+          heldRowP2pSubject(input, context.direction, context.p2pApp),
+          context.budget,
+        ),
+      })
+    : resolveStatementKindTriageOutcome({
+        answer: await context.triage.statementKind(
+          heldRowKindSubject(input),
+          context.budget,
+        ),
+        effectiveAmount,
+        bookAlways: input.options?.bookAlways === true,
+        accountShortcode: resolvedAccount.shortcode,
+        direction: context.direction,
       });
-      return "held";
-    }
-    if (plan.kind === "pass_through_ignore") return null;
-    return {
-      createKind: { kind: "create", transactionKind: plan.transactionKind },
-      proofTier: "inferred",
-      kindSource: `p2p_triage:${plan.kind}`,
-      notes:
-        plan.kind === "person_settle_up_expense"
-          ? plan.expenseName
-          : plan.kind === "person_reimbursement_credit"
-            ? plan.name
-            : null,
-      merchantOverride:
-        plan.kind === "person_settle_up_expense"
-          ? plan.vendorName
-          : plan.kind === "person_reimbursement_credit"
-            ? plan.settleUpVendorName
-            : null,
-    };
-  }
 
-  const answer = await context.triage.statementKind(
-    heldRowKindSubject(input),
-    context.budget,
-  );
-  if (!answer) return null;
-  const suggestedKind = answer.kind === "uncertain" ? null : answer.kind;
-  if (
-    suggestedKind &&
-    isAutoApplyEligible({
-      confidence: answer.confidence,
-      absAmountMinor: effectiveAmount,
-      kind: suggestedKind,
-      // Book-always books a confident answer at any size; the amount cap
-      // only decides whether a member must look first.
-      allowAnyAmount: input.options?.bookAlways === true,
-    })
-  ) {
-    return {
-      createKind: { kind: "create", transactionKind: suggestedKind },
-      proofTier: "inferred",
-      kindSource: "ai_triage",
-      notes: null,
-    };
-  }
+  if (outcome.kind === "no_answer") return null;
+  if (outcome.kind === "plan") return outcome.plan;
   if (!openCard) return "held";
   await openTriageQuestion(tx, {
     ...card,
-    suggestedKind,
-    suggestion: {
-      confidence: answer.confidence,
-      rationale: answer.rationale,
-      ...(suggestedKind && {
-        proposedRule: proposedKindRule(answer, {
-          accountId: resolvedAccount.shortcode,
-          direction: context.direction,
-          kind: suggestedKind,
-        }),
-      }),
-    },
+    suggestedKind: outcome.suggestedKind,
+    suggestion: outcome.suggestion,
+    ...(outcome.metadata ? { metadata: outcome.metadata } : {}),
   });
   return "held";
 }
@@ -3498,8 +2922,15 @@ async function createBankTransaction(
   const { record, owner, resolvedAccount, dateKind, actor } = input;
   const pageCache = input.options?.pageCache;
   const q = repositoryQueries(tx);
-  const transactionDate = dateKind === "posted" ? null : record.statementDate;
-  const postedDate = dateKind === "posted" ? record.statementDate : null;
+  const fields = resolveBankCreateFields({
+    dateKind,
+    statementDate: record.statementDate,
+    providerStatus: record.providerStatus,
+    merchant: record.merchant,
+    merchantOverride: plan.merchantOverride,
+    observationDescription: input.observationDescription,
+    sourceCategory: record.sourceCategory,
+  });
   const createdTx = await repositoryTransaction(tx, async (innerTx) =>
     insertPayloadWithIdentity(
       innerTx,
@@ -3510,13 +2941,8 @@ async function createBankTransaction(
         accountId: resolvedAccount.id,
         kind: plan.transactionKind,
         proofTier: plan.proofTier,
-        status: record.providerStatus ?? "observed",
         amount: input.effectiveAmount,
-        transactionDate,
-        postedDate,
-        merchant: plan.merchantOverride ?? record.merchant ?? null,
-        rawDescription: input.observationDescription || null,
-        sourceCategory: record.sourceCategory ?? null,
+        ...fields,
         notes: plan.notes,
         spendingCategoryId: plan.spendingCategoryId
           ? parseEntityId("spendingCategory", plan.spendingCategoryId)
@@ -3636,29 +3062,24 @@ async function bankTriageContext(
   input: AttachOrCreateInput,
 ): Promise<BankTriageContext> {
   const { record, resolvedAccount, options } = input;
-  const kindDecision = latestDecision(input.decisions, "assignment", "kind");
-  const automatic =
-    !(
-      kindDecision?.kind === "set" &&
-      financialTransactionKind.safeParse(kindDecision.value).success
-    ) &&
-    !options?.kindHint &&
-    !options?.allowSignKind &&
-    !options?.requireHistoricalAttach &&
-    input.movementClass === "standard";
-  const direction = input.effectiveAmount > 0n ? "outflow" : "inflow";
-  const names = accountNames(resolvedAccount);
+  const gate = evaluateBankTriageGate({
+    decisions: input.decisions,
+    resolvedAccount,
+    merchant: record.merchant,
+    observationDescription: input.observationDescription,
+    effectiveAmount: input.effectiveAmount,
+    movementClass: input.movementClass,
+    kindHint: options?.kindHint,
+    allowSignKind: options?.allowSignKind,
+    requireHistoricalAttach: options?.requireHistoricalAttach,
+  });
   return {
-    direction,
-    automatic,
-    clusterKey: financeClusterKey({
-      accountShortcode: resolvedAccount.shortcode,
-      descriptor: record.merchant ?? input.observationDescription,
-      direction,
-    }),
-    triage: automatic ? options?.aiTriage?.judge : undefined,
+    direction: gate.direction,
+    automatic: gate.automatic,
+    clusterKey: gate.clusterKey,
+    triage: gate.automatic ? options?.aiTriage?.judge : undefined,
     budget: options?.aiTriage?.budget ?? {},
-    rule: automatic
+    rule: gate.automatic
       ? matchFinanceStandingRule(
           options?.standingRules ??
             (await loadActiveStandingRules(tx, "finance")),
@@ -3666,18 +3087,14 @@ async function bankTriageContext(
             accountId: resolvedAccount.shortcode,
             accountKind: resolvedAccount.identity.kind,
             source: record.source,
-            direction,
+            direction: gate.direction,
             descriptor: input.observationDescription,
             merchant: record.merchant,
             category: record.sourceCategory,
           },
         )
       : null,
-    p2pApp:
-      automatic &&
-      isStoredValueP2pAccount({ kind: resolvedAccount.identity.kind, names })
-        ? paymentAppVendorName(names)
-        : null,
+    p2pApp: gate.p2pApp,
   };
 }
 
@@ -3708,15 +3125,16 @@ async function routeAttachOrCreate(
   context: BankTriageContext,
 ): Promise<AttachOrCreateRoute> {
   const { record, owner, resolvedAccount, options } = input;
-  const { rule } = context;
   // Precedence: a member's kind Decision, then a loan movement class, then an
   // active StandingRule, then the category rules, then the optional model.
-  if (rule?.outcome.domain === "finance" && rule.outcome.disposition)
+  const ignoredByRule = standingRuleIgnoreOutcome(context.rule);
+  if (ignoredByRule) {
     return {
       route: "standing_rule_ignore",
-      rule,
-      reason: rule.outcome.dispositionReason ?? "not_a_purchase",
+      rule: ignoredByRule.rule,
+      reason: ignoredByRule.reason,
     };
+  }
 
   const dedupContext = await loadBankDedupContext(tx, {
     owner,
@@ -3729,40 +3147,30 @@ async function routeAttachOrCreate(
   });
   const dedup = evaluateBankDedup(dedupContext);
 
-  if (options?.requireHistoricalAttach) {
-    if (dedup.kind !== "attach") return { route: "ownership_conflict" };
-    const stillUnresolved = await repositoryQueries(tx).execute<{
-      held: boolean;
-    }>(sql`
-      SELECT ${sourceOccurrenceHasUnresolvedHistory(sql`${owner.id}::uuid`, sql`${dedup.candidate.id}::uuid`)} AS held
-    `);
-    if (stillUnresolved.rows[0]?.held) return { route: "ownership_conflict" };
-  }
+  const hasUnresolvedHistory =
+    options?.requireHistoricalAttach && dedup.kind === "attach"
+      ? Boolean(
+          (
+            await repositoryQueries(tx).execute<{ held: boolean }>(sql`
+              SELECT ${sourceOccurrenceHasUnresolvedHistory(sql`${owner.id}::uuid`, sql`${dedup.candidate.id}::uuid`)} AS held
+            `)
+          ).rows[0]?.held,
+        )
+      : false;
 
-  if (dedup.kind === "attach")
-    return { route: "attach", candidate: dedup.candidate, rule: dedup.rule };
-
-  // Tier 1: identical charges of one fungible class pair by count and date.
-  let ambiguous = dedup.kind === "ambiguous" ? dedup.candidates : null;
-  if (ambiguous) {
-    const fungible = settleFungibleDuplicate({
-      row: {
-        ...record,
-        identityKind: owner.identityKind,
-        rawDescription: input.observationDescription,
-      },
-      ownerId: owner.id,
-      candidates: ambiguous,
-      peers: dedupContext.peers,
-    });
-    if (fungible.kind === "attach")
-      return {
-        route: "attach",
-        candidate: fungible.candidate,
-        rule: "fungible_snapshot_match",
-      };
-    if (fungible.kind === "create_distinct") ambiguous = null;
-  }
+  const dedupRoute = resolveBankDedupRoute({
+    dedup,
+    requireHistoricalAttach: options?.requireHistoricalAttach,
+    hasUnresolvedHistory,
+    fungibleRow: {
+      ...record,
+      identityKind: owner.identityKind,
+      rawDescription: input.observationDescription,
+    },
+    ownerId: owner.id,
+    peers: dedupContext.peers,
+  });
+  if (dedupRoute.route !== "continue") return dedupRoute;
 
   // A payment-app row that mirrors a card or bank charge is the same money.
   if (
@@ -3775,10 +3183,11 @@ async function routeAttachOrCreate(
       vendorName: context.p2pApp,
       peers: dedupContext.peers,
     }))
-  )
+  ) {
     return { route: "p2p_pass_through", app: context.p2pApp };
+  }
 
-  return { route: "book", ambiguous };
+  return { route: "book", ambiguous: dedupRoute.ambiguous };
 }
 
 async function attachOrCreateBankTransaction(
@@ -3888,30 +3297,20 @@ async function attachOrCreateBankTransaction(
     !options?.requireHistoricalAttach
   ) {
     assumed = true;
-    const loanMovement = input.movementClass !== "standard";
-    const cardInflow =
-      input.effectiveAmount < 0n &&
-      resolvedAccount.identity.kind === "credit_card" &&
-      !loanMovement &&
-      !context.p2pApp;
-    plan = {
-      createKind: {
-        kind: "create",
-        transactionKind: assumedFallbackKind({
-          p2pApp: context.p2pApp,
-          effectiveAmount: input.effectiveAmount,
-          accountKind: resolvedAccount.identity.kind,
-          loanMovement,
-          hasPriorMerchantPurchase:
-            cardInflow &&
-            (await hasPriorMerchantPurchase(tx, record.merchant, pageCache)),
-        }),
-      },
-      proofTier: "assumed",
-      kindSource: "assumed_fallback",
-      notes: null,
-      ...(context.p2pApp ? { merchantOverride: context.p2pApp } : {}),
-    };
+    const hasPriorPurchase =
+      needsPriorMerchantPurchaseForFallback({
+        effectiveAmount: input.effectiveAmount,
+        accountKind: resolvedAccount.identity.kind,
+        movementClass: input.movementClass,
+        p2pApp: context.p2pApp,
+      }) && (await hasPriorMerchantPurchase(tx, record.merchant, pageCache));
+    plan = planBookAlwaysFallback({
+      p2pApp: context.p2pApp,
+      effectiveAmount: input.effectiveAmount,
+      accountKind: resolvedAccount.identity.kind,
+      movementClass: input.movementClass,
+      hasPriorMerchantPurchase: hasPriorPurchase,
+    });
   }
 
   if (plan.createKind.kind === "hold") {
@@ -4111,46 +3510,10 @@ async function inspectBankRecord(
       : []),
   ];
   const decisions = await readDecisions(tx, decisionSubjects, pageCache);
-
-  const currentObsChoice = latestDecision(
-    decisions,
-    "assignment",
-    "currentObservationId",
-  );
-  const parsedOverrideObsId =
-    currentObsChoice?.kind === "set" &&
-    typeof currentObsChoice.value === "string" &&
-    uuidSchema.safeParse(currentObsChoice.value).success
-      ? currentObsChoice.value
-      : null;
-  const effectiveCurrentObservationId =
-    parsedOverrideObsId ?? owner.currentObservationId;
-
-  const dispositionChoice = latestDecision(
-    decisions,
-    "assignment",
-    "disposition",
-  );
-  const effectiveDisposition =
-    dispositionChoice?.kind === "set" &&
-    typeof dispositionChoice.value === "string"
-      ? dispositionChoice.value
-      : owner.disposition;
-
-  const guard = evaluateBankRecordCurrentGuard({
-    record,
-    owner,
-    effectiveCurrentObservationId,
-    effectiveDisposition,
-  });
-  if (!guard.current)
-    return dismiss({ kind: "skipped", reason: "not_current" });
-
-  if (decisions.some((d) => d.channel === "rejection" && d.kind === "reject"))
-    return dismiss({ kind: "skipped", reason: "rejected" });
-
-  if (owner.reviewState !== "ready")
-    return dismiss({ kind: "skipped", reason: "review_state_not_ready" });
+  const admission = evaluateBankRecordAdmission({ record, owner, decisions });
+  if (admission.kind === "skip") {
+    return dismiss({ kind: "skipped", reason: admission.reason });
+  }
 
   // includes-deleted: detect tombstoned accepted transactions so we never recreate money.
   const [acceptedTx] = owner.acceptedTransactionId
@@ -4161,39 +3524,26 @@ async function inspectBankRecord(
         .limit(1)
     : [];
 
-  if (
-    owner.acceptedTransactionId &&
-    (!acceptedTx ||
-      acceptedTx.deletedAt !== null ||
-      acceptedTx.status === "void")
-  )
-    return dismiss({
-      kind: "skipped",
-      reason: "accepted_transaction_inactive",
-    });
-
-  // A $0.00 row records no money: ignore it instead of holding it open,
-  // unless a member chose to book it.
-  if (
-    !acceptedTx &&
-    isZeroAmountStatementRow(record.providerAmount) &&
-    !options?.kindHint &&
-    !options?.allowSignKind &&
-    !latestDecision(decisions, "assignment", "kind")
-  )
+  const acceptedAdmission = evaluateBankAcceptedAdmission({
+    ownerAcceptedTransactionId: owner.acceptedTransactionId,
+    acceptedTx,
+    providerAmount: record.providerAmount,
+    decisions,
+    kindHint: options?.kindHint,
+    allowSignKind: options?.allowSignKind,
+  });
+  if (acceptedAdmission.kind === "skip") {
+    return dismiss({ kind: "skipped", reason: acceptedAdmission.reason });
+  }
+  if (acceptedAdmission.kind === "ignore_zero_amount") {
     return { step: "ignore_zero_amount", record, owner };
+  }
 
   const accounts =
     options?.preloadedAccounts ?? (await loadLiveEnrichedAccounts(tx));
   const row = buildStatementRow(record);
-  const accountDecision = latestDecision(decisions, "assignment", "accountId");
-  const accountResolution = resolveDeterministicBankAccount({
-    decidedAccountIdOrCode:
-      accountDecision?.kind === "set" &&
-      typeof accountDecision.value === "string"
-        ? accountDecision.value
-        : null,
-    decisionCleared: accountDecision?.kind === "none",
+  const accountResolution = resolveBankAccountWithDecisions({
+    decisions,
     existingTransactionAccountId: acceptedTx?.accountId ?? null,
     ownerAccountId: owner.accountId,
     statementRow: row,
@@ -4233,16 +3583,19 @@ async function inspectBankRecord(
       eventObservations,
     ),
   });
-  if (movement.reviewReason)
+  const movementAdmission = evaluateBankMovementAdmission(movement);
+  if (movementAdmission.kind === "needs_review") {
     return dismiss({
       kind: "needs_review",
       sourceRecordId: record.id,
-      reason: movement.reviewReason,
+      reason: movementAdmission.reason,
     });
+  }
+  if (movementAdmission.kind === "skip") {
+    return dismiss({ kind: "skipped", reason: movementAdmission.reason });
+  }
 
-  const effectiveAmount = movement.effectiveAmountMinor;
-  if (effectiveAmount === 0n)
-    return dismiss({ kind: "skipped", reason: "zero_amount" });
+  const { effectiveAmount, movementClass } = movementAdmission;
 
   const dateKind = await readImportDateKind(tx, record.batchId, pageCache);
 
@@ -4267,7 +3620,7 @@ async function inspectBankRecord(
       accounts,
       observationDescription,
       effectiveAmount,
-      movementClass: movement.movementClass,
+      movementClass,
       dateKind,
       decisions,
     },
@@ -4532,21 +3885,10 @@ export async function mergeTwinFinancialTransactions(
       .returning({ id: sourceTransactionRecord.id });
 
     // 4. Carry forward settlement evidence and fill missing keeper metadata.
-    const status = promoteBankStatus(keeper.status, loser.status);
-    const enrichedKeeper = {
-      status,
-      transactionDate: keeper.transactionDate ?? loser.transactionDate,
-      postedDate: resolveBankPostedDate({
-        currentStatus: keeper.status,
-        incomingStatus: loser.status,
-        currentPostedDate: keeper.postedDate,
-        incomingPostedDate: loser.postedDate,
-        preferCurrentOnEqual: true,
-      }),
-      merchant: keeper.merchant ?? loser.merchant,
-      rawDescription: keeper.rawDescription ?? loser.rawDescription,
-      sourceCategory: keeper.sourceCategory ?? loser.sourceCategory,
-    };
+    const { enrichedKeeper, promotedToPosted } = planTwinMergeKeeperEnrichment({
+      keeper,
+      loser,
+    });
     const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
       "status",
       "transactionDate",
@@ -4643,7 +3985,6 @@ export async function mergeTwinFinancialTransactions(
       ),
     ]);
 
-    const promotedToPosted = keeper.status !== "posted" && status === "posted";
     if (promotedToPosted && !options.skipDownstream) {
       await runDownstreamConvergence(tx, keeper, actor, false);
       await snapForeignPurchasesFxAfterCommit(

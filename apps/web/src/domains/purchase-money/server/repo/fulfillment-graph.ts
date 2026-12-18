@@ -49,6 +49,7 @@ import {
   matchingOrderIdSql,
   normalizedOrderIdSql,
 } from "~/domains/purchase-money/server/repo/order-identity-sql";
+import { currentOrderObservationSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import {
   carrierNotificationSql,
   isNotificationSenderSql,
@@ -699,6 +700,10 @@ async function resolveCarrierOnlyPurchase(
           SELECT 1 FROM receipts r WHERE r."purchaseId" = p.id
             AND r.matched = (SELECT count(*) FROM candidates)
         ))
+        -- A replaced label cannot prove direction. Keep it in the candidate
+        -- set so its removal alone never awards a reused number to a rival.
+        AND ${currentOrderObservationSql(sql`('purchaseEvent:order:vendor:' || p."vendorId" || ':' ||
+          coalesce("SourceOrderObservation"."orderScopeKey", ${normalizedOrderIdSql(sql`p."orderId"`)}))`)}
         AND ${!input.requiredEmailId && !input.checkoutId}::boolean
         AND NOT EXISTS (SELECT 1 FROM "Decision" d WHERE d.subject = ${"shipment:" + input.shipmentId}
           AND d.channel = ${decisionChannel.enum.assignment} AND d.slot = 'purpose')
@@ -711,24 +716,24 @@ async function resolveCarrierOnlyPurchase(
               AND shipment_tracking_key(event->>'trackingNumber') = ${number}
               AND lower(trim(event->>'carrierName')) = lower(trim(parcel->>'carrierName'))
           ), false)
-      FROM "SourceOrderObservation" so
-      CROSS JOIN LATERAL jsonb_array_elements(so.extraction#>'{candidate,shipments}') parcel
-      JOIN "Purchase" p ON p.id = so."purchaseId" AND p."vendorId" = so."vendorId" AND ${notDeleted("p")}
+      FROM "SourceOrderObservation"
+      CROSS JOIN LATERAL jsonb_array_elements("SourceOrderObservation".extraction#>'{candidate,shipments}') parcel
+      JOIN "Purchase" p ON p.id = "SourceOrderObservation"."purchaseId" AND p."vendorId" = "SourceOrderObservation"."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
       CROSS JOIN shipment_identity_window(${input.shipmentId}::uuid) w
-      WHERE so."sourceKind" = ${importSourceKind.enum.vendor_export} AND so."ledgerPartyId" = ${input.mirrorOwner}::uuid
+      WHERE "SourceOrderObservation"."sourceKind" = ${importSourceKind.enum.vendor_export} AND "SourceOrderObservation"."ledgerPartyId" = ${input.mirrorOwner}::uuid
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
           accountPartyId: sql`account."ledgerPartyId"`,
-          partyId: sql`so."ledgerPartyId"`,
+          partyId: sql`"SourceOrderObservation"."ledgerPartyId"`,
           mode: "requireKnownOwner",
         })}
         AND shipment_tracking_key(parcel->>'trackingNumber') = ${number}
         AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active} AND p.date BETWEEN w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int AND w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
-        AND so.extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
-        AND so.extraction#>>'{candidate,orderId}' = p."orderId"
-        AND so.extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
+        AND "SourceOrderObservation".extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
+        AND "SourceOrderObservation".extraction#>>'{candidate,orderId}' = p."orderId"
+        AND "SourceOrderObservation".extraction#>'{candidate,lines}' @> jsonb_build_array(jsonb_build_object(
           'lineKind',${expenseLineKindSchema.enum.shipping}::text))
         AND NOT EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."entityKind" = ${auditEntitySchema.enum.shipment}
           AND a."entityId" = ${input.shipmentId}::uuid AND a.action = ${auditLogActionSchema.enum.update} AND a.changes ? 'purpose')
