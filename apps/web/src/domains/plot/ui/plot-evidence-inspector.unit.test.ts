@@ -6,8 +6,10 @@ import type {
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { aggregateSleepByWakeDate } from "../server/sleep-aggregation";
 import {
   canInspectPlotSeries,
+  clipSleepEvidenceSamples,
   collectExpenseOtherExcludedKeys,
   computeEvidencePageSummary,
   describeActiveScopeChips,
@@ -18,6 +20,7 @@ import {
   isRightAlignedEvidenceField,
   resolvePlotEvidencePlan,
   selectEvidenceColumns,
+  SLEEP_EVIDENCE_FETCH_LIMIT,
   stepEvidenceRowIndex,
   type EvidenceFieldCandidate,
 } from "./plot-evidence-inspector-model";
@@ -581,11 +584,26 @@ describe("plot-evidence-inspector-model", () => {
     if (sleepPlan.kind !== "health_readings") return;
     expect(sleepPlan.input.type).toBe("HKCategoryTypeIdentifierSleepAnalysis");
     expect(sleepPlan.input.member).toBe(memberA);
+    expect(sleepPlan.input.limit).toBe(SLEEP_EVIDENCE_FETCH_LIMIT);
     // Wake date 2030-03-15 spans 18:00 on 2030-03-14 through 18:00 on 2030-03-15 (24h).
+    expect(sleepPlan.sleepWindow).not.toBeNull();
     expect(
-      Date.parse(sleepPlan.input.before) - Date.parse(sleepPlan.input.from),
+      Date.parse(sleepPlan.sleepWindow!.end) -
+        Date.parse(sleepPlan.sleepWindow!.start),
     ).toBe(24 * 60 * 60 * 1000);
+    // Browse query pads left before 18:00 so boundary-crossing intervals are fetched,
+    // while preserving the exact right bound.
+    expect(Date.parse(sleepPlan.input.from)).toBeLessThan(
+      Date.parse(sleepPlan.sleepWindow!.start),
+    );
+    expect(sleepPlan.input.before).toBe(sleepPlan.sleepWindow!.end);
     expect(sleepPlan.timeBasis.label).toContain("Wake date");
+    expect(describeActiveScopeChips(sleepSeries, sleepPlan)).toContainEqual(
+      expect.objectContaining({
+        label: "Stages",
+        value: "Asleep (excl. awake)",
+      }),
+    );
 
     const weightSeries = makeSeries({
       metric: "coaching.scale_weight",
@@ -620,5 +638,232 @@ describe("plot-evidence-inspector-model", () => {
     expect(
       describeEvidenceTimeBasis("shipment.notice_to_delivery_p50_days").label,
     ).toBe("Delivery date (household calendar)");
+  });
+
+  it("clips boundary-crossing sleep intervals to match wake-date aggregation across ordinary and DST nights", () => {
+    const memberA = testShortcode("ledgerParty", "LPY-2222");
+    const sleepSeries = makeSeries({
+      metric: "health.sleep_duration",
+      unit: "hours",
+      countNoun: ["night", "nights"],
+      drill: null,
+    });
+
+    // Ordinary night: 2030-03-15 (PDT, UTC-7) -> [2030-03-15T01:00Z, 2030-03-16T01:00Z)
+    const ordinaryPlan = resolvePlotEvidencePlan({
+      series: sleepSeries,
+      bucket: null,
+      range: { start: "2030-03-15", end: "2030-03-15" },
+      requestFilters: { member: memberA },
+    });
+    expect(ordinaryPlan.kind).toBe("health_readings");
+    if (ordinaryPlan.kind !== "health_readings" || !ordinaryPlan.sleepWindow) {
+      return;
+    }
+
+    const rawSamples = [
+      // Straddles start 18:00 PDT boundary: 17:45 -> 18:15 (contributes 15 min)
+      {
+        uuid: "10000000-0000-4000-8000-000000000001",
+        start: "2030-03-15T00:45:00.000Z",
+        end: "2030-03-15T01:15:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      // Straddles end 18:00 PDT boundary: 17:45 -> 18:15 on wake date (contributes 15 min)
+      {
+        uuid: "10000000-0000-4000-8000-000000000002",
+        start: "2030-03-16T00:45:00.000Z",
+        end: "2030-03-16T01:15:00.000Z",
+        source: "Test Watch",
+        label: "asleepREM",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      // Ends exactly at 18:00 start boundary -> 0 overlap, excluded
+      {
+        uuid: "10000000-0000-4000-8000-000000000003",
+        start: "2030-03-15T00:00:00.000Z",
+        end: "2030-03-15T01:00:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      // Starts exactly at 18:00 end boundary -> 0 overlap, excluded
+      {
+        uuid: "10000000-0000-4000-8000-000000000004",
+        start: "2030-03-16T01:00:00.000Z",
+        end: "2030-03-16T02:00:00.000Z",
+        source: "Test Watch",
+        label: "asleepCore",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      // Awake & inBed inside window -> excluded from health.sleep_duration
+      {
+        uuid: "10000000-0000-4000-8000-000000000005",
+        start: "2030-03-15T05:00:00.000Z",
+        end: "2030-03-15T05:30:00.000Z",
+        source: "Test Watch",
+        label: "awake",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+      {
+        uuid: "10000000-0000-4000-8000-000000000006",
+        start: "2030-03-15T04:00:00.000Z",
+        end: "2030-03-15T06:00:00.000Z",
+        source: "Test Phone",
+        label: "inBed",
+        value: null,
+        unit: null,
+        parts: 0,
+      },
+    ];
+
+    const clipped = clipSleepEvidenceSamples(rawSamples, {
+      window: ordinaryPlan.sleepWindow,
+      metric: "health.sleep_duration",
+      sleepStageKey: null,
+    });
+    expect(clipped).toHaveLength(2);
+    expect(clipped[0]).toMatchObject({
+      stage: "asleepCore",
+      clippedStart: "2030-03-15T01:00:00.000Z",
+      clippedEnd: "2030-03-15T01:15:00.000Z",
+      clippedDurationMs: 15 * 60_000,
+      rawDurationMs: 30 * 60_000,
+      clippedAtStart: true,
+      clippedAtEnd: false,
+      isClipped: true,
+    });
+    expect(clipped[1]).toMatchObject({
+      stage: "asleepREM",
+      clippedStart: "2030-03-16T00:45:00.000Z",
+      clippedEnd: "2030-03-16T01:00:00.000Z",
+      clippedDurationMs: 15 * 60_000,
+      rawDurationMs: 30 * 60_000,
+      clippedAtStart: false,
+      clippedAtEnd: true,
+      isClipped: true,
+    });
+
+    // Parity with server aggregateSleepByWakeDate: 15m + 15m = 0.5h.
+    const agg = aggregateSleepByWakeDate(
+      rawSamples.map((s) => ({
+        start: new Date(s.start),
+        end: new Date(s.end),
+        label: s.label,
+      })),
+      { dateFrom: "2030-03-15", dateTo: "2030-03-15" },
+    ).get("2030-03-15");
+    const clippedHours =
+      clipped.reduce((sum, r) => sum + r.clippedDurationMs, 0) / 3_600_000;
+    expect(agg?.totalAsleepHours).toBe(0.5);
+    expect(clippedHours).toBe(agg?.totalAsleepHours);
+
+    // Stage scoping: health.sleep_stages with breakdownKey = "asleepREM" or "awake"
+    const remOnly = clipSleepEvidenceSamples(rawSamples, {
+      window: ordinaryPlan.sleepWindow,
+      metric: "health.sleep_stages",
+      sleepStageKey: "asleepREM",
+    });
+    expect(remOnly.map((r) => r.sample.uuid)).toEqual([
+      "10000000-0000-4000-8000-000000000002",
+    ]);
+    const awakeOnly = clipSleepEvidenceSamples(rawSamples, {
+      window: ordinaryPlan.sleepWindow,
+      metric: "health.sleep_stages",
+      sleepStageKey: "awake",
+    });
+    expect(awakeOnly.map((r) => r.sample.uuid)).toEqual([
+      "10000000-0000-4000-8000-000000000005",
+    ]);
+
+    // DST spring-forward night (2030-03-10): 23-hour wake window
+    const springPlan = resolvePlotEvidencePlan({
+      series: sleepSeries,
+      bucket: null,
+      range: { start: "2030-03-10", end: "2030-03-10" },
+      requestFilters: { member: memberA },
+    });
+    expect(springPlan.kind).toBe("health_readings");
+    if (springPlan.kind !== "health_readings" || !springPlan.sleepWindow) {
+      return;
+    }
+    expect(
+      Date.parse(springPlan.sleepWindow.end) -
+        Date.parse(springPlan.sleepWindow.start),
+    ).toBe(23 * 60 * 60 * 1000);
+    // 2030-03-10 17:45 PDT -> 18:15 PDT straddles the shifted 18:00 PDT end bound
+    const springClipped = clipSleepEvidenceSamples(
+      [
+        {
+          uuid: "20000000-0000-4000-8000-000000000001",
+          start: "2030-03-11T00:45:00.000Z",
+          end: "2030-03-11T01:15:00.000Z",
+          source: "Test Watch",
+          label: "asleepDeep",
+          value: null,
+          unit: null,
+          parts: 0,
+        },
+      ],
+      {
+        window: springPlan.sleepWindow,
+        metric: "health.sleep_duration",
+        sleepStageKey: null,
+      },
+    );
+    expect(springClipped).toHaveLength(1);
+    expect(springClipped[0]?.clippedDurationMs).toBe(15 * 60_000);
+    expect(springClipped[0]?.clippedAtEnd).toBe(true);
+
+    // DST fall-back night (2030-11-03): 25-hour wake window
+    const fallPlan = resolvePlotEvidencePlan({
+      series: sleepSeries,
+      bucket: null,
+      range: { start: "2030-11-03", end: "2030-11-03" },
+      requestFilters: { member: memberA },
+    });
+    expect(fallPlan.kind).toBe("health_readings");
+    if (fallPlan.kind !== "health_readings" || !fallPlan.sleepWindow) {
+      return;
+    }
+    expect(
+      Date.parse(fallPlan.sleepWindow.end) -
+        Date.parse(fallPlan.sleepWindow.start),
+    ).toBe(25 * 60 * 60 * 1000);
+    // 2030-11-03 17:45 PST -> 18:15 PST straddles the shifted 18:00 PST end bound
+    const fallClipped = clipSleepEvidenceSamples(
+      [
+        {
+          uuid: "30000000-0000-4000-8000-000000000001",
+          start: "2030-11-04T01:45:00.000Z",
+          end: "2030-11-04T02:15:00.000Z",
+          source: "Test Watch",
+          label: "asleepCore",
+          value: null,
+          unit: null,
+          parts: 0,
+        },
+      ],
+      {
+        window: fallPlan.sleepWindow,
+        metric: "health.sleep_duration",
+        sleepStageKey: null,
+      },
+    );
+    expect(fallClipped).toHaveLength(1);
+    expect(fallClipped[0]?.clippedDurationMs).toBe(15 * 60_000);
+    expect(fallClipped[0]?.clippedAtEnd).toBe(true);
   });
 });

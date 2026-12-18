@@ -28,7 +28,24 @@ import {
 import type { PlotDrillRange } from "./plot-format";
 
 export const EVIDENCE_PAGE_SIZE = 20;
+export const SLEEP_EVIDENCE_FETCH_LIMIT = 200;
 const EVIDENCE_MAX_COLUMNS = 4;
+
+export type SleepEvidenceStageKey =
+  | "asleepREM"
+  | "asleepDeep"
+  | "asleepCore"
+  | "asleepUnspecified"
+  | "awake";
+
+const ASLEEP_STAGE_KEYS = new Set<SleepEvidenceStageKey>([
+  "asleepREM",
+  "asleepDeep",
+  "asleepCore",
+  "asleepUnspecified",
+]);
+
+const VALID_SLEEP_STAGE_KEYS = new Set<string>([...ASLEEP_STAGE_KEYS, "awake"]);
 
 const OTHER_BUCKET = "__other__";
 const ROLLUP_BUCKET = "__rollup__";
@@ -142,6 +159,38 @@ type PlotEvidenceShipmentInputBase = Omit<
   "inclusion" | "exclusionReason" | "sortBy" | "sortDir" | "page" | "pageSize"
 >;
 
+export interface SleepEvidenceWindow {
+  /** Inclusive wake-window start (`18:00` on `range.start - 1` in household TZ). */
+  start: string;
+  /** Exclusive wake-window end (`18:00` on `range.end` in household TZ). */
+  end: string;
+}
+
+export interface RawHealthReadingSample {
+  uuid: string;
+  start: string;
+  end: string;
+  source: string;
+  label?: string | null;
+  value: number | null;
+  unit: string | null;
+  parts: number;
+}
+
+export interface ClippedSleepEvidenceRow<
+  T extends RawHealthReadingSample = RawHealthReadingSample,
+> {
+  sample: T;
+  stage: SleepEvidenceStageKey;
+  clippedStart: string;
+  clippedEnd: string;
+  clippedDurationMs: number;
+  rawDurationMs: number;
+  clippedAtStart: boolean;
+  clippedAtEnd: boolean;
+  isClipped: boolean;
+}
+
 export type PlotEvidencePlan =
   | {
       kind: "expense_rows";
@@ -178,6 +227,8 @@ export type PlotEvidencePlan =
       };
       typeLabel: string;
       sleepStageKey: string | null;
+      /** Exact wake-date aggregation window for sleep metrics; null for non-sleep metrics. */
+      sleepWindow: SleepEvidenceWindow | null;
       effectiveRange: PlotDrillRange;
       timeBasis: EvidenceTimeBasis;
     }
@@ -1050,14 +1101,23 @@ export function resolvePlotEvidencePlan(
     const isSleep =
       series.metric === "health.sleep_duration" ||
       series.metric === "health.sleep_stages";
+    const sleepWindow: SleepEvidenceWindow | null = isSleep
+      ? {
+          start: householdDateTime(
+            shiftPlainDate(range.start, -1),
+            18 * 60,
+          ).toISOString(),
+          end: householdDateTime(range.end, 18 * 60).toISOString(),
+        }
+      : null;
+    // Pad the left browse boundary by 2 civil days (matching server `querySleepRange`)
+    // so `health.browse` (which filters `reading.start >= from`) still returns sleep
+    // intervals that started before 18:00 and overlap into `sleepWindow`.
     const from = isSleep
-      ? householdDateTime(
-          shiftPlainDate(range.start, -1),
-          18 * 60,
-        ).toISOString()
+      ? householdDateTime(shiftPlainDate(range.start, -2)).toISOString()
       : householdDateTime(range.start).toISOString();
-    const before = isSleep
-      ? householdDateTime(range.end, 18 * 60).toISOString()
+    const before = sleepWindow
+      ? sleepWindow.end
       : householdDateTime(shiftPlainDate(range.end, 1)).toISOString();
     return {
       kind: "health_readings",
@@ -1067,11 +1127,12 @@ export function resolvePlotEvidencePlan(
         type: hkType,
         from,
         before,
-        limit: EVIDENCE_PAGE_SIZE,
+        limit: isSleep ? SLEEP_EVIDENCE_FETCH_LIMIT : EVIDENCE_PAGE_SIZE,
       },
       typeLabel: HEALTH_HK_TYPE_LABELS[hkType] ?? hkType,
       sleepStageKey:
         series.metric === "health.sleep_stages" ? series.breakdownKey : null,
+      sleepWindow,
       effectiveRange: range,
       timeBasis,
     };
@@ -1296,6 +1357,12 @@ export function describeActiveScopeChips(
         label: "Stage",
         value: series.breakdownLabel ?? humanize(plan.sleepStageKey),
       });
+    } else if (plan.metric === "health.sleep_duration") {
+      chips.push({
+        key: "health:stage:asleep",
+        label: "Stages",
+        value: "Asleep (excl. awake)",
+      });
     }
   } else if (plan.kind === "coaching_days") {
     chips.push({
@@ -1314,4 +1381,74 @@ export function describeActiveScopeChips(
   }
 
   return chips;
+}
+
+/**
+ * Filter and clip raw HealthKit sleep samples to match `aggregateSleepByWakeDate`:
+ * - Excludes non-sleep labels (`inBed`, null, unknown) and zero/negative intervals.
+ * - For `health.sleep_duration`, excludes `awake` (only asleep stages contribute).
+ * - For `health.sleep_stages`, scopes to `sleepStageKey` when present.
+ * - Includes any interval overlapping `[window.start, window.end)` and clips
+ *   boundary-crossing intervals to the exact household-timezone 18:00 bounds.
+ */
+export function clipSleepEvidenceSamples<T extends RawHealthReadingSample>(
+  samples: readonly T[],
+  options: {
+    window: SleepEvidenceWindow;
+    metric: "health.sleep_duration" | "health.sleep_stages";
+    sleepStageKey: string | null;
+  },
+): ClippedSleepEvidenceRow<T>[] {
+  const windowStartMs = Date.parse(options.window.start);
+  const windowEndMs = Date.parse(options.window.end);
+  if (
+    !Number.isFinite(windowStartMs) ||
+    !Number.isFinite(windowEndMs) ||
+    windowEndMs <= windowStartMs
+  ) {
+    return [];
+  }
+
+  const rows: ClippedSleepEvidenceRow<T>[] = [];
+  for (const sample of samples) {
+    const label = sample.label ?? null;
+    if (!label || !VALID_SLEEP_STAGE_KEYS.has(label)) continue;
+    const stage = label as SleepEvidenceStageKey;
+
+    if (options.metric === "health.sleep_duration") {
+      if (!ASLEEP_STAGE_KEYS.has(stage)) continue;
+    } else if (options.sleepStageKey && stage !== options.sleepStageKey) {
+      continue;
+    }
+
+    const rawStartMs = Date.parse(sample.start);
+    const rawEndMs = Date.parse(sample.end);
+    if (
+      !Number.isFinite(rawStartMs) ||
+      !Number.isFinite(rawEndMs) ||
+      rawEndMs <= rawStartMs
+    ) {
+      continue;
+    }
+    if (rawEndMs <= windowStartMs || rawStartMs >= windowEndMs) continue;
+
+    const clippedStartMs = Math.max(rawStartMs, windowStartMs);
+    const clippedEndMs = Math.min(rawEndMs, windowEndMs);
+    if (clippedEndMs <= clippedStartMs) continue;
+
+    const clippedAtStart = rawStartMs < windowStartMs;
+    const clippedAtEnd = rawEndMs > windowEndMs;
+    rows.push({
+      sample,
+      stage,
+      clippedStart: new Date(clippedStartMs).toISOString(),
+      clippedEnd: new Date(clippedEndMs).toISOString(),
+      clippedDurationMs: clippedEndMs - clippedStartMs,
+      rawDurationMs: rawEndMs - rawStartMs,
+      clippedAtStart,
+      clippedAtEnd,
+      isClipped: clippedAtStart || clippedAtEnd,
+    });
+  }
+  return rows;
 }

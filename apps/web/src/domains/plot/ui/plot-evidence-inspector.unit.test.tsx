@@ -664,4 +664,164 @@ describe("PlotEvidenceInspector", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Health kit")).toBeInTheDocument();
   });
+
+  it("clips boundary-crossing sleep intervals and enforces sleep stage scoping in the inspector", () => {
+    const memberA = "LPY-2222" as LedgerPartyShortcode;
+    // Ordinary night 2030-03-15 (PDT, UTC-7): [2030-03-15T01:00Z, 2030-03-16T01:00Z)
+    const sleepRange = { start: "2030-03-15", end: "2030-03-15" };
+    const sleepDurationSeries = makeSeries({
+      id: "s0",
+      requestId: "s0",
+      metric: "health.sleep_duration",
+      label: "Sleep duration",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["night", "nights"],
+      breakdownKey: null,
+      breakdownLabel: null,
+      values: [0.25],
+      total: 0.25,
+      drill: null,
+    });
+
+    const durationPlan = resolvePlotEvidencePlan({
+      series: sleepDurationSeries,
+      bucket: null,
+      range: sleepRange,
+      requestFilters: { member: memberA },
+    });
+    expect(durationPlan.kind).toBe("health_readings");
+    if (durationPlan.kind !== "health_readings") return;
+
+    const healthOpts = health.browse.queryOptions(durationPlan.input);
+    harness.queryClient.setQueryDefaults(healthOpts.queryKey, {
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnMount: false,
+    });
+    harness.queryClient.setQueryData(healthOpts.queryKey, {
+      samples: [
+        // 17:45 -> 18:15 PDT straddling wake-window start: contributes 15 min
+        {
+          uuid: "22222222-2222-4222-8222-222222222201",
+          start: "2030-03-15T00:45:00.000Z",
+          end: "2030-03-15T01:15:00.000Z",
+          source: "Boundary Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepCore",
+        },
+        // REM inside window: excluded when scoped to asleepCore, included for sleep_duration
+        {
+          uuid: "22222222-2222-4222-8222-222222222202",
+          start: "2030-03-15T04:00:00.000Z",
+          end: "2030-03-15T04:45:00.000Z",
+          source: "REM Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepREM",
+        },
+        // Awake inside window: excluded from health.sleep_duration
+        {
+          uuid: "22222222-2222-4222-8222-222222222203",
+          start: "2030-03-15T05:00:00.000Z",
+          end: "2030-03-15T05:20:00.000Z",
+          source: "Awake Sensor",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "awake",
+        },
+        // inBed inside window: always ignored
+        {
+          uuid: "22222222-2222-4222-8222-222222222204",
+          start: "2030-03-15T03:00:00.000Z",
+          end: "2030-03-15T06:00:00.000Z",
+          source: "InBed Phone",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "inBed",
+        },
+        // Previous night (non-overlapping): excluded
+        {
+          uuid: "22222222-2222-4222-8222-222222222205",
+          start: "2030-03-14T10:00:00.000Z",
+          end: "2030-03-14T12:00:00.000Z",
+          source: "Prior Night Watch",
+          unit: null,
+          value: null,
+          parts: 0,
+          label: "asleepDeep",
+        },
+      ],
+      nextCursor: null,
+    });
+
+    const { rerender } = render(
+      <PlotEvidenceInspector
+        selection={{
+          series: sleepDurationSeries,
+          bucket: null,
+          value: 1,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByText("15 min")).toBeInTheDocument();
+    expect(screen.getByText(/Clipped from/)).toBeInTheDocument();
+    expect(screen.getByText(/of 30 min/)).toBeInTheDocument();
+    expect(screen.getByText("Boundary Watch")).toBeInTheDocument();
+    expect(screen.getByText("REM Watch")).toBeInTheDocument();
+    expect(screen.queryByText("Awake Sensor")).not.toBeInTheDocument();
+    expect(screen.queryByText("InBed Phone")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prior Night Watch")).not.toBeInTheDocument();
+
+    // Switch to health.sleep_stages scoped to asleepREM
+    const remSeries = makeSeries({
+      id: "s0:asleepREM",
+      requestId: "s0",
+      metric: "health.sleep_stages",
+      label: "REM",
+      unit: "hours",
+      missingPolicy: "gap",
+      aggregation: "avg",
+      additive: false,
+      countNoun: ["night", "nights"],
+      breakdownKey: "asleepREM",
+      breakdownLabel: "REM",
+      values: [0.75],
+      total: 0.75,
+      drill: null,
+    });
+
+    rerender(
+      <PlotEvidenceInspector
+        selection={{
+          series: remSeries,
+          bucket: null,
+          value: 0.75,
+          range: sleepRange,
+          requestFilters: { member: memberA },
+        }}
+        onClose={() => {}}
+      >
+        <div>Plot content</div>
+      </PlotEvidenceInspector>,
+    );
+
+    expect(screen.getByText("REM Watch")).toBeInTheDocument();
+    expect(screen.getByText("45 min")).toBeInTheDocument();
+    expect(screen.queryByText("Boundary Watch")).not.toBeInTheDocument();
+    expect(screen.queryByText("Awake Sensor")).not.toBeInTheDocument();
+  });
 });

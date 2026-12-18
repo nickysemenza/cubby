@@ -71,6 +71,7 @@ import { SidePanel, SidePanelSection } from "~/ui/surfaces/side-panel";
 
 import type { PlotInspectTarget } from "./plot-canvas";
 import {
+  clipSleepEvidenceSamples,
   computeEvidencePageSummary,
   describeActiveScopeChips,
   EVIDENCE_PAGE_SIZE,
@@ -678,6 +679,9 @@ function formatSleepIntervalDuration(startIso: string, endIso: string): string {
     return "—";
   }
   const totalMinutes = Math.round((endMs - startMs) / 60_000);
+  if (endMs > startMs && totalMinutes === 0) {
+    return "< 1 min";
+  }
   if (totalMinutes < 60) {
     return `${formatCount(totalMinutes)} min`;
   }
@@ -701,16 +705,22 @@ function HealthReadingsEvidence({
   scopeLabel?: string;
   actions?: ReactNode;
 }) {
-  const planKey = JSON.stringify(plan.input);
+  const planKey = JSON.stringify({
+    input: plan.input,
+    sleepWindow: plan.sleepWindow,
+    sleepStageKey: plan.sleepStageKey,
+  });
   const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
     undefined,
   ]);
   const [pageIndex, setPageIndex] = useState(0);
+  const [localPageIndex, setLocalPageIndex] = useState(0);
   const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
 
   useEffect(() => {
     setCursorStack([undefined]);
     setPageIndex(0);
+    setLocalPageIndex(0);
     setActiveRowIndex(null);
   }, [planKey]);
 
@@ -723,26 +733,79 @@ function HealthReadingsEvidence({
     placeholderData: keepPreviousData,
   });
 
-  const samples = query.data?.samples ?? [];
+  const rawSamples = query.data?.samples ?? [];
   const nextCursor = query.data?.nextCursor ?? null;
   const isSleep =
-    plan.metric === "health.sleep_duration" ||
-    plan.metric === "health.sleep_stages";
+    plan.sleepWindow !== null &&
+    (plan.metric === "health.sleep_duration" ||
+      plan.metric === "health.sleep_stages");
+
+  const clippedSleepRows = useMemo(() => {
+    if (
+      !plan.sleepWindow ||
+      (plan.metric !== "health.sleep_duration" &&
+        plan.metric !== "health.sleep_stages")
+    ) {
+      return [];
+    }
+    return clipSleepEvidenceSamples(query.data?.samples ?? [], {
+      window: plan.sleepWindow,
+      metric: plan.metric,
+      sleepStageKey: plan.sleepStageKey,
+    });
+  }, [plan.metric, plan.sleepStageKey, plan.sleepWindow, query.data?.samples]);
+
+  const sleepPageStart = localPageIndex * EVIDENCE_PAGE_SIZE;
+  const visibleSleepRows = isSleep
+    ? clippedSleepRows.slice(
+        sleepPageStart,
+        sleepPageStart + EVIDENCE_PAGE_SIZE,
+      )
+    : [];
+  const hasNextSleepLocal =
+    isSleep &&
+    (localPageIndex + 1) * EVIDENCE_PAGE_SIZE < clippedSleepRows.length;
+
+  const visibleCount = isSleep ? visibleSleepRows.length : rawSamples.length;
+  const totalCount = isSleep
+    ? pageIndex === 0 && !nextCursor
+      ? clippedSleepRows.length
+      : null
+    : nextCursor
+      ? null
+      : pageIndex * plan.input.limit + rawSamples.length;
 
   const pageSummary: EvidencePageSummary = computeEvidencePageSummary({
-    pageIndex,
-    pageSize: plan.input.limit,
-    itemCount: samples.length,
-    totalCount: nextCursor
-      ? null
-      : pageIndex * plan.input.limit + samples.length,
+    pageIndex: isSleep ? localPageIndex : pageIndex,
+    pageSize: isSleep ? EVIDENCE_PAGE_SIZE : plan.input.limit,
+    itemCount: visibleCount,
+    totalCount,
   });
+  const hasPrev = isSleep
+    ? localPageIndex > 0 || pageIndex > 0
+    : pageSummary.hasPrev;
+  const hasNext = isSleep
+    ? hasNextSleepLocal || Boolean(nextCursor)
+    : Boolean(nextCursor);
 
   const handlePrev = useCallback(() => {
+    if (isSleep) {
+      if (localPageIndex > 0) {
+        setLocalPageIndex((prev) => prev - 1);
+      } else if (pageIndex > 0) {
+        setPageIndex((prev) => prev - 1);
+        setLocalPageIndex(0);
+      }
+      return;
+    }
     setPageIndex((prev) => Math.max(0, prev - 1));
-  }, []);
+  }, [isSleep, localPageIndex, pageIndex]);
 
   const handleNext = useCallback(() => {
+    if (isSleep && hasNextSleepLocal) {
+      setLocalPageIndex((prev) => prev + 1);
+      return;
+    }
     if (!nextCursor) return;
     setCursorStack((prev) => {
       const next = prev.slice(0, pageIndex + 1);
@@ -750,12 +813,13 @@ function HealthReadingsEvidence({
       return next;
     });
     setPageIndex((prev) => prev + 1);
-  }, [nextCursor, pageIndex]);
+    if (isSleep) setLocalPageIndex(0);
+  }, [hasNextSleepLocal, isSleep, nextCursor, pageIndex]);
 
   const { rowRefs, handleTableKeyDown } = useEvidenceTableKeyboard({
-    itemCount: samples.length,
-    hasPrev: pageSummary.hasPrev,
-    hasNext: Boolean(nextCursor),
+    itemCount: visibleCount,
+    hasPrev,
+    hasNext,
     activeRowIndex,
     setActiveRowIndex,
     onPrevPage: handlePrev,
@@ -781,7 +845,7 @@ function HealthReadingsEvidence({
               Could not load synced health readings. Verify health access for
               this member.
             </p>
-          ) : samples.length === 0 ? (
+          ) : visibleCount === 0 ? (
             <p className="text-xs text-muted-foreground">
               No synced {plan.typeLabel.toLowerCase()} readings match this
               period.
@@ -802,78 +866,104 @@ function HealthReadingsEvidence({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {samples.map((sample, rowIdx) => {
-                      const isActive = activeRowIndex === rowIdx;
-                      return (
-                        <TableRow
-                          key={sample.uuid}
-                          ref={(el) => {
-                            rowRefs.current[rowIdx] = el;
-                          }}
-                          tabIndex={0}
-                          onFocus={() => setActiveRowIndex(rowIdx)}
-                          className={cn(
-                            "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
-                            isActive && "bg-well/70",
-                          )}
-                        >
-                          <TableCell className="font-mono text-2xs tabular-nums">
-                            {isSleep ? (
-                              <>
+                    {isSleep
+                      ? visibleSleepRows.map((row, rowIdx) => {
+                          const isActive = activeRowIndex === rowIdx;
+                          return (
+                            <TableRow
+                              key={row.sample.uuid}
+                              ref={(el) => {
+                                rowRefs.current[rowIdx] = el;
+                              }}
+                              tabIndex={0}
+                              onFocus={() => setActiveRowIndex(rowIdx)}
+                              className={cn(
+                                "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                                isActive && "bg-well/70",
+                              )}
+                            >
+                              <TableCell className="font-mono text-2xs tabular-nums">
                                 <span>
-                                  {formatInstant(sample.start, "monthDayTime")}
-                                </span>
-                                <span className="block text-muted-foreground">
-                                  → {formatInstant(sample.end, "clock")}
-                                </span>
-                              </>
-                            ) : (
-                              formatInstant(sample.start, "dateShortTime")
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {isSleep ? (
-                              <>
-                                <span className="text-foreground-strong">
-                                  {formatSleepIntervalDuration(
-                                    sample.start,
-                                    sample.end,
+                                  {formatInstant(
+                                    row.clippedStart,
+                                    "monthDayTime",
                                   )}
                                 </span>
-                                {sample.label ? (
+                                <span className="block text-muted-foreground">
+                                  → {formatInstant(row.clippedEnd, "clock")}
+                                </span>
+                                {row.isClipped ? (
                                   <span className="block text-2xs text-muted-foreground">
-                                    {humanize(sample.label)}
+                                    Clipped from{" "}
+                                    {formatInstant(row.sample.start, "clock")}–
+                                    {formatInstant(row.sample.end, "clock")}
                                   </span>
                                 ) : null}
-                              </>
-                            ) : sample.value !== null ? (
-                              <span className="text-foreground-strong">
-                                {formatCount(sample.value, 2)}
-                                {sample.unit ? ` ${sample.unit}` : ""}
-                              </span>
-                            ) : (
-                              "—"
-                            )}
-                          </TableCell>
-                          <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
-                            {sample.source || "HealthKit"}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums">
+                                <span className="text-foreground-strong">
+                                  {formatSleepIntervalDuration(
+                                    row.clippedStart,
+                                    row.clippedEnd,
+                                  )}
+                                </span>
+                                <span className="block text-2xs text-muted-foreground">
+                                  {humanize(row.stage)}
+                                  {row.isClipped
+                                    ? ` · of ${formatSleepIntervalDuration(row.sample.start, row.sample.end)}`
+                                    : ""}
+                                </span>
+                              </TableCell>
+                              <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
+                                {row.sample.source || "HealthKit"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      : rawSamples.map((sample, rowIdx) => {
+                          const isActive = activeRowIndex === rowIdx;
+                          return (
+                            <TableRow
+                              key={sample.uuid}
+                              ref={(el) => {
+                                rowRefs.current[rowIdx] = el;
+                              }}
+                              tabIndex={0}
+                              onFocus={() => setActiveRowIndex(rowIdx)}
+                              className={cn(
+                                "text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                                isActive && "bg-well/70",
+                              )}
+                            >
+                              <TableCell className="font-mono text-2xs tabular-nums">
+                                {formatInstant(sample.start, "dateShortTime")}
+                              </TableCell>
+                              <TableCell className="text-right font-mono tabular-nums">
+                                {sample.value !== null ? (
+                                  <span className="text-foreground-strong">
+                                    {formatCount(sample.value, 2)}
+                                    {sample.unit ? ` ${sample.unit}` : ""}
+                                  </span>
+                                ) : (
+                                  "—"
+                                )}
+                              </TableCell>
+                              <TableCell className="max-w-[140px] truncate text-2xs text-muted-foreground">
+                                {sample.source || "HealthKit"}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
                   </TableBody>
                 </Table>
               </div>
               <EvidencePaginationBar
                 pageSummary={{
                   ...pageSummary,
-                  hasNext: Boolean(nextCursor),
+                  hasPrev,
+                  hasNext,
                 }}
-                totalCount={
-                  nextCursor
-                    ? null
-                    : pageIndex * plan.input.limit + samples.length
-                }
+                totalCount={totalCount}
                 noun={series.countNoun}
                 onPrev={handlePrev}
                 onNext={handleNext}
