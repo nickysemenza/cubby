@@ -37,6 +37,7 @@ describe("Database runtime handle", () => {
     );
     expect(repositoryQueries(database)).toBe(runtime.client);
     const next = reloaded.createDatabase(() => runtime);
+    expect(repositoryQueries(next)).toBe(runtime.client);
     expect(resolveDatabaseRuntime(next).client).toBe(runtime.client);
   });
 

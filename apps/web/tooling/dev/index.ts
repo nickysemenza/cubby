@@ -80,8 +80,16 @@ function writeSession(profile: DevProfile, session: Session): void {
   });
   renameSync(`${destination}.tmp`, destination);
 }
-async function freePort(port: number, strict: boolean): Promise<number> {
+async function freePort(
+  port: number,
+  strict: boolean,
+  reserved?: number,
+): Promise<number> {
   for (let candidate = port; candidate <= 65535; candidate++) {
+    if (candidate === reserved) {
+      if (strict) throw new Error("Worker and inspector ports must differ");
+      continue;
+    }
     const available = (
       await Promise.all(
         ["127.0.0.1", "::1"].map(
@@ -234,15 +242,20 @@ async function start(profile: DevProfile, preview: boolean): Promise<void> {
     return;
   }
   if (previous) await stop(profile, previous);
-  const [{ Cause, Effect, Exit }, { startPostgres }, port, inspectorPort] =
-    await Promise.all([
-      import("effect"),
-      import("../dev-services/postgres.ts"),
-      freePort(profile.port, !!process.env.PORT),
-      freePort(profile.inspectorPort, !!process.env.CUBBY_DEV_INSPECTOR_PORT),
-    ]);
-  if (port === inspectorPort)
-    throw new Error("Worker and inspector ports must differ");
+  const [{ Cause, Effect, Exit }, { startPostgres }, port] = await Promise.all([
+    import("effect"),
+    import("../dev-services/postgres.ts"),
+    freePort(
+      profile.port,
+      !!process.env.PORT,
+      process.env.CUBBY_DEV_INSPECTOR_PORT ? profile.inspectorPort : undefined,
+    ),
+  ]);
+  const inspectorPort = await freePort(
+    profile.inspectorPort,
+    !!process.env.CUBBY_DEV_INSPECTOR_PORT,
+    port,
+  );
   const selectedEnvironment = { ...process.env };
   for (const key of ["APP_ORIGIN", "BETTER_AUTH_URL", "R2_PUBLIC_URL"])
     Reflect.deleteProperty(selectedEnvironment, key);

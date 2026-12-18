@@ -95,7 +95,11 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
   it("sends one request carrying every text, 512 dimensions, and gateway metadata", async () => {
     const { sent } = stubEmbeddingGateway(workersAiEmbeddingsResponse(3));
 
-    const vectors = await embedTexts(["rice", "beans", "salt"], {
+    // The response cache survives watch reruns in the shared unit worker.
+    const texts = ["rice", "beans", "salt"].map(
+      (text) => text + crypto.randomUUID(),
+    );
+    const vectors = await embedTexts(texts, {
       feature: "entity-embedding",
       operation: "embeddingSync",
     });
@@ -108,7 +112,7 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     );
     expect(JSON.parse(String(call?.init?.body))).toMatchObject({
       dimensions: 512,
-      input: ["rice", "beans", "salt"],
+      input: texts,
     });
     const headers = new Headers(call?.init?.headers);
     expect(headers.get("cf-aig-skip-cache")).toBeNull();
@@ -129,9 +133,12 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
       inputs.push(input);
       return Response.json(workersAiEmbeddingsResponse(input.length));
     });
-    await embedTexts(["eggs", "flour"]);
-    expect(await embedTexts(["flour", "butter", "flour"])).toHaveLength(3);
-    expect(inputs).toEqual([["eggs", "flour"], ["butter"]]);
+    const eggs = crypto.randomUUID();
+    const flour = crypto.randomUUID();
+    const butter = crypto.randomUUID();
+    await embedTexts([eggs, flour]);
+    expect(await embedTexts([flour, butter, flour])).toHaveLength(3);
+    expect(inputs).toEqual([[eggs, flour], [butter]]);
   });
 
   it("returns vectors in input order even when the provider reorders them", async () => {
@@ -145,7 +152,10 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
       },
     });
 
-    const vectors = await embedTexts(["first", "second"]);
+    const vectors = await embedTexts([
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ]);
 
     expect(vectors[0]?.[0]).toBe(0.25);
     expect(vectors[1]?.[0]).toBe(0.5);

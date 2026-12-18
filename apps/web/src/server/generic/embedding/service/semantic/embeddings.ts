@@ -289,7 +289,7 @@ export const queryEmbeddingSpec = {
 } satisfies DirectAnswerSpec<QueryEmbeddingInput, number[]>;
 
 /** Embeds one normalized query text with the provider. */
-export async function produceQueryEmbedding(
+async function produceQueryEmbedding(
   db: Database,
   input: QueryEmbeddingInput,
   runId: string | null | undefined,

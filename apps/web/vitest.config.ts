@@ -13,8 +13,9 @@ import { workersPlugin } from "./tooling/test/vitest-workers-plugin.ts";
 // as prerequisites. Vitest can evaluate this file more than once per run.
 try {
   await prepareWebArtifacts("CUBBY_VITEST_ENSURED");
-} catch {
-  // The child printed the cause. Knip would continue past a thrown error
+} catch (error) {
+  console.error(error);
+  // Knip would continue past a thrown error
   // and report importers of the missing output as unused.
   process.exit(1);
 }
@@ -82,7 +83,11 @@ const requiredCapabilityTests = [
 ];
 
 // Keep the MCP suite together so each new server test reuses the catalog.
-const mcpContractTests = ["src/server/mcp/**/*.unit.test.ts"];
+const mcpContractTests = [
+  "src/server/mcp/**/*.unit.test.ts",
+  "src/domains/purchase-agent/server/service/cubby-mcp.unit.test.ts",
+  "src/domains/purchase-import/server/operations/agent-services.unit.test.ts",
+];
 const integrationTests = [
   "src/**/*.integration.test.ts",
   "tooling/**/*.integration.test.ts",
