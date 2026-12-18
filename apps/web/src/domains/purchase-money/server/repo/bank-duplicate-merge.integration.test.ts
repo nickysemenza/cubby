@@ -1152,4 +1152,336 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       ),
     ).toBe(true);
   });
+
+  it("allows revision with released decisions and preserved product-only edits, while refusing removed metadata-assigned or cost-edited lines", async () => {
+    const db = getDb(ctx.db);
+    const grocer = "Synthetic revision guard grocer";
+    const orderDate = "2026-10-05";
+    const postDate = "2026-10-06";
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic guard buyer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: grocer,
+    });
+    const keptProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Kept Greens",
+    });
+    const swappedProduct = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic Swapped Citrus",
+    });
+    const account = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Synthetic guard card",
+      identity: { kind: "credit_card", network: "amex" },
+      cardNumbers: [
+        {
+          last4: "4210",
+          kind: "primary",
+          validFrom: null,
+          validTo: null,
+          note: null,
+        },
+      ],
+      ledgerPartyId: member.id,
+    });
+
+    async function seedPair(
+      orderNumber: string,
+      settledMinor: bigint,
+      suffix: string,
+      estHex: string,
+      finalHex: string,
+    ) {
+      const [orderPur, lumpPur] = await createPurchaseEventRecords(
+        ctx.db,
+        "purchase",
+        [
+          {
+            vendorId: vendor.id,
+            date: orderDate,
+            statedTotal: 1000n,
+            orderId: orderNumber,
+            purchaserOverrideId: member.id,
+          },
+          {
+            vendorId: vendor.id,
+            date: postDate,
+            statedTotal: null,
+            purchaserOverrideId: member.id,
+          },
+        ],
+      );
+      if (!orderPur || !lumpPur) throw new Error("Missing synthetic Purchases");
+      const charge = await seedBankTransaction(ctx.db, {
+        accountId: account.id,
+        merchant: grocer,
+        kind: "purchase",
+        status: "posted",
+        postedDate: postDate,
+        amount: settledMinor,
+      });
+      const [keptLine, swappedLine] = await createPurchaseEventRecords(
+        ctx.db,
+        "expense",
+        [
+          {
+            purchaseId: orderPur.id,
+            date: orderDate,
+            name: "Kept Greens",
+            cost: 400n,
+            productId: keptProduct.id,
+            productQuantity: 1,
+            costType: "materials",
+            trade: "other",
+            economicRole: "vendor",
+            lineKind: "principal",
+            lineBasis: "item_line",
+          },
+          {
+            purchaseId: orderPur.id,
+            date: orderDate,
+            name: "Original Citrus",
+            cost: 600n,
+            productId: swappedProduct.id,
+            productQuantity: 1,
+            costType: "materials",
+            trade: "other",
+            economicRole: "vendor",
+            lineKind: "principal",
+            lineBasis: "item_line",
+          },
+          {
+            purchaseId: lumpPur.id,
+            date: postDate,
+            name: grocer,
+            cost: settledMinor,
+            costType: "materials",
+            trade: "other",
+            economicRole: "vendor",
+            lineKind: "principal",
+            lineBasis: "allocation",
+            bookingTransactionCode: charge.shortcode,
+          },
+        ],
+      );
+      if (!keptLine || !swappedLine)
+        throw new Error("Missing synthetic Expenses");
+      await db.insert(financialTransactionAllocation).values({
+        transactionId: charge.id,
+        purchaseId: lumpPur.id,
+        amountMinor: settledMinor,
+      });
+      const orderKey = `${vendor.id}/order/${orderNumber}`;
+      const estimateCandidate: ExtractedOrderCandidate = {
+        merchant: grocer,
+        orderId: orderNumber,
+        orderedAt: orderDate,
+        printedGrandTotal: 10,
+        currency: "USD",
+        sourceEvent: "confirmation",
+        lines: [
+          {
+            title: "Kept Greens",
+            amount: 4,
+            quantity: 1,
+            costType: "materials",
+            lineKind: "principal",
+          },
+          {
+            title: "Original Citrus",
+            amount: 6,
+            quantity: 1,
+            costType: "materials",
+            lineKind: "principal",
+          },
+        ],
+        payments: [],
+        shipments: [],
+      };
+      const estimateObsId = randomUUID();
+      await db.insert(sourceOrderObservation).values({
+        id: estimateObsId,
+        sourceKind: "mail_message",
+        sourceExternalKey: `gmail:guard:est:${suffix}`,
+        orderKey,
+        purchaseId: orderPur.id,
+        vendorId: vendor.id,
+        checksum: estHex.repeat(64),
+        contentFingerprint: estHex.repeat(64),
+        extraction: { status: "ready", candidate: estimateCandidate },
+        productBindings: [],
+        ledgerPartyId: member.id,
+        factKeys: [
+          `row:SourceOrderObservation:${estimateObsId}`,
+          ...orderObservationFactKeys({
+            vendorId: vendor.id,
+            sourceKind: "mail_message",
+            sourceExternalKey: `gmail:guard:est:${suffix}`,
+            sourceClaimId: null,
+            ledgerPartyId: member.id,
+            orderKey,
+            extraction: { status: "ready", candidate: estimateCandidate },
+          }),
+        ],
+      });
+      const finalCandidate: ExtractedOrderCandidate = {
+        merchant: grocer,
+        orderId: orderNumber,
+        orderedAt: orderDate,
+        printedGrandTotal: Number(settledMinor) / 100,
+        currency: "USD",
+        sourceEvent: "confirmation",
+        lines: [
+          {
+            title: "Kept Greens",
+            amount: 3.5,
+            quantity: 1,
+            costType: "materials",
+            lineKind: "principal",
+          },
+          {
+            title: "Replacement Citrus",
+            amount: (Number(settledMinor) - 350) / 100,
+            quantity: 1,
+            costType: "materials",
+            lineKind: "principal",
+          },
+        ],
+        payments: [
+          {
+            amount: Number(settledMinor) / 100,
+            tender: "card",
+            cardLastFour: "4210",
+            chargedAt: `${orderDate}T12:00:00Z`,
+          },
+        ],
+        shipments: [],
+      };
+      const finalObsId = randomUUID();
+      const [finalObs] = await db
+        .insert(sourceOrderObservation)
+        .values({
+          id: finalObsId,
+          sourceKind: "mail_message",
+          sourceExternalKey: `gmail:guard:final:${suffix}`,
+          orderKey,
+          vendorId: vendor.id,
+          checksum: finalHex.repeat(64),
+          contentFingerprint: finalHex.repeat(64),
+          extraction: { status: "ready", candidate: finalCandidate },
+          productBindings: [
+            { lineIndex: 0, productId: keptProduct.id },
+            { lineIndex: 1, productId: null },
+          ],
+          ledgerPartyId: member.id,
+          factKeys: [
+            `row:SourceOrderObservation:${finalObsId}`,
+            ...orderObservationFactKeys({
+              vendorId: vendor.id,
+              sourceKind: "mail_message",
+              sourceExternalKey: `gmail:guard:final:${suffix}`,
+              sourceClaimId: null,
+              ledgerPartyId: member.id,
+              orderKey,
+              extraction: { status: "ready", candidate: finalCandidate },
+            }),
+          ],
+        })
+        .returning();
+      return { orderPur, lumpPur, keptLine, swappedLine, finalObs: finalObs! };
+    }
+
+    // 1. Preserved product-only audit/decision on surviving line + released category decision on swapped line -> succeeds.
+    const okCase = await seedPair("GUARD-OK", 1120n, "ok", "1", "2");
+    await db.insert(auditLog).values({
+      entityKind: "expense",
+      entityId: okCase.keptLine.id,
+      action: "update",
+      channel: "api",
+      userId: ctx.actor.userId,
+      changes: { productId: { from: null, to: keptProduct.id } },
+    });
+    await db.insert(decision).values([
+      {
+        channel: "assignment",
+        subject: `expense:${okCase.keptLine.id}`,
+        slot: "productId",
+        field: "productId",
+        kind: "set",
+        value: keptProduct.id,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      },
+      {
+        channel: "assignment",
+        subject: `expense:${okCase.swappedLine.id}`,
+        slot: "spendingCategoryId",
+        field: "spendingCategoryId",
+        kind: "release",
+        value: null,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      },
+    ]);
+    const okOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: okCase.finalObs.id },
+      { actor: ctx.actor },
+    );
+    expect(okOutcome).toMatchObject({
+      kind: "merged_duplicate",
+      purchaseId: okCase.orderPur.id,
+      mergedPurchaseId: okCase.lumpPur.id,
+    });
+    const [okKeptAfter] = await db
+      .select()
+      .from(expense)
+      .where(inArray(expense.id, [okCase.keptLine.id]));
+    expect(okKeptAfter?.cost).toBe(350n);
+    expect(okKeptAfter?.productId).toBe(keptProduct.id);
+
+    // 2. Active product assignment on a removed (substituted) line -> refused.
+    const removedAssigned = await seedPair("GUARD-DEL", 1130n, "del", "3", "4");
+    await db.insert(decision).values({
+      channel: "assignment",
+      subject: `expense:${removedAssigned.swappedLine.id}`,
+      slot: "productId",
+      field: "productId",
+      kind: "set",
+      value: swappedProduct.id,
+      actorKind: "member",
+      actorId: ctx.actor.userId,
+    });
+    const delOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: removedAssigned.finalObs.id },
+      { actor: ctx.actor },
+    );
+    expect(delOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "bank_duplicate_amount_mismatch",
+    });
+
+    // 3. Non-system cost edit on surviving line -> refused.
+    const costEdited = await seedPair("GUARD-COST", 1140n, "cost", "5", "6");
+    await db.insert(auditLog).values({
+      entityKind: "expense",
+      entityId: costEdited.keptLine.id,
+      action: "update",
+      channel: "api",
+      userId: ctx.actor.userId,
+      changes: { cost: { from: "400", to: "410" } },
+    });
+    const costOutcome = await reconcilePurchaseOrder(
+      ctx.db,
+      { kind: "order", observationId: costEdited.finalObs.id },
+      { actor: ctx.actor },
+    );
+    expect(costOutcome).toMatchObject({
+      kind: "conservation_mismatch",
+      reason: "bank_duplicate_amount_mismatch",
+    });
+  });
 });
