@@ -26,6 +26,7 @@ import { health } from "~/integrations/tanstack-query/generated/domains/health.g
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
 import { EChartRangePill, EChartSparkLine } from "~/ui/data-ink/spark-echarts";
+import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
 import { HeartRateVariabilityIcon } from "~/ui/icons/heart-rate-variability.gen";
@@ -34,9 +35,18 @@ import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { personalNormal, weekVsMonth } from "./health-normals";
+
+const SLEEP_STAGE_WAFFLE_COLORS: Readonly<Record<string, string>> = {
+  asleepDeep: "var(--chart-1)",
+  asleepCore: "var(--chart-2)",
+  asleepREM: "var(--chart-3)",
+  awake: "var(--chart-4)",
+  asleepUnspecified: "var(--chart-neutral)",
+};
 
 function signed(delta: number, unit: PlotUnit): string {
   const text = formatPlotValue(Math.abs(delta), unit, true);
@@ -286,6 +296,29 @@ export function HealthSleepTrends({
         }
       : null;
 
+  const sleepWaffle = useMemo(() => {
+    const series = sleepStagesQuery.data?.series ?? [];
+    const positive = series.filter(
+      (s): s is PlotSeriesOut & { total: number } =>
+        s.total != null && Number.isFinite(s.total) && s.total > 0,
+    );
+    const totalHours = positive.reduce((sum, s) => sum + s.total, 0);
+    if (positive.length === 0 || totalHours <= 0) return null;
+    const segments: WaffleSegment[] = positive.map((s) => {
+      const share = Math.round((s.total / totalHours) * 100);
+      return {
+        key: s.breakdownKey ?? s.id,
+        label: s.label,
+        value: s.total,
+        detail: `${formatHoursMinutes(s.total)} · ${share}%`,
+        color:
+          SLEEP_STAGE_WAFFLE_COLORS[s.breakdownKey ?? ""] ??
+          "var(--chart-neutral)",
+      };
+    });
+    return { segments, totalHours };
+  }, [sleepStagesQuery.data]);
+
   return (
     <SeriesCursorProvider periods={periods}>
       <Stack gap="md">
@@ -357,6 +390,23 @@ export function HealthSleepTrends({
             }
             csvFilename={`cubby-sleep-stages-${dateFrom}-${dateTo}.csv`}
           />
+        ) : null}
+
+        {sleepWaffle ? (
+          <Panel tone="default" flush className="p-3.5">
+            <WaffleChart
+              title="Sleep stage mix"
+              subtitle={
+                granularity === "week"
+                  ? "Weekly average share"
+                  : "Nightly average share"
+              }
+              summary={formatHoursMinutes(sleepWaffle.totalHours)}
+              segments={sleepWaffle.segments}
+              total={sleepWaffle.totalHours}
+              ariaLabel="Sleep stage breakdown across the selected window"
+            />
+          </Panel>
         ) : null}
 
         {/* Synced wellness lanes (Steps, Resting HR, HRV — no duplicate sleep lane) */}

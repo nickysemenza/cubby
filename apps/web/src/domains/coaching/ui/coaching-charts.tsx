@@ -21,8 +21,9 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import {
   ChartCard,
+  ChartInlineLegend,
+  type ChartInlineLegendItem,
   type ChartRowsDatum,
-  ChartSwatch,
 } from "~/ui/data-ink/chart-card";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { EnergyExpenditureIcon } from "~/ui/icons/energy-expenditure.gen";
@@ -214,55 +215,6 @@ export function classifyMeasurementDot(
   if (sets.partialDates?.has(date)) return "partial";
   if (sets.estimatedDates?.has(date)) return "estimated";
   return "measured";
-}
-
-function RingSwatch({
-  color,
-  dashed = false,
-}: {
-  color: string;
-  dashed?: boolean;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className="inline-block size-2 shrink-0 rounded-full bg-card"
-      style={{
-        border: `1.75px ${dashed ? "dashed" : "solid"} ${color}`,
-      }}
-    />
-  );
-}
-
-function DiamondSwatch({ color }: { color: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="inline-block size-2 shrink-0 rotate-45 rounded-[1px]"
-      style={{ backgroundColor: color }}
-    />
-  );
-}
-
-function LineSwatch({
-  color,
-  dashed = false,
-  dotted = false,
-}: {
-  color: string;
-  dashed?: boolean;
-  dotted?: boolean;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className="inline-block w-3.5 shrink-0 border-t-2"
-      style={{
-        borderColor: color,
-        borderTopStyle: dotted ? "dotted" : dashed ? "dashed" : "solid",
-      }}
-    />
-  );
 }
 
 function lineSwatchHtml(
@@ -688,64 +640,103 @@ export function WeightTrendChart({
     ? "Weight trend chart: no weigh-ins in this window"
     : `Weight trend chart: ${formatCount(weighInCount)} measured weigh-ins${latestTrendDay?.trendWeightKg != null ? `, latest trend ${formatWeight(latestTrendDay.trendWeightKg, 1)}` : ""}${targetWeightKg != null ? `, target ${formatWeight(targetWeightKg, 1)}` : ""}`;
 
+  const heroWeightKg =
+    latestTrendDay?.trendWeightKg ??
+    series.findLast((day) => day.scaleWeightKg != null)?.scaleWeightKg ??
+    null;
+
+  const titleNode = (
+    <span className="inline-flex items-center gap-1.5">
+      <WeightIcon
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      Weight trend
+    </span>
+  );
+
+  const legendItems: ChartInlineLegendItem[] = hasAnyWeight
+    ? [
+        ...(hasSolidTrend
+          ? [
+              {
+                key: "trend",
+                label: "Trend estimate",
+                value:
+                  latestTrendDay?.trendWeightKg != null
+                    ? formatWeight(latestTrendDay.trendWeightKg, 1)
+                    : undefined,
+                color: TREND_COLOR,
+              },
+            ]
+          : []),
+        ...(weighInCount > 0
+          ? [
+              {
+                key: "scale",
+                label: "Measured weigh-in",
+                value: `${formatCount(weighInCount)}×`,
+                color: SCALE_COLOR,
+              },
+            ]
+          : []),
+        ...(carriedDates.size > 0
+          ? [
+              {
+                key: "carried",
+                label: "Carried trend",
+                color: TREND_COLOR,
+                pattern: "hatch" as const,
+              },
+            ]
+          : []),
+        ...(hasProjection
+          ? [
+              {
+                key: "goal-pace",
+                label: GOAL_PACE_SERIES_ID,
+                color: TREND_COLOR,
+                pattern: "dots" as const,
+              },
+            ]
+          : []),
+        ...(hasBenchmark
+          ? [
+              {
+                key: "benchmark",
+                label: "Imported benchmark",
+                color: BENCHMARK_COLOR,
+                pattern: "hatch" as const,
+              },
+            ]
+          : []),
+        ...(targetLb != null
+          ? [
+              {
+                key: "target",
+                label: "Target",
+                value: formatWeight(targetWeightKg, 1),
+                color: MUTED_LINE_COLOR,
+                pattern: "hatch" as const,
+              },
+            ]
+          : []),
+      ]
+    : [];
+
   return (
     <ChartCard
-      title={
-        <span className="inline-flex items-center gap-1.5">
-          <WeightIcon
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          Weight trend
-        </span>
-      }
+      eyebrow={heroWeightKg != null ? titleNode : undefined}
+      hero={heroWeightKg != null ? formatWeight(heroWeightKg, 1) : undefined}
+      title={heroWeightKg == null ? titleNode : undefined}
       meta={meta}
       rows={rows}
       rowsLabel="Daily weight trend and scale weigh-ins"
       formatValue={(value) => `${formatCount(value, 1)} ${BODY_WEIGHT_UNIT}`}
       total={null}
       legend={
-        hasAnyWeight ? (
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-            {hasSolidTrend && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={TREND_COLOR} />
-                Trend estimate
-              </span>
-            )}
-            {weighInCount > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <ChartSwatch
-                  color={SCALE_COLOR}
-                  className="size-2 rounded-full"
-                />
-                Measured weigh-in
-              </span>
-            )}
-            {carriedDates.size > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={TREND_COLOR} dashed />
-                Carried trend
-              </span>
-            )}
-            {hasProjection && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={TREND_COLOR} dotted />
-                {GOAL_PACE_SERIES_ID}
-              </span>
-            )}
-            {hasBenchmark && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={BENCHMARK_COLOR} dashed />
-                Imported benchmark
-              </span>
-            )}
-            {targetLb != null && (
-              <span className="font-mono tabular-nums">
-                Target {formatWeight(targetWeightKg, 1)}
-              </span>
-            )}
-          </p>
+        legendItems.length > 0 ? (
+          <ChartInlineLegend items={legendItems} />
         ) : null
       }
     >
@@ -1461,81 +1452,126 @@ export function ExpenditureIntakeChart({
     ? "Adaptive expenditure and logged intake chart: no data in this window"
     : `Adaptive expenditure and logged intake chart: ${EXPENDITURE_STATUS_LABELS[expenditureStatus]}${latestState?.expenditureKcal != null ? `, ${formatKcal(latestState.expenditureKcal)}` : ""}, ${formatCount(validIntakeDays)} complete or fasting days in this view`;
 
+  const heroKcal =
+    expenditureStatus !== "none" && latestState?.expenditureKcal != null
+      ? latestState.expenditureKcal
+      : null;
+
+  const titleNode = (
+    <span className="inline-flex items-center gap-1.5">
+      <EnergyExpenditureIcon
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      Adaptive expenditure & intake
+    </span>
+  );
+
+  const legendItems: ChartInlineLegendItem[] = hasAnyEnergy
+    ? [
+        ...(expenditureStatuses.has("active")
+          ? [
+              {
+                key: "exp-active",
+                label: hasUncertaintyBand
+                  ? "Adaptive expenditure (heuristic uncertainty band)"
+                  : EXPENDITURE_STATUS_LABELS.active,
+                value:
+                  expenditureStatus === "active" &&
+                  latestState?.expenditureKcal != null
+                    ? formatKcal(latestState.expenditureKcal)
+                    : undefined,
+                color: TREND_COLOR,
+              },
+            ]
+          : []),
+        ...(["initial_baseline", "held"] as const)
+          .filter((status) => expenditureStatuses.has(status))
+          .map((status) => ({
+            key: `exp-${status}`,
+            label: EXPENDITURE_STATUS_LABELS[status],
+            color: MUTED_LINE_COLOR,
+            pattern: "hatch" as const,
+          })),
+        ...(measuredDaysCount > 0
+          ? [
+              {
+                key: "intake-measured",
+                label: "Measured intake",
+                value: `${formatCount(measuredDaysCount)}d`,
+                color: INTAKE_COLOR,
+              },
+            ]
+          : []),
+        ...(estimatedDaysCount > 0
+          ? [
+              {
+                key: "intake-estimated",
+                label: "Includes estimates",
+                value: `${formatCount(estimatedDaysCount)}d`,
+                color: INTAKE_COLOR,
+                pattern: "dots" as const,
+              },
+            ]
+          : []),
+        ...(partialDaysCount > 0
+          ? [
+              {
+                key: "intake-partial",
+                label: "Partial / uncertain",
+                value: `${formatCount(partialDaysCount)}d`,
+                color: "var(--warning)",
+                pattern: "dots" as const,
+              },
+            ]
+          : []),
+        ...(activeTargetKcal != null
+          ? [
+              {
+                key: "weekly-average",
+                label: "Current weekly average",
+                value: formatKcal(activeTargetKcal),
+                color: MUTED_LINE_COLOR,
+                pattern: "hatch" as const,
+              },
+            ]
+          : []),
+        ...(fastingDaysCount > 0
+          ? [
+              {
+                key: "intake-fasting",
+                label: "Fasting (0 kcal)",
+                value: `${formatCount(fastingDaysCount)}d`,
+                color: "var(--info)",
+              },
+            ]
+          : []),
+        ...(hasBenchmark
+          ? [
+              {
+                key: "exp-benchmark",
+                label: "Imported benchmark",
+                color: BENCHMARK_COLOR,
+                pattern: "hatch" as const,
+              },
+            ]
+          : []),
+      ]
+    : [];
+
   return (
     <ChartCard
-      title={
-        <span className="inline-flex items-center gap-1.5">
-          <EnergyExpenditureIcon
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-          Adaptive expenditure & intake
-        </span>
-      }
+      eyebrow={heroKcal != null ? titleNode : undefined}
+      hero={heroKcal != null ? formatKcal(heroKcal) : undefined}
+      title={heroKcal == null ? titleNode : undefined}
       meta={metaContent}
       rows={rows}
       rowsLabel="Daily adaptive expenditure and logged intake"
       formatValue={(value) => formatKcal(value)}
       total={null}
       legend={
-        hasAnyEnergy ? (
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
-            {expenditureStatuses.has("active") && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={TREND_COLOR} />
-                {hasUncertaintyBand
-                  ? "Adaptive expenditure (heuristic uncertainty band)"
-                  : EXPENDITURE_STATUS_LABELS.active}
-              </span>
-            )}
-            {(["initial_baseline", "held"] as const)
-              .filter((status) => expenditureStatuses.has(status))
-              .map((status) => (
-                <span key={status} className="inline-flex items-center gap-1.5">
-                  <LineSwatch color={MUTED_LINE_COLOR} dashed />
-                  {EXPENDITURE_STATUS_LABELS[status]}
-                </span>
-              ))}
-            {measuredDaysCount > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <ChartSwatch
-                  color={INTAKE_COLOR}
-                  className="size-2 rounded-full"
-                />
-                Measured intake
-              </span>
-            )}
-            {estimatedDaysCount > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <RingSwatch color={INTAKE_COLOR} />
-                Includes estimates
-              </span>
-            )}
-            {partialDaysCount > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <RingSwatch color="var(--warning)" dashed />
-                Partial / uncertain
-              </span>
-            )}
-            {activeTargetKcal != null && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color="var(--muted-foreground)" dashed />
-                Current weekly average {formatKcal(activeTargetKcal)}
-              </span>
-            )}
-            {fastingDaysCount > 0 && (
-              <span className="inline-flex items-center gap-1.5">
-                <DiamondSwatch color="var(--info)" />
-                Fasting (0 kcal)
-              </span>
-            )}
-            {hasBenchmark && (
-              <span className="inline-flex items-center gap-1.5">
-                <LineSwatch color={BENCHMARK_COLOR} dashed />
-                Imported benchmark
-              </span>
-            )}
-          </p>
+        legendItems.length > 0 ? (
+          <ChartInlineLegend items={legendItems} />
         ) : null
       }
     >

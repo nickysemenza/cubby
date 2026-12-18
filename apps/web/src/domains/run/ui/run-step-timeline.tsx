@@ -8,16 +8,19 @@ import { toggleInSet } from "~/lib/toggle-in-set";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { type KeyNumber, KeyNumbers } from "~/ui/domain/key-numbers";
+import { PersonAvatar } from "~/ui/domain/person-avatar";
 import {
   RecordDot,
   type RecordDotState,
   RecordList,
   RecordRow,
 } from "~/ui/domain/record-list";
+import { TrackTimeline } from "~/ui/domain/track-timeline";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { LockIcon } from "~/ui/icons/lock.gen";
 import { ProgressMeter, countedProgress } from "~/ui/primitives/progress-meter";
 import { Disclosure } from "~/ui/surfaces/disclosure";
+import { Panel } from "~/ui/surfaces/panel";
 
 import {
   humanizeKey,
@@ -37,6 +40,40 @@ const DOT_STATE = {
   failed: "failed",
   not_started: "not_reached",
 } as const satisfies Record<StepPhase, RecordDotState>;
+
+type ExecutionLaneId = "done" | "running" | "waiting" | "failed" | "queued";
+
+const EXECUTION_LANE_SPEC: ReadonlyArray<{
+  id: ExecutionLaneId;
+  label: string;
+  color: string;
+}> = [
+  { id: "done", label: "done", color: "var(--chart-2)" },
+  { id: "running", label: "running", color: "var(--chart-1)" },
+  { id: "waiting", label: "waiting", color: "var(--chart-4)" },
+  { id: "failed", label: "failed", color: "var(--chart-5)" },
+  { id: "queued", label: "queued", color: "var(--chart-neutral)" },
+];
+
+const PHASE_TO_LANE = {
+  done: "done",
+  running: "running",
+  waiting: "waiting",
+  paused: "waiting",
+  failed: "failed",
+  not_started: "queued",
+} as const satisfies Record<StepPhase, ExecutionLaneId>;
+
+function stepTrackSnippet(step: RunStepView): string | null {
+  if (step.phase === "not_started") return null;
+  if (step.mode === "count" && step.total !== null) {
+    return `${formatCount(step.total - (step.left ?? 0))}/${formatCount(step.total)} ${step.unit}`;
+  }
+  if (step.processed > 0) {
+    return `${formatCount(step.processed)} ${step.unit}`;
+  }
+  return STEP_PHASE_LABEL[step.phase];
+}
 
 const clock = (iso: string) => formatInstant(iso, "clock");
 
@@ -371,97 +408,146 @@ export function RunStepTimeline({
   );
   const toggle = (key: string) =>
     setOpen((current) => toggleInSet(current, key));
+
+  const activeLaneIds = new Set(steps.map((step) => PHASE_TO_LANE[step.phase]));
+  const trackLanes = EXECUTION_LANE_SPEC.filter((lane) =>
+    activeLaneIds.has(lane.id),
+  );
+  const doneCount = steps.filter((step) => step.phase === "done").length;
+  const trackEvents = steps.map((step) => {
+    const snippet = stepTrackSnippet(step);
+    const timestamp =
+      step.durationMs !== null
+        ? formatDuration(step.durationMs)
+        : step.startedAt
+          ? clock(step.startedAt)
+          : "—";
+    return {
+      id: step.key,
+      lane: PHASE_TO_LANE[step.phase],
+      title: (
+        <span className="inline-flex min-w-0 items-baseline gap-2">
+          <span className="truncate font-medium text-foreground-strong">
+            {step.label}
+          </span>
+          {snippet ? (
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+              {snippet}
+            </span>
+          ) : null}
+        </span>
+      ),
+      timestamp,
+      trailing: <PersonAvatar id={step.key} name={step.label} size="default" />,
+      onSelect:
+        step.phase !== "not_started" ? () => toggle(step.key) : undefined,
+    };
+  });
+
   return (
-    <RecordList variant="timeline" aria-label="Steps">
-      {steps.map((step) => {
-        const expanded = open.has(step.key);
-        const started = step.phase !== "not_started";
-        return (
-          <RecordRow
-            key={step.key}
-            data-testid={`run-step-${step.key}`}
-            leading={
-              <RecordDot
-                state={DOT_STATE[step.phase]}
-                label={STEP_PHASE_LABEL[step.phase]}
-                spoken={false}
-              />
-            }
-            primary={
-              <span className="flex min-w-0 flex-wrap items-center gap-2">
-                {started ? (
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    onClick={() => toggle(step.key)}
-                    className="inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-                  >
-                    <ChevronRightIcon
-                      aria-hidden
-                      className={cn(
-                        "size-3.5 text-muted-foreground transition-transform duration-150",
-                        expanded && "rotate-90",
-                      )}
-                    />
-                    <h3 className="text-sm font-semibold text-foreground-strong">
+    <div className="grid min-w-0 gap-3">
+      {steps.length > 0 ? (
+        <Panel tone="default" flush className="p-3.5">
+          <TrackTimeline
+            subtitle={`${formatCount(doneCount)} of ${formatCount(steps.length)} ${steps.length === 1 ? "step" : "steps"} done`}
+            title="Execution tracks"
+            ariaLabel="Step execution tracks"
+            lanes={trackLanes}
+            events={trackEvents}
+          />
+        </Panel>
+      ) : null}
+      <RecordList variant="timeline" aria-label="Steps">
+        {steps.map((step) => {
+          const expanded = open.has(step.key);
+          const started = step.phase !== "not_started";
+          return (
+            <RecordRow
+              key={step.key}
+              data-testid={`run-step-${step.key}`}
+              leading={
+                <RecordDot
+                  state={DOT_STATE[step.phase]}
+                  label={STEP_PHASE_LABEL[step.phase]}
+                  spoken={false}
+                />
+              }
+              primary={
+                <span className="flex min-w-0 flex-wrap items-center gap-2">
+                  {started ? (
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() => toggle(step.key)}
+                      className="inline-flex min-w-0 items-center gap-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                    >
+                      <ChevronRightIcon
+                        aria-hidden
+                        className={cn(
+                          "size-3.5 text-muted-foreground transition-transform duration-150",
+                          expanded && "rotate-90",
+                        )}
+                      />
+                      <h3 className="text-sm font-semibold text-foreground-strong">
+                        {step.label}
+                      </h3>
+                    </button>
+                  ) : (
+                    <h3 className="text-sm font-medium text-muted-foreground">
                       {step.label}
                     </h3>
-                  </button>
-                ) : (
-                  <h3 className="text-sm font-medium text-muted-foreground">
-                    {step.label}
-                  </h3>
-                )}
-                <span
-                  className={cn(
-                    "text-xs text-muted-foreground",
-                    step.phase === "running" && "font-medium text-info",
-                    step.phase === "failed" && "font-medium text-destructive",
                   )}
-                >
-                  <InspectableValue value={step.phase}>
-                    {STEP_PHASE_LABEL[step.phase]}
-                  </InspectableValue>
+                  <span
+                    className={cn(
+                      "text-xs text-muted-foreground",
+                      step.phase === "running" && "font-medium text-info",
+                      step.phase === "failed" && "font-medium text-destructive",
+                    )}
+                  >
+                    <InspectableValue value={step.phase}>
+                      {STEP_PHASE_LABEL[step.phase]}
+                    </InspectableValue>
+                  </span>
+                  <span className="inline-flex h-4.5 items-center rounded-md border border-border px-1.5 text-2xs text-muted-foreground">
+                    <InspectableValue value={step.mode}>
+                      {INPUT_MODE_LABEL[step.mode]}
+                    </InspectableValue>
+                  </span>
                 </span>
-                <span className="inline-flex h-4.5 items-center rounded-md border border-border px-1.5 text-2xs text-muted-foreground">
-                  <InspectableValue value={step.mode}>
-                    {INPUT_MODE_LABEL[step.mode]}
-                  </InspectableValue>
-                </span>
-              </span>
-            }
-            trailing={
-              step.startedAt ? (
-                <span className="font-mono">
-                  {clock(step.startedAt)}
-                  {step.durationMs !== null
-                    ? ` · ${formatDuration(step.durationMs)}`
-                    : ""}
-                </span>
-              ) : null
-            }
-            clip={false}
-            stacked
-            secondary={
-              <>
-                {step.purpose ? (
-                  <StepPurpose purpose={step.purpose} scope={step.scope} />
-                ) : null}
-                {expanded ? null : <StepSummary step={step} />}
-              </>
-            }
-            detail={
-              expanded ? (
-                <StepBody
-                  step={step}
-                  breakdown={breakdownOf?.(step)}
-                  links={linksOf?.(step)}
-                />
-              ) : null
-            }
-          />
-        );
-      })}
-    </RecordList>
+              }
+              trailing={
+                step.startedAt ? (
+                  <span className="font-mono">
+                    {clock(step.startedAt)}
+                    {step.durationMs !== null
+                      ? ` · ${formatDuration(step.durationMs)}`
+                      : ""}
+                  </span>
+                ) : null
+              }
+              clip={false}
+              stacked
+              secondary={
+                <>
+                  {step.purpose ? (
+                    <StepPurpose purpose={step.purpose} scope={step.scope} />
+                  ) : null}
+                  {expanded ? null : <StepSummary step={step} />}
+                </>
+              }
+              detail={
+                expanded ? (
+                  <StepBody
+                    step={step}
+                    breakdown={breakdownOf?.(step)}
+                    links={linksOf?.(step)}
+                  />
+                ) : null
+              }
+            />
+          );
+        })}
+      </RecordList>
+    </div>
   );
 }

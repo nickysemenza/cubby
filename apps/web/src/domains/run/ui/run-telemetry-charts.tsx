@@ -18,6 +18,7 @@ import {
 } from "~/lib/number-format";
 import { EChart } from "~/ui/data-ink/echarts";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
+import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
 import { RUN_CLOCK_GRID, type RunClock } from "./run-phase-waterfall";
@@ -165,7 +166,7 @@ export function RunTelemetryCharts({
           yAxisIndex: 1,
           barMaxWidth: 6,
           data: samples.map(({ latency }) => latency),
-          itemStyle: { color: tokens.palette[5] },
+          itemStyle: { color: tokens.palette[5], borderRadius: [2, 2, 0, 0] },
         },
         ...(
           [
@@ -325,6 +326,62 @@ export function RunTelemetryCharts({
   );
 }
 
+export function RunTokenMixWaffle({
+  inputTokens,
+  cacheReadTokens,
+  cacheWriteTokens,
+  outputTokens,
+}: {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+}) {
+  const total = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  if (total <= 0) return null;
+  const pct = (value: number) => Math.round((value / total) * 100);
+  const segments: WaffleSegment[] = [
+    {
+      key: "cache-read",
+      label: "Cache read",
+      value: cacheReadTokens,
+      detail: `${formatCompactCount(cacheReadTokens, 1)} · ${pct(cacheReadTokens)}%`,
+      color: "var(--chart-6)",
+    },
+    {
+      key: "input",
+      label: "Input",
+      value: inputTokens,
+      detail: `${formatCompactCount(inputTokens, 1)} · ${pct(inputTokens)}%`,
+      color: "var(--chart-1)",
+    },
+    {
+      key: "cache-write",
+      label: "Cache write",
+      value: cacheWriteTokens,
+      detail: `${formatCompactCount(cacheWriteTokens, 1)} · ${pct(cacheWriteTokens)}%`,
+      color: "var(--chart-7)",
+    },
+    {
+      key: "output",
+      label: "Output",
+      value: outputTokens,
+      detail: `${formatCompactCount(outputTokens, 1)} · ${pct(outputTokens)}%`,
+      color: "var(--chart-3)",
+    },
+  ].filter((segment) => segment.value > 0);
+  if (segments.length === 0) return null;
+  return (
+    <WaffleChart
+      title="Token mix"
+      summary={`${formatCompactCount(total, 1)} tok`}
+      segments={segments}
+      total={total}
+      ariaLabel="Run token breakdown across cache read, input, cache write, and output"
+    />
+  );
+}
+
 export function RunModelBreakdown({
   rows,
 }: {
@@ -342,79 +399,103 @@ export function RunModelBreakdown({
     { key: "outputTokens", label: "Output", color: "var(--chart-3)" },
   ] as const;
   if (!shown.length) return null;
+  const totals = rows.reduce(
+    (acc, row) => ({
+      inputTokens: acc.inputTokens + row.inputTokens,
+      cacheReadTokens: acc.cacheReadTokens + row.cacheReadTokens,
+      cacheWriteTokens: acc.cacheWriteTokens + row.cacheWriteTokens,
+      outputTokens: acc.outputTokens + row.outputTokens,
+    }),
+    {
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+    },
+  );
   return (
-    <section className="grid min-w-0 gap-2">
-      <Eyebrow as="h3">Recorded tokens & charges</Eyebrow>
-      <div className="flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
-        {classes.map(({ key, label, color }) => (
-          <TelemetryKey key={key} color={color}>
-            {label}
-          </TelemetryKey>
-        ))}
-      </div>
-      <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)] gap-2">
-        <ol className="min-w-0">
-          {shown.map((row) => (
-            <li
-              key={JSON.stringify([row.feature, row.provider, row.model])}
-              className="grid h-12 content-center gap-0.5"
-            >
-              <span
-                className="truncate text-xs font-medium"
-                title={`${row.provider} · ${row.model} · ${row.feature}`}
-              >
-                {row.model} · {row.feature}
-              </span>
-              <span className="truncate font-mono text-2xs tabular-nums">
-                {formatAiCostSubtotal(
-                  row.chargedCost,
-                  row.chargedUnpricedCount,
-                )}
-              </span>
-              <span className="sr-only">
-                {classes
-                  .map(({ key, label }) => `${label} ${formatCount(row[key])}`)
-                  .join(", ")}
-              </span>
-            </li>
+    <section className="grid min-w-0 gap-3">
+      <RunTokenMixWaffle {...totals} />
+      <div className="grid min-w-0 gap-2 border-t border-border pt-2.5">
+        <Eyebrow as="h3">Recorded tokens & charges</Eyebrow>
+        <div className="flex flex-wrap gap-x-2 text-2xs text-muted-foreground">
+          {classes.map(({ key, label, color }) => (
+            <TelemetryKey key={key} color={color}>
+              {label}
+            </TelemetryKey>
           ))}
-        </ol>
-        <div
-          aria-hidden
-          className="min-w-0"
-          style={{ height: shown.length * 48 }}
-        >
-          <EChart
-            option={{
-              ...orchardBaseOption(tokens),
-              grid: { left: 0, right: 0, top: 0, bottom: 0 },
-              tooltip: { show: false },
-              xAxis: { type: "value", show: false },
-              yAxis: {
-                type: "category",
-                inverse: true,
-                show: false,
-                data: shown.map((_, i) => String(i)),
-              },
-              series: classes.map(({ key, label, color }) => ({
-                id: key,
-                name: label,
-                type: "bar",
-                stack: "tokens",
-                barMaxWidth: 10,
-                itemStyle: { color: tokens.resolveColor(color) },
-                data: shown.map((row) => row[key]),
-              })),
-            }}
-          />
         </div>
+        <div className="grid min-w-0 grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)] gap-2">
+          <ol className="min-w-0">
+            {shown.map((row) => (
+              <li
+                key={JSON.stringify([row.feature, row.provider, row.model])}
+                className="grid h-12 content-center gap-0.5"
+              >
+                <span
+                  className="truncate text-xs font-medium"
+                  title={`${row.provider} · ${row.model} · ${row.feature}`}
+                >
+                  {row.model} · {row.feature}
+                </span>
+                <span className="truncate font-mono text-2xs tabular-nums">
+                  {formatAiCostSubtotal(
+                    row.chargedCost,
+                    row.chargedUnpricedCount,
+                  )}
+                </span>
+                <span className="sr-only">
+                  {classes
+                    .map(
+                      ({ key, label }) => `${label} ${formatCount(row[key])}`,
+                    )
+                    .join(", ")}
+                </span>
+              </li>
+            ))}
+          </ol>
+          <div
+            aria-hidden
+            className="min-w-0"
+            style={{ height: shown.length * 48 }}
+          >
+            <EChart
+              option={{
+                ...orchardBaseOption(tokens),
+                grid: { left: 0, right: 0, top: 0, bottom: 0 },
+                tooltip: { show: false },
+                xAxis: { type: "value", show: false },
+                yAxis: {
+                  type: "category",
+                  inverse: true,
+                  show: false,
+                  data: shown.map((_, i) => String(i)),
+                },
+                series: classes.map(({ key, label, color }) => ({
+                  id: key,
+                  name: label,
+                  type: "bar",
+                  stack: "tokens",
+                  barMaxWidth: 10,
+                  itemStyle: {
+                    color: tokens.resolveColor(color),
+                    borderColor: tokens.card,
+                    borderWidth: 1,
+                    borderRadius: [3, 3, 3, 3],
+                  },
+                  data: shown.map((row) => row[key]),
+                })),
+              }}
+            />
+          </div>
+        </div>
+        {ranked.length > shown.length ? (
+          <p className="text-2xs text-muted-foreground">
+            {formatCount(shown.length)} of {formatCount(ranked.length)} model /
+            feature groups by known charge
+          </p>
+        ) : null}
       </div>
-      {ranked.length > shown.length ? (
-        <p className="text-2xs text-muted-foreground">
-          {formatCount(shown.length)} of {formatCount(ranked.length)} model /
-          feature groups by known charge
-        </p>
-      ) : null}
     </section>
   );
 }

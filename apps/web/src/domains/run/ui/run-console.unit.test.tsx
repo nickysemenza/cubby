@@ -24,7 +24,9 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import { RunConsoleSummary } from "./run-console";
+import { RunStepTimeline } from "./run-step-timeline";
 import { RunTelemetryDeck } from "./run-telemetry-deck";
+import type { RunStepView } from "./run-view-model";
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
@@ -253,7 +255,19 @@ beforeEach(() => {
           savings: 0,
           comparedCalls: 1,
           count: 1,
-          tokensByModel: [],
+          tokensByModel: [
+            {
+              feature: "purchase-import",
+              provider: "openai",
+              model: "synthetic-model",
+              chargedCost: 0.125,
+              chargedUnpricedCount: 0,
+              inputTokens: 15_000,
+              outputTokens: 600,
+              cacheReadTokens: 30_000,
+              cacheWriteTokens: 0,
+            },
+          ],
           records: [],
           nextCursor: null,
         },
@@ -390,8 +404,103 @@ describe("RunTelemetryDeck (Full Record)", () => {
     // Fallback record body remains mounted for #hash deep links & E2E helpers
     expect(screen.getByText("Fallback declared fields")).toBeTruthy();
 
+    // Inspector Context tab surfaces the 10x10 WaffleChart token mix
+    fireEvent.click(
+      within(screen.getByTestId("telemetry-inspector")).getByRole("button", {
+        name: "Context",
+      }),
+    );
+    expect(await screen.findByText("Token mix")).toBeTruthy();
+    expect(
+      screen.getByRole("figure", {
+        name: /Run token breakdown across cache read, input, cache write, and output/,
+      }),
+    ).toBeTruthy();
+
     // Console button returns to Orchard Console
     fireEvent.click(screen.getByRole("button", { name: /Console/ }));
     expect(onOpenSummary).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("RunStepTimeline (TrackTimeline integration)", () => {
+  it("renders TrackTimeline execution tracks and preserves run-step testids and toggles", () => {
+    const steps: RunStepView[] = [
+      {
+        key: "fetch",
+        position: 1,
+        label: "Fetch evidence",
+        purpose: "Collect candidate messages.",
+        unit: "messages",
+        mode: "count",
+        phase: "done",
+        action: null,
+        total: 12,
+        processed: 12,
+        left: 0,
+        fraction: 1,
+        countedAt: at(-180),
+        boundary: null,
+        rate: null,
+        ratePaused: false,
+        tallies: [],
+        reasons: [],
+        wait: null,
+        page: null,
+        errors: [],
+        failed: 0,
+        startedAt: at(-180),
+        endedAt: at(-120),
+        durationMs: 60_000,
+        results: null,
+      },
+      {
+        key: "reconcile",
+        position: 2,
+        label: "Reconcile receipts",
+        purpose: "Match receipts to ledger entries.",
+        unit: "receipts",
+        mode: "count",
+        phase: "running",
+        action: "Matching order SYN-1001",
+        total: 10,
+        processed: 4,
+        left: 6,
+        fraction: 0.4,
+        countedAt: at(-120),
+        boundary: null,
+        rate: null,
+        ratePaused: false,
+        tallies: [],
+        reasons: [],
+        wait: null,
+        page: null,
+        errors: [],
+        failed: 0,
+        startedAt: at(-120),
+        endedAt: null,
+        durationMs: null,
+        results: null,
+      },
+    ];
+
+    render(<RunStepTimeline steps={steps} />, { wrapper: harness.wrapper });
+
+    expect(screen.getByText("Execution tracks")).toBeTruthy();
+    expect(screen.getByText("1 of 2 steps done")).toBeTruthy();
+    const tracks = screen.getByRole("list", { name: "Step execution tracks" });
+    expect(within(tracks).getByText("1m 0s")).toBeTruthy();
+
+    const fetchRow = screen.getByTestId("run-step-fetch");
+    const fetchToggle = within(fetchRow).getByRole("button", {
+      name: "Fetch evidence",
+    });
+    expect(fetchToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking the step row in TrackTimeline expands the matching RunStep row
+    fireEvent.click(
+      within(tracks).getByRole("button", { name: /Fetch evidence/ }),
+    );
+    expect(fetchToggle).toHaveAttribute("aria-expanded", "true");
   });
 });
