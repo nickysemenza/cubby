@@ -101,7 +101,7 @@ export function SourceTelemetry({
         )
       }
       periods={periods}
-      partialIndex={last}
+      partialIndexes={[last]}
       summary={display(receiptRows)}
       describe={(index) => display(receiptsByDay[index] ?? [])}
       legend={[

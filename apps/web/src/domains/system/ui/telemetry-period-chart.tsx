@@ -20,7 +20,9 @@ type TelemetryProps = {
   option: EChartsCoreOption;
   summary: ReactNode;
   describe: (index: number, period: string) => string;
-  partialIndex?: number;
+  formatPeriod?: (period: string) => string;
+  partialIndexes?: readonly number[];
+  caption?: ReactNode;
   legend?: ReactNode;
   sharedCursor?: boolean;
   delta?: (index: number) => string | undefined;
@@ -31,7 +33,8 @@ function TelemetryReadout({
   periods,
   summary,
   describe,
-  partialIndex,
+  formatPeriod,
+  partialIndexes,
   delta,
 }: TelemetryProps) {
   const { cursor } = useSeriesCursor((period) => periods.includes(period));
@@ -46,14 +49,24 @@ function TelemetryReadout({
       context={
         index < 0
           ? undefined
-          : periods[index] + (index === partialIndex ? " · partial" : "")
+          : (formatPeriod?.(periods[index]!) ?? periods[index]) +
+            (partialIndexes?.includes(index) ? " · partial" : "")
       }
     />
   );
 }
 
 export function TelemetryPeriodChart(props: TelemetryProps) {
-  const { title, periods, option, describe, partialIndex, legend } = props;
+  const {
+    title,
+    periods,
+    option,
+    describe,
+    formatPeriod,
+    partialIndexes,
+    legend,
+    caption,
+  } = props;
   const content = (
     <>
       <TelemetryReadout {...props} />
@@ -62,9 +75,10 @@ export function TelemetryPeriodChart(props: TelemetryProps) {
           ariaLabel={title}
           periods={periods}
           option={option}
+          formatPeriod={formatPeriod}
           describe={(index, period) =>
             describe(index, period) +
-            (index === partialIndex ? " · partial" : "")
+            (partialIndexes?.includes(index) ? " · partial" : "")
           }
         />
       </div>
@@ -72,6 +86,9 @@ export function TelemetryPeriodChart(props: TelemetryProps) {
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {legend}
         </div>
+      ) : null}
+      {caption ? (
+        <p className="text-xs text-muted-foreground">{caption}</p>
       ) : null}
     </>
   );

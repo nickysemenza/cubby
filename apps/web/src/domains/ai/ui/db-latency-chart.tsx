@@ -10,6 +10,7 @@ import {
 import {
   bandSeries,
   orchardAxisStyle,
+  PARTIAL_LINE_DASH,
   splitPartialLineSeries,
   useChartTokens,
 } from "~/lib/chart-theme";
@@ -19,9 +20,24 @@ import { formatCount } from "~/lib/number-format";
 type Bucket = z.infer<typeof dbMetricsBucketSchema>;
 const HOUR = 60 * 60 * 1000;
 const QUANTILES = [
-  { key: "durationMsP50", label: "p50", color: "var(--chart-1)" },
-  { key: "durationMsP95", label: "p95", color: "var(--chart-6)" },
-  { key: "durationMsP99", label: "p99", color: "var(--chart-7)" },
+  {
+    key: "durationMsP50",
+    activeWall: "queryActiveWallMsP50",
+    label: "p50",
+    color: "var(--chart-1)",
+  },
+  {
+    key: "durationMsP95",
+    activeWall: "queryActiveWallMsP95",
+    label: "p95",
+    color: "var(--chart-6)",
+  },
+  {
+    key: "durationMsP99",
+    activeWall: "queryActiveWallMsP99",
+    label: "p99",
+    color: "var(--chart-7)",
+  },
 ] as const;
 const OUTCOMES = [
   { key: "errorCount", label: "Errors", color: "var(--destructive)" },
@@ -30,20 +46,37 @@ const OUTCOMES = [
 
 export function DbLatencyChart({
   buckets,
+  windowStart,
   windowEnd,
 }: {
-  buckets: readonly Bucket[];
+  buckets?: readonly Bucket[] | null;
+  windowStart?: string;
   windowEnd?: string;
 }) {
   const tokens = useChartTokens();
+  if (!buckets)
+    return (
+      <p className="text-xs text-muted-foreground">
+        Hourly database telemetry is unavailable.
+      </p>
+    );
   const byHour = new Map(
     buckets.map((bucket) => [Date.parse(bucket.bucketStart), bucket]),
   );
-  const first = Math.min(...byHour.keys());
-  const observedEnd = Math.max(...byHour.keys());
-  const end = windowEnd ? Date.parse(windowEnd) : observedEnd + HOUR;
-  const last = Math.max(observedEnd, Math.floor((end - 1) / HOUR) * HOUR);
-  if (!buckets.length) return null;
+  const start = windowStart
+    ? Date.parse(windowStart)
+    : Math.min(...byHour.keys());
+  const end = windowEnd
+    ? Date.parse(windowEnd)
+    : Math.max(...byHour.keys()) + HOUR;
+  if (!(start < end))
+    return (
+      <p className="text-xs text-muted-foreground">
+        No database operations recorded in this window.
+      </p>
+    );
+  const first = Math.floor(start / HOUR) * HOUR;
+  const last = Math.floor((end - 1) / HOUR) * HOUR;
   const hours = Array.from(
     { length: (last - first) / HOUR + 1 },
     (_, i) => first + i * HOUR,
@@ -51,34 +84,46 @@ export function DbLatencyChart({
   const periods = hours.map((hour) =>
     new Date(hour).toISOString().slice(0, 16).replace("T", " "),
   );
-  const partialIndex = end < last + HOUR ? hours.length - 1 : undefined;
+  const partialStart = start > first;
+  const partialEnd = end < last + HOUR ? hours.length - 1 : undefined;
+  const partialIndexes = [
+    ...(partialStart ? [0] : []),
+    ...(partialEnd !== undefined && (!partialStart || partialEnd !== 0)
+      ? [partialEnd]
+      : []),
+  ];
+  const rows = hours.map((hour) => byHour.get(hour));
   const axes = telemetryAxes(tokens, periods, (label) => label.slice(-5));
   const values = (key: (typeof QUANTILES)[number]["key"]) =>
-    hours.map((hour) => byHour.get(hour)?.[key] ?? null);
+    rows.map((row) => row?.[key] ?? null);
+  const total = (key: "invocations" | "errorCount" | "rateLimitedCount") =>
+    formatCount(rows.reduce((sum, row) => sum + (row?.[key] ?? 0), 0));
   return (
     <TelemetryPeriodChart
       title="Database operation latency · UTC hours"
       delta={(i) =>
-        telemetryDelta(
-          byHour.get(hours[i]!)?.errorCount,
-          byHour.get(hours[i - 1]!)?.errorCount,
-          "errors vs prior hour",
-        )
+        i > 0 && !partialIndexes.includes(i) && !partialIndexes.includes(i - 1)
+          ? telemetryDelta(
+              rows[i]?.errorCount ?? 0,
+              rows[i - 1]?.errorCount ?? 0,
+              "errors vs prior hour",
+            )
+          : undefined
       }
       periods={periods}
-      partialIndex={partialIndex}
-      summary={`${formatCount(buckets.reduce((sum, row) => sum + row.invocations, 0))} operations · ${formatCount(buckets.reduce((sum, row) => sum + row.errorCount, 0))} errors · ${formatCount(buckets.reduce((sum, row) => sum + row.rateLimitedCount, 0))} HTTP 429`}
+      partialIndexes={partialIndexes}
+      caption="Hourly outcomes show errors and HTTP 429. Route totals include HTTP 503 refusals. A 503 counts as an error only when the operation logged an error."
+      summary={`${total("invocations")} operations · ${total("errorCount")} errors · ${total("rateLimitedCount")} HTTP 429`}
       describe={(i) => {
-        const row = byHour.get(hours[i]!);
+        const row = rows[i];
         return row
           ? [
-              ...QUANTILES.map(
-                ({ key, label }) => `${label} ${formatDuration(row[key])}`,
-              ),
+              `Operation ${QUANTILES.map(({ key, label }) => `${label} ${formatDuration(row[key])}`).join(", ")}`,
+              `SQL active wall ${QUANTILES.map(({ activeWall, label }) => `${label} ${formatDuration(row[activeWall])}`).join(", ")}`,
               `${formatCount(row.errorCount)} errors`,
               `${formatCount(row.rateLimitedCount)} HTTP 429`,
             ].join(" · ")
-          : "No observed operation latency";
+          : "No database operations recorded";
       }}
       legend={[...QUANTILES, ...OUTCOMES].map(({ key, label, color }) => (
         <TelemetryKey key={key} color={color}>
@@ -106,16 +151,33 @@ export function DbLatencyChart({
             color: "var(--chart-6)",
             tokens,
           }),
-          ...QUANTILES.flatMap(({ key, label, color }) =>
-            splitPartialLineSeries(values(key), partialIndex, {
+          ...QUANTILES.flatMap(({ key, label, color }) => {
+            const points = values(key);
+            const line = {
               id: key,
               name: label,
               type: "line",
-              showSymbol: false,
+              symbolSize: 4,
               connectNulls: false,
               lineStyle: { color: tokens.resolveColor(color), width: 1.5 },
-            }),
-          ),
+              itemStyle: { color: tokens.resolveColor(color) },
+            };
+            if (!partialStart)
+              return splitPartialLineSeries(points, partialEnd, line);
+            return [
+              ...splitPartialLineSeries(
+                points.map((value, i) => (i === 0 ? null : value)),
+                partialEnd,
+                line,
+              ),
+              {
+                ...line,
+                id: `${key}:start`,
+                data: points.map((value, i) => (i <= 1 ? value : null)),
+                lineStyle: { ...line.lineStyle, type: PARTIAL_LINE_DASH },
+              },
+            ];
+          }),
           ...OUTCOMES.map(({ key, label, color }, index) => ({
             id: key,
             name: label,
@@ -124,7 +186,7 @@ export function DbLatencyChart({
             symbol: index === 0 ? "triangle" : "diamond",
             symbolSize: 8,
             itemStyle: { color: tokens.resolveColor(color) },
-            data: hours.map((hour) => byHour.get(hour)?.[key] || null),
+            data: rows.map((row) => row?.[key] || null),
           })),
         ],
       }}

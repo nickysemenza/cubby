@@ -46,18 +46,30 @@ function outcomeCount(day: Day, key: string) {
 }
 
 function FetchOutcomes({
-  summary,
+  days,
   periods,
 }: {
-  summary: WebFetchSummary;
+  days: readonly (Day | undefined)[];
   periods: string[];
 }) {
   const tokens = useChartTokens();
-  const days = summary.dailyOutcomes ?? [];
-  const byDay = new Map(days.map((day) => [day.day, day]));
   const partialIndex = periods.length - 1;
-  const low = periods.map((day) => byDay.get(day)?.durationMsP50 ?? null);
-  const high = periods.map((day) => byDay.get(day)?.durationMsP95 ?? null);
+  const partialIndexes = [0, partialIndex];
+  const low = days.map((day) =>
+    day && day.durationMsP99 > 0 ? day.durationMsP50 : null,
+  );
+  const high = days.map((day) =>
+    day && day.durationMsP99 > 0 ? day.durationMsP95 : null,
+  );
+  const rateLimitedCount = days.reduce(
+    (sum, day) => sum + (day?.rateLimitedCount ?? 0),
+    0,
+  );
+  const total = days.reduce(
+    (sum, day) =>
+      sum + (day?.byOutcome.reduce((count, row) => count + row.count, 0) ?? 0),
+    rateLimitedCount,
+  );
   const series = OUTCOMES.map(({ key, label, color }) => ({
     id: key,
     name: label,
@@ -65,10 +77,9 @@ function FetchOutcomes({
     stack: "attempts",
     barMaxWidth: 20,
     itemStyle: { color: tokens.resolveColor(color) },
-    data: periods.map((period, i) => {
-      const day = byDay.get(period);
+    data: days.map((day, i) => {
       const value = day ? outcomeCount(day, key) : 0;
-      return i === partialIndex
+      return partialIndexes.includes(i)
         ? { value, itemStyle: { opacity: 0.48, borderType: "dashed" } }
         : value;
     }),
@@ -90,17 +101,21 @@ function FetchOutcomes({
       title="Fetch volume & outcomes · 30d UTC"
       sharedCursor
       delta={(index) =>
-        telemetryDelta(
-          byDay.get(periods[index]!)?.rateLimitedCount,
-          byDay.get(periods[index - 1]!)?.rateLimitedCount,
-          "HTTP 429 vs prior day",
-        )
+        index > 0
+          ? telemetryDelta(
+              days[index]?.rateLimitedCount ?? 0,
+              days[index - 1]?.rateLimitedCount ?? 0,
+              "HTTP 429 vs prior day",
+            )
+          : undefined
       }
       periods={periods}
-      partialIndex={partialIndex}
-      summary={`${formatCount(summary.total)} retained attempts · ${formatCount(days.reduce((sum, day) => sum + day.rateLimitedCount, 0))} HTTP 429`}
-      describe={(_, period) => {
-        const day = byDay.get(period);
+      partialIndexes={partialIndexes}
+      summary={`${formatCount(total)} retained attempts · ${formatCount(rateLimitedCount)} HTTP 429`}
+      describe={(index) => {
+        const day = days[index];
+        const p50 = low[index];
+        const p95 = high[index];
         return day
           ? [
               ...OUTCOMES.filter(
@@ -109,20 +124,22 @@ function FetchOutcomes({
                 ({ key, label }) =>
                   `${formatCount(outcomeCount(day, key))} ${label}`,
               ),
-              `${formatDuration(day.durationMsP50)}–${formatDuration(day.durationMsP95)} p50–p95`,
+              p50 == null || p95 == null
+                ? "No measurable upstream latency"
+                : `${formatDuration(p50)}–${formatDuration(p95)} p50–p95`,
             ].join(" · ")
           : "No retained attempts";
       }}
       legend={[
         ...OUTCOMES.filter(({ key }) =>
-          days.some((day) => outcomeCount(day, key) > 0),
+          days.some((day) => day && outcomeCount(day, key) > 0),
         ).map(({ key, label, color }) => (
           <TelemetryKey key={key} color={color}>
             {label}
           </TelemetryKey>
         )),
         <TelemetryKey key="latency" color="var(--chart-6)">
-          Latency p50–p95
+          Upstream attempt latency p50–p95
         </TelemetryKey>,
       ]}
       option={{
@@ -157,16 +174,26 @@ function FetchOutcomes({
 
 export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
   const { budget } = summary;
-  const history = summary.dailyBudget ?? [];
-  const periods = Array.from({ length: 30 }, (_, i) =>
-    shiftPlainDate(summary.budget.day, i - 29),
+  // The rolling 30-day retention window can touch 31 UTC dates.
+  const periods = Array.from({ length: 31 }, (_, i) =>
+    shiftPlainDate(budget.day, i - 30),
   );
-  const budgetPeriods = history.map(({ day }) => day);
+  const outcomesByDay = new Map(
+    summary.dailyOutcomes?.map((day) => [day.day, day]),
+  );
+  const budgetByDay = new Map(
+    summary.dailyBudget?.map((day) => [day.day, day]),
+  );
+  budgetByDay.set(budget.day, budget);
+  const history = periods.map((day) => budgetByDay.get(day));
   return (
     <SeriesCursorProvider periods={periods}>
       <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         {summary.dailyOutcomes ? (
-          <FetchOutcomes summary={summary} periods={periods} />
+          <FetchOutcomes
+            days={periods.map((day) => outcomesByDay.get(day))}
+            periods={periods}
+          />
         ) : null}
         <section
           aria-label="Browser budget burn"
@@ -182,14 +209,14 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
               value: budget.calls,
               cap: budget.callLimit,
               format: formatCount,
-              values: history.map((day) => day.calls),
+              values: history.map((day) => day?.calls ?? 0),
             },
             {
               label: "Browser time",
               value: budget.browserMs,
               cap: budget.browserMsLimit,
               format: formatDuration,
-              values: history.map((day) => day.browserMs),
+              values: history.map((day) => day?.browserMs ?? 0),
             },
           ].map(({ label, value, cap, format, values }) => (
             <div key={label} className="grid min-w-0 grid-cols-1 gap-1.5">
@@ -204,11 +231,11 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
                 target={cap}
                 label={`${label}, ${format(value)} of ${format(cap)}`}
               />
-              {values.length ? (
+              {summary.dailyBudget?.length ? (
                 <EChartSparkBars
                   values={values}
-                  periods={budgetPeriods}
-                  partialIndex={budgetPeriods.indexOf(budget.day)}
+                  periods={periods}
+                  partialIndex={periods.length - 1}
                   label={`${label} by UTC day`}
                   formatValue={format}
                   width="100%"

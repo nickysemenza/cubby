@@ -12,6 +12,7 @@ import {
   orchardBaseOption,
   useChartTokens,
 } from "~/lib/chart-theme";
+import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
@@ -328,7 +329,9 @@ function NeonTimeline({
     <TelemetryPeriodChart
       title="Neon wakes (24h, Pacific)"
       periods={chartData.map((d) => d.hour)}
-      partialIndex={chartData.length - 1}
+      partialIndexes={[chartData.length - 1]}
+      formatPeriod={(period) => `${formatInstant(period, "isoDateTime")} PT`}
+      caption="Quiet hours run from 23:00–07:00 PT."
       option={option}
       summary={formatCount(sum(timeline.map((d) => d.wakeCount))) + " wakes"}
       delta={(index) =>
@@ -341,7 +344,6 @@ function NeonTimeline({
       describe={(index) => {
         const d = chartData[index]!;
         return [
-          d.label + " PT",
           ...wakeKinds.map(
             ({ key, name }) => formatCount(d[key]) + " " + name.toLowerCase(),
           ),

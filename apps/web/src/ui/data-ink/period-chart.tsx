@@ -11,11 +11,13 @@ export function PeriodChart({
   ariaLabel,
   periods,
   describe,
+  formatPeriod = (period) => period,
   source,
   initial,
 }: Pick<EChartProps, "option" | "ariaLabel"> & {
   periods: readonly string[];
   describe: (index: number, period: string) => string;
+  formatPeriod?: (period: string) => string;
   source?: (period: string, series?: string) => ReactNode;
   initial?: string;
 }) {
@@ -36,7 +38,7 @@ export function PeriodChart({
   const period = periods[index];
   if (period === undefined) return null;
   const locked = selection.cursor?.locked && selected >= 0;
-  const text = period + " · " + describe(index, period);
+  const text = formatPeriod(period) + " · " + describe(index, period);
   const toggle = (key: string) =>
     locked && period === key ? selection.clear() : selection.lock(key);
   return (

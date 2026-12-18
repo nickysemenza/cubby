@@ -98,6 +98,26 @@ function summaryOf(row: AttemptRow): WebFetchAttemptSummary {
   };
 }
 
+function reachedUpstream(
+  row: Pick<AttemptRow, "httpStatus" | "tiersTriedJson" | "redirectChainJson">,
+): boolean {
+  if (
+    row.httpStatus !== null ||
+    parsedJson(z.array(webFetchRedirectHop), row.redirectChainJson, []).length >
+      0
+  )
+    return true;
+  return parsedJson(z.array(webFetchTierTrace), row.tiersTriedJson, []).some(
+    ({ tier, status, durationMs, rejectReason }) =>
+      tier === "direct_http" ||
+      status !== null ||
+      durationMs > 0 ||
+      // The gateway also records a synthetic browser tier for these two refusals.
+      (!rejectReason?.startsWith("Browser Run skipped:") &&
+        !rejectReason?.startsWith("Daily Browser Run budget spent (")),
+  );
+}
+
 /**
  * One global identity: every web fetch's redacted trace, the daily Browser Run
  * budget and per-host cooldowns live in this object's SQLite, never in Neon.
@@ -311,6 +331,8 @@ export class WebFetchEgressDurableObject
         durationMs: webFetchAttempts.durationMs,
         outcome: webFetchAttempts.outcome,
         httpStatus: webFetchAttempts.httpStatus,
+        tiersTriedJson: webFetchAttempts.tiersTriedJson,
+        redirectChainJson: webFetchAttempts.redirectChainJson,
       })
       .from(webFetchAttempts)
       .where(
@@ -337,7 +359,7 @@ export class WebFetchEgressDurableObject
         bucket = { durations: [], outcomes: new Map(), rateLimitedCount: 0 };
         buckets.set(day, bucket);
       }
-      bucket.durations.push(row.durationMs);
+      if (reachedUpstream(row)) bucket.durations.push(row.durationMs);
       if (row.httpStatus === 429) bucket.rateLimitedCount++;
       else
         bucket.outcomes.set(
@@ -349,9 +371,10 @@ export class WebFetchEgressDurableObject
     return [...buckets.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([day, { durations, outcomes, rateLimitedCount }]) => {
-        // Rows arrive sorted by duration. Every emitted day has at least one.
+        // Rows arrive sorted by duration. The existing numeric fields use zero
+        // when the day has outcomes but no upstream timings.
         const quantile = (p: number) =>
-          durations[Math.ceil(p * durations.length) - 1]!;
+          durations[Math.ceil(p * durations.length) - 1] ?? 0;
         return {
           day,
           byOutcome: [...outcomes].map(([key, count]) => ({ key, count })),
