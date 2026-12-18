@@ -546,6 +546,29 @@ export interface PlotBandPair {
   highMetric: PlotSeriesOut["metric"];
 }
 
+/**
+ * Explicit shared Y-axis bounds applied across synchronized small-multiple panes
+ * (and lanes) when compatible. Omitted on ordinary charts so default axis
+ * behavior is unchanged.
+ */
+export interface PlotSharedYExtent {
+  min: number;
+  max: number;
+  yAxisType: "value" | "log";
+}
+
+function canApplySharedYExtent(
+  extent: PlotSharedYExtent | null | undefined,
+  effectiveMode: PlotScaleMode,
+  yAxisType: "value" | "log",
+): extent is PlotSharedYExtent {
+  if (!extent) return false;
+  if (effectiveMode === "focus") return false;
+  if (extent.yAxisType !== yAxisType) return false;
+  if (yAxisType === "log" && (extent.min <= 0 || extent.max <= 0)) return false;
+  return Number.isFinite(extent.min) && Number.isFinite(extent.max);
+}
+
 export interface PlotMainOptionInput {
   data: PlotQueryOutput;
   /** Drawn series: rollups removed, remainder optionally hidden. */
@@ -579,6 +602,8 @@ export interface PlotMainOptionInput {
   isolatedSeriesId?: string | null;
   /** Per-series display overrides keyed by `requestId`. */
   seriesDisplay?: SeriesDisplay;
+  /** Optional shared Y-axis bounds across synchronized small-multiple panes. */
+  sharedYExtent?: PlotSharedYExtent | null;
 }
 
 /** Rich numeric tooltip for time-series charts when `showFloatingTooltip` is enabled. */
@@ -1224,7 +1249,18 @@ function buildBreakdownOption(input: PlotMainOptionInput): EChartsCoreOption {
       type: "value",
       minInterval: !isPercent && primaryUnit === "count" ? 1 : undefined,
       interval: !isPercent ? input.yAxisInterval : undefined,
-      max: isPercent ? 100 : undefined,
+      min: isPercent
+        ? input.sharedYExtent
+          ? 0
+          : undefined
+        : canApplySharedYExtent(input.sharedYExtent, "auto", "value")
+          ? input.sharedYExtent.min
+          : undefined,
+      max: isPercent
+        ? 100
+        : canApplySharedYExtent(input.sharedYExtent, "auto", "value")
+          ? input.sharedYExtent.max
+          : undefined,
       axisLabel: {
         ...axis.yAxis.axisLabel,
         formatter: (v: number) => {
@@ -1271,12 +1307,17 @@ function buildOverlayOption(input: PlotMainOptionInput): EChartsCoreOption {
     seriesList: plotted,
     barsPresent,
   });
+  const useSharedExtent = canApplySharedYExtent(
+    input.sharedYExtent,
+    resolvedScale.effectiveMode,
+    resolvedScale.yAxisType,
+  );
   const yAxis = {
     ...axis.yAxis,
     type: resolvedScale.yAxisType,
     scale: resolvedScale.scale,
-    min: resolvedScale.min,
-    max: resolvedScale.max,
+    min: useSharedExtent ? input.sharedYExtent!.min : resolvedScale.min,
+    max: useSharedExtent ? input.sharedYExtent!.max : resolvedScale.max,
     minInterval:
       resolvedScale.yAxisType === "value" && unit === "count" ? 1 : undefined,
     interval:
@@ -1405,6 +1446,7 @@ export function buildPlotLaneOptions(input: {
   seriesDisplay?: SeriesDisplay;
   showFloatingTooltip?: boolean;
   importHorizonDate?: string | null;
+  sharedYExtent?: PlotSharedYExtent | null;
 }): EChartsCoreOption[] {
   const { data, plotted, tokens, styles, trendline } = input;
   const base = orchardBaseOption(tokens);
@@ -1434,6 +1476,11 @@ export function buildPlotLaneOptions(input: {
       seriesList: [s],
       barsPresent: useBar,
     });
+    const useSharedExtent = canApplySharedYExtent(
+      input.sharedYExtent,
+      resolvedScale.effectiveMode,
+      resolvedScale.yAxisType,
+    );
     return {
       ...base,
       grid: chartGrid({
@@ -1461,8 +1508,8 @@ export function buildPlotLaneOptions(input: {
         ...axis.yAxis,
         type: resolvedScale.yAxisType,
         scale: resolvedScale.scale,
-        min: resolvedScale.min,
-        max: resolvedScale.max,
+        min: useSharedExtent ? input.sharedYExtent!.min : resolvedScale.min,
+        max: useSharedExtent ? input.sharedYExtent!.max : resolvedScale.max,
         minInterval:
           resolvedScale.yAxisType === "value" && s.unit === "count"
             ? 1

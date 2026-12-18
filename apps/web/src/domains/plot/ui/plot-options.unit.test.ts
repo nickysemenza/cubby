@@ -364,4 +364,208 @@ describe("plot-options safeguards", () => {
     expect(Array.isArray(opt.yAxis)).toBe(false);
     expect(opt.yAxis).toMatchObject({ position: "left", type: "value" });
   });
+
+  it("applies sharedYExtent on signed breakdown, overlay, and lanes while preserving percent 0–100 and ordinary defaults", () => {
+    const pos = makeSeries({
+      id: "r0:pos",
+      requestId: "r0",
+      metric: "expense.spending_net",
+      label: "Category A",
+      unit: "currency_cents",
+      breakdownKey: "pos",
+      values: [5000, 4000, 3000],
+      total: 12000,
+    });
+    const neg = makeSeries({
+      id: "r0:neg",
+      requestId: "r0",
+      metric: "expense.spending_net",
+      label: "Refunds",
+      unit: "currency_cents",
+      breakdownKey: "neg",
+      values: [-1500, 0, -500],
+      total: -2000,
+    });
+
+    // Ordinary breakdown chart without sharedYExtent keeps min/max undefined.
+    const ordinaryBreakdown = buildMain({
+      layout: "breakdown",
+      breakdownMode: "amount",
+      plotted: [pos, neg],
+      primaryUnit: "currency_cents",
+    });
+    expect(ordinaryBreakdown.yAxis).toMatchObject({
+      type: "value",
+      min: undefined,
+      max: undefined,
+    });
+
+    // Signed stacked volume with sharedYExtent adopts the explicit bounds.
+    const sharedBreakdown = buildMain({
+      layout: "breakdown",
+      breakdownMode: "amount",
+      plotted: [pos, neg],
+      primaryUnit: "currency_cents",
+      sharedYExtent: { min: -2000, max: 6000, yAxisType: "value" },
+    });
+    expect(sharedBreakdown.yAxis).toMatchObject({
+      type: "value",
+      min: -2000,
+      max: 6000,
+    });
+
+    // Percent share always preserves 0–100 even if a non-percent sharedYExtent is passed.
+    const posOnly = makeSeries({
+      id: "r0:pos2",
+      requestId: "r0",
+      metric: "shipment.count",
+      label: "Carrier A",
+      unit: "count",
+      breakdownKey: "a",
+      values: [4, 6, 2],
+      total: 12,
+    });
+    const sharedPercent = buildMain({
+      layout: "breakdown",
+      breakdownMode: "percent",
+      plotted: [posOnly],
+      primaryUnit: "count",
+      sharedYExtent: { min: 0, max: 20, yAxisType: "value" },
+    });
+    expect(sharedPercent.yAxis).toMatchObject({
+      type: "value",
+      min: 0,
+      max: 100,
+    });
+
+    // Overlay and lanes apply compatible sharedYExtent without disturbing per-series display overrides.
+    const weightA = makeSeries({
+      id: "wA",
+      requestId: "reqW",
+      metric: "coaching.scale_weight",
+      label: "Group A",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [165, 166, 167],
+      total: 166,
+    });
+    const weightB = makeSeries({
+      id: "wB",
+      requestId: "reqW",
+      metric: "coaching.scale_weight",
+      label: "Group B",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [170, 171, 172],
+      total: 171,
+    });
+    const sharedOverlay = buildMain({
+      layout: "overlay",
+      plotted: [weightA, weightB],
+      primaryUnit: "pounds",
+      sharedYExtent: { min: 160, max: 180, yAxisType: "value" },
+    });
+    expect(sharedOverlay.yAxis).toMatchObject({
+      type: "value",
+      min: 160,
+      max: 180,
+    });
+
+    const laneOpts = buildPlotLaneOptions({
+      data: makePlotData([weightA, weightB]),
+      plotted: [weightA, weightB],
+      tokens: TEST_CHART_TOKENS,
+      styles: resolveSeriesStyles([weightA, weightB], TEST_CHART_TOKENS),
+      trendline: "none",
+      seriesDisplay: { reqW: { trendline: "linear" } },
+      sharedYExtent: { min: 160, max: 180, yAxisType: "value" },
+    }) as Array<{
+      yAxis?: { type?: string; min?: number; max?: number };
+      series?: Array<Record<string, unknown>>;
+    }>;
+    expect(laneOpts[0]?.yAxis).toMatchObject({
+      type: "value",
+      min: 160,
+      max: 180,
+    });
+    expect(laneOpts[1]?.yAxis).toMatchObject({
+      type: "value",
+      min: 160,
+      max: 180,
+    });
+    // Per-series trendline override remains active on both lanes.
+    expect(laneOpts[0]?.series?.some((s) => s.id === "wA__trend")).toBe(true);
+    expect(laneOpts[1]?.series?.some((s) => s.id === "wB__trend")).toBe(true);
+  });
+
+  it("never clobbers local focus bounds or mismatched log/value axes with sharedYExtent", () => {
+    const buckets = Array.from({ length: 10 }, (_, i) => ({
+      key: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      label: `Jan ${i + 1}`,
+      start: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      end: `2030-01-${String(i + 1).padStart(2, "0")}`,
+      isPartial: false,
+    }));
+    const outlierSeries = makeSeries({
+      id: "outlier",
+      requestId: "r0",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [
+        170.1, 170.2, 170.0, 170.3, 170.1, 170.2, 170.0, 170.4, 210.0, 140.0,
+      ],
+      total: 171.13,
+    });
+    const plotData: PlotQueryOutput = {
+      ...makePlotData([outlierSeries]),
+      buckets,
+      series: [outlierSeries],
+    };
+
+    const focusedOverlay = buildMain({
+      data: plotData,
+      layout: "overlay",
+      plotted: [outlierSeries],
+      primaryUnit: "pounds",
+      scaleMode: "focus",
+      sharedYExtent: { min: 130, max: 220, yAxisType: "value" },
+    });
+    const focusAxis = focusedOverlay.yAxis as { min?: number; max?: number };
+    expect(focusAxis.min).toBeGreaterThan(140);
+    expect(focusAxis.max).toBeLessThan(210);
+
+    // Log axis ignores a linear sharedYExtent.
+    const logSeries = makeSeries({
+      id: "logS",
+      requestId: "r0",
+      metric: "coaching.scale_weight",
+      label: "Scale weight",
+      unit: "pounds",
+      additive: false,
+      aggregation: "avg",
+      breakdownKey: null,
+      values: [10, 20, 40],
+      total: 23.3,
+    });
+    const logOverlay = buildMain({
+      layout: "overlay",
+      plotted: [logSeries],
+      primaryUnit: "pounds",
+      scaleMode: "log",
+      sharedYExtent: { min: 0, max: 50, yAxisType: "value" },
+    });
+    expect(logOverlay.yAxis).toMatchObject({
+      type: "log",
+      min: undefined,
+      max: undefined,
+    });
+  });
 });

@@ -5,14 +5,33 @@ import {
   type PlotLayoutMode,
   type PlotQueryOutput,
   type PlotSeriesOut,
+  type PlotUnit,
 } from "@cubby/schemas/plot";
 
 import { formatCount } from "~/lib/number-format";
 
 import { EXPLORE_GROUP_BY_LABELS } from "./explore-state";
 import type { PlotFacetDisplayMode, PlotFacetState } from "./plot-facets-state";
-import { canUseShareLayout } from "./plot-layout";
-import { isBarSeriesForPlot, type BreakdownDisplayMode } from "./plot-options";
+import {
+  canUseShareLayout,
+  hasAnyFiniteValue,
+  resolveBreakdownTotals,
+  rollupForPlotted,
+  splitRollupSeries,
+} from "./plot-layout";
+import {
+  isBarSeriesForPlot,
+  type BreakdownDisplayMode,
+  type PlotSharedYExtent,
+} from "./plot-options";
+import {
+  isModeledTrendMetric,
+  resolveYAxisScale,
+  type PlotScaleMode,
+  type ResolvedYAxisScale,
+} from "./plot-scale";
+import { buildTrendlineSeries, type PlotTrendlineMode } from "./plot-trendline";
+import { resolveSeriesDisplay, type SeriesDisplay } from "./series-display";
 
 export const FACET_OTHER_KEY = "__other__";
 export const FACET_UNSPLIT_REMAINDER_KEY = "__unsplit_remainder__";
@@ -83,6 +102,22 @@ export interface FacetDensityCue {
   message: string | null;
 }
 
+export type FacetSharedYScaleStatus =
+  | "shared"
+  | "percent"
+  | "local_focus"
+  | "local_log"
+  | "single_axis"
+  | "empty";
+
+export interface FacetSharedYScale {
+  status: FacetSharedYScaleStatus;
+  /** Shared Y-axis bounds to apply across panes/lanes, or `null` when local handling is required. */
+  extent: PlotSharedYExtent | null;
+  /** Plain-language explanation when panes/lanes require local Y scales (e.g. focus or log exception). */
+  reason: string | null;
+}
+
 export interface FacetPlan {
   eligible: true;
   dimensions: readonly PlotGroupBy[];
@@ -94,6 +129,7 @@ export interface FacetPlan {
   displayMode: PlotFacetDisplayMode;
   canvasLayout: PlotLayoutMode;
   canvasBreakdownMode: BreakdownDisplayMode | undefined;
+  sharedYScale: FacetSharedYScale;
   colors: readonly FacetColorCategory[];
   panes: readonly FacetPane[];
   density: FacetDensityCue;
@@ -404,10 +440,434 @@ function mapDisplayModeToCanvas(displayMode: PlotFacetDisplayMode): {
   }
 }
 
+const LOG_NICE_STEPS = [1, 2, 5] as const;
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return value !== null && value !== undefined && Number.isFinite(value);
+}
+
+function cleanFloat(value: number): number {
+  if (Object.is(value, -0) || value === 0) return 0;
+  return Number(value.toPrecision(12));
+}
+
+function niceStep(roughStep: number): number {
+  if (!Number.isFinite(roughStep) || roughStep <= 0) return 1;
+  const exp = Math.floor(Math.log10(roughStep));
+  const pow10 = 10 ** exp;
+  const fraction = roughStep / pow10;
+  let niceFraction: number;
+  if (fraction <= 1) niceFraction = 1;
+  else if (fraction <= 2) niceFraction = 2;
+  else if (fraction <= 2.5) niceFraction = 2.5;
+  else if (fraction <= 5) niceFraction = 5;
+  else niceFraction = 10;
+  return cleanFloat(niceFraction * pow10);
+}
+
+function computeLinearSharedExtent(opts: {
+  rawMin: number;
+  rawMax: number;
+  includeZero: boolean;
+  unit: PlotUnit;
+  yAxisInterval?: number;
+}): PlotSharedYExtent {
+  const { rawMin, rawMax, includeZero, unit, yAxisInterval } = opts;
+  const baseMin = includeZero ? Math.min(0, rawMin) : rawMin;
+  const baseMax = includeZero ? Math.max(0, rawMax) : rawMax;
+  const fixedInterval =
+    yAxisInterval !== undefined &&
+    Number.isFinite(yAxisInterval) &&
+    yAxisInterval > 0
+      ? yAxisInterval
+      : null;
+
+  if (baseMin === baseMax) {
+    if (baseMin === 0) {
+      return {
+        min: 0,
+        max: fixedInterval ?? 1,
+        yAxisType: "value",
+      };
+    }
+    const pad = Math.max(Math.abs(baseMin) * 0.1, unit === "count" ? 1 : 0.5);
+    const step = fixedInterval ?? niceStep((pad * 2) / 4);
+    const min = cleanFloat(Math.floor((baseMin - pad) / step) * step);
+    const max = cleanFloat(Math.ceil((baseMax + pad) / step) * step);
+    return { min, max, yAxisType: "value" };
+  }
+
+  const span = baseMax - baseMin;
+  const pad = span * 0.05;
+  const pinZeroMin = includeZero && rawMin >= 0;
+  const pinZeroMax = includeZero && rawMax <= 0;
+  const paddedMin = pinZeroMin ? 0 : baseMin - pad;
+  const paddedMax = pinZeroMax ? 0 : baseMax + pad;
+
+  let step = fixedInterval ?? niceStep((paddedMax - paddedMin) / 5);
+  if (fixedInterval === null && unit === "count" && step < 1) {
+    step = 1;
+  }
+
+  let min = pinZeroMin ? 0 : cleanFloat(Math.floor(paddedMin / step) * step);
+  let max = pinZeroMax ? 0 : cleanFloat(Math.ceil(paddedMax / step) * step);
+
+  if (min > baseMin) min = cleanFloat(baseMin);
+  if (max < baseMax) max = cleanFloat(baseMax);
+
+  return { min, max, yAxisType: "value" };
+}
+
+function niceLogFloor(value: number): number {
+  const exp = Math.floor(Math.log10(value));
+  const pow10 = 10 ** exp;
+  const norm = value / pow10;
+  let chosen = 1;
+  for (const step of LOG_NICE_STEPS) {
+    if (step <= norm + 1e-12) chosen = step;
+  }
+  return cleanFloat(chosen * pow10);
+}
+
+function niceLogCeil(value: number): number {
+  const exp = Math.floor(Math.log10(value));
+  const pow10 = 10 ** exp;
+  const norm = value / pow10;
+  for (const step of LOG_NICE_STEPS) {
+    if (step >= norm - 1e-12) return cleanFloat(step * pow10);
+  }
+  return cleanFloat(10 * pow10);
+}
+
+function computeLogSharedExtent(
+  rawMin: number,
+  rawMax: number,
+): PlotSharedYExtent {
+  let min =
+    rawMin === rawMax ? niceLogFloor(rawMin * 0.9) : niceLogFloor(rawMin);
+  let max = rawMin === rawMax ? niceLogCeil(rawMax * 1.1) : niceLogCeil(rawMax);
+  if (min <= 0 || min > rawMin) min = cleanFloat(rawMin);
+  if (max < rawMax || max <= min) max = cleanFloat(Math.max(rawMax, min * 2));
+  return { min, max, yAxisType: "log" };
+}
+
+export interface ResolveFacetSharedYScaleInput {
+  panes: readonly FacetPane[];
+  displayMode: PlotFacetDisplayMode;
+  negativeKeys?: ReadonlySet<string>;
+  scaleMode?: PlotScaleMode;
+  trendline?: PlotTrendlineMode;
+  seriesDisplay?: SeriesDisplay;
+  hideRemainder?: boolean;
+  showNetLine?: boolean;
+  averageLine?: { value: number; label: string } | null;
+  yAxisInterval?: number;
+}
+
+/**
+ * Compute a shared Y-axis extent across compatible small-multiple panes (and
+ * lanes in `separate` mode).
+ *
+ * - `share`: preserves explicit 0–100 percentage bounds.
+ * - `volume`: covers signed stacked bars (`negativeKeys` and negative values),
+ *   comparison totals, net total lines, and optional average reference lines on
+ *   a zero-anchored shared axis.
+ * - `overlay` / `separate`: covers raw values, active comparison baselines, and
+ *   active rolling/linear trendlines so trends are never clipped.
+ * - `focus` / `log` exceptions: returns `extent: null` with a plain-language
+ *   reason when local per-pane or per-lane handling is required.
+ */
+export function resolveFacetSharedYScale(
+  input: ResolveFacetSharedYScaleInput,
+): FacetSharedYScale {
+  const { panes, displayMode } = input;
+  const negativeKeySet = input.negativeKeys ?? new Set<string>();
+  const hideRemainder = Boolean(input.hideRemainder);
+  const showNetLine = Boolean(input.showNetLine);
+  const panelScaleMode: PlotScaleMode = input.scaleMode ?? "auto";
+  const panelTrendline: PlotTrendlineMode = input.trendline ?? "none";
+
+  if (displayMode === "share") {
+    return {
+      status: "percent",
+      extent: { min: 0, max: 100, yAxisType: "value" },
+      reason: null,
+    };
+  }
+
+  const preparedPanes = panes.map((pane) => {
+    const split = splitRollupSeries(pane.data.series);
+    const plotted = hideRemainder
+      ? split.plotted.filter((s) => s.role !== "other")
+      : split.plotted;
+    const rollup = rollupForPlotted(plotted, split.rollups);
+    return { pane, plotted, rollup };
+  });
+
+  const nonEmptyPanes = preparedPanes.filter(
+    (entry) =>
+      entry.plotted.length > 0 &&
+      entry.pane.data.buckets.length > 0 &&
+      hasAnyFiniteValue(entry.plotted),
+  );
+
+  if (nonEmptyPanes.length === 0) {
+    return { status: "empty", extent: null, reason: null };
+  }
+
+  const primaryUnit = nonEmptyPanes[0]!.plotted[0]!.unit;
+
+  if (displayMode === "volume") {
+    if (nonEmptyPanes.length < 2) {
+      return { status: "single_axis", extent: null, reason: null };
+    }
+
+    let rawMin = Infinity;
+    let rawMax = -Infinity;
+    const includeValue = (v: number | null | undefined) => {
+      if (!isFiniteNumber(v)) return;
+      if (v < rawMin) rawMin = v;
+      if (v > rawMax) rawMax = v;
+    };
+
+    for (const { pane, plotted, rollup } of nonEmptyPanes) {
+      const bucketCount = pane.data.buckets.length;
+      for (let bi = 0; bi < bucketCount; bi++) {
+        let posSum = 0;
+        let negSum = 0;
+        let hasFinite = false;
+        for (const s of plotted) {
+          const raw = s.values[bi];
+          if (!isFiniteNumber(raw)) continue;
+          hasFinite = true;
+          const isNegated =
+            s.breakdownKey !== null && negativeKeySet.has(s.breakdownKey);
+          const val = isNegated ? -Math.abs(raw) : raw;
+          if (val >= 0) posSum += val;
+          else negSum += val;
+        }
+        if (hasFinite) {
+          includeValue(posSum);
+          includeValue(negSum);
+        }
+      }
+
+      const { compareTotal, netTotal } = resolveBreakdownTotals({
+        data: pane.data,
+        plotted,
+        rollup,
+        layout: "breakdown",
+        breakdownMode: "amount",
+        hideRemainder,
+        showNetLine,
+        negativeKeys: negativeKeySet,
+      });
+      if (compareTotal) {
+        for (const v of compareTotal) includeValue(v);
+      }
+      if (netTotal) {
+        for (const v of netTotal) includeValue(v);
+      }
+    }
+
+    if (input.averageLine && isFiniteNumber(input.averageLine.value)) {
+      includeValue(input.averageLine.value);
+    }
+
+    if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+      return { status: "empty", extent: null, reason: null };
+    }
+
+    return {
+      status: "shared",
+      extent: computeLinearSharedExtent({
+        rawMin,
+        rawMax,
+        includeZero: true,
+        unit: primaryUnit,
+        yAxisInterval: input.yAxisInterval,
+      }),
+      reason: null,
+    };
+  }
+
+  // `overlay` or `separate` (`lanes`)
+  const isSeparate = displayMode === "separate";
+  const axisUnitLabel = isSeparate ? "lane" : "pane";
+  const axisResolutions: Array<{
+    resolvedScale: ResolvedYAxisScale;
+    barsPresent: boolean;
+  }> = [];
+
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
+  const includeSeriesValues = (
+    s: PlotSeriesOut,
+    paneData: PlotQueryOutput,
+    useBar: boolean,
+    sharedOverlayAxis: boolean,
+  ) => {
+    const resolvedDisplay = resolveSeriesDisplay({
+      series: s,
+      display: input.seriesDisplay,
+      panel: {
+        trendline: panelTrendline,
+        gapMode: "open",
+        scaleMode: panelScaleMode,
+        compareMode: paneData.compare,
+      },
+      layout: isSeparate ? "lanes" : "overlay",
+      useBar,
+      sharedOverlayAxis,
+    });
+
+    const record = (v: number | null | undefined) => {
+      if (!isFiniteNumber(v)) return;
+      if (v < rawMin) rawMin = v;
+      if (v > rawMax) rawMax = v;
+    };
+
+    for (const v of s.values) record(v);
+
+    if (resolvedDisplay.showCompare && s.compareValues) {
+      for (const v of s.compareValues) record(v);
+    }
+
+    const effectiveTrendMode: PlotTrendlineMode =
+      resolvedDisplay.trendline === "rolling" && isModeledTrendMetric(s.metric)
+        ? "none"
+        : resolvedDisplay.trendline;
+    if (effectiveTrendMode !== "none") {
+      const trend = buildTrendlineSeries(
+        s.values,
+        effectiveTrendMode,
+        paneData.granularity,
+      );
+      if (trend) {
+        for (const v of trend.values) record(v);
+      }
+    }
+  };
+
+  for (const { pane, plotted } of nonEmptyPanes) {
+    if (isSeparate) {
+      for (const s of plotted) {
+        if (!hasAnyFiniteValue([s])) continue;
+        const useBar = isBarSeriesForPlot(s);
+        const resolvedDisplay = resolveSeriesDisplay({
+          series: s,
+          display: input.seriesDisplay,
+          panel: {
+            trendline: panelTrendline,
+            gapMode: "open",
+            scaleMode: panelScaleMode,
+            compareMode: pane.data.compare,
+          },
+          layout: "lanes",
+          useBar,
+          sharedOverlayAxis: false,
+        });
+        const resolvedScale = resolveYAxisScale({
+          mode: resolvedDisplay.effectiveScaleMode,
+          unit: s.unit,
+          seriesList: [s],
+          barsPresent: useBar,
+        });
+        axisResolutions.push({ resolvedScale, barsPresent: useBar });
+        includeSeriesValues(s, pane.data, useBar, false);
+      }
+    } else {
+      const barsPresent =
+        plotted.length === 1 && isBarSeriesForPlot(plotted[0]!);
+      const sharedOverlayAxis = plotted.length > 1;
+      const overlayScaleMode =
+        !sharedOverlayAxis && plotted.length === 1
+          ? (input.seriesDisplay?.[plotted[0]!.requestId]?.scaleMode ??
+            panelScaleMode)
+          : panelScaleMode;
+      const resolvedScale = resolveYAxisScale({
+        mode: overlayScaleMode,
+        unit: primaryUnit,
+        seriesList: plotted,
+        barsPresent,
+      });
+      axisResolutions.push({ resolvedScale, barsPresent });
+      for (const s of plotted) {
+        includeSeriesValues(s, pane.data, barsPresent, sharedOverlayAxis);
+      }
+    }
+  }
+
+  if (axisResolutions.length < 2) {
+    return { status: "single_axis", extent: null, reason: null };
+  }
+
+  if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+    return { status: "empty", extent: null, reason: null };
+  }
+
+  // Focus mode deliberately clips outliers against each pane/lane's own IQR.
+  if (axisResolutions.some((a) => a.resolvedScale.effectiveMode === "focus")) {
+    return {
+      status: "local_focus",
+      extent: null,
+      reason: `Local Y scales: focus range clips outliers per ${axisUnitLabel}.`,
+    };
+  }
+
+  const logCount = axisResolutions.filter(
+    (a) => a.resolvedScale.yAxisType === "log",
+  ).length;
+  if (logCount > 0) {
+    if (logCount < axisResolutions.length) {
+      return {
+        status: "local_log",
+        extent: null,
+        reason: `Local Y scales: log scale is unavailable on at least one ${axisUnitLabel} (zero, negative, or single value present).`,
+      };
+    }
+    if (rawMin <= 0) {
+      return {
+        status: "local_log",
+        extent: null,
+        reason:
+          "Local Y scales: log scale cannot share bounds when comparison or trend values reach zero or below.",
+      };
+    }
+    return {
+      status: "shared",
+      extent: computeLogSharedExtent(rawMin, rawMax),
+      reason: null,
+    };
+  }
+
+  const includeZero = axisResolutions.some(
+    (a) => a.barsPresent || !a.resolvedScale.scale,
+  );
+  return {
+    status: "shared",
+    extent: computeLinearSharedExtent({
+      rawMin,
+      rawMax,
+      includeZero,
+      unit: primaryUnit,
+      yAxisInterval: input.yAxisInterval,
+    }),
+    reason: null,
+  };
+}
+
 export interface ResolveFacetPlanOptions {
   maxPanes?: number;
   maxColors?: number;
   negativeKeys?: readonly string[];
+  scaleMode?: PlotScaleMode;
+  trendline?: PlotTrendlineMode;
+  seriesDisplay?: SeriesDisplay;
+  hideRemainder?: boolean;
+  showNetLine?: boolean;
+  averageLine?: { value: number; label: string } | null;
+  yAxisInterval?: number;
 }
 
 /**
@@ -732,6 +1192,19 @@ export function resolveFacetPlan(
   const { canvasLayout, canvasBreakdownMode } =
     mapDisplayModeToCanvas(displayMode);
 
+  const sharedYScale = resolveFacetSharedYScale({
+    panes,
+    displayMode,
+    negativeKeys: negativeKeySet,
+    scaleMode: options?.scaleMode,
+    trendline: options?.trendline,
+    seriesDisplay: options?.seriesDisplay,
+    hideRemainder: options?.hideRemainder,
+    showNetLine: options?.showNetLine,
+    averageLine: options?.averageLine,
+    yAxisInterval: options?.yAxisInterval,
+  });
+
   const shownSeriesCount = visiblePlottedSeries.length;
   const totalSliceSeriesCount = sliceSeries.length;
   const hiddenSeriesCount = Math.max(
@@ -775,6 +1248,7 @@ export function resolveFacetPlan(
     displayMode,
     canvasLayout,
     canvasBreakdownMode,
+    sharedYScale,
     colors: visibleColors,
     panes,
     density,

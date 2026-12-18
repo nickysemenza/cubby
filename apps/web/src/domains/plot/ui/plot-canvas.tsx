@@ -84,6 +84,7 @@ import {
   type BreakdownDisplayMode,
   type PlotBandPair,
   type PlotSeriesStyle,
+  type PlotSharedYExtent,
 } from "./plot-options";
 import {
   priorBucketValue,
@@ -213,6 +214,8 @@ export interface PlotCanvasProps {
   highlight?: ExploreHighlight | null;
   /** Per-series display overrides keyed by `requestId` (smoothing/fit, gap, scale, comparison). */
   seriesDisplay?: SeriesDisplay;
+  /** Optional shared Y-axis bounds applied by synchronized small multiples (`PlotFacets`). */
+  sharedYExtent?: PlotSharedYExtent | null;
 }
 
 function PlotEmptyCard({
@@ -1288,6 +1291,7 @@ function PlotCanvasBody({
   onInspectPair,
   highlight = null,
   seriesDisplay,
+  sharedYExtent = null,
 }: PlotCanvasProps & { periods: readonly string[] }) {
   const tokens = useChartTokens();
   const [internalBreakdownMode, setInternalBreakdownMode] =
@@ -1478,6 +1482,7 @@ function PlotCanvasBody({
       showFloatingTooltip,
       isolatedSeriesId: activeIsolatedSeriesId,
       seriesDisplay,
+      sharedYExtent,
     });
   }, [
     activeIsolatedSeriesId,
@@ -1497,6 +1502,7 @@ function PlotCanvasBody({
     scaleMode,
     seriesById,
     seriesDisplay,
+    sharedYExtent,
     showFloatingTooltip,
     styles,
     tokens,
@@ -1517,6 +1523,7 @@ function PlotCanvasBody({
       seriesDisplay,
       showFloatingTooltip,
       importHorizonDate,
+      sharedYExtent,
     });
   }, [
     data,
@@ -1526,6 +1533,7 @@ function PlotCanvasBody({
     plotted,
     scaleMode,
     seriesDisplay,
+    sharedYExtent,
     showFloatingTooltip,
     styles,
     tokens,

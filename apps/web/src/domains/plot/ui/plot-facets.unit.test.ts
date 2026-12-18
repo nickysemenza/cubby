@@ -27,6 +27,7 @@ function shipmentLeaf(opts: {
   vendorKey?: string;
   vendorLabel?: string;
   values: (number | null)[];
+  compareValues?: (number | null)[];
   total: number;
   role?: PlotSeriesOut["role"];
   metric?: PlotSeriesOut["metric"];
@@ -67,6 +68,7 @@ function shipmentLeaf(opts: {
     breakdownKey: path.map((p) => p.key).join("|"),
     breakdownLabel: path.map((p) => p.label).join(" › "),
     values: opts.values,
+    compareValues: opts.compareValues,
     total: opts.total,
     count: Math.round(Math.abs(opts.total)),
     path,
@@ -546,5 +548,360 @@ describe("resolveFacetPlan data integrity, color keys, and display modes", () =>
     expect(plan.density.message).toContain("Pivot or Rows");
     // Share is withheld when colors are capped so percentages are never distorted
     expect(plan.availableDisplayModes).not.toContain("share");
+  });
+});
+
+describe("resolveFacetPlan shared Y extents (L30 same-scale facets)", () => {
+  it("shares zero-anchored Y extents across signed stacked volume panes incl comparison, net, and average line", () => {
+    const p1Pos = shipmentLeaf({
+      id: "catA|m1",
+      carrierKey: "catA",
+      carrierLabel: "Category A",
+      statusKey: "m1",
+      statusLabel: "Merchant One",
+      values: [5000, 4000, 3000],
+      compareValues: [7500, 4500, 3200],
+      total: 12000,
+      metric: "expense.spending_net",
+      unit: "currency_cents",
+    });
+    const p1Neg = shipmentLeaf({
+      id: "catB|m1",
+      carrierKey: "catB",
+      carrierLabel: "Refunds",
+      statusKey: "m1",
+      statusLabel: "Merchant One",
+      values: [-1800, -400, 0],
+      compareValues: [-200, 0, -100],
+      total: -2200,
+      metric: "expense.spending_net",
+      unit: "currency_cents",
+    });
+    const p2Pos = shipmentLeaf({
+      id: "catA|m2",
+      carrierKey: "catA",
+      carrierLabel: "Category A",
+      statusKey: "m2",
+      statusLabel: "Merchant Two",
+      values: [800, 900, 700],
+      compareValues: [600, 700, 500],
+      total: 2400,
+      metric: "expense.spending_net",
+      unit: "currency_cents",
+    });
+
+    const data = {
+      ...makePlotData([p1Pos, p1Neg, p2Pos]),
+      compare: "prior_period" as const,
+    };
+
+    const plan = resolveFacetPlan(
+      data,
+      { display: "volume" },
+      {
+        showNetLine: true,
+        averageLine: { value: 9200, label: "Avg" },
+      },
+    );
+    expect(plan.eligible).toBe(true);
+    if (!plan.eligible) return;
+
+    expect(plan.sharedYScale.status).toBe("shared");
+    expect(plan.sharedYScale.reason).toBeNull();
+    expect(plan.sharedYScale.extent?.yAxisType).toBe("value");
+    // Must cover negative stack (-1800), positive stack (5000), compare total (7300), and averageLine (9200).
+    expect(plan.sharedYScale.extent!.min).toBeLessThanOrEqual(-1800);
+    expect(plan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(9200);
+  });
+
+  it("preserves exact 0–100 bounds for share mode", () => {
+    const s1 = shipmentLeaf({
+      id: "c1|del",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "del",
+      statusLabel: "Delivered",
+      values: [10, 20, 30],
+      total: 60,
+    });
+    const s2 = shipmentLeaf({
+      id: "c2|del",
+      carrierKey: "C2",
+      carrierLabel: "Carrier Beta",
+      statusKey: "del",
+      statusLabel: "Delivered",
+      values: [5, 5, 5],
+      total: 15,
+    });
+    const s3 = shipmentLeaf({
+      id: "c1|trn",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "trn",
+      statusLabel: "In transit",
+      values: [2, 1, 3],
+      total: 6,
+    });
+    const s4 = shipmentLeaf({
+      id: "c2|trn",
+      carrierKey: "C2",
+      carrierLabel: "Carrier Beta",
+      statusKey: "trn",
+      statusLabel: "In transit",
+      values: [1, 2, 1],
+      total: 4,
+    });
+
+    const plan = resolveFacetPlan(makePlotData([s1, s2, s3, s4]), {
+      display: "share",
+    });
+    expect(plan.eligible).toBe(true);
+    if (!plan.eligible) return;
+
+    expect(plan.sharedYScale).toEqual({
+      status: "percent",
+      extent: { min: 0, max: 100, yAxisType: "value" },
+      reason: null,
+    });
+  });
+
+  it("shares Y extents in overlay and separate modes, including comparison values and unclipped trends", () => {
+    const buckets = Array.from({ length: 6 }, (_, i) => ({
+      key: `2030-01-0${i + 1}`,
+      label: `Jan ${i + 1}`,
+      start: `2030-01-0${i + 1}`,
+      end: `2030-01-0${i + 1}`,
+      isPartial: false,
+    }));
+    const s1 = shipmentLeaf({
+      id: "c1|del",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "del",
+      statusLabel: "Delivered",
+      // Rising series whose linear trend overshoots at the end (endpoint > 20)
+      values: [10, 18, 12, 20, 16, 20],
+      compareValues: [12, 15, 14, 18, 28, 19],
+      total: 16,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const s2 = shipmentLeaf({
+      id: "c2|del",
+      carrierKey: "C2",
+      carrierLabel: "Carrier Beta",
+      statusKey: "del",
+      statusLabel: "Delivered",
+      values: [3, 4, 3, 5, 4, 5],
+      compareValues: [2, 3, 3, 4, 3, 4],
+      total: 4,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const s3 = shipmentLeaf({
+      id: "c1|trn",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "trn",
+      statusLabel: "In transit",
+      values: [2, 2.5, 2.2, 2.8, 2.6, 3.0],
+      compareValues: [2.1, 2.3, 2.4, 2.5, 2.5, 2.7],
+      total: 2.5,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const data = {
+      ...makePlotData([s1, s2, s3]),
+      buckets,
+      compare: "prior_period" as const,
+    };
+
+    const overlayPlan = resolveFacetPlan(
+      data,
+      { display: "overlay" },
+      { trendline: "linear" },
+    );
+    expect(overlayPlan.eligible).toBe(true);
+    if (!overlayPlan.eligible) return;
+    expect(overlayPlan.sharedYScale.status).toBe("shared");
+    // Must include the 28 comparison peak.
+    expect(overlayPlan.sharedYScale.extent!.min).toBe(0);
+    expect(overlayPlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(28);
+
+    // When per-series override hides comparison, the 28 compare peak is excluded.
+    const hiddenComparePlan = resolveFacetPlan(
+      data,
+      { display: "overlay" },
+      {
+        trendline: "linear",
+        seriesDisplay: { r0: { showCompare: false } },
+      },
+    );
+    expect(hiddenComparePlan.eligible).toBe(true);
+    if (!hiddenComparePlan.eligible) return;
+    expect(hiddenComparePlan.sharedYScale.status).toBe("shared");
+    // Linear trend endpoint on [10, 18, 12, 20, 16, 20] is ~20.43, so max >= 20.43 and < 28.
+    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(
+      20.43,
+    );
+    expect(hiddenComparePlan.sharedYScale.extent!.max).toBeLessThan(28);
+
+    // Separate mode shares one extent across all lanes in all panes.
+    const separatePlan = resolveFacetPlan(
+      data,
+      { display: "separate" },
+      { trendline: "linear" },
+    );
+    expect(separatePlan.eligible).toBe(true);
+    if (!separatePlan.eligible) return;
+    expect(separatePlan.sharedYScale.status).toBe("shared");
+    expect(separatePlan.sharedYScale.extent!.max).toBeGreaterThanOrEqual(28);
+  });
+
+  it("shares positive log bounds when all panes qualify and explains local log exception otherwise", () => {
+    const positiveP1 = shipmentLeaf({
+      id: "c1|p1",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p1",
+      statusLabel: "Pane One",
+      values: [2, 8, 40],
+      total: 16.7,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const positiveP2 = shipmentLeaf({
+      id: "c1|p2",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p2",
+      statusLabel: "Pane Two",
+      values: [5, 10, 15],
+      total: 10,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+
+    const compatibleLog = resolveFacetPlan(
+      makePlotData([positiveP1, positiveP2]),
+      { display: "overlay" },
+      { scaleMode: "log" },
+    );
+    expect(compatibleLog.eligible).toBe(true);
+    if (!compatibleLog.eligible) return;
+    expect(compatibleLog.sharedYScale.status).toBe("shared");
+    expect(compatibleLog.sharedYScale.extent?.yAxisType).toBe("log");
+    expect(compatibleLog.sharedYScale.extent!.min).toBeGreaterThan(0);
+    expect(compatibleLog.sharedYScale.extent!.min).toBeLessThanOrEqual(2);
+    expect(compatibleLog.sharedYScale.extent!.max).toBeGreaterThanOrEqual(40);
+
+    // Pane Two contains a zero -> incompatible with log on Pane One -> local exception with reason.
+    const zeroP2 = shipmentLeaf({
+      id: "c1|p2z",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p2",
+      statusLabel: "Pane Two",
+      values: [0, 5, 15],
+      total: 6.7,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const mixedLog = resolveFacetPlan(
+      makePlotData([positiveP1, zeroP2]),
+      { display: "overlay" },
+      { scaleMode: "log" },
+    );
+    expect(mixedLog.eligible).toBe(true);
+    if (!mixedLog.eligible) return;
+    expect(mixedLog.sharedYScale.status).toBe("local_log");
+    expect(mixedLog.sharedYScale.extent).toBeNull();
+    expect(mixedLog.sharedYScale.reason).toContain("Local Y scales");
+    expect(mixedLog.sharedYScale.reason).toContain("log");
+  });
+
+  it("explains local focus exception when a pane clips outliers, and shares linear bounds when no outliers exist", () => {
+    const buckets = Array.from({ length: 8 }, (_, i) => ({
+      key: `2030-01-0${i + 1}`,
+      label: `Jan ${i + 1}`,
+      start: `2030-01-0${i + 1}`,
+      end: `2030-01-0${i + 1}`,
+      isPartial: false,
+    }));
+    const outlierP1 = shipmentLeaf({
+      id: "c1|p1",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p1",
+      statusLabel: "Pane One",
+      values: [4.0, 4.1, 4.0, 4.2, 4.1, 4.0, 4.2, 25.0],
+      total: 6.7,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const calmP2 = shipmentLeaf({
+      id: "c1|p2",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p2",
+      statusLabel: "Pane Two",
+      values: [3.0, 3.2, 3.1, 3.3, 3.2, 3.4, 3.1, 3.3],
+      total: 3.2,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+
+    const focusedPlan = resolveFacetPlan(
+      { ...makePlotData([outlierP1, calmP2]), buckets },
+      { display: "overlay" },
+      { scaleMode: "focus" },
+    );
+    expect(focusedPlan.eligible).toBe(true);
+    if (!focusedPlan.eligible) return;
+    expect(focusedPlan.sharedYScale.status).toBe("local_focus");
+    expect(focusedPlan.sharedYScale.extent).toBeNull();
+    expect(focusedPlan.sharedYScale.reason).toContain("Local Y scales");
+    expect(focusedPlan.sharedYScale.reason).toContain("focus");
+
+    // Without outliers, focus falls back to auto linear on every pane -> shared linear extent.
+    const calmP1 = shipmentLeaf({
+      id: "c1|p1calm",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p1",
+      statusLabel: "Pane One",
+      values: [4.0, 4.1, 4.0, 4.2, 4.1, 4.0, 4.2, 4.3],
+      total: 4.1,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const fallbackPlan = resolveFacetPlan(
+      { ...makePlotData([calmP1, calmP2]), buckets },
+      { display: "overlay" },
+      { scaleMode: "focus" },
+    );
+    expect(fallbackPlan.eligible).toBe(true);
+    if (!fallbackPlan.eligible) return;
+    expect(fallbackPlan.sharedYScale.status).toBe("shared");
+    expect(fallbackPlan.sharedYScale.extent?.yAxisType).toBe("value");
+    expect(fallbackPlan.sharedYScale.reason).toBeNull();
   });
 });

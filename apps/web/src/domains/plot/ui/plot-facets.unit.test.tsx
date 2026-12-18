@@ -313,4 +313,146 @@ describe("PlotFacets UI", () => {
     expect(screen.queryByRole("button", { name: "Swap roles" })).toBeNull();
     expect(capturedCharts).toHaveLength(1);
   });
+
+  it("links Y-axis extents across small-multiple panes in volume/share/separate and explains local log exceptions", () => {
+    const p1Pos = twoDimSeries({
+      id: "c1|p1",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p1",
+      statusLabel: "Delivered",
+      values: [12, 14, 8],
+      total: 34,
+    });
+    const p1Beta = twoDimSeries({
+      id: "c2|p1",
+      carrierKey: "C2",
+      carrierLabel: "Carrier Beta",
+      statusKey: "p1",
+      statusLabel: "Delivered",
+      values: [6, 4, 2],
+      total: 12,
+    });
+    const p2Pos = twoDimSeries({
+      id: "c1|p2",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p2",
+      statusLabel: "In transit",
+      values: [1, 2, 1],
+      total: 4,
+    });
+
+    const data = makePlotData([p1Pos, p1Beta, p2Pos]);
+    const { rerender } = render(
+      <PlotFacets
+        canvas={{ data, layout: "auto" }}
+        state={{ display: "volume" }}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(capturedCharts).toHaveLength(2);
+    const volY0 = (
+      capturedCharts[0]!.option as { yAxis?: { min?: number; max?: number } }
+    ).yAxis;
+    const volY1 = (
+      capturedCharts[1]!.option as { yAxis?: { min?: number; max?: number } }
+    ).yAxis;
+    expect(volY0?.min).toBe(0);
+    expect(volY0?.max).toBeGreaterThanOrEqual(18);
+    expect(volY1).toMatchObject({ min: volY0?.min, max: volY0?.max });
+
+    // Share mode preserves 0–100 across panes.
+    capturedCharts.length = 0;
+    rerender(
+      <PlotFacets
+        canvas={{ data, layout: "auto" }}
+        state={{ display: "share" }}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(capturedCharts).toHaveLength(2);
+    for (const chart of capturedCharts) {
+      expect(
+        (chart.option as { yAxis?: { min?: number; max?: number } }).yAxis,
+      ).toMatchObject({ min: 0, max: 100 });
+    }
+
+    // Separate mode links all lanes across both panes to one shared Y extent.
+    capturedCharts.length = 0;
+    rerender(
+      <PlotFacets
+        canvas={{ data, layout: "auto" }}
+        state={{ display: "separate" }}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(capturedCharts).toHaveLength(3);
+    const laneAxes = capturedCharts.map(
+      (chart) =>
+        (chart.option as { yAxis?: { min?: number; max?: number } }).yAxis,
+    );
+    expect(laneAxes[0]?.min).toBe(0);
+    expect(laneAxes[0]?.max).toBeGreaterThanOrEqual(14);
+    expect(laneAxes[1]).toMatchObject({
+      min: laneAxes[0]?.min,
+      max: laneAxes[0]?.max,
+    });
+    expect(laneAxes[2]).toMatchObject({
+      min: laneAxes[0]?.min,
+      max: laneAxes[0]?.max,
+    });
+
+    // Mixed log eligibility explains the local-scale exception in the facet header.
+    const logPos = twoDimSeries({
+      id: "d1|p1",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p1",
+      statusLabel: "Delivered",
+      values: [2, 8, 24],
+      total: 11.3,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    const logZero = twoDimSeries({
+      id: "d1|p2",
+      carrierKey: "C1",
+      carrierLabel: "Carrier Alpha",
+      statusKey: "p2",
+      statusLabel: "In transit",
+      values: [0, 3, 6],
+      total: 3,
+      metric: "shipment.order_to_delivery_p50_days",
+      unit: "days",
+      aggregation: "p50",
+      additive: false,
+    });
+    capturedCharts.length = 0;
+    rerender(
+      <PlotFacets
+        canvas={{
+          data: makePlotData([logPos, logZero]),
+          layout: "auto",
+          scaleMode: "log",
+        }}
+        state={{ display: "overlay" }}
+        onChange={vi.fn()}
+      />,
+    );
+    const scaleNote = document.querySelector(
+      '[data-slot="plot-facets-scale-note"]',
+    );
+    expect(scaleNote?.textContent).toContain("Local Y scales");
+    expect(scaleNote?.textContent).toContain("log");
+    expect(
+      (capturedCharts[0]!.option as { yAxis?: { type?: string } }).yAxis?.type,
+    ).toBe("log");
+    expect(
+      (capturedCharts[1]!.option as { yAxis?: { type?: string } }).yAxis?.type,
+    ).toBe("value");
+  });
 });

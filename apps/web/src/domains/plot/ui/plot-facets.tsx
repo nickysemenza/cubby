@@ -140,12 +140,33 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
     [canvas.data.buckets],
   );
 
+  const effectiveScaleMode = canvas.scaleMode ?? canvas.defaultScaleMode;
+  const effectiveTrendline = canvas.trendline ?? canvas.defaultTrendline;
+
   const plan = useMemo(
     () =>
       resolveFacetPlan(canvas.data, state, {
         negativeKeys: canvas.negativeKeys,
+        scaleMode: effectiveScaleMode,
+        trendline: effectiveTrendline,
+        seriesDisplay: canvas.seriesDisplay,
+        hideRemainder: canvas.hideRemainder,
+        showNetLine: canvas.showNetLine,
+        averageLine: canvas.averageLine,
+        yAxisInterval: canvas.yAxisInterval,
       }),
-    [canvas.data, state, canvas.negativeKeys],
+    [
+      canvas.data,
+      state,
+      canvas.negativeKeys,
+      effectiveScaleMode,
+      effectiveTrendline,
+      canvas.seriesDisplay,
+      canvas.hideRemainder,
+      canvas.showNetLine,
+      canvas.averageLine,
+      canvas.yAxisInterval,
+    ],
   );
 
   const legendItems = useMemo<ChartInlineLegendItem[]>(() => {
@@ -209,7 +230,11 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
   const paneHeight = Math.min(canvas.height ?? 320, 220);
 
   return (
-    <Stack gap="sm" data-slot="plot-facets">
+    <Stack
+      gap="sm"
+      data-slot="plot-facets"
+      data-shared-y-scale={plan.sharedYScale.status}
+    >
       {/* Shared header & role controls (rendered once above the synchronized grid). */}
       <Stack
         gap="xs"
@@ -426,6 +451,16 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
         {/* Shared color key across all panes */}
         <ChartInlineLegend items={legendItems} className="pt-0.5" />
 
+        {/* Plain-language exception when focus or log requires local Y scales */}
+        {plan.sharedYScale.reason ? (
+          <p
+            data-slot="plot-facets-scale-note"
+            className="text-xs text-muted-foreground"
+          >
+            {plan.sharedYScale.reason}
+          </p>
+        ) : null}
+
         {/* Exact density cap ledger cue */}
         {plan.density.isCapped && plan.density.message ? (
           <output className="flex items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -455,6 +490,7 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
                 data={pane.data}
                 layout={plan.canvasLayout}
                 breakdownMode={plan.canvasBreakdownMode}
+                sharedYExtent={plan.sharedYScale.extent}
                 onBreakdownModeChange={(nextMode) => {
                   const mapped = breakdownModeToFacetDisplay(nextMode);
                   if (!plan.availableDisplayModes.includes(mapped)) return;
