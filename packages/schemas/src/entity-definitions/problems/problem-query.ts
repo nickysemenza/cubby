@@ -61,6 +61,7 @@ export type DiagnosticKey =
   | "unsettled-orders-with-bank-duplicates"
   | "shipment-fulfillment-anomalies"
   | "cancellation-conservation-violations"
+  | "unapplied-order-cancellation"
   | "cookbook-source-coverage-gaps"
   | "title-derivable-unit-size";
 

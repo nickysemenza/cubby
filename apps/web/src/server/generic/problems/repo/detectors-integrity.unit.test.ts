@@ -6,7 +6,7 @@ import { evaluateCookbookSourceCoverage } from "./detectors-integrity";
 import { validateCompleteProblemRegistry } from "./problem-registry-validation";
 
 describe("recurring integrity detectors", () => {
-  it("registers all 5 integrity detectors in the problem registry and diagnostic adapters", () => {
+  it("registers all 6 integrity detectors in the problem registry and diagnostic adapters", () => {
     const definitions = problemQueryDeclarations();
     expect(() => validateCompleteProblemRegistry(definitions)).not.toThrow();
 
@@ -18,6 +18,7 @@ describe("recurring integrity detectors", () => {
         "cancellationConservationViolations",
         "cancellation-conservation-violations",
       ],
+      ["unappliedOrderCancellation", "unapplied-order-cancellation"],
       ["cookbookSourceCoverageGaps", "cookbook-source-coverage-gaps"],
     ] as const;
 

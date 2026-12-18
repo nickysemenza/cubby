@@ -127,6 +127,7 @@ export function evaluateOrderCancellationPreChecks(input: {
   existingPurchase: CancellationPurchaseInput;
   existingExpenses: readonly CancellationExpenseInput[];
   hasLiveAllocations: boolean;
+  hasRefundHistory?: boolean;
   priorObservations: readonly PriorCancellationObservationInput[];
 }): OrderCancellationPreCheck {
   const priorActiveObs = input.priorObservations.filter(
@@ -143,6 +144,7 @@ export function evaluateOrderCancellationPreChecks(input: {
 
   if (
     input.hasLiveAllocations ||
+    input.hasRefundHistory ||
     priorActiveObs.some((o) => o.sourceEvent === "refunded")
   ) {
     return {

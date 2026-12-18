@@ -1,0 +1,174 @@
+import type { LedgerPartyId, VendorId } from "@cubby/schemas/identifiers";
+
+import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
+
+export type WholeOrderCancellationMailInput = {
+  targetCount: number;
+  targetOrderId: string | null;
+  targetVendorId: VendorId;
+  targetAccountPartyId: LedgerPartyId | null;
+  orderKeys: readonly string[];
+  provenVendorId: VendorId | null;
+  provenPurchaserPartyId: LedgerPartyId | null;
+  subject: string | null;
+  text: string;
+};
+
+export type WholeOrderCancellationMailProof =
+  | {
+      proved: true;
+      normalizedOrderId: string;
+      purchaserPartyId: LedgerPartyId;
+    }
+  | {
+      proved: false;
+      scope: "partial" | "unproved";
+      reason: string;
+    };
+
+const normalizeText = (value: string) =>
+  value
+    .toLowerCase()
+    .replaceAll("’", "'")
+    .replaceAll("‘", "'")
+    .replace(/[ \t]+/gu, " ");
+
+// Any wording indicating only part of an order was cancelled or that other
+// items continue to fulfill disqualifies automatic whole-order cancellation.
+const PARTIAL_CANCELLATION_PATTERNS: readonly RegExp[] = [
+  /\bpartial(?:ly)?\b/u,
+  /\bpart\s+of\s+(?:your|this|the)\s+order\b/u,
+  /\b(?:remaining|other)\s+(?:item|items|product|products|shipment|shipments|package|packages|order)\b/u,
+  /\brest\s+of\s+(?:your|this|the)\s+order\b/u,
+  /\b(?:will\s+still|still)\s+(?:ship|be\s+shipped|be\s+delivered|arrive|process|be\s+processed|be\s+fulfilled|on\s+the\s+way)\b/u,
+  /\b\d+\s+of\s+\d+\s+items?\b/u,
+  /\bitem\s+cancell?ation\b/u,
+  /\b(?:item|items|product|products|line|lines|unit|units|portion)\b[^.\n]{0,60}\b(?:from|in|on|of)\s+(?:your|this|the)\s+order\b/u,
+  /\b(?:from|in|on)\s+(?:your|this|the)\s+order\b[^.\n]{0,80}\bcancell?ed\b/u,
+  /\bcancell?ed\b[^.\n]{0,80}\b(?:from|in|on)\s+(?:your|this|the)\s+order\b/u,
+];
+
+// Requests, denials, or pending notices do not prove a completed cancellation.
+const NON_COMPLETED_CANCELLATION_PATTERNS: readonly RegExp[] = [
+  /\b(?:could\s+not|couldn't|cannot|can't|unable\s+to|too\s+late\s+to|failed\s+to)\s+(?:be\s+)?cancell?/u,
+  /\bnot\s+(?:been\s+)?cancell?ed\b/u,
+  /\b(?:received|submitted|reviewing|processing)\s+(?:your\s+)?cancell?ation\s+request\b/u,
+  /\bcancell?ation\s+request\s+(?:received|submitted|pending|under\s+review|denied|declined|rejected)\b/u,
+  /\bpending\s+cancell?ation\b/u,
+];
+
+// Explicit whole-order cancellation confirmation signals.
+const WHOLE_ORDER_CANCELLATION_PATTERNS: readonly RegExp[] = [
+  /\b(?:your|this|the|entire|full)\s+order(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
+  /\border(?:\s+#?[a-z0-9_/-]+)?\s+(?:has\s+been|was|is)\s+cancell?ed\b/u,
+  /\border(?:\s+#?[a-z0-9_/-]+)?\s+cancell?ed\b/u,
+  /\b(?:full\s+)?order\s+cancell?ation(?:\s+(?:confirmation|confirmed|notice|complete|completed))?\b/u,
+  /\bcancell?ation\s+of\s+(?:your|this|the|entire|full)\s+order\b/u,
+  /\b(?:we(?:'ve|\s+have)?\s+)?cancell?ed\s+(?:your|this|the|entire|full)\s+order\b/u,
+  /\border\s+#?[a-z0-9_/-]+\s*[:—-]\s*cancell?ed\b/u,
+];
+
+/**
+ * Evaluates whether a linked cancellation Email establishes proved whole-order
+ * cancellation: one target Purchase, exact unambiguous normalized order ID,
+ * sender-proven Vendor, proven purchaser, and whole-order cancellation scope
+ * (never partial, item-level, or request-only).
+ */
+export function evaluateWholeOrderCancellationMailProof(
+  input: WholeOrderCancellationMailInput,
+): WholeOrderCancellationMailProof {
+  const combined = normalizeText(
+    [input.subject ?? "", input.text].filter(Boolean).join("\n"),
+  );
+
+  if (PARTIAL_CANCELLATION_PATTERNS.some((pattern) => pattern.test(combined))) {
+    return {
+      proved: false,
+      scope: "partial",
+      reason: "Email describes a partial or item-level cancellation.",
+    };
+  }
+
+  if (input.targetCount !== 1) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Whole-order cancellation requires exactly one target Purchase.",
+    };
+  }
+
+  const normalizedTargetOrderId = normalizeOrderKey(input.targetOrderId ?? "");
+  if (!normalizedTargetOrderId) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Target Purchase has no order ID.",
+    };
+  }
+
+  const normalizedKeys = [
+    ...new Set(input.orderKeys.map(normalizeOrderKey).filter(Boolean)),
+  ];
+  if (
+    normalizedKeys.length !== 1 ||
+    normalizedKeys[0] !== normalizedTargetOrderId
+  ) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason:
+        "Email does not uniquely prove the target Purchase's exact order ID.",
+    };
+  }
+
+  if (
+    input.provenVendorId === null ||
+    input.provenVendorId !== input.targetVendorId
+  ) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Email sender does not prove the target Purchase's Vendor.",
+    };
+  }
+
+  if (
+    input.provenPurchaserPartyId === null ||
+    (input.targetAccountPartyId !== null &&
+      input.targetAccountPartyId !== input.provenPurchaserPartyId)
+  ) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Email does not prove the target Purchase's purchaser.",
+    };
+  }
+
+  if (
+    NON_COMPLETED_CANCELLATION_PATTERNS.some((pattern) =>
+      pattern.test(combined),
+    )
+  ) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Email does not confirm a completed cancellation.",
+    };
+  }
+
+  if (
+    !WHOLE_ORDER_CANCELLATION_PATTERNS.some((pattern) => pattern.test(combined))
+  ) {
+    return {
+      proved: false,
+      scope: "unproved",
+      reason: "Email text does not establish whole-order cancellation.",
+    };
+  }
+
+  return {
+    proved: true,
+    normalizedOrderId: normalizedTargetOrderId,
+    purchaserPartyId: input.provenPurchaserPartyId,
+  };
+}

@@ -1,4 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
 import type { AuditProvenance } from "@cubby/schemas/field-provenance";
 import { cardLastFoursOn } from "@cubby/schemas/financial-account";
 import { financialAccountIdentityKind } from "@cubby/schemas/financial-account-fields";
@@ -15,6 +16,7 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { mailEvent } from "@cubby/schemas/mailbox-research";
 import {
   importExtractionReviewReason,
   isBrowserReviewHeld,
@@ -31,11 +33,13 @@ import {
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import {
   and,
+  arrayOverlaps,
   desc,
   eq,
   gte,
   inArray,
   isNotNull,
+  isNull,
   lte,
   ne,
   or,
@@ -43,6 +47,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
 import { readExactOrderLinkCandidates } from "~/domains/email/server/repo/email-purchase-links";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
@@ -160,6 +165,7 @@ import {
   vendorOrderIdsSql,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { orderObservationsNaming } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/payment-match";
 import {
@@ -200,6 +206,7 @@ import {
   importSourceClaim,
   inventoryEntry,
   ledgerParty,
+  orderMailEvent,
   purchase,
   purchasePaymentEvidence,
   searchDocument,
@@ -274,6 +281,10 @@ export type ReconcilePurchaseOrderOptions = {
 /** The `noop` reason of an observation a member has not released yet. */
 export const BROWSER_REVIEW_HOLD =
   importExtractionReviewReason.enum.browser_review_hold;
+
+/** The `noop` reason when a cancellation arrives before its order's Purchase. */
+export const CANCELLED_ORDER_WITHOUT_PURCHASE =
+  "cancelled_order_without_purchase";
 
 export type ReconcilePurchaseOrderResult =
   | {
@@ -1124,6 +1135,20 @@ async function restoreCancelledPurchaseIfBankProven(
         to: restoredTotal.toString(),
       },
     },
+  });
+  await q.insert(decision).values({
+    channel: "assignment",
+    kind: "set",
+    subject: `purchase:${purchaseRow.id}`,
+    slot: "unappliedOrderCancellation",
+    field: "unappliedOrderCancellation",
+    value: {
+      resolution: "restored_by_posted_charge",
+      transactionId: ft.id,
+    },
+    other: null,
+    actorKind: "system",
+    actorId: null,
   });
   return true;
 }
@@ -5858,7 +5883,7 @@ async function handleOrderCancellation(
       effectiveVendorId,
       purchaseId: null,
     });
-    return { kind: "noop", reason: "cancelled_order_without_purchase" };
+    return { kind: "noop", reason: CANCELLED_ORDER_WITHOUT_PURCHASE };
   }
 
   const holdConflict = async (
@@ -5889,6 +5914,27 @@ async function handleOrderCancellation(
     };
   };
 
+  const q = repositoryQueries(tx);
+  const refundLink = emailLinkDecisionsForPurchasesSql(
+    sql`SELECT ${existingRow.id}::uuid AS id`,
+  );
+  const [refundMailRow] = await q
+    .select({ id: sql<string>`refund_link.id` })
+    .from(sql`${refundLink} refund_link`)
+    .innerJoin(
+      orderMailEvent,
+      eq(orderMailEvent.id, sql`refund_link."eventId"`),
+    )
+    .where(
+      and(
+        sql`refund_link.decision = ${emailPurchaseLinkState.enum.linked}`,
+        sql`refund_link.active = true`,
+        eq(orderMailEvent.event, mailEvent.enum.refunded),
+        isNull(orderMailEvent.supersededAt),
+      ),
+    )
+    .limit(1);
+
   const cancellationObservation = {
     id: observation.id,
     sourceKind: observation.sourceKind,
@@ -5901,6 +5947,7 @@ async function handleOrderCancellation(
     existingPurchase: existingRow,
     existingExpenses,
     hasLiveAllocations: existingAllocs.length > 0,
+    hasRefundHistory: Boolean(refundMailRow),
     priorObservations: priorObservations.map((o) => ({
       id: o.id,
       sourceKind: o.sourceKind,
@@ -5912,7 +5959,6 @@ async function handleOrderCancellation(
   }
 
   // 3. Check for shipments, reimbursement lines, or blocking member decisions.
-  const q = repositoryQueries(tx);
   const [shipRows, memberDecisions] = await Promise.all([
     q
       .select({ id: shipment.id })
@@ -8707,6 +8753,58 @@ async function resolveOrderMatchTotalMinor(
   return BigInt(Math.round(sourceMajor * cached.rate * 100));
 }
 
+async function replayWaitingOrderCancellations(
+  tx: Database,
+  input: {
+    effectiveVendorId: VendorId;
+    siblingVendorIds: readonly VendorId[];
+    canonOrderId: string;
+    excludeObservationId: string;
+    actor: ActorContext;
+    windowDays: number;
+  },
+): Promise<void> {
+  const normKey = normalizeOrderKey(input.canonOrderId);
+  if (!normKey) return;
+  const vendorIds = [
+    ...new Set([input.effectiveVendorId, ...input.siblingVendorIds]),
+  ];
+  const scopeKeys = vendorIds.flatMap((vendorId) => [
+    `order:vendor:${vendorId}:${normKey}`,
+    `order-identity:${vendorId}:${normKey}`,
+  ]);
+  const waiting = await repositoryQueries(tx)
+    .select()
+    .from(sourceOrderObservation)
+    .where(
+      and(
+        isNull(sourceOrderObservation.purchaseId),
+        ne(sourceOrderObservation.id, input.excludeObservationId),
+        sql`${sourceOrderObservation.extraction}->'candidate'->>'sourceEvent' = ${mailEvent.enum.cancelled}`,
+        or(
+          arrayOverlaps(sourceOrderObservation.factKeys, scopeKeys),
+          and(
+            inArray(sourceOrderObservation.vendorId, vendorIds),
+            matchingOrderIdSql(
+              sql`${sourceOrderObservation.extraction}->'candidate'->>'orderId'`,
+              sql`${input.canonOrderId}`,
+            ),
+          ),
+        ),
+      ),
+    )
+    .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
+  for (const cancelObs of waiting) {
+    if (isBrowserReviewHeld(cancelObs.extraction)) continue;
+    await reconcileOrderObservationTarget(
+      tx,
+      cancelObs.id,
+      input.actor,
+      input.windowDays,
+    );
+  }
+}
+
 async function reconcileRegularOrderObservationTarget(
   tx: Database,
   observation: typeof sourceOrderObservation.$inferSelect,
@@ -8912,147 +9010,168 @@ async function reconcileRegularOrderObservationTarget(
     });
   }
 
-  switch (match.kind) {
-    case "merge_bank_into_itemized": {
-      const survivorRow = graph.purchaseRowById.get(match.survivor.id)!;
-      const bankDuplicateRow = graph.purchaseRowById.get(
-        match.bankDuplicate.id,
-      )!;
-      const priorAcceptedObs = collectPriorAcceptedObservations(
-        survivorRow.id,
-        observation,
-        graph.observationsByPurchase.get(survivorRow.id) ?? [],
-        priorScopeObservations,
-        scopeDecisions.reimportPurchases,
-      );
-      return foldBankOrder(tx, {
-        windowDays,
-        observation,
-        effectiveVendorId,
-        vendorRow,
-        eventKey,
-        scopeDecisions,
-        survivorRow,
-        bankDuplicateRow,
-        bankDuplicateExpenses:
-          graph.expensesByPurchase.get(bankDuplicateRow.id) ?? [],
-        bankDuplicateAllocs:
-          graph.allocsByPurchase.get(bankDuplicateRow.id) ?? [],
-        survivorExpenses: graph.expensesByPurchase.get(survivorRow.id) ?? [],
-        survivorAllocs: graph.allocsByPurchase.get(survivorRow.id),
-        priorAcceptedObs,
-        memberEditedExpenseIds: graph.memberEditedExpenseIds,
-        booking,
-        candidate,
-        enrichment,
-        orderDate,
-        orderTotalMinor,
-        purchaserId,
-        actor,
-      });
-    }
-
-    case "enrich_bank_purchase": {
-      const bankPurchaseRow = graph.purchaseRowById.get(match.purchase.id)!;
-      return executeEnrichBankPurchase(tx, {
-        observation,
-        effectiveVendorId,
-        eventKey,
-        scopeDecisions,
-        bankPurchaseRow,
-        bankExpenses: graph.expensesByPurchase.get(bankPurchaseRow.id) ?? [],
-        bankAllocs: graph.allocsByPurchase.get(bankPurchaseRow.id) ?? [],
-        booking,
-        candidate,
-        enrichment,
-        orderDate,
-        actor,
-      });
-    }
-
-    case "existing_order": {
-      const matchedRow = graph.purchaseRowById.get(match.purchase.id)!;
-      const runExistingOrder = async (targetTx: Database) => {
-        const { existingRow, enrichment: existingEnrichment } =
-          await siblingOrderTarget(targetTx, {
-            matchedRow,
-            incomingVendor: vendorRow,
-            incomingVendorAccountId: vendorAccountId,
-            enrichment,
-            actor,
-            provenance: buildOrderProvenance(eventKey, observation.id),
-          });
+  const result = await (async (): Promise<ReconcilePurchaseOrderResult> => {
+    switch (match.kind) {
+      case "merge_bank_into_itemized": {
+        const survivorRow = graph.purchaseRowById.get(match.survivor.id)!;
+        const bankDuplicateRow = graph.purchaseRowById.get(
+          match.bankDuplicate.id,
+        )!;
         const priorAcceptedObs = collectPriorAcceptedObservations(
-          existingRow.id,
+          survivorRow.id,
           observation,
-          graph.observationsByPurchase.get(existingRow.id) ?? [],
+          graph.observationsByPurchase.get(survivorRow.id) ?? [],
           priorScopeObservations,
           scopeDecisions.reimportPurchases,
         );
-        return handleExistingOrderPurchase(targetTx, {
+        return foldBankOrder(tx, {
+          windowDays,
           observation,
           effectiveVendorId,
           vendorRow,
           eventKey,
           scopeDecisions,
-          hasExplicitTarget,
-          existingRow,
-          existingExpenses: graph.expensesByPurchase.get(existingRow.id) ?? [],
-          existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
+          survivorRow,
+          bankDuplicateRow,
+          bankDuplicateExpenses:
+            graph.expensesByPurchase.get(bankDuplicateRow.id) ?? [],
+          bankDuplicateAllocs:
+            graph.allocsByPurchase.get(bankDuplicateRow.id) ?? [],
+          survivorExpenses: graph.expensesByPurchase.get(survivorRow.id) ?? [],
+          survivorAllocs: graph.allocsByPurchase.get(survivorRow.id),
           priorAcceptedObs,
           memberEditedExpenseIds: graph.memberEditedExpenseIds,
-          isReplaceableLump: match.purchase.isReplaceableLump,
           booking,
           candidate,
-          enrichment: existingEnrichment,
+          enrichment,
           orderDate,
           orderTotalMinor,
           purchaserId,
           actor,
         });
-      };
-      if (matchedRow.vendorId === effectiveVendorId)
-        return runExistingOrder(tx);
-      // Roll back any sibling vendor/account move if settlement refuses with a
-      // conflict so refused writes never mutate the existing Purchase.
-      class SiblingConflictRollback extends Error {
-        readonly outcome: ReconcilePurchaseOrderResult;
-        constructor(outcome: ReconcilePurchaseOrderResult) {
-          super("sibling_conflict_rollback");
-          this.outcome = outcome;
+      }
+
+      case "enrich_bank_purchase": {
+        const bankPurchaseRow = graph.purchaseRowById.get(match.purchase.id)!;
+        return executeEnrichBankPurchase(tx, {
+          observation,
+          effectiveVendorId,
+          eventKey,
+          scopeDecisions,
+          bankPurchaseRow,
+          bankExpenses: graph.expensesByPurchase.get(bankPurchaseRow.id) ?? [],
+          bankAllocs: graph.allocsByPurchase.get(bankPurchaseRow.id) ?? [],
+          booking,
+          candidate,
+          enrichment,
+          orderDate,
+          actor,
+        });
+      }
+
+      case "existing_order": {
+        const matchedRow = graph.purchaseRowById.get(match.purchase.id)!;
+        const runExistingOrder = async (targetTx: Database) => {
+          const { existingRow, enrichment: existingEnrichment } =
+            await siblingOrderTarget(targetTx, {
+              matchedRow,
+              incomingVendor: vendorRow,
+              incomingVendorAccountId: vendorAccountId,
+              enrichment,
+              actor,
+              provenance: buildOrderProvenance(eventKey, observation.id),
+            });
+          const priorAcceptedObs = collectPriorAcceptedObservations(
+            existingRow.id,
+            observation,
+            graph.observationsByPurchase.get(existingRow.id) ?? [],
+            priorScopeObservations,
+            scopeDecisions.reimportPurchases,
+          );
+          return handleExistingOrderPurchase(targetTx, {
+            observation,
+            effectiveVendorId,
+            vendorRow,
+            eventKey,
+            scopeDecisions,
+            hasExplicitTarget,
+            existingRow,
+            existingExpenses:
+              graph.expensesByPurchase.get(existingRow.id) ?? [],
+            existingAllocs: graph.allocsByPurchase.get(existingRow.id) ?? [],
+            priorAcceptedObs,
+            memberEditedExpenseIds: graph.memberEditedExpenseIds,
+            isReplaceableLump: match.purchase.isReplaceableLump,
+            booking,
+            candidate,
+            enrichment: existingEnrichment,
+            orderDate,
+            orderTotalMinor,
+            purchaserId,
+            actor,
+          });
+        };
+        if (matchedRow.vendorId === effectiveVendorId)
+          return runExistingOrder(tx);
+        // Roll back any sibling vendor/account move if settlement refuses with a
+        // conflict so refused writes never mutate the existing Purchase.
+        class SiblingConflictRollback extends Error {
+          readonly outcome: ReconcilePurchaseOrderResult;
+          constructor(outcome: ReconcilePurchaseOrderResult) {
+            super("sibling_conflict_rollback");
+            this.outcome = outcome;
+          }
+        }
+        try {
+          return await withTransactionDatabase(tx, async (savepoint) => {
+            const outcome = await runExistingOrder(savepoint);
+            if (outcome.kind === "conflict")
+              throw new SiblingConflictRollback(outcome);
+            return outcome;
+          });
+        } catch (error) {
+          if (error instanceof SiblingConflictRollback) return error.outcome;
+          throw error;
         }
       }
-      try {
-        return await withTransactionDatabase(tx, async (savepoint) => {
-          const outcome = await runExistingOrder(savepoint);
-          if (outcome.kind === "conflict")
-            throw new SiblingConflictRollback(outcome);
-          return outcome;
-        });
-      } catch (error) {
-        if (error instanceof SiblingConflictRollback) return error.outcome;
-        throw error;
-      }
-    }
 
-    case "create_new":
-      return createNewPurchaseFromOrder(tx, {
-        observation,
-        effectiveVendorId,
-        vendorRow,
-        eventKey,
-        scopeDecisions,
-        vendorAccountId,
-        purchaserId,
-        purchaserOverrideId,
-        canonOrderId,
-        orderDate,
-        orderTotalMinor,
-        booking,
-        candidate,
-        actor,
-      });
+      case "create_new":
+        return createNewPurchaseFromOrder(tx, {
+          observation,
+          effectiveVendorId,
+          vendorRow,
+          eventKey,
+          scopeDecisions,
+          vendorAccountId,
+          purchaserId,
+          purchaserOverrideId,
+          canonOrderId,
+          orderDate,
+          orderTotalMinor,
+          booking,
+          candidate,
+          actor,
+        });
+    }
+  })();
+
+  if (
+    canonOrderId &&
+    (result.kind === "created_from_order" ||
+      result.kind === "enriched_bank_purchase" ||
+      result.kind === "merged_duplicate" ||
+      (result.kind === "noop" && result.purchaseId))
+  ) {
+    await replayWaitingOrderCancellations(tx, {
+      effectiveVendorId,
+      siblingVendorIds,
+      canonOrderId,
+      excludeObservationId: observation.id,
+      actor,
+      windowDays,
+    });
   }
+  return result;
 }
 
 /**
