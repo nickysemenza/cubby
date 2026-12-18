@@ -1,15 +1,9 @@
+import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
+import { Button } from "~/ui/primitives/button";
+import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
 /**
  * The one confirm step before a consequential action. `irreversible` is
@@ -46,23 +40,64 @@ export function ConfirmDialog({
   onCancel?: () => void;
 }) {
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>{cancel}</AlertDialogCancel>
-          <AlertDialogAction
-            variant={irreversible ? "destructive" : "default"}
-            disabled={pending}
-            onClick={onConfirm}
+    <AlertDialogPrimitive.Root
+      data-slot="alert-dialog"
+      open={open}
+      onOpenChange={onOpenChange}
+    >
+      <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal">
+        <AlertDialogPrimitive.Backdrop
+          data-slot="alert-dialog-overlay"
+          className="fixed inset-0 isolate z-50 bg-foreground/20 backdrop-blur-[2px] transition-opacity duration-(--brand-motion-fast) ease-cozy data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) data-starting-style:opacity-0"
+        />
+        <AlertDialogPrimitive.Popup
+          data-slot="alert-dialog-content"
+          data-size="default"
+          className={cn(
+            popoverElevationClassName,
+            "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto overscroll-contain rounded-sheet border border-border bg-sheet p-4 text-foreground outline-none data-[size=sm]:max-w-64 data-[size=default]:sm:max-w-sm",
+            "transition-[opacity,transform,scale] duration-(--brand-motion-standard) ease-cozy data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:duration-(--brand-motion-exit) data-starting-style:scale-[0.98] data-starting-style:opacity-0",
+          )}
+        >
+          <div
+            data-slot="alert-dialog-header"
+            className="grid grid-rows-[auto_1fr] place-items-center gap-1 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]"
           >
-            {pending && pendingAction ? pendingAction : action}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+            <AlertDialogPrimitive.Title
+              data-slot="alert-dialog-title"
+              className="font-heading text-base font-bold tracking-tight sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2"
+            >
+              {title}
+            </AlertDialogPrimitive.Title>
+            <AlertDialogPrimitive.Description
+              data-slot="alert-dialog-description"
+              className="text-xs/relaxed text-balance text-muted-foreground md:text-pretty *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground"
+            >
+              {description}
+            </AlertDialogPrimitive.Description>
+          </div>
+          <div
+            data-slot="alert-dialog-footer"
+            className="flex flex-col-reverse gap-2 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end"
+          >
+            <AlertDialogPrimitive.Close
+              data-slot="alert-dialog-cancel"
+              render={<Button variant="outline" size="default" />}
+              onClick={onCancel}
+            >
+              {cancel}
+            </AlertDialogPrimitive.Close>
+            <Button
+              data-slot="alert-dialog-action"
+              variant={irreversible ? "destructive" : "default"}
+              disabled={pending}
+              onClick={onConfirm}
+            >
+              {pending && pendingAction ? pendingAction : action}
+            </Button>
+          </div>
+        </AlertDialogPrimitive.Popup>
+      </AlertDialogPrimitive.Portal>
+    </AlertDialogPrimitive.Root>
   );
 }

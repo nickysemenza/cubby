@@ -82,7 +82,7 @@ export function TrackTimeline({
       className={cn("flex min-w-0 flex-col gap-2.5", className)}
     >
       {title != null || subtitle != null || laneMeta.length > 0 ? (
-        <div className="flex min-w-0 items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
           <div className="min-w-0">
             {subtitle != null ? (
               <div className="text-xs text-muted-foreground">{subtitle}</div>
@@ -96,7 +96,7 @@ export function TrackTimeline({
           {laneMeta.length > 0 ? (
             <ul
               aria-label="Streams"
-              className="flex shrink-0 flex-wrap justify-end gap-x-2.5 gap-y-0.5 text-2xs text-muted-foreground"
+              className="flex min-w-0 flex-wrap justify-end gap-x-2.5 gap-y-0.5 text-2xs text-muted-foreground"
             >
               {laneMeta.map((lane) => (
                 <li key={lane.id} className="inline-flex items-center gap-1">
@@ -196,7 +196,7 @@ export function TrackTimeline({
                 <button
                   type="button"
                   onClick={event.onSelect}
-                  className="flex h-7 w-full min-w-0 items-center gap-2.5 rounded-inner-control px-1 text-left transition-colors hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className="flex h-7 w-full min-w-0 items-center gap-2.5 rounded-inner-control px-1 text-left transition-colors hover:bg-fill-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
                 >
                   {rowContent}
                 </button>

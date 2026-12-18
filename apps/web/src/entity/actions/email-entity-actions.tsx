@@ -13,16 +13,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { RecordPillHost } from "~/ui/domain/record-pill";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "~/ui/primitives/alert-dialog";
+import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 
 import { useRelationScope } from "../entity-detail/relation-scope";
 import { useActionMutation } from "../hooks/use-action-mutation";
@@ -68,37 +59,21 @@ export function useReclassifyEmailsAction(): EntityActionHandles {
     },
     rowMenuItem: () => null,
     dialog: ids.length > 0 && (
-      <AlertDialog
+      <ConfirmDialog
         open
         onOpenChange={(open) => {
           if (!open) close();
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              Reclassify {countLabel(ids.length, "Email")}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              Reruns Relevance with the current classifier. A changed result
-              replaces Relevance only where nothing depends on the old one;
-              every rerun is recorded on a Run.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={reclassify.isPending}
-              onClick={() => {
-                reclassify.mutate({ ids });
-                close();
-              }}
-            >
-              Reclassify
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        title={`Reclassify ${countLabel(ids.length, "Email")}?`}
+        description="Reruns Relevance with the current classifier. A changed result replaces Relevance only where nothing depends on the old one; every rerun is recorded on a Run."
+        action="Reclassify"
+        pending={reclassify.isPending}
+        irreversible={false}
+        onConfirm={() => {
+          reclassify.mutate({ ids });
+          close();
+        }}
+      />
     ),
   };
 }
@@ -202,52 +177,39 @@ export function useLinkEmailToPurchaseAction(): EntityActionHandles {
       );
     },
     dialog: replacing && (
-      <AlertDialog
+      <ConfirmDialog
         open
         onOpenChange={(open) => {
           if (!open) setReplacing(null);
         }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              <RecordPillHost host="prose">
-                Link to{" "}
-                <EntityRefLink
-                  entity="purchase"
-                  id={replacing.link.purchaseId}
-                />{" "}
-                instead?
-              </RecordPillHost>
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              <RecordPillHost host="prose">
-                This Email is linked to{" "}
-                {replacing.link.replacesPurchaseIds.map((purchaseId, index) => (
-                  <Fragment key={purchaseId}>
-                    {index > 0 ? ", " : null}
-                    <EntityRefLink entity="purchase" id={purchaseId} />
-                  </Fragment>
-                ))}{" "}
-                for the same order event. Linking it here replaces that link;
-                spending and inventory do not change.
-              </RecordPillHost>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={decide.isPending}
-              onClick={() => {
-                decide.mutate(decisionInput(replacing, "linked"));
-                setReplacing(null);
-              }}
-            >
-              Link here
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        title={
+          <RecordPillHost host="prose">
+            Link to{" "}
+            <EntityRefLink entity="purchase" id={replacing.link.purchaseId} />{" "}
+            instead?
+          </RecordPillHost>
+        }
+        description={
+          <RecordPillHost host="prose">
+            This Email is linked to{" "}
+            {replacing.link.replacesPurchaseIds.map((purchaseId, index) => (
+              <Fragment key={purchaseId}>
+                {index > 0 ? ", " : null}
+                <EntityRefLink entity="purchase" id={purchaseId} />
+              </Fragment>
+            ))}{" "}
+            for the same order event. Linking it here replaces that link;
+            spending and inventory do not change.
+          </RecordPillHost>
+        }
+        action="Link here"
+        pending={decide.isPending}
+        irreversible={false}
+        onConfirm={() => {
+          decide.mutate(decisionInput(replacing, "linked"));
+          setReplacing(null);
+        }}
+      />
     ),
   };
 }

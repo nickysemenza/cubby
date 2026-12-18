@@ -7,6 +7,7 @@ import "~/ui/data-ink/table/table.css";
 import type { ComponentProps, ReactNode } from "react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -32,7 +33,11 @@ import {
 } from "~/ui/data-ink/table/column-layout";
 import { ColumnMarkContext } from "~/ui/data-ink/table/column-presentation";
 import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
-import { TableDensityToggle } from "~/ui/data-ink/table/density-toggle";
+import {
+  setTableDensity,
+  TableDensityOverrideContext,
+  useRowDensity,
+} from "~/ui/data-ink/table/density";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -51,6 +56,7 @@ import {
   type VirtualRecordRow,
 } from "~/ui/data-ink/table/virtual-body";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
+import { Picker } from "~/ui/forms/picker";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ListIcon } from "~/ui/icons/list.gen";
 import { OutlineIcon } from "~/ui/icons/outline.gen";
@@ -98,6 +104,35 @@ import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
 import { TableFooterBar } from "./table-footer-bar";
 import TableHeaderLayout from "./table-header-layout";
+
+const DENSITY_OPTIONS = [
+  { value: "comfortable", label: "Comfortable" },
+  { value: "dense", label: "Compact" },
+] as const;
+
+/**
+ * The toolbar's one-click density switch: 34px two-line Ink rows or 28px
+ * single-line Compact rows. Desktop pointers only — touch keeps the
+ * comfortable row, so the switch is not drawn there.
+ */
+function TableDensityToggle() {
+  const override = useContext(TableDensityOverrideContext);
+  const { density } = useRowDensity({});
+  return (
+    <Picker
+      mode="segmented"
+      label="Row density"
+      className="hidden shrink-0 text-2xs md:pointer-fine:flex"
+      options={DENSITY_OPTIONS}
+      value={density}
+      onValueChange={(next) => {
+        if (next === "comfortable" || next === "dense") {
+          (override?.setDensity ?? setTableDensity)(next);
+        }
+      }}
+    />
+  );
+}
 
 type DesktopPaneStyle = React.CSSProperties & {
   "--row-accent"?: string;

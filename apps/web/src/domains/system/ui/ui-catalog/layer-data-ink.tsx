@@ -86,14 +86,11 @@ import {
   ColumnEntityMark,
   ListFieldTypeMark,
 } from "~/ui/data-ink/table/column-presentation";
-import { ColumnResizeHandle } from "~/ui/data-ink/table/column-resize-handle";
 import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
 import {
   ColumnVisibilityList,
   DataTableViewOptions,
 } from "~/ui/data-ink/table/data-table-view-options";
-import { DebugDialog } from "~/ui/data-ink/table/debug-dialog";
-import { TableDensityToggle } from "~/ui/data-ink/table/density-toggle";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import type {
   Filter,
@@ -332,18 +329,6 @@ function DataTableViewOptionsSpecimen() {
   );
 }
 
-function DensityToggleSpecimen() {
-  return (
-    <div className="space-y-2">
-      <TableDensityToggle />
-      <p className="text-xs text-muted-foreground">
-        Synced to the sandbox density bar here without touching your saved
-        browser density. Hidden below desktop pointer widths.
-      </p>
-    </div>
-  );
-}
-
 function ColumnPresentationSpecimen() {
   const types = [
     "record",
@@ -384,27 +369,6 @@ function ColumnPresentationSpecimen() {
         )}
       </Demo>
     </div>
-  );
-}
-
-function ColumnResizeHandleSpecimen() {
-  return (
-    <Demo label="Idle and dragging">
-      {[false, true].map((dragging) => (
-        <div
-          key={String(dragging)}
-          className="relative h-9 w-40 rounded-well border border-border bg-sheet px-2 text-xs leading-9"
-        >
-          Column {dragging ? "(dragging)" : ""}
-          <ColumnResizeHandle
-            dragging={dragging}
-            deltaOffset={dragging ? 12 : 0}
-            onResizeStart={() => {}}
-            onReset={() => {}}
-          />
-        </div>
-      ))}
-    </Demo>
   );
 }
 
@@ -708,21 +672,6 @@ function RecordWorkspaceSpecimen() {
       }
       facts={sections.slice(0, 1)}
       sections={sections.slice(1)}
-    />
-  );
-}
-
-function DebugDialogSpecimen() {
-  const f = useFixture();
-  return (
-    <DebugDialog
-      title="Row data"
-      data={sampleRows(f)[0]}
-      trigger={
-        <Button size="sm" variant="outline">
-          Inspect row JSON
-        </Button>
-      }
     />
   );
 }
@@ -1670,9 +1619,7 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "entity-table": EntityTableSpecimen,
   "data-table-pagination": DataTablePaginationSpecimen,
   "data-table-view-options": DataTableViewOptionsSpecimen,
-  "density-toggle": DensityToggleSpecimen,
   "column-presentation": ColumnPresentationSpecimen,
-  "column-resize-handle": ColumnResizeHandleSpecimen,
   "section-header": SectionHeaderSpecimen,
   "static-table": StaticTableSpecimen,
   "cell-visual": CellVisualSpecimen,
@@ -1683,7 +1630,6 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "filter-bar": FilterBarSpecimen,
   "indexed-sections": IndexedSectionsSpecimen,
   "record-workspace": RecordWorkspaceSpecimen,
-  "debug-dialog": DebugDialogSpecimen,
   "chart-card": ChartCardSpecimen,
   "chart-kit": ChartKitSpecimen,
   "waffle-chart": WaffleChartSpecimen,

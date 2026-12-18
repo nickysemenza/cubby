@@ -14,6 +14,7 @@ import {
   type MouseEvent,
   memo,
   type PointerEvent,
+  type ReactElement,
   type ReactNode,
   useCallback,
   useContext,
@@ -39,7 +40,6 @@ import {
   type ColumnRenderCache,
   columnRenderMeta,
 } from "~/ui/data-ink/table/column-render-cache";
-import { DebugDialog } from "~/ui/data-ink/table/debug-dialog";
 import { rowLineClasses, RowLinesContext } from "~/ui/data-ink/table/density";
 import {
   CellKeyProvider,
@@ -66,14 +66,43 @@ import {
   DENSE_WAITING_VALUE_NODE,
 } from "~/ui/machinery/value-mark";
 import { Button } from "~/ui/primitives/button";
+import { DialogTrigger } from "~/ui/primitives/dialog";
+import JsonRenderer from "~/ui/primitives/json-renderer";
 import {
   TableCell,
   TableRow,
   tableDataCellClassName,
 } from "~/ui/primitives/table";
+import { Overlay } from "~/ui/surfaces/overlay";
+import { Panel } from "~/ui/surfaces/panel";
 
 import { columnExplanationResolver } from "./column-explanation";
 import { RelationFieldWorkbench } from "./relation-field-workbench";
+
+function DebugDialog({
+  data,
+  trigger,
+  title = "Debug Data",
+}: {
+  data: unknown;
+  trigger: ReactElement;
+  title?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Overlay
+      open={open}
+      onOpenChange={setOpen}
+      title={title}
+      size="full"
+      trigger={<DialogTrigger render={trigger} />}
+    >
+      <Panel tone="muted" className="overflow-auto">
+        <JsonRenderer input={data} pretty />
+      </Panel>
+    </Overlay>
+  );
+}
 
 type DataCell<TItem extends RowData> = ReturnType<
   Row<TItem>["getVisibleCells"]

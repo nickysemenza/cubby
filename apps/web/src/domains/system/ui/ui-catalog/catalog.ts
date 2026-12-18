@@ -134,7 +134,6 @@ const SPECIMEN_SPECS = {
     ["checkbox", undefined, { compact: true }],
     ["label", undefined, { compact: true }],
     ["input", undefined, { compact: true }],
-    ["input-group", undefined, { compact: true }],
     ["textarea", undefined, { compact: true }],
     "field",
     ["kbd", "Kbd and KeyHint", { compact: true }],
@@ -156,7 +155,6 @@ const SPECIMEN_SPECS = {
     ["loading-line", undefined, { compact: true }],
     ["loading-skeletons", "Loading skeletons"],
     ["progress-meter", undefined, { compact: true }],
-    ["progress-step-strip", undefined, { compact: true }],
     "empty-state",
     ["error-display", "ErrorDisplay and failure notices"],
     "error-details",
@@ -188,11 +186,9 @@ const SPECIMEN_SPECS = {
       },
     ],
     ["tooltip", "Tooltip and LazyTooltip", { overlay: true }],
-    ["popover", "Popover and LazyPopover", { overlay: true }],
-    ["hover-card", undefined, { overlay: true }],
+    ["popover", "Popover, LazyPopover and HoverCard", { overlay: true }],
     ["dropdown-menu", undefined, { overlay: true }],
     ["dialog", undefined, { overlay: true }],
-    ["alert-dialog", undefined, { overlay: true }],
     ["sheet", undefined, { overlay: true }],
     ["command", "CommandDialog", { overlay: true }],
     [
@@ -213,7 +209,6 @@ const SPECIMEN_SPECS = {
     ["grid", undefined, { compact: true }],
     "toolbar",
     ["page-header", "PageHeader and PageWrapper"],
-    ["route-tabs", undefined, { compact: true }],
     ["prev-next-buttons", undefined, { compact: true }],
     [
       "more-menu-trigger",
@@ -260,19 +255,9 @@ const SPECIMEN_SPECS = {
       { files: ["ui/data-ink/table/data-table-view-options.tsx"] },
     ],
     [
-      "density-toggle",
-      "TableDensityToggle",
-      { files: ["ui/data-ink/table/density-toggle.tsx"] },
-    ],
-    [
       "column-presentation",
       "Column type marks",
       { files: ["ui/data-ink/table/column-presentation.tsx"] },
-    ],
-    [
-      "column-resize-handle",
-      undefined,
-      { files: ["ui/data-ink/table/column-resize-handle.tsx"] },
     ],
     [
       "section-header",
@@ -319,11 +304,6 @@ const SPECIMEN_SPECS = {
       "record-workspace",
       undefined,
       { files: ["ui/data-ink/table/record-workspace.tsx"] },
-    ],
-    [
-      "debug-dialog",
-      undefined,
-      { files: ["ui/data-ink/table/debug-dialog.tsx"] },
     ],
     ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],

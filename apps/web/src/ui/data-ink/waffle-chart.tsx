@@ -171,7 +171,8 @@ export function WaffleChart({
               aria-hidden="true"
               className={cn(
                 "aspect-square rounded-[3px]",
-                cell.color == null && "bg-fill-2",
+                cell.color == null &&
+                  "bg-fill-2 ring-1 ring-ink-edge ring-inset",
               )}
               style={
                 cell.color != null ? { backgroundColor: cell.color } : undefined

@@ -4,11 +4,8 @@ import { Page } from "~/entity/page/page";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MonogramTile } from "~/ui/domain/icon-tile";
 import { AddIcon } from "~/ui/icons/add.gen";
-import { DesignSystemIcon } from "~/ui/icons/design-system.gen";
 import { FilterIcon } from "~/ui/icons/filter.gen";
-import { HierarchyIcon } from "~/ui/icons/hierarchy.gen";
 import { ItemIcon } from "~/ui/icons/item.gen";
-import { SystemIcon } from "~/ui/icons/system.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -33,7 +30,6 @@ import { PageHeader } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 import { PeekPopover } from "~/ui/surfaces/peek-popover";
 import { PrevNextButtons } from "~/ui/surfaces/prev-next-buttons";
-import { RouteTabs } from "~/ui/surfaces/route-tabs";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import {
@@ -265,34 +261,6 @@ function PageWrapperSpecimen() {
           The contained page column, its gutters and max width.
         </p>
       </Page>
-    </div>
-  );
-}
-
-function RouteTabsSpecimen() {
-  return (
-    <div
-      onClickCapture={(event) => {
-        if (event.target instanceof Element && event.target.closest("a")) {
-          event.preventDefault();
-        }
-      }}
-    >
-      <RouteTabs
-        label="System pages"
-        current="/system/ui"
-        pending={false}
-        tabs={[
-          { to: "/system", label: "Overview", icon: SystemIcon },
-          { to: "/system/schema", label: "Schema", icon: HierarchyIcon },
-          {
-            to: "/system/ui",
-            label: "UI",
-            icon: DesignSystemIcon,
-            adornment: <Badge size="xs">New</Badge>,
-          },
-        ]}
-      />
     </div>
   );
 }
@@ -744,7 +712,6 @@ export const surfaceSpecimens: SpecimenRenderers<"surfaces"> = {
       <PageWrapperSpecimen />
     </div>
   ),
-  "route-tabs": RouteTabsSpecimen,
   "prev-next-buttons": PrevNextButtonsSpecimen,
   "more-menu-trigger": MoreMenuSpecimen,
   "user-avatar-dropdown": UserAvatarDropdownSpecimen,
