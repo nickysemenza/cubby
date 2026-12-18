@@ -542,6 +542,80 @@ describe("Mail decisions on one prepared order", () => {
         ),
     };
   }
+  it("describes the same single-order decisions that the Mail host binds", async () => {
+    const other = {
+      action: "mail_resolve",
+      description: "Resolve",
+      inputSchema: {},
+    };
+    const outputSchema = { type: "object" };
+    const canonical = {
+      actions: [
+        other,
+        {
+          action: "commit",
+          description: "Use the public Run",
+          inputSchema: { required: ["_runExecution", "stableOrderId"] },
+          outputSchema,
+        },
+      ],
+    };
+    const describe = async (mail: boolean) => {
+      const extension = cubbyMcpExtension(
+        [
+          {
+            name: "purchase_import",
+            description: "Synthetic order",
+            inputSchema: { type: "object" },
+          },
+        ],
+        async () => ({
+          content: [{ type: "text", text: JSON.stringify(canonical) }],
+          structuredContent: canonical,
+        }),
+        async () => "generation",
+        "current-run",
+        true,
+        undefined,
+        undefined,
+        mail ? () => undefined : undefined,
+      );
+      const tool = extension.tools?.[0];
+      if (!tool) throw Error("Missing purchase_import");
+      return tool.execute(
+        {
+          action: "describe",
+          input: {
+            actions: ["mail_resolve", "commit"],
+            includeOutputSchema: true,
+          },
+        },
+        fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+        BACKGROUND_CONTEXT,
+      );
+    };
+    expect((await describe(false)).structuredOutput).toEqual(canonical);
+    const result = await describe(true);
+    expect(result.structuredOutput).toMatchObject({
+      actions: [
+        other,
+        {
+          action: "commit",
+          outputSchema,
+          inputSchema: { required: ["prepareOperationId", "resolutions"] },
+        },
+      ],
+    });
+    const text = JSON.stringify(result.structuredOutput);
+    expect(result.output).toEqual([{ type: "text", text }]);
+    expect(text).not.toContain("_runExecution");
+    expect(text).not.toContain("defaultProjectId");
+    expect(text).not.toContain('"distinctFrom":');
+    expect(text).toContain("stableLineId");
+    expect(text).toContain("productId");
+    expect(text).toContain("multiple orders");
+  });
+
   it("uses one immutable receipt for both lines and keeps the commit id stable on retry", async () => {
     const { calls, next, commit } = peer();
     expect((await commit()).control).toMatchObject({ terminate: true });

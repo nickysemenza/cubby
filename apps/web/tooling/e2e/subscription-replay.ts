@@ -348,6 +348,7 @@ export async function startSubscriptionReplay({
   let turns = 0;
   let completed = 0;
   const selections: string[][] = [];
+  const refusals: string[] = [];
   const measurements: ReplayTurnMeasurement[] = [];
   const decide: Decide = async (prompt, signal, names) => {
     if (turns >= maxTurns)
@@ -457,14 +458,13 @@ export async function startSubscriptionReplay({
       if (abort.signal.aborted) return;
 
       // Keep transcripts and CLI diagnostics out of workerd logs.
-      response
-        .writeHead(422)
-        .end(
-          error instanceof Error &&
-            /^(Codex |Subscription replay |Replay model )/u.test(error.message)
-            ? error.message
-            : "Invalid subscription replay turn",
-        );
+      const message =
+        error instanceof Error &&
+        /^(Codex |Subscription replay |Replay model )/u.test(error.message)
+          ? error.message
+          : "Invalid subscription replay turn";
+      refusals.push(message);
+      response.writeHead(422).end(message);
     }
   };
   const server = createServer((req, res) => {
@@ -500,6 +500,7 @@ export async function startSubscriptionReplay({
       turns: () => turns,
       completed: () => completed,
       selections: () => selections,
+      refusals: () => refusals,
       measurements,
       close,
     };

@@ -457,6 +457,41 @@ const lineDecisions = z.strictObject({
     .min(1)
     .max(500),
 });
+
+// MCP describes the direct member writer. Mail calls through this adapter,
+// which binds one order from its receipt and owns the execution envelope.
+function describeMailCommit(response: z.infer<typeof callResult>) {
+  const data = response.structuredContent;
+  if (response.isError || !isJsonObject(data) || !Array.isArray(data.actions))
+    return response;
+  if (
+    !data.actions.some(
+      (action) => isJsonObject(action) && action.action === "commit",
+    )
+  )
+    return response;
+  const inputSchema = z.toJSONSchema(lineDecisions, {
+    target: "draft-7",
+    io: "input",
+    override({ jsonSchema }) {
+      // Only a member can assert a distinction against an existing Product.
+      if (jsonSchema.properties) delete jsonSchema.properties.distinctFrom;
+    },
+  });
+  const actions = data.actions.map((action) =>
+    isJsonObject(action) && action.action === "commit"
+      ? {
+          ...action,
+          description:
+            "For one prepared Mail order, supply the preparation operation ID, a default trade for principal lines and one resolution for each required stableLineId. Cubby binds the order and Run. Only for multiple orders, add the matching stableOrderId to each resolution. Reuse a Product when the source identifies its exact variant without contradicting recorded facts. Leave ambiguous matches unresolved.",
+          inputSchema,
+        }
+      : action,
+  );
+  // Rebuild both views so the model and the structured result agree.
+  return { ...response, content: [], structuredContent: { ...data, actions } };
+}
+
 // Read only the keys needed for binding, without copying candidate payloads.
 const prepared = preparePurchaseImportOut.shape;
 const preparedOrder = prepared.orders.element.shape;
@@ -811,7 +846,12 @@ export function cubbyMcpExtension(
           );
           const mcpEndMs = Date.now();
           const result = cubbyToolResult(
-            response,
+            currentMail &&
+              !script &&
+              tool.name === "purchase_import" &&
+              args.action === "describe"
+              ? describeMailCommit(response)
+              : response,
             structured(tool.name),
             script ? false : (images ?? true),
           );

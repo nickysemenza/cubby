@@ -281,6 +281,70 @@ const variantOrder = {
   ...catalogOrder,
   subject: "Your Synthetic Shop order SYN-1001 with product variants",
 };
+const basket = [
+  { name: mug, cost: 12, qty: 1, other: mug.replace("350 ml", "500 ml") },
+  { name: towel, cost: 9, qty: 2, other: towel.replace("sage", "navy") },
+  {
+    name: "Northwind CUP327 enamel cup 250 ml white",
+    cost: 5,
+    qty: 1,
+    other: "Northwind CUP327 enamel cup 300 ml white",
+  },
+  {
+    name: "Northwind MAT264 woven mat 20 cm teal",
+    cost: 3,
+    qty: 1,
+    other: "Northwind MAT264 woven mat 20 cm amber",
+  },
+  {
+    name: "Northwind LIN117 linen napkin 30 cm sand",
+    cost: 4,
+    qty: 1,
+    other: "Northwind LIN117 linen napkin 40 cm sand",
+  },
+  {
+    name: "Northwind BWL534 ceramic bowl 450 ml ivory",
+    cost: 7,
+    qty: 1,
+    other: "Northwind BWL534 ceramic bowl 450 ml rose",
+  },
+];
+const basketOrder = {
+  ...catalogOrder,
+  subject: "Your Synthetic Shop order SYN-1001 with six product variants",
+  bodyText: [
+    "Hi Sam, thanks for your order!",
+    "Order SYN-1001, placed September 20, 2026.",
+    ...basket.map(
+      (b) =>
+        b.qty +
+        " x " +
+        b.name +
+        (b.qty === 2 ? " at $4.50" : "") +
+        ": $" +
+        b.cost.toFixed(2),
+    ),
+    "Subtotal: $40.00",
+    "Sales tax: $3.60",
+    "Order total: $43.60, charged to Visa ending 0000.",
+  ].join("\n"),
+  catalogProducts: basket.map((b) => b.name).reverse(),
+  baseline: {
+    kind: "imported",
+    total: 43.6,
+    lines: [
+      ...basket.map(({ name, cost }) => ({ name, cost })),
+      { name: "Sales tax", cost: 3.6 },
+    ],
+  },
+};
+const competitors = new Map([
+  [
+    variantOrder.subject,
+    [mug.replace("350 ml", "500 ml"), towel.replace("sage", "navy")],
+  ],
+  [basketOrder.subject, basket.map((item) => item.other)],
+]);
 const deferredOrder = {
   ...syntheticOwnOrder,
   subject: "Synthetic Shop order SYN-1001 requires Product decisions",
@@ -386,6 +450,7 @@ async function orderEffectGaps(
   purchaseId: typeof purchase.$inferSelect.id,
   initialProductCount: number,
   expectedNewProducts: 0 | 2,
+  basketCase: boolean,
 ) {
   const persistenceGaps: string[] = [];
   // A replay can balance while duplicating Products or losing
@@ -414,6 +479,7 @@ async function orderEffectGaps(
   const lines = await db
     .select({
       id: expense.id,
+      name: expense.name,
       cost: expense.cost,
       quantity: expense.productQuantity,
       product: expense.productId,
@@ -428,15 +494,30 @@ async function orderEffectGaps(
   const principal = lines.filter((line) => line.kind === "principal");
   if (products!.count - initialProductCount !== expectedNewProducts)
     persistenceGaps.push("new_products");
+  const expected = basketCase
+    ? basket
+    : [
+        { cost: 12, qty: 1 },
+        { cost: 9, qty: 2 },
+      ];
   if (
-    new Set(principal.map((line) => line.product)).size !== 2 ||
+    new Set(principal.map((line) => line.product)).size !== expected.length ||
     principal.some((line) => !line.product)
   )
     persistenceGaps.push("principal_product_identity");
   if (
-    principal.length !== 2 ||
-    !principal.some((line) => line.cost === 1200n && line.quantity === 1) ||
-    !principal.some((line) => line.cost === 900n && line.quantity === 2)
+    principal.length !== expected.length ||
+    !expected.every((item) =>
+      principal.some(
+        (line) =>
+          line.cost === BigInt(item.cost * 100) &&
+          line.quantity === item.qty &&
+          (!("name" in item) || item.name === line.name),
+      ),
+    ) ||
+    (basketCase &&
+      (lines.length !== 7 ||
+        !lines.some((line) => line.kind !== "principal" && line.cost === 360n)))
   )
     persistenceGaps.push("line_quantities");
   const receipts = await db
@@ -455,7 +536,10 @@ async function orderEffectGaps(
       ),
     );
   const created = receipts.filter((r) => r.id === purchaseId);
-  if (created.length !== 1 || created[0]?.changes?.statedTotal?.to !== "2289")
+  if (
+    created.length !== 1 ||
+    created[0]?.changes?.statedTotal?.to !== (basketCase ? "4360" : "2289")
+  )
     persistenceGaps.push("purchase_history");
   if (
     lines.some((line) => {
@@ -525,6 +609,7 @@ const scenarioLabels = new Map([
   [hostedReceipt.subject, " hosted receipt"],
   [catalogOrder.subject, " catalog reuse"],
   [variantOrder.subject, " catalog reuse with competing variants"],
+  [basketOrder.subject, " six-line variant basket"],
   [deferredOrder.subject, " deferred decisions"],
 ]);
 const synthetic = [
@@ -549,7 +634,9 @@ const synthetic = [
   ...(scripted ? [syntheticAttemptLimit] : []),
   parcelCase,
   citedOrder,
-  ...(subscription ? [hostedReceipt, catalogOrder, variantOrder] : []),
+  ...(subscription
+    ? [hostedReceipt, catalogOrder, variantOrder, basketOrder]
+    : []),
   ...(scripted ? [deferredOrder, handoffOrder] : []),
 ];
 async function readInput() {
@@ -767,10 +854,11 @@ describe("isolated Mail coordinator replay", () => {
         let diagnose = async (): Promise<string[]> => [];
         let fanoutVerified = false;
         const persistenceGaps: string[] = [];
-        const variantCase =
-          !inputUrl && sample.subject === variantOrder.subject;
+        const subject = inputUrl ? "" : sample.subject;
+        const basketCase = subject === basketOrder.subject;
+        const competing = competitors.get(subject ?? "") ?? [];
         const catalogCase =
-          variantCase || (!inputUrl && sample.subject === catalogOrder.subject);
+          competing.length > 0 || subject === catalogOrder.subject;
         let followingVerified = false;
         let followingDisagreements: string[] = [];
         const catalogProductIds: Array<typeof productTable.$inferSelect.id> =
@@ -794,13 +882,8 @@ describe("isolated Mail coordinator replay", () => {
               : null;
           // Insert the same models in other sizes or colors first. Only the
           // exact variants below count as a correct link.
-          if (variantCase) {
-            for (const name of [
-              mug.replace("350 ml", "500 ml"),
-              towel.replace("sage", "navy"),
-            ]) {
-              await insertFieldsFixture(ctx.db, "product", { name });
-            }
+          for (const name of competing) {
+            await insertFieldsFixture(ctx.db, "product", { name });
           }
           for (const name of sample.catalogProducts ?? []) {
             const product = await insertFieldsFixture(ctx.db, "product", {
@@ -1023,6 +1106,7 @@ describe("isolated Mail coordinator replay", () => {
                         orders[0]!.id,
                         initialProductCount,
                         scripted ? 2 : 0,
+                        basketCase,
                       )),
                     );
                   }
@@ -1140,7 +1224,7 @@ describe("isolated Mail coordinator replay", () => {
                           line.productId === id &&
                           (inputUrl ||
                             !catalogCase ||
-                            line.name === catalogOrder.catalogProducts[index]),
+                            line.name === sample.catalogProducts?.[index]),
                       ).length === 1,
                   ).length;
                   const newProducts = products!.count - initialProductCount;
@@ -1548,6 +1632,7 @@ describe("isolated Mail coordinator replay", () => {
                   diagnose = async () => [
                     "Synthetic coordinator. CLI counts include replay instructions. Provider billing unavailable.",
                     "Subscription turns: " + peer.turns(),
+                    ...peer.refusals(),
                     "Selected tools by turn: " +
                       JSON.stringify(peer.selections()),
                     "Actions and outcomes: " +
