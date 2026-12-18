@@ -196,7 +196,7 @@ const kernelContext = (db: Database, actor: ActorContext) => ({
 async function kernelCreate(
   db: Database,
   actor: ActorContext,
-  entity: "vendorAccount" | "product",
+  entity: "vendorAccount" | "product" | "wishlistItem",
   data: Record<string, unknown>,
 ): Promise<string> {
   const result = await executeEntity(
@@ -956,6 +956,26 @@ function clipPorts(
       );
       return { shortcode, name: input.name };
     },
+    saveToWishlist: async ({ productShortcode, partyShortcode, note }) => {
+      const shortcode = await withGrantFence(db, grant, (tx) =>
+        kernelCreate(tx, actor, "wishlistItem", {
+          productId: productShortcode,
+          ledgerPartyId: partyShortcode,
+          ...(note ? { note } : {}),
+        }),
+      );
+      const [party] = await repositoryQueries(db)
+        .select({ name: ledgerParty.name })
+        .from(ledgerParty)
+        .where(
+          and(
+            eq(ledgerParty.shortcode, partyShortcode),
+            isNull(ledgerParty.deletedAt),
+          ),
+        )
+        .limit(1);
+      return { shortcode, partyName: party?.name ?? partyShortcode };
+    },
     reviewProductLabel: (shortcode, jsonLd) =>
       withGrantFence(db, grant, (tx) =>
         stageCapturedLabel(tx, shortcode, jsonLd),
@@ -1351,6 +1371,31 @@ export function captureDepsForDatabase(
     },
     quickAction: async (grant, input, request) => {
       const actor = actorFor(grant.member, request);
+      if (input.action === "save_product_to_wishlist") {
+        const wishlistShortcode = await withGrantFence(db, grant, (tx) =>
+          kernelCreate(tx, actor, "wishlistItem", {
+            productId: input.productShortcode,
+            ledgerPartyId: input.ledgerPartyId,
+            ...(input.note ? { note: input.note } : {}),
+          }),
+        );
+        const [party] = await repositoryQueries(db)
+          .select({ name: ledgerParty.name })
+          .from(ledgerParty)
+          .where(
+            and(
+              eq(ledgerParty.shortcode, input.ledgerPartyId),
+              isNull(ledgerParty.deletedAt),
+            ),
+          )
+          .limit(1);
+        const partyLabel = party?.name ?? input.ledgerPartyId;
+        return {
+          ok: true,
+          summary: `Saved to ${partyLabel} wishlist`,
+          entityUrl: `/wishlist/${wishlistShortcode}`,
+        };
+      }
       if (input.action === "save_page_to_project") {
         const settings = await readMemberSettings(db, grant.member);
         const host = normalizeBrowserDomain(input.url);

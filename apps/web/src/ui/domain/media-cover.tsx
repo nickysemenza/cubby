@@ -58,8 +58,12 @@ export function MediaCover({
 
   const image = images[0];
   const style = size == null ? undefined : { width: size, height: size };
+  const effectiveFit =
+    fit ?? (shouldContainImageFit({ entityKind }) ? "contain" : "cover");
+  const useLightImageWell = Boolean(image) && effectiveFit === "contain";
   const shellClassName = cn(
-    "relative aspect-square shrink-0 overflow-hidden bg-well",
+    "relative aspect-square shrink-0 overflow-hidden",
+    useLightImageWell ? "bg-[var(--orchard-image-well)]" : "bg-well",
     // Row-height covers take the chip radius; larger ones the well radius.
     size != null && size < 32 ? "rounded-chip" : "rounded-well",
     "outline-1 -outline-offset-1 outline-(--thumbnail-ring-color)",
@@ -83,8 +87,6 @@ export function MediaCover({
     </div>
   );
 
-  const effectiveFit =
-    fit ?? (shouldContainImageFit({ entityKind }) ? "contain" : "cover");
   const surface = size != null && size < 96 ? "avatar" : "hero";
   const resolvedSrc = selectImageRepresentationUrl(image, {
     surface,

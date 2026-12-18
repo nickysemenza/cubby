@@ -80,6 +80,7 @@ export const deviceId = ENTITY_ID_SCHEMA.device;
 export const deviceInstallId = ENTITY_ID_SCHEMA.deviceInstall;
 export const emailId = ENTITY_ID_SCHEMA.email;
 export const imageJobId = ENTITY_ID_SCHEMA.imageJob;
+export const wishlistItemId = ENTITY_ID_SCHEMA.wishlistItem;
 
 export type RecipeId = EntityId<"recipe">;
 export type ImageId = EntityId<"image">;
@@ -112,6 +113,7 @@ export type DeviceInstallId = EntityId<"deviceInstall">;
 export type PlantId = EntityId<"plant">;
 export type EmailId = EntityId<"email">;
 export type ImageJobId = EntityId<"imageJob">;
+export type WishlistItemId = EntityId<"wishlistItem">;
 
 type AnyEntityId = {
   [E in ShortcodeEntity]: EntityId<E>;
@@ -214,6 +216,7 @@ export {
   deviceInstallShortcode,
   plantShortcode,
   emailShortcode,
+  wishlistItemShortcode,
 } from "@cubby/schemas/values/shortcode";
 export { shipmentShortcode } from "@cubby/schemas/values/shortcode";
 export type {
@@ -243,6 +246,7 @@ export type {
   DeviceInstallShortcode,
   PlantShortcode,
   EmailShortcode,
+  WishlistItemShortcode,
 } from "@cubby/schemas/values/shortcode";
 
 export type SpendingCategoryId = EntityId<"spendingCategory">;

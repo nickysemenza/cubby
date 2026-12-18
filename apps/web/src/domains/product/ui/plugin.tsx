@@ -173,8 +173,8 @@ export const plugin = defineEntityWebPlugin("product")({
   },
   headerAction: headerAction<"product">(() =>
     named(
-      import("~/domains/browser-companion/ui/chrome-actions"),
-      "ProductChromeRefreshAction",
+      import("~/domains/wishlist-item/ui/product-wishlist-toggle"),
+      "ProductHeaderActions",
     ),
   ),
   detailFieldRenderers: {

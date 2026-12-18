@@ -35,6 +35,7 @@ export const sourceTransactionRecordShortcode =
 export const transactionImportShortcode = SHORTCODE_SCHEMA.transactionImport;
 export const shipmentShortcode = SHORTCODE_SCHEMA.shipment;
 export const shopOrderShortcode = SHORTCODE_SCHEMA.shopOrder;
+export const wishlistItemShortcode = SHORTCODE_SCHEMA.wishlistItem;
 
 export type ProductShortcode = ShortcodeFor<"product">;
 export type RecipeShortcode = ShortcodeFor<"recipe">;
@@ -70,3 +71,4 @@ export type SourceTransactionRecordShortcode =
 export type TransactionImportShortcode = ShortcodeFor<"transactionImport">;
 export type ShipmentShortcode = ShortcodeFor<"shipment">;
 export type ShopOrderShortcode = ShortcodeFor<"shopOrder">;
+export type WishlistItemShortcode = ShortcodeFor<"wishlistItem">;

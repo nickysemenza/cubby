@@ -676,6 +676,34 @@ const { definition, readSchemas } = defineEntityModel(
             "Parcel item memberships referencing a merged product re-point to the survivor.",
         },
       }),
+      fkEdge({
+        column: "WishlistItem.productId",
+        from: "wishlistItem",
+        to: "product",
+        toEnd: {
+          role: "association",
+          label: "wishlist items",
+          description: "Per-party wishlist items referencing this Product.",
+        },
+        order: 15,
+        onDelete: {
+          code: "soft-delete-wishlist-item",
+          effect: "soft-delete",
+          description:
+            "Deleting a product soft-deletes every wishlist item pointing to it.",
+        },
+        onMerge: {
+          code: "move-dedupe-wishlist-item",
+          effect: "move-dedupe",
+          description:
+            "Wishlist items move onto the surviving product, dropping duplicates for the same party.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "moveWishlistItems",
+          },
+        },
+      }),
     ],
 
     names: { singular: "Product", plural: "Products" },

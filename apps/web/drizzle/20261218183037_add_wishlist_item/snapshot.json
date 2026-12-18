@@ -1,0 +1,563 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c0f3effc-a2da-49ec-8042-64a72f8bde71",
+  "prevIds": [
+    "834b0569-ea0b-400b-8af6-feef9bac9655"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WishlistItem"
+      ],
+      "writes": [
+        "s|tbl|public.WishlistItem",
+        "n|tbl|public.WishlistItem",
+        "e|tbl|public.WishlistItem",
+        "n|rel|public.WishlistItem",
+        "n|type|public.WishlistItem",
+        "n|rel|public.WishlistItem_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WishlistItem",
+        "WishlistItem_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.WishlistItem_shortcode_unique",
+        "n|idx|public.WishlistItem_shortcode_unique",
+        "e|idx|public.WishlistItem_shortcode_unique",
+        "n|rel|public.WishlistItem_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|col|public.WishlistItem.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WishlistItem",
+        "WishlistItem_ledgerPartyId_productId_key"
+      ],
+      "writes": [
+        "s|idx|public.WishlistItem_ledgerPartyId_productId_key",
+        "n|idx|public.WishlistItem_ledgerPartyId_productId_key",
+        "e|idx|public.WishlistItem_ledgerPartyId_productId_key",
+        "n|rel|public.WishlistItem_ledgerPartyId_productId_key"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|col|public.WishlistItem.ledgerPartyId",
+        "n|col|public.WishlistItem.productId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WishlistItem",
+        "WishlistItem_productId_idx"
+      ],
+      "writes": [
+        "s|idx|public.WishlistItem_productId_idx",
+        "n|idx|public.WishlistItem_productId_idx",
+        "e|idx|public.WishlistItem_productId_idx",
+        "n|rel|public.WishlistItem_productId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|col|public.WishlistItem.productId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WishlistItem",
+        "WishlistItem_ledgerPartyId_idx"
+      ],
+      "writes": [
+        "s|idx|public.WishlistItem_ledgerPartyId_idx",
+        "n|idx|public.WishlistItem_ledgerPartyId_idx",
+        "e|idx|public.WishlistItem_ledgerPartyId_idx",
+        "n|rel|public.WishlistItem_ledgerPartyId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|col|public.WishlistItem.ledgerPartyId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "WishlistItem"
+      ],
+      "writes": [
+        "s|fk|public.WishlistItem.WishlistItem_productId_Product_id_fk",
+        "n|fk|public.WishlistItem.WishlistItem_productId_Product_id_fk",
+        "e|fk|public.WishlistItem.WishlistItem_productId_Product_id_fk",
+        "n|con|public.WishlistItem.WishlistItem_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.WishlistItem.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "WishlistItem"
+      ],
+      "writes": [
+        "s|fk|public.WishlistItem.WishlistItem_ledgerPartyId_LedgerParty_id_fk",
+        "n|fk|public.WishlistItem.WishlistItem_ledgerPartyId_LedgerParty_id_fk",
+        "e|fk|public.WishlistItem.WishlistItem_ledgerPartyId_LedgerParty_id_fk",
+        "n|con|public.WishlistItem.WishlistItem_ledgerPartyId_LedgerParty_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|tbl|public.LedgerParty",
+        "n|sch|public",
+        "n|col|public.WishlistItem.ledgerPartyId",
+        "n|col|public.LedgerParty.id",
+        "e|uniqueness|public.LedgerParty.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "WishlistItem"
+      ],
+      "writes": [
+        "s|fk|public.WishlistItem.WishlistItem_entity_identity_fk",
+        "n|fk|public.WishlistItem.WishlistItem_entity_identity_fk",
+        "e|fk|public.WishlistItem.WishlistItem_entity_identity_fk",
+        "n|con|public.WishlistItem.WishlistItem_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.WishlistItem",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.WishlistItem.id",
+        "n|col|public.WishlistItem.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "d85d37741ab8299b"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "4b857332dd55ced1"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "WishlistItem",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "productId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "ledgerPartyId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "note",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "boughtAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_ledgerPartyId_productId_key",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_productId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_ledgerPartyId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "ledgerPartyId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_productId_Product_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "productId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Product",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_ledgerPartyId_LedgerParty_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "ledgerPartyId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "LedgerParty",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WishlistItem",
+        "name": "WishlistItem_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'deviceInstall', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'shopOrder', 'wishlistItem')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' WHEN 'wishlistItem' THEN \"shortcode\" LIKE 'WSH-%' ELSE false END"
+      }
+    }
+  ]
+}

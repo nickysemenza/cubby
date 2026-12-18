@@ -514,6 +514,8 @@ export const ripple = {
   /** Device and DeviceInstall state move together on install writes and merges. */
   device: rippleTags([["device"], ["deviceInstall"]]),
 
+  wishlistItem: rippleTags([["wishlistItem"], ["product"], ["ledgerParty"]]),
+
   /** A member's browser keys and capture defaults. */
   browserCompanion: exactRippleTags([["browserCompanion"]]),
 

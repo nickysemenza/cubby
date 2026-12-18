@@ -255,6 +255,7 @@ function picker(
   name: string,
   options: { value: string; label: string; group: string }[],
   onChange: (value: string | null) => void,
+  initialValue?: string | null,
 ) {
   container.replaceChildren();
   const search = element("input");
@@ -264,6 +265,7 @@ function picker(
   const list = element("ul", { className: "picker-list" });
   const draw = () => {
     const query = search.value.trim().toLowerCase();
+    let matchedInitial: string | null = null;
     list.replaceChildren(
       ...options
         .filter(
@@ -279,6 +281,10 @@ function picker(
           input.type = "radio";
           input.name = name;
           input.value = option.value;
+          if (initialValue && option.value === initialValue) {
+            input.checked = true;
+            matchedInitial = option.value;
+          }
           input.addEventListener("change", () => onChange(option.value));
           label.append(
             input,
@@ -291,7 +297,7 @@ function picker(
     );
     if (!list.children.length)
       list.append(element("li", { className: "muted", text: "No matches." }));
-    onChange(null);
+    onChange(matchedInitial);
   };
   search.addEventListener("input", draw);
   container.append(search, list);
@@ -3010,7 +3016,9 @@ function targetsFor(value: string | null): ClipTargets {
       ? { targetProjectId: shortcode }
       : kind === "purchase"
         ? { targetPurchaseId: shortcode }
-        : {};
+        : kind === "wishlist"
+          ? { wishlistPartyId: shortcode }
+          : {};
 }
 
 async function renderAccess(state: ExtensionState) {
@@ -4244,7 +4252,96 @@ function renderProductMemory(
     }
     addFact(facts, "Projects", list);
   }
+  const wishlistParties = info.context?.wishlistParties ?? [];
+  const savedWishlistIds = new Set(product.wishlistPartyIds ?? []);
+  if (savedWishlistIds.size > 0 && wishlistParties.length > 0) {
+    const names = wishlistParties
+      .filter((party) => savedWishlistIds.has(party.shortcode as never))
+      .map((party) => party.name);
+    if (names.length > 0) {
+      addFact(facts, "Wishlist", names.join(", "));
+    }
+  }
   memory.append(facts);
+
+  if (wishlistParties.length > 0) {
+    const wishlistRow = element("div", { className: "meal-plan-row" });
+    const partySelect = element("select");
+    partySelect.id = "memory-wishlist-party";
+    partySelect.ariaLabel = "Wishlist";
+    const defaultParty =
+      info.context?.currentPartyId ?? wishlistParties[0]?.shortcode ?? "";
+    for (const party of wishlistParties) {
+      const saved = savedWishlistIds.has(party.shortcode as never);
+      const opt = element("option", {
+        text: saved ? `${party.name} ✓` : party.name,
+      });
+      opt.value = party.shortcode;
+      if (party.shortcode === defaultParty) opt.selected = true;
+      partySelect.append(opt);
+    }
+    const wishlistBtn = element("button", {
+      className: "secondary",
+      text: "Save to wishlist",
+    });
+    wishlistBtn.type = "button";
+    wishlistBtn.id = "memory-wishlist-save";
+    wishlistBtn.disabled = quickActionPendingUrl === info.url;
+    wishlistBtn.addEventListener("click", () => {
+      if (quickActionPendingUrl === info.url || !partySelect.value) return;
+      const reqSeq = ++actionOutcomeSeq;
+      const reqConnKey = info.connKey;
+      const selectedParty = partySelect.value;
+      quickActionPendingUrl = info.url;
+      memoryOutcome = {
+        url: info.url,
+        connKey: reqConnKey,
+        text: "Saving to wishlist…",
+        problem: false,
+        shortcode: null,
+      };
+      void render();
+      void sendToWorker<
+        | { ok: true; result: QuickActionResponse }
+        | { ok: false; message: string }
+      >({
+        type: "quick-action",
+        action: {
+          action: "save_product_to_wishlist",
+          productShortcode: product.shortcode,
+          ledgerPartyId: selectedParty,
+        },
+        ...(info.grantId ? { expectedGrantId: info.grantId } : {}),
+      })
+        .then(async (res) => {
+          if (reqSeq !== actionOutcomeSeq) return;
+          if (res?.ok) {
+            await loadContext(info);
+          }
+          memoryOutcome = res?.ok
+            ? {
+                url: info.url,
+                connKey: reqConnKey,
+                text: res.result.summary,
+                problem: false,
+                shortcode: null,
+              }
+            : {
+                url: info.url,
+                connKey: reqConnKey,
+                text: res?.message ?? "Could not save to wishlist.",
+                problem: true,
+                shortcode: null,
+              };
+        })
+        .finally(() => {
+          if (quickActionPendingUrl === info.url) quickActionPendingUrl = null;
+          void render();
+        });
+    });
+    wishlistRow.append(partySelect, wishlistBtn);
+    memory.append(wishlistRow);
+  }
 
   const actions = element("div", { className: "actions memory-actions" });
   const investigateKey = `investigate:product:${product.shortcode}`;
@@ -4801,7 +4898,17 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
   }
   clipper.hidden = false;
   const vendorAcct = info.context?.vendorAccount ?? null;
-  const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}`;
+  const wishlistParties = (info.context?.wishlistParties ?? []).map(
+    (party) => ({
+      value: "wishlist:" + party.shortcode,
+      label: party.name,
+      group: party.shortcode,
+    }),
+  );
+  const defaultWishlistValue = info.context?.currentPartyId
+    ? "wishlist:" + info.context.currentPartyId
+    : (wishlistParties[0]?.value ?? null);
+  const key = `${info.connKey ?? ""}|${info.grantId ?? ""}|${info.tab.id ?? ""}|${info.url}|${detected.kind}|${vendorAcct?.shortcode ?? ""}|${info.context?.recentProjects?.length ?? 0}|${wishlistParties.length}`;
   if (clipPage === info && clipKey === key) return;
   clipPage = info;
   clipKey = key;
@@ -4815,10 +4922,22 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     label: project.name,
     group: project.shortcode,
   }));
-  modeField.hidden = detected.kind !== "product" || projects.length === 0;
+  byId("clip-mode-wishlist-label").hidden = wishlistParties.length === 0;
+  byId("clip-mode-project-label").hidden = projects.length === 0;
+  modeField.hidden =
+    detected.kind !== "product" ||
+    (projects.length === 0 && wishlistParties.length === 0);
   byId("clip-note-row").hidden = detected.kind !== "product";
 
   const save = byId<HTMLButtonElement>("clip-save");
+  const defaultSaveLabel =
+    detected.kind === "recipe"
+      ? "Save recipe"
+      : detected.kind === "order"
+        ? "Save order"
+        : detected.kind === "product"
+          ? "Save product"
+          : "Save to Cubby";
   const investigateBtn = byId<HTMLButtonElement>("clip-investigate");
   const clipPi = byId("clip-pi");
   clipPi.hidden = !vendorAcct;
@@ -4831,8 +4950,30 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       document.querySelector<HTMLInputElement>(
         'input[name="clip-mode"]:checked',
       )?.value ?? "product";
-    if (detected.kind === "product" && mode === "project" && projects.length) {
+    if (
+      detected.kind === "product" &&
+      mode === "wishlist" &&
+      wishlistParties.length
+    ) {
       pickerBox.hidden = false;
+      save.textContent = "Save to wishlist";
+      picker(
+        pickerBox,
+        "clip-target",
+        wishlistParties,
+        (value) => {
+          chosen = value;
+          save.disabled = !value;
+        },
+        defaultWishlistValue,
+      );
+    } else if (
+      detected.kind === "product" &&
+      mode === "project" &&
+      projects.length
+    ) {
+      pickerBox.hidden = false;
+      save.textContent = defaultSaveLabel;
       picker(pickerBox, "clip-target", projects, (value) => {
         chosen = value;
         save.disabled = !value;
@@ -4841,6 +4982,7 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
       pickerBox.hidden = true;
       chosen = null;
       save.disabled = false;
+      save.textContent = defaultSaveLabel;
     }
   };
   for (const radio of document.querySelectorAll<HTMLInputElement>(
@@ -4858,14 +5000,6 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
           ? "product"
           : "auto";
   save.hidden = detected.kind === "order_list";
-  save.textContent =
-    detected.kind === "recipe"
-      ? "Save recipe"
-      : detected.kind === "order"
-        ? "Save order"
-        : detected.kind === "product"
-          ? "Save product"
-          : "Save to Cubby";
 
   if (vendorAcct) {
     investigateBtn.hidden = false;
@@ -4894,11 +5028,16 @@ function renderClipper(state: ExtensionState, info: PageInfo) {
     const reqSeq = ++clipSaveSeq;
     const reqClipKey = key;
     save.disabled = true;
+    const noteValue =
+      detected.kind === "product"
+        ? byId<HTMLInputElement>("clip-note").value.trim()
+        : "";
+    const parsedTargets = targetsFor(chosen);
     const targets: ClipTargets = {
-      ...targetsFor(chosen),
-      ...(detected.kind === "product" &&
-      byId<HTMLInputElement>("clip-note").value
-        ? { note: byId<HTMLInputElement>("clip-note").value }
+      ...parsedTargets,
+      ...(noteValue ? { note: noteValue } : {}),
+      ...(parsedTargets.wishlistPartyId && noteValue
+        ? { wishlistNote: noteValue }
         : {}),
     };
     clipResult.hidden = false;

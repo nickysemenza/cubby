@@ -1263,6 +1263,23 @@ async function seedConnectedHousehold(
   });
 
   await seedHouseholdPhotos(db, context, userId, storage, clothing, readImage);
+
+  await create("wishlistItem", {
+    productId: clothing[0]!.id,
+    ledgerPartyId: memberCode,
+    note: "Medium, olive colorway for fall.",
+  });
+  await create("wishlistItem", {
+    productId: clothing[1]!.id,
+    ledgerPartyId: otherMemberCode,
+    note: "Birthday idea — check waterproof lining.",
+  });
+  await create("wishlistItem", {
+    productId: clothing[2]!.id,
+    ledgerPartyId: memberCode,
+    note: "Picked up during the weekend sale.",
+    boughtAt: householdDateTime(day(-5), 14 * 60),
+  });
 }
 
 async function seedHouseholdPhotos(

@@ -187,6 +187,7 @@ import {
   productConversionCoverage,
   productUnitMappings,
   task,
+  wishlistItem,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { externalIdsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
@@ -2724,6 +2725,10 @@ const PRODUCT_RETAINING_DEPENDENTS = {
     shipmentItem,
     shipmentItem.productId,
     false,
+  ),
+  "WishlistItem.productId": liveColumnDependents(
+    wishlistItem,
+    wishlistItem.productId,
   ),
 } satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;
 

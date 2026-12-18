@@ -41,6 +41,7 @@ export type IconSpec = GlyphPair & {
 export const ICONS = {
   // ── Entities (key = entity key in camelCase) ───────────────────────────
   cookbook: { phosphor: "BookOpen", sfSymbol: "book.closed", emoji: "📖" },
+  wishlistItem: { phosphor: "Heart", sfSymbol: "heart", emoji: "❤️" },
   device: { phosphor: "DeviceMobile", sfSymbol: "iphone", emoji: "📱" },
   deviceInstall: { phosphor: "AppWindow", sfSymbol: "app.badge", emoji: "📲" },
   email: { phosphor: "Envelope", sfSymbol: "envelope", emoji: "✉️" },
@@ -643,7 +644,11 @@ export const ICONS = {
     phosphor: "Speedometer",
     sfSymbol: "flame.gauge.open",
   },
-  heartRate: { phosphor: "Heart", sfSymbol: "heart" },
+  heartRate: {
+    phosphor: "Heart",
+    sfSymbol: "heart",
+    sameGlyphAs: "wishlistItem",
+  },
   heartRateVariability: {
     phosphor: "WaveSine",
     sfSymbol: "waveform.path.ecg.rectangle",

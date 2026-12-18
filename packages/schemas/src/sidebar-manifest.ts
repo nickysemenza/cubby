@@ -196,6 +196,11 @@ export const SIDEBAR_SECTIONS = [
         entity: "purchase",
       },
       {
+        label: "Wishlist",
+        route: "/wishlist",
+        entity: "wishlistItem",
+      },
+      {
         label: "Shop orders",
         route: "/shop-orders",
         entity: "shopOrder",

@@ -75,6 +75,10 @@ export type ClipTargets = {
   targetProjectId?: string;
   targetPurchaseId?: string;
   targetRecipeId?: string;
+  /** Party shortcode when saving a product page straight to a wishlist. */
+  wishlistPartyId?: string;
+  /** Optional wishlist note recorded alongside `wishlistPartyId`. */
+  wishlistNote?: string;
   /** Explicit create-only intent ("Save as new" on a fuzzy match). */
   forceCreate?: boolean;
   /** The member's variant or note, sent ahead of the page text. */
@@ -234,6 +238,10 @@ function targetFields(targets: ClipTargets) {
     ...(targets.targetRecipeId
       ? { targetRecipeId: targets.targetRecipeId }
       : {}),
+    ...(targets.wishlistPartyId
+      ? { wishlistPartyId: targets.wishlistPartyId }
+      : {}),
+    ...(targets.wishlistNote ? { wishlistNote: targets.wishlistNote } : {}),
     ...(targets.forceCreate ? { forceCreate: true } : {}),
   };
 }
