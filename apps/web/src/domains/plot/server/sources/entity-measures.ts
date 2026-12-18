@@ -155,7 +155,8 @@ async function prepareEntityCount(
         db,
         {
           filters: request,
-          readIntent: coverageWindow ? "page" : "count",
+          // A count skips canonical record titles and derived grouping inputs.
+          readIntent: "page",
           includeMetrics: false,
         },
         coverageWindow,

@@ -20,6 +20,19 @@ describe("batched plot reads", () => {
     granularity: "month",
   } as const;
 
+  it("prepares canonical plant titles even on an empty grouped plot", async () => {
+    const result = await executePlotQuery(
+      { db: ctx.db, actorContext: ctx.actor } as AuthenticatedOperationContext,
+      {
+        ...dates,
+        series: [{ metric: "planting.count", groupBy: "plantId" }],
+        compare: "none",
+      },
+      { loadCoachingOverview: vi.fn() },
+    );
+    expect(result.series.find((s) => s.role === "rollup")?.count).toBe(0);
+  });
+
   it("reads measured steps and shows Run history through grouped counts and purpose sparks", async () => {
     const run = await insertFieldsFixture(ctx.db, "run", {
       purpose: "derived_refresh",
