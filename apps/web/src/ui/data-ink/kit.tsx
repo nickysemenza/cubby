@@ -228,7 +228,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
               value: val,
               itemStyle: {
                 ...patternedItemStyle(colorFor(row), pattern?.(row), tokens),
-                borderRadius: val < 0 ? [2, 0, 0, 2] : [0, 2, 2, 0],
+                borderRadius: val < 0 ? [4, 0, 0, 4] : [0, 4, 4, 0],
               },
             };
           }),
@@ -519,9 +519,9 @@ export function CategoryDonut({
       series: [
         {
           type: "pie",
-          radius: ["64%", "92%"],
+          radius: ["64%", "90%"],
           center: ["50%", "50%"],
-          padAngle: 1.5,
+          padAngle: 3.5,
           stillShowZeroSum: false,
           emphasis: { scale: false },
           label: { show: false },
@@ -534,7 +534,7 @@ export function CategoryDonut({
               value: d.value,
               itemStyle: {
                 ...style,
-                borderRadius: 2,
+                borderRadius: 6,
                 opacity: dimmed ? 0.28 : 1,
               },
             };
@@ -591,7 +591,7 @@ export function CategoryDonut({
                 type="button"
                 aria-pressed={selected?.id === d.id}
                 onClick={() => onSelect(d.id)}
-                className="flex min-h-7 w-full items-center gap-2 rounded-control px-1.5 text-sm transition-colors hover:bg-well focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-well max-sm:min-h-11"
+                className="flex min-h-7 w-full items-center gap-2 rounded-control px-2 text-sm transition-colors hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-pressed:bg-fill-2 max-sm:min-h-11"
               >
                 {contents}
               </button>
@@ -633,7 +633,7 @@ export function CategoryDonut({
             }
           />
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="font-mono text-lg text-foreground-strong tabular-nums">
+            <span className="font-display text-xl font-[650] tracking-[-0.03em] text-foreground-strong tabular-nums">
               {formatValue(shownCenterValue)}
             </span>
             <span className="max-w-[70%] truncate text-2xs text-muted-foreground">

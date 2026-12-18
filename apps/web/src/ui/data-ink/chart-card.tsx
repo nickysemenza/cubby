@@ -62,6 +62,46 @@ export function ChartSwatch({
   );
 }
 
+export interface ChartInlineLegendItem {
+  key: string;
+  label: ReactNode;
+  value?: ReactNode;
+  color: string;
+  pattern?: SunroomPattern;
+}
+
+/** Compact inline swatch + muted label + bold tabular value legend strip. */
+export function ChartInlineLegend({
+  items,
+  className,
+}: {
+  items: readonly ChartInlineLegendItem[];
+  className?: string;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <ul
+      data-slot="chart-inline-legend"
+      className={cn(
+        "flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 text-xs",
+        className,
+      )}
+    >
+      {items.map((item) => (
+        <li key={item.key} className="inline-flex items-center gap-1.5">
+          <ChartSwatch color={item.color} pattern={item.pattern} />
+          <span className="text-muted-foreground">{item.label}</span>
+          {item.value != null ? (
+            <span className="font-mono font-semibold text-foreground-strong tabular-nums">
+              {item.value}
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** A horizontal line swatch (solid or dashed) matching an ECharts line series. */
 export function LineSwatch({
   color,
@@ -263,6 +303,8 @@ export function ChartRows({
  * accessible, copyable twin, not a summary.
  */
 export function ChartCard({
+  eyebrow,
+  hero,
   title,
   meta,
   controls,
@@ -279,6 +321,10 @@ export function ChartCard({
   children,
   className,
 }: {
+  /** Quiet timeframe or descriptor line stacked directly above `hero`. */
+  eyebrow?: ReactNode;
+  /** Prominent tabular KPI figure paired with `eyebrow` (e.g. `"$3,842"`). */
+  hero?: ReactNode;
   title?: ReactNode;
   meta?: ReactNode;
   /** Segmented pickers, filters, or overflow menu beside the Rows flip. */
@@ -320,13 +366,23 @@ export function ChartCard({
       flush
       data-slot="chart-card"
       data-view={view}
-      className={cn("flex min-w-0 flex-col gap-2 p-3", className)}
+      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 sm:flex-nowrap">
-        {title != null || meta != null ? (
+        {eyebrow != null || hero != null || title != null || meta != null ? (
           <div className="min-w-[200px] flex-1">
+            {eyebrow != null ? (
+              <div className="text-xs font-medium text-muted-foreground">
+                {eyebrow}
+              </div>
+            ) : null}
+            {hero != null ? (
+              <div className="mt-0.5 font-display text-xl font-[650] tracking-[-0.03em] text-foreground-strong tabular-nums">
+                {hero}
+              </div>
+            ) : null}
             {title != null ? (
-              <h3 className="text-sm font-semibold tracking-[-0.01em] text-foreground-strong">
+              <h3 className="text-sm font-semibold tracking-[-0.015em] text-foreground-strong">
                 {title}
               </h3>
             ) : null}
@@ -348,7 +404,7 @@ export function ChartCard({
                 variant="outline"
                 aria-controls={panelId}
                 onClick={() => setView(view === "chart" ? "rows" : "chart")}
-                className="px-2 font-sans"
+                className="rounded-full px-2.5 font-sans"
                 title={
                   view === "chart"
                     ? "Show the exact rows behind this chart"

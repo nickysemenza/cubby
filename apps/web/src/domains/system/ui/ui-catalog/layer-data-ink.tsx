@@ -12,6 +12,7 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatPlainDate } from "~/lib/date-format";
+import { formatCurrency } from "~/lib/number-format";
 import {
   buildWeightPresentation,
   computeDualCost,
@@ -22,8 +23,8 @@ import { AiCost } from "~/ui/data-ink/ai-cost";
 import { Calendar } from "~/ui/data-ink/calendar";
 import {
   ChartCard,
+  ChartInlineLegend,
   type ChartRowsDatum,
-  ChartSwatch,
 } from "~/ui/data-ink/chart-card";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { CrossTabTable } from "~/ui/data-ink/cross-tab-table";
@@ -125,6 +126,7 @@ import {
 import { TreeOutline } from "~/ui/data-ink/tree-outline";
 import { TreeStatusRow } from "~/ui/data-ink/tree-status-row";
 import { Visualization } from "~/ui/data-ink/visualization";
+import { WaffleChart } from "~/ui/data-ink/waffle-chart";
 import { WaterfallChart } from "~/ui/data-ink/waterfall-chart";
 import { registerAttributeIcons } from "~/ui/domain/attribute-icon";
 import { EditIcon } from "~/ui/icons/edit.gen";
@@ -803,38 +805,77 @@ function ChartCardSpecimen() {
     series: series.map((each) => ({
       name: each.label,
       type: "bar",
+      stack: "spend",
+      stackStrategy: "samesign",
+      barMaxWidth: 26,
       itemStyle: {
         color: tokens.resolveColor(each.color),
         borderColor: tokens.card,
-        borderWidth: 1,
-        borderRadius: 2,
+        borderWidth: 1.5,
+        borderRadius: 4,
       },
       data: months.map((m) => Number(m[each.key] ?? 0)),
     })),
   };
+  const totalSpend = rows.reduce((acc, row) => acc + (row.value ?? 0), 0);
   return (
     <ChartCard
-      title="Spend by category"
-      meta={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
+      eyebrow={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
+      hero={formatCurrency(totalSpend)}
       rows={rows}
       rowsLabel="Spend by category"
       legend={
-        <ul className="flex flex-wrap gap-x-4 gap-y-1">
-          {series.map((each) => (
-            <li
-              key={each.key}
-              className="inline-flex items-center gap-1.5 text-xs"
-            >
-              <ChartSwatch color={each.color} /> {each.label}
-            </li>
-          ))}
-        </ul>
+        <ChartInlineLegend
+          items={series.map((each) => ({
+            key: each.key,
+            label: each.label,
+            value: formatCurrency(sum(each.key)),
+            color: each.color,
+          }))}
+        />
       }
     >
-      <div className="h-56">
+      <div className="h-52">
         <EChart option={option} ariaLabel="Spend by category" />
       </div>
     </ChartCard>
+  );
+}
+
+function WaffleChartSpecimen() {
+  return (
+    <WaffleChart
+      title="Pantry"
+      subtitle="22 staples low"
+      summary="76 / 100"
+      total={100}
+      segments={[
+        {
+          key: "expiring",
+          label: "Expiring soon",
+          value: 4,
+          color: "var(--chart-3)",
+        },
+        {
+          key: "low",
+          label: "Running low",
+          value: 14,
+          color: "var(--chart-2)",
+        },
+        {
+          key: "cart",
+          label: "In cart",
+          value: 16,
+          color: "var(--chart-6)",
+        },
+        {
+          key: "stocked",
+          label: "Stocked",
+          value: 42,
+          color: "var(--chart-1)",
+        },
+      ]}
+    />
   );
 }
 
@@ -1640,6 +1681,7 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   "debug-dialog": DebugDialogSpecimen,
   "chart-card": ChartCardSpecimen,
   "chart-kit": ChartKitSpecimen,
+  "waffle-chart": WaffleChartSpecimen,
   echarts: EChartSpecimen,
   "chart-comparisons": ComparisonSpecimen,
   "activity-calendar-card": ActivityCalendarSpecimen,
