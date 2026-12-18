@@ -1,3 +1,4 @@
+import { vendorShortcode } from "@cubby/schemas/identifiers";
 import type { PlotShipmentRowsInput } from "@cubby/schemas/plot";
 import { z } from "zod";
 
@@ -56,7 +57,7 @@ const optionalCarrier = z
     (v) =>
       v === "__unknown_carrier__" ||
       v === "__other__" ||
-      /^VND-[A-Za-z0-9]+$/.test(v),
+      vendorShortcode.safeParse(v).success,
   )
   .optional()
   .catch(undefined);

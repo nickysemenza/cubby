@@ -1064,7 +1064,7 @@ function ExpenseRowsEvidence({
           />
         ) : (
           <>
-            {plan.listUnavailableReason ? (
+            {plan.listUnavailableReason && !data?.explanation ? (
               <p className="text-xs text-muted-foreground">
                 {plan.listUnavailableReason}
               </p>
@@ -1342,7 +1342,7 @@ function ShipmentRowsEvidence({
             </p>
           ) : !data ? (
             <Skeleton className="h-[180px]" />
-          ) : rowList.length === 0 ? (
+          ) : rows.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               No shipments match the active timing filter in this window.
             </p>
@@ -1400,7 +1400,7 @@ function ShipmentRowsEvidence({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {rowList.map((row, idx) => {
+                    {rows.map((row, idx) => {
                       const isSelected = activeRowIndex === idx;
                       return (
                         <TableRow

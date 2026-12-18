@@ -212,14 +212,14 @@ describe("PlotEvidenceInspector", () => {
     );
 
     expect(screen.getByText("Expense date")).toBeInTheDocument();
-    expect(screen.getByText("$75.00")).toBeInTheDocument();
-    expect(screen.getByText("$120.00")).toBeInTheDocument();
+    expect(screen.getAllByText("$75")).toHaveLength(2);
+    expect(screen.getByText("$120")).toBeInTheDocument();
     expect(screen.getByText(/Full receipts \(2 parents\)/)).toBeInTheDocument();
     expect(
       screen.getByText(/differ from full receipt totals on split expenses/),
     ).toBeInTheDocument();
-    expect(screen.getByText("$45.00")).toBeInTheDocument();
-    expect(screen.getByText("$90.00")).toBeInTheDocument();
+    expect(screen.getByText("$45")).toBeInTheDocument();
+    expect(screen.getByText("$90")).toBeInTheDocument();
 
     // Server sort click switches to allocatedCents.
     fireEvent.click(screen.getByRole("button", { name: "Allocated" }));

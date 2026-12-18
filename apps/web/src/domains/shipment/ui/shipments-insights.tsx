@@ -161,7 +161,7 @@ function HighlightFilterBar({
       className="border-hairline-strong bg-fill-1/60 px-4 py-2.5"
     >
       <Row align="center" justify="between" gap="sm" className="flex-wrap">
-        <Stack gap="none" className="min-w-0 flex-1 text-xs">
+        <Stack gap="tight" className="min-w-0 flex-1 text-xs">
           <Row gap="xs" align="center" className="flex-wrap">
             <span className="font-medium text-foreground-strong">
               Highlighted:
@@ -192,7 +192,7 @@ function HighlightFilterBar({
           ) : null}
         </Stack>
         <Row gap="xs" align="center">
-          <Button type="button" size="xs" variant="primary" onClick={onApply}>
+          <Button type="button" size="xs" variant="default" onClick={onApply}>
             Filter report
           </Button>
           <Button type="button" size="xs" variant="ghost" onClick={onClear}>
@@ -1053,7 +1053,7 @@ export function ShipmentsInsights({
         volumeData: volumeQuery.data,
         timingByCarrier: timingSummary.byCarrier,
         resolveColor: (s) => resolvePlotSeriesStyle(s, tokens).color,
-        fallbackColor: tokens.accent,
+        fallbackColor: tokens.palette[0] ?? tokens.foreground,
       }),
     [volumeQuery.data, timingSummary.byCarrier, tokens],
   );

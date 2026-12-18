@@ -437,7 +437,7 @@ export function classifyEntertainmentExpenseBucket(input: {
     return "travel";
   }
   if (
-    /\b(ticket|tickets|pass|wristband|vip|ga|admission|box office|concert|festival|show)\b/.test(
+    /\b(ticket|tickets|pass|wristband|vip|ga|admission|box office)\b/.test(
       haystack,
     )
   ) {
@@ -609,6 +609,21 @@ export function computePlotOutings(
     );
   }
 
+  // Sets are children of outings. Link report rows by scheduled position
+  // within this response without exposing the database key.
+  const setKeys = new Map<OutingSetId, string>();
+  for (const [id, sets] of setsByOuting) {
+    const parent = outingById.get(id);
+    if (parent)
+      sets.forEach((set, index) =>
+        setKeys.set(set.id, `${parent.shortcode}/${index + 1}`),
+      );
+  }
+  const setKey = (id: OutingSetId) => {
+    const key = setKeys.get(id);
+    if (!key) throw new Error("Cannot link a set without its outing");
+    return key;
+  };
   // Ordered billed artists per set
   const billedArtistIdsBySet = new Map<OutingSetId, ArtistId[]>();
   const sortedSetArtists = [...dataset.setArtists].sort(
@@ -874,6 +889,7 @@ export function computePlotOutings(
       return {
         ...baseOutput,
         festivalRecap: computeFestivalRecap({
+          setKey,
           dataset,
           input,
           memberScopeLabel,
@@ -897,6 +913,7 @@ export function computePlotOutings(
       return {
         ...baseOutput,
         artistHistory: computeArtistHistory({
+          setKey,
           dataset,
           input,
           selectedPartyId,
@@ -928,6 +945,7 @@ export function computePlotOutings(
       return {
         ...baseOutput,
         ourTaste: computeOurTaste({
+          setKey,
           dataset,
           input,
           currentMember,
@@ -1276,6 +1294,7 @@ function computeYearInMusic(args: {
 // ─── Report 2: Festival recap ────────────────────────────────────────────────
 
 function computeFestivalRecap(args: {
+  setKey: (id: OutingSetId) => string;
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   memberScopeLabel: string;
@@ -1384,7 +1403,7 @@ function computeFestivalRecap(args: {
             discoveries.push({
               artist: ref,
               firstSeenDate: firstDate,
-              setId: s.id,
+              setKey: args.setKey(s.id),
               stageLabel,
             });
           }
@@ -1432,7 +1451,7 @@ function computeFestivalRecap(args: {
       .filter((r): r is number => r !== null);
 
     return {
-      setId: s.id,
+      setKey: args.setKey(s.id),
       date: s.date,
       sortOrder: s.sortOrder,
       stage: s.stage,
@@ -1464,7 +1483,7 @@ function computeFestivalRecap(args: {
       individualCount: number;
       unrecordedCount: number;
       ratings: number[];
-      setIds: string[];
+      setKeys: string[];
     }
   >();
 
@@ -1478,14 +1497,14 @@ function computeFestivalRecap(args: {
       individualCount: 0,
       unrecordedCount: 0,
       ratings: [],
-      setIds: [],
+      setKeys: [],
     };
     cell.setCount += 1;
     if (row.attendanceScope === "shared") cell.sharedCount += 1;
     else if (row.attendanceScope === "individual") cell.individualCount += 1;
     else cell.unrecordedCount += 1;
     if (row.averageRating !== null) cell.ratings.push(row.averageRating);
-    cell.setIds.push(row.setId);
+    cell.setKeys.push(row.setKey);
     cellMap.set(key, cell);
   }
 
@@ -1497,7 +1516,7 @@ function computeFestivalRecap(args: {
     individualCount: c.individualCount,
     unrecordedCount: c.unrecordedCount,
     averageRating: meanOf(c.ratings),
-    setIds: c.setIds,
+    setKeys: c.setKeys,
   }));
 
   const favorites = [...setRows]
@@ -1554,6 +1573,7 @@ function computeFestivalRecap(args: {
 // ─── Report 3: Artist history ────────────────────────────────────────────────
 
 function computeArtistHistory(args: {
+  setKey: (id: OutingSetId) => string;
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   selectedPartyId: LedgerPartyId | null;
@@ -1709,7 +1729,7 @@ function computeArtistHistory(args: {
       .filter((r): r is number => r !== null);
 
     appearances.push({
-      setId: s.id,
+      setKey: args.setKey(s.id),
       date: s.date,
       outing: args.outingRef(outing),
       effectivePlace,
@@ -1726,7 +1746,7 @@ function computeArtistHistory(args: {
   }
 
   appearances.sort(
-    (a, b) => b.date.localeCompare(a.date) || a.setId.localeCompare(b.setId),
+    (a, b) => b.date.localeCompare(a.date) || a.setKey.localeCompare(b.setKey),
   );
 
   const directSets = appearances.filter(
@@ -1786,6 +1806,7 @@ function computeArtistHistory(args: {
 // ─── Report 4: Our taste (paired set ratings) ────────────────────────────────
 
 function computeOurTaste(args: {
+  setKey: (id: OutingSetId) => string;
   dataset: OutingsAnalyticsDataset;
   input: PlotOutingsInput;
   currentMember: RawMember | null;
@@ -1903,7 +1924,7 @@ function computeOurTaste(args: {
     const billedIds = args.billedArtistIdsBySet.get(s.id) ?? [];
 
     rows.push({
-      setId: s.id,
+      setKey: args.setKey(s.id),
       label: args.setLabel(s),
       date: s.date,
       setType: s.setType,

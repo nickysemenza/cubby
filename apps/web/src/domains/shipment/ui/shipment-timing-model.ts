@@ -1,3 +1,7 @@
+import {
+  vendorShortcode,
+  type VendorShortcode,
+} from "@cubby/schemas/identifiers";
 import type {
   PlotMetricId,
   PlotQueryOutput,
@@ -27,13 +31,8 @@ export const OTHER_CARRIER_KEY = "__other__";
 /** True when a carrier key is a concrete vendor shortcode usable in `plot.query` filters. */
 export function isNamedCarrierKey(
   key: string | null | undefined,
-): key is string {
-  return Boolean(
-    key &&
-    key !== UNKNOWN_CARRIER_KEY &&
-    key !== OTHER_CARRIER_KEY &&
-    /^VND-[A-Za-z0-9]+$/.test(key),
-  );
+): key is VendorShortcode {
+  return vendorShortcode.safeParse(key).success;
 }
 
 export interface ShipmentTimingViewSpec {

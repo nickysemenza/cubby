@@ -36,6 +36,7 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { isNamedCarrierKey } from "./shipment-timing-model";
 import {
   describeCarrierTiming,
   entityInitials,
@@ -288,7 +289,7 @@ export function CarrierBreakdownTable({
                       logoUrl={logoUrl}
                       kind={markKind}
                     />
-                    {row.role === "named" && row.key.startsWith("VND-") ? (
+                    {row.role === "named" && isNamedCarrierKey(row.key) ? (
                       <span className="min-w-0 truncate font-medium text-foreground-strong">
                         <EntityRefLink
                           entity="vendor"

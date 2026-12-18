@@ -1,4 +1,5 @@
 import type { PlotQueryOutput, PlotSeriesOut } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -97,7 +98,7 @@ describe("shipment-timing-model", () => {
         makeSeries({
           id: "carrier-p50:VND-A",
           metric: spec.p50Metric,
-          breakdownKey: "VND-A",
+          breakdownKey: testShortcode("vendor", "VND-A"),
           breakdownLabel: "Carrier A",
           label: "Carrier A",
           total: 4,
@@ -108,7 +109,7 @@ describe("shipment-timing-model", () => {
           id: "carrier-p90:VND-A",
           metric: spec.p90Metric,
           aggregation: "p90",
-          breakdownKey: "VND-A",
+          breakdownKey: testShortcode("vendor", "VND-A"),
           breakdownLabel: "Carrier A",
           label: "Carrier A",
           total: 8,
@@ -126,7 +127,9 @@ describe("shipment-timing-model", () => {
     expect(summary.overall.exclusions).toEqual([
       { reason: "missing_purchase_link", count: 2 },
     ]);
-    expect(summary.byCarrier.get("VND-A")).toMatchObject({
+    expect(
+      summary.byCarrier.get(testShortcode("vendor", "VND-A")),
+    ).toMatchObject({
       p50: 4,
       p90: 8,
       sampleCount: 6,
@@ -166,7 +169,7 @@ describe("shipment-timing-model", () => {
           metric: "shipment.count",
           unit: "count",
           additive: true,
-          breakdownKey: "VND-A",
+          breakdownKey: testShortcode("vendor", "VND-A"),
           breakdownLabel: "Carrier A",
           label: "Carrier A",
           total: 10,
@@ -214,9 +217,9 @@ describe("shipment-timing-model", () => {
 
     const timingByCarrier = new Map([
       [
-        "VND-A",
+        testShortcode("vendor", "VND-A"),
         {
-          key: "VND-A",
+          key: testShortcode("vendor", "VND-A"),
           label: "Carrier A",
           role: "named" as const,
           p50: 3,
@@ -354,9 +357,9 @@ describe("shipment-timing-model", () => {
   it("resolves exact Other complement carriers and builds plot.shipmentRows inputs", () => {
     const timingByCarrier = new Map([
       [
-        "VND-AAA",
+        testShortcode("vendor", "VND-AAA"),
         {
-          key: "VND-AAA",
+          key: testShortcode("vendor", "VND-AAA"),
           label: "Carrier A",
           role: "named" as const,
           p50: 3,
@@ -398,12 +401,12 @@ describe("shipment-timing-model", () => {
     ]);
 
     const excluded = resolveOtherExcludeCarriers(timingByCarrier, [
-      { key: "VND-AAA", role: "named" },
-      { key: "VND-BBB", role: "named" },
+      { key: testShortcode("vendor", "VND-AAA"), role: "named" },
+      { key: testShortcode("vendor", "VND-BBB"), role: "named" },
       { key: OTHER_CARRIER_KEY, role: "other" },
     ]);
-    expect(excluded).toEqual(["VND-AAA"]);
-    expect(isNamedCarrierKey("VND-AAA")).toBe(true);
+    expect(excluded).toEqual([testShortcode("vendor", "VND-AAA")]);
+    expect(isNamedCarrierKey(testShortcode("vendor", "VND-AAA"))).toBe(true);
     expect(isNamedCarrierKey(OTHER_CARRIER_KEY)).toBe(false);
     expect(isNamedCarrierKey(UNKNOWN_CARRIER_KEY)).toBe(false);
 
@@ -425,7 +428,7 @@ describe("shipment-timing-model", () => {
       dateTo: "2026-04-30",
       basis: "order",
       carrier: OTHER_CARRIER_KEY,
-      excludeCarriers: ["VND-AAA"],
+      excludeCarriers: [testShortcode("vendor", "VND-AAA")],
       inclusion: "excluded",
       exclusionReason: "missing_purchase_link",
       sortBy: "elapsed",
@@ -463,7 +466,7 @@ describe("shipment-timing-model", () => {
     ]);
 
     const namedCarrierCompat = describeReportFilterCompatibility({
-      carrierKey: "VND-AAA",
+      carrierKey: testShortcode("vendor", "VND-AAA"),
       bucketDateBasis: null,
     });
     expect(namedCarrierCompat.incompatiblePanels).toEqual([]);
@@ -484,7 +487,7 @@ describe("shipment-timing-model", () => {
       to: "2026-04-30",
       view: "notice",
       breakdown: "percent",
-      carrier: "VND-ABC",
+      carrier: testShortcode("vendor", "VND-ABC"),
       deliveryFrom: "2026-03-01",
       deliveryTo: "2026-03-31",
       activityFrom: "2026-04-30",
@@ -493,7 +496,7 @@ describe("shipment-timing-model", () => {
       sortBy: "elapsed",
       sortDir: "asc",
       page: "2",
-      highlightedCarrier: "VND-IGNORED",
+      highlightedCarrier: testShortcode("vendor", "VND-IGNORED"),
     });
 
     expect(parsed).toEqual({
@@ -501,7 +504,7 @@ describe("shipment-timing-model", () => {
       to: "2026-04-30",
       view: "notice",
       breakdown: "percent",
-      carrier: "VND-ABC",
+      carrier: testShortcode("vendor", "VND-ABC"),
       deliveryFrom: "2026-03-01",
       deliveryTo: "2026-03-31",
       inclusion: "excluded",

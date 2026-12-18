@@ -551,6 +551,9 @@ describe("MCP catalog schemas", () => {
       "entity_graph_read.trace.id",
       // The dimension selects the expected kind, or a Run purpose vocabulary.
       "plot.sparklines.ids",
+      // Formula keys are local to the current request, checked against its series keys.
+      "plot.query.formulas[].id",
+      "plot.query.formulas[].expression.nodes[].requestId",
       "entity.create.data.externalIds[].id",
       "entity.create.data.sections[].id",
       "entity.create.data.sections[].ingredients[].id",

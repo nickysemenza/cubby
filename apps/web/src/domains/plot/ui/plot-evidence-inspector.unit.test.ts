@@ -1,13 +1,9 @@
 import type {
-  ProjectShortcode,
-  SpendingCategoryShortcode,
-  VendorShortcode,
-} from "@cubby/schemas/identifiers";
-import type {
   PlotBucket,
   PlotSeriesOut,
   PlotSeriesRequest,
 } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -25,12 +21,12 @@ import {
   type EvidenceFieldCandidate,
 } from "./plot-evidence-inspector-model";
 
-const CAT_A = "CAT-2222" as SpendingCategoryShortcode;
-const CAT_B = "CAT-2223" as SpendingCategoryShortcode;
-const CAT_PARENT = "CAT-2229" as SpendingCategoryShortcode;
-const VND_A = "VND-2222" as VendorShortcode;
-const VND_B = "VND-2223" as VendorShortcode;
-const PRJ_A = "PRJ-2222" as ProjectShortcode;
+const CAT_A = testShortcode("spendingCategory", "CAT-2222");
+const CAT_B = testShortcode("spendingCategory", "CAT-2223");
+const CAT_PARENT = testShortcode("spendingCategory", "CAT-2229");
+const VND_A = testShortcode("vendor", "VND-2222");
+const VND_B = testShortcode("vendor", "VND-2223");
+const PRJ_A = testShortcode("project", "PRJ-2222");
 
 function field(
   overrides: Partial<EvidenceFieldCandidate> & { key: string; label: string },
@@ -319,7 +315,7 @@ describe("plot-evidence-inspector-model", () => {
       [{ dimension: "spendingCategory", key: CAT_A }],
       "vendor",
     );
-    expect(excluded).toEqual([VND_A, "__unattributed_vendor__"]);
+    expect(excluded).toEqual(["__unattributed_vendor__", VND_A]);
 
     const plan = resolvePlotEvidencePlan({
       series: otherSeries,
@@ -337,7 +333,7 @@ describe("plot-evidence-inspector-model", () => {
       {
         dimension: "vendor",
         key: "__other__",
-        excludedKeys: [VND_A, "__unattributed_vendor__"],
+        excludedKeys: ["__unattributed_vendor__", VND_A],
       },
     ]);
 

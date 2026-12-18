@@ -408,7 +408,7 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
           <ul className="mt-2.5 divide-y divide-border">
             {visibleSets.map((setRow) => (
               <li
-                key={setRow.setId}
+                key={setRow.setKey}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
               >
                 <div className="min-w-0 space-y-1">
@@ -492,7 +492,7 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
               <ul className="mt-2 divide-y divide-border">
                 {report.favorites.map((fav) => (
                   <li
-                    key={fav.setId}
+                    key={fav.setKey}
                     className="flex items-center justify-between gap-2 py-1.5 text-xs"
                   >
                     <span className="truncate font-medium text-foreground">
@@ -519,7 +519,7 @@ export function FestivalRecapView({ report }: { report: FestivalRecapReport }) {
               <ul className="mt-2 space-y-1.5">
                 {report.discoveries.map((disc) => (
                   <li
-                    key={`${disc.artist.id}:${disc.setId}`}
+                    key={`${disc.artist.id}:${disc.setKey}`}
                     className="flex flex-wrap items-center justify-between gap-1.5 text-xs"
                   >
                     <EntityRefLink
@@ -601,7 +601,7 @@ export function ArtistHistoryView({ report }: { report: ArtistHistoryReport }) {
   const rows: ChartRowsDatum[] = useMemo(
     () =>
       appearances.map((a) => ({
-        key: a.setId,
+        key: a.setKey,
         label: `${formatCalendarDay(a.date, "dateShort")} · ${a.outing.name}`,
         value: a.averageDirectRating,
         formatValue: (v) => (v !== null ? `${v.toFixed(1)}/10` : "Unrated"),
@@ -708,7 +708,7 @@ export function ArtistHistoryView({ report }: { report: ArtistHistoryReport }) {
         <ul className="mt-2.5 divide-y divide-border">
           {appearances.map((app) => (
             <li
-              key={app.setId}
+              key={app.setKey}
               className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -800,7 +800,7 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
             : r.fittedStarsA !== null || r.fittedStarsB !== null,
         )
         .map((r) => ({
-          id: r.setId,
+          id: r.setKey,
           label: r.label,
           sublabel: `${formatCalendarDay(r.date, "dateShort")} · ${r.outing.name}`,
           valueA: scoreMode === "direct" ? r.directRatingA : r.fittedStarsA,
@@ -913,7 +913,7 @@ export function OurTasteView({ report }: { report: OurTasteReport }) {
           <ul className="mt-2.5 divide-y divide-border">
             {sortedRows.map((row) => (
               <li
-                key={row.setId}
+                key={row.setKey}
                 className="grid gap-2 py-2 text-xs sm:grid-cols-[minmax(0,1.5fr)_auto_auto_auto]"
               >
                 <div className="min-w-0 space-y-1">

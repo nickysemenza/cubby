@@ -36,7 +36,6 @@ function makeDay(
     expenditureKcal: null,
     expenditureStatus: "none",
     expenditureUncertaintyKcal: null,
-    energyBalanceKcal: null,
     confidence: "low",
     holdReason: null,
     benchmarks: null,

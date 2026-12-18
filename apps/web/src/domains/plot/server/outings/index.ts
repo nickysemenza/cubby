@@ -20,7 +20,18 @@ import type {
   PlotOutingsInput,
   PlotOutingsOutput,
 } from "@cubby/schemas/plot";
-import { and, asc, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import {
+  type SQL,
+  and,
+  asc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  or,
+} from "drizzle-orm";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
@@ -138,7 +149,7 @@ async function loadEntertainmentSpendingData(args: {
     .map((o) => o.placeId)
     .filter((id): id is PlaceId => id !== null);
 
-  const expenseScopeClauses = [];
+  const expenseScopeClauses: SQL[] = [];
   if (outingIds.length > 0) {
     expenseScopeClauses.push(inArray(expense.outingId, outingIds));
   }

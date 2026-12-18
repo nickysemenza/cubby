@@ -1,5 +1,7 @@
 import {
   PLOT_PRESETS,
+  PLOT_FORMULA_STARTER_BY_ID,
+  plotSeriesRequestSchema,
   type PlotBucket,
   type PlotCompareMode,
   type PlotDomain,
@@ -16,6 +18,8 @@ import {
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import {
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useEffect,
@@ -100,7 +104,20 @@ import {
 } from "./plot-format";
 import { PLOT_DOMAIN_ICONS, PLOT_METRIC_ICONS } from "./plot-icons";
 import { shareLayoutUnavailableReason } from "./plot-layout";
+import { reportIdSchema, reportTitles } from "./plot-report-state";
 import { useAnalyticsWindow } from "./use-analytics-window";
+const PlotReport = lazy(async () => ({
+  default: (await import("./plot-report")).PlotReport,
+}));
+const ExploreEventStrip = lazy(async () => ({
+  default: (await import("./explore-event-strip")).ExploreEventStrip,
+}));
+const FormulaWorkspace = lazy(async () => ({
+  default: (await import("./formula-workspace")).FormulaWorkspace,
+}));
+const PlotLedger = lazy(async () => ({
+  default: (await import("./plot-ledger")).PlotLedger,
+}));
 
 export type { ExploreWorkbenchSlots } from "./explore-slots";
 
@@ -113,7 +130,7 @@ const LAYOUT_OPTIONS: ReadonlyArray<{ id: PlotLayoutMode; label: string }> = [
   { id: "normalized", label: "Indexed" },
   { id: "breakdown", label: "Breakdown" },
   { id: "donut", label: "Donut" },
-  { id: "scatter", label: "Scatter" },
+  { id: "scatter", label: "Relationship" },
 ];
 
 const COMPARE_OPTIONS: ReadonlyArray<{ id: PlotCompareMode; label: string }> = [
@@ -152,6 +169,12 @@ export function ExploreWorkbench({
   renderCanvas?: (props: PlotCanvasProps) => ReactNode;
 }) {
   const evidence = usePlotEvidence();
+  const [inspectedPair, setInspectedPair] = useState<
+    import("./plot-relationship").PlotRelationshipPairInspection | null
+  >(null);
+  useEffect(() => {
+    setInspectedPair(null);
+  }, [search]);
 
   const catalogQuery = useQuery(plot.catalog.queryOptions(undefined));
   const metrics = useMemo(
@@ -170,18 +193,22 @@ export function ExploreWorkbench({
 
   // Parse versioned or legacy v1 search params with automatic repair.
   const deskState = useMemo(
-    () => parseExploreSearch(search, presets, metrics),
-    [metrics, presets, search],
+    () =>
+      parseExploreSearch(search, presets, metrics, {
+        healthAuthorized: catalogQuery.data?.healthAuthorized,
+        allowedOverlays: new Set(["outings"]),
+      }),
+    [metrics, presets, search, catalogQuery.data?.healthAuthorized],
   );
 
-  const [activePanelId, setActivePanelId] = useState<string>(
-    deskState.activePanelId,
-  );
-  const resolvedActivePanelId = deskState.panels.some(
-    (p) => p.id === activePanelId,
-  )
-    ? activePanelId
-    : deskState.panels[0]!.id;
+  const resolvedActivePanelId = deskState.activePanelId;
+  const setActivePanelId = (activePanelId: string) => {
+    if (activePanelId !== deskState.activePanelId)
+      onSearchChange(
+        serializeExploreState({ ...deskState, activePanelId }, presets),
+        { replace: true },
+      );
+  };
   const activePanelIndex = Math.max(
     0,
     deskState.panels.findIndex((p) => p.id === resolvedActivePanelId),
@@ -255,7 +282,9 @@ export function ExploreWorkbench({
       });
     },
     defaultRange: "1y",
-    fallbackDays: activePreset?.defaultDays,
+    fallbackDays: activePanel.starterId
+      ? PLOT_FORMULA_STARTER_BY_ID.get(activePanel.starterId)?.defaultDays
+      : activePreset?.defaultDays,
   });
   const { isAllTime, dateFrom, dateTo } = analyticsWindow;
 
@@ -290,8 +319,8 @@ export function ExploreWorkbench({
           compare: panelCompare,
           trimLeadingEmpty: isAllTime || undefined,
           series: res.effectiveSeries,
+          formulas: panel.formulas,
         }),
-        placeholderData: (prev: PlotQueryOutput | undefined) => prev,
       };
     }),
   });
@@ -430,9 +459,9 @@ export function ExploreWorkbench({
       filters: [],
       view: "chart",
       panels: [panelFromPreset("p1", starter)],
+      activePanelId: "p1",
       repairs: [],
     });
-    setActivePanelId("p1");
   }, [activePreset, commitState, deskState, evidence, presets]);
 
   const updateActiveSeries = useCallback(
@@ -477,11 +506,10 @@ export function ExploreWorkbench({
       )
         ? undefined
         : metric.supportedGranularities[0];
-      const nextPanels = resized.map((p, i) =>
+      const nextPanels = resized.map<ExplorePanelState>((p, i) =>
         i === targetIdx
           ? {
-              ...p,
-              presetId: undefined,
+              id: p.id,
               title: metric.label,
               series: [
                 {
@@ -495,9 +523,9 @@ export function ExploreWorkbench({
             }
           : p,
       );
-      setActivePanelId(nextPanels[targetIdx]!.id);
       commitState({
         ...deskState,
+        activePanelId: nextPanels[targetIdx]!.id,
         deskLayout: nextDeskLayout,
         panels: nextPanels,
       });
@@ -574,8 +602,14 @@ export function ExploreWorkbench({
         buckets: panelData.buckets,
       },
       panelData,
+      {
+        requests:
+          panelResolutions[
+            deskState.panels.findIndex((p) => p.id === highlight.sourcePanelId)
+          ]?.effectiveSeries,
+      },
     );
-  }, [dataByPanelId, evidence, highlight]);
+  }, [dataByPanelId, evidence, highlight, deskState.panels, panelResolutions]);
 
   // Keyboard shortcuts: Escape clears highlight (not filters), Enter inspects, Cmd/Ctrl+Z undoes.
   useEffect(() => {
@@ -711,7 +745,9 @@ export function ExploreWorkbench({
         target.series.drill &&
         query.data
       ) {
-        evidence.inspect(target, query.data);
+        evidence.inspect(target, query.data, {
+          requests: panelResolutions[index]?.effectiveSeries,
+        });
         return;
       }
       setHighlight(nextHighlight);
@@ -777,6 +813,17 @@ export function ExploreWorkbench({
           data: query.data,
           layout: panel.layout,
           onBrushRange: handleBrushWindow,
+          highlight,
+          scaleMode: panel.scaleMode,
+          onScaleModeChange: (scaleMode) =>
+            updatePanelAt(index, (p) => ({ ...p, scaleMode })),
+          gapMode: panel.gapMode,
+          onGapModeChange: (gapMode) =>
+            updatePanelAt(index, (p) => ({ ...p, gapMode })),
+          relationship: panel.relationship,
+          onRelationshipChange: (relationship) =>
+            updatePanelAt(index, (p) => ({ ...p, relationship })),
+          onInspectPair: (pair) => setInspectedPair(pair),
           trendline: panel.trendline,
           onTrendlineChange: (next) =>
             updatePanelAt(index, (p) => ({ ...p, trendline: next })),
@@ -841,8 +888,64 @@ export function ExploreWorkbench({
     );
   };
 
+  const linkedReport = () => (
+    <>
+      <Row className="flex-wrap" gap="xs">
+        <Picker
+          mode="choose"
+          label="Linked report"
+          value={deskState.report?.id ?? "none"}
+          options={[
+            { value: "none", label: "Add report" },
+            ...reportIdSchema.options
+              .filter(
+                (id) =>
+                  catalogQuery.data?.healthAuthorized ||
+                  !["sleep-after-concerts", "festival-activity"].includes(id),
+              )
+              .map((id) => ({ value: id, label: reportTitles[id] })),
+          ]}
+          onValueChange={(value) => {
+            const parsed = reportIdSchema.safeParse(value);
+            commitState({
+              ...deskState,
+              report: parsed.success
+                ? {
+                    id: parsed.data,
+                    member: activePanel.series[0]?.filters?.member,
+                  }
+                : undefined,
+            });
+          }}
+        />
+        {deskState.report && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => commitState({ ...deskState, report: undefined })}
+          >
+            Remove report
+          </Button>
+        )}
+        {deskState.report && deskState.filters.length > 0 && (
+          <Badge variant="outline">Unfiltered · shared dates only</Badge>
+        )}
+      </Row>
+      <Suspense fallback={<Skeleton className="h-16" />}>
+        {deskState.report && (
+          <PlotReport
+            state={deskState.report}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onChange={(report) => commitState({ ...deskState, report })}
+          />
+        )}
+      </Suspense>
+    </>
+  );
   return (
     <PlotEvidenceInspector
+      requests={panelResolutions[activePanelIndex]?.effectiveSeries}
       selection={evidence.selection}
       onClose={evidence.close}
     >
@@ -935,7 +1038,16 @@ export function ExploreWorkbench({
                 }
               />
               {slots?.formulaBuilder?.(formulaSlotCtx)}
-              {slots?.eventBandsToggle?.(eventBandsSlotCtx)}
+              {slots?.eventBandsToggle?.(eventBandsSlotCtx) ?? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-pressed={deskState.overlays.includes("outings")}
+                  onClick={() => eventBandsSlotCtx.onToggleSource("outings")}
+                >
+                  Outings on timeline
+                </Button>
+              )}
             </Row>
           </Row>
 
@@ -1149,8 +1261,140 @@ export function ExploreWorkbench({
           </Row>
         ) : null}
 
-        {/* Optional ROOT-mounted event bands strip */}
-        {slots?.eventBands?.(eventBandsSlotCtx)}
+        {linkedReport()}
+        <Suspense fallback={<Skeleton className="h-16" />}>
+          {!slots?.formulaBuilder && (
+            <FormulaWorkspace
+              key={activePanel.id}
+              metrics={metrics}
+              series={activePanel.series}
+              formulas={activePanel.formulas ?? []}
+              starterId={activePanel.starterId}
+              data={activePanelData}
+              granularity={activeGranularity}
+              onStarter={(starter) => {
+                evidence.close();
+                setHighlight(null);
+                updatePanelAt(
+                  activePanelIndex,
+                  () => ({
+                    id: activePanel.id,
+                    title: starter.title,
+                    starterId: starter.id,
+                    series: starter.series.map((s) =>
+                      plotSeriesRequestSchema.parse(s),
+                    ),
+                    formulas: starter.formulas,
+                    layout: starter.layout,
+                    trendline: "none",
+                    granularity:
+                      deskState.deskLayout === "focus"
+                        ? undefined
+                        : starter.granularity,
+                    compare:
+                      deskState.deskLayout === "focus"
+                        ? undefined
+                        : starter.compare,
+                  }),
+                  deskState.deskLayout === "focus"
+                    ? {
+                        from: undefined,
+                        to: undefined,
+                        granularity: starter.granularity,
+                        compare: starter.compare,
+                        filters: [],
+                      }
+                    : undefined,
+                );
+              }}
+              onChange={(formulas) =>
+                updatePanelAt(activePanelIndex, (p) => ({
+                  ...p,
+                  starterId: undefined,
+                  formulas,
+                }))
+              }
+              onInspect={(series, bucketIndex) => {
+                if (!activePanelData) return;
+                const buckets = activePanelData.buckets;
+                evidence.inspect(
+                  {
+                    series,
+                    buckets,
+                    bucketIndex,
+                    bucket:
+                      bucketIndex === null
+                        ? null
+                        : (buckets[bucketIndex] ?? null),
+                    value:
+                      bucketIndex === null
+                        ? series.total
+                        : (series.values[bucketIndex] ?? null),
+                  },
+                  activePanelData,
+                );
+              }}
+            />
+          )}
+          {slots?.eventBands?.(eventBandsSlotCtx) ??
+            (deskState.overlays.includes("outings") && activePanelData && (
+              <ExploreEventStrip
+                data={activePanelData}
+                member={activePanel.series[0]?.filters?.member}
+              />
+            ))}
+        </Suspense>
+        {inspectedPair && (
+          <section
+            className="flex flex-wrap items-center gap-2"
+            aria-label="Paired observations"
+          >
+            {(
+              [
+                [
+                  "x",
+                  inspectedPair.xSeries,
+                  inspectedPair.xBucket,
+                  inspectedPair.xBucketIndex,
+                ],
+                [
+                  "y",
+                  inspectedPair.ySeries,
+                  inspectedPair.yBucket,
+                  inspectedPair.yBucketIndex,
+                ],
+              ] as const
+            ).map(([key, series, bucket, bucketIndex]) => (
+              <Button
+                key={key}
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  activePanelData &&
+                  evidence.inspect(
+                    {
+                      series,
+                      bucket,
+                      bucketIndex,
+                      buckets: activePanelData.buckets,
+                      value: series.values[bucketIndex] ?? null,
+                    },
+                    activePanelData,
+                  )
+                }
+              >
+                {series.label} · {bucket.label}
+              </Button>
+            ))}
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setInspectedPair(null)}
+            >
+              Close pair
+            </Button>
+          </section>
+        )}
 
         {/* Market desk main body: compact watchlist left, linked plot(s) right */}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
@@ -1243,18 +1487,30 @@ export function ExploreWorkbench({
                 );
               }}
               onInspectTarget={(target, data) => evidence.inspect(target, data)}
-              pivotSlot={slots?.pivotTable?.({
-                activePanel,
-                data: activePanelData,
-                isLoading: Boolean(activePanelQuery?.isLoading),
-                dateFrom,
-                dateTo,
-                granularity: activeGranularity,
-                filters: deskState.filters,
-                highlight,
-                onHighlight: setHighlight,
-                onInspect: (target, data) => evidence.inspect(target, data),
-              })}
+              pivotSlot={
+                slots?.pivotTable?.({
+                  activePanel,
+                  data: activePanelData,
+                  isLoading: Boolean(activePanelQuery?.isLoading),
+                  dateFrom,
+                  dateTo,
+                  granularity: activeGranularity,
+                  filters: deskState.filters,
+                  highlight,
+                  onHighlight: setHighlight,
+                  onInspect: (target, data) => evidence.inspect(target, data),
+                }) ??
+                (deskState.view === "pivot" && activePanelData ? (
+                  <Suspense fallback={<Skeleton className="h-32" />}>
+                    <PlotLedger
+                      data={activePanelData}
+                      onInspect={(target) =>
+                        evidence.inspect(target, activePanelData)
+                      }
+                    />
+                  </Suspense>
+                ) : null)
+              }
             />
           </div>
         </div>

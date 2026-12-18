@@ -673,7 +673,11 @@ export function SpendingWorkbench({
 
   const inspectIn =
     (data: PlotQueryOutput | undefined) => (target: PlotInspectTarget) => {
-      if (data) evidence.inspect(target, data);
+      if (data)
+        evidence.inspect(target, data, {
+          requestFilters:
+            data === heroQuery.data ? categoryFilters : scopeFilters,
+        });
     };
   const inspectHero = inspectIn(heroQuery.data);
   const inspectSeries = (s: PlotSeriesOut, data = heroQuery.data) =>
@@ -753,10 +757,6 @@ export function SpendingWorkbench({
 
   const evidenceActions = (selection: PlotEvidenceSelection) => (
     <Stack gap="xs">
-      <p className="my-0 text-2xs text-muted-foreground">
-        Chart totals use allocated cents; linked rows show full receipt lines
-        when an expense splits across categories or projects.
-      </p>
       {canDrillIntoSubcategories(selection.series) ? (
         <Button
           size="sm"
@@ -773,6 +773,7 @@ export function SpendingWorkbench({
     <PlotEvidenceInspector
       selection={evidence.selection}
       onClose={evidence.close}
+      scopeLabel={search.parentLabel}
       actions={evidenceActions}
     >
       <SeriesCursorProvider periods={heroPeriods}>

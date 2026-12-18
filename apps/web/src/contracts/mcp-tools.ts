@@ -22,6 +22,10 @@ import {
   type PhotoGroupProposalList,
 } from "@cubby/schemas/photo-import-run";
 import {
+  plotShipmentRowsInputSchema,
+  plotExpenseRowsInputSchema,
+} from "@cubby/schemas/plot";
+import {
   productLookupUpcOut,
   productFindOrCreateByUPCOut,
 } from "@cubby/schemas/product";
@@ -51,11 +55,13 @@ import {
 import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import { mcpContract } from "~/contracts/mcp.contract";
 import { healthContract } from "~/domains/health/health.contract";
+import { householdContributionContract } from "~/domains/household-contribution/household-contribution.contract";
 import { imageUploadContract } from "~/domains/image/image-upload.contract";
 import { imageContract } from "~/domains/image/image.contract";
 import { ingredientContract } from "~/domains/ingredient/ingredient.contract";
 import { mealContract } from "~/domains/meal/meal.contract";
 import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
+import { plotContract } from "~/domains/plot/plot.contract";
 import { productContract } from "~/domains/product/product.contract";
 import {
   recipeContract,
@@ -365,6 +371,31 @@ const summarizePhotoProposals = (list: PhotoGroupProposalList) => ({
 });
 
 export const MCP_ACTION_OVERRIDES = {
+  // The report UI numbers pages from one. MCP cursors use zero-based page indices.
+  "plot.expenseRows": mcpActionOverride(plotContract.ops.expenseRows, {
+    input: z
+      .object(plotExpenseRowsInputSchema.shape)
+      .omit({ page: true })
+      .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
+    mapInput: ({ pageIndex, ...args }) =>
+      plotExpenseRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
+    page: { items: "rows", fullRows: true },
+  }),
+  "plot.shipmentRows": mcpActionOverride(plotContract.ops.shipmentRows, {
+    input: z
+      .object(plotShipmentRowsInputSchema.shape)
+      .omit({ page: true })
+      .extend({ pageIndex: z.number().int().nonnegative().default(0) }),
+    mapInput: ({ pageIndex, ...args }) =>
+      plotShipmentRowsInputSchema.parse({ ...args, page: pageIndex + 1 }),
+    page: { items: "rows", fullRows: true },
+  }),
+  "householdContribution.termEvidence": mcpActionOverride(
+    householdContributionContract.ops.termEvidence,
+    {
+      page: { items: "rows", fullRows: true },
+    },
+  ),
   // Already compacted by nutrient detail. Generic row selection drops nutrition.
   "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
     page: { items: "items", fullRows: true },

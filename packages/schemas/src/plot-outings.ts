@@ -180,7 +180,7 @@ export const festivalAttendanceStatusSchema = z.enum([
 ]);
 
 export const festivalRecapSetRowSchema = z.object({
-  setId: z.uuid(),
+  setKey: z.string().min(1),
   date: plainDate,
   sortOrder: z.number().int().min(0),
   stage: z.string().nullable(),
@@ -209,7 +209,7 @@ export const festivalHeatmapCellSchema = z.object({
   individualCount: z.number().int().min(0),
   unrecordedCount: z.number().int().min(0),
   averageRating: z.number().nullable(),
-  setIds: z.array(z.uuid()),
+  setKeys: z.array(z.string().min(1)),
 });
 
 export const festivalRecapReportSchema = z.object({
@@ -224,7 +224,7 @@ export const festivalRecapReportSchema = z.object({
     z.object({
       artist: outingArtistRefSchema,
       firstSeenDate: plainDate,
-      setId: z.uuid(),
+      setKey: z.string().min(1),
       stageLabel: z.string(),
     }),
   ),
@@ -242,7 +242,7 @@ export type FestivalRecapReport = z.infer<typeof festivalRecapReportSchema>;
 // ─── 3. Artist history ──────────────────────────────────────────────────────
 
 export const artistAppearanceRowSchema = z.object({
-  setId: z.uuid(),
+  setKey: z.string().min(1),
   date: plainDate,
   outing: outingSummaryRefSchema,
   effectivePlace: outingPlaceRefSchema.nullable(),
@@ -297,7 +297,7 @@ export type ArtistHistoryReport = z.infer<typeof artistHistoryReportSchema>;
 // ─── 4. Our taste (paired set ratings) ──────────────────────────────────────
 
 export const pairedSetRatingRowSchema = z.object({
-  setId: z.uuid(),
+  setKey: z.string().min(1),
   label: z.string(),
   date: plainDate,
   setType: outingSetTypeSchema,

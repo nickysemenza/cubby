@@ -1,4 +1,3 @@
-import type { EntityFieldKind } from "@cubby/schemas/entity-definitions/definition/primitives";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import {
   plotExpenseRowsFiltersSchema,
@@ -49,16 +48,16 @@ const EXPENSE_DIMENSIONS = new Set<string>([
 export interface EvidenceFieldCandidate {
   key: string;
   label: string;
-  kind: EntityFieldKind;
+  kind: string;
   reference: { readonly entity: string } | null;
   display: {
     list: boolean;
     listHidden?: boolean;
     listOrder?: number | null;
-    columnId?: string;
+    columnId?: string | null;
     multiline?: boolean;
     prose?: boolean;
-    format?: string;
+    format?: string | null;
   };
 }
 

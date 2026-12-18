@@ -1,25 +1,19 @@
 import type {
   ArtistId,
-  ArtistShortcode,
   ExpenseId,
-  ExpenseShortcode,
   LedgerPartyId,
-  LedgerPartyShortcode,
   OutingId,
   OutingSetId,
-  OutingShortcode,
   PlaceId,
-  PlaceShortcode,
   ProductId,
   ProductShortcode,
   ProjectId,
-  ProjectShortcode,
-  SpendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   plotOutingsInputSchema,
   plotOutingsOutputSchema,
 } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { computeOutingTicketCosts } from "~/domains/outing/server/repo/outing-cost";
@@ -93,19 +87,19 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
     members: [
       {
         id: PARTY_ALEX,
-        shortcode: "PTY-ALEX" as LedgerPartyShortcode,
+        shortcode: testShortcode("ledgerParty", "PTY-ALEX"),
         name: "Alex",
       },
       {
         id: PARTY_SAM,
-        shortcode: "PTY-SAMS" as LedgerPartyShortcode,
+        shortcode: testShortcode("ledgerParty", "PTY-SAMS"),
         name: "Sam",
       },
     ],
     places: [
       {
         id: PLACE_PARK,
-        shortcode: "PLC-PARK" as PlaceShortcode,
+        shortcode: testShortcode("place", "PLC-PARK"),
         name: "Meadow Grounds",
         kind: "festival_grounds",
         parentPlaceId: null,
@@ -117,7 +111,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
       {
         id: PLACE_STAGE_A,
-        shortcode: "PLC-STGA" as PlaceShortcode,
+        shortcode: testShortcode("place", "PLC-STGA"),
         name: "North Lawn Stage",
         kind: "venue",
         parentPlaceId: PLACE_PARK,
@@ -129,7 +123,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
       {
         id: PLACE_CLUB,
-        shortcode: "PLC-CLUB" as PlaceShortcode,
+        shortcode: testShortcode("place", "PLC-CLUB"),
         name: "Cedar Hall",
         kind: "venue",
         parentPlaceId: null,
@@ -141,7 +135,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
       {
         id: PLACE_UNMAPPED,
-        shortcode: "PLC-UNMP" as PlaceShortcode,
+        shortcode: testShortcode("place", "PLC-UNMP"),
         name: "Warehouse Room",
         kind: "venue",
         parentPlaceId: null,
@@ -155,31 +149,31 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
     artists: [
       {
         id: ARTIST_SOLO,
-        shortcode: "ART-SOLO" as ArtistShortcode,
+        shortcode: testShortcode("artist", "ART-SOLO"),
         name: "Harbor Echo",
         aliases: ["HE"],
       },
       {
         id: ARTIST_DUO,
-        shortcode: "ART-DUOS" as ArtistShortcode,
+        shortcode: testShortcode("artist", "ART-DUOS"),
         name: "Twin Pines",
         aliases: [],
       },
       {
         id: ARTIST_MEMBER,
-        shortcode: "ART-MEMB" as ArtistShortcode,
+        shortcode: testShortcode("artist", "ART-MEMB"),
         name: "Jules Pine",
         aliases: [],
       },
       {
         id: ARTIST_NEW,
-        shortcode: "ART-NEW1" as ArtistShortcode,
+        shortcode: testShortcode("artist", "ART-NEW1"),
         name: "Velvet Comet",
         aliases: [],
       },
       {
         id: ARTIST_VINYL_ONLY,
-        shortcode: "ART-VYNL" as ArtistShortcode,
+        shortcode: testShortcode("artist", "ART-VYNL"),
         name: "Analog Drift",
         aliases: [],
       },
@@ -190,7 +184,7 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
     outings: [
       {
         id: OUTING_2024,
-        shortcode: "OUT-2024" as OutingShortcode,
+        shortcode: testShortcode("outing", "OUT-2024"),
         name: "Autumn Showcase 2024",
         kind: "concert",
         startDate: "2024-10-12",
@@ -202,19 +196,19 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
       {
         id: OUTING_FEST_2025,
-        shortcode: "OUT-FEST" as OutingShortcode,
+        shortcode: testShortcode("outing", "OUT-FEST"),
         name: "Solstice Fest 2025",
         kind: "festival",
         startDate: "2025-06-30",
         endDate: "2025-07-01",
         placeId: PLACE_PARK,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
       },
       {
         id: OUTING_CLUB_2025,
-        shortcode: "OUT-CLUB" as OutingShortcode,
+        shortcode: testShortcode("outing", "OUT-CLUB"),
         name: "Late Summer Club Night",
         kind: "concert",
         startDate: "2025-08-15",
@@ -394,64 +388,76 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       // Dual-linked to BOTH outing and outing's project -> must deduplicate!
       {
         id: EXP_TICKET_DUAL,
-        shortcode: "EXP-TKT1" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-TKT1"),
         name: "Solstice Fest VIP Passes",
         date: "2025-03-10",
         costCents: 40000,
         outingId: OUTING_FEST_2025,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
         purchaseShortcode: null,
-        spendingCategoryShortcode: "CAT-ENTS" as SpendingCategoryShortcode,
+        spendingCategoryShortcode: testShortcode(
+          "spendingCategory",
+          "CAT-ENTS",
+        ),
         spendingCategoryName: "Concerts & Tickets",
       },
       // Duplicate row with same expense ID to verify strict deduplication
       {
         id: EXP_TICKET_DUAL,
-        shortcode: "EXP-TKT1" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-TKT1"),
         name: "Solstice Fest VIP Passes",
         date: "2025-03-10",
         costCents: 40000,
         outingId: OUTING_FEST_2025,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
         purchaseShortcode: null,
-        spendingCategoryShortcode: "CAT-ENTS" as SpendingCategoryShortcode,
+        spendingCategoryShortcode: testShortcode(
+          "spendingCategory",
+          "CAT-ENTS",
+        ),
         spendingCategoryName: "Concerts & Tickets",
       },
       {
         id: EXP_HOTEL,
-        shortcode: "EXP-HOTL" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-HOTL"),
         name: "Riverfront Hotel 2 Nights",
         date: "2025-06-29",
         costCents: 32000,
         outingId: null,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
         purchaseShortcode: null,
-        spendingCategoryShortcode: "CAT-LODG" as SpendingCategoryShortcode,
+        spendingCategoryShortcode: testShortcode(
+          "spendingCategory",
+          "CAT-LODG",
+        ),
         spendingCategoryName: "Lodging",
       },
       {
         id: EXP_FLIGHT,
-        shortcode: "EXP-FLGT" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-FLGT"),
         name: "Roundtrip Airfare",
         date: "2025-04-12",
         costCents: 25000,
         outingId: null,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
         purchaseShortcode: null,
-        spendingCategoryShortcode: "CAT-TRAV" as SpendingCategoryShortcode,
+        spendingCategoryShortcode: testShortcode(
+          "spendingCategory",
+          "CAT-TRAV",
+        ),
         spendingCategoryName: "Travel",
       },
       {
         id: EXP_MERCH,
-        shortcode: "EXP-MRCH" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-MRCH"),
         name: "Festival Tour Poster",
         date: "2025-07-01",
         costCents: 3500,
@@ -465,13 +471,13 @@ function buildSyntheticDataset(): OutingsAnalyticsDataset {
       },
       {
         id: EXP_UNDATED,
-        shortcode: "EXP-UNDT" as ExpenseShortcode,
+        shortcode: testShortcode("expense", "EXP-UNDT"),
         name: "Parking Cash",
         date: null,
         costCents: 2000,
         outingId: null,
         projectId: PROJECT_TRIP,
-        projectShortcode: "PRJ-TRIP" as ProjectShortcode,
+        projectShortcode: testShortcode("project", "PRJ-TRIP"),
         projectName: "Solstice Weekend",
         purchaseShortcode: null,
         spendingCategoryShortcode: null,
@@ -529,11 +535,15 @@ describe("computePlotOutings", () => {
     expect(ym.summary.showsCount).toBe(1);
     expect(ym.summary.setsCount).toBe(3);
     expect(ym.summary.unconfirmedSetsCount).toBe(1);
-    const soloRow = ym.artists.find((a) => a.artist.id === "ART-SOLO");
+    const soloRow = ym.artists.find(
+      (a) => a.artist.id === testShortcode("artist", "ART-SOLO"),
+    );
     expect(soloRow?.isFirstSightingInWindow).toBe(false);
     expect(soloRow?.firstSeenDate).toBe("2024-10-12");
     expect(soloRow?.totalSetsEver).toBe(2); // SET_2024_SOLO + SET_FEST_D2_JOINT (SET_CLUB_SOLO is unconfirmed)
-    const newRow = ym.artists.find((a) => a.artist.id === "ART-NEW1");
+    const newRow = ym.artists.find(
+      (a) => a.artist.id === testShortcode("artist", "ART-NEW1"),
+    );
     expect(newRow?.isFirstSightingInWindow).toBe(true);
     expect(newRow?.firstSeenDate).toBe("2025-06-30");
 
@@ -549,16 +559,22 @@ describe("computePlotOutings", () => {
     expect(() => plotOutingsOutputSchema.parse(frOut)).not.toThrow();
     expect(frOut.yearInMusic).toBeUndefined();
     const fr = frOut.festivalRecap!;
-    expect(fr.selectedFestival?.id).toBe("OUT-FEST");
+    expect(fr.selectedFestival?.id).toBe(testShortcode("outing", "OUT-FEST"));
     expect(fr.days).toEqual(["2025-06-30", "2025-07-01"]);
     expect(fr.attendanceSummary.sharedSetsCount).toBe(2);
     expect(fr.attendanceSummary.individualSetsCount).toBe(1);
-    const individualSet = fr.sets.find((s) => s.setId === SET_FEST_D1_NEW);
+    const individualSet = fr.sets.find(
+      (s) => s.setKey === testShortcode("outing", "OUT-FEST") + "/2",
+    );
     const samStatus = individualSet?.attendees.find(
-      (a) => a.member.id === "PTY-SAMS",
+      (a) => a.member.id === testShortcode("ledgerParty", "PTY-SAMS"),
     );
     expect(samStatus?.status).toBe("unknown_set_attendance");
-    expect(fr.discoveries.some((d) => d.artist.id === "ART-NEW1")).toBe(true);
+    expect(
+      fr.discoveries.some(
+        (d) => d.artist.id === testShortcode("artist", "ART-NEW1"),
+      ),
+    ).toBe(true);
   });
 
   it("rejects unknown members instead of widening and defaults personal reports to current member", () => {
@@ -571,7 +587,7 @@ describe("computePlotOutings", () => {
           dateFrom: "2025-01-01",
           dateTo: "2025-12-31",
           report: "year_in_music",
-          member: "PTY-NOPE" as LedgerPartyShortcode,
+          member: testShortcode("ledgerParty", "PTY-NOPE"),
         }),
       ),
     ).toThrow(/Ledger party not found/);
@@ -583,8 +599,8 @@ describe("computePlotOutings", () => {
           dateFrom: "2025-01-01",
           dateTo: "2025-12-31",
           report: "our_taste",
-          compareMemberA: "PTY-ALEX" as LedgerPartyShortcode,
-          compareMemberB: "PTY-ALEX" as LedgerPartyShortcode,
+          compareMemberA: testShortcode("ledgerParty", "PTY-ALEX"),
+          compareMemberB: testShortcode("ledgerParty", "PTY-ALEX"),
         }),
       ),
     ).toThrow(/two different/i);
@@ -597,11 +613,13 @@ describe("computePlotOutings", () => {
         dateTo: "2025-12-31",
         report: "worth_it",
       }),
-      { currentMemberShortcode: "PTY-SAMS" as LedgerPartyShortcode },
+      { currentMemberShortcode: testShortcode("ledgerParty", "PTY-SAMS") },
     );
-    expect(personal.member?.id).toBe("PTY-SAMS");
+    expect(personal.member?.id).toBe(testShortcode("ledgerParty", "PTY-SAMS"));
     expect(
-      personal.worthIt?.rows.every((r) => r.member?.id === "PTY-SAMS"),
+      personal.worthIt?.rows.every(
+        (r) => r.member?.id === testShortcode("ledgerParty", "PTY-SAMS"),
+      ),
     ).toBe(true);
 
     // Household report stays household-wide when member is omitted
@@ -612,7 +630,7 @@ describe("computePlotOutings", () => {
         dateTo: "2025-12-31",
         report: "places",
       }),
-      { currentMemberShortcode: "PTY-SAMS" as LedgerPartyShortcode },
+      { currentMemberShortcode: testShortcode("ledgerParty", "PTY-SAMS") },
     );
     expect(household.member).toBeNull();
   });
@@ -636,7 +654,7 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "year_in_music",
-        member: "PTY-ALEX" as LedgerPartyShortcode,
+        member: testShortcode("ledgerParty", "PTY-ALEX"),
       }),
     ).yearInMusic!;
     expect(ym.summary.festivalsCount).toBe(1);
@@ -657,7 +675,7 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "year_in_music",
-        member: "PTY-SAMS" as LedgerPartyShortcode,
+        member: testShortcode("ledgerParty", "PTY-SAMS"),
       }),
     ).yearInMusic!;
     expect(samYm.summary.festivalsCount).toBe(1);
@@ -670,11 +688,13 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "worth_it",
-        member: "PTY-SAMS" as LedgerPartyShortcode,
+        member: testShortcode("ledgerParty", "PTY-SAMS"),
       }),
     ).worthIt!;
     expect(samWorthIt.rows).toHaveLength(1);
-    expect(samWorthIt.rows[0]?.outing.id).toBe("OUT-FEST");
+    expect(samWorthIt.rows[0]?.outing.id).toBe(
+      testShortcode("outing", "OUT-FEST"),
+    );
     expect(samWorthIt.rows[0]?.attendedSetCount).toBe(2);
     expect(samWorthIt.rows[0]?.ticketCostCents).toBe(20000);
   });
@@ -688,7 +708,7 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "artist_history",
-        artistId: "ART-MEMB",
+        artistId: testShortcode("artist", "ART-MEMB"),
         creditConvention: "billed",
       }),
     );
@@ -702,7 +722,7 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "artist_history",
-        artistId: "ART-MEMB",
+        artistId: testShortcode("artist", "ART-MEMB"),
         creditConvention: "include_group_members",
       }),
     );
@@ -765,14 +785,18 @@ describe("computePlotOutings", () => {
     expect(taste.overlap.sharedDirectRatingsCount).toBe(1);
     // Placeholder comparison excluded from Alex's active eligible comparisons (2, not 3)
     expect(taste.overlap.memberAEvidence.activeComparisonsCount).toBe(2);
-    const duoRow = taste.rows.find((r) => r.setId === SET_FEST_D1_DUO);
+    const duoRow = taste.rows.find(
+      (r) => r.setKey === testShortcode("outing", "OUT-FEST") + "/1",
+    );
     expect(duoRow?.directGap).toBe(2.5);
     expect(duoRow?.fittedStarsA).not.toBeNull();
     expect(duoRow?.fittedStarsB).not.toBeNull();
     expect(duoRow?.consensusRank).not.toBeNull();
 
     // Joint set has missing direct rating for Sam -> directGap must stay null (never inferred as 0)
-    const jointRow = taste.rows.find((r) => r.setId === SET_FEST_D2_JOINT);
+    const jointRow = taste.rows.find(
+      (r) => r.setKey === testShortcode("outing", "OUT-FEST") + "/3",
+    );
     expect(jointRow?.directGap).toBeNull();
   });
 
@@ -784,19 +808,23 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-01-01",
         dateTo: "2025-12-31",
         report: "worth_it",
-        member: "PTY-ALEX",
+        member: testShortcode("ledgerParty", "PTY-ALEX"),
       }),
     );
 
     const worthIt = out.worthIt!;
-    const festRow = worthIt.rows.find((r) => r.outing.id === "OUT-FEST");
+    const festRow = worthIt.rows.find(
+      (r) => r.outing.id === testShortcode("outing", "OUT-FEST"),
+    );
     // $400 split evenly between Alex & Sam = $200 (20000 cents), divided by 3 attended sets = 6667 cents/set
     expect(festRow?.ticketCostCents).toBe(20000);
     expect(festRow?.ticketPriceSource).toBe("expense");
     expect(festRow?.attendedSetCount).toBe(3);
     expect(festRow?.costPerAttendedSetCents).toBe(6667);
 
-    const clubRow = worthIt.rows.find((r) => r.outing.id === "OUT-CLUB");
+    const clubRow = worthIt.rows.find(
+      (r) => r.outing.id === testShortcode("outing", "OUT-CLUB"),
+    );
     expect(clubRow?.ticketCostCents).toBe(4500);
     expect(clubRow?.ticketPriceSource).toBe("historical");
     expect(clubRow?.attendanceIncomplete).toBe(true);
@@ -815,11 +843,15 @@ describe("computePlotOutings", () => {
     );
 
     const places = out.places!;
-    const parkRow = places.venues.find((v) => v.place.id === "PLC-PARK");
+    const parkRow = places.venues.find(
+      (v) => v.place.id === testShortcode("place", "PLC-PARK"),
+    );
     expect(parkRow?.visitCount).toBe(1); // deduplicated even though stage override also rolled up
     expect(parkRow?.childVenueCount).toBe(1);
 
-    const stageRow = places.venues.find((v) => v.place.id === "PLC-STGA");
+    const stageRow = places.venues.find(
+      (v) => v.place.id === testShortcode("place", "PLC-STGA"),
+    );
     expect(stageRow?.coordinatesInherited).toBe(true);
     expect(stageRow?.stageOverrideSetCount).toBe(1);
 
@@ -828,7 +860,9 @@ describe("computePlotOutings", () => {
     expect(places.clusters.length).toBe(1);
     expect(places.clusters[0]?.visitCount).toBe(2);
     expect(places.clusters[0]?.setCount).toBe(4);
-    expect(places.unmappedPlaces.map((u) => u.place.id)).toEqual(["PLC-UNMP"]);
+    expect(places.unmappedPlaces.map((u) => u.place.id)).toEqual([
+      testShortcode("place", "PLC-UNMP"),
+    ]);
   });
 
   it("deduplicates dual-linked expenses, respects date basis, and excludes unattributed expenses for member scope", () => {
@@ -843,12 +877,12 @@ describe("computePlotOutings", () => {
         spendingDateBasis: "outing",
       }),
     ).entertainmentSpending!;
-    // All 4 dated trip expenses align to outing date 2025-06-30 / 2025-07-01; EXP_TICKET_DUAL counted ONCE
+    // All five trip expenses, including undated parking as travel, align to outing date 2025-06-30 / 2025-07-01; EXP_TICKET_DUAL counted ONCE
     expect(byOutingDate.summary.deduplicatedOverlapCount).toBe(1);
     expect(byOutingDate.summary.ticketsCents).toBe(40000);
     expect(byOutingDate.summary.lodgingCents).toBe(32000);
-    expect(byOutingDate.summary.travelCents).toBe(25000);
-    expect(byOutingDate.summary.otherTripCents).toBe(3500 + 2000);
+    expect(byOutingDate.summary.travelCents).toBe(25000 + 2000);
+    expect(byOutingDate.summary.otherTripCents).toBe(3500);
 
     const byPurchaseDate = computePlotOutings(
       dataset,
@@ -872,7 +906,7 @@ describe("computePlotOutings", () => {
         dateFrom: "2025-06-01",
         dateTo: "2025-07-31",
         report: "entertainment_spending",
-        member: "PTY-ALEX" as LedgerPartyShortcode,
+        member: testShortcode("ledgerParty", "PTY-ALEX"),
       }),
     ).entertainmentSpending!;
     expect(memberScoped.summary.totalCents).toBe(0);
@@ -902,7 +936,9 @@ describe("computePlotOutings", () => {
     expect(overlap.summary.ownedOnlyCount).toBe(1); // ART-VYNL
     expect(overlap.summary.seenOnlyCount).toBe(2); // ART-DUOS + ART-NEW1
 
-    const memberRow = overlap.rows.find((r) => r.artist.id === "ART-MEMB");
+    const memberRow = overlap.rows.find(
+      (r) => r.artist.id === testShortcode("artist", "ART-MEMB"),
+    );
     expect(memberRow?.products[0]?.isCompilation).toBe(true);
     expect(memberRow?.products[0]?.linkedArtistCount).toBe(2);
   });
