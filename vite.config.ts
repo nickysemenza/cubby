@@ -364,21 +364,23 @@ export default defineConfig({
       snapshot: {
         command:
           "CUBBY_TASK=1 vpx --tsconfig apps/web/tsconfig.json apps/web/generator/main.ts",
+        // Key on what the generator reads: modules it imports, declaration
+        // and route files, and the directories it lists, so new or deleted
+        // files there miss. Dependencies come from the lockfile. Generated
+        // files it reads are ones it writes itself; publication repairs them.
+        // It reads no Cubby runtime env, so preview and shell runs share hits.
         cache: {
           input: [
-            "apps/web/{generator,src,tooling}/**",
-            "apps/web/*.{ts,json}",
-            "!apps/web/{tsconfig.vitest-temp.json,.vitest-results.json}",
-            "packages/schemas/**",
-            "packages/design-tokens/tokens.json",
+            { auto: true },
             "package.json",
             "pnpm-lock.yaml",
+            ".nvmrc",
             ...noise,
             "!**/*.gen.{ts,json}",
             "!apps/web/src/routes/_authenticated/*generated*/**",
-            "!**/*.test.{ts,tsx}",
+            "!.cubby-tasks/contracts.json",
           ],
-          env: runtime,
+          env: ["CI", "ImageVersion", "TZ", "LANG", "LC_ALL", "NODE_OPTIONS"],
           output: [".cubby-tasks/contracts.json"],
         },
       },
