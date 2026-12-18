@@ -33,8 +33,6 @@ type OverlayAction = {
     | { form?: never; onClick: () => void | Promise<void> }
   );
 
-/** Ordinary modal and workspace panel presentation. The owner supplies actions
- * directly; a child form never registers or relocates its footer through effects. */
 function PhoneActionBar({
   title,
   cancel,
@@ -80,6 +78,8 @@ function PhoneActionBar({
   );
 }
 
+/** Ordinary modal and workspace panel presentation. The owner supplies actions
+ * directly; a child form never registers or relocates its footer through effects. */
 export function Overlay({
   open,
   onOpenChange,

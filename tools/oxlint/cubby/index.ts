@@ -25,6 +25,7 @@ import {
 import { sqlParameterShapeRule } from "./rules/sql-parameter-shape.ts";
 import {
   noE2eWorkerScopedUseRule,
+  noPlaywrightSkipOrRetriesRule,
   noPnpmInTestsRule,
 } from "./rules/test-hygiene.ts";
 
@@ -45,6 +46,7 @@ const cubbyPlugin = eslintCompatPlugin({
     "no-inline-display-format": noInlineDisplayFormatRule,
     "no-native-number-date-input": noNativeNumberDateInputRule,
     "no-placeholder-entity-ref-name": noPlaceholderEntityRefNameRule,
+    "no-playwright-skip-or-retries": noPlaywrightSkipOrRetriesRule,
     "no-pnpm-in-tests": noPnpmInTestsRule,
     "no-raw-deleted-at-predicate": noRawDeletedAtPredicateRule,
     "no-raw-entity-shortcode": noRawEntityShortcodeRule,

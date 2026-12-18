@@ -45,7 +45,7 @@ const DIALOG_IMPORTS: ImportBans = {
   ],
   patterns: [
     {
-      regex: "(?:^|/)ui/primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
+      regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
       allowImportNames: ["DialogTrigger"],
       message: OVERLAY_MESSAGE,
     },
@@ -777,9 +777,12 @@ export default defineConfig({
         },
       },
       {
-        files: ["apps/web/tests/e2e/**/*.spec.ts"],
+        files: [
+          "apps/web/tests/e2e/**/*.spec.ts",
+          "apps/chrome/tests/**/*.spec.ts",
+        ],
         rules: {
-          "cubby/no-e2e-worker-scoped-use": "error",
+          "cubby/no-playwright-skip-or-retries": "error",
           "eslint/no-restricted-properties": restrictProperties(
             ["skip", "only", "fixme"].map((property) => ({
               object: "test",
@@ -788,6 +791,12 @@ export default defineConfig({
                 "Do not skip, focus, or mark tests fixme; wait on the real condition or delete obsolete tests.",
             })),
           ),
+        },
+      },
+      {
+        files: ["apps/web/tests/e2e/**/*.spec.ts"],
+        rules: {
+          "cubby/no-e2e-worker-scoped-use": "error",
         },
       },
       {

@@ -21,7 +21,7 @@ const GLOBALS = "eslint/no-restricted-globals";
 const importBans: Record<string, (options: Options) => boolean> = {
   icon: (o) => !!o.patterns?.some((p) => p.regex === "^@phosphor-icons/"),
   dialog: (o) =>
-    !!o.patterns?.some((p) => p.regex?.includes("ui/primitives/(?:dialog")),
+    !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
   testOnly: (o) => !!o.patterns?.some((p) => p.regex?.includes("vitest")),
   pgPool: (o) => !!o.paths?.some((p) => p.name === "pg"),
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
@@ -131,6 +131,10 @@ test("every property scope keeps the shared bans it inherits", () => {
       "agentEnv",
     ],
     "apps/web/tests/e2e/calendar.spec.ts": ["queryInvalidation", "testSkip"],
+    "apps/chrome/tests/browser-evidence.spec.ts": [
+      "queryInvalidation",
+      "testSkip",
+    ],
   };
   for (const [path, expected] of Object.entries(cases)) {
     const [, ...options] = effective(path, PROPERTIES) as [string, ...Rules[]];

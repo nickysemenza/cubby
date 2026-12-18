@@ -3,9 +3,16 @@ declare const test: {
   skip: () => void;
   use: (opts: Record<string, unknown>) => void;
   only: () => void;
+  describe: {
+    skip: () => void;
+    configure: (opts: Record<string, unknown>) => void;
+  };
 };
 test.skip();
 test.only();
 test.use({ viewport: { width: 800, height: 600 } });
 test.use({ signedIn: false });
 spawnSync("pnpm", ["check"]);
+test.describe.skip();
+test.describe.configure({ retries: 2 });
+test.describe.configure({ mode: "serial" });

@@ -684,7 +684,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
         currentWindow: true,
       });
       if (tab?.id !== undefined && !tab.incognito) {
-        await refreshOfflineBadge(tab.id, tab.url).catch(() => {});
+        void refreshOfflineBadge(tab.id, tab.url).catch(() => {});
         scheduleSettled(tab.id);
       }
     } catch {

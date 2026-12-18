@@ -27,6 +27,7 @@ import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { jsonWire } from "~/server/lib/json-wire";
 
 import type {
   PhotoImportChange,
@@ -331,9 +332,7 @@ const readSourceRecord = async (
   // Route bindings cross into a JSON create-body contract, so normalize only
   // the compiler-declared source fields instead of parsing the entire record
   // (which also includes unrelated createdAt/updatedAt Date values).
-  const serialized = JSON.stringify(selected);
-  const normalized = JSON.parse(serialized);
-  return new Map(Object.entries(createBodySchema.parse(normalized)));
+  return new Map(Object.entries(createBodySchema.parse(jsonWire(selected))));
 };
 
 const createDestination = async (
