@@ -214,7 +214,7 @@ export function SpendingAttributionMatrix({
         return (
           info.hasNonZeroCell ||
           info.cents !== 0 ||
-          Boolean(meta && meta.kind !== "guest")
+          Boolean(meta && (meta.kind === "household" || meta.kind === "member"))
         );
       })
       .sort(([aKey], [bKey]) => {
@@ -594,8 +594,18 @@ export function SpendingAttributionMatrix({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {model.rows.map((row) => {
-                const style = resolvePlotSeriesStyle(row.series, tokens);
+              {model.rows.map((row, rowIndex) => {
+                const isGapRow =
+                  row.series.role === "unresolved" ||
+                  row.key === "uncategorized" ||
+                  row.key === "unclassified" ||
+                  row.key.startsWith("__un");
+                const swatchSeries: PlotSeriesOut = isGapRow
+                  ? { ...row.series, role: "unresolved" }
+                  : row.series.role === "rollup"
+                    ? { ...row.series, role: "named", rank: rowIndex + 1 }
+                    : row.series;
+                const style = resolvePlotSeriesStyle(swatchSeries, tokens);
                 const drillable = canDrillRow?.(row.series) ?? false;
                 const rowShare =
                   model.positiveRowDenominator > 0 && row.totalCents > 0

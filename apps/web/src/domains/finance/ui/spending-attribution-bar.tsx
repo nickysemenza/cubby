@@ -126,7 +126,9 @@ export function buildSpendingParties({
 
   for (const s of unresolvedSeries) {
     if (!s.breakdownKey || seenKeys.has(s.breakdownKey)) continue;
-    if ((s.total ?? 0) === 0 && (s.count ?? 0) === 0) continue;
+    // Skip zero-spend unresolved buckets (e.g., $0 unpriced rows) so the pill
+    // bar stays compact when all priced spend is attributed.
+    if ((s.total ?? 0) === 0) continue;
     out.push({
       key: s.breakdownKey,
       label: seriesDisplayLabel(s),
