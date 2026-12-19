@@ -108,6 +108,10 @@ const markMealRecipeDecisionTotalsStaleForWrite = lazyJob(
   () => import("~/domains/meal/server/repo/decision-totals"),
   "markMealRecipeDecisionTotalsStaleForWrite",
 );
+const enumerateStaleMealRecipeDecisionTotals = lazyJob(
+  () => import("~/domains/meal/server/repo/decision-totals"),
+  "enumerateStaleMealRecipeDecisionTotals",
+);
 const processMessageIntakeJob = lazyJob(
   () =>
     import("~/domains/message-intake/server/operations/process-message-job"),
@@ -236,13 +240,27 @@ const SWEEP_SLOT_HOLDER_ID = "singleton";
 /** A sweep chain's pages share one token, so each page renews the chain's lease. */
 const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 const SWEEP_SLOT_LEASE_MS = 60_000;
-/** Recipe writes whose totals the catch-up recomputes. */
+/** Recipe and ingredient writes whose totals or planned meal decision totals drain in catch-up. */
 const RECIPE_TOTAL_TABLES = new Set([
+  "Ingredient",
   "Recipe",
   "RecipeSection",
   "RecipeSectionIngredient",
   "RecipeSectionIngredientOption",
 ]);
+
+const RECIPE_TOTALS_IMPACT_TABLES = new Set([
+  ...RECIPE_TOTAL_TABLES,
+  "EntityExternalId",
+  "EntityLink",
+  "Expense",
+  "Product",
+  "ProductCategory",
+  "ProductUnitMapping",
+  "Purchase",
+]);
+
+const FENCED_DRAIN_RETRY_DELAY_SECONDS = 2;
 
 export type DerivedDrainObligationHooks = {
   markMealStale?: typeof markMealRecipeDecisionTotalsStaleForWrite;
@@ -307,9 +325,25 @@ export async function runDerivedDrainObligations(
     errors.push(error);
   }
 
+  let hasStaleMealDecisionTotals = false;
+  if (
+    staleMealRecipes === 0 &&
+    !coachingDirty &&
+    !writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table)) &&
+    writes.some((write) => RECIPE_TOTALS_IMPACT_TABLES.has(write.table))
+  ) {
+    try {
+      hasStaleMealDecisionTotals =
+        (await enumerateStaleMealRecipeDecisionTotals(db, null, 1)).length > 0;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
   const needsCatchUp =
     staleMealRecipes > 0 ||
     coachingDirty ||
+    hasStaleMealDecisionTotals ||
     writes.some((write) => RECIPE_TOTAL_TABLES.has(write.table));
   if (needsCatchUp) {
     try {
@@ -823,6 +857,54 @@ async function runQualitySweep(
   );
 }
 
+async function runDerivedDrainJob(db: Database): Promise<void> {
+  const outcome = await timedPage("derived.drain", async () =>
+    drainDerivedWrites(db, await loadDerivedComputes(), {
+      reconcilers: {
+        emailState: async (database, ids) => {
+          await reconcileEmails(database, ids);
+        },
+      },
+      afterRefresh: async (writes, broadTables) => {
+        await runDerivedDrainObligations(db, writes, broadTables);
+      },
+    }),
+  );
+  if (outcome.lagMs !== null)
+    recordDerivedDrainMetric({
+      outcome: outcome.failure ? "error" : "ok",
+      lagMs: outcome.lagMs,
+      rows: outcome.drained,
+      refreshed: outcome.refreshed,
+    });
+  if (!outcome.skipped) {
+    const { compactEntityKindCounts } =
+      await import("~/domains/dashboard/server/repo/dashboard");
+    await compactEntityKindCounts(db);
+  }
+  if (outcome.failure)
+    throw outcome.failure instanceof Error
+      ? outcome.failure
+      : new Error(String(outcome.failure), { cause: outcome.failure });
+  if (outcome.more)
+    await enqueueBackgroundJob(
+      { version: 4, kind: "derived_drain" },
+      outcome.fenced.length > 0
+        ? { delaySeconds: FENCED_DRAIN_RETRY_DELAY_SECONDS }
+        : undefined,
+    );
+  else if (!outcome.skipped) {
+    const gate = getCronGateStub();
+    await recoverStrandedSweeps(db, async (target) =>
+      gate
+        ? (await gate
+            .activeSlotCount(`derived_target:${target}`)
+            .catch(() => 1)) > 0
+        : false,
+    );
+  }
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
@@ -870,49 +952,9 @@ async function runBackgroundJobV4(
         singletonSweep("derived_snapshot", message.reason === "manual"),
       );
       return;
-    case "derived_drain": {
-      const outcome = await timedPage("derived.drain", async () =>
-        drainDerivedWrites(db, await loadDerivedComputes(), {
-          reconcilers: {
-            emailState: async (database, ids) => {
-              await reconcileEmails(database, ids);
-            },
-          },
-          afterRefresh: async (writes, broadTables) => {
-            await runDerivedDrainObligations(db, writes, broadTables);
-          },
-        }),
-      );
-      if (outcome.lagMs !== null)
-        recordDerivedDrainMetric({
-          outcome: outcome.failure ? "error" : "ok",
-          lagMs: outcome.lagMs,
-          rows: outcome.drained,
-          refreshed: outcome.refreshed,
-        });
-      if (!outcome.skipped) {
-        const { compactEntityKindCounts } =
-          await import("~/domains/dashboard/server/repo/dashboard");
-        await compactEntityKindCounts(db);
-      }
-      if (outcome.failure)
-        throw outcome.failure instanceof Error
-          ? outcome.failure
-          : new Error(String(outcome.failure), { cause: outcome.failure });
-      if (outcome.more)
-        await enqueueBackgroundJob({ version: 4, kind: "derived_drain" });
-      else if (!outcome.skipped) {
-        const gate = getCronGateStub();
-        await recoverStrandedSweeps(db, async (target) =>
-          gate
-            ? (await gate
-                .activeSlotCount(`derived_target:${target}`)
-                .catch(() => 1)) > 0
-            : false,
-        );
-      }
+    case "derived_drain":
+      await runDerivedDrainJob(db);
       return;
-    }
     case "derived_target_sweep": {
       const { target } = message;
       let finished = false;
@@ -975,7 +1017,7 @@ async function runBackgroundJobV4(
               processed: 0,
             }
           : null);
-      let catchUpDone = false;
+      let catchUpPage: DirectPageResult | null = null;
       await runSingletonSweepPage(
         db,
         "derived_catch_up",
@@ -987,7 +1029,7 @@ async function runBackgroundJobV4(
             initialCursor,
             claim,
           );
-          catchUpDone = page.done;
+          catchUpPage = page;
           return page;
         },
         {
@@ -995,7 +1037,7 @@ async function runBackgroundJobV4(
           ...singletonSweep("derived_catch_up"),
         },
       );
-      if (catchUpDone) {
+      if ((catchUpPage as DirectPageResult | null)?.done) {
         const [
           { refreshDirtyCoachingMembers },
           { USDAClient },

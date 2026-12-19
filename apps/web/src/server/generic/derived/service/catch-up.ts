@@ -2,6 +2,7 @@ import { scoredEntities } from "@cubby/schemas/data-quality";
 import {
   isEmbeddableEntity,
   searchableEntitySchema,
+  type SearchableEntity,
 } from "@cubby/schemas/search";
 
 import type { Database } from "~/server/db/database";
@@ -16,9 +17,11 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
+  contributingCaptureTables,
   enumerateOutdatedQuality,
   enumerateStaleRecipeTotals,
   enumerateUnindexedSearchEntities,
+  publishSnapshotPage,
   rebuildDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import {
@@ -26,6 +29,12 @@ import {
   qualityCursor,
   type DerivedCatchUpCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
+import {
+  assertSourceRevisionCommitFence,
+  captureSourceRevisionFence,
+  isSourceRevisionFresh,
+  StaleSourceRevision,
+} from "~/server/generic/derived/repo/write-capture";
 import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
@@ -44,6 +53,52 @@ import {
 const RECIPE_TOTALS_BATCH_SIZE = 20;
 const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
+const CATCH_UP_FENCE_YIELD_MS = 2_000;
+
+const MEAL_DECISION_TOTALS_TABLES = [
+  "EntityExternalId",
+  "Ingredient",
+  "MealRecipe",
+  "Product",
+  "ProductUnitMapping",
+  "Recipe",
+] as const;
+
+function recipeTotalsTables(): string[] {
+  const declaration = rebuildDeclarations().find(
+    (entry) => entry.compute === "recipe.totals",
+  );
+  return declaration
+    ? contributingCaptureTables(declaration)
+    : [
+        "EntityExternalId",
+        "Ingredient",
+        "Product",
+        "ProductUnitMapping",
+        "Recipe",
+        "RecipeSection",
+        "RecipeSectionIngredient",
+        "RecipeSectionIngredientOption",
+      ];
+}
+
+function searchTablesForEntities(
+  entities: readonly SearchableEntity[],
+): string[] {
+  const kindSet = new Set(entities);
+  const tables = new Set<string>();
+  for (const declaration of rebuildDeclarations()) {
+    if (
+      declaration.rebuildPhase === "search" &&
+      kindSet.has(declaration.entity as SearchableEntity)
+    ) {
+      for (const table of contributingCaptureTables(declaration)) {
+        tables.add(table);
+      }
+    }
+  }
+  return [...tables].sort();
+}
 
 /** This sweep owns only the missing and outdated check publications. */
 export async function catchUpQualityPage(
@@ -110,6 +165,13 @@ export async function catchUpDerivedPage(
   if (cursor.dirtySearchRefs.length > 0) {
     const batch = cursor.dirtySearchRefs.slice(0, SEARCH_CATCH_UP_BATCH_SIZE);
     const remaining = cursor.dirtySearchRefs.slice(batch.length);
+    const revisionFence = await captureSourceRevisionFence(
+      db,
+      searchTablesForEntities(batch.map((ref) => ref.entityKind)),
+      [],
+      undefined,
+      { trackDrainXmin: true },
+    );
     const prepared = await prepareSearchDocuments(db, batch);
     const hasEmbeddable = batch.some((ref) =>
       isEmbeddableEntity(ref.entityKind),
@@ -125,24 +187,43 @@ export async function catchUpDerivedPage(
       dirtySearchRefs: remaining,
       processed: cursor.processed + prepared.entries.length,
     };
-    return {
+    const pageResult: DirectPageResult = {
       cursor: nextCursor,
       done: false,
       async publish(tx) {
-        await publishPreparedSearchDocuments(tx, prepared);
-        if (
-          productionEmbeddingRefreshPort.configured() &&
-          (prepared.entries.length > 0 || prepared.missing.length > 0)
-        ) {
-          if (hasEmbeddable) {
-            await scheduleEmbeddingSync(tx);
+        try {
+          await publishSnapshotPage(tx, async (publishTx) => {
+            if (!(await isSourceRevisionFresh(publishTx, revisionFence))) {
+              throw new StaleSourceRevision();
+            }
+            await publishPreparedSearchDocuments(publishTx, prepared);
+            if (
+              productionEmbeddingRefreshPort.configured() &&
+              (prepared.entries.length > 0 || prepared.missing.length > 0)
+            ) {
+              if (hasEmbeddable) {
+                await scheduleEmbeddingSync(publishTx);
+              }
+              if (hasImage) {
+                await schedulePhotoEmbeddingSync(publishTx);
+              }
+            }
+            await assertSourceRevisionCommitFence(publishTx, revisionFence);
+          });
+        } catch (error) {
+          if (error instanceof StaleSourceRevision) {
+            pageResult.cursor = cursor;
+            pageResult.done = false;
+            pageResult.availableAt = new Date(
+              Date.now() + CATCH_UP_FENCE_YIELD_MS,
+            );
+            return;
           }
-          if (hasImage) {
-            await schedulePhotoEmbeddingSync(tx);
-          }
+          throw error;
         }
       },
     };
+    return pageResult;
   }
 
   if (cursor.phase === "recipe_totals") {
@@ -156,6 +237,13 @@ export async function catchUpDerivedPage(
       if (!compute || !isDerivedSink(compute)) {
         throw new Error("Rebuild compute missing or not a sink: recipe.totals");
       }
+      const revisionFence = await captureSourceRevisionFence(
+        db,
+        recipeTotalsTables(),
+        [],
+        undefined,
+        { trackDrainXmin: true },
+      );
       const prepared = await compute.prepare(db, ids);
       const moreRecipes = ids.length === RECIPE_TOTALS_BATCH_SIZE;
       const nextCursor: DerivedCatchUpCursor = {
@@ -168,13 +256,32 @@ export async function catchUpDerivedPage(
         dirtySearchRefs: [],
         processed: cursor.processed + ids.length,
       };
-      return {
+      const pageResult: DirectPageResult = {
         cursor: nextCursor,
         done: false,
         async publish(tx) {
-          await compute.publish(tx, ids, prepared, 0);
+          try {
+            await publishSnapshotPage(tx, async (publishTx) => {
+              if (!(await isSourceRevisionFresh(publishTx, revisionFence))) {
+                throw new StaleSourceRevision();
+              }
+              await compute.publish(publishTx, ids, prepared, 0);
+              await assertSourceRevisionCommitFence(publishTx, revisionFence);
+            });
+          } catch (error) {
+            if (error instanceof StaleSourceRevision) {
+              pageResult.cursor = cursor;
+              pageResult.done = false;
+              pageResult.availableAt = new Date(
+                Date.now() + CATCH_UP_FENCE_YIELD_MS,
+              );
+              return;
+            }
+            throw error;
+          }
         },
       };
+      return pageResult;
     }
   }
 
@@ -202,6 +309,13 @@ export async function catchUpDerivedPage(
           `Catch-up compute missing or not a sink: ${MEAL_RECIPE_DECISION_TOTALS_COMPUTE}`,
         );
       }
+      const revisionFence = await captureSourceRevisionFence(
+        db,
+        MEAL_DECISION_TOTALS_TABLES,
+        [],
+        undefined,
+        { trackDrainXmin: true },
+      );
       const prepared = await compute.prepare(db, ids);
       const more = ids.length === MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE;
       const nextCursor: DerivedCatchUpCursor = {
@@ -214,13 +328,32 @@ export async function catchUpDerivedPage(
         dirtySearchRefs: [],
         processed: cursor.processed + ids.length,
       };
-      return {
+      const pageResult: DirectPageResult = {
         cursor: nextCursor,
         done: false,
         async publish(tx) {
-          await compute.publish(tx, ids, prepared, 0);
+          try {
+            await publishSnapshotPage(tx, async (publishTx) => {
+              if (!(await isSourceRevisionFresh(publishTx, revisionFence))) {
+                throw new StaleSourceRevision();
+              }
+              await compute.publish(publishTx, ids, prepared, 0);
+              await assertSourceRevisionCommitFence(publishTx, revisionFence);
+            });
+          } catch (error) {
+            if (error instanceof StaleSourceRevision) {
+              pageResult.cursor = cursor;
+              pageResult.done = false;
+              pageResult.availableAt = new Date(
+                Date.now() + CATCH_UP_FENCE_YIELD_MS,
+              );
+              return;
+            }
+            throw error;
+          }
         },
       };
+      return pageResult;
     }
   }
 
@@ -246,6 +379,13 @@ export async function catchUpDerivedPage(
       continue;
     }
 
+    const revisionFence = await captureSourceRevisionFence(
+      db,
+      contributingCaptureTables(declaration),
+      [],
+      undefined,
+      { trackDrainXmin: true },
+    );
     const prepared = await prepareSearchDocuments(
       db,
       ids.map((entityId) => ({ entityKind: entity, entityId })),
@@ -269,24 +409,51 @@ export async function catchUpDerivedPage(
       processed: cursor.processed + prepared.entries.length,
     };
 
-    return {
+    const pageResult: DirectPageResult = {
       cursor: nextCursor,
       done: searchDone,
       async publish(tx) {
-        await publishPreparedSearchDocuments(tx, prepared);
-        if (
-          productionEmbeddingRefreshPort.configured() &&
-          (prepared.entries.length > 0 || prepared.missing.length > 0)
-        ) {
-          if (isEmbeddableEntity(entity)) {
-            await scheduleEmbeddingSync(tx);
+        try {
+          await publishSnapshotPage(tx, async (publishTx) => {
+            if (!(await isSourceRevisionFresh(publishTx, revisionFence))) {
+              throw new StaleSourceRevision();
+            }
+            await publishPreparedSearchDocuments(publishTx, prepared);
+            if (
+              productionEmbeddingRefreshPort.configured() &&
+              (prepared.entries.length > 0 || prepared.missing.length > 0)
+            ) {
+              if (isEmbeddableEntity(entity)) {
+                await scheduleEmbeddingSync(publishTx);
+              }
+              if (entity === "image") {
+                await schedulePhotoEmbeddingSync(publishTx);
+              }
+            }
+            await assertSourceRevisionCommitFence(publishTx, revisionFence);
+          });
+        } catch (error) {
+          if (error instanceof StaleSourceRevision) {
+            pageResult.cursor = {
+              ...cursor,
+              phase: "search",
+              afterRecipeId: null,
+              afterMealRecipeId: null,
+              kindIndex,
+              skippedIds,
+              dirtySearchRefs: [],
+            };
+            pageResult.done = false;
+            pageResult.availableAt = new Date(
+              Date.now() + CATCH_UP_FENCE_YIELD_MS,
+            );
+            return;
           }
-          if (entity === "image") {
-            await schedulePhotoEmbeddingSync(tx);
-          }
+          throw error;
         }
       },
     };
+    return pageResult;
   }
 
   return {

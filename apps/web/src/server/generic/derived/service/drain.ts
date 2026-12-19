@@ -1,6 +1,9 @@
 import type { Database } from "~/server/db/database";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
-import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
+import {
+  contributingCaptureTables,
+  rebuildDeclarations,
+} from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
   capturedWritesPending,
@@ -12,6 +15,7 @@ import {
   releaseDrainLease,
   renewDrainLease,
   requestTargetSweep,
+  type CapturedWrite,
 } from "~/server/generic/derived/repo/write-capture";
 import {
   writtenInputs,
@@ -56,6 +60,26 @@ const SKIPPED: DerivedDrainOutcome = {
   lagMs: null,
 };
 
+function oldestDirtyAtForTarget(
+  target: string,
+  rows: readonly CapturedWrite[],
+  fallback: Date | undefined,
+): Date | undefined {
+  const declaration = rebuildDeclarations().find(
+    (entry) => entry.target === target,
+  );
+  if (!declaration) return fallback;
+  const tables = new Set(contributingCaptureTables(declaration));
+  let oldestMs = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    if (tables.has(row.table)) {
+      const ms = row.dirtyAt.getTime();
+      if (ms < oldestMs) oldestMs = ms;
+    }
+  }
+  return Number.isFinite(oldestMs) ? new Date(oldestMs) : fallback;
+}
+
 /**
  * Refresh what the oldest captured writes reach, then forget exactly those
  * writes. One drain runs at a time under a lease; a drain that finds the
@@ -89,6 +113,7 @@ export async function drainDerivedWrites(
     ]);
     if (rows.length)
       oldest = Math.min(...rows.map((row) => row.dirtyAt.getTime()));
+    const oldestDirtyAt = oldest === null ? undefined : new Date(oldest);
     const { writes, broadTables } = mergeCapturedWrites(rows);
     let refreshed = 0;
     let broad: string[] = [];
@@ -104,7 +129,12 @@ export async function drainDerivedWrites(
         capturedRows: rows,
         broadBaseline,
       });
-      for (const target of refresh.broad) await requestTargetSweep(db, target);
+      for (const target of refresh.broad)
+        await requestTargetSweep(
+          db,
+          target,
+          oldestDirtyAtForTarget(target, rows, oldestDirtyAt),
+        );
       refreshed = refresh.refreshed;
       broad = refresh.broad;
       fenced = refresh.fenced;
@@ -117,7 +147,12 @@ export async function drainDerivedWrites(
           writes.some((write) => writtenInputs(declaration, write).length),
         )
         .map((declaration) => declaration.target);
-      for (const target of targets) await requestTargetSweep(db, target);
+      for (const target of targets)
+        await requestTargetSweep(
+          db,
+          target,
+          oldestDirtyAtForTarget(target, rows, oldestDirtyAt),
+        );
       log.error("derived drain refresh failed; sweeping its targets", {
         tables: writes.map((write) => write.table),
         targets,
@@ -128,13 +163,16 @@ export async function drainDerivedWrites(
     }
 
     // Durable follow-up obligations (meal staleness, coaching dirty mark,
-    // catch-up wake) MUST commit before captured dirty targets are deleted;
-    // any failure leaves DerivedDirtyTarget intact for restart / next drain.
+    // catch-up wake) run ONLY for completed (unretained) rows so fenced rows
+    // never repeat obligations prematurely; any obligation failure retains all
+    // rows intact for restart / next drain recovery.
+    const completedRows = rows.filter((row) => !fencedTables.has(row.table));
     let obligationsSucceeded = true;
     let afterRefreshFailure: unknown;
-    if (options.afterRefresh && rows.length > 0) {
+    if (options.afterRefresh && completedRows.length > 0) {
+      const completed = mergeCapturedWrites(completedRows);
       try {
-        await options.afterRefresh(writes, broadTables);
+        await options.afterRefresh(completed.writes, completed.broadTables);
       } catch (error) {
         if (error instanceof DrainLeaseLost) throw error;
         obligationsSucceeded = false;
@@ -142,16 +180,14 @@ export async function drainDerivedWrites(
         log.error(
           "derived drain afterRefresh failed; retaining captured writes",
           {
-            tables: writes.map((write) => write.table),
+            tables: completed.writes.map((write) => write.table),
             error,
           },
         );
       }
     }
 
-    const rowsToDelete = obligationsSucceeded
-      ? rows.filter((row) => !fencedTables.has(row.table))
-      : [];
+    const rowsToDelete = obligationsSucceeded ? completedRows : [];
     if (rowsToDelete.length > 0) {
       await deleteCapturedWrites(db, rowsToDelete, fence);
     }

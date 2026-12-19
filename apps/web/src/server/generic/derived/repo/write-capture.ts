@@ -99,15 +99,21 @@ const SWEEP = sqlEnumConstant(derivedWriteOpSchema, "sweep");
 /**
  * Hand one declaration to a keyset sweep. The coalesced marker keeps its
  * values stale until a sweep that started after `version` completes, so a
- * request a running sweep absorbs is not lost.
+ * request a running sweep absorbs is not lost. When handed off from a drain,
+ * pass `dirtyAt` from the triggering captured writes so freshness age is
+ * preserved rather than reset to `clock_timestamp()`.
  */
 export async function requestTargetSweep(
   db: Database,
   target: string,
+  dirtyAt?: Date,
 ): Promise<void> {
+  const dirtyAtSql = dirtyAt
+    ? sql`${dirtyAt.toISOString()}::timestamptz`
+    : sql`clock_timestamp()`;
   await getDb(db).execute(sql`
     INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, "dirtyAt")
-    VALUES (${sweepMarker(target)}, ${DERIVED_BROAD_ENTITY_ID}::uuid, ${SWEEP}, clock_timestamp())
+    VALUES (${sweepMarker(target)}, ${DERIVED_BROAD_ENTITY_ID}::uuid, ${SWEEP}, ${dirtyAtSql})
     ON CONFLICT (compute, "entityId") DO UPDATE SET
       op = ${SWEEP},
       version = DEFAULT,
@@ -473,7 +479,7 @@ export async function readCapturedWrites(
       END AS ids,
       d.columns,
       d.previous,
-      d."dirtyAt"
+      d."dirtyAt"::timestamptz AS "dirtyAt"
     FROM "DerivedDirtyTarget" d
     WHERE d.compute LIKE ${`${TABLE_PREFIX}%`}
       AND d.op <> ${SWEEP}
