@@ -48,6 +48,8 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   dataExceptionRecord,
   entityAttachment,
+  entityExternalId,
+  externalSource,
   expense,
   financialTransactionAllocation,
   purchase,
@@ -2012,6 +2014,83 @@ describe("Browser Companion guards", () => {
           itemized: true,
           unlinked: 0,
           line: { productId: null, cost: 1200n },
+        });
+      },
+    );
+
+    it.each([
+      ["bag", "BAG-123", false, "catalog"],
+      ["jar", "JAR-456", false, "catalog"],
+      ["jar", "JAR-123", true, "catalog"],
+      ["bag", "BAG-123", false, "browser"],
+      ["bag", undefined, false, "browser"],
+      ["jar", "JAR-456", false, "browser"],
+      ["jar", "JAR-123", true, "browser"],
+      ["jar", undefined, true, "browser"],
+    ] as const)(
+      "manual Enrich order checks a shared listing against the purchased variant (%s, %s, accepted=%s, %s)",
+      async (pack, sku, accepted, source) => {
+        const t = await setup();
+        const { db, shop, first: a } = t;
+        const listed = await insert(db, "product", {
+          name: "Synthetic blend half cup jar",
+        });
+        const productUrl = `https://${SHOP_HOST}/products/blend`;
+        if (source === "catalog") {
+          const q = repositoryQueries(db);
+          const slug = "vendor-" + shop.id;
+          await q.insert(externalSource).values({
+            slug,
+            label: "Synthetic issuer",
+            vendorId: parseEntityId("vendor", shop.id),
+          });
+          await q.insert(entityExternalId).values({
+            entityKind: "product",
+            entityId: parseEntityId("product", listed.id),
+            source: slug,
+            kind: "retailer_sku",
+            externalId: "JAR-123",
+            url: productUrl,
+            isPrimary: true,
+          });
+        } else
+          await recordProductEvidence(db, a.key, {
+            vendorId: parseEntityId("vendor", shop.id),
+            productId: parseEntityId("product", listed.id),
+            url: productUrl,
+            sku: "JAR-123",
+          });
+        const order = await a.ownPurchase("SYN-7221");
+        const title = "Synthetic blend half cup " + pack;
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name: title,
+          cost: 1200n,
+          date: "2026-04-02",
+          costType: "materials",
+          purchaseId: order.id,
+        });
+        const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          intent: "enrich",
+          trigger: "manual",
+          orderId: "SYN-7221",
+          pageUrl: `https://${SHOP_HOST}/account/orders/5550007221`,
+          title: "Order SYN-7221",
+          lineEvidence: [{ title, amount: 12, productUrl, sku }],
+        });
+        expect(out.status).toBe(200);
+        const [line] = await repositoryQueries(db)
+          .select({ productId: expense.productId, cost: expense.cost })
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id as never));
+        expect(line).toEqual({
+          productId: accepted ? listed.id : null,
+          cost: 1200n,
+        });
+        expect((out.body as BrowserClipOut).enrichment).toMatchObject({
+          ambiguousLineCount: accepted ? 0 : 1,
+          linkedProductsCount: accepted ? 1 : 0,
         });
       },
     );

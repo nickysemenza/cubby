@@ -100,6 +100,10 @@ import {
 
 import { captureInputFromExtraction } from "../policy/ai-receipt-extraction";
 import { effectiveDeniedDomains } from "../policy/browser-policy";
+import {
+  matchesProductTitles,
+  titleEvidenceTokenSet,
+} from "../policy/repair-title-proof";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { stageCapturedLabel } from "../repo/captured-label";
 import {
@@ -137,7 +141,10 @@ import {
   recordOrderMemory,
   type KnownPurchase,
 } from "../repo/order-memory";
-import { recordProductEvidence } from "../repo/product-evidence";
+import {
+  recordProductEvidence,
+  listingSkuConflict,
+} from "../repo/product-evidence";
 import { captureProductExpectedSql } from "../repo/product-link-policy";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { readPurchaseStates } from "../repo/purchase-state";
@@ -706,6 +713,33 @@ function clipPorts(
                 },
               );
               if (matched.kind === "ambiguous") return { kind: "ambiguous" };
+              // A store can reuse one listing across several package sizes.
+              // Match the order row to the catalog variant before attaching it.
+              if (matched.kind === "matched") {
+                const [current] = await q
+                  .select({ name: product.name })
+                  .from(product)
+                  .where(
+                    and(eq(product.id, matched.id), isNull(product.deletedAt)),
+                  )
+                  .for("share");
+                if (
+                  !current ||
+                  !matchesProductTitles(
+                    titleEvidenceTokenSet(lineInput.rowTitle),
+                    [lineInput.name, current.name],
+                  ) ||
+                  (lineInput.url &&
+                    lineInput.sku &&
+                    (await listingSkuConflict(tx, member, {
+                      productId: matched.id,
+                      vendorId: lineInput.vendorId,
+                      url: lineInput.url,
+                      sku: lineInput.sku,
+                    })))
+                )
+                  return { kind: "ambiguous" };
+              }
               let nextProductId =
                 matched.kind === "matched" ? matched.id : null;
               let nextShortcode =
