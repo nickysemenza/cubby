@@ -3,6 +3,7 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sql, desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
+import { updateShipmentRowsWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import {
   appendDecisions,
@@ -301,10 +302,7 @@ export async function updateShipmentRows(
   if (observations.length)
     await q.insert(shipmentPackageObservation).values(observations);
   for (const { patch, ids } of groups.values())
-    await q
-      .update(shipment)
-      .set({ ...patch, updatedAt: now })
-      .where(sql`${shipment.id} = ANY(${columnArrayParam(ids)})`);
+    await updateShipmentRowsWithIdentity(tx, ids, { ...patch, updatedAt: now });
   await logAuditEntries(tx, actor, audits);
   if (sellerRefreshIds.length)
     await refreshShipmentSellers(tx, sellerRefreshIds);

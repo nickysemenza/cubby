@@ -1573,7 +1573,7 @@ export async function findShipmentFulfillmentAnomalies(
   db: Database,
   limit: number,
 ) {
-  const { emailLinkDecisionsForPurchasesSql } =
+  const { emailLinkDecisionsForPurchasesSql, shipmentTrackingKeySql } =
     await loadIntegrityProblemHooks();
   const database = getDb(db);
   const event = shipmentEventKind.enum;
@@ -1650,14 +1650,14 @@ export async function findShipmentFulfillmentAnomalies(
         page(
           sql`
         SELECT
-          shipment_tracking_key(s."trackingNumber") AS "trackingKey",
+          ${shipmentTrackingKeySql(sql`s."trackingNumber"`)} AS "trackingKey",
           min(s."trackingNumber") AS "trackingNumber",
           array_agg(s.shortcode ORDER BY s.shortcode) AS "shipmentCodes"
         FROM "Shipment" s
         WHERE ${notDeleted("s")}
           AND s."trackingNumber" IS NOT NULL
           AND btrim(s."trackingNumber") <> ''
-        GROUP BY shipment_tracking_key(s."trackingNumber"), coalesce(s."carrierId"::text, '')
+        GROUP BY ${shipmentTrackingKeySql(sql`s."trackingNumber"`)}, coalesce(s."carrierId"::text, '')
         HAVING count(*) > 1
       `,
           sql`"trackingKey", "shipmentCodes"`,

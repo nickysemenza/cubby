@@ -121,6 +121,12 @@ import {
   convergeDeliveredOrderMail,
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
+import {
+  shipmentIdentityCandidatesSql,
+  shipmentIdentityWindowSql,
+  shipmentTrackingKeySql,
+  shipmentTrackingRefsSql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { convertPdfToMarkdown } from "~/server/ai/markdown-conversion";
@@ -1888,15 +1894,16 @@ async function assertRetainedCarrierShipment(
       and(
         eq(shipment.shortcode, shipmentCode),
         notDeleted(shipment),
-        sql`shipment_tracking_key(${shipment.trackingNumber}) = ANY(${textArrayParam([...tracking])})`,
+        sql`${shipmentTrackingKeySql(shipment.trackingNumber)} = ANY(${textArrayParam([...tracking])})`,
         guarded
           ? sql`NOT EXISTS (
-              SELECT 1 FROM shipment_identity_window(${shipment.id}) w
-              CROSS JOIN LATERAL shipment_identity_candidates(
-                (SELECT jsonb_agg(ref) FROM jsonb_array_elements(shipment_tracking_refs(${shipment.id})) ref
-                  WHERE ref->>'trackingNumber' = shipment_tracking_key(${shipment.trackingNumber})),
-                w.first_day, w.last_day
-              ) rival
+              SELECT 1 FROM LATERAL ${shipmentIdentityWindowSql(shipment.id)} w
+              CROSS JOIN LATERAL ${shipmentIdentityCandidatesSql(
+                sql`(SELECT jsonb_agg(ref) FROM jsonb_array_elements(${shipmentTrackingRefsSql(shipment.id)}) ref
+                  WHERE ref->>'trackingNumber' = ${shipmentTrackingKeySql(shipment.trackingNumber)})`,
+                sql`w.first_day`,
+                sql`w.last_day`,
+              )} rival
               WHERE rival.id <> ${shipment.id} AND NOT rival.carrier_conflict
             )`
           : undefined,

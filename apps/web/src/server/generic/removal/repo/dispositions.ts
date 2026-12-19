@@ -60,6 +60,7 @@ import { entityAttachment, photoRunImage } from "~/server/db/schema";
 import {
   loadPurchaseOrderIdentityGuard,
   loadRemovalDomainHooks,
+  loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
 import { countByTarget, impact } from "~/server/entity-kernel/repo/impact";
 import { createAppError, createBlockedError } from "~/server/errors/app-error";
@@ -256,17 +257,90 @@ const detach = async (
   const where = and(inArray(edge.column, [...ids]), liveWhere(edge));
   const source = sourceEntityOf(edge.table);
   const columns = getTableColumns(edge.table);
+  const tableName = getTableName(edge.table);
+  const patch = { [edge.property]: null };
+  const shipmentGuard =
+    tableName === "Shipment" || tableName === "ShipmentObservation"
+      ? await loadShipmentIdentityGuard()
+      : null;
+  const preparedShipment =
+    tableName === "Shipment" &&
+    shipmentGuard &&
+    shipmentGuard.shipmentPatchTouchesIdentity(patch)
+      ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
+          op: "update",
+          where,
+          patch,
+        })
+      : null;
+  const preparedObservation =
+    tableName === "ShipmentObservation" &&
+    shipmentGuard &&
+    shipmentGuard.shipmentObservationPatchTouchesIdentity(patch)
+      ? await shipmentGuard.prepareShipmentObservationRowsWriteGuard(tx, {
+          op: "update",
+          where,
+          patch,
+        })
+      : null;
+  const guardedCapture = preparedShipment?.guarded
+    ? {
+        tableLabel: "Shipment" as const,
+        capturedIds: preparedShipment.capturedIds,
+      }
+    : preparedObservation?.guarded
+      ? {
+          tableLabel: "ShipmentObservation" as const,
+          capturedIds: preparedObservation.capturedIds,
+        }
+      : null;
+  const effectiveWhere =
+    guardedCapture && "id" in columns
+      ? inArray(columns.id, guardedCapture.capturedIds)
+      : where;
   const detached =
     source && "id" in columns
-      ? await tx
-          .select({ id: columns.id, from: edge.column })
-          .from(edge.table)
-          .where(where)
+      ? guardedCapture && guardedCapture.capturedIds.length === 0
+        ? []
+        : await tx
+            .select({ id: columns.id, from: edge.column })
+            .from(edge.table)
+            .where(effectiveWhere)
       : [];
-  await tx
-    .update(edge.table)
-    .set({ [edge.property]: null })
-    .where(where);
+  const written =
+    guardedCapture && guardedCapture.capturedIds.length === 0
+      ? []
+      : await tx
+          .update(edge.table)
+          .set(patch)
+          .where(effectiveWhere)
+          .returning();
+  if (guardedCapture && shipmentGuard) {
+    shipmentGuard.assertMutatedIdsWithinCaptured(
+      guardedCapture.capturedIds,
+      written.map((row) => String((row as { id: unknown }).id)),
+      guardedCapture.tableLabel,
+    );
+  }
+  if (preparedShipment && shipmentGuard && preparedShipment.changedIds.length) {
+    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+      changedIds: preparedShipment.changedIds,
+      syncIds: preparedShipment.syncIds,
+      validateIds: preparedShipment.validateIds,
+      syncTrackingKeys: preparedShipment.trackingKeysChanged,
+      validate: true,
+    });
+  }
+  if (
+    preparedObservation &&
+    shipmentGuard &&
+    preparedObservation.affectedShipmentIds.length
+  ) {
+    await shipmentGuard.finalizeShipmentObservationRowsWriteGuard(
+      tx,
+      preparedObservation.affectedShipmentIds,
+    );
+  }
   if (source && detached.length > 0)
     await logAuditEntries(
       tx,
@@ -570,11 +644,86 @@ export const applyMergePolicy = async <E extends RemovableEntity>(
       inArray(edge.column, [...args.loserIds]),
       args.liveOnly ? liveWhere(edge) : undefined,
     );
-    const rows = await tx
-      .update(edge.table)
-      .set({ [edge.property]: args.keepId })
-      .where(where)
-      .returning();
+    const edgeTableName = getTableName(edge.table);
+    const edgeColumns = getTableColumns(edge.table);
+    const repointPatch = { [edge.property]: args.keepId };
+    const shipmentGuard =
+      edgeTableName === "Shipment" || edgeTableName === "ShipmentObservation"
+        ? await loadShipmentIdentityGuard()
+        : null;
+    const preparedShipment =
+      edgeTableName === "Shipment" &&
+      shipmentGuard &&
+      shipmentGuard.shipmentPatchTouchesIdentity(repointPatch)
+        ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
+            op: "update",
+            where,
+            patch: repointPatch,
+          })
+        : null;
+    const preparedObservation =
+      edgeTableName === "ShipmentObservation" &&
+      shipmentGuard &&
+      shipmentGuard.shipmentObservationPatchTouchesIdentity(repointPatch)
+        ? await shipmentGuard.prepareShipmentObservationRowsWriteGuard(tx, {
+            op: "update",
+            where,
+            patch: repointPatch,
+          })
+        : null;
+    const guardedCapture = preparedShipment?.guarded
+      ? {
+          tableLabel: "Shipment" as const,
+          capturedIds: preparedShipment.capturedIds,
+        }
+      : preparedObservation?.guarded
+        ? {
+            tableLabel: "ShipmentObservation" as const,
+            capturedIds: preparedObservation.capturedIds,
+          }
+        : null;
+    const effectiveWhere =
+      guardedCapture && "id" in edgeColumns
+        ? inArray(edgeColumns.id, guardedCapture.capturedIds)
+        : where;
+    const rows =
+      guardedCapture && guardedCapture.capturedIds.length === 0
+        ? []
+        : await tx
+            .update(edge.table)
+            .set(repointPatch)
+            .where(effectiveWhere)
+            .returning();
+    if (guardedCapture && shipmentGuard) {
+      shipmentGuard.assertMutatedIdsWithinCaptured(
+        guardedCapture.capturedIds,
+        rows.map((row) => String((row as { id: unknown }).id)),
+        guardedCapture.tableLabel,
+      );
+    }
+    if (
+      preparedShipment &&
+      shipmentGuard &&
+      preparedShipment.changedIds.length
+    ) {
+      await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+        changedIds: preparedShipment.changedIds,
+        syncIds: preparedShipment.syncIds,
+        validateIds: preparedShipment.validateIds,
+        syncTrackingKeys: preparedShipment.trackingKeysChanged,
+        validate: true,
+      });
+    }
+    if (
+      preparedObservation &&
+      shipmentGuard &&
+      preparedObservation.affectedShipmentIds.length
+    ) {
+      await shipmentGuard.finalizeShipmentObservationRowsWriteGuard(
+        tx,
+        preparedObservation.affectedShipmentIds,
+      );
+    }
     if (
       getTableName(edge.table) === "Purchase" &&
       rows.length > 0 &&

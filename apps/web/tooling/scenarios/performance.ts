@@ -2,6 +2,10 @@ import { acquireMoneyLock } from "~/server/db/money-lock";
 import { buildEntity } from "tooling/factories/build";
 import { createBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  insertShipmentObservationsWithIdentity,
+  insertShipmentRowsWithIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { moneyToMinor, minorToMoney } from "@cubby/schemas/values/money";
 import { randomUUID, createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -803,13 +807,13 @@ export async function seedPerformanceCorpus(
       );
       remapRecords(rows, saved);
     });
-    await batches(parcels, (rows) => tx.insert(shipment).values(rows));
+    await batches(parcels, (rows) => insertShipmentRowsWithIdentity(tx, rows));
     await tx.insert(shipmentSourceCapture).values(trackingCapture);
     await batches(packages, (rows) =>
       tx.insert(shipmentSourcePackage).values(rows),
     );
     await batches(observations, (rows) =>
-      tx.insert(shipmentObservation).values(rows),
+      insertShipmentObservationsWithIdentity(tx, rows),
     );
     await batches(captureMemberships, (rows) =>
       tx.insert(shipmentObservationCapture).values(rows),

@@ -7,6 +7,10 @@ import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  shipmentEventDaySql,
+  shipmentIdentityWindowSql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
+import {
   HOUSEHOLD_TIMEZONE,
   householdLocalDate,
   shiftPlainDate,
@@ -116,7 +120,7 @@ export async function trackinglessShipmentCandidates(
         isNull(shipment.deletedAt),
         inArray(shipment.purpose, ["incoming", "unknown"]),
         sql`coalesce(
-          (SELECT w.first_day FROM shipment_identity_window(${shipment.id}) w),
+          (SELECT w.first_day FROM LATERAL ${shipmentIdentityWindowSql(shipment.id)} w),
           (${shipment.createdAt} AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
         ) BETWEEN ${since}::date AND ${until}::date`,
         sql`NOT EXISTS (
@@ -124,7 +128,7 @@ export async function trackinglessShipmentCandidates(
           WHERE o."shipmentId" = ${shipment.id} AND o."supersededById" IS NULL
             AND o.event->>'kind' IN (${event.delivered}, ${event.returned}, ${event.cancelled})
             AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
-            AND coalesce(shipment_event_day(o.event), (o."firstSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) < ${day}::date
+            AND coalesce(${shipmentEventDaySql(sql`o.event`)}, (o."firstSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) < ${day}::date
         )`,
         or(
           input.orderId ? eq(shipment.orderId, input.orderId) : undefined,

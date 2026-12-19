@@ -8,13 +8,14 @@ import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  insertShipmentWithIdentity,
+  updateShipmentRowWithIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyScope } from "~/server/db/money-lock";
-import {
-  repositoryQueries,
-  repositoryTransaction,
-} from "~/server/db/repository-access.boundary";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   purchase,
   shipment,
@@ -22,7 +23,6 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   computeChanges,
   logAuditEntry,
@@ -246,13 +246,10 @@ export async function reconcileShipment(
           changed: false,
         };
       }
-      await q
-        .update(shipment)
-        .set({
-          ...finalValues,
-          updatedAt: new Date(),
-        })
-        .where(eq(shipment.id, existing.id));
+      await updateShipmentRowWithIdentity(tx, existing.id, {
+        ...finalValues,
+        updatedAt: new Date(),
+      });
       await logAuditEntry(tx, actor, {
         entityKind: "shipment",
         entityId: existing.id,
@@ -267,12 +264,10 @@ export async function reconcileShipment(
       };
     }
 
-    const created = await repositoryTransaction(tx, async (innerTx) =>
-      insertPayloadWithIdentity(innerTx, shipment, "shipment", {
-        shortcode: generateShortcode("shipment"),
-        ...finalValues,
-      }),
-    );
+    const created = await insertShipmentWithIdentity(tx, {
+      shortcode: generateShortcode("shipment"),
+      ...finalValues,
+    });
 
     await logAuditEntry(tx, actor, {
       entityKind: "shipment",

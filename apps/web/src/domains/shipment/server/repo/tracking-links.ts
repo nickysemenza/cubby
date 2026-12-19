@@ -13,6 +13,7 @@ import { shipmentTrackingIdentityNumber } from "@cubby/schemas/shipment-fields";
 import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
 
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
+import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -486,11 +487,11 @@ export async function shipmentForTrackingNumbers(
   }>(
     sql`SELECT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
     FROM "Shipment" s
-    CROSS JOIN LATERAL (SELECT ARRAY(SELECT shipment_tracking_key(n)
+    CROSS JOIN LATERAL (SELECT ARRAY(SELECT ${shipmentTrackingKeySql(sql`n`)}
       FROM unnest(${textArrayParam([...numbers])}) AS refs(n)) AS keys) wanted
-    WHERE ${notDeleted("s")} AND (shipment_tracking_key(s."trackingNumber") = ANY(wanted.keys)
+    WHERE ${notDeleted("s")} AND (${shipmentTrackingKeySql(sql`s."trackingNumber"`)} = ANY(wanted.keys)
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(s."extraTrackingNumbers") ref
-        WHERE shipment_tracking_key(ref->>'trackingNumber') = ANY(wanted.keys)))
+        WHERE ${shipmentTrackingKeySql(sql`ref->>'trackingNumber'`)} = ANY(wanted.keys)))
     LIMIT 2`,
     "objects",
   );

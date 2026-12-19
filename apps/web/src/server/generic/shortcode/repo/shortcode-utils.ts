@@ -38,7 +38,10 @@ import type {
 } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as unwrapDb } from "~/server/db/repository-access.boundary";
 import { repositorySavepoint } from "~/server/db/repository-access.boundary";
-import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+import {
+  loadPurchaseOrderIdentityGuard,
+  loadShipmentIdentityGuard,
+} from "~/server/entity-kernel/plugins";
 import {
   insertEntityIdentities,
   insertPayloadsWithIdentities,
@@ -280,11 +283,40 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
         // Standalone writes also need a transaction: a rejected payload must
         // release its identity. Nested transactions isolate retries in savepoints.
         const created = await repositorySavepoint(db, async (tx) => {
+          const shipmentGuard =
+            entity === "shipment" ? await loadShipmentIdentityGuard() : null;
+          const rowsToInsert = shipmentGuard
+            ? rows.map((row) => ({
+                ...row,
+                id:
+                  "id" in row && typeof row.id === "string"
+                    ? row.id
+                    : crypto.randomUUID(),
+              }))
+            : rows;
+          if (shipmentGuard) {
+            await shipmentGuard.prepareShipmentInsertGuard(
+              tx,
+              rowsToInsert.map((row) => ({
+                id:
+                  "id" in row && typeof row.id === "string"
+                    ? row.id
+                    : crypto.randomUUID(),
+                trackingNumber:
+                  "trackingNumber" in row &&
+                  typeof row.trackingNumber === "string"
+                    ? row.trackingNumber
+                    : null,
+                extraTrackingNumbers:
+                  "extraTrackingNumbers" in row ? row.extraTrackingNumbers : [],
+              })),
+            );
+          }
           const inserted = await insertPayloadsWithIdentities(
             tx,
             table,
             entity,
-            rows,
+            rowsToInsert,
           );
           if (entity === "purchase" && inserted.length > 0) {
             const { deferPurchaseVendorOrderIdentity } =
@@ -296,6 +328,13 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
                 baseline: { kind: "insert" },
               })),
             );
+          }
+          if (shipmentGuard && inserted.length > 0) {
+            await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+              changedIds: inserted.map((row) => String(row.id)),
+              syncTrackingKeys: true,
+              validate: true,
+            });
           }
           return inserted;
         });
@@ -393,6 +432,25 @@ export class EntityInsertLayer {
     const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
     // SAFETY: staged rows are this entity's insert model with identity columns.
     const values = rows as never[];
+    const shipmentGuard =
+      entity === "shipment" ? await loadShipmentIdentityGuard() : null;
+    if (shipmentGuard) {
+      await shipmentGuard.prepareShipmentInsertGuard(
+        this.tx,
+        rows.map((row) => {
+          const rec = row as {
+            id: string;
+            trackingNumber?: string | null;
+            extraTrackingNumbers?: unknown;
+          };
+          return {
+            id: rec.id,
+            trackingNumber: rec.trackingNumber ?? null,
+            extraTrackingNumbers: rec.extraTrackingNumbers ?? [],
+          };
+        }),
+      );
+    }
     const created = await unwrapDb(this.tx)
       .insert(table)
       .values(values)
@@ -409,6 +467,13 @@ export class EntityInsertLayer {
           baseline: { kind: "insert" },
         })),
       );
+    }
+    if (shipmentGuard && stored.length > 0) {
+      await shipmentGuard.finalizeShipmentRowsWriteGuard(this.tx, {
+        changedIds: stored.map((row) => String(row.id)),
+        syncTrackingKeys: true,
+        validate: true,
+      });
     }
     return stored.map((row) => parseShortcodeRow(entity, row));
   }

@@ -22,6 +22,12 @@ import {
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import {
+  assertMutatedIdsWithinCaptured,
+  finalizeShipmentRowsWriteGuard,
+  prepareShipmentRowsWriteGuard,
+  shipmentPatchTouchesIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
+import {
   prepareFieldQuestions,
   produceFieldAnswer,
 } from "~/server/ai/fields/produce";
@@ -497,10 +503,43 @@ async function writeFieldValue(
         kind: "field_write_revision",
         revision: String(BigInt(revision) + 1n),
       });
-    await repositoryQueries(tx)
-      .update(plan.table)
-      .set({ [field.key]: value })
-      .where(eq(plan.table.id, recordId));
+    const fieldPatch = { [field.key]: value };
+    const preparedShipment =
+      plan.entity === "shipment" && shipmentPatchTouchesIdentity(fieldPatch)
+        ? await prepareShipmentRowsWriteGuard(tx, {
+            op: "update",
+            where: eq(plan.table.id, recordId),
+            patch: fieldPatch,
+          })
+        : null;
+    if (!(
+      preparedShipment?.guarded && preparedShipment.capturedIds.length === 0
+    )) {
+      const targetWhere = preparedShipment?.guarded
+        ? sql`${plan.table.id} = ANY(${uuidArrayParam(preparedShipment.capturedIds)})`
+        : eq(plan.table.id, recordId);
+      const written = await repositoryQueries(tx)
+        .update(plan.table)
+        .set(fieldPatch)
+        .where(targetWhere)
+        .returning({ id: plan.table.id });
+      if (preparedShipment?.guarded) {
+        assertMutatedIdsWithinCaptured(
+          preparedShipment.capturedIds,
+          written.map((row) => String(row.id)),
+          "Shipment",
+        );
+      }
+    }
+    if (preparedShipment && preparedShipment.changedIds.length) {
+      await finalizeShipmentRowsWriteGuard(tx, {
+        changedIds: preparedShipment.changedIds,
+        syncIds: preparedShipment.syncIds,
+        validateIds: preparedShipment.validateIds,
+        syncTrackingKeys: preparedShipment.trackingKeysChanged,
+        validate: true,
+      });
+    }
     if (
       plan.entity === "purchase" &&
       purchasePatchTouchesOrderIdentity({ [field.key]: value })

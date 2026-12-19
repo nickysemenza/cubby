@@ -30,6 +30,13 @@ import {
   deliveryFieldCodes,
 } from "~/domains/shipment/server/repo/carrier-evidence";
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
+import {
+  insertShipmentObservationWithIdentity,
+  reassignShipmentObservationsByShipmentWithIdentity,
+  reassignShipmentObservationsBySourcePackageWithIdentity,
+  supersedeShipmentObservationByIdWithIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import {
   updateShipmentRows,
   updateShipmentWhere,
@@ -202,10 +209,7 @@ function missingShipmentLockKeys(error: unknown): string[] | null {
   const pg = findPgError(error);
   if (pg?.code !== "P0001" || pg.constraint !== "Shipment_lock_set_incomplete")
     return null;
-  return (pg.detail ?? "")
-    .split("\n")
-    .map((key) => key.trim())
-    .filter((key) => key.length > 0);
+  return (pg.detail ?? "").split("\n").filter((key) => key.length > 0);
 }
 
 async function writeShipmentEvidence(
@@ -742,27 +746,24 @@ export async function editShipmentObservation(
     }
     if (canonical(original.event) === canonical(event)) return result;
     const now = new Date();
-    const [revision] = await database
-      .insert(shipmentObservation)
-      .values({
-        shipmentId: row.id,
-        sourceCaptureId: original.sourceCaptureId,
-        sourceKey: original.sourceKey,
-        sourcePackageId: original.sourcePackageId,
-        sourceEventKey: original.sourceEventKey,
-        occurrenceKey: original.occurrenceKey,
-        fingerprint,
-        event,
-        memberReviewed: true,
-        firstSeenAt: now,
-        lastSeenAt: now,
-      })
-      .returning();
-    if (!revision) throw new Error("Observation revision was not retained.");
-    await database
-      .update(shipmentObservation)
-      .set({ supersededById: revision.id })
-      .where(eq(shipmentObservation.id, original.id));
+    const revision = await insertShipmentObservationWithIdentity(tdb, {
+      shipmentId: row.id,
+      sourceCaptureId: original.sourceCaptureId,
+      sourceKey: original.sourceKey,
+      sourcePackageId: original.sourcePackageId,
+      sourceEventKey: original.sourceEventKey,
+      occurrenceKey: original.occurrenceKey,
+      fingerprint,
+      event,
+      memberReviewed: true,
+      firstSeenAt: now,
+      lastSeenAt: now,
+    });
+    await supersedeShipmentObservationByIdWithIdentity(
+      tdb,
+      original.id,
+      revision.id,
+    );
     const memberships = await database
       .select()
       .from(shipmentObservationCapture)
@@ -983,7 +984,7 @@ export async function validateParcelLines(
         sql`not exists (
           select 1 from "ShipmentTrackingKey" k
           join "Shipment" sibling on sibling.id = k."shipmentId"
-          where k."trackingKey" = shipment_tracking_key(${wanted.col("trackingNumber")})
+          where k."trackingKey" = ${shipmentTrackingKeySql(wanted.col("trackingNumber"))}
             and sibling."purchaseId" = ${shipment.purchaseId}
             and sibling.id <> ${shipment.id} and ${notDeleted("sibling")}
         )`,
@@ -1313,10 +1314,11 @@ export async function mergeShipment(
       eq(shipment.id, target.id),
       actor,
     );
-    await getDb(tdb)
-      .update(shipmentObservation)
-      .set({ shipmentId: target.id })
-      .where(eq(shipmentObservation.shipmentId, source.id));
+    await reassignShipmentObservationsByShipmentWithIdentity(
+      tdb,
+      source.id,
+      target.id,
+    );
     await getDb(tdb)
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
@@ -1388,10 +1390,11 @@ export async function reassignShipmentEvidence(
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
       .where(eq(shipmentSourcePackage.id, binding.id));
-    await getDb(tdb)
-      .update(shipmentObservation)
-      .set({ shipmentId: target.id })
-      .where(eq(shipmentObservation.sourcePackageId, binding.id));
+    await reassignShipmentObservationsBySourcePackageWithIdentity(
+      tdb,
+      binding.id,
+      target.id,
+    );
     const [remaining] = await getDb(tdb)
       .select({ id: shipmentObservation.id })
       .from(shipmentObservation)
