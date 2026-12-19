@@ -1,3 +1,5 @@
+export const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
+
 /**
  * Pure browser-capture helpers shared between the Chrome extension and the
  * Cubby server so both reject the same error-page titles deterministically.

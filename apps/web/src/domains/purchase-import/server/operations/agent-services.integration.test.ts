@@ -7643,7 +7643,14 @@ describe("non-agent host service authority", () => {
           id: z.literal(captureCase),
           source: z.enum(["production", "local"]),
           observation: browserCommandObservation,
-          expected: answer,
+          expected: z.union([
+            answer,
+            z.object({
+              destinations: z
+                .record(z.string().min(1), z.url())
+                .refine((items) => Object.keys(items).length > 0),
+            }),
+          ]),
         })
         .safeParse(
           parseReplayJson(
@@ -7657,13 +7664,16 @@ describe("non-agent host service authority", () => {
         );
       const { observation, expected } = parsed.data;
       if (
-        observation.kind !== "order" ||
+        ("destinations" in expected
+          ? observation.kind !== "order_list"
+          : observation.kind !== "order" || observation.truncated) ||
         observation.url !== observation.finalUrl ||
         observation.challenge.detected ||
-        observation.incomplete ||
-        observation.truncated
+        observation.incomplete
       )
-        throw new Error("Expected a complete single order");
+        throw new Error(
+          "Expected an unchallenged history or complete order matching the answer key",
+        );
       const { party, env } = await services();
       await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
       const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -7736,13 +7746,58 @@ describe("non-agent host service authority", () => {
       );
       if (snapshot.initialPage?.observation.text !== observation.text)
         throw new Error("Capture text did not round-trip");
+      const links = new Map(
+        snapshot.initialPage.observation.links.map((link) => [
+          link.ref,
+          link.href,
+        ]),
+      );
+      const targets =
+        "destinations" in expected ? Object.entries(expected.destinations) : [];
+      const available = new Set(links.values());
+      expect(targets.filter(([, href]) => !available.has(href)).length).toBe(0);
       const { body, requests } = await investigateFixture(
         { captureCase },
         [],
-        'Read the attached order only. Return JSON {"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}. Include each merchandise row in page order. Keep SKU punctuation. Omit discounts, taxes and shipping from lines.',
+        "destinations" in expected
+          ? 'Read only the attached history. Return JSON {"orders":[{"number":"order number without #","ref":"link reference"}]} for all visible orders with verified detail links. Preserve punctuation. Use each exact link ref, never a URL. Do not infer additional orders.'
+          : 'Read the attached order only. Return JSON {"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}. Include each merchandise row in page order. Keep SKU punctuation. Omit discounts, taxes and shipping from lines.',
         async () => snapshot,
       );
-      expect(requests).toHaveLength(0);
+      expect(requests.length).toBe(0);
+      if ("destinations" in expected) {
+        // A truncated history tests only the captured destinations.
+        const result = z
+          .object({
+            orders: z.array(z.object({ number: z.string(), ref: z.string() })),
+          })
+          .safeParse(parseReplayJson(body, "history"));
+        if (!result.success) throw new Error("Unexpected history shape");
+        const matched = new Set(
+          result.data.orders
+            .filter(
+              (row) =>
+                Object.hasOwn(expected.destinations, row.number) &&
+                links.get(row.ref) === expected.destinations[row.number],
+            )
+            .map((row) => row.number),
+        );
+        const printed = targets.filter(([number]) =>
+          observation.text.includes(number),
+        );
+        if (
+          matched.size !== targets.length ||
+          result.data.orders.length !== targets.length
+        ) {
+          const inText = printed.filter(([number]) =>
+            matched.has(number),
+          ).length;
+          throw new Error(
+            `Matched ${matched.size}/${targets.length} destinations (${inText}/${printed.length} in text), returned ${result.data.orders.length}`,
+          );
+        }
+        return;
+      }
       const result = answer.safeParse(parseReplayJson(body, "extraction"));
       if (!result.success) throw new Error("Unexpected extraction shape");
       // A failing assertion should name fields without printing household data.

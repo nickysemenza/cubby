@@ -69,7 +69,7 @@ Keep household-derived fixtures in private storage, separate from public tests, 
 
 ### Replay a private Capture observation
 
-Use a reviewed order from a private corpus checkout. Set
+Use a reviewed order or history from a private corpus checkout. Set
 `CUBBY_CAPTURE_REPLAY_DIR` to the absolute directory containing its case
 file and `CUBBY_CAPTURE_REPLAY_CASE` to the case ID or a comma-separated
 list of IDs. Export both variables. Run locally with an
@@ -84,8 +84,19 @@ NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgre
 The test seeds a disposable account with the recorded observation at
 replay time. Pi reads the page through the private MCP context and sends
 the resulting model input to the subscription. The HTML archive and answer
-key stay local. The grader compares the order number, date, total in cents
-and ordered SKU/quantity pairs. This exercises extraction on a saved page.
+key stay local. For a complete order, the grader compares the order number,
+date, total in cents and ordered SKU/quantity pairs.
+
+For a history, set `expected.destinations` to a map from printed order
+numbers (without the leading #) to independently verified detail URLs.
+The grader checks that MCP retained each destination before calling Pi,
+then resolves Pi’s link references and checks for missing, wrong or extra
+rows. To test how much the model relies on Capture’s pairings, remove
+`observation.visibleOrders` in a private copy and replay the same case.
+A URL can suggest which page to visit. Verify the printed number on the
+detail page before relying on it. A truncated history only tests the
+captured links and cannot establish account coverage.
+
 Live navigation, observation freshness and applying changes need separate
 checks. Keep logs outside the repository.
 

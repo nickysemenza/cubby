@@ -1,3 +1,4 @@
+import { BROWSER_COMMAND_MAX_TEXT_CHARS } from "./values/browser-capture";
 import { browserCaptureMs } from "./browser-evidence";
 import { sha256Hex } from "./values/sha256";
 import { z } from "zod";
@@ -33,7 +34,6 @@ export const browserPageLimit = (scope: {
   scope.targetKind === "vendor_account" && scope.reconciliation
     ? ACCOUNT_RECONCILIATION_PAGE_LIMIT
     : BROWSER_READ_BATCH_SIZE;
-const BROWSER_COMMAND_MAX_TEXT_CHARS = 24_000;
 const BROWSER_COMMAND_MAX_LINKS = 40;
 const BROWSER_COMMAND_MAX_IMAGES = 12;
 export const BROWSER_COMMAND_LEASE_MS = 90_000;

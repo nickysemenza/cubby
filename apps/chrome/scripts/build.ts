@@ -133,7 +133,7 @@ const runtimeImports = new Map([
   ...Object.entries(sharedEntries).map(
     ([name, specifier]) => [specifier, `./${name}.js`] as const,
   ),
-  ["@cubby/schemas/browser-repair", "./browser-evidence.js"],
+  ["@cubby/schemas/browser-evidence", "./browser-evidence.js"],
 ]);
 await build({
   absWorkingDir: root,
@@ -160,6 +160,15 @@ await build({
           const specifier = path.startsWith(".")
             ? resolve(resolveDir, path)
             : path;
+          if (specifier === "@cubby/schemas/browser-repair") {
+            return {
+              errors: [
+                {
+                  text: "Extension runtime code must not import @cubby/schemas/browser-repair; import runtime evidence symbols from @cubby/schemas/browser-evidence and keep repair-only imports type-only.",
+                },
+              ],
+            };
+          }
           const emitted = runtimeImports.get(specifier);
           if (emitted) return { path: emitted, external: true };
         });
