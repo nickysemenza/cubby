@@ -281,6 +281,10 @@ describe("plot metric catalog capabilities (§5.1)", () => {
     expect(intake.freshness?.kind).toBe("live_replay");
 
     const aiCost = PLOT_METRIC_BY_ID.get("ai.charged_cost")!;
+    expect(aiCost.eligibility).toContain("reported separately");
+    expect(PLOT_METRIC_BY_ID.get("ai.calls_count")?.eligibility).toContain(
+      "including calls without pricing",
+    );
     expect(aiCost.timeBasis?.basis).toBe("ai_usage");
     expect(aiCost.drill).toEqual({
       supported: false,

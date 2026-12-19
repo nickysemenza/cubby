@@ -1,6 +1,8 @@
 import { useId, useState, type ComponentProps } from "react";
 
-type ChartRangeProps = Omit<ComponentProps<"input">, "type">;
+type ChartRangeProps = Omit<ComponentProps<"input">, "type"> & {
+  announce?: boolean;
+};
 
 /**
  * Native range input for chart scrubbing whose meaningful `aria-valuetext` is
@@ -17,6 +19,7 @@ type ChartRangeProps = Omit<ComponentProps<"input">, "type">;
 export function ChartRange({
   "aria-describedby": ariaDescribedBy,
   "aria-valuetext": ariaValueText,
+  announce = true,
   disabled,
   onFocus,
   onBlur,
@@ -25,7 +28,7 @@ export function ChartRange({
   const descriptionId = useId();
   const [focused, setFocused] = useState(false);
   const hasDescription = Boolean(ariaValueText);
-  const live = focused && !disabled;
+  const live = announce && focused && !disabled;
   const describedBy =
     [ariaDescribedBy, hasDescription ? descriptionId : undefined]
       .filter(Boolean)

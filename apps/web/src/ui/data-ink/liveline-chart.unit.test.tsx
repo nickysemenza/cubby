@@ -210,7 +210,7 @@ describe("LivelineCard lifecycle and accessibility", () => {
     expect(slider.getAttribute("aria-valuetext")).toBe("t=105: 25ms");
     expect(sliderDesc?.textContent).toBe("t=105: 25ms");
     fireEvent.focus(slider);
-    expect(sliderDesc).toHaveAttribute("aria-live", "polite");
+    expect(sliderDesc).not.toHaveAttribute("aria-live");
     fireEvent.blur(slider);
     expect(sliderDesc).not.toHaveAttribute("aria-live");
     fireEvent.keyDown(slider, { key: "Escape" });
@@ -224,6 +224,8 @@ describe("LivelineCard lifecycle and accessibility", () => {
     const toggle = view.getByRole("button", { name: "Pause" });
     fireEvent.click(toggle);
     expect(pausedChanges).toEqual([true]);
+    fireEvent.focus(slider);
+    expect(sliderDesc).toHaveAttribute("aria-live", "polite");
     expect(card.getAttribute("data-streaming")).toBe("idle");
     expect(view.getByRole("button", { name: "Resume" })).toBeTruthy();
   });

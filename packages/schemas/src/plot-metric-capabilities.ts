@@ -222,14 +222,16 @@ const SOURCE_CAPABILITY_RESOLVERS: Record<
     },
   }),
 
-  ai: () => ({
+  ai: (metric) => ({
     grain: "AI call",
     timeBasis: {
       basis: "ai_usage",
       label: "AI usage date",
     },
     eligibility:
-      "Live and archived AI usage. Each series identifies unpriced calls.",
+      metric.unit === "usd"
+        ? "Live and archived AI costs. Unpriced calls are reported separately."
+        : "All live and archived AI calls, including calls without pricing.",
     drill: {
       supported: false,
       kind: "none",

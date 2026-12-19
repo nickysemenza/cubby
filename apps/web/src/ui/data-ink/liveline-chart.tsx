@@ -462,6 +462,7 @@ export function LivelineCard({
       </span>
       {displayedData.length > 0 ? (
         <ChartRange
+          announce={effectivelyPaused}
           className="sr-only"
           min={0}
           max={maxIndex}
