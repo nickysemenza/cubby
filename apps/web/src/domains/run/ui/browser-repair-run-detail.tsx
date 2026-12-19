@@ -6,6 +6,7 @@ import type {
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { z } from "zod";
 
 import {
   captureUrlWithChrome,
@@ -918,6 +919,28 @@ function ProposalActionFooter({
   return null;
 }
 
+// The bridge also returns success for opening a tab and for holding a receipt.
+const orderCaptureReply = z.union([
+  z.object({
+    ok: z.literal(true),
+    opened: z.never().optional(),
+    stage: z.enum([
+      "captured",
+      "itemized",
+      "settled",
+      "updated",
+      "needs_review",
+    ]),
+    reviewReasons: z.array(z.string().trim().min(1)).default([]),
+    summary: z.string().trim().optional(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    message: z.string().trim().optional(),
+    error: z.string().trim().optional(),
+  }),
+]);
+
 async function importBoundOrderViaChrome(
   url: string,
   orderId: string,
@@ -928,22 +951,30 @@ async function importBoundOrderViaChrome(
     expectedOrderId: orderId,
   });
   if (!res.ok) {
-    toast.error(res.error || "Could not import order in Chrome.");
+    toast.error(res.error.trim() || "Could not import order in Chrome.");
     return false;
   }
-  const data = res.data as
-    | { outcome?: string; message?: string; reason?: string }
-    | undefined;
-  if (
-    data?.outcome &&
-    data.outcome !== "saved" &&
-    data.outcome !== "replayed" &&
-    data.outcome !== "sent"
-  ) {
+  const reply = orderCaptureReply.safeParse(res.data);
+  if (!reply.success) {
+    toast.error(
+      `Chrome capture returned an invalid result for order #${orderId} — check Cubby Capture.`,
+    );
+    return false;
+  }
+  const data = reply.data;
+  if (!data.ok) {
+    toast.error(
+      data.message || data.error || "Could not import order in Chrome.",
+    );
+    return false;
+  }
+  if (data.stage === "needs_review" || data.reviewReasons.length) {
+    const detail =
+      data.reviewReasons
+        .map((reason) => reason.replaceAll("_", " "))
+        .join(", ") || data.summary;
     toast.warning(
-      data.message ||
-        data.reason ||
-        `Chrome capture returned "${data.outcome}" — check Cubby Capture.`,
+      `Order #${orderId} needs review in Cubby Capture.${detail ? " " + detail : ""}`,
     );
     return false;
   }
