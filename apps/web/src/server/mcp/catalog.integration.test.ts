@@ -628,9 +628,7 @@ describe("MCP catalog", () => {
     }
   });
 
-  async function linkClaimedPosting(
-    action: "allocate_settlement" | "converge",
-  ) {
+  async function prepareClaimedPosting() {
     const { call, source, posting, party, vendor, target, orderId } =
       await liveMailClaim();
     // A claimed receipt can settle only its own unique, independently matched posting.
@@ -689,20 +687,16 @@ describe("MCP catalog", () => {
       reason: "MACHINERY_DECISION_NOT_OFFERED",
     });
     const allocation = { purchaseId: target.shortcode, amount: 4 };
-    const result = await call("finance", action, {
-      transactionId: posting.shortcode,
-      ...(action === "converge"
-        ? {}
-        : {
-            priorAllocations: [],
-            allocations: [{ ...allocation, confirmsMerchant: false }],
-          }),
-    });
-    expect(result.structuredContent).toMatchObject(
-      action === "converge"
-        ? { status: "applied", purchaseId: target.shortcode }
-        : { transactionId: posting.shortcode, allocations: [allocation] },
-    );
+    const link = (action: "allocate_settlement" | "converge") =>
+      call("finance", action, {
+        transactionId: posting.shortcode,
+        ...(action === "converge"
+          ? {}
+          : {
+              priorAllocations: [],
+              allocations: [{ ...allocation, confirmsMerchant: false }],
+            }),
+      });
     const readLinks = () =>
       getDb(ctx.db)
         .select({
@@ -714,6 +708,65 @@ describe("MCP catalog", () => {
         .where(
           sql`${financialTransactionAllocation.transactionId} = ${posting.id} and ${financialTransactionAllocation.deletedAt} is null`,
         );
+    return {
+      link,
+      readLinks,
+      allocation,
+      target,
+      posting,
+      vendor,
+      party,
+      question,
+    };
+  }
+
+  it.each(["allocate_settlement", "converge"] as const)(
+    "holds finance.%s while the purchase has a grouped duplicate review",
+    async (action) => {
+      const { link, readLinks, target } = await prepareClaimedPosting();
+      const clusterKey = `settlement:order-duplicates:${target.id}`;
+      const review = await upsertNeedsYouQuestion(ctx.db, {
+        dedupeKey: `${clusterKey}:0123456789abcdef`,
+        clusterKey,
+        kind: "duplicate_or_conflict",
+        primaryEntity: "purchase",
+        primaryEntityId: target.id,
+        primaryShortcode: target.shortcode,
+        prompt: "Do the other payments cover this order?",
+        actions: [],
+      });
+      const result = await link(action);
+      const [current] = await getDb(ctx.db)
+        .select({ status: needsYouQuestion.status })
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.id, review!.id));
+      expect(current?.status).toBe("open");
+      expect(await readLinks()).toEqual([]);
+      expect(result._meta?.["cubby/error"]).toMatchObject({
+        reason: "MACHINERY_DECISION_NOT_OFFERED",
+      });
+    },
+  );
+
+  async function linkClaimedPosting(
+    action: "allocate_settlement" | "converge",
+  ) {
+    const {
+      link,
+      readLinks,
+      allocation,
+      target,
+      posting,
+      vendor,
+      party,
+      question,
+    } = await prepareClaimedPosting();
+    const result = await link(action);
+    expect(result.structuredContent).toMatchObject(
+      action === "converge"
+        ? { status: "applied", purchaseId: target.shortcode }
+        : { transactionId: posting.shortcode, allocations: [allocation] },
+    );
     expect(await readLinks()).toEqual([
       { id: target.id, amount: 400n, confirmsMerchant: false },
     ]);

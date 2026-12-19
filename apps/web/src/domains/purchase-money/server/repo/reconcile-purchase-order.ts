@@ -4319,18 +4319,31 @@ function openGroupedReviewForOrder(orderPurchaseId: string) {
   );
 }
 
+function isDelegatedSettlement(actor: ActorContext) {
+  return actor.agentId?.startsWith("pi:") === true && !!piPublicationCheck();
+}
+
 // A bank allocation changes the remaining order balance. Recompute an open
 // review under the money lock so partial payments retain valid choices.
 async function refreshAllocatedOrderReview(
   tx: Database,
   orderPurchaseId: string,
+  directOnly = false,
 ) {
   const [open] = await repositoryQueries(tx)
     .select({ id: needsYouQuestion.id })
     .from(needsYouQuestion)
     .where(openGroupedReviewForOrder(orderPurchaseId))
     .limit(1);
-  if (open) await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
+  if (!open) return;
+  // A Mail claim cannot decide which competing payments funded the order.
+  // Refuse inside the money transaction so the allocation rolls back too.
+  if (directOnly)
+    throw createAppError(
+      "MACHINERY_DECISION_NOT_OFFERED",
+      "Review the competing payments before linking this charge.",
+    );
+  await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
 }
 
 async function dismissOpenGroupedDuplicateReviewsForOrder(
@@ -6629,7 +6642,7 @@ async function bankSettlementContext(
 
   // A delegated receipt proves one link. Never replay a different receipt,
   // restore a cancelled order or create spending to make that link fit.
-  const directOnly = actor.agentId?.startsWith("pi:") && !!piPublicationCheck();
+  const directOnly = isDelegatedSettlement(actor);
   const blocked =
     directOnly &&
     !!(
@@ -18832,7 +18845,11 @@ export async function reconcilePurchaseOrder(
         result.kind === "allocated_existing" &&
         !options?.settlementReview?.probe
       ) {
-        await refreshAllocatedOrderReview(tx, result.purchaseId);
+        await refreshAllocatedOrderReview(
+          tx,
+          result.purchaseId,
+          isDelegatedSettlement(actor),
+        );
       }
       return result;
     }
