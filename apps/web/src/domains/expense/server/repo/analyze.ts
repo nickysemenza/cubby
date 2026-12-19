@@ -93,6 +93,7 @@ const noValue = sqlEnumConstant(
 const ROW_LIMIT = 200;
 const MONTH_COLUMN_LIMIT = 24;
 const CELL_LIMIT = 1_000;
+const CATEGORY_MATRIX_CELL_LIMIT = 5_000;
 
 type Dimension = ExpenseAnalyzeRowDimension | ExpenseAnalyzeColumnDimension;
 type AggregateRow = {
@@ -936,14 +937,20 @@ const analysisLimitResult = (
       observedAtLeast: columnCount,
     };
   }
+  const isCategoryMatrix =
+    rowDimension === "productCategory" &&
+    columnDimension === "spendingCategory";
+  const effectiveCellLimit = isCategoryMatrix
+    ? CATEGORY_MATRIX_CELL_LIMIT
+    : CELL_LIMIT;
   if (
-    cellCount > CELL_LIMIT &&
+    cellCount > effectiveCellLimit &&
     !(rowDimension === "productCategory" && columnDimension == null)
   ) {
     return {
       status: "too_large",
       reason: "cell_limit",
-      limit: CELL_LIMIT,
+      limit: effectiveCellLimit,
       observedAtLeast: cellCount,
     };
   }

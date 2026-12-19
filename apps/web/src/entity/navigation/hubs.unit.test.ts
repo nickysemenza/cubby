@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { HUBS, hubForPath, hubTabForPath, owningHubTab } from "./hubs";
 import { findActiveTo, settingsNavItem } from "./nav-items";
 
-describe("Settings and Finance hubs", () => {
+describe("Settings, Finance, and Categories hubs", () => {
   it("exposes the seven distinct settings destinations", () => {
     const hub = HUBS.find((entry) => entry.id === "settings");
     expect(hub?.tabs.map((tab) => tab.to)).toEqual([
@@ -30,5 +30,20 @@ describe("Settings and Finance hubs", () => {
       "/finance/expenses",
     );
     expect(hubForPath("/transaction-imports-other")).toBeUndefined();
+  });
+  it("unifies item and spending categories under the Categories hub", () => {
+    const hub = HUBS.find((entry) => entry.id === "categories");
+    expect(hub?.tabs.map((tab) => tab.to)).toEqual([
+      "/categories",
+      "/categories/matrix",
+      "/product-categories",
+      "/spending-categories",
+    ]);
+    expect(hubTabForPath("/categories")?.hub.id).toBe("categories");
+    expect(hubTabForPath("/categories/matrix")?.hub.id).toBe("categories");
+    expect(hubTabForPath("/product-categories")?.hub.id).toBe("categories");
+    expect(hubTabForPath("/spending-categories")?.hub.id).toBe("categories");
+    expect(findActiveTo("/product-categories/CAT-4K7M")).toBe("/categories");
+    expect(findActiveTo("/spending-categories/SPC-4K7M")).toBe("/categories");
   });
 });

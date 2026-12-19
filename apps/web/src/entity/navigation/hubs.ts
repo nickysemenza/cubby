@@ -11,6 +11,7 @@ import { EmailIcon } from "~/ui/icons/email.gen";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
 import { GardenIcon } from "~/ui/icons/garden.gen";
 import { GraphIcon } from "~/ui/icons/graph.gen";
+import { GridIcon } from "~/ui/icons/grid.gen";
 import { HandledIcon } from "~/ui/icons/handled.gen";
 import { HouseIcon } from "~/ui/icons/house.gen";
 import { InfrastructureIcon } from "~/ui/icons/infrastructure.gen";
@@ -25,6 +26,7 @@ import { SchemaIcon } from "~/ui/icons/schema.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
 import { ShoppingListIcon } from "~/ui/icons/shopping-list.gen";
 import { SourcesIcon } from "~/ui/icons/sources.gen";
+import { TableIcon } from "~/ui/icons/table.gen";
 import { WhatCanIMakeIcon } from "~/ui/icons/what-can-i-make.gen";
 import { WorkIcon } from "~/ui/icons/work.gen";
 
@@ -194,6 +196,38 @@ export const HUBS: readonly Hub[] = [
         icon: InsightsIcon,
         aliases: ["Carrier volume", "Transit time", "Delivery speed"],
       },
+    ],
+  },
+  {
+    id: "categories",
+    label: "Categories",
+    prefix: "/categories",
+    tabs: [
+      {
+        to: "/categories",
+        label: "Sheet",
+        name: "Categories",
+        icon: TableIcon,
+        aliases: [
+          "Category hierarchy",
+          "Category sheet",
+          "Taxonomies",
+          "Item and spending categories",
+        ],
+      },
+      {
+        to: "/categories/matrix",
+        label: "Matrix",
+        name: "Category matrix",
+        icon: GridIcon,
+        aliases: ["Category allocation matrix", "Category pivot"],
+      },
+      entityList("productCategory", "/product-categories", "Item categories"),
+      entityList(
+        "spendingCategory",
+        "/spending-categories",
+        "Spending categories",
+      ),
     ],
   },
   {

@@ -87,6 +87,7 @@ export function SpendingAttributionMatrix({
   onDrillRow,
   onInspectSeries,
   onSoloParty,
+  selectedSeriesKey,
 }: {
   title: string;
   subtitle: string;
@@ -103,6 +104,7 @@ export function SpendingAttributionMatrix({
   onDrillRow?: (series: PlotSeriesOut) => void;
   onInspectSeries: (series: PlotSeriesOut, queryData: PlotQueryOutput) => void;
   onSoloParty?: (partyKey: string) => void;
+  selectedSeriesKey?: string | null;
 }) {
   const tokens = useChartTokens();
   const [viewMode, setViewMode] = useState<MatrixViewMode>("matrix");
@@ -664,6 +666,8 @@ export function SpendingAttributionMatrix({
                         row.totalCents < 0
                           ? "text-positive"
                           : "text-foreground-strong",
+                        selectedSeriesKey === row.series.id &&
+                          "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
                       )}
                     >
                       <button
@@ -722,6 +726,9 @@ export function SpendingAttributionMatrix({
                               : "—";
                         }
 
+                        const isSelectedCell =
+                          cell != null && selectedSeriesKey === cell.id;
+
                         return (
                           <TableCell
                             key={col.key}
@@ -734,6 +741,8 @@ export function SpendingAttributionMatrix({
                               "text-right font-mono text-xs tabular-nums transition-colors",
                               val === 0 && "text-muted-foreground/50",
                               val < 0 && "text-positive",
+                              isSelectedCell &&
+                                "bg-fill-2 ring-2 ring-foreground-strong ring-inset",
                             )}
                           >
                             {cell ? (
