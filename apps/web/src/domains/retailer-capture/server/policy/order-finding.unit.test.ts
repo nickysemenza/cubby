@@ -2,7 +2,7 @@ import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { it, expect } from "vite-plus/test";
 
-import { supportsOrderFinding } from "./order-finding";
+import { observedParcelOrders, supportsOrderFinding } from "./order-finding";
 
 const source = "https://shop.example/orders/8341";
 const order = { orderId: "SYN-12345" };
@@ -266,4 +266,21 @@ it("binds a printed calendar date to its own order label", () => {
       { ...order, orderDate: "2026-01-14" },
     ),
   ).toBe(false);
+});
+
+it("only compares parcels against complete, consistent order details", () => {
+  expect(observedParcelOrders([history, detail])).toEqual([
+    { key: order.orderId, text: detail.text },
+  ]);
+  expect(
+    observedParcelOrders([
+      history,
+      { ...detail, truncated: true },
+      { ...detail, challenge: { detected: true } },
+      { ...detail, url: source + "/redirect" },
+    ]),
+  ).toEqual([]);
+  expect(
+    observedParcelOrders([detail, { ...detail, text: "Order #SYN-77777" }]),
+  ).toEqual([]);
 });

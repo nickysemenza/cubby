@@ -167,6 +167,7 @@ import {
   product,
   purchase,
   run as runTable,
+  shipment,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -189,7 +190,10 @@ import {
   isAllowedBrowserHost,
 } from "../policy/browser-policy";
 import { repairLabel } from "../policy/captured-label";
-import { supportsOrderFinding } from "../policy/order-finding";
+import {
+  observedParcelOrders,
+  supportsOrderFinding,
+} from "../policy/order-finding";
 import { accountIndex } from "../policy/repair-account-index";
 import { stagedImageEvidence } from "../policy/staged-image-evidence";
 import { stageListingReview } from "../repo/captured-label";
@@ -1456,6 +1460,8 @@ async function loadProductRepairContextBranch(
 // account membership, progress, order identity and authorized repair targets.
 async function unassignedBookings(
   db: Database,
+  runId: RunId,
+  generation: string | null,
   member: CaptureMember,
   vendorId: VendorId,
   window: AccountReconciliationRequest,
@@ -1491,11 +1497,48 @@ async function unassignedBookings(
     )
     .groupBy(purchase.id)
     .orderBy(desc(purchase.date), asc(purchase.shortcode));
-  const amounts = await loadPurchaseFinancialAggregates(
-    db,
-    rows.map((row) => row.id),
-    { tenderOwner: member.ledgerPartyId },
-  );
+  if (!rows.length) return [];
+  const ids = rows.map((row) => row.id);
+  const [amounts, parcels] = await Promise.all([
+    loadPurchaseFinancialAggregates(db, ids, {
+      tenderOwner: member.ledgerPartyId,
+    }),
+    repositoryQueries(db)
+      .select({
+        purchaseId: shipment.purchaseId,
+        number: shipment.trackingNumber,
+        extra: shipment.extraTrackingNumbers,
+      })
+      .from(shipment)
+      .where(
+        and(
+          inArray(shipment.purchaseId, ids),
+          eq(shipment.purpose, "incoming"),
+          notDeleted(shipment),
+        ),
+      ),
+  ]);
+  const matches = new Map<string, Set<string>>();
+  if (generation && parcels.length) {
+    const pages = await completedRunPages(db, runId, generation);
+    const orders = observedParcelOrders(
+      pages.flatMap((row) => (row.observation ? [row.observation] : [])),
+    );
+    for (const parcel of parcels) {
+      if (!parcel.purchaseId) continue;
+      const numbers = [
+        parcel.number,
+        ...parcel.extra.map((item) => item.trackingNumber),
+      ];
+      for (const order of orders) {
+        if (!numbers.some((n) => n && quotesParcelNumber(order.text, n, n)))
+          continue;
+        const keys = matches.get(parcel.purchaseId) ?? new Set<string>();
+        keys.add(order.key);
+        matches.set(parcel.purchaseId, keys);
+      }
+    }
+  }
   return rows.flatMap((row) => {
     const amount = amounts.get(row.id);
     const posted =
@@ -1515,6 +1558,9 @@ async function unassignedBookings(
         purchaseShortcode: parseShortcodeFor("purchase", row.shortcode),
         purchaseDate: String(row.date),
         ...lead,
+        ...(matches.has(row.id) && {
+          parcelOrderIds: [...matches.get(row.id)!].sort(),
+        }),
       },
     ];
   });
@@ -1653,6 +1699,8 @@ async function loadVendorAccountContextPurchases(
 
 async function loadAccountRepairContextBranch(
   db: Database,
+  runId: RunId,
+  generation: string | null,
   input: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
   member: NonNullable<
     Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
@@ -1690,7 +1738,14 @@ async function loadAccountRepairContextBranch(
       input.reconciliation,
     ),
     input.reconciliation && !orderNumbers && !selection.afterPurchase
-      ? unassignedBookings(db, member, vendorId, input.reconciliation)
+      ? unassignedBookings(
+          db,
+          runId,
+          generation,
+          member,
+          vendorId,
+          input.reconciliation,
+        )
       : [],
   ]);
   const orderEvidence = vendorRow?.orderEvidence ?? null;
@@ -1864,6 +1919,8 @@ export async function loadPurchaseRepairContext(
   if (input.targetKind === "vendor_account") {
     return loadAccountRepairContextBranch(
       db,
+      runId,
+      loaded.run.dispatchEventId,
       input,
       member,
       verifiedInitialUrl,

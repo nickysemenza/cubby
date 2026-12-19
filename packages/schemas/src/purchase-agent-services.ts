@@ -502,6 +502,7 @@ const purchaseRepairContextResult = z.object({
               purchaseDate: z.iso.date(),
               postedUsd: z.number().positive().optional(),
               expenseUsd: z.number().positive().optional(),
+              parcelOrderIds: z.array(z.string()).optional(),
             })
             .refine(
               (lead) =>
