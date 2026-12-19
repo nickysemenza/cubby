@@ -42,7 +42,7 @@ export function OutingStatStrip({
               {item.value}
             </dd>
             {item.detail ? (
-              <p className="mt-0.5 truncate text-2xs text-muted-foreground">
+              <p className="mt-0.5 text-2xs leading-snug text-muted-foreground">
                 {item.detail}
               </p>
             ) : null}

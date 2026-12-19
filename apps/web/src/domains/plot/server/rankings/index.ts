@@ -337,18 +337,17 @@ export async function executePlotRankings(
   });
 
   const warnings: string[] = [];
-  if (evolution.coverage.sessionCount === 0) {
+  if (input.scope === "recipes" && foodFavorites.coverage.rankedRecipes === 0) {
+    warnings.push(
+      "No active recipe comparisons recorded yet; food favorites are ordered by recipe shortcode until compared.",
+    );
+  } else if (evolution.coverage.sessionCount === 0) {
     warnings.push(
       "No active pairwise comparisons recorded yet in this scope; rankings reflect initial priors only.",
     );
   } else if (evolution.coverage.windowSessionCount === 0) {
     warnings.push(
       "No comparison sessions fell inside the selected date window; showing full retrospective history for context.",
-    );
-  }
-  if (foodFavorites.coverage.rankedRecipes === 0) {
-    warnings.push(
-      "No active recipe comparisons recorded yet; food favorites are ordered by recipe shortcode until compared.",
     );
   }
 

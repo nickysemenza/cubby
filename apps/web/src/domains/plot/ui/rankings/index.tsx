@@ -78,6 +78,29 @@ const RECIPE_ONLY_REPORTS = new Set<RankingReportId>([
   "forgotten-favorites",
 ]);
 
+const NO_RECIPE_COMPARISONS_WARNING =
+  "No active recipe comparisons recorded yet; food favorites are ordered by recipe shortcode until compared.";
+
+function selectVisibleWarnings(
+  data: PlotRankingsOutput,
+  isRecipeOnlyReport: boolean,
+): string[] {
+  if (isRecipeOnlyReport) {
+    if (data.foodFavorites.coverage.rankedRecipes === 0) {
+      return [NO_RECIPE_COMPARISONS_WARNING];
+    }
+    return data.warnings.filter(
+      (warning) =>
+        data.scope === "recipes" && warning !== NO_RECIPE_COMPARISONS_WARNING,
+    );
+  }
+  return data.scope === "recipes"
+    ? [...data.warnings]
+    : data.warnings.filter(
+        (warning) => warning !== NO_RECIPE_COMPARISONS_WARNING,
+      );
+}
+
 /**
  * Curated ranking and food preference reports for Plot:
  * - Ranking evolution (Report 7)
@@ -99,6 +122,7 @@ export function RankingReport({
   const activeReport =
     RANKING_REPORTS.find((entry) => entry.id === report) ?? RANKING_REPORTS[0]!;
   const isRecipeOnlyReport = RECIPE_ONLY_REPORTS.has(activeReport.id);
+  const visibleWarnings = selectVisibleWarnings(data, isRecipeOnlyReport);
 
   return (
     <Stack gap="md">
@@ -202,9 +226,9 @@ export function RankingReport({
         </Row>
       </Stack>
 
-      {data.warnings.length > 0 ? (
+      {visibleWarnings.length > 0 ? (
         <Panel tone="warning" role="note" className="text-xs">
-          {data.warnings.join(" ")}
+          {visibleWarnings.join(" ")}
         </Panel>
       ) : null}
 
