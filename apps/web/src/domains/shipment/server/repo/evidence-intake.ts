@@ -74,6 +74,18 @@ import {
   vendorPackageLink,
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
+  shipmentCarrierKeySql,
+  shipmentEventDaySql,
+  shipmentIdentityCandidatesSql,
+  shipmentIdentityWindowSql,
+  shipmentTrackingKeySql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
+import {
+  insertShipmentObservationWithIdentity,
+  supersedeShipmentObservationsWithIdentity,
+  touchShipmentObservationSeenAt,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
+import {
   appendShipmentHeader,
   updateShipmentWhere,
 } from "~/domains/shipment/server/repo/shipment-mutations";
@@ -234,7 +246,7 @@ async function loadShipmentTrackingClosure(
   const rows = z.array(trackingClosureSchema).parse(
     await getDb(db).execute(
       sql`WITH RECURSIVE seed(tk) AS (
-            SELECT DISTINCT shipment_tracking_key(raw_key)
+            SELECT DISTINCT ${shipmentTrackingKeySql(sql`raw_key`)}
             FROM unnest(${textArrayParam(seedKeys)}) AS raw_key
             WHERE nullif(regexp_replace(raw_key, '[[:space:]]', '', 'g'), '') IS NOT NULL
           ),
@@ -1199,7 +1211,7 @@ async function retainedPackageShipment(
     const period = identityWindowSchema.parse(
       (
         await getDb(db).execute(
-          sql`SELECT first_day::text AS first, last_day::text AS last FROM shipment_identity_window(${candidate.id}::uuid)`,
+          sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${candidate.id}::uuid`)} w`,
           "objects",
         )
       )[0],
@@ -1233,7 +1245,7 @@ async function loadIdentityCandidates(
 ) {
   const dates = await getDb(db).execute(
     sql`SELECT
-    min(shipment_event_day(e))::text AS first, max(shipment_event_day(e))::text AS last
+    min(${shipmentEventDaySql(sql`e`)})::text AS first, max(${shipmentEventDaySql(sql`e`)})::text AS last
     FROM jsonb_array_elements(${JSON.stringify(observations)}::jsonb) e`,
     "objects",
   );
@@ -1242,13 +1254,12 @@ async function loadIdentityCandidates(
     first: observedWindow.first ?? notificationDate,
     last: observedWindow.last ?? notificationDate,
   };
+  const resolvedRefsExpr = sql`(SELECT coalesce(jsonb_agg(jsonb_build_object('trackingNumber', r->>'trackingNumber',
+      'carrier', ${shipmentCarrierKeySql(sql`r->>'carrier'`)})), '[]'::jsonb)
+     FROM jsonb_array_elements(${JSON.stringify(references.map((ref) => ({ trackingNumber: ref.number, carrier: ref.carrier })))}::jsonb) r)`;
   const result = await getDb(db).execute(
     sql`SELECT id, shortcode, purchase_id,
-    first_day::text, last_day::text, carrier_conflict FROM shipment_identity_candidates(
-    (SELECT coalesce(jsonb_agg(jsonb_build_object('trackingNumber', r->>'trackingNumber',
-      'carrier', shipment_carrier_key(r->>'carrier'))), '[]'::jsonb)
-     FROM jsonb_array_elements(${JSON.stringify(references.map((ref) => ({ trackingNumber: ref.number, carrier: ref.carrier })))}::jsonb) r),
-    ${window.first}::date, ${window.last}::date)`,
+    first_day::text, last_day::text, carrier_conflict FROM ${shipmentIdentityCandidatesSql(resolvedRefsExpr, sql`${window.first}::date`, sql`${window.last}::date`)} c`,
     "objects",
   );
   return {
@@ -1701,7 +1712,7 @@ async function resolveSourceBinding(
       .where(
         and(
           eq(shipmentSourcePackage.sourceKey, sourceKey),
-          sql`shipment_tracking_key(${shipmentObservation.event}->>'trackingNumber') = shipment_tracking_key(${number})`,
+          sql`${shipmentTrackingKeySql(sql`${shipmentObservation.event}->>'trackingNumber'`)} = ${shipmentTrackingKeySql(sql`${number}`)}`,
         ),
       );
     const packets = await database
@@ -1711,7 +1722,7 @@ async function resolveSourceBinding(
       .where(
         and(
           eq(shipmentSourcePackage.sourceKey, sourceKey),
-          sql`(shipment_tracking_key(${shipment.trackingNumber}) = shipment_tracking_key(${number}) OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE shipment_tracking_key(ref->>'trackingNumber') = shipment_tracking_key(${number})))`,
+          sql`(${shipmentTrackingKeySql(shipment.trackingNumber)} = ${shipmentTrackingKeySql(sql`${number}`)} OR EXISTS (SELECT 1 FROM jsonb_array_elements(${shipment.extraTrackingNumbers}) ref WHERE ${shipmentTrackingKeySql(sql`ref->>'trackingNumber'`)} = ${shipmentTrackingKeySql(sql`${number}`)}))`,
         ),
       );
     const unique = [
@@ -2148,7 +2159,7 @@ async function admitAndWriteShipment(
     ? identityWindowSchema.parse(
         (
           await database.execute(
-            sql`SELECT first_day::text AS first, last_day::text AS last FROM shipment_identity_window(${row.id}::uuid)`,
+            sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${row.id}::uuid`)} w`,
             "objects",
           )
         )[0],
@@ -2452,48 +2463,36 @@ async function writePacketObservations(
     const isRepeat = Boolean(prior && !restored);
     let retainedId: string;
     if (prior && !restored) {
-      await database
-        .update(shipmentObservation)
-        .set({
-          firstSeenAt: new Date(
-            Math.min(prior.firstSeenAt.getTime(), observedAt.getTime()),
-          ),
-          lastSeenAt: new Date(
-            Math.max(prior.lastSeenAt.getTime(), observedAt.getTime()),
-          ),
-        })
-        .where(eq(shipmentObservation.id, prior.id));
+      await touchShipmentObservationSeenAt(tdb, prior.id, {
+        firstSeenAt: new Date(
+          Math.min(prior.firstSeenAt.getTime(), observedAt.getTime()),
+        ),
+        lastSeenAt: new Date(
+          Math.max(prior.lastSeenAt.getTime(), observedAt.getTime()),
+        ),
+      });
       retainedId = prior.id;
     } else {
-      const [created] = await database
-        .insert(shipmentObservation)
-        .values({
-          shipmentId: row.id,
-          sourceCaptureId: capture.id,
-          sourceKey,
-          sourcePackageId: sourcePackage.id,
-          sourceEventKey: event.sourceEventKey,
-          occurrenceKey,
-          fingerprint,
-          event,
-          firstSeenAt: observedAt,
-          lastSeenAt: observedAt,
-          supersededById: canSupersede ? null : (current?.id ?? null),
-        })
-        .returning();
-      if (!created) throw new Error("Shipment observation was not retained.");
+      const created = await insertShipmentObservationWithIdentity(tdb, {
+        shipmentId: row.id,
+        sourceCaptureId: capture.id,
+        sourceKey,
+        sourcePackageId: sourcePackage.id,
+        sourceEventKey: event.sourceEventKey,
+        occurrenceKey,
+        fingerprint,
+        event,
+        firstSeenAt: observedAt,
+        lastSeenAt: observedAt,
+        supersededById: canSupersede ? null : (current?.id ?? null),
+      });
       if (canSupersede)
-        await database
-          .update(shipmentObservation)
-          .set({ supersededById: created.id })
-          .where(
-            and(
-              eq(shipmentObservation.sourcePackageId, sourcePackage.id),
-              eq(shipmentObservation.occurrenceKey, occurrenceKey),
-              isNull(shipmentObservation.supersededById),
-              ne(shipmentObservation.id, created.id),
-            ),
-          );
+        await supersedeShipmentObservationsWithIdentity(tdb, {
+          sourcePackageId: sourcePackage.id,
+          occurrenceKey,
+          excludeId: created.id,
+          supersededById: created.id,
+        });
       retainedId = created.id;
       const refs = state.insertedEvidence.get(row.id) ?? [];
       refs.push(await shipmentEvidenceRef(created.id));

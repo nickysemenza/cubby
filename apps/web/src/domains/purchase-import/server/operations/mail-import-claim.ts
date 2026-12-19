@@ -70,6 +70,7 @@ import { runPassMemberRequested } from "~/domains/run/server/repo/run-execution"
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import { datedDeliveryEstimate } from "~/domains/shipment/server/repo/estimate";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { shipmentIdentityCandidatesSql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import {
@@ -441,10 +442,11 @@ async function linkByExactEvidence(
             sql`jsonb_array_elements_text(${JSON.stringify(numbers)}::jsonb) AS ref(number)`,
           )
           .innerJoin(
-            sql`LATERAL shipment_identity_candidates(
-              jsonb_build_array(jsonb_build_object('trackingNumber', ref.number)),
-              ${day}::date, ${day}::date
-            ) candidate`,
+            sql`LATERAL ${shipmentIdentityCandidatesSql(
+              sql`jsonb_build_array(jsonb_build_object('trackingNumber', ref.number))`,
+              sql`${day}::date`,
+              sql`${day}::date`,
+            )} candidate`,
             sql`true`,
           )
           .innerJoin(shipmentTable, sql`${shipmentTable.id} = candidate.id`)

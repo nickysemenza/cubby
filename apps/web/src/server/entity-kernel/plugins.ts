@@ -306,17 +306,20 @@ export async function loadIntegrityProblemHooks() {
     { acceptedOrdersBoundToSql },
     { computeAuthoritativeOrderCapacity },
     { isReplaceableBankLumpPurchase },
+    { shipmentTrackingKeySql },
   ] = await Promise.all([
     import("~/domains/email/server/repo/email-decision-sql"),
     import("~/domains/purchase-money/server/repo/accepted-order-read"),
     import("~/domains/financial-transaction/server/policy/recorded-spending"),
     import("~/domains/purchase-money/server/policy/order-enrichment"),
+    import("~/domains/shipment/server/repo/shipment-identity-sql"),
   ]);
   return {
     emailLinkDecisionsForPurchasesSql,
     acceptedOrdersBoundToSql,
     computeAuthoritativeOrderCapacity,
     isReplaceableBankLumpPurchase,
+    shipmentTrackingKeySql,
   };
 }
 
@@ -790,5 +793,32 @@ export async function loadPurchaseOrderIdentityGuard() {
     assertPurchaseVendorOrderIdentity,
     deferPurchaseVendorOrderIdentity,
     purchasePatchTouchesOrderIdentity,
+  };
+}
+
+export async function loadShipmentIdentityGuard() {
+  const {
+    assertShipmentIdentities,
+    deferShipmentIdentityCheck,
+    finalizeShipmentObservationRowsWriteGuard,
+    finalizeShipmentRowsWriteGuard,
+    prepareShipmentInsertGuard,
+    prepareShipmentObservationRowsWriteGuard,
+    prepareShipmentRowsWriteGuard,
+    shipmentObservationPatchTouchesIdentity,
+    shipmentPatchTouchesIdentity,
+    syncShipmentTrackingKeys,
+  } = await import("~/domains/shipment/server/repo/shipment-identity-writer");
+  return {
+    assertShipmentIdentities,
+    deferShipmentIdentityCheck,
+    finalizeShipmentObservationRowsWriteGuard,
+    finalizeShipmentRowsWriteGuard,
+    prepareShipmentInsertGuard,
+    prepareShipmentObservationRowsWriteGuard,
+    prepareShipmentRowsWriteGuard,
+    shipmentObservationPatchTouchesIdentity,
+    shipmentPatchTouchesIdentity,
+    syncShipmentTrackingKeys,
   };
 }

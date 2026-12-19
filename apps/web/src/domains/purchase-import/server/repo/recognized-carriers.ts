@@ -11,6 +11,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { CARRIER_FIELD } from "~/domains/shipment/server/repo/packet-gaps";
+import { assignShipmentCarriersWhereNullWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -111,17 +112,10 @@ export async function applyRecognizedCarriers(
         })),
       );
     if (!apply.length) return 0;
-    const written = z
-      .array(z.object({ id: z.string(), carrierId: z.string() }))
-      .parse(
-        (
-          await q.execute<Record<string, unknown>>(sql`
-            UPDATE "Shipment" s SET "carrierId" = v."carrierId", "updatedAt" = now()
-            FROM jsonb_to_recordset(${JSON.stringify(apply)}::jsonb) AS v(id uuid, "carrierId" uuid)
-            WHERE s.id = v.id AND s."carrierId" IS NULL
-            RETURNING s.id::text AS id, s."carrierId"::text AS "carrierId"`)
-        ).rows,
-      );
+    const written = await assignShipmentCarriersWhereNullWithIdentity(
+      tx,
+      apply,
+    );
     await logAuditEntries(
       tx,
       actor,

@@ -56,6 +56,11 @@ import {
   shopTrackingOnlySql,
 } from "~/domains/shipment/server/policy/carrier-notification";
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
+import {
+  shipmentIdentityCandidatesSql,
+  shipmentIdentityWindowSql,
+  shipmentTrackingKeySql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -619,7 +624,7 @@ async function resolveCarrierOnlyPurchase(
       SELECT "Email".id, "Email"."ledgerPartyId",
         coalesce("Email"."trackingKeys", '[]'::jsonb) || coalesce("Email"."structuredSignals"->'resolvedTracking', '[]'::jsonb) AS "trackingKeys",
         w.first_day, w.last_day, ${receivedDay} AS received_day
-      FROM shipment_identity_window(${input.shipmentId}::uuid) w
+      FROM ${shipmentIdentityWindowSql(sql`${input.shipmentId}::uuid`)} w
       JOIN "Email"
         ON "Email"."receivedAt" >= ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
           AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC')
@@ -642,10 +647,11 @@ async function resolveCarrierOnlyPurchase(
         AND (p."purchaserOverrideId" IS NOT NULL OR account."ledgerPartyId" IS NOT NULL OR "Email"."ledgerPartyId" = ${input.noticeOwner}::uuid)
         AND (${family}::text IS NULL OR tk.entry->>'carrier' IS NULL OR tk.entry->>'carrier' = ${family})
         AND NOT EXISTS (
-          SELECT 1 FROM shipment_identity_candidates(
-            jsonb_build_array(jsonb_build_object('trackingNumber', ${number}::text)),
-            least("Email".first_day, "Email".received_day), greatest("Email".last_day, "Email".received_day)
-          ) rival WHERE rival.id <> ${input.shipmentId}::uuid
+          SELECT 1 FROM LATERAL ${shipmentIdentityCandidatesSql(
+            sql`jsonb_build_array(jsonb_build_object('trackingNumber', ${number}::text))`,
+            sql`least("Email".first_day, "Email".received_day)`,
+            sql`greatest("Email".last_day, "Email".received_day)`,
+          )} rival WHERE rival.id <> ${input.shipmentId}::uuid
         ),
         false))
       AND bool_or(${input.requiredEmailId ?? null}::uuid IS NULL OR "Email".id = ${input.requiredEmailId ?? null}::uuid)
@@ -710,7 +716,7 @@ async function resolveCarrierOnlyPurchase(
           AND EXISTS (
             SELECT FROM jsonb_array_elements(parcel->'observations') event
             WHERE event->>'kind' = ${shipmentEventKind.enum.label_created}
-              AND shipment_tracking_key(event->>'trackingNumber') = ${number}
+              AND ${shipmentTrackingKeySql(sql`event->>'trackingNumber'`)} = ${number}
               AND lower(trim(event->>'carrierName')) = lower(trim(parcel->>'carrierName'))
           ), false),
         -- Keep superseded labels as rival purchases, without letting them
@@ -722,7 +728,7 @@ async function resolveCarrierOnlyPurchase(
       JOIN "Purchase" p ON p.id = "SourceOrderObservation"."purchaseId" AND p."vendorId" = "SourceOrderObservation"."vendorId" AND ${notDeleted("p")}
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       LEFT JOIN "VendorAccount" account ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-      CROSS JOIN shipment_identity_window(${input.shipmentId}::uuid) w
+      CROSS JOIN ${shipmentIdentityWindowSql(sql`${input.shipmentId}::uuid`)} w
       WHERE "SourceOrderObservation"."sourceKind" = ${importSourceKind.enum.vendor_export} AND "SourceOrderObservation"."ledgerPartyId" = ${input.mirrorOwner}::uuid
         AND ${purchaseOwnerMatchesPartySql({
           purchaserOverrideId: sql`p."purchaserOverrideId"`,
@@ -730,7 +736,7 @@ async function resolveCarrierOnlyPurchase(
           partyId: sql`"SourceOrderObservation"."ledgerPartyId"`,
           mode: "requireKnownOwner",
         })}
-        AND shipment_tracking_key(parcel->>'trackingNumber') = ${number}
+        AND ${shipmentTrackingKeySql(sql`parcel->>'trackingNumber'`)} = ${number}
         AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active} AND p.date BETWEEN w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int AND w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
         AND "SourceOrderObservation".extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
         AND "SourceOrderObservation".extraction#>>'{candidate,orderId}' = p."orderId"
@@ -738,10 +744,11 @@ async function resolveCarrierOnlyPurchase(
           'lineKind',${expenseLineKindSchema.enum.shipping}::text))
         AND NOT EXISTS (SELECT 1 FROM "AuditLog" a WHERE a."entityKind" = ${auditEntitySchema.enum.shipment}
           AND a."entityId" = ${input.shipmentId}::uuid AND a.action = ${auditLogActionSchema.enum.update} AND a.changes ? 'purpose')
-        AND NOT EXISTS (SELECT 1 FROM shipment_identity_candidates(
-          jsonb_build_array(jsonb_build_object('trackingNumber', ${number}::text)),
-          least(w.first_day,p.date), greatest(w.last_day,p.date)
-        ) rival WHERE rival.id <> ${input.shipmentId}::uuid)
+        AND NOT EXISTS (SELECT 1 FROM LATERAL ${shipmentIdentityCandidatesSql(
+          sql`jsonb_build_array(jsonb_build_object('trackingNumber', ${number}::text))`,
+          sql`least(w.first_day, p.date)`,
+          sql`greatest(w.last_day, p.date)`,
+        )} rival WHERE rival.id <> ${input.shipmentId}::uuid)
     `
         : sql.empty()
     }
@@ -797,7 +804,7 @@ export async function shipmentPurchaseSources(
         THEN ssc."extractedEvidence" END AS retained, (
       ssc.source->>'kind' IN ('sms_export', 'sms_message')
       OR (ssc.source->>'kind' = ${"shop_order" satisfies ShipmentEvidenceSource["kind"]} AND so.id IS NOT NULL AND ${notDeleted("so")} AND ${shopTrackingOnlySql(sql`so`)}
-        AND shipment_tracking_key(ssc.source->>'trackingNumber') = shipment_tracking_key(${shipmentRow.trackingNumber}::text))
+        AND ${shipmentTrackingKeySql(sql`ssc.source->>'trackingNumber'`)} = ${shipmentTrackingKeySql(sql`${shipmentRow.trackingNumber}::text`)})
       OR (${notDeleted("e")} AND e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
     ) IS TRUE AS "carrierOnly"
     FROM captures
@@ -1364,13 +1371,13 @@ export async function findPurchasesForEmailViaShipment(
         END
       ) AS tk(entry)
       JOIN "Shipment" s_tk
-        ON shipment_tracking_key(s_tk."trackingNumber")
-           = shipment_tracking_key(tk.entry->>'number')
+        ON ${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}
+           = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
        AND ${notDeleted("s_tk")}
       WHERE e_tk.id = ANY(${uuidArrayParam(uniqueIds)})
         AND ${notDeleted("e_tk")}
-        AND NULLIF(shipment_tracking_key(tk.entry->>'number'), '') IS NOT NULL
-        AND NULLIF(shipment_tracking_key(s_tk."trackingNumber"), '') IS NOT NULL
+        AND NULLIF(${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}, '') IS NOT NULL
+        AND NULLIF(${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}, '') IS NOT NULL
     ),
     shipment_shop_orders AS (
       SELECT DISTINCT ob2."shipmentId", ssc2."shopOrderId"
@@ -1483,8 +1490,8 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         END
       ) AS tk(entry)
       JOIN "Shipment" s
-        ON shipment_tracking_key(s."trackingNumber")
-           = shipment_tracking_key(tk.entry->>'number')
+        ON ${shipmentTrackingKeySql(sql`s."trackingNumber"`)}
+           = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
        AND ${notDeleted("s")}
        AND s."purchaseId" IS NOT NULL
       JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
@@ -1492,8 +1499,8 @@ export async function dirtyUnsettledEmailsForLinkedShipmentsPage(
         ON va.id = p."vendorAccountId" AND ${notDeleted("va")}
       WHERE ${notDeleted("e")}
         AND e.status = ${emailStatus.enum.unsettled}
-        AND NULLIF(shipment_tracking_key(tk.entry->>'number'), '') IS NOT NULL
-        AND NULLIF(shipment_tracking_key(s."trackingNumber"), '') IS NOT NULL
+        AND NULLIF(${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}, '') IS NOT NULL
+        AND NULLIF(${shipmentTrackingKeySql(sql`s."trackingNumber"`)}, '') IS NOT NULL
         ${notLiveLinkedFilter}
         ${afterFilter}
         AND ${purchaseOwnerMatchesPartySql({

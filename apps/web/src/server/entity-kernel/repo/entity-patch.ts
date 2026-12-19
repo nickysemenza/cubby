@@ -41,7 +41,10 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { acquireMoneyLock, isMoneyEntity } from "~/server/db/money-lock";
-import { loadPurchaseOrderIdentityGuard } from "~/server/entity-kernel/plugins";
+import {
+  loadPurchaseOrderIdentityGuard,
+  loadShipmentIdentityGuard,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
@@ -114,21 +117,39 @@ export async function patchEntityRows<T extends PatchTable>(
     const updateTable: PgTable = table;
     if (writesColumns && isMoneyEntity(definition.entity))
       await acquireMoneyLock(tx);
+    const updateWhere = and(
+      inArray(
+        table.id,
+        changes.map(({ row }) => row.id),
+      ),
+      notDeleted(table),
+    );
+    const shipmentGuard =
+      writesColumns && definition.entity === "shipment"
+        ? await loadShipmentIdentityGuard()
+        : null;
+    const preparedShipment =
+      shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(values)
+        ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
+            op: "update",
+            where: updateWhere,
+            patch: values,
+          })
+        : null;
     const updated = writesColumns
-      ? await tx
-          .update(updateTable)
-          .set(values)
-          .where(
-            and(
-              inArray(
-                table.id,
-                changes.map(({ row }) => row.id),
-              ),
-              notDeleted(table),
-            ),
-          )
-          .returning()
+      ? await tx.update(updateTable).set(values).where(updateWhere).returning()
       : changes.map(({ row }) => row);
+    if (
+      preparedShipment &&
+      shipmentGuard &&
+      preparedShipment.changedIds.length
+    ) {
+      await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+        changedIds: preparedShipment.changedIds,
+        syncTrackingKeys: preparedShipment.trackingKeysChanged,
+        validate: true,
+      });
+    }
     // SAFETY: RETURNING projects the same table columns and non-null id as
     // the pre-update query.
     let rows = updated as (InferSelectModel<T> & { id: string })[];
@@ -269,10 +290,29 @@ export async function bulkPatchEntities<
     // SAFETY: `values` is a partial row of `table`, defined values only.
     const set = authored as PgUpdateSetSource<T>;
     if (Object.keys(authored).length) {
-      await tx
-        .update(table)
-        .set(set)
-        .where(and(inArray(table.id, ids), notDeleted(table)));
+      const bulkWhere = and(inArray(table.id, ids), notDeleted(table));
+      const shipmentGuard =
+        spec.entity === "shipment" ? await loadShipmentIdentityGuard() : null;
+      const preparedShipment =
+        shipmentGuard && shipmentGuard.shipmentPatchTouchesIdentity(authored)
+          ? await shipmentGuard.prepareShipmentRowsWriteGuard(tx, {
+              op: "update",
+              where: bulkWhere,
+              patch: authored,
+            })
+          : null;
+      await tx.update(table).set(set).where(bulkWhere);
+      if (
+        preparedShipment &&
+        shipmentGuard &&
+        preparedShipment.changedIds.length
+      ) {
+        await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+          changedIds: preparedShipment.changedIds,
+          syncTrackingKeys: preparedShipment.trackingKeysChanged,
+          validate: true,
+        });
+      }
       if (spec.entity === "purchase") {
         const {
           deferPurchaseVendorOrderIdentity,

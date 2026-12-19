@@ -23,6 +23,7 @@ import {
   loadShipmentDeliveryStates,
   orderShipmentIds,
 } from "~/domains/shipment/server/repo/delivery-state";
+import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -236,8 +237,8 @@ export async function readMailClaimContext(
           )
           .where(
             and(
-              sql`shipment_tracking_key(${shipmentTable.trackingNumber}) = ANY(
-                ARRAY(SELECT shipment_tracking_key(n) FROM unnest(${textArrayParam([...input.trackingNumbers])}) AS refs(n)))`,
+              sql`${shipmentTrackingKeySql(shipmentTable.trackingNumber)} = ANY(
+                ARRAY(SELECT ${shipmentTrackingKeySql(sql`n`)} FROM unnest(${textArrayParam([...input.trackingNumbers])}) AS refs(n)))`,
               notDeleted(shipmentTable),
             ),
           )

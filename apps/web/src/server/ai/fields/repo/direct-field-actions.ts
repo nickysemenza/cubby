@@ -16,6 +16,11 @@ import {
   deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
+import {
+  finalizeShipmentRowsWriteGuard,
+  prepareShipmentRowsWriteGuard,
+  shipmentPatchTouchesIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
@@ -233,10 +238,23 @@ export async function applyDirectFieldAuthorityAction(
           "The previous value conflicts with current Product facts. Choose a replacement.",
         );
     } else {
-      await query
-        .update(table)
-        .set({ [input.field]: prior })
-        .where(eq(table.id, recordId));
+      const priorPatch = { [input.field]: prior };
+      const preparedShipment =
+        input.entity === "shipment" && shipmentPatchTouchesIdentity(priorPatch)
+          ? await prepareShipmentRowsWriteGuard(tx, {
+              op: "update",
+              where: eq(table.id, recordId),
+              patch: priorPatch,
+            })
+          : null;
+      await query.update(table).set(priorPatch).where(eq(table.id, recordId));
+      if (preparedShipment && preparedShipment.changedIds.length) {
+        await finalizeShipmentRowsWriteGuard(tx, {
+          changedIds: preparedShipment.changedIds,
+          syncTrackingKeys: preparedShipment.trackingKeysChanged,
+          validate: true,
+        });
+      }
       if (
         input.entity === "purchase" &&
         purchasePatchTouchesOrderIdentity({ [input.field]: prior })

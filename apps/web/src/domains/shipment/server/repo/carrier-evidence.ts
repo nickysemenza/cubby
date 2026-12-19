@@ -26,6 +26,11 @@ import {
   trackingIdentityNumber,
   USPS_NUMBER,
 } from "~/domains/shipment/server/repo/carrier-recognition";
+import {
+  shipmentEventDaySql,
+  shipmentIdentityWindowSql,
+  shipmentTrackingKeySql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db/database";
 import { escapeLike, notDeleted } from "~/server/db/helpers/predicates";
@@ -819,7 +824,7 @@ export async function loadCarrierHistory(
   const shipmentId = "shipmentId" in scope ? scope.shipmentId : null;
   const current = shipmentId
     ? await database.execute(
-        sql`SELECT first_day::text AS first, last_day::text AS last FROM shipment_identity_window(${shipmentId}::uuid)`,
+        sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
         "objects",
       )
     : null;
@@ -898,10 +903,11 @@ export async function loadCarrierHistory(
   const selected = rows;
   // A capture can contain an admitted package and another held package. Only
   // current events naming this reference can date its claims; otherwise keep them conservatively.
+  const eventDay = shipmentEventDaySql(sql`event`);
   const windows = await database.execute(
     sql`SELECT p->>'id' AS id, p->>'reference' AS reference,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE shipment_event_day(event) IS NULL) > 0 THEN NULL ELSE min(shipment_event_day(event))::text END AS first,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE shipment_event_day(event) IS NULL) > 0 THEN NULL ELSE max(shipment_event_day(event))::text END AS last
+    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE min(${eventDay})::text END AS first,
+    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE max(${eventDay})::text END AS last
     FROM jsonb_array_elements(${JSON.stringify(
       selected.flatMap((row) =>
         scope.references.map((reference) => ({
@@ -911,7 +917,7 @@ export async function loadCarrierHistory(
         })),
       ),
     )}::jsonb) p LEFT JOIN LATERAL jsonb_array_elements(p->'events') event
-    ON shipment_tracking_key(event->>'trackingNumber') = p->>'reference'
+    ON ${shipmentTrackingKeySql(sql`event->>'trackingNumber'`)} = p->>'reference'
     GROUP BY p`,
     "objects",
   );

@@ -41,7 +41,7 @@ import {
   type ImageShortcode,
   imageId as imageIdSchema,
 } from "@cubby/schemas/identifiers";
-import { and, inArray, or, type SQL } from "drizzle-orm";
+import { and, getTableName, inArray, or, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
@@ -49,7 +49,10 @@ import { z } from "zod";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { withTransactionOn } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { loadRemovalDomainHooks } from "~/server/entity-kernel/plugins";
+import {
+  loadRemovalDomainHooks,
+  loadShipmentIdentityGuard,
+} from "~/server/entity-kernel/plugins";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { countByTarget } from "~/server/entity-kernel/repo/impact";
 import {
@@ -146,6 +149,37 @@ const removeRows = async (
   removal: RowRemoval,
   at: Date,
 ): Promise<void> => {
+  const tableName = getTableName(removal.table);
+  const shipmentGuard =
+    tableName === "Shipment" || tableName === "ShipmentObservation"
+      ? await loadShipmentIdentityGuard()
+      : null;
+  const preparedShipment =
+    tableName === "Shipment" && shipmentGuard
+      ? await shipmentGuard.prepareShipmentRowsWriteGuard(
+          tx,
+          removal.mode === "hard"
+            ? { op: "delete", where: removal.where }
+            : {
+                op: "update",
+                where: and(removal.where, notDeleted(removal.table)),
+                patch: { deletedAt: at },
+              },
+        )
+      : null;
+  const preparedObservation =
+    tableName === "ShipmentObservation" && shipmentGuard
+      ? await shipmentGuard.prepareShipmentObservationRowsWriteGuard(
+          tx,
+          removal.mode === "hard"
+            ? { op: "delete", where: removal.where }
+            : {
+                op: "update",
+                where: and(removal.where, notDeleted(removal.table)),
+                patch: { deletedAt: at },
+              },
+        )
+      : null;
   // SAFETY: returning() without a selection yields whole rows of this table.
   const removed = (
     removal.mode === "hard"
@@ -156,6 +190,23 @@ const removeRows = async (
           .where(and(removal.where, notDeleted(removal.table)))
           .returning()
   ) as Record<string, unknown>[];
+  if (preparedShipment && shipmentGuard && preparedShipment.changedIds.length) {
+    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+      changedIds: preparedShipment.changedIds,
+      syncTrackingKeys: preparedShipment.trackingKeysChanged,
+      validate: removal.mode !== "hard",
+    });
+  }
+  if (
+    preparedObservation &&
+    shipmentGuard &&
+    preparedObservation.affectedShipmentIds.length
+  ) {
+    await shipmentGuard.finalizeShipmentObservationRowsWriteGuard(
+      tx,
+      preparedObservation.affectedShipmentIds,
+    );
+  }
   // Child dispositions can remove shortcode entities as well as plain rows.
   // Only rows actually removed receive a tombstone.
   if (Object.values(SHORTCODE_TABLE).some((table) => table === removal.table))

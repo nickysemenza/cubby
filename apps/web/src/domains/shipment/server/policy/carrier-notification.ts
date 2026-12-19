@@ -2,6 +2,7 @@ import { emailStructuredSignals } from "@cubby/schemas/email-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql, type SQL } from "drizzle-orm";
 
+import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { textArrayParam } from "~/server/db/helpers/query";
 
 // Require a current deterministic feed signal as well as the notification
@@ -18,7 +19,7 @@ const feedSenders = [
 ] as const;
 
 function exactShipmentTrackingSql(number: SQL) {
-  return sql`shipment_tracking_key(${number})`;
+  return shipmentTrackingKeySql(number);
 }
 
 const carrierParcelSource =
@@ -45,7 +46,7 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
   // the end of the subject. Require the complete number, never a suffix.
   return sql`coalesce((
     ${address} = 'auto-reply@usps.com'
-    AND shipment_tracking_key(substring(${message}.subject from '^USPS® Expected Delivery (?:on|by) .+ ([0-9]{20,38})$')) = shipment_tracking_key(${tracking})
+    AND ${shipmentTrackingKeySql(sql`substring(${message}.subject from '^USPS® Expected Delivery (?:on|by) .+ ([0-9]{20,38})$')`)} = ${shipmentTrackingKeySql(tracking)}
   ) OR (
     ${message}."mailKeysChecksum" = ${message}.checksum
     AND (${senderMatches})

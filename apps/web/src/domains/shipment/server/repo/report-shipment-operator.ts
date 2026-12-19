@@ -32,6 +32,10 @@ import {
   type ShipmentDeliveryState,
 } from "~/domains/shipment/server/repo/delivery-state";
 import { registrableParcelCarrierCode } from "~/domains/shipment/server/repo/parcel-carrier-map";
+import {
+  shipmentIdentityWindowSql,
+  shipmentTrackingKeySql,
+} from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { shipmentTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import { shipmentContract } from "~/domains/shipment/shipment.contract";
 import { shopShipmentLineItems } from "~/domains/shop/server/policy/shipments";
@@ -720,7 +724,7 @@ export async function shipmentOperatorReport(
       db,
       identityProofRow,
       sql`WITH expected AS (
-        SELECT DISTINCT shipment_tracking_key(raw.number) AS tk
+        SELECT DISTINCT ${shipmentTrackingKeySql(sql`raw.number`)} AS tk
         FROM "Shipment" s
         CROSS JOIN LATERAL (
           SELECT s."trackingNumber" AS number
@@ -756,7 +760,7 @@ export async function shipmentOperatorReport(
           WHERE NOT EXISTS (SELECT 1 FROM stored st WHERE st.tk = e.tk)) AS "missingKeys",
         (SELECT count(*)::int FROM stored st
           WHERE NOT EXISTS (SELECT 1 FROM expected_clean e WHERE e.tk = st.tk)) AS "extraKeys"
-      FROM shipment_identity_window(${shipment.id}::uuid) w`,
+      FROM ${shipmentIdentityWindowSql(sql`${shipment.id}::uuid`)} w`,
     ).catch(() => null),
   ]);
   const identityProof: IdentityProof | "unavailable" | null =

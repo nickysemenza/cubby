@@ -22,6 +22,11 @@ import {
   purchasePatchTouchesOrderIdentity,
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import {
+  finalizeShipmentRowsWriteGuard,
+  prepareShipmentRowsWriteGuard,
+  shipmentPatchTouchesIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
+import {
   prepareFieldQuestions,
   produceFieldAnswer,
 } from "~/server/ai/fields/produce";
@@ -497,10 +502,26 @@ async function writeFieldValue(
         kind: "field_write_revision",
         revision: String(BigInt(revision) + 1n),
       });
+    const fieldPatch = { [field.key]: value };
+    const preparedShipment =
+      plan.entity === "shipment" && shipmentPatchTouchesIdentity(fieldPatch)
+        ? await prepareShipmentRowsWriteGuard(tx, {
+            op: "update",
+            where: eq(plan.table.id, recordId),
+            patch: fieldPatch,
+          })
+        : null;
     await repositoryQueries(tx)
       .update(plan.table)
-      .set({ [field.key]: value })
+      .set(fieldPatch)
       .where(eq(plan.table.id, recordId));
+    if (preparedShipment && preparedShipment.changedIds.length) {
+      await finalizeShipmentRowsWriteGuard(tx, {
+        changedIds: preparedShipment.changedIds,
+        syncTrackingKeys: preparedShipment.trackingKeysChanged,
+        validate: true,
+      });
+    }
     if (
       plan.entity === "purchase" &&
       purchasePatchTouchesOrderIdentity({ [field.key]: value })
