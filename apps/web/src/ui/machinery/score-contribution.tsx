@@ -19,7 +19,7 @@ export type ContributionState =
 
 export type ScoreSegment = {
   key: string;
-  state: Exclude<ContributionState, "diagnostic">;
+  state: Exclude<ContributionState, "diagnostic"> | "unassessed";
   label: string;
   /** Relative width; every counted check weighs the same by default. */
   weight?: number;
@@ -30,6 +30,7 @@ const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
   gap: "bg-warning",
   defect: "bg-destructive",
   exempt: "bg-muted",
+  unassessed: "bg-muted",
 };
 
 const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
@@ -37,6 +38,7 @@ const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
   gap: "Missing",
   defect: "Defect",
   exempt: "Exempt",
+  unassessed: "Unassessed",
 };
 
 /** Exempt checks read as hatched so the state never rests on color alone. */

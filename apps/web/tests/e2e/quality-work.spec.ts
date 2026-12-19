@@ -40,9 +40,8 @@ test("Quality drills into published checks and returns to the same scorecard", a
   const night = page.getByText("No quality snapshot was retained for tonight.");
   await expect(night.or(table)).toBeVisible();
   if (await night.isVisible()) {
-    await expect(page.getByRole("button", { name: /Refresh/ })).toBeDisabled();
-    await expect(page.getByText(/Neon is asleep/)).toBeVisible();
-    return;
+    await page.getByRole("button", { name: /Refresh/ }).click();
+    await expect(table).toBeVisible();
   }
   // A background refresh can reorder the virtualized rows during comparison.
   const filter = page.getByRole("textbox", { name: /Filter entities/ });

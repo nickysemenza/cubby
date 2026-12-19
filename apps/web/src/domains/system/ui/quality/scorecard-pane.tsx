@@ -44,7 +44,7 @@ type ScoreRow = QualityData["entityScorecard"][number] & {
 type Cohort = QualityData["cohortTrend"][number];
 type Leverage = QualityData["leverageRanking"][number];
 
-/** The cohort's checks as the shared bar: passed, open, exempt. */
+/** The cohort's checks as the shared bar: passed, open, exempt and unassessed. */
 function checkSegments(row: ScoreRow): ScoreSegment[] {
   return [
     {
@@ -64,6 +64,12 @@ function checkSegments(row: ScoreRow): ScoreSegment[] {
       state: "exempt" as const,
       label: `${formatCount(row.excepted)} exempt`,
       weight: row.excepted,
+    },
+    {
+      key: "unassessed",
+      state: "unassessed" as const,
+      label: formatCount(row.unassessed),
+      weight: row.unassessed,
     },
   ].filter((segment) => segment.weight > 0);
 }
@@ -136,7 +142,7 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
           <div className="flex min-w-0 flex-col gap-0.5 py-0.5">
             <SegmentedScoreBar
               segments={checkSegments(item)}
-              label={`${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt`}
+              label={`${formatCount(item.satisfied)} passed, ${formatCount(item.open)} open, ${formatCount(item.excepted)} exempt, ${formatCount(item.unassessed)} unassessed`}
             />
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {formatCount(item.satisfied)} ok · {formatCount(item.open)} open ·{" "}
@@ -158,7 +164,16 @@ const scorecardColumns = createCubbyColumnCollection<ScoreRow>((add) => {
       size: 95,
       sortDescFirst: true,
       meta: attachCubbyColumnMeta<ScoreRow>({ numeric: true }),
-      cell: ({ row }) => <Pct value={row.original.completenessPct} />,
+      cell: ({ row: { original: item } }) => (
+        <>
+          <Pct value={item.completenessPct} />
+          {item.unassessed > 0 && (
+            <div className="text-xs text-muted-foreground">
+              {item.completenessPct === null ? "Unassessed" : "Partial"}
+            </div>
+          )}
+        </>
+      ),
     }),
   );
   add(

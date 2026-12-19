@@ -304,22 +304,31 @@ let harness: ReturnType<typeof createBrowserTestHarness>;
 let restore: () => void;
 
 function serve(overview: SourcesOverview) {
-  restore = overrideOperationDispatch(async (operation) => {
+  restore = overrideOperationDispatch(async (operation, input) => {
     if (operation === "observability.sourcesOverview")
       return { ok: true, data: overview };
-    if (operation === "entity.list")
+    if (operation === "entity.list") {
+      const party =
+        input &&
+        typeof input === "object" &&
+        "entity" in input &&
+        input.entity === "ledgerParty";
       return {
         ok: true,
         data: {
-          selectedFields: ["displayName", "expenseTotal", "orderId"],
-          items: [
-            {
-              id: "PUR-AAAA",
-              displayName: "Fixture Hardware · May 1",
-              orderId: null,
-              fields: {},
-            },
-          ],
+          selectedFields: party
+            ? ["name"]
+            : ["displayName", "expenseTotal", "orderId"],
+          items: party
+            ? [{ id: "LPY-2345", name: "Fixture buyer", fields: {} }]
+            : [
+                {
+                  id: "PUR-AAAA",
+                  displayName: "Fixture Hardware · May 1",
+                  orderId: null,
+                  fields: {},
+                },
+              ],
           meta: {
             hasNextPage: false,
             pageIndex: 0,
@@ -329,6 +338,7 @@ function serve(overview: SourcesOverview) {
           },
         },
       };
+    }
     if (operation === "entityMedia.displayImages")
       return { ok: true, data: {} };
     throw new Error(`Unexpected operation: ${operation}`);
@@ -462,13 +472,11 @@ describe("SourcesObservability", () => {
     expect(
       await screen.findByText(/No snapshot was retained before quiet hours/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/^Night cache · Neon sleeping until/),
-    ).toBeVisible();
+    expect(screen.getByText("No snapshot yet")).toBeVisible();
     expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
     const refresh = screen.getByRole("button", { name: "Refresh" });
-    expect(refresh).toBeDisabled();
-    expect(refresh).toHaveAccessibleDescription(/^Refresh resumes/);
+    expect(refresh).toBeEnabled();
+    expect(refresh).toHaveAccessibleDescription(/wake/i);
     expect(
       screen.queryByRole("heading", { name: "Email intake" }),
     ).not.toBeInTheDocument();

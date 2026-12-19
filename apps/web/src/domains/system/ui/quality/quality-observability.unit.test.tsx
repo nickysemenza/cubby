@@ -360,7 +360,7 @@ describe("/system/quality console", () => {
     expect(within(row).getByText("60")).toBeVisible();
   });
 
-  it("shows the cold-night state with refresh held during quiet hours", async () => {
+  it("refreshes a cold night snapshot only on request", async () => {
     answer = {
       meta: {
         computedAt: null,
@@ -376,9 +376,17 @@ describe("/system/quality console", () => {
     expect(
       await screen.findByText("No quality snapshot was retained for tonight."),
     ).toBeVisible();
-    expect(screen.getByText(/Night cache · Neon sleeping until/)).toBeVisible();
-    expect(screen.getByRole("button", { name: /Refresh/ })).toBeDisabled();
+    expect(screen.getByText("No snapshot yet")).toBeVisible();
     expect(screen.queryByText("Entity scorecard")).toBeNull();
+    const refresh = screen.getByRole("button", { name: /Refresh/ });
+    expect(refresh).toBeEnabled();
+    answer = {
+      meta: { ...META, nightMode: true, quietHoursActive: true },
+      data: DATA,
+    };
+    fireEvent.click(refresh);
+    expect(await screen.findByText("Fresh read")).toBeVisible();
+    expect(screen.getByText("Entity scorecard")).toBeVisible();
   });
 
   it("skips supplemental lineage reads client-side during quiet hours even with stale daytime metadata", async () => {
@@ -409,4 +417,34 @@ describe("/system/quality console", () => {
       restore();
     }
   });
+});
+
+it("marks a perfect observed rate as partial when records are unavailable overnight", async () => {
+  const recipe = DATA.entityScorecard[1]!;
+  answer = {
+    meta: {
+      ...META,
+      nightMode: true,
+      quietHoursActive: true,
+      fromCache: true,
+      stale: true,
+    },
+    data: {
+      ...DATA,
+      entityScorecard: [
+        { ...recipe, totalRecords: 31, unavailableRecords: 1, unassessed: 2 },
+      ],
+    },
+  };
+  renderView("scorecard");
+  const row = (await screen.findByRole("button", { name: "Recipe" })).closest(
+    "tr",
+  ) as HTMLElement;
+  expect(
+    within(row).getByText(/60 passed, 0 open, 0 exempt, 2 unassessed/),
+  ).toBeInTheDocument();
+  expect(within(row).getByText("100%").closest("td")).toHaveTextContent(
+    "Partial",
+  );
+  expect(screen.getByText("This snapshot may be out of date.")).toBeVisible();
 });
