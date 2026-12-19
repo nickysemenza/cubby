@@ -455,7 +455,8 @@ export function LocationCategoryMatrix() {
     return [
       {
         key: "totals",
-        label: metricMode === "valuation" ? "Total valuation" : "Total entries",
+        label:
+          metricMode === "valuation" ? "Total valuation ($)" : "Total entries",
         pinnedCell: (pinnedKey) =>
           pinnedKey === "total"
             ? metricMode === "valuation"

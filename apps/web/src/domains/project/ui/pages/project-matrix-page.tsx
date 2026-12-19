@@ -473,7 +473,7 @@ function ProjectMatrixWorkspace() {
     return [
       {
         key: "totals",
-        label: "Project total",
+        label: "Project total ($)",
         pinnedCell: (pinnedKey) =>
           pinnedKey === "total"
             ? formatCurrency(rollup.grandTotalCents / 100, 0)

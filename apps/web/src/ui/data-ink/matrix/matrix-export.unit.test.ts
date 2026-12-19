@@ -19,20 +19,23 @@ describe("formatSharePercent", () => {
 });
 
 describe("formatCompactMatrixCurrency", () => {
-  it("keeps exact dollars under $1k and compacts larger amounts for narrow cells", () => {
-    expect(formatCompactMatrixCurrency(0)).toBe("$0");
-    expect(formatCompactMatrixCurrency(-0.4)).toBe("$0");
-    expect(formatCompactMatrixCurrency(569)).toBe("$569");
-    expect(formatCompactMatrixCurrency(999.6)).toBe("$1k");
-    expect(formatCompactMatrixCurrency(1240)).toBe("$1.2k");
-    expect(formatCompactMatrixCurrency(9279)).toBe("$9.3k");
-    expect(formatCompactMatrixCurrency(9960)).toBe("$10k");
-    expect(formatCompactMatrixCurrency(17739)).toBe("$18k");
-    expect(formatCompactMatrixCurrency(216561)).toBe("$217k");
-    expect(formatCompactMatrixCurrency(-320)).toBe("−$320");
-    expect(formatCompactMatrixCurrency(-1450)).toBe("−$1.5k");
-    expect(formatCompactMatrixCurrency(999_600)).toBe("$1M");
-    expect(formatCompactMatrixCurrency(1_250_000)).toBe("$1.3M");
+  it("omits repeated currency symbols by default and compacts larger amounts for 32px cells", () => {
+    expect(formatCompactMatrixCurrency(0)).toBe("0");
+    expect(formatCompactMatrixCurrency(-0.4)).toBe("0");
+    expect(formatCompactMatrixCurrency(569)).toBe("569");
+    expect(formatCompactMatrixCurrency(999.6)).toBe("1k");
+    expect(formatCompactMatrixCurrency(1240)).toBe("1.2k");
+    expect(formatCompactMatrixCurrency(9279)).toBe("9.3k");
+    expect(formatCompactMatrixCurrency(9960)).toBe("10k");
+    expect(formatCompactMatrixCurrency(17739)).toBe("18k");
+    expect(formatCompactMatrixCurrency(216561)).toBe("217k");
+    expect(formatCompactMatrixCurrency(-320)).toBe("−320");
+    expect(formatCompactMatrixCurrency(-1450)).toBe("−1.5k");
+    expect(formatCompactMatrixCurrency(999_600)).toBe("1M");
+    expect(formatCompactMatrixCurrency(1_250_000)).toBe("1.3M");
+    expect(formatCompactMatrixCurrency(17739, { showSymbol: true })).toBe(
+      "$18k",
+    );
   });
 });
 

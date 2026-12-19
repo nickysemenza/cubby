@@ -365,7 +365,7 @@ function CategoryMatrixWorkspace() {
     return [
       {
         key: "totals",
-        label: "Booked spend (itemized)",
+        label: "Booked spend ($)",
         pinnedCell: (pinnedKey) =>
           pinnedKey === "products" ? formatCount(totalProducts) : null,
         cell: (columnKey) => {
@@ -565,7 +565,8 @@ function CategoryMatrixWorkspace() {
             if (!metric || (metric.netCents === 0 && metric.count === 0)) {
               if (!isMapped) return null;
               return {
-                content: formatCurrency(0, 0),
+                content: "0",
+                exportText: formatCurrency(0, 0),
                 numericValue: 0,
                 tone: "muted",
                 title: `${row.data.name} maps to ${col.data.name}, with no booked spend yet`,
