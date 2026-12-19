@@ -99,9 +99,13 @@ describe("LoggingCoverageCalendar", () => {
     expect(
       screen.getByText(/4 of 84 days logged · 2 complete · 1 fasting/),
     ).toBeVisible();
-    expect(
-      container.querySelector('[data-slot="activity-calendar-missing-legend"]'),
-    ).toHaveTextContent("Not logged");
+    const legend = container.querySelector(
+      '[data-slot="activity-calendar-legend"]',
+    );
+    expect(legend).toHaveTextContent("Not logged");
+    expect(legend).toHaveTextContent("Explicit fasting");
+    expect(legend).toHaveTextContent("Partial / uncertain");
+    expect(legend).toHaveTextContent("Complete");
 
     const fastingRect = container.querySelector('rect[data-date="2026-07-02"]');
     const partialRect = container.querySelector('rect[data-date="2026-07-03"]');

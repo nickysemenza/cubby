@@ -300,10 +300,12 @@ function hasCrossVendorCorroboration(
 
 function formatSignedDollars(minor: number): string {
   const sign = minor > 0 ? "+" : minor < 0 ? "-" : "";
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- server diagnostic money string
   return `${sign}$${(Math.abs(minor) / 100).toFixed(2)}`;
 }
 
 function formatDollars(minor: number): string {
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- server diagnostic money string
   return `$${(minor / 100).toFixed(2)}`;
 }
 

@@ -20,6 +20,10 @@ import { useMemo, useRef, useState } from "react";
 
 import { formatCount, formatPercent } from "~/lib/number-format";
 import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
@@ -31,14 +35,6 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -431,89 +427,98 @@ function FormulaBucketTable({
     bucketIndex: number | null,
   ) => void;
 }) {
-  return (
-    <div className="max-h-56 overflow-y-auto rounded-well border border-border">
-      <Table aria-label={`${label} period values`}>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Period</TableHead>
-            <TableHead className="text-right">Value</TableHead>
-            <TableHead>Status</TableHead>
-            {dependencies.length > 0 && (
-              <TableHead className="text-right">Inspect records</TableHead>
+  const rows = buckets.map((bucket, idx) => ({ bucket, idx }));
+  const columns: StaticTableColumn<{ bucket: PlotBucket; idx: number }>[] = [
+    {
+      id: "period",
+      header: "Period",
+      cell: ({ bucket, idx }) => {
+        const isSelected = effectiveBucketIndex === idx;
+        return (
+          <button
+            type="button"
+            onClick={() => onToggleBucket(idx)}
+            className="inline-flex items-center gap-1.5 text-left font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            aria-pressed={isSelected}
+          >
+            <span>{bucket.label}</span>
+            {bucket.isPartial && (
+              <Badge variant="outline" size="xs">
+                Partial
+              </Badge>
             )}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {buckets.map((bucket, idx) => {
-            const value = result.values[idx] ?? null;
-            const bucketReason = result.formula.bucketReasons[idx] ?? null;
-            const quality = result.meta?.quality?.[idx];
-            const isSelected = effectiveBucketIndex === idx;
-            const statusText = bucketReason
-              ? formulaReasonLabel(bucketReason)
-              : quality && quality !== "observed"
-                ? quality
-                : value === null
-                  ? "No observation"
-                  : "Observed";
+          </button>
+        );
+      },
+    },
+    {
+      id: "value",
+      header: "Value",
+      numeric: true,
+      cell: ({ idx }) => {
+        const value = result.values[idx] ?? null;
+        return value === null ? "—" : formatPlotValue(value, result.unit);
+      },
+    },
+    {
+      id: "status",
+      header: "Status",
+      cellClassName: "text-foreground-secondary",
+      cell: ({ idx }) => {
+        const value = result.values[idx] ?? null;
+        const bucketReason = result.formula.bucketReasons[idx] ?? null;
+        const quality = result.meta?.quality?.[idx];
+        return bucketReason
+          ? formulaReasonLabel(bucketReason)
+          : quality && quality !== "observed"
+            ? quality
+            : value === null
+              ? "No observation"
+              : "Observed";
+      },
+    },
+    {
+      id: "inspect",
+      header: "Inspect records",
+      align: "right",
+      hidden: dependencies.length === 0,
+      cell: ({ bucket, idx }) => (
+        <div className="inline-flex flex-wrap justify-end gap-1">
+          {dependencies.map(({ dep, target }) => {
+            const roleLabel = DEPENDENCY_ROLE_LABELS[dep.role];
+            const depLabel = dep.label ?? target?.label ?? dep.requestId;
             return (
-              <TableRow
-                key={bucket.key}
-                data-state={isSelected ? "selected" : undefined}
+              <Button
+                key={`${bucket.key}:${dep.requestId}:${dep.role}:${dep.breakdownKey ?? ""}`}
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={dep.status !== "ok" || !target}
+                onClick={() => {
+                  if (target) onInspect(target, idx);
+                }}
+                aria-label={`Inspect ${roleLabel} ${depLabel} for ${bucket.label}`}
               >
-                <TableCell>
-                  <button
-                    type="button"
-                    onClick={() => onToggleBucket(idx)}
-                    className="inline-flex items-center gap-1.5 text-left font-medium text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    aria-pressed={isSelected}
-                  >
-                    <span>{bucket.label}</span>
-                    {bucket.isPartial && (
-                      <Badge variant="outline" size="xs">
-                        Partial
-                      </Badge>
-                    )}
-                  </button>
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {value === null ? "—" : formatPlotValue(value, result.unit)}
-                </TableCell>
-                <TableCell className="text-foreground-secondary">
-                  {statusText}
-                </TableCell>
-                {dependencies.length > 0 && (
-                  <TableCell className="text-right">
-                    <div className="inline-flex flex-wrap justify-end gap-1">
-                      {dependencies.map(({ dep, target }) => {
-                        const roleLabel = DEPENDENCY_ROLE_LABELS[dep.role];
-                        const depLabel =
-                          dep.label ?? target?.label ?? dep.requestId;
-                        return (
-                          <Button
-                            key={`${bucket.key}:${dep.requestId}:${dep.role}:${dep.breakdownKey ?? ""}`}
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={dep.status !== "ok" || !target}
-                            onClick={() => {
-                              if (target) onInspect(target, idx);
-                            }}
-                            aria-label={`Inspect ${roleLabel} ${depLabel} for ${bucket.label}`}
-                          >
-                            {roleLabel}
-                          </Button>
-                        );
-                      })}
-                    </div>
-                  </TableCell>
-                )}
-              </TableRow>
+                {roleLabel}
+              </Button>
             );
           })}
-        </TableBody>
-      </Table>
+        </div>
+      ),
+    },
+  ];
+  return (
+    <div className="rounded-well border border-border">
+      <StaticTable
+        aria-label={`${label} period values`}
+        maxHeightClassName="max-h-56"
+        rows={rows}
+        columns={columns}
+        rowKey={({ bucket }) => bucket.key}
+        rowClassName={(_, idx) =>
+          effectiveBucketIndex === idx ? "bg-muted/50" : undefined
+        }
+      />
     </div>
   );
 }

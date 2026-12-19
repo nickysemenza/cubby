@@ -2,6 +2,8 @@ import type {
   PlotFoodFavoriteItem,
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { useCallback, useMemo, useState } from "react";
 
@@ -11,7 +13,6 @@ import {
   nextSort,
   type SortState,
 } from "~/domains/ranking/ui/ranking-format";
-import { SortableHead } from "~/domains/ranking/ui/ranking-table-parts";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import {
   escapeTooltipHtml,
@@ -20,22 +21,29 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { formatCalendarDay } from "~/lib/date-format";
-import { formatCount, formatCurrency } from "~/lib/number-format";
-import { ChartCard, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
+import {
+  formatCount,
+  formatCurrency,
+  formatDecimal,
+} from "~/lib/number-format";
+import {
+  ChartCard,
+  ChartRows,
+  type ChartRowsDatum,
+} from "~/ui/data-ink/chart-card";
 import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { Picker } from "~/ui/forms/picker";
+import { SortAscendingIcon } from "~/ui/icons/sort-ascending.gen";
+import { SortDescendingIcon } from "~/ui/icons/sort-descending.gen";
+import { SortIcon } from "~/ui/icons/sort.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -167,6 +175,38 @@ export function FoodFavoritesView({
   const onSort = (key: FoodSortKey) =>
     setSort((current) => nextSort(current, key));
 
+  const sortHeader = (column: FoodSortKey, label: string, end = false) => {
+    const active = sort.key === column;
+    const Glyph = !active
+      ? SortIcon
+      : sort.direction === "asc"
+        ? SortAscendingIcon
+        : SortDescendingIcon;
+    const ariaSort: "ascending" | "descending" | "none" = active
+      ? sort.direction === "asc"
+        ? "ascending"
+        : "descending"
+      : "none";
+    return {
+      header: (
+        <button
+          type="button"
+          onClick={() => onSort(column)}
+          className={`inline-flex items-center gap-1 rounded-chip outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ${active ? "text-foreground" : ""} ${end ? "flex-row-reverse" : ""}`}
+        >
+          {label}
+          <Glyph
+            aria-hidden
+            className={`size-3 shrink-0 ${active ? "text-foreground" : "text-muted-foreground/40"}`}
+          />
+        </button>
+      ),
+      headProps: {
+        "aria-sort": ariaSort,
+      },
+    };
+  };
+
   const handleChartClick = useCallback((event: EChartClickEvent) => {
     const payload = event.data as { item?: PlotFoodFavoriteItem } | undefined;
     const clicked = payload?.item;
@@ -254,13 +294,45 @@ export function FoodFavoritesView({
         label: `#${item.rank} ${item.target.label}`,
         value: item.totalMealCount,
         formatValue: (v) => `${formatCount(v ?? 0)} meals`,
-        detail: `θ ${item.theta >= 0 ? "+" : "−"}${Math.abs(item.theta).toFixed(2)} · ${formatCostCents(item.costPerServingCents)}/serving`,
+        detail: `θ ${item.theta >= 0 ? "+" : "−"}${formatDecimal(Math.abs(item.theta), 2)} · ${formatCostCents(item.costPerServingCents)}/serving`,
         onSelect: () =>
           setSelectedId((current) =>
             current === item.target.id ? null : item.target.id,
           ),
       })),
     [sortedItems],
+  );
+
+  const comparedCount = useMemo(
+    () => items.filter((item) => item.comparisons > 0).length,
+    [items],
+  );
+  const flatComparisons =
+    items.length > 0 && comparedCount / items.length < 0.1;
+
+  const mealBarRows: ChartRowsDatum[] = useMemo(
+    () =>
+      [...items]
+        .toSorted(
+          (a, b) => b.totalMealCount - a.totalMealCount || a.rank - b.rank,
+        )
+        .slice(0, 15)
+        .map((item) => ({
+          key: item.target.id,
+          label: item.target.label,
+          value: item.totalMealCount,
+          formatValue: (v) => countLabel(v ?? 0, "meal"),
+          detail:
+            item.costPerServingCents !== null
+              ? `${formatCostCents(item.costPerServingCents)}/serving`
+              : undefined,
+          color: "var(--chart-1)",
+          onSelect: () =>
+            setSelectedId((current) =>
+              current === item.target.id ? null : item.target.id,
+            ),
+        })),
+    [items],
   );
 
   if (items.length === 0) {
@@ -328,23 +400,42 @@ export function FoodFavoritesView({
       </Stack>
 
       <ChartCard
-        title="Do you cook your highest-ranked recipes most often?"
-        meta="Preference strength (θ, ordinal) versus actual eater-scoped meals. Marker size encodes cost per serving when known."
+        title={
+          flatComparisons
+            ? "Most-cooked recipes (add pairwise votes to compare preference)"
+            : "Do you cook your highest-ranked recipes most often?"
+        }
+        meta={
+          flatComparisons
+            ? "Almost no recipes have pairwise comparisons yet, so preference strength sits flat at zero. Showing ranked meal frequency instead."
+            : "Preference strength (θ, ordinal) versus actual eater-scoped meals. Marker size encodes cost per serving when known."
+        }
         controls={
-          selectedItem ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              onClick={() => setSelectedId(null)}
-            >
-              Clear selection
-            </Button>
-          ) : null
+          <Row align="center" gap="xs">
+            {flatComparisons ? (
+              <Button
+                size="xs"
+                variant="outline"
+                nativeButton={false}
+                render={<Link to="/rankings">Compare recipes →</Link>}
+              />
+            ) : null}
+            {selectedItem ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setSelectedId(null)}
+              >
+                Clear selection
+              </Button>
+            ) : null}
+          </Row>
         }
         rows={chartRows}
         rowsLabel="Recipe preference versus meal count"
         total={null}
+        hideRowsToggle={flatComparisons}
         footer={
           <p className="text-2xs text-muted-foreground">
             Recipe rankings are ordinal (logit θ) and never share the concert
@@ -355,15 +446,23 @@ export function FoodFavoritesView({
           </p>
         }
       >
-        <div className="h-[300px] w-full">
-          <EChart
-            option={option}
-            interactive
-            onClick={handleChartClick}
-            ariaLabel={`Scatter plot of recipe preference strength versus actual meal frequency across ${items.length} recipes`}
-            ariaDescription="Each point represents a recipe plotted by actual meals eaten on the horizontal axis and ordinal preference strength on the vertical axis. Switch to Rows for the full accessible table."
+        {flatComparisons ? (
+          <ChartRows
+            rows={mealBarRows}
+            label="Top recipes by meal count"
+            formatValue={(v) => countLabel(v, "meal")}
           />
-        </div>
+        ) : (
+          <div className="h-[300px] w-full">
+            <EChart
+              option={option}
+              interactive
+              onClick={handleChartClick}
+              ariaLabel={`Scatter plot of recipe preference strength versus actual meal frequency across ${items.length} recipes`}
+              ariaDescription="Each point represents a recipe plotted by actual meals eaten on the horizontal axis and ordinal preference strength on the vertical axis. Switch to Rows for the full accessible table."
+            />
+          </div>
+        )}
       </ChartCard>
 
       {selectedItem ? (
@@ -437,136 +536,122 @@ export function FoodFavoritesView({
               ]}
             />
           </Row>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead
-                    column="rank"
-                    label="Rank"
-                    sort={sort}
-                    onSort={onSort}
-                  />
-                  <TableHead>Recipe</TableHead>
-                  <SortableHead
-                    column="theta"
-                    label="Strength (θ)"
-                    sort={sort}
-                    onSort={onSort}
-                    align="end"
-                  />
-                  <SortableHead
-                    column="comparisons"
-                    label="W–L–D"
-                    sort={sort}
-                    onSort={onSort}
-                    align="end"
-                  />
-                  <SortableHead
-                    column="meals"
-                    label="Meals"
-                    sort={sort}
-                    onSort={onSort}
-                    align="end"
-                  />
-                  <SortableHead
-                    column="cost"
-                    label="Cost / serving"
-                    sort={sort}
-                    onSort={onSort}
-                    align="end"
-                  />
-                  <SortableHead
-                    column="daysSince"
-                    label="Last eaten"
-                    sort={sort}
-                    onSort={onSort}
-                    align="end"
-                  />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredItems.map((item) => {
-                  const isSelected = selectedId === item.target.id;
-                  return (
-                    <TableRow
-                      key={item.target.id}
-                      className={
-                        isSelected || highlightedRowKeys?.has(item.target.id)
-                          ? "bg-well/60"
-                          : undefined
-                      }
-                      aria-selected={highlightedRowKeys?.has(item.target.id)}
-                    >
-                      <TableCell className="font-mono font-medium tabular-nums">
-                        <button
-                          type="button"
-                          aria-label={`Inspect #${item.rank} ${item.target.label}`}
-                          aria-pressed={isSelected}
-                          onClick={() =>
-                            setSelectedId(isSelected ? null : item.target.id)
-                          }
-                          className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          #{item.rank}
-                        </button>
-                      </TableCell>
-                      <TableCell>
-                        <Row align="center" gap="xs" className="flex-wrap">
-                          {item.target.entityRef ? (
-                            <EntityRefLink
-                              entity="recipe"
-                              id={item.target.entityRef}
-                              name={item.target.label}
-                            />
-                          ) : (
-                            <span>{item.target.label}</span>
-                          )}
-                          {historyBadge(item.mealHistoryStatus)}
-                        </Row>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                        {formatTheta(item.theta, item.se)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatRecord(item)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">
-                        {formatCount(item.totalMealCount)}
-                        {item.mealCountInWindow > 0 ? (
-                          <span className="ml-1 text-2xs text-muted-foreground">
-                            ({formatCount(item.mealCountInWindow)} in window)
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-right font-mono tabular-nums">
-                        {formatCostCents(item.costPerServingCents)}
-                        {item.costStatus === "partial" ? (
-                          <span className="ml-1 text-2xs text-muted-foreground">
-                            (est)
-                          </span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                        {item.lastEatenDate !== null ? (
-                          <span>
-                            {formatCalendarDay(item.lastEatenDate, "dateShort")}{" "}
-                            <span>
-                              ({formatCount(item.daysSinceLastEaten ?? 0)}d)
-                            </span>
-                          </span>
-                        ) : item.mealHistoryStatus === "unknown_history" ? (
-                          "Unknown"
-                        ) : (
-                          "Never"
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
+          <StaticTable
+            rows={filteredItems}
+            rowKey={(item) => item.target.id}
+            rowClassName={(item) =>
+              selectedId === item.target.id ||
+              highlightedRowKeys?.has(item.target.id)
+                ? "bg-well/60"
+                : undefined
+            }
+            columns={
+              [
+                {
+                  id: "rank",
+                  ...sortHeader("rank", "Rank"),
+                  cellClassName: "font-mono font-medium tabular-nums",
+                  cell: (item) => {
+                    const isSelected = selectedId === item.target.id;
+                    return (
+                      <button
+                        type="button"
+                        aria-label={`Inspect #${item.rank} ${item.target.label}`}
+                        aria-pressed={isSelected}
+                        onClick={() =>
+                          setSelectedId(isSelected ? null : item.target.id)
+                        }
+                        className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        #{item.rank}
+                      </button>
+                    );
+                  },
+                },
+                {
+                  id: "recipe",
+                  header: "Recipe",
+                  cell: (item) => (
+                    <Row align="center" gap="xs" className="flex-wrap">
+                      {item.target.entityRef ? (
+                        <EntityRefLink
+                          entity="recipe"
+                          id={item.target.entityRef}
+                          name={item.target.label}
+                        />
+                      ) : (
+                        <span>{item.target.label}</span>
+                      )}
+                      {historyBadge(item.mealHistoryStatus)}
+                    </Row>
+                  ),
+                },
+                {
+                  id: "theta",
+                  ...sortHeader("theta", "Strength (θ)", true),
+                  numeric: true,
+                  cellClassName: "text-xs text-muted-foreground",
+                  cell: (item) => formatTheta(item.theta, item.se),
+                },
+                {
+                  id: "comparisons",
+                  ...sortHeader("comparisons", "W–L–D", true),
+                  numeric: true,
+                  cellClassName: "text-xs",
+                  cell: (item) => formatRecord(item),
+                },
+                {
+                  id: "meals",
+                  ...sortHeader("meals", "Meals", true),
+                  numeric: true,
+                  cell: (item) => (
+                    <>
+                      {formatCount(item.totalMealCount)}
+                      {item.mealCountInWindow > 0 ? (
+                        <span className="ml-1 text-2xs text-muted-foreground">
+                          ({formatCount(item.mealCountInWindow)} in window)
+                        </span>
+                      ) : null}
+                    </>
+                  ),
+                },
+                {
+                  id: "cost",
+                  ...sortHeader("cost", "Cost / serving", true),
+                  numeric: true,
+                  cell: (item) => (
+                    <>
+                      {formatCostCents(item.costPerServingCents)}
+                      {item.costStatus === "partial" ? (
+                        <span className="ml-1 text-2xs text-muted-foreground">
+                          (est)
+                        </span>
+                      ) : null}
+                    </>
+                  ),
+                },
+                {
+                  id: "daysSince",
+                  ...sortHeader("daysSince", "Last eaten", true),
+                  numeric: true,
+                  cellClassName: "text-xs text-muted-foreground",
+                  cell: (item) =>
+                    item.lastEatenDate !== null ? (
+                      <span>
+                        {formatCalendarDay(item.lastEatenDate, "dateShort")}{" "}
+                        <span>
+                          ({formatCount(item.daysSinceLastEaten ?? 0)}d)
+                        </span>
+                      </span>
+                    ) : item.mealHistoryStatus === "unknown_history" ? (
+                      "Unknown"
+                    ) : (
+                      "Never"
+                    ),
+                },
+              ] satisfies StaticTableColumn<PlotFoodFavoriteItem>[]
+            }
+          />
         </Stack>
       </Panel>
 

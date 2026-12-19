@@ -33,6 +33,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
+  // oxlint-disable-next-line cubby/no-raw-table-primitive -- keyboard-navigable carrier rows and sortable shipment headers
   Table,
   TableBody,
   TableCell,

@@ -24,20 +24,16 @@ import { buildWeeklyMacroTargets } from "~/lib/coaching-algorithm";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { NumberInput, draftNumber, numberDraft } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { Field, FieldError, FieldLabel } from "~/ui/primitives/field";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Textarea } from "~/ui/primitives/textarea";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -913,41 +909,48 @@ export function CoachingProgramEditor({
                 {formatGrams(previewTargets.average.carbsG)} C ·{" "}
                 {formatGrams(previewTargets.average.fatG)} F)
               </Description>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Day</TableHead>
-                    <TableHead className="text-right">kcal</TableHead>
-                    <TableHead className="text-right">P</TableHead>
-                    <TableHead className="text-right">C</TableHead>
-                    <TableHead className="text-right">F</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {DAY_OF_WEEK_ORDER.map((day) => {
-                    const row = previewTargets.byDay[day];
-                    return (
-                      <TableRow key={day}>
-                        <TableCell className="font-medium">
-                          {DAY_OF_WEEK_LABELS[day]}
-                        </TableCell>
-                        <TableCell className="text-right font-mono">
-                          {formatCount(row.kcal)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono">
-                          {formatCount(row.proteinG)}g
-                        </TableCell>
-                        <TableCell className="text-right font-mono">
-                          {formatCount(row.carbsG)}g
-                        </TableCell>
-                        <TableCell className="text-right font-mono">
-                          {formatCount(row.fatG)}g
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+              <StaticTable
+                rows={DAY_OF_WEEK_ORDER}
+                rowKey={(day) => day}
+                columns={
+                  [
+                    {
+                      id: "day",
+                      header: "Day",
+                      cellClassName: "font-medium",
+                      cell: (day) => DAY_OF_WEEK_LABELS[day],
+                    },
+                    {
+                      id: "kcal",
+                      header: "kcal",
+                      numeric: true,
+                      cell: (day) =>
+                        formatCount(previewTargets.byDay[day].kcal),
+                    },
+                    {
+                      id: "protein",
+                      header: "P",
+                      numeric: true,
+                      cell: (day) =>
+                        `${formatCount(previewTargets.byDay[day].proteinG)}g`,
+                    },
+                    {
+                      id: "carbs",
+                      header: "C",
+                      numeric: true,
+                      cell: (day) =>
+                        `${formatCount(previewTargets.byDay[day].carbsG)}g`,
+                    },
+                    {
+                      id: "fat",
+                      header: "F",
+                      numeric: true,
+                      cell: (day) =>
+                        `${formatCount(previewTargets.byDay[day].fatG)}g`,
+                    },
+                  ] satisfies StaticTableColumn<DayOfWeek>[]
+                }
+              />
             </div>
           )}
 

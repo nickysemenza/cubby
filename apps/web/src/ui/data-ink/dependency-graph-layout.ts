@@ -25,7 +25,7 @@ export type { LayoutRect };
 const KIND_ACCENT: Record<string, string> = {
   project: "var(--chart-4)",
   task: "var(--chart-3)",
-  recipe: "var(--chart-5)",
+  recipe: "var(--brand-domain-cook)",
 };
 
 export function kindAccent(kind?: string): string {
@@ -106,18 +106,20 @@ function placeLayeredGraph(
 
   const nodeMap = new Map(graph.nodes.map((node) => [node.id, node]));
   const indexMap = new Map(graph.nodes.map((node, index) => [node.id, index]));
-  const rawLevels = [
-    ...new Set(graph.nodes.map((node) => graph.levels[node.id] ?? 0)),
-  ].sort((a, b) => a - b);
-  const rankOfLevel = new Map(rawLevels.map((level, index) => [level, index]));
-  const rankById = new Map<string, number>();
-  const layers: string[][] = Array.from({ length: rawLevels.length }, () => []);
-
-  for (const node of graph.nodes) {
-    const rank = rankOfLevel.get(graph.levels[node.id] ?? 0) ?? 0;
-    rankById.set(node.id, rank);
-    layers[rank]?.push(node.id);
+  const connectedIds = new Set<string>();
+  for (const edge of graph.edges) {
+    connectedIds.add(edge.source);
+    connectedIds.add(edge.target);
   }
+  const connectedNodes = graph.nodes.filter((node) =>
+    connectedIds.has(node.id),
+  );
+  const isolatedNodes = graph.nodes.filter(
+    (node) => !connectedIds.has(node.id),
+  );
+
+  const positions: Record<string, LayoutRect> = {};
+  const colStep = CARD_WIDTH + LAYER_COL_GAP;
 
   const tieBreak = (a: string, b: string): number => {
     const groupCmp = (groupByNodeId.get(a) ?? "").localeCompare(
@@ -130,39 +132,91 @@ function placeLayeredGraph(
     if (kindCmp !== 0) return kindCmp;
     return (indexMap.get(a) ?? 0) - (indexMap.get(b) ?? 0);
   };
-  for (const layer of layers) layer.sort(tieBreak);
 
-  minimizeLayerCrossings(layers, rankById, adjacencyOf(graph), tieBreak);
+  let maxConnectedRightX = -colStep;
 
-  const positions: Record<string, LayoutRect> = {};
-  const colStep = CARD_WIDTH + LAYER_COL_GAP;
+  if (connectedNodes.length > 0) {
+    const rawLevels = [
+      ...new Set(connectedNodes.map((node) => graph.levels[node.id] ?? 0)),
+    ].sort((a, b) => a - b);
+    const rankOfLevel = new Map(
+      rawLevels.map((level, index) => [level, index]),
+    );
+    const rankById = new Map<string, number>();
+    const layers: string[][] = Array.from(
+      { length: rawLevels.length },
+      () => [],
+    );
 
-  for (let r = 0; r < layers.length; r++) {
-    const layer = layers[r];
-    if (!layer || layer.length === 0) continue;
-    const x = r * colStep - CARD_WIDTH / 2;
+    for (const node of connectedNodes) {
+      const rank = rankOfLevel.get(graph.levels[node.id] ?? 0) ?? 0;
+      rankById.set(node.id, rank);
+      layers[rank]?.push(node.id);
+    }
 
-    const gapAt = (idx: number): number => {
-      if (idx === 0) return 0;
-      const curG = groupByNodeId.get(layer[idx] ?? "");
-      const prevG = groupByNodeId.get(layer[idx - 1] ?? "");
-      return (
-        LAYER_ROW_GAP +
-        (curG !== undefined && prevG !== undefined && curG !== prevG ? 24 : 0)
-      );
-    };
+    for (const layer of layers) layer.sort(tieBreak);
 
-    let totalHeight = 0;
-    for (let i = 0; i < layer.length; i++)
-      totalHeight += CARD_HEIGHT + gapAt(i);
+    minimizeLayerCrossings(layers, rankById, adjacencyOf(graph), tieBreak);
 
-    let y = -totalHeight / 2;
-    for (let i = 0; i < layer.length; i++) {
-      const id = layer[i];
+    for (let r = 0; r < layers.length; r++) {
+      const layer = layers[r];
+      if (!layer || layer.length === 0) continue;
+      const x = r * colStep - CARD_WIDTH / 2;
+      maxConnectedRightX = Math.max(maxConnectedRightX, x + CARD_WIDTH);
+
+      const gapAt = (idx: number): number => {
+        if (idx === 0) return 0;
+        const curG = groupByNodeId.get(layer[idx] ?? "");
+        const prevG = groupByNodeId.get(layer[idx - 1] ?? "");
+        return (
+          LAYER_ROW_GAP +
+          (curG !== undefined && prevG !== undefined && curG !== prevG ? 24 : 0)
+        );
+      };
+
+      let totalHeight = 0;
+      for (let i = 0; i < layer.length; i++)
+        totalHeight += CARD_HEIGHT + gapAt(i);
+
+      let y = -totalHeight / 2;
+      for (let i = 0; i < layer.length; i++) {
+        const id = layer[i];
+        if (!id) continue;
+        y += gapAt(i);
+        positions[id] = { x, y, width: CARD_WIDTH, height: CARD_HEIGHT };
+        y += CARD_HEIGHT;
+      }
+    }
+  }
+
+  // Pack zero-degree nodes into a balanced multi-column grid rather than a tall single sliver.
+  if (isolatedNodes.length > 0) {
+    const sortedIsolated = isolatedNodes
+      .map((node) => node.id)
+      .toSorted(tieBreak);
+    const cols = Math.max(2, Math.ceil(Math.sqrt(sortedIsolated.length * 1.4)));
+    const rows = Math.ceil(sortedIsolated.length / cols);
+    const colGap = 36;
+    const rowGap = LAYER_ROW_GAP;
+    const gridWidth = cols * CARD_WIDTH + (cols - 1) * colGap;
+    const gridHeight = rows * CARD_HEIGHT + (rows - 1) * rowGap;
+    const originX =
+      connectedNodes.length > 0
+        ? maxConnectedRightX + LAYER_COL_GAP
+        : -gridWidth / 2;
+    const originY = -gridHeight / 2;
+
+    for (let i = 0; i < sortedIsolated.length; i++) {
+      const id = sortedIsolated[i];
       if (!id) continue;
-      y += gapAt(i);
-      positions[id] = { x, y, width: CARD_WIDTH, height: CARD_HEIGHT };
-      y += CARD_HEIGHT;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      positions[id] = {
+        x: originX + col * (CARD_WIDTH + colGap),
+        y: originY + row * (CARD_HEIGHT + rowGap),
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
+      };
     }
   }
 

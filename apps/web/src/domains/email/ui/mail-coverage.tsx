@@ -24,7 +24,7 @@ import RTable from "~/entity/table/table";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCount, formatCurrency } from "~/lib/number-format";
 
 /** Round dollar charge totals to integer cents so IEEE-754 sums never leak extra digits. */
 const formatChargeCurrency = (value: number): string =>
@@ -135,14 +135,14 @@ function SenderCoverageDetails({
               "Not recorded"
             ),
           ],
-          ["Local Emails", sender.scanned],
-          ["Classified", sender.classified],
-          ["Content saved", sender.retained],
-          ["Related", sender.related],
-          ["Imported Emails", sender.imported],
-          ["Linked Emails", sender.linkedEmails],
-          ["Purchases", sender.linkedPurchases],
-          ["Seller unresolved", sender.sellerUnresolved],
+          ["Local Emails", formatCount(sender.scanned)],
+          ["Classified", formatCount(sender.classified)],
+          ["Content saved", formatCount(sender.retained)],
+          ["Related", formatCount(sender.related)],
+          ["Imported Emails", formatCount(sender.imported)],
+          ["Linked Emails", formatCount(sender.linkedEmails)],
+          ["Purchases", formatCount(sender.linkedPurchases)],
+          ["Seller unresolved", formatCount(sender.sellerUnresolved)],
           [
             "Search Run",
             sender.runId ? (
@@ -221,7 +221,7 @@ const queueLabel = (row: MailCoverageRow) =>
   row.queue.state === "running"
     ? "Running now"
     : row.queue.state === "queued"
-      ? `Next · #${row.queue.position ?? 1}`
+      ? `Next · #${formatCount(row.queue.position ?? 1)}`
       : row.queue.state === "paused"
         ? "Paused"
         : null;
@@ -260,7 +260,7 @@ function SearchCell({ row }: { row: MailCoverageRow }) {
       title={row.queue.reason ?? undefined}
     >
       <span className="font-mono tabular-nums">
-        {row.searchesCompleted}/{row.searchesTotal}
+        {formatCount(row.searchesCompleted)}/{formatCount(row.searchesTotal)}
       </span>
       <span aria-hidden className="text-muted-foreground">
         ·
@@ -333,19 +333,19 @@ function ControlledRunStatus({ row }: { row: MailCoverageRow }) {
       <span>
         {[
           controlled.imports.running
-            ? `${countLabel(controlled.imports.running, "import")} active`
+            ? `${countLabel(controlled.imports.running, "import", { formatted: true })} active`
             : null,
           controlled.imports.paused
-            ? `${countLabel(controlled.imports.paused, "import")} paused`
+            ? `${countLabel(controlled.imports.paused, "import", { formatted: true })} paused`
             : null,
           controlled.imports.needsReview
-            ? `${countLabel(controlled.imports.needsReview, "import")} need review`
+            ? `${countLabel(controlled.imports.needsReview, "import", { formatted: true })} need review`
             : null,
           controlled.imports.failed
-            ? `${countLabel(controlled.imports.failed, "import")} failed`
+            ? `${countLabel(controlled.imports.failed, "import", { formatted: true })} failed`
             : null,
           controlled.imports.completed
-            ? `${countLabel(controlled.imports.completed, "import")} completed`
+            ? `${countLabel(controlled.imports.completed, "import", { formatted: true })} completed`
             : null,
         ]
           .filter(Boolean)
@@ -555,7 +555,7 @@ function ControlledMailImport({
               <p>
                 {preview.data.matchedMessages === null
                   ? "Gmail did not provide a match count."
-                  : `${preview.data.approximate ? "About " : ""}${countLabel(preview.data.matchedMessages, "matching message")}`}
+                  : `${preview.data.approximate ? "About " : ""}${countLabel(preview.data.matchedMessages, "matching message", { formatted: true })}`}
               </p>
               <Description size="xs">
                 Candidate matches in Gmail; import rules still apply. Updates
@@ -700,8 +700,8 @@ function MailboxHealth({
               )}
             </span>
             <span className="font-mono text-muted-foreground tabular-nums">
-              {discovery?.searchesCompleted ?? 0}/
-              {discovery?.searchesTotal ?? 0} searches
+              {formatCount(discovery?.searchesCompleted ?? 0)}/
+              {formatCount(discovery?.searchesTotal ?? 0)} searches
             </span>
             <StatusText
               tone={discovery?.newMailCatchupPending ? "warning" : "muted"}
@@ -874,28 +874,28 @@ function CellInspector({
           [
             "Known Emails",
             <CoverageCountLink key="known" row={row} stage="known">
-              {row.scanned}
+              {formatCount(row.scanned)}
             </CoverageCountLink>,
           ],
           [
             "Classified",
             <CoverageCountLink key="classified" row={row} stage="classified">
-              {row.classified}
+              {formatCount(row.classified)}
             </CoverageCountLink>,
           ],
           [
             "Content saved",
             <CoverageCountLink key="retained" row={row} stage="retained">
-              {row.retained}
+              {formatCount(row.retained)}
             </CoverageCountLink>,
           ],
           [
             "Linked Emails",
             <CoverageCountLink key="linked" row={row} stage="linked">
-              {row.linkedEmails}
+              {formatCount(row.linkedEmails)}
             </CoverageCountLink>,
           ],
-          ["Order Emails with no order", row.unlinkedOrderEmails],
+          ["Order Emails with no order", formatCount(row.unlinkedOrderEmails)],
           [
             "Orders",
             row.linkedPurchaseIds.length ? (
@@ -911,7 +911,7 @@ function CellInspector({
           [
             "Charges without an order",
             row.unallocatedCharges.count
-              ? `${countLabel(row.unallocatedCharges.count, "charge")} · ${formatChargeCurrency(row.unallocatedCharges.amount)}`
+              ? `${countLabel(row.unallocatedCharges.count, "charge", { formatted: true })} · ${formatChargeCurrency(row.unallocatedCharges.amount)}`
               : "None",
           ],
           [
@@ -928,7 +928,8 @@ function CellInspector({
         <h3 className="text-sm font-semibold">
           Searches{" "}
           <span className="font-mono text-muted-foreground tabular-nums">
-            {row.searchesCompleted}/{row.searchesTotal}
+            {formatCount(row.searchesCompleted)}/
+            {formatCount(row.searchesTotal)}
           </span>
         </h3>
         {row.searches.length ? (
@@ -951,7 +952,7 @@ function CellInspector({
                   {mailCoverageLabel(search.state)}
                 </Badge>
                 {search.queuePosition !== null ? (
-                  <span>Queue #{search.queuePosition}</span>
+                  <span>Queue #{formatCount(search.queuePosition)}</span>
                 ) : null}
                 {search.completedAt ? (
                   <DateDisplay timestamp={search.completedAt} />
@@ -1034,8 +1035,8 @@ function SendersInspector({
       <section className="space-y-2" aria-label="Senders needing attribution">
         <h3 className="text-sm font-semibold">
           Senders needing attribution{" "}
-          <span className="font-mono text-muted-foreground">
-            {senders.length}
+          <span className="font-mono text-muted-foreground tabular-nums">
+            {formatCount(senders.length)}
           </span>
         </h3>
         {senders.length ? (
@@ -1057,7 +1058,10 @@ function SendersInspector({
                   {mailCoverageLabel(row.attribution.state)}
                 </Badge>
                 <span className="font-mono text-muted-foreground tabular-nums">
-                  {countLabel(row.sellerUnresolved, "Email")} unresolved
+                  {countLabel(row.sellerUnresolved, "Email", {
+                    formatted: true,
+                  })}{" "}
+                  unresolved
                 </span>
               </li>
             ))}
@@ -1069,10 +1073,13 @@ function SendersInspector({
       <section className="space-y-2" aria-label="Emails with no seller">
         <h3 className="text-sm font-semibold">
           Emails with no seller{" "}
-          <span className="font-mono text-muted-foreground">{total}</span>
+          <span className="font-mono text-muted-foreground tabular-nums">
+            {formatCount(total)}
+          </span>
         </h3>
         <Description size="xs">
-          Showing the latest {emails.length} of {total}.
+          Showing the latest {formatCount(emails.length)} of{" "}
+          {formatCount(total)}.
         </Description>
         <ul className="space-y-1 text-xs">
           {emails.map((row) => (
@@ -1118,7 +1125,7 @@ function MerchantsInspector({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">{row.merchant}</span>
                 <span className="font-mono tabular-nums">
-                  {countLabel(row.charges, "charge")} ·{" "}
+                  {countLabel(row.charges, "charge", { formatted: true })} ·{" "}
                   {formatChargeCurrency(row.amount)}
                 </span>
                 <Badge variant="outline">{mailCoverageLabel(row.state)}</Badge>
@@ -1195,7 +1202,8 @@ function CoverageSummary({
                 },
               )}
             </span>{" "}
-            in {countLabel(charges, "charge")} has no order.
+            in {countLabel(charges, "charge", { formatted: true })} has no
+            order.
           </>
         ) : (
           <StatusText tone="muted">Every charge has an order.</StatusText>
@@ -1206,7 +1214,7 @@ function CoverageSummary({
           <Button variant="outline" size="sm" onClick={() => onView("charges")}>
             Charges with a Vendor
             <StatusText tone="warning" className="font-mono tabular-nums">
-              {countLabel(withVendor.count, "charge")} ·{" "}
+              {countLabel(withVendor.count, "charge", { formatted: true })} ·{" "}
               {formatCurrency(withVendor.cents / 100, 2, { fixedCents: true })}
             </StatusText>
           </Button>
@@ -1242,8 +1250,8 @@ function CoverageSummary({
                 tone={ownCharges ? "warning" : "muted"}
                 className="font-mono tabular-nums"
               >
-                {countLabel(ownCharges, "charge")} ·{" "}
-                {countLabel(own.length, "merchant")}
+                {countLabel(ownCharges, "charge", { formatted: true })} ·{" "}
+                {countLabel(own.length, "merchant", { formatted: true })}
               </StatusText>
             </Button>,
             <Button
@@ -1259,7 +1267,8 @@ function CoverageSummary({
                 tone={emails || senders ? "warning" : "muted"}
                 className="font-mono tabular-nums"
               >
-                {countLabel(emails, "Email")} · {countLabel(senders, "sender")}
+                {countLabel(emails, "Email", { formatted: true })} ·{" "}
+                {countLabel(senders, "sender", { formatted: true })}
               </StatusText>
             </Button>,
           ];
@@ -1380,7 +1389,7 @@ function CoverageTable({
             }),
             cell: ({ row: { original: row } }) =>
               row.linkedPurchases ? (
-                countLabel(row.linkedPurchases, "order")
+                countLabel(row.linkedPurchases, "order", { formatted: true })
               ) : (
                 <StatusText tone="muted">—</StatusText>
               ),
@@ -1399,7 +1408,9 @@ function CoverageTable({
               row.unlinkedOrderEmails ? (
                 <CoverageCountLink row={row} stage="retained">
                   <StatusText tone="warning">
-                    {countLabel(row.unlinkedOrderEmails, "Email")}
+                    {countLabel(row.unlinkedOrderEmails, "Email", {
+                      formatted: true,
+                    })}
                   </StatusText>
                 </CoverageCountLink>
               ) : (
@@ -1420,7 +1431,7 @@ function CoverageTable({
               row.unallocatedCharges.count ? (
                 <StatusText tone="warning" className="whitespace-nowrap">
                   {formatChargeCurrency(row.unallocatedCharges.amount)} ·{" "}
-                  {row.unallocatedCharges.count}
+                  {formatCount(row.unallocatedCharges.count)}
                 </StatusText>
               ) : (
                 <StatusText tone="muted">—</StatusText>
@@ -1587,8 +1598,10 @@ function CoverageTable({
           {coverageViews.map(([key, label]) => (
             <TabsTrigger key={key} value={key}>
               {label}{" "}
-              <span className="font-mono text-muted-foreground">
-                {contextRows.filter((row) => inView(row, key)).length}
+              <span className="font-mono text-muted-foreground tabular-nums">
+                {formatCount(
+                  contextRows.filter((row) => inView(row, key)).length,
+                )}
               </span>
             </TabsTrigger>
           ))}

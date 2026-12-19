@@ -1,3 +1,5 @@
+import { formatCount } from "~/lib/number-format";
+
 import type { FlattenedMatrixRow } from "./matrix-tree";
 
 export type MatrixValueMode = "raw" | "row-pct" | "col-pct";
@@ -43,7 +45,7 @@ export function formatCompactMatrixCurrency(
     const label =
       tenthsM >= 100
         ? Math.round(abs / 1_000_000).toString()
-        : (tenthsM / 10).toFixed(1).replace(/\.0$/, "");
+        : formatCount(tenthsM / 10, 1);
     return `${sign}${prefix}${label}M`;
   }
   if (abs >= 9_950) {
@@ -51,7 +53,7 @@ export function formatCompactMatrixCurrency(
   }
   if (abs >= 999.5) {
     const tenthsK = Math.round(abs / 100);
-    return `${sign}${prefix}${(tenthsK / 10).toFixed(1).replace(/\.0$/, "")}k`;
+    return `${sign}${prefix}${formatCount(tenthsK / 10, 1)}k`;
   }
   return `${sign}${prefix}${Math.round(abs)}`;
 }

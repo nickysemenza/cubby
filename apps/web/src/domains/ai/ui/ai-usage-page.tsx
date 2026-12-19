@@ -33,6 +33,7 @@ import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatDuration } from "~/lib/format-duration";
 import {
   formatCount,
+  formatCurrency,
   formatAiCost as formatUsageCost,
 } from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
@@ -170,16 +171,25 @@ function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
   );
 }
 
+function formatUsageKpiCost(value: number | null | undefined): ReactNode {
+  if (value == null) return "unpriced";
+  return (
+    <span title={`Exact: ${formatUsageCost(value)}`}>
+      {formatCurrency(value, 2, { fixedCents: true })}
+    </span>
+  );
+}
+
 function savingsBreakdown(totals: UsageTotals): string {
   const parts = recordKeys(SAVINGS_REASON_LABELS)
     .filter((reason) => totals.savingsByReason[reason] !== 0)
     .map(
       (reason) =>
-        `${SAVINGS_REASON_LABELS[reason]} ${formatUsageCost(totals.savingsByReason[reason])}`,
+        `${SAVINGS_REASON_LABELS[reason]} ${formatCurrency(totals.savingsByReason[reason], 2, { fixedCents: true })}`,
     );
   return [
     ...parts,
-    `${totals.comparedCalls} of ${totals.calls} calls compared`,
+    `${formatCount(totals.comparedCalls)} of ${formatCount(totals.calls)} calls compared`,
   ].join(" · ");
 }
 
@@ -189,8 +199,8 @@ function unpricedDetail(unpriced: number, totals: UsageTotals): string {
   return (
     known +
     (totals.failedWithoutUsageCount > 0
-      ? `${unpriced} calls unpriced · ${totals.failedWithoutUsageCount} failed without usage`
-      : `${unpriced} calls unpriced`)
+      ? `${formatCount(unpriced)} calls unpriced · ${formatCount(totals.failedWithoutUsageCount)} failed without usage`
+      : `${formatCount(unpriced)} calls unpriced`)
   );
 }
 
@@ -627,9 +637,9 @@ const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
   AI_USAGE_DEFAULT_DAYS,
   30,
   90,
-].map((value) => ({ value: String(value), label: `${value}d` }));
+].map((value) => ({ value: String(value), label: `${formatCount(value)}d` }));
 const RECENT_LIMIT_OPTIONS: readonly PickerOption[] = [25, 50, 100, 200].map(
-  (value) => ({ value: String(value), label: String(value) }),
+  (value) => ({ value: String(value), label: formatCount(value) }),
 );
 
 const USAGE_METRICS = [
@@ -875,7 +885,7 @@ function UsageSummary({
               label: "Charged cost",
               icon: MoneyIcon,
               money: true,
-              value: formatUsageCost(
+              value: formatUsageKpiCost(
                 totals.calls > 0 && totals.chargedUnpricedCount === totals.calls
                   ? null
                   : totals.chargedCost,
@@ -887,7 +897,7 @@ function UsageSummary({
               label: "Standard cost",
               icon: ProductCategoryIcon,
               money: true,
-              value: formatUsageCost(
+              value: formatUsageKpiCost(
                 totals.calls > 0 &&
                   totals.standardUnpricedCount === totals.calls
                   ? null
@@ -903,7 +913,7 @@ function UsageSummary({
               tone: totals.savings > 0 ? "positive" : undefined,
               value:
                 totals.comparedCalls > 0
-                  ? formatUsageCost(totals.savings)
+                  ? formatUsageKpiCost(totals.savings)
                   : "—",
               context: savingsBreakdown(totals),
             },

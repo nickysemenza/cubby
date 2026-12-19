@@ -13,6 +13,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import {
   formatCount,
   formatCurrency,
+  formatDecimal,
   formatPercent,
 } from "~/lib/number-format";
 import {
@@ -74,6 +75,7 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
         type: "value",
         min: 1,
         max: 10,
+        interval: 3,
         splitLine: { lineStyle: { color: tokens.border, type: "dashed" } },
         axisLabel: {
           color: tokens.mutedForeground,
@@ -120,6 +122,10 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
           color: tokens.mutedForeground,
           fontFamily: tokens.fontMono,
           fontSize: 11,
+          formatter: (value: string) =>
+            /^\d{4}-\d{2}$/.test(value)
+              ? formatCalendarDay(`${value}-01`, "monthYearCompact")
+              : value,
         },
       },
       yAxis: {
@@ -165,8 +171,8 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
         label: b.label,
         value: b.median,
         formatValue: (v) =>
-          v !== null ? `Median ${v.toFixed(1)}/10` : "No ratings",
-        detail: `n=${formatCount(b.count)} · IQR ${b.p25?.toFixed(1) ?? "—"}–${b.p75?.toFixed(1) ?? "—"} · Retrospective`,
+          v !== null ? `Median ${formatDecimal(v, 1)}/10` : "No ratings",
+        detail: `n=${formatCount(b.count)} · IQR ${b.p25 !== null ? formatDecimal(b.p25, 1) : "—"}–${b.p75 !== null ? formatDecimal(b.p75, 1) : "—"} · Retrospective`,
         color: tokens.palette[0],
       })),
     [report.byAttendanceYear, tokens.palette],
@@ -200,6 +206,22 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
           rows={yearRows}
           rowsLabel="Rating distribution by attendance year"
           total={null}
+          legend={
+            <ChartInlineLegend
+              items={[
+                {
+                  key: "iqr",
+                  label: "IQR (p25–p75) & median",
+                  color: tokens.palette[0] ?? "var(--chart-1)",
+                },
+                {
+                  key: "whisker",
+                  label: "Whiskers (min–max)",
+                  color: "var(--muted-foreground)",
+                },
+              ]}
+            />
+          }
           footer={<HowCalculatedDisclosure info={report.howCalculated} />}
         >
           {report.byAttendanceYear.length === 0 ? (
@@ -222,6 +244,27 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
           rows={voteRows}
           rowsLabel="Pairwise comparisons by month recorded"
           formatValue={(v) => `${formatCount(v)} votes`}
+          legend={
+            <ChartInlineLegend
+              items={[
+                {
+                  key: "decisive",
+                  label: "Decisive",
+                  color: tokens.palette[0] ?? "var(--chart-1)",
+                },
+                {
+                  key: "draws",
+                  label: "Draws",
+                  color: tokens.palette[1] ?? "var(--chart-2)",
+                },
+                {
+                  key: "skips",
+                  label: "Skips",
+                  color: tokens.neutral,
+                },
+              ]}
+            />
+          }
         >
           {report.votingActivity.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
@@ -258,10 +301,14 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
                 </span>
                 <span className="font-mono text-muted-foreground tabular-nums">
                   n={formatCount(bucket.count)} · median{" "}
-                  {bucket.median?.toFixed(1) ?? "—"} · mean{" "}
-                  {bucket.mean?.toFixed(1) ?? "—"} · range{" "}
-                  {bucket.min?.toFixed(1) ?? "—"}–
-                  {bucket.max?.toFixed(1) ?? "—"}
+                  {bucket.median !== null
+                    ? formatDecimal(bucket.median, 1)
+                    : "—"}{" "}
+                  · mean{" "}
+                  {bucket.mean !== null ? formatDecimal(bucket.mean, 1) : "—"} ·
+                  range{" "}
+                  {bucket.min !== null ? formatDecimal(bucket.min, 1) : "—"}–
+                  {bucket.max !== null ? formatDecimal(bucket.max, 1) : "—"}
                 </span>
               </li>
             ))}

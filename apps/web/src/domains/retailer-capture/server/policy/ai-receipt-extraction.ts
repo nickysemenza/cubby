@@ -612,6 +612,7 @@ const wholeCents = (value: number) =>
 const exactWholeCents = (value: number) =>
   Number.isFinite(value) &&
   Math.abs(value) <= 1e12 &&
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- arithmetic whole-cent precision check
   Number(value.toFixed(2)) === value;
 
 /**

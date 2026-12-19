@@ -110,6 +110,7 @@ const numberToNumericString = (
   value: number | null | undefined,
 ): string | null | undefined => {
   if (value == null) return value;
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- PostgreSQL numeric wire representation
   return (Math.round(value * 10) / 10).toFixed(1);
 };
 

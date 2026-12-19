@@ -185,8 +185,10 @@ function resolveColorUncached(cssColor: string, scheme: ChartScheme): string {
         const b = data[2] ?? 0;
         const a = data[3] ?? 255;
         if (a === 255) return `rgb(${r}, ${g}, ${b})`;
-        if (a > 0)
+        if (a > 0) {
+          // oxlint-disable-next-line cubby/no-raw-to-fixed -- CSS rgba() alpha channel serialization
           return `rgba(${r}, ${g}, ${b}, ${Number((a / 255).toFixed(3))})`;
+        }
       }
     }
   }
@@ -316,6 +318,18 @@ export function useChartTokens(): ChartTokens {
  * meaning (`role`, `rank`, `semanticTone`) and never CSS; every web chart maps
  * it here so Explore and the domain hubs draw a series identically.
  */
+/**
+ * Canonical sleep-stage palette shared between stacked sleep-stage bars
+ * (`resolvePlotSeriesStyle`) and the sleep mix `WaffleChart`.
+ */
+export const SLEEP_STAGE_COLORS = {
+  asleepDeep: "var(--chart-6)",
+  asleepCore: "var(--chart-1)",
+  asleepREM: "var(--chart-7)",
+  awake: "var(--chart-3)",
+  asleepUnspecified: "color-mix(in oklab, var(--chart-6) 50%, var(--card))",
+} as const satisfies Record<string, string>;
+
 export function resolvePlotSeriesStyle(
   series: Pick<PlotSeriesOut, "role" | "rank" | "semanticTone">,
   tokens: ChartTokens,
@@ -340,20 +354,30 @@ export function resolvePlotSeriesStyle(
     case "neutral":
       return { color: tokens.neutral, pattern: null };
     case "sleep_deep":
-      return { color: tokens.resolveColor("var(--chart-6)"), pattern: null };
+      return {
+        color: tokens.resolveColor(SLEEP_STAGE_COLORS.asleepDeep),
+        pattern: null,
+      };
     case "sleep_rem":
-      return { color: tokens.resolveColor("var(--chart-7)"), pattern: null };
+      return {
+        color: tokens.resolveColor(SLEEP_STAGE_COLORS.asleepREM),
+        pattern: null,
+      };
     case "sleep_core":
-      return { color: tokens.resolveColor("var(--chart-1)"), pattern: null };
+      return {
+        color: tokens.resolveColor(SLEEP_STAGE_COLORS.asleepCore),
+        pattern: null,
+      };
     case "sleep_unspecified":
       return {
-        color: tokens.resolveColor(
-          "color-mix(in oklab, var(--chart-6) 50%, var(--card))",
-        ),
+        color: tokens.resolveColor(SLEEP_STAGE_COLORS.asleepUnspecified),
         pattern: null,
       };
     case "sleep_awake":
-      return { color: tokens.resolveColor("var(--chart-3)"), pattern: null };
+      return {
+        color: tokens.resolveColor(SLEEP_STAGE_COLORS.awake),
+        pattern: null,
+      };
     case null:
     case undefined:
       break;

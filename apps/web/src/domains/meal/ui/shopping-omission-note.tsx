@@ -6,6 +6,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -45,65 +46,73 @@ export function ShoppingOmissionNote({
   return (
     <Stack gap="sm">
       {unique.length > 0 && (
-        <Panel
-          tone="warning"
-          className="text-2xs"
-          render={<Stack gap="tight" />}
-        >
-          <Row gap="xs" align="center" className="text-warning-ink">
-            <WarningIcon className="size-3" />
-            <span className="font-medium">
-              {countLabel(unique.length, "sub-recipe")} couldn't be broken down
-              — {unique.length === 1 ? "its" : "their"} ingredients aren't
-              counted below.
-            </span>
-          </Row>
-          {unique.map((u) => (
-            <Row
-              key={u.recipeId}
-              gap="xs"
-              wrap
-              className="text-muted-foreground"
-            >
-              <EntityRefLink
-                entity="recipe"
-                id={u.recipeId}
-                name={u.name}
-                bare
-              />
-              <span>
-                {blockReasonText(u.reason)} · used by {u.parentRecipeName}
+        <Panel tone="warning" className="text-2xs">
+          <Disclosure
+            className="text-2xs"
+            summary={
+              <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-warning-ink">
+                <WarningIcon className="size-3 shrink-0" />
+                {countLabel(unique.length, "sub-recipe")} couldn't be broken
+                down — {unique.length === 1 ? "its" : "their"} ingredients
+                aren't counted below.
               </span>
-            </Row>
-          ))}
+            }
+          >
+            <Stack gap="tight" className="pt-1">
+              {unique.map((u) => (
+                <Row
+                  key={u.recipeId}
+                  gap="xs"
+                  wrap
+                  className="text-muted-foreground"
+                >
+                  <EntityRefLink
+                    entity="recipe"
+                    id={u.recipeId}
+                    name={u.name}
+                    bare
+                  />
+                  <span>
+                    {blockReasonText(u.reason)} · used by {u.parentRecipeName}
+                  </span>
+                </Row>
+              ))}
+            </Stack>
+          </Disclosure>
         </Panel>
       )}
 
       {omittedMeals.length > 0 && (
-        <Stack
-          gap="tight"
-          className="border border-[var(--border)] bg-well/30 px-2 py-2 text-2xs"
-        >
-          <Row gap="xs" align="center" className="text-muted-foreground">
-            <InfoIcon className="size-3" />
-            <span className="font-medium">
-              {countLabel(omittedMeals.length, "meal")} in this range{" "}
-              {omittedMeals.length === 1 ? "isn't" : "aren't"} cooked, so
-              nothing was added for {omittedMeals.length === 1 ? "it" : "them"}.
-            </span>
-          </Row>
-          {omittedMeals.map((m) => (
-            <Row key={m.id} gap="xs" wrap className="text-muted-foreground">
-              <EntityRefLink
-                entity="meal"
-                id={m.id}
-                name={m.name || formatCalendarDay(m.date, "weekdayMonthDay")}
-                bare
-              />
-              <span>{m.omission.label}</span>
-            </Row>
-          ))}
-        </Stack>
+        <div className="border border-[var(--border)] bg-well/30 px-2 py-1.5 text-2xs">
+          <Disclosure
+            className="text-2xs"
+            summary={
+              <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+                <InfoIcon className="size-3 shrink-0" />
+                {countLabel(omittedMeals.length, "meal")} in this range{" "}
+                {omittedMeals.length === 1 ? "isn't" : "aren't"} cooked, so
+                nothing was added for{" "}
+                {omittedMeals.length === 1 ? "it" : "them"}.
+              </span>
+            }
+          >
+            <Stack gap="tight" className="pt-1">
+              {omittedMeals.map((m) => (
+                <Row key={m.id} gap="xs" wrap className="text-muted-foreground">
+                  <EntityRefLink
+                    entity="meal"
+                    id={m.id}
+                    name={
+                      m.name || formatCalendarDay(m.date, "weekdayMonthDay")
+                    }
+                    bare
+                  />
+                  <span>{m.omission.label}</span>
+                </Row>
+              ))}
+            </Stack>
+          </Disclosure>
+        </div>
       )}
     </Stack>
   );

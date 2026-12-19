@@ -14,6 +14,8 @@ import type {
   PlotRankingsOutput,
 } from "@cubby/schemas/plot";
 
+import { formatDecimal } from "~/lib/number-format";
+
 import {
   EXPLORE_DATE_BASIS_LABELS,
   EXPLORE_GROUP_BY_LABELS,
@@ -602,7 +604,10 @@ const OUTING_HIGHLIGHT_COLLECTORS: Partial<
         entity: "outing",
         id: row.outing.id,
         label: row.outing.name,
-        detail: row.rating !== null ? `${row.rating.toFixed(1)}/10` : undefined,
+        detail:
+          row.rating !== null
+            ? `${formatDecimal(row.rating, 1)}/10`
+            : undefined,
         date: row.outing.startDate,
       });
     }

@@ -23,6 +23,10 @@ import { health } from "~/integrations/tanstack-query/generated/domains/health.g
 import { plainDateDayOfWeek } from "~/lib/coaching-algorithm";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 import type { Icon } from "~/ui/icon";
 import { CalendarIcon } from "~/ui/icons/calendar.gen";
@@ -42,14 +46,6 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
@@ -99,7 +95,7 @@ const COACHING_MIN_RANGE_DAYS = 7;
 const COACHING_MAX_RANGE_DAYS = 3650;
 
 /** A right-aligned macro column header led by its muted glyph. */
-function MacroHead({
+function MacroLabel({
   icon: MacroIcon,
   children,
 }: {
@@ -107,15 +103,13 @@ function MacroHead({
   children: string;
 }) {
   return (
-    <TableHead className="text-right">
-      <span className="inline-flex items-center gap-1">
-        <MacroIcon
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
-        {children}
-      </span>
-    </TableHead>
+    <span className="inline-flex items-center gap-1">
+      <MacroIcon
+        className="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+      {children}
+    </span>
   );
 }
 
@@ -256,28 +250,24 @@ function ProgramSummarySection({
           />
 
           {program.activeMacroTargets ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Day</TableHead>
-                  <MacroHead icon={CaloriesIcon}>Calories</MacroHead>
-                  <MacroHead icon={ProteinIcon}>Protein</MacroHead>
-                  <MacroHead icon={CarbsIcon}>Carbs</MacroHead>
-                  <MacroHead icon={FatIcon}>Fat</MacroHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {DAY_OF_WEEK_ORDER.map((day) => {
-                  const target = program.activeMacroTargets!.byDay[day];
-                  const isToday = day === todayDay;
-                  return (
-                    <TableRow
-                      key={day}
-                      data-state={isToday ? "selected" : undefined}
-                    >
-                      <TableCell className="font-medium">
+            <StaticTable<DayOfWeek>
+              rows={DAY_OF_WEEK_ORDER}
+              rowKey={(day) => day}
+              rowClassName={(day) =>
+                day === todayDay ? "bg-fill-1/60" : undefined
+              }
+              footerClassName="border-t border-hairline-strong font-medium"
+              columns={
+                [
+                  {
+                    id: "day",
+                    header: "Day",
+                    rowHeader: true,
+                    cellClassName: "font-medium",
+                    cell: (day) => (
+                      <>
                         {DAY_OF_WEEK_LABELS[day]}
-                        {isToday && (
+                        {day === todayDay && (
                           <Badge
                             variant="secondary"
                             size="xs"
@@ -286,41 +276,64 @@ function ProgramSummarySection({
                             Today
                           </Badge>
                         )}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {formatKcal(target.kcal, { withUnit: false })}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {formatGrams(target.proteinG)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {formatGrams(target.carbsG)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {formatGrams(target.fatG)}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-                <TableRow className="border-t border-hairline-strong font-medium">
-                  <TableCell>7-day average</TableCell>
-                  <TableCell className="text-right font-mono">
-                    {formatKcal(program.activeMacroTargets.average.kcal, {
-                      withUnit: false,
-                    })}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {formatGrams(program.activeMacroTargets.average.proteinG)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {formatGrams(program.activeMacroTargets.average.carbsG)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {formatGrams(program.activeMacroTargets.average.fatG)}
-                  </TableCell>
-                </TableRow>
-              </TableBody>
-            </Table>
+                      </>
+                    ),
+                    footer: "7-day average",
+                  },
+                  {
+                    id: "calories",
+                    header: (
+                      <MacroLabel icon={CaloriesIcon}>Calories</MacroLabel>
+                    ),
+                    numeric: true,
+                    cell: (day) =>
+                      formatKcal(program.activeMacroTargets!.byDay[day].kcal, {
+                        withUnit: false,
+                      }),
+                    footer: formatKcal(
+                      program.activeMacroTargets.average.kcal,
+                      {
+                        withUnit: false,
+                      },
+                    ),
+                  },
+                  {
+                    id: "protein",
+                    header: <MacroLabel icon={ProteinIcon}>Protein</MacroLabel>,
+                    numeric: true,
+                    cell: (day) =>
+                      formatGrams(
+                        program.activeMacroTargets!.byDay[day].proteinG,
+                      ),
+                    footer: formatGrams(
+                      program.activeMacroTargets.average.proteinG,
+                    ),
+                  },
+                  {
+                    id: "carbs",
+                    header: <MacroLabel icon={CarbsIcon}>Carbs</MacroLabel>,
+                    numeric: true,
+                    cell: (day) =>
+                      formatGrams(
+                        program.activeMacroTargets!.byDay[day].carbsG,
+                      ),
+                    footer: formatGrams(
+                      program.activeMacroTargets.average.carbsG,
+                    ),
+                  },
+                  {
+                    id: "fat",
+                    header: <MacroLabel icon={FatIcon}>Fat</MacroLabel>,
+                    numeric: true,
+                    cell: (day) =>
+                      formatGrams(program.activeMacroTargets!.byDay[day].fatG),
+                    footer: formatGrams(
+                      program.activeMacroTargets.average.fatG,
+                    ),
+                  },
+                ] satisfies StaticTableColumn<DayOfWeek>[]
+              }
+            />
           ) : (
             <Description size="xs">
               Daily targets will populate once an initial expenditure, manual

@@ -52,7 +52,7 @@ it("hydrates calendar days and keeps the date drill when tooltip code loads", as
   fireEvent.click(day);
   expect(selected).toEqual(["2026-02-03"]);
   fireEvent.click(view.getByRole("button", { name: "Rows" }));
-  fireEvent.click(await view.findByText("2026-02-03"));
+  fireEvent.click(await view.findByText("Feb 3, 2026"));
   expect(selected).toEqual(["2026-02-03", "2026-02-03"]);
   expect(errors).toEqual([]);
 });
@@ -92,19 +92,21 @@ it("distinguishes missing days from observed zero in blocks, legend, and rows", 
 
   expect(observedZero?.getAttribute("data-state")).toBe("observed");
   expect(observedZero?.getAttribute("fill")).toBe("var(--secondary)");
-  expect(observedZero?.getAttribute("aria-label")).toBe("2026-02-01 · 0");
+  expect(observedZero?.getAttribute("aria-label")).toBe("Feb 1, 2026 · 0");
 
   expect(observedPos?.getAttribute("data-state")).toBe("observed");
-  expect(observedPos?.getAttribute("aria-label")).toBe("2026-02-02 · 5");
+  expect(observedPos?.getAttribute("aria-label")).toBe("Feb 2, 2026 · 5");
 
   expect(missingDay?.getAttribute("data-state")).toBe("missing");
   expect(missingDay?.getAttribute("fill")).toBe("transparent");
   expect(missingDay?.getAttribute("stroke")).toBe("var(--border)");
-  expect(missingDay?.getAttribute("aria-label")).toBe("2026-02-03 · No import");
+  expect(missingDay?.getAttribute("aria-label")).toBe(
+    "Feb 3, 2026 · No import",
+  );
 
   expect(partialDay?.getAttribute("data-state")).toBe("partial");
   expect(partialDay?.getAttribute("aria-label")).toBe(
-    "2026-02-04 · 0 · partial",
+    "Feb 4, 2026 · 0 · partial",
   );
 
   expect(
@@ -114,7 +116,7 @@ it("distinguishes missing days from observed zero in blocks, legend, and rows", 
   ).toContain("No import");
 
   fireEvent.click(view.getByRole("button", { name: "Rows" }));
-  expect(await view.findByText("2026-02-03")).toBeTruthy();
+  expect(await view.findByText("Feb 3, 2026")).toBeTruthy();
   expect(view.getByText("—")).toBeTruthy();
 });
 

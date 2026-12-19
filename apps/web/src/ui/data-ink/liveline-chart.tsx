@@ -19,6 +19,7 @@ import {
 
 import { useChartTokens } from "~/lib/chart-theme";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { formatDecimal } from "~/lib/number-format";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
 import { ChartRange } from "./chart-range";
@@ -126,7 +127,7 @@ export function retainLivelinePoints(
 }
 
 function defaultFormatValue(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  return Number.isInteger(value) ? String(value) : formatDecimal(value, 2);
 }
 
 function defaultFormatTime(time: number): string {
@@ -215,6 +216,7 @@ function StaticLivelineFallback({
       : padY + innerH - ((v - minVal) / valSpan) * innerH;
 
   const pointsAttr = data
+    // oxlint-disable-next-line cubby/no-raw-to-fixed -- SVG polyline geometry coordinates
     .map((pt) => `${toX(pt.time).toFixed(1)},${toY(pt.value).toFixed(1)}`)
     .join(" ");
   const last = data[data.length - 1]!;

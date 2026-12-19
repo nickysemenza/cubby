@@ -108,8 +108,9 @@ describe("garden schedule", () => {
       ["Example planter", 0],
       ["Example basil", 1],
       ["Guide: Basil", 1],
-      [expect.stringContaining("Sloat Garden Center"), 2],
+      ["Sloat Garden Ctr", 2],
     ]);
+    expect(rows[3]?.meta).toContain("Sloat Garden Center");
     expect(rows[1]?.segments[0]?.variant).toBe("milestone");
     expect(rows[3]?.segments[0]?.variant).toBe("reference");
   });

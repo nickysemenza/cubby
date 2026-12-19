@@ -61,7 +61,7 @@ export function TemplateDriftAlerts({
     >
       <p className="flex items-center gap-1.5 font-semibold text-warning-ink">
         <WarningIcon aria-hidden weight="bold" className="size-3.5" />
-        Template drift · {alerts.length}{" "}
+        Template drift · {formatCount(alerts.length)}{" "}
         {alerts.length === 1 ? "Vendor" : "Vendors"}
       </p>
       <ul className="mt-1 space-y-0.5">
@@ -213,17 +213,38 @@ const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
         header: "Linked of related",
         size: 190,
         sortDescFirst: true,
-        cell: ({ row }) => (
-          <ProgressMeter
-            variant="row"
-            value={countedProgress({
-              done: row.original.linked,
-              failed: row.original.failed,
-              total: row.original.related,
-              unit: "emails",
-            })}
-          />
-        ),
+        cell: ({ row }) => {
+          const { linked, failed, related } = row.original;
+          const exceeds = linked > related;
+          return (
+            <ProgressMeter
+              variant="row"
+              value={countedProgress({
+                done: exceeds ? related : linked,
+                failed,
+                total: related,
+                unit: "emails",
+              })}
+              label={
+                exceeds ? (
+                  <>
+                    <b className="font-medium text-foreground">
+                      {formatCount(linked)}
+                    </b>{" "}
+                    linked across {formatCount(related)} related
+                  </>
+                ) : (
+                  <>
+                    <b className="font-medium text-foreground">
+                      {formatCount(linked)}
+                    </b>{" "}
+                    of {formatCount(related)} emails
+                  </>
+                )
+              }
+            />
+          );
+        },
       },
     ),
   );
@@ -327,7 +348,7 @@ function lastHourThroughput(queue: MailImportQueue) {
     `${formatCount(queue.lastHourCompletedRuns)} ${queue.lastHourCompletedRuns === 1 ? "run" : "runs"}`,
     ...(queue.lastHourAvgEmailsPerRun === null
       ? []
-      : [`${queue.lastHourAvgEmailsPerRun}/run`]),
+      : [`${formatCount(queue.lastHourAvgEmailsPerRun, 1)}/run`]),
     ...(queue.lastHourMedianDurationSec === null
       ? []
       : [`${formatDuration(queue.lastHourMedianDurationSec * 1000)} median`]),
@@ -397,6 +418,7 @@ function ImportQueue({ queue }: { queue: MailImportQueue }) {
 /** Global Email stage counts and import queue (without the 3,995-row vendor table). */
 export function EmailFunnelSummary({ data }: { data: Data }) {
   const funnel = data.globalEmailFunnel;
+  const linkedExceedsRelated = funnel.linked > funnel.related;
   return (
     <Section
       headingAs="h2"
@@ -406,12 +428,29 @@ export function EmailFunnelSummary({ data }: { data: Data }) {
       <Stack gap="md">
         <ProgressMeter
           value={countedProgress({
-            done: funnel.linked,
+            done: linkedExceedsRelated ? funnel.related : funnel.linked,
             failed: funnel.failed,
             active: funnel.pending,
             total: funnel.related,
             unit: "order-related emails linked",
           })}
+          label={
+            linkedExceedsRelated ? (
+              <>
+                <b className="font-medium text-foreground">
+                  {formatCount(funnel.linked)}
+                </b>{" "}
+                linked across {formatCount(funnel.related)} order-related emails
+              </>
+            ) : (
+              <>
+                <b className="font-medium text-foreground">
+                  {formatCount(funnel.linked)}
+                </b>{" "}
+                of {formatCount(funnel.related)} order-related emails linked
+              </>
+            )
+          }
         />
         <Facts
           layout="inline"

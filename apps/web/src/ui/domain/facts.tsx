@@ -192,7 +192,13 @@ export function Facts({ facts, layout, columnOf, className }: FactsProps) {
             className="flex min-w-0 items-baseline gap-1.5"
             style={factColumnStyle(columnOf?.(id))}
           >
-            <dt className="whitespace-nowrap text-muted-foreground">
+            <dt
+              className={
+                fact.labelHidden
+                  ? "sr-only"
+                  : "whitespace-nowrap text-muted-foreground"
+              }
+            >
               <FactLabelIcon icon={fact.icon} />
               {fact.label}
             </dt>

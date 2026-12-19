@@ -1,5 +1,6 @@
 import { runStatus } from "@cubby/schemas/run-fields";
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { defineListOverride } from "~/entity/list-columns/types";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
@@ -47,6 +48,17 @@ function RunsTelemetry() {
   const cached = pulseMeta?.fromCache;
   const latestHour = cached ? "Hour ending at snapshot" : "Last hour";
   const hourReference = cached ? "before snapshot" : "ago";
+  const periods = useMemo(
+    () =>
+      hourly
+        ? hourly.map((_, i) =>
+            i === 23
+              ? latestHour
+              : `${24 - i}–${23 - i} hours ${hourReference}`,
+          )
+        : [],
+    [hourly, latestHour, hourReference],
+  );
   const volume24h = hourly?.reduce((sum, n) => sum + n, 0);
   const failures =
     data?.series.filter(
@@ -100,11 +112,7 @@ function RunsTelemetry() {
                 spark: hourly ? (
                   <EChartSparkBars
                     values={hourly}
-                    periods={hourly.map((_, i) =>
-                      i === 23
-                        ? latestHour
-                        : `${24 - i}–${23 - i} hours ${hourReference}`,
-                    )}
+                    periods={periods}
                     label="Hourly volume for your runs and unassigned runs"
                     formatValue={formatCount}
                   />

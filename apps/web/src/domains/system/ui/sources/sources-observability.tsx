@@ -6,8 +6,8 @@ import { CalendarFeedInspectorCard } from "~/domains/system/ui/developer-diagnos
 import RTable from "~/entity/table/table";
 import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { formatCompactCurrency, formatCount } from "~/lib/number-format";
+import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -111,24 +111,24 @@ const sourceColumns = createCubbyColumnCollection<SourceSummaryRow>((add) => {
     sourceHelper.display({
       id: "trend",
       header: "Last 7 days UTC",
-      size: 155,
+      size: 175,
+      meta: attachCubbyColumnMeta<SourceSummaryRow>({ numeric: true }),
       cell: ({ row }) => {
         const trend = row.original.trend;
-        return trend?.days.length ? (
-          <div className="grid gap-0.5 py-0.5">
-            <span className="text-2xs text-muted-foreground">
-              {trend.label}
-            </span>
-            <EChartSparkBars
+        if (!trend?.days.length)
+          return <span className="text-muted-foreground">—</span>;
+        const total = trend.days.reduce((sum, { value }) => sum + value, 0);
+        return (
+          <span className="block w-full min-w-0" title={trend.label}>
+            <InlineSparkCell
               values={trend.days.map(({ value }) => value)}
               periods={trend.days.map(({ day }) => day)}
               partialLast
               label={`${row.original.name} · ${trend.label}`}
               formatValue={formatCount}
+              value={formatCount(total)}
             />
-          </div>
-        ) : (
-          <span className="text-muted-foreground">—</span>
+          </span>
         );
       },
     }),

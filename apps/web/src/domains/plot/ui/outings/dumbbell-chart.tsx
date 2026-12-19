@@ -2,6 +2,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useMemo, type ReactNode } from "react";
 
 import { useChartTokens } from "~/lib/chart-theme";
+import { formatDecimal } from "~/lib/number-format";
 import {
   ChartCard,
   ChartInlineLegend,
@@ -186,13 +187,13 @@ export function DumbbellChart({
           formatValue: () => {
             const aText =
               item.valueA !== null
-                ? `${item.valueA.toFixed(1)}${unitSuffix}`
+                ? `${formatDecimal(item.valueA, 1)}${unitSuffix}`
                 : "—";
             const bText =
               item.valueB !== null
-                ? `${item.valueB.toFixed(1)}${unitSuffix}`
+                ? `${formatDecimal(item.valueB, 1)}${unitSuffix}`
                 : "—";
-            const gapText = gap !== null ? ` (Δ ${gap.toFixed(1)})` : "";
+            const gapText = gap !== null ? ` (Δ ${formatDecimal(gap, 1)})` : "";
             return `${aText} / ${bText}${gapText}`;
           },
           detail: item.detail ?? item.sublabel,

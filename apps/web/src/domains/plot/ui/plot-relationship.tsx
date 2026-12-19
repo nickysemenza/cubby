@@ -22,6 +22,10 @@ import {
   type EChartClickEvent,
   type EChartsCoreOption,
 } from "~/ui/data-ink/echarts";
+import {
+  StaticTable,
+  type StaticTableColumn,
+} from "~/ui/data-ink/table/static-table";
 import { Picker } from "~/ui/forms/picker";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -33,14 +37,6 @@ import {
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/ui/primitives/table";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -976,34 +972,27 @@ function RelationshipPairList({
   if (pairs.length === 0) return null;
   return (
     <section aria-label="Paired observations list">
-      <div className="max-h-48 overflow-auto rounded-well border border-hairline">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>
-                Paired observations ({formatCount(pairs.length)})
-              </TableHead>
-              <TableHead className="text-right">
-                {seriesDisplayLabel(xSeries)} ({plotUnitLabel(xSeries.unit)})
-              </TableHead>
-              <TableHead className="text-right">
-                {seriesDisplayLabel(ySeries)} ({plotUnitLabel(ySeries.unit)})
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {pairs.map((pair, pairIndex) => {
-              const isSelected = selectedPairIndex === pairIndex;
-              const periodLabel =
-                pair.xBucket.key === pair.yBucket.key
-                  ? pair.xBucket.label
-                  : `${pair.xBucket.label} → ${pair.yBucket.label}`;
-              return (
-                <TableRow
-                  key={`${pair.xBucket.key}:${pair.yBucket.key}`}
-                  className={isSelected ? "bg-well/70" : undefined}
-                >
-                  <TableCell className="text-xs">
+      <div className="rounded-well border border-hairline">
+        <StaticTable
+          maxHeightClassName="max-h-48"
+          rows={pairs}
+          rowKey={(pair) => `${pair.xBucket.key}:${pair.yBucket.key}`}
+          rowClassName={(_, pairIndex) =>
+            selectedPairIndex === pairIndex ? "bg-well/70" : undefined
+          }
+          columns={
+            [
+              {
+                id: "period",
+                header: `Paired observations (${formatCount(pairs.length)})`,
+                cellClassName: "text-xs",
+                cell: (pair, pairIndex) => {
+                  const isSelected = selectedPairIndex === pairIndex;
+                  const periodLabel =
+                    pair.xBucket.key === pair.yBucket.key
+                      ? pair.xBucket.label
+                      : `${pair.xBucket.label} → ${pair.yBucket.label}`;
+                  return (
                     <button
                       type="button"
                       aria-pressed={isSelected}
@@ -1037,18 +1026,30 @@ function RelationshipPairList({
                         </Badge>
                       ) : null}
                     </button>
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatRelationshipValue(pair.x, xSeries.unit, transform)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatRelationshipValue(pair.y, ySeries.unit, transform)}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+                  );
+                },
+              },
+              {
+                id: "x",
+                header: seriesDisplayLabel(xSeries),
+                unit: plotUnitLabel(xSeries.unit),
+                numeric: true,
+                cellClassName: "text-xs",
+                cell: (pair) =>
+                  formatRelationshipValue(pair.x, xSeries.unit, transform),
+              },
+              {
+                id: "y",
+                header: seriesDisplayLabel(ySeries),
+                unit: plotUnitLabel(ySeries.unit),
+                numeric: true,
+                cellClassName: "text-xs",
+                cell: (pair) =>
+                  formatRelationshipValue(pair.y, ySeries.unit, transform),
+              },
+            ] satisfies StaticTableColumn<RelationshipPair>[]
+          }
+        />
       </div>
     </section>
   );
@@ -1070,50 +1071,70 @@ function RelationshipMarginalsTable({
   transform: RelationshipTransform;
 }) {
   if (!analysis.xSummary || !analysis.ySummary) return null;
+  const marginalRows = [
+    { series: xSeries, summary: analysis.xSummary, color: xColor },
+    { series: ySeries, summary: analysis.ySummary, color: yColor },
+  ];
   return (
     <div className="overflow-auto rounded-well border border-hairline">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Included-pair marginals</TableHead>
-            <TableHead className="text-right">n</TableHead>
-            <TableHead className="text-right">Min</TableHead>
-            <TableHead className="text-right">Median</TableHead>
-            <TableHead className="text-right">Mean</TableHead>
-            <TableHead className="text-right">Max</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {[
-            { series: xSeries, summary: analysis.xSummary, color: xColor },
-            { series: ySeries, summary: analysis.ySummary, color: yColor },
-          ].map(({ series: s, summary, color }) => (
-            <TableRow key={s.id}>
-              <TableCell className="text-xs">
+      <StaticTable
+        rows={marginalRows}
+        rowKey={({ series: s }) => s.id}
+        columns={
+          [
+            {
+              id: "series",
+              header: "Included-pair marginals",
+              cellClassName: "text-xs",
+              cell: ({ series: s, color }) => (
                 <span className="inline-flex items-center gap-1.5">
                   <ChartSwatch color={color} />
                   <span>{seriesDisplayLabel(s)}</span>
                 </span>
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">
-                {formatCount(summary.n)}
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">
-                {formatRelationshipValue(summary.min, s.unit, transform)}
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">
-                {formatRelationshipValue(summary.median, s.unit, transform)}
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">
-                {formatRelationshipValue(summary.mean, s.unit, transform)}
-              </TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">
-                {formatRelationshipValue(summary.max, s.unit, transform)}
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+              ),
+            },
+            {
+              id: "n",
+              header: "n",
+              numeric: true,
+              cellClassName: "text-xs",
+              cell: ({ summary }) => formatCount(summary.n),
+            },
+            {
+              id: "min",
+              header: "Min",
+              numeric: true,
+              cellClassName: "text-xs",
+              cell: ({ series: s, summary }) =>
+                formatRelationshipValue(summary.min, s.unit, transform),
+            },
+            {
+              id: "median",
+              header: "Median",
+              numeric: true,
+              cellClassName: "text-xs",
+              cell: ({ series: s, summary }) =>
+                formatRelationshipValue(summary.median, s.unit, transform),
+            },
+            {
+              id: "mean",
+              header: "Mean",
+              numeric: true,
+              cellClassName: "text-xs",
+              cell: ({ series: s, summary }) =>
+                formatRelationshipValue(summary.mean, s.unit, transform),
+            },
+            {
+              id: "max",
+              header: "Max",
+              numeric: true,
+              cellClassName: "text-xs",
+              cell: ({ series: s, summary }) =>
+                formatRelationshipValue(summary.max, s.unit, transform),
+            },
+          ] satisfies StaticTableColumn<(typeof marginalRows)[number]>[]
+        }
+      />
     </div>
   );
 }
@@ -1549,6 +1570,7 @@ export function PlotRelationshipView({
               className="relative h-[260px] min-w-0 sm:h-(--plot-height)"
               style={{ ["--plot-height" as string]: `${height}px` }}
             >
+              {/* oxlint-disable-next-line cubby/require-chart-card -- relationship scatter lives inside the workbench panel with its paired observations table */}
               <EChart
                 option={scatterOption}
                 ariaLabel={`${seriesDisplayLabel(xSeries)} versus ${seriesDisplayLabel(ySeries)} scatter`}
@@ -1569,6 +1591,7 @@ export function PlotRelationshipView({
                   </span>
                 </Row>
                 <div className="h-[116px]">
+                  {/* oxlint-disable-next-line cubby/require-chart-card -- synchronized paired-lane sub-panel inside relationship workbench */}
                   <EChart
                     option={pairedLaneOptions.x}
                     ariaLabel={`${seriesDisplayLabel(xSeries)} paired lane`}
@@ -1588,6 +1611,7 @@ export function PlotRelationshipView({
                   </span>
                 </Row>
                 <div className="h-[132px]">
+                  {/* oxlint-disable-next-line cubby/require-chart-card -- synchronized paired-lane sub-panel inside relationship workbench */}
                   <EChart
                     option={pairedLaneOptions.y}
                     ariaLabel={`${seriesDisplayLabel(ySeries)} paired lane`}

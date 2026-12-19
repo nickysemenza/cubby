@@ -9,7 +9,7 @@ import {
   entityDisplayImageKey,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatDecimal } from "~/lib/number-format";
 import { costPerNutrient, proteinPer100Kcal } from "~/lib/nutrition-intel";
 import { safeConvertAmount } from "~/lib/recipe-costing";
 import { usdaNutrientBasis } from "~/lib/unit-mapping-utils";
@@ -153,7 +153,7 @@ export function NutrientDensityStats({
       {proteinDensity != null && (
         <Description>
           <ProteinIcon className={INLINE_GLYPH} aria-hidden />
-          {proteinDensity.toFixed(1)} g protein / 100 kcal
+          {formatDecimal(proteinDensity, 1)} g protein / 100 kcal
         </Description>
       )}
       {costPerGramProtein != null ? (

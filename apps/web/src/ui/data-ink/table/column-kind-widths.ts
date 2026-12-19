@@ -26,7 +26,7 @@ const COLUMN_KIND_WIDTHS = {
   progress: [200, 160],
   state: [200, 188],
   activity: [56, 48],
-  date: [88, 64],
+  date: [112, 96],
   money: [104, 104],
 } as const satisfies Record<ColumnKind, readonly [number, number]>;
 

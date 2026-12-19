@@ -24,6 +24,7 @@ import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { RecordBucketLabel } from "~/entity/components/record-mark";
 import { cashFlow } from "~/integrations/tanstack-query/generated/domains/cashFlow.gen";
+import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import { DatePickerInput } from "~/ui/data-ink/date-picker-input";
 import {
@@ -74,7 +75,8 @@ function Choice<T extends string>({
 }
 
 const money = (value: number) => formatCurrency(value);
-const numeric = "text-right tabular-nums";
+const tableMoney = (value: number) =>
+  formatCurrency(value, 2, { fixedCents: true }).replace("$", "");
 
 /** The view's frame: the Insights page's gutter, wide enough for the chart. */
 const FRAME = "mx-auto w-full max-w-6xl px-4 py-4 md:px-6";
@@ -148,7 +150,7 @@ function ScenarioEditor({
               id: "column-1",
               header: "Starts",
               cellClassName: "tabular-nums",
-              cell: (scenario) => scenario.date,
+              cell: (scenario) => formatCalendarDay(scenario.date, "dateShort"),
             },
             {
               id: "column-2",
@@ -157,23 +159,22 @@ function ScenarioEditor({
                 scenario.recurrence === "once"
                   ? "Once"
                   : scenario.until
-                    ? `Monthly until ${scenario.until}`
+                    ? `Monthly until ${formatCalendarDay(scenario.until, "dateShort")}`
                     : "Monthly",
             },
             {
               id: "column-3",
               header: "Amount",
-              headClassName: numeric,
+              unit: "$",
+              numeric: true,
               cellProps: (scenario) => ({
                 className:
-                  scenario.direction === "inflow"
-                    ? `${numeric} text-positive`
-                    : numeric,
+                  scenario.direction === "inflow" ? "text-positive" : undefined,
               }),
               cell: (scenario) => (
                 <>
                   {scenario.direction === "inflow" ? "+" : "−"}
-                  {formatCurrency(scenario.amount)}
+                  {tableMoney(scenario.amount)}
                 </>
               ),
             },
@@ -802,58 +803,61 @@ function ScenarioComparison({
           {
             id: "current",
             header: "Current plan",
-            headClassName: numeric,
-            cellClassName: numeric,
-            cell: (row) => money(row.currentPlanOutflow),
+            unit: "$",
+            numeric: true,
+            cell: (row) => tableMoney(row.currentPlanOutflow),
           },
           {
             id: "scenario",
             header: "With scenarios",
-            headClassName: numeric,
-            cellClassName: numeric,
-            cell: (row) => money(row.outflow),
+            unit: "$",
+            numeric: true,
+            cell: (row) => tableMoney(row.outflow),
           },
           {
             id: "change",
             header: "Outflow change",
-            headClassName: numeric,
+            unit: "$",
+            numeric: true,
             cellProps: (row) => {
               const delta = row.outflow - row.currentPlanOutflow;
               return {
                 className:
                   delta > 0
-                    ? `${numeric} font-mono text-destructive`
+                    ? "text-destructive"
                     : delta < 0
-                      ? `${numeric} font-mono text-positive`
-                      : `${numeric} font-mono text-muted-foreground`,
+                      ? "text-positive"
+                      : "text-muted-foreground",
               };
             },
             cell: (row) => {
               const delta = row.outflow - row.currentPlanOutflow;
-              if (Math.round(delta * 100) === 0) return money(0);
-              return `${delta > 0 ? "+" : "−"}${money(Math.abs(delta))}`;
+              if (Math.round(delta * 100) === 0) return tableMoney(0);
+              return `${delta > 0 ? "+" : "−"}${tableMoney(Math.abs(delta))}`;
             },
           },
           {
             id: "inflow",
             header: "Scenario inflow",
-            headClassName: numeric,
-            cellClassName: `${numeric} font-mono text-positive`,
-            cell: (row) => money(row.scenarioInflow),
+            unit: "$",
+            numeric: true,
+            cellClassName: "text-positive",
+            cell: (row) => tableMoney(row.scenarioInflow),
           },
           {
             id: "net",
             header: "Modeled net",
-            headClassName: numeric,
+            unit: "$",
+            numeric: true,
             cellProps: (row) => ({
               className:
                 row.net > 0
-                  ? `${numeric} font-mono font-medium text-positive`
+                  ? "font-medium text-positive"
                   : row.net < 0
-                    ? `${numeric} font-mono font-medium text-destructive`
-                    : `${numeric} font-mono`,
+                    ? "font-medium text-destructive"
+                    : undefined,
             }),
-            cell: (row) => money(row.net),
+            cell: (row) => tableMoney(row.net),
           },
         ]}
       />
@@ -928,9 +932,9 @@ function HistoricalSpending({ data }: { data: CashFlowProjectionOut }) {
           {
             id: "recorded",
             header: "Recorded net",
-            headClassName: numeric,
-            cellClassName: numeric,
-            cell: (row) => money(row.recorded),
+            unit: "$",
+            numeric: true,
+            cell: (row) => tableMoney(row.recorded),
           },
           {
             id: "coverage",
@@ -990,14 +994,19 @@ function CommitmentTable({
               <EntityRefLink entity="expense" id={row.id} name={row.name} />
             ),
           },
-          { id: "date", header: "Recorded date", cell: (row) => row.date },
+          {
+            id: "date",
+            header: "Recorded date",
+            cellClassName: "tabular-nums",
+            cell: (row) => formatCalendarDay(row.date, "dateShort"),
+          },
           {
             id: "amount",
             header: "Amount",
-            headClassName: numeric,
-            cellClassName: numeric,
+            unit: "$",
+            numeric: true,
             cell: (row) =>
-              row.amount === null ? "Unpriced" : money(row.amount),
+              row.amount === null ? "Unpriced" : tableMoney(row.amount),
           },
           {
             id: "move",
@@ -1008,7 +1017,7 @@ function CommitmentTable({
               ) : (
                 <DatePickerInput
                   aria-label={`What-if date for ${row.name}`}
-                  className="w-36"
+                  className="w-44"
                   value={row.scenarioDate}
                   onChange={(date) =>
                     onMove(row.id, date === row.date ? null : date)
@@ -1070,24 +1079,22 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
         {
           id: "column-1",
           header: "Months with spend",
-          headClassName: numeric,
-          cellClassName: numeric,
+          numeric: true,
           cell: (row) => <>{row.activeMonths} of 12</>,
         },
         {
           id: "column-2",
           header: "Trailing 12 months",
-          headClassName: numeric,
-          cellClassName: numeric,
-          cell: (row) =>
-            formatCurrency(row.trailingTotal, 2, { fixedCents: true }),
+          unit: "$",
+          numeric: true,
+          cell: (row) => tableMoney(row.trailingTotal),
         },
         {
           id: "column-3",
           header: "Per month",
-          headClassName: numeric,
-          cellClassName: numeric,
-          cell: (row) => formatCurrency(row.monthly, 2, { fixedCents: true }),
+          unit: "$",
+          numeric: true,
+          cell: (row) => tableMoney(row.monthly),
         },
       ]}
     />
@@ -1095,10 +1102,8 @@ function BaselineTable({ rows }: { rows: CashFlowProjectionOut["baseline"] }) {
 }
 
 function projectRange(lower: number, upper: number | null) {
-  const low = formatCurrency(lower, 2, { fixedCents: true });
-  return upper == null || upper === lower
-    ? low
-    : low + "–" + formatCurrency(upper, 2, { fixedCents: true });
+  const low = tableMoney(lower);
+  return upper == null || upper === lower ? low : low + "–" + tableMoney(upper);
 }
 function ProjectTable({
   rows,
@@ -1149,41 +1154,45 @@ function ProjectTable({
           id: "column-1",
           header: "Ends",
           cellClassName: "tabular-nums",
-          cell: (row) => row.endDate ?? "No end date",
+          cell: (row) =>
+            row.endDate
+              ? formatCalendarDay(row.endDate, "dateShort")
+              : "No end date",
         },
         {
           id: "column-2",
           header: "Inclusive estimate",
-          headClassName: numeric,
-          cellClassName: numeric,
+          unit: "$",
+          numeric: true,
           cell: (row) => projectRange(row.estimate, row.estimateUpper),
         },
         {
           id: "column-3",
           header: "Recorded net",
-          headClassName: numeric,
-          cellClassName: numeric,
-          cell: (row) => formatCurrency(row.actual, 2, { fixedCents: true }),
+          unit: "$",
+          numeric: true,
+          cell: (row) => tableMoney(row.actual),
         },
         {
           id: "column-4",
           header: "Committed",
-          headClassName: numeric,
-          cellClassName: numeric,
-          cell: (row) => formatCurrency(row.committed, 2, { fixedCents: true }),
+          unit: "$",
+          numeric: true,
+          cell: (row) => tableMoney(row.committed),
         },
         {
           id: "column-5",
           header: "Still schedulable",
-          headClassName: numeric,
-          cellClassName: `${numeric} font-medium`,
+          unit: "$",
+          numeric: true,
+          cellClassName: "font-medium",
           cell: (row) => projectRange(row.remaining, row.remainingUpper),
         },
         {
           id: "budget-balance",
           header: "Budget balance",
-          headClassName: numeric,
-          cellClassName: numeric,
+          unit: "$",
+          numeric: true,
           cell: (row) =>
             row.unpricedExpenseCount > 0
               ? "Unknown"

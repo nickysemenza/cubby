@@ -7,6 +7,7 @@ import { Page } from "~/entity/page/page";
 import { authClient } from "~/lib/auth-client";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+// oxlint-disable-next-line cubby/no-raw-table-primitive -- renders arbitrary captured HTML tables with dynamic column counts
 import { Table } from "~/ui/primitives/table";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 

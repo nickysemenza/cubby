@@ -20,6 +20,7 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { Skeleton } from "~/ui/primitives/skeleton";
 
 const columnHelper = createCubbyColumnHelper<ExpenseOut>();
 
@@ -99,11 +100,15 @@ export function ExpenseLedgerSummary({
   const prefix =
     filters.projectId || filters.projectPresenceFilter ? "Allocated " : "";
   const money = (value: number | undefined) =>
-    value !== undefined
-      ? formatCurrency(value, 2, { fixedCents: true })
-      : summaryQuery.isError
-        ? "Unavailable"
-        : "…";
+    value !== undefined ? (
+      formatCurrency(value, 2, { fixedCents: true })
+    ) : summaryQuery.isError ? (
+      "Unavailable"
+    ) : summaryQuery.isPending ? (
+      <Skeleton className="inline-block h-3.5 w-14 align-middle" />
+    ) : (
+      "—"
+    );
   return (
     <div
       className={

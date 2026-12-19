@@ -680,6 +680,7 @@ export function resolvedTableColumnWidths(
       // A short sampled amount or a narrow pane never takes money below
       // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
       if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);
+      if (kind === "date") width = Math.max(width, DATE_MIN_WIDTH);
       if (columnDef.meta?.entityColumnRole === "identity") {
         const cap = pinnedIdentityCap(column, columns, availableWidth);
         width = Math.min(width, cap);
@@ -690,16 +691,37 @@ export function resolvedTableColumnWidths(
     configuredWidth += width;
   }
   // The identity grows to its whole measured title (its kind tag included);
-  // only then does the trailing spacer take the rest.
+  // operational tables with no identity column let non-numeric text columns
+  // absorb pane slack instead of painting a wide empty trailing spacer.
+  const slackTargets =
+    flexible.length > 0
+      ? flexible
+      : columns.filter((column) => {
+          const meta = column.columnDef.meta;
+          if (userSized?.has(column.id) || collapsed?.has(column.id)) {
+            return false;
+          }
+          if (
+            meta?.numeric ||
+            meta?.entityColumnRole === "action" ||
+            meta?.entityColumnRole === "image" ||
+            column.id === "select"
+          ) {
+            return false;
+          }
+          return true;
+        });
   const remaining = distributeSlack(
     widths,
-    flexible,
+    slackTargets,
     Math.floor(availableWidth - configuredWidth),
     (column) =>
-      Math.min(
-        column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-        Math.max(columnFitMax(column), measured[column.id] ?? 0),
-      ),
+      flexible.length > 0
+        ? Math.min(
+            column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
+            Math.max(columnFitMax(column), measured[column.id] ?? 0),
+          )
+        : (column.columnDef.maxSize ?? Number.POSITIVE_INFINITY),
   );
   return { widths, spacer: Math.max(0, remaining) };
 }
@@ -790,7 +812,9 @@ function tailwindWidth(className: string, prefix: "w" | "min-w" | "max-w") {
 }
 
 /** Every plain-date column that declares no width of its own. */
-const DATE_COLUMN_WIDTH = 88;
+const DATE_COLUMN_WIDTH = 112;
+/** Minimum floor so compact single-line dates ("Oct 13 · ’24") never clip mid-glyph. */
+const DATE_MIN_WIDTH = 96;
 /**
  * The narrowest a money column paints or resizes to: "-$123,456.78" in the
  * xs mono figure plus cell padding. An amount clipped to "$1,2" is wrong, not

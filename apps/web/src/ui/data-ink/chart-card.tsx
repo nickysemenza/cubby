@@ -324,6 +324,7 @@ export function ChartCard({
   polarity = "expense",
   initialView = "chart",
   hideRowsToggle = false,
+  bare = false,
   footer,
   children,
   className,
@@ -353,6 +354,8 @@ export function ChartCard({
   initialView?: "chart" | "rows";
   /** Omit the Rows/Chart flip when the card displays an empty state. */
   hideRowsToggle?: boolean;
+  /** Render without an outer Panel surface when already embedded inside a card/band. */
+  bare?: boolean;
   /** Optional footer slot (e.g. collapsible disclosure for excluded paths). */
   footer?: ReactNode;
   children: ReactNode;
@@ -369,14 +372,8 @@ export function ChartCard({
           0,
         )
       : total;
-  return (
-    <Panel
-      tone="default"
-      flush
-      data-slot="chart-card"
-      data-view={view}
-      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
-    >
+  const content = (
+    <>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
         {eyebrow != null ||
         hero != null ||
@@ -449,6 +446,28 @@ export function ChartCard({
         )}
       </div>
       {footer}
+    </>
+  );
+  if (bare) {
+    return (
+      <div
+        data-slot="chart-card"
+        data-view={view}
+        className={cn("flex min-w-0 flex-col gap-2.5", className)}
+      >
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Panel
+      tone="default"
+      flush
+      data-slot="chart-card"
+      data-view={view}
+      className={cn("flex min-w-0 flex-col gap-2.5 p-3.5", className)}
+    >
+      {content}
     </Panel>
   );
 }

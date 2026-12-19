@@ -4,11 +4,11 @@ import type {
 } from "@cubby/schemas/ranking";
 
 import { roundStars } from "~/domains/ranking/lib/scale";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatDecimal } from "~/lib/number-format";
 
 /** Strength on the fitted logit scale, with its standard error. */
 export function formatTheta(theta: number, se: number): string {
-  return `${theta >= 0 ? "+" : "−"}${Math.abs(theta).toFixed(2)} ± ${se.toFixed(2)}`;
+  return `${theta >= 0 ? "+" : "−"}${formatDecimal(Math.abs(theta), 2)} ± ${formatDecimal(se, 2)}`;
 }
 
 export function formatRecord(entry: {
@@ -20,7 +20,7 @@ export function formatRecord(entry: {
 }
 
 export function formatStars(stars: number): string {
-  return roundStars(stars).toFixed(1);
+  return formatDecimal(roundStars(stars), 1);
 }
 
 /** Recency moves a show's displayed stars only when it shifts the tenth. */

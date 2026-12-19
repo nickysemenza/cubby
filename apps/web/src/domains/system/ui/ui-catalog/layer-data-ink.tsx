@@ -948,7 +948,7 @@ function VisualizationSpecimen() {
           error: new Error("The chart request timed out"),
           onRetry: () => {},
         }}
-        title="Error"
+        title="monthly spend"
         height={120}
       />
       <Visualization state={{ status: "ready" }} title="Ready" height={120}>

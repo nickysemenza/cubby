@@ -34,7 +34,7 @@ const PROVENANCE = [
   ["inherited", "Inherited", "bg-chart-2"],
   ["defaulted", "Defaulted", "bg-chart-3"],
   ["allocated", "Allocated", "bg-chart-4"],
-  ["computed", "Computed", "bg-chart-5"],
+  ["computed", "Computed", "bg-chart-6"],
   ["missing", "Missing", "bg-transparent ring-1 ring-queued ring-inset"],
   ["ambiguous", "Ambiguous", "bg-stalled-mark"],
 ] as const satisfies readonly (readonly [ProvenanceState, string, string])[];

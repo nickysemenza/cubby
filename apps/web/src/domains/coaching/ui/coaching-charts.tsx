@@ -8,6 +8,11 @@ import { Link } from "@tanstack/react-router";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
+import {
+  buildWeightNiceBounds,
+  formatWeightAxisTick,
+  selectWeightDateTicks,
+} from "~/domains/health/ui/weight-series-chart";
 import { BODY_WEIGHT_UNIT, kgToLb } from "~/lib/body-weight";
 import {
   bandSeries,
@@ -396,9 +401,10 @@ export function WeightTrendChart({
       benchmarkPoints: benchPts,
       projectionByDate: projMap,
       rows: tableRows,
-      xTickSet: new Set(selectSparseDateTicks(combinedDates, 4)),
-      yBounds: niceBounds(numericValues, 4, {
-        stepCandidates: [0.5, 1, 2, 5, 10, 20],
+      xTickSet: new Set(selectWeightDateTicks(combinedDates, 4)),
+      yBounds: buildWeightNiceBounds(numericValues, {
+        minSpan: 4,
+        stepCandidates: [1, 2, 5, 10, 20],
       }),
       hasBenchmark: hasBench,
       weighInCount: weighIns,
@@ -600,7 +606,7 @@ export function WeightTrendChart({
         axisLabel: {
           ...axis.axisLabel,
           formatter: (value: number) =>
-            formatCount(value, yBounds.interval < 1 ? 1 : 0),
+            formatWeightAxisTick(value, yBounds.interval),
         },
       },
       series: chartSeries,

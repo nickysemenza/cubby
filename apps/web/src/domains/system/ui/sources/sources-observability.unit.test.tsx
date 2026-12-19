@@ -428,7 +428,7 @@ describe("SourcesObservability", () => {
     expect(
       await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
     ).toHaveAttribute("href", "/purchases/PUR-AAAA");
-    expect(screen.getByText("✓ Email mirror")).toBeInTheDocument();
+    expect(screen.getByText("≈ Email mirror")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Review charges" }),
     ).toHaveAttribute("href", "/financial-transactions");
