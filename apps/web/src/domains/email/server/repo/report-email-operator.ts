@@ -18,6 +18,7 @@ import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
 import { readEmailPurchaseAssociations } from "~/domains/email/server/repo/email-purchase-associations";
+import { emailAcceptedEvidenceSql } from "~/domains/email/server/repo/email-sql";
 import { loadEmailImportOutcomes } from "~/domains/email/server/repo/import-outcome";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { readMailAttemptBudget } from "~/domains/purchase-import/server/repo/mail-attempts";
@@ -47,6 +48,7 @@ const emailRow = z.object({
   id: z.uuid(),
   shortcode: z.string(),
   owned: z.boolean(),
+  hasAcceptedSource: z.boolean(),
   ledgerPartyId: z.string(),
   mailboxId: z.string(),
   orderMailId: z.string().nullable(),
@@ -104,12 +106,12 @@ async function readEmailFacts(db: Database, code: string, actor: ActorContext) {
   const [email] = await operatorRows(
     db,
     emailRow,
-    sql`SELECT e.id::text AS id, e.shortcode, EXISTS (SELECT 1 FROM "LedgerParty" p WHERE p.id = e."ledgerPartyId" AND p."userId" = ${actor.userId} AND ${notDeleted("p")}) AS owned,
+    sql`SELECT e.id::text AS id, e.shortcode, e."hasAcceptedSource", EXISTS (SELECT 1 FROM "LedgerParty" p WHERE p.id = e."ledgerPartyId" AND p."userId" = ${actor.userId} AND ${notDeleted("p")}) AS owned,
       e."ledgerPartyId"::text AS "ledgerPartyId", e."mailboxId", e."orderMailId"::text AS "orderMailId", e."messageId", e.checksum, e."mailKeysChecksum", e.status, e.classification, e."classificationStage", e."classificationReason",
       e."structuredSignals", e."trackingKeys", e."orderKeys", e."importAttempts", e."contentClearedAt" IS NOT NULL AS "contentCleared",
       r.shortcode AS "runId", r.purpose AS "runPurpose", ${isoText(sql`e."receivedAt"`)} AS "receivedAt", ${isoText(sql`e."updatedAt"`)} AS "updatedAt",
       f.error AS "retrievalError", f."httpStatus" AS "retrievalStatus", ${isoText(sql`f."createdAt"`)} AS "retrievalAt"
-    FROM "Email" e LEFT JOIN "Run" r ON r.id = e."runId"
+    FROM (SELECT "Email".*, EXISTS (${emailAcceptedEvidenceSql()}) AS "hasAcceptedSource" FROM "Email") e LEFT JOIN "Run" r ON r.id = e."runId"
     LEFT JOIN LATERAL (SELECT * FROM "EmailRetrievalFailure" x WHERE x."emailId" = e.id ORDER BY x."createdAt" DESC LIMIT 1) f ON true
     WHERE e.shortcode = ${code} AND ${notDeleted("e")} LIMIT 1`,
   );
@@ -214,6 +216,7 @@ async function readEmailFacts(db: Database, code: string, actor: ActorContext) {
   return {
     email,
     outcome,
+    missingSource: outcome?.outcome === "imported" && !email.hasAcceptedSource,
     purchases,
     links,
     shipments,
@@ -247,6 +250,7 @@ function emailHealth(facts: EmailFacts): OperatorHealth {
   if (facts.fetchFailed || runHealth?.health === "error") return "error";
   if (facts.stuck || runHealth?.health === "stalled") return "stalled";
   if (
+    facts.missingSource ||
     facts.extractionExhausted ||
     facts.hasPendingCommit ||
     email.status === emailStatus.enum.unsettled ||
@@ -265,9 +269,11 @@ function emailSummary(facts: EmailFacts): string {
     ? `Fetch failed${email.retrievalStatus ? ` (HTTP ${email.retrievalStatus})` : ""}`
     : facts.stuck
       ? `Stalled ${email.status}`
-      : settled
-        ? `Settled${outcome?.outcome ? ` · ${outcome.outcome.replaceAll("_", " ")}` : ""}`
-        : `${email.status[0]!.toUpperCase()}${email.status.slice(1)}`;
+      : facts.missingSource
+        ? "Missing Purchase source"
+        : settled
+          ? `Settled${outcome?.outcome ? ` · ${outcome.outcome.replaceAll("_", " ")}` : ""}`
+          : `${email.status[0]!.toUpperCase()}${email.status.slice(1)}`;
   return [
     state,
     facts.queue,
@@ -422,19 +428,21 @@ function pipelineStages(facts: EmailFacts): ReportRecordRow[] {
       entity: null,
       id: null,
       key: "stage:settled",
-      title: "Settled",
+      title: facts.missingSource ? "Review import" : "Settled",
       trailing: null,
       at: settled ? email.updatedAt : undefined,
-      state: settled
-        ? {
-            kind: "done",
-            label: outcome?.outcome?.replaceAll("_", " ") ?? "Completed",
-          }
-        : stuck
-          ? { kind: "warning", label: `Stalled ${email.status}` }
-          : email.status === emailStatus.enum.unsettled
-            ? { kind: "warning", label: "Unsettled" }
-            : { kind: "running", label: email.status },
+      state: facts.missingSource
+        ? { kind: "warning", label: "Missing Purchase source" }
+        : settled
+          ? {
+              kind: "done",
+              label: outcome?.outcome?.replaceAll("_", " ") ?? "Completed",
+            }
+          : stuck
+            ? { kind: "warning", label: `Stalled ${email.status}` }
+            : email.status === emailStatus.enum.unsettled
+              ? { kind: "warning", label: "Unsettled" }
+              : { kind: "running", label: email.status },
       lines: refusal
         ? [
             {
@@ -579,7 +587,7 @@ function emailCommands(
     commands.push({
       id: `operator:reprocess:${email.shortcode}`,
       label: "Reprocess email",
-      prominent: health !== "ok",
+      prominent: health !== "ok" && !facts.missingSource,
       confirm:
         "Start a new import of this Email at its current original? Member decisions and accepted evidence are kept.",
       request: operationCommandRequest(purchaseImportContract, "emailImport", {
