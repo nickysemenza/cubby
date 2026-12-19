@@ -893,6 +893,14 @@ seconds. Asking for short excerpts inside the script took 13.4 and 13.6
 seconds in two trials. Both returned the exact answers in one script.
 These timings exclude fixture setup and do not measure hosted performance.
 
+The multiline fixture separates labels from their values and puts a discount
+near the payment. Require the printed variant as well as the amount paid.
+A line-by-line search can return the right label and omit its value. In a
+local Astra trial, Pi ran three scripts and read each receipt three times
+in 31.9 seconds. With guidance to search across line breaks and retain
+adjacent values, two trials passed in 15.3 and 15.6 seconds. Each used
+one script and read each receipt once.
+
 ### Mail links on a claimed original
 
 Check `known.linkablePurchaseIds` before proposing a link. An empty list
