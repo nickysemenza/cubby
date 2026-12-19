@@ -1,6 +1,6 @@
 # Cubby on Apple platforms: Sunroom Hybrid
 
-The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web, in Light and Warm Dark. There is no cool-vs-warm split between platforms: every colour is a generated asset from `packages/design-tokens/tokens.json` (`pnpm generate` writes the `.colorset`s and `Tokens/CubbyMetrics.swift`), read through `CubbyTokens`. Navigation, controls, Dynamic Type and accessibility stay native SwiftUI; Sunroom supplies the surfaces, ink and colour grammar around them.
+The native app wears **Sunroom Hybrid (Botanica)**, the same visual world as web, in Light and Warm Dark. There is no cool-vs-warm split between platforms: every colour is a generated asset from `packages/design-tokens/tokens.json` (`pnpm generate` writes the `.colorset`s and `Tokens/CubbyMetrics.swift`), read through `CubbyTokens`. Navigation, controls, Dynamic Type and accessibility stay native SwiftUI; Sunroom supplies the surfaces, ink and colour grammar around them. Canonical cross-platform design, visualization, accessibility, motion, writing, and Apple HIG references live in [Gold standards](../../docs/guide/gold-standards.md).
 
 ## Reading and comparing records
 
