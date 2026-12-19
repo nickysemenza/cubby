@@ -144,6 +144,9 @@ describe("agent tool catalog", () => {
       expect(description).toContain(
         "linkedTransactions covers only accounts owned by this member",
       );
+      expect(description).toContain(
+        "settlementStatus covers the whole purchase across pages",
+      );
     }
     expect(tools[0]?.description).not.toMatch(
       /^- repair_context:.*purchaseShortcode/m,

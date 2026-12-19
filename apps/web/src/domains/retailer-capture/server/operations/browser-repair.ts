@@ -1019,7 +1019,7 @@ export async function startPurchaseRepairRun(
 
 // ---- Context loader for Pi `inspect_target_purchase` ---------------------
 
-function computePurchaseGaps(snapshot: {
+function purchaseRepairAssessment(snapshot: {
   orderEvidence: typeof vendor.$inferSelect.orderEvidence;
   shipments: Array<{
     purpose: ShipmentPurpose;
@@ -1037,7 +1037,7 @@ function computePurchaseGaps(snapshot: {
     productHasImage: boolean;
   }>;
   financialAggregate: PurchaseFinancialAggregate;
-}): string[] {
+}) {
   const gaps: string[] = [];
   if (
     snapshot.shipments.some(
@@ -1093,7 +1093,11 @@ function computePurchaseGaps(snapshot: {
   if (reconciliation.status === "mismatch") {
     gaps.push("settlement_mismatch");
   }
-  return gaps;
+  // The scoped aggregate omits mixed ownership as well as absent payments.
+  // Neither establishes that a charge is pending.
+  const settlementStatus =
+    reconciliation.transactionCount === 0 ? "unknown" : reconciliation.status;
+  return { gaps, settlementStatus };
 }
 
 function vendorSourceSlug(name: string | null | undefined): string | null {
@@ -1697,7 +1701,7 @@ async function loadAccountRepairContextBranch(
     const lines = items.forPurchase(row.id);
     return {
       ...row,
-      gaps: computePurchaseGaps({
+      ...purchaseRepairAssessment({
         orderEvidence,
         orderId: row.orderId ?? null,
         orderUrl: row.orderUrl,
@@ -1937,7 +1941,7 @@ export async function loadSavedOrderContext(
       currency: purchaseRow.sourceCurrency ?? "USD",
       notes: purchaseRow.notes ?? null,
       locatorDetailUrl,
-      gaps: computePurchaseGaps({
+      ...purchaseRepairAssessment({
         orderEvidence: vendorRow?.orderEvidence ?? null,
         orderId: purchaseRow.orderId ?? null,
         orderUrl,
