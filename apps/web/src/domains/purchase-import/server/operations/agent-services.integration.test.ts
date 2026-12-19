@@ -7599,6 +7599,165 @@ describe("non-agent host service authority", () => {
     expect(live.filter((x) => x.id === other.id)).toHaveLength(4);
   });
 
+  const captureCases = [
+    ...new Set(process.env.CUBBY_CAPTURE_REPLAY_CASE?.split(",") ?? []),
+  ];
+  it
+    .runIf(
+      !process.env.CI &&
+        process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL === "1" &&
+        captureCases.length > 0,
+    )
+    .each(captureCases)(
+    "reads a private captured order through the disposable MCP context · %s",
+    async (captureCase) => {
+      const { readFile } = await import("node:fs/promises");
+      const { isAbsolute } = await import("node:path");
+      const { browserCommandObservation } =
+        await import("@cubby/schemas/browser-repair");
+      const { investigateFixture } =
+        await import("tooling/ai/browser-investigation");
+      const { parseReplayJson } =
+        await import("tooling/e2e/subscription-replay");
+      const directory = process.env.CUBBY_CAPTURE_REPLAY_DIR;
+      if (
+        !directory ||
+        !isAbsolute(directory) ||
+        !captureCase ||
+        !/^[a-f0-9]{24}$/.test(captureCase) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(
+          new URL(ctx.databaseUrl).hostname,
+        )
+      )
+        throw new Error(
+          "Expected local test storage and a private corpus case",
+        );
+      const answer = z.object({
+        order: z.string(),
+        date: z.iso.date(),
+        totalCents: z.int(),
+        lines: z.array(z.string()).min(1),
+      });
+      const parsed = z
+        .object({
+          id: z.literal(captureCase),
+          source: z.enum(["production", "local"]),
+          observation: browserCommandObservation,
+          expected: answer,
+        })
+        .safeParse(
+          parseReplayJson(
+            await readFile(join(directory, captureCase + ".json"), "utf8"),
+            "corpus case",
+          ),
+        );
+      if (!parsed.success)
+        throw new Error(
+          "Expected a reviewed order with a complete Capture observation",
+        );
+      const { observation, expected } = parsed.data;
+      if (
+        observation.kind !== "order" ||
+        observation.url !== observation.finalUrl ||
+        observation.challenge.detected ||
+        observation.incomplete ||
+        observation.truncated
+      )
+        throw new Error("Expected a complete single order");
+      const { party, env } = await services();
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const vendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Replay shop",
+        website: observation.origin,
+        orderEvidence: "online_account",
+      });
+      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+        vendorId: vendor.id,
+        ledgerPartyId: party.id,
+      });
+      const instance = await resolveBrowserInstance(
+        ctx.db,
+        ctx.actor.userId,
+        crypto.randomUUID(),
+        { autoRegister: true },
+      );
+      if (instance.kind !== "active") throw new Error("Expected test grant");
+      const started = await withCfEnv(
+        {
+          ...env,
+          BACKGROUND_QUEUE: fromPartial<Env["BACKGROUND_QUEUE"]>({
+            send: vi.fn(async () => {}),
+          }),
+        },
+        () =>
+          startPurchaseRepairRun(
+            ctx.db,
+            { userId: ctx.actor.userId, name: party.name, email: null },
+            {
+              ...party,
+              shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+            },
+            {
+              vendorAccountShortcode: parseShortcodeFor(
+                "vendorAccount",
+                account.shortcode,
+              ),
+              mode: "investigate",
+              includedOnly: true,
+              url: observation.finalUrl,
+            },
+            {
+              targetGrantId: instance.grant.id,
+              initialObservation: {
+                ...observation,
+                observedAt: new Date().toISOString(),
+              },
+            },
+          ),
+      );
+      const runId = parseEntityId("run", started.runId);
+      const [seed] = await getDb(ctx.db)
+        .select({ generation: browserAgentCommand.generation })
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, runId));
+      if (!seed) throw new Error("No stored observation");
+      const host = runServicesFor(env, testExecutionCtx, runId);
+      const invoke = runMcpClient(
+        () => host,
+        () => "local-replay",
+        "purchase_repair",
+      );
+      const snapshot = await loadPurchaseRepairMcpContext(
+        invoke,
+        runId,
+        async () => seed.generation,
+        undefined,
+        { includeInitialPage: true },
+      );
+      if (snapshot.initialPage?.observation.text !== observation.text)
+        throw new Error("Capture text did not round-trip");
+      const { body, requests } = await investigateFixture(
+        { captureCase },
+        [],
+        'Read the attached order only. Return JSON {"order":"printed number without #","date":"YYYY-MM-DD","totalCents":integer,"lines":["SKU:quantity"]}. Include each merchandise row in page order. Keep SKU punctuation. Omit discounts, taxes and shipping from lines.',
+        async () => snapshot,
+      );
+      expect(requests).toHaveLength(0);
+      const result = answer.safeParse(parseReplayJson(body, "extraction"));
+      if (!result.success) throw new Error("Unexpected extraction shape");
+      // A failing assertion should name fields without printing household data.
+      const fields = ["order", "date", "totalCents", "lines"] as const;
+      expect(
+        fields.filter(
+          (field) =>
+            JSON.stringify(result.data[field]) !==
+            JSON.stringify(expected[field]),
+        ),
+      ).toEqual([]);
+    },
+    180000,
+  );
+
   it("joins repeated Capture starts and reuses only the latest fresh observation in scope", async () => {
     const { party, env } = await services();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);

@@ -67,7 +67,36 @@ Keep fictional cases, frozen expected answers and forbidden effects in version c
 
 Keep household-derived fixtures in private storage, separate from public tests, even after redaction. Preserve useful relationships, quantities, relative dates and contradictions. Replace identifiers consistently across sources. Exclude credentials, personal links, original attachments and unrelated text. Record origin, allowed use, review date and expected results privately. Recheck scope before sending a case to any provider. Prefer durable scores and concise failure evidence over full transcripts.
 
+### Replay a private Capture observation
+
+Use a reviewed order from a private corpus checkout. Set
+`CUBBY_CAPTURE_REPLAY_DIR` to the absolute directory containing its case
+file and `CUBBY_CAPTURE_REPLAY_CASE` to the case ID or a comma-separated
+list of IDs. Export both variables. Run locally with an
+existing ChatGPT subscription and a case authorized for that provider.
+
+```sh
+NODE_ENV=test CUBBY_BROWSER_SUBSCRIPTION_EVAL=1 pnpm --dir apps/web test:postgres \
+  src/domains/purchase-import/server/operations/agent-services.integration.test.ts \
+  -t "reads a private captured order" --silent=false
+```
+
+The test seeds a disposable account with the recorded observation at
+replay time. Pi reads the page through the private MCP context and sends
+the resulting model input to the subscription. The HTML archive and answer
+key stay local. The grader compares the order number, date, total in cents
+and ordered SKU/quantity pairs. This exercises extraction on a saved page.
+Live navigation, observation freshness and applying changes need separate
+checks. Keep logs outside the repository.
+
 ### Real inference with simulated surroundings
+
+For one quick check, run `pnpm --dir apps/web test:pi-browser:subscription -t "reverse ranking"`.
+The browser investigation uses the standard OpenAI model (Terra) by default.
+Set `CUBBY_BROWSER_REPLAY_MODEL` to a supported OpenAI chat model ID to
+compare the same case on another model. The selected ID goes to both Pi
+and the subscription CLI. Check the printed model IDs before comparing
+results with earlier trials that used Astra as the CLI default.
 
 Run `pnpm --dir apps/web test:pi-browser:subscription` locally with an existing ChatGPT subscription. The [investigation suite](../../apps/web/tooling/ai/browser-investigation.live-eval.test.ts) exercises Pi Durable, the repair workflow and two read tools. In-memory records, a fictional seller and immediate page responses replace external systems. Only model inference leaves the fixture. The Codex CLI starts once per turn. No household input or paid fallback is accepted.
 

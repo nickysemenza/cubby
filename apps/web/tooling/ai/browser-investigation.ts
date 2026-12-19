@@ -2,6 +2,10 @@ import {
   purchaseRepairContextMcpResult,
   type repairContextSelection,
 } from "@cubby/schemas/purchase-agent-services";
+import {
+  openAiChatModelSchema,
+  STANDARD_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -200,7 +204,7 @@ export async function runInvestigation(
 }
 
 export async function investigateFixture(
-  label: string,
+  label: string | { captureCase: string },
   listings: Listings,
   prompt: string,
   load: (
@@ -218,14 +222,25 @@ export async function investigateFixture(
   },
 ) {
   if (process.env.CI || process.env.CUBBY_BROWSER_SUBSCRIPTION_EVAL !== "1")
-    throw new Error("Local synthetic subscription only");
+    throw new Error("Local subscription only");
+  const privateReplay = typeof label !== "string";
+  if (
+    privateReplay &&
+    (repair || mcp || orderPage || listings.length || !preload)
+  )
+    throw new Error("Capture replay requires a single read-only seed");
+  const selectedModel = openAiChatModelSchema.parse(
+    process.env.CUBBY_BROWSER_REPLAY_MODEL ?? STANDARD_MODEL,
+  );
+  const agentModel = cubbyAgentModel(selectedModel);
   const detail =
     typeof orderPage === "string"
       ? { url: orderUrl, text: orderPage }
       : orderPage;
   const replay = await startSubscriptionReplay({
-    synthetic: true,
-    maxTurns: 9,
+    ...(privateReplay ? label : { synthetic: true as const }),
+    model: selectedModel,
+    maxTurns: privateReplay ? 1 : 9,
   });
   try {
     const models = createModels();
@@ -341,7 +356,8 @@ export async function investigateFixture(
       ...browser,
       tools: browser.tools?.filter(
         (t) =>
-          ["inspect_target_purchase", "browser_read"].includes(t.name) ||
+          (!privateReplay &&
+            ["inspect_target_purchase", "browser_read"].includes(t.name)) ||
           Boolean(repair && t.name === "propose_purchase_repair"),
       ),
     });
@@ -358,7 +374,7 @@ export async function investigateFixture(
       const root = await pi.root(context);
       await root.configure(
         {
-          model: cubbyAgentModel("gpt-6.1-terra", "openai-responses"),
+          model: agentModel,
           instructions:
             workflowForRun("purchase_repair", "RUN-TEST1", {
               readCode: mcp?.codeMode ?? false,
@@ -381,9 +397,10 @@ export async function investigateFixture(
       console.log(
         JSON.stringify({
           kind: "browser-investigation",
-          fixture: label,
+          fixture: privateReplay ? "private capture" : label,
           codeModeAvailable: mcp?.codeMode ?? false,
           requestedModel: replay.requestedModel,
+          agentModel: agentModel.modelId,
           reads: reads.length,
           ...(expectedReads > 1 && { selectionsByPage: reads }),
           preload,

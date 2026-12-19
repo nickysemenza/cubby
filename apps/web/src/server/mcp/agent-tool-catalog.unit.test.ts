@@ -88,9 +88,20 @@ describe("agent tool catalog", () => {
       expect(instructions).toContain(
         "Propose Product links only when `productExpected` is true",
       );
-      expect(instructions).toContain("settlementStatus");
-      expect(instructions).toContain("each Purchase once");
-      expect(instructions).toContain("unknown");
+      expect(instructions).toContain("compact settlementStatus coverage");
+      expect(instructions).toContain(
+        "grouped by verdict for distinct in-scope Purchases reviewed",
+      );
+      expect(instructions).toContain("Count each Purchase once across pages");
+      expect(instructions).toContain("include every verdict present");
+      expect(instructions).toContain(
+        '(including match, not only exceptions or "reconciled")',
+      );
+      expect(instructions).toContain(
+        "Treat unknown or omitted settlementStatus as unknown, not unpaid",
+      );
+      expect(instructions).toContain("Never infer who paid");
+      expect(instructions).toContain("Report unmatched orders separately");
     }
   });
 

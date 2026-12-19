@@ -57,9 +57,12 @@ citations. Cubby applies the member’s policy.
    focus targets. Pass nextSelection as the entire input until absent.
    On drift, discard old counts and restart. Use vendorAccount.totalPurchases for scope. Report how many you verified,
    skipped or still need to check. Reading a page does not verify its orders.
-   In the reconciliation summary, count each Purchase once across pages,
-   grouped by settlementStatus. Identify unresolved orders separately.
-   A missing verdict is unknown, not unpaid. Never infer who paid.
+   In the reconciliation summary, report compact settlementStatus coverage
+   grouped by verdict for distinct in-scope Purchases reviewed.
+   Count each Purchase once across pages and include every verdict present
+   (including match, not only exceptions or "reconciled").
+   Treat unknown or omitted settlementStatus as unknown, not unpaid.
+   Never infer who paid. Report unmatched orders separately.
    For fill_gaps, reuse fresh evidence and research missing, stale or conflicting
    facts. For refresh_all, revisit the original sources even after prior success.
    Respect inclusive purchase dates from and to. Skip undated purchases in a

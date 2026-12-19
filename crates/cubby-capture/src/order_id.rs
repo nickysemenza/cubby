@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 pub(crate) static ORDER_LABEL_SOURCE: LazyLock<String> = LazyLock::new(|| {
     let ws = js::WS;
     format!(
-        r"(?i)(?-u:\b)(?:order|confirmation)(?-u:\b)(?:[{ws}]+(?:details|summary)[{ws}]*[:#]|(?:[{ws}]+(?:number|no\.?|num|id|code))?[{ws}]*(?:[:#]|is)?[{ws}]*#?)[{ws}]*([A-Z0-9](?:[A-Z0-9-]{{0,62}}[A-Z0-9])?)"
+        r"(?i)(?-u:\b)(?:order|confirmation)(?-u:\b)(?:[{ws}]+(?:details|summary)[{ws}]*[:#]|(?:[{ws}]+(?:number|no\.?|num|id|code))?[{ws}]*(?:#:|[:#]|is)?[{ws}]*#?)[{ws}]*([A-Z0-9](?:[A-Z0-9-]{{0,62}}[A-Z0-9])?)"
     )
 });
 lazy_regex!(ORDER_LABEL, *ORDER_LABEL_SOURCE);
@@ -88,6 +88,11 @@ mod tests {
     #[test]
     fn extracts_labeled_numbers() {
         assert_eq!(extract_order_numbers("Order #501234 - Shop"), ["501234"]);
+        assert_eq!(extract_order_numbers("Order #: SYN-1001"), ["SYN-1001"]);
+        assert_eq!(
+            extract_order_numbers("Order #: SYN-1001 from order #SYN-1002"),
+            ["SYN-1001", "SYN-1002"]
+        );
         assert_eq!(
             extract_order_numbers("Order Number: SYN-1001\nConfirmation #A1B2C3"),
             ["SYN-1001", "A1B2C3"]
