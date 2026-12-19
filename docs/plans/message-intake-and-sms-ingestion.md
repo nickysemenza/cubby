@@ -37,7 +37,7 @@ Consolidated execution plan for adding a generic, privacy-first **Message Intake
    - Wire `sms_message` explicitly across every `sms_export` special case:
      1. [`packages/schemas/src/shipment-evidence.ts`](../../packages/schemas/src/shipment-evidence.ts) (`America/Los_Angeles` superRefine checks at lines 255 & 288).
      2. [`apps/web/src/domains/shipment/server/repo/evidence-intake.ts`](../../apps/web/src/domains/shipment/server/repo/evidence-intake.ts) (`retainSourceCapture`: `sms_message:${actor.userId}:${source.externalKey}` sourceKey, checksum over `(sender, sentAt, content)`, `notificationDate` derived from `sentAt`; plus `purpose` default `"incoming"` at line 1929).
-     3. [`apps/web/tooling/db-ddl/shipment-identity-ddl.ts`](../../apps/web/tooling/db-ddl/shipment-identity-ddl.ts) (`shipment_event_day` SQL expression).
+     3. [`apps/web/src/domains/shipment/server/repo/shipment-identity-sql.ts`](../../apps/web/src/domains/shipment/server/repo/shipment-identity-sql.ts) (`shipmentEventDaySql` SQL expression).
      4. [`apps/web/src/domains/shipment/server/repo/timeline.ts`](../../apps/web/src/domains/shipment/server/repo/timeline.ts) (`publicTimelineSource` — must not fall through to `fileName`!).
      5. [`apps/web/src/domains/shipment/server/repo/report-shipment.ts`](../../apps/web/src/domains/shipment/server/repo/report-shipment.ts) & [`report-shipment-operator.ts`](../../apps/web/src/domains/shipment/server/repo/report-shipment-operator.ts) (`"SMS message"` label + message intake receipt block).
    - **Tracking numbers & links:** Reuses [`carrier-recognition.ts`](../../apps/web/src/domains/shipment/server/repo/carrier-recognition.ts) and extracts digits from embedded carrier links (`fedex.com/t/<digits>`, etc.). Emits extracted digits directly in `trackingNumber` / observation text (not link-only `carrierClaims`, since non-email captures pass `links: []` in `carrier-evidence.ts`).
@@ -119,7 +119,7 @@ flowchart LR
 2. **Neon Postgres Migration (`apps/web/src/server/db/`):**
    - [`apps/web/src/server/db/observability-schema.ts`](../../apps/web/src/server/db/observability-schema.ts): add `messageIntakeReceipt` table (`id`, `externalKey` unique, `userId`, `ledgerPartyId`, `channel`, `sender`, `receivedAt`, `status`, `domain`, `parserStage`, `entityRefsJson`, `summary`, `pendingContent`, `retainedSnippet`, `error`, `createdAt`, `completedAt`).
    - [`apps/web/src/server/db/retained-tables.ts`](../../apps/web/src/server/db/retained-tables.ts): register `messageIntakeReceipt`.
-   - [`apps/web/tooling/db-ddl/shipment-identity-ddl.ts`](../../apps/web/tooling/db-ddl/shipment-identity-ddl.ts): include `sms_message` alongside `sms_export`.
+   - [`apps/web/src/domains/shipment/server/repo/shipment-identity-sql.ts`](../../apps/web/src/domains/shipment/server/repo/shipment-identity-sql.ts): include `sms_message` alongside `sms_export`.
    - Generate one consolidated Drizzle migration.
 3. **Contracts (`apps/web/src/domains/purchase-import/imports.contract.ts`):**
    - Add `ingestMessage` (`exposure: "capability"`), `messageIntakeRules` (`exposure: "view"`), and `retryMessageIntake` (`exposure: "view"`) — **no `nativeModels: "json"`**, so Swift gets typed models via `pnpm generate`. Update `mcp-contract` snapshots.

@@ -83,6 +83,7 @@ import { orderMemoryKey } from "~/domains/retailer-capture/server/repo/order-mem
 import { repairProductSources } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { attachShopParcelItems } from "~/domains/shop/server/repo/shop-parcel-items";
 import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -1726,10 +1727,10 @@ describe("non-agent host service authority", () => {
       carrierName: null,
     };
     if (reference === "alternate") {
-      await db
-        .update(shipment)
-        .set({ trackingNumber: "FIRSTLEG", extraTrackingNumbers: [secondary] })
-        .where(eq(shipment.id, target.id));
+      await updateShipmentRowWithIdentity(ctx.db, target.id, {
+        trackingNumber: "FIRSTLEG",
+        extraTrackingNumbers: [secondary],
+      });
     }
     expect(
       (await load()).purchase?.shipments.find(
@@ -3569,23 +3570,19 @@ describe("non-agent host service authority", () => {
     );
     await expect(save(slip + "-2")).rejects.toThrow(/exact quote/);
     // Separate shipment windows allow reuse. A number alone cannot pick one.
-    await db
-      .update(shipment)
-      .set({
-        extraTrackingNumbers: [
-          {
-            trackingNumber: "test track a",
-            carrierId: null,
-            carrierName: null,
-          },
-        ],
-      })
-      .where(eq(shipment.id, sibling.id));
+    await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
+      extraTrackingNumbers: [
+        {
+          trackingNumber: "test track a",
+          carrierId: null,
+          carrierName: null,
+        },
+      ],
+    });
     await expect(save(text)).rejects.toThrow(/complete purchase line/);
-    await db
-      .update(shipment)
-      .set({ extraTrackingNumbers: [] })
-      .where(eq(shipment.id, sibling.id));
+    await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
+      extraTrackingNumbers: [],
+    });
     await expect(save(text, 1)).rejects.toThrow(/complete purchase line/);
     const [cup] = await db
       .select({ id: product.id })
@@ -3637,27 +3634,23 @@ describe("non-agent host service authority", () => {
   it.each(["clipped quote", "removed reference", "reused number"] as const)(
     "records a failed parcel action when approval proof changes (%s)",
     async (cause) => {
-      const { apply, contents, setPage, slip, db, target, sibling } =
+      const { apply, contents, setPage, slip, target, sibling } =
         await approvedParcel("alternate");
       if (cause === "clipped quote") await setPage(slip + "9");
       else if (cause === "removed reference")
-        await db
-          .update(shipment)
-          .set({ extraTrackingNumbers: [] })
-          .where(eq(shipment.id, target.id));
+        await updateShipmentRowWithIdentity(ctx.db, target.id, {
+          extraTrackingNumbers: [],
+        });
       else
-        await db
-          .update(shipment)
-          .set({
-            extraTrackingNumbers: [
-              {
-                trackingNumber: "test track a",
-                carrierId: null,
-                carrierName: null,
-              },
-            ],
-          })
-          .where(eq(shipment.id, sibling.id));
+        await updateShipmentRowWithIdentity(ctx.db, sibling.id, {
+          extraTrackingNumbers: [
+            {
+              trackingNumber: "test track a",
+              carrierId: null,
+              carrierName: null,
+            },
+          ],
+        });
       const failed = await apply();
       expect(failed).toMatchObject({
         status: "failed",
@@ -3712,10 +3705,9 @@ describe("non-agent host service authority", () => {
           proposalId,
         });
       if (reference === "alternate") {
-        await db
-          .update(shipment)
-          .set({ extraTrackingNumbers: [] })
-          .where(eq(shipment.id, target.id));
+        await updateShipmentRowWithIdentity(ctx.db, target.id, {
+          extraTrackingNumbers: [],
+        });
         // The cited reference was corrected. Undo still owns the exact
         // item revision and must leave the corrected references alone.
       }
@@ -4598,15 +4590,12 @@ describe("non-agent host service authority", () => {
       { ...cost, parcelOrderIds: ["70003"] },
       posted,
     ]);
-    await db
-      .update(shipment)
-      .set({
-        trackingNumber: "SECONDLEG",
-        extraTrackingNumbers: [
-          { trackingNumber: "SYNTRACK001", carrierId: null, carrierName: null },
-        ],
-      })
-      .where(eq(shipment.id, parcel.id));
+    await updateShipmentRowWithIdentity(ctx.db, parcel.id, {
+      trackingNumber: "SECONDLEG",
+      extraTrackingNumbers: [
+        { trackingNumber: "SYNTRACK001", carrierId: null, carrierName: null },
+      ],
+    });
     await detail("70004", "SECONDLEG");
     expect((await read()).unassignedBookings).toEqual([
       { ...cost, parcelOrderIds: ["70003", "70004"] },
