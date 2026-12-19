@@ -297,7 +297,6 @@ export const enqueueBrowserCommandResult = z.discriminatedUnion("status", [
     commandId: z.uuid(),
     url: z.string().url(),
     expiresAt: z.iso.datetime(),
-    hasConnectedBrowser: z.boolean(),
   }),
   z.object({
     status: z.literal("already_completed"),

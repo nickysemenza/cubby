@@ -1304,7 +1304,7 @@ describe("non-agent host service authority", () => {
     const join = () => enqueueBrowserCommand(ctx.db, owned.id, joining);
     const joined = await join();
     if (joined.status !== "queued") throw Error("Missing shared command");
-    expect(joined).toEqual({ ...firstVisit, hasConnectedBrowser: true });
+    expect(joined).toEqual(firstVisit);
     expect((await claimNextBrowserCommand(ctx.db, one)).command).toBeNull();
     const nextPage = url + "/details";
     const captureMs = { load: 222, settle: 350, read: 75, images: 0 };

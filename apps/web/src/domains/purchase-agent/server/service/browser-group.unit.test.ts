@@ -121,7 +121,6 @@ it.each(["challenge", "refusal", "complete", "exchange", "mismatch", "full"])(
           url,
           commandId,
           expiresAt: new Date(Date.now() + 30000).toISOString(),
-          hasConnectedBrowser: true,
         };
       },
     );
