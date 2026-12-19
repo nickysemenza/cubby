@@ -212,6 +212,8 @@ ${
      Batch up to 20 receipt titles with optional brand. Supply the seller's printed SKU or item number in \`sku\`. Review all external_id candidates before creating a Product. A null skuCollision can mean several Products share the code.
 6. Call \`propose_purchase_repair\` with a crisp summary, cited \`findings\`, and
    typed \`actions\`.
+   - Copy each \`evidenceQuote\` exactly from one continuous passage on its
+     \`sourceUrl\`. Put comparisons and summaries of separate rows in \`detail\`.
    - Safe reversible Tier 1–2 actions (verified order URLs, additive metadata,
      and exact Product links/creates after catalog lookup) apply automatically with instant Undo.
    - Parcel contents, ambiguous matches, overwrites, renames and financial notes

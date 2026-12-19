@@ -5012,11 +5012,18 @@ describe("non-agent host service authority", () => {
             severity: "gap" as const,
             title: "Order",
             detail: "Check original.",
+            evidenceQuote:
+              orderId === "70001"
+                ? "Order #70001\nOrder date: 2026-10-05"
+                : orderId === "70003"
+                  ? "Order #70001"
+                  : "Order #" + orderId + "; Order date: 2026-10-05",
             sourceUrl: "https://store.example/orders/" + orderId,
             missingOrder: { orderId, orderDate: "2026-10-05" },
           })),
           {
             id: "shipment-note",
+            evidenceQuote: "Tracking number: 9400000000000000000003",
             severity: "info",
             title: "Shipment evidence for order #70014",
             detail:
@@ -5039,6 +5046,12 @@ describe("non-agent host service authority", () => {
       undefined,
       undefined,
     ]);
+    expect(findings?.[0]?.evidenceQuote).toBe(
+      "Order #70001\nOrder date: 2026-10-05",
+    );
+    // Another page and a paraphrase cannot supply a direct quote.
+    expect(findings?.[1]?.evidenceQuote).toBeUndefined();
+    expect(findings?.[2]?.evidenceQuote).toBeUndefined();
     expect(findings?.[4]).toMatchObject({
       id: "shipment-note",
       severity: "gap",

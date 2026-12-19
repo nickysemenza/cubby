@@ -587,10 +587,23 @@ function EvidenceDrawer({
                     <ShortcodeProse>{finding.detail}</ShortcodeProse>
                   </div>
                   {finding.evidenceQuote ? (
-                    <blockquote className="mt-1 border-l-2 border-border pl-2 text-2xs text-muted-foreground italic">
-                      “{finding.evidenceQuote}”
-                    </blockquote>
+                    <div className="mt-1 border-l-2 border-border pl-2 text-2xs wrap-anywhere whitespace-pre-wrap text-muted-foreground">
+                      {finding.evidenceQuote}
+                    </div>
                   ) : null}
+                  {browserState.visitedPages
+                    .filter((page) => page.url === finding.sourceUrl)
+                    .map((page) => (
+                      <a
+                        key={page.pageRef}
+                        href={page.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mr-2 text-2xs text-muted-foreground underline hover:text-foreground"
+                      >
+                        Source {page.pageRef} · {page.title || page.url}
+                      </a>
+                    ))}
                   {finding.missingOrder ? (
                     <Row gap="xs" align="center" wrap className="mt-1.5">
                       <span className="font-mono text-2xs text-muted-foreground">

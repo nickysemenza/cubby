@@ -65,7 +65,14 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
           startedAt: "2026-01-02T00:00:00Z",
         })}
         browserState={fromPartial({
-          visitedPages: [],
+          visitedPages: [
+            {
+              pageRef: "p1",
+              url: "https://store.example/orders/123",
+              title: "Order detail",
+              kind: "order",
+            },
+          ],
           latestProposal: {
             status: "proposed",
             proposal: {
@@ -73,6 +80,8 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
               findings: [
                 {
                   id: "other",
+                  sourceUrl: "https://store.example/orders/123",
+                  evidenceQuote: "Order number\nSYN-123456",
                   severity: "gap",
                   title: "Conflicting confirmation",
                   detail: "Check EML-23456 before accepting.",
@@ -119,6 +128,14 @@ it("keeps the exact proposed order number beside Pi's linked receipt rationale",
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
   fireEvent.click(screen.getByText(/Evidence · .*1 finding/));
+  expect(
+    screen
+      .getByRole("link", { name: "Source p1 · Order detail" })
+      .getAttribute("href"),
+  ).toBe("https://store.example/orders/123");
+  expect(screen.getByText("Order number SYN-123456").textContent).toBe(
+    "Order number\nSYN-123456",
+  );
   expect(screen.getByText("email EML-23456")).toBeTruthy();
   expect(
     screen.getByText(/prints the number beside the matching total/),
