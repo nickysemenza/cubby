@@ -1201,13 +1201,22 @@ describe("non-agent host service authority", () => {
       status: "already_completed",
       commandId: joined.commandId,
     });
+    const callbacks = (
+      await listSettledPurchaseRepairSignals(ctx.db, owned.id)
+    ).filter((sig) => sig.key === joined.commandId);
+    expect(callbacks).toHaveLength(2);
+    for (const callback of callbacks) {
+      expect(callback.signalKind).toBe("browser_command");
+      expect(callback.value).toEqual({
+        commandId: joined.commandId,
+        status: "completed",
+      });
+    }
     const pending = new Map(
-      (await listSettledPurchaseRepairSignals(ctx.db, owned.id))
-        .filter((sig) => sig.key === joined.commandId)
-        .map((sig) => [
-          repairSignalKey(sig.signalKind, sig.key, sig.taskId),
-          sig.taskId,
-        ]),
+      callbacks.map((sig) => [
+        repairSignalKey(sig.signalKind, sig.key, sig.taskId),
+        sig.taskId,
+      ]),
     );
     expect([...pending.values()].sort()).toEqual(["10", "11"]);
     expect(await read("reread")).toMatchObject({

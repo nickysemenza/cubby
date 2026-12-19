@@ -887,3 +887,12 @@ the three-message parcel case settled in 26.5 seconds and the hosted receipt
 in 6.8 seconds. Both matched the expected outcomes. Only the hosted receipt's
 reason text differed. Compare unsupported link attempts, elapsed time and
 valid links on fresh Runs before attributing any speedup to these hints.
+
+### Browser callback recovery
+
+Measure the serialized size of settled command rows and the fields needed
+to redeliver their signals for the same generation. Recovery runs before
+and after a coordinator page. It should never fetch earlier page observations
+or proposal bodies just to reconstruct a notification. Verify the original
+task and every joined waiter receive the same status and command ID.
+Measure the gap between consecutive visits separately from page load time.

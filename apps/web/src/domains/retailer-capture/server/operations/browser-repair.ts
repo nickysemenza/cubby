@@ -5005,7 +5005,12 @@ export async function listSettledPurchaseRepairSignals(
   const q = repositoryQueries(db);
   const [commands, proposals, recipients] = await Promise.all([
     q
-      .select()
+      .select({
+        id: browserAgentCommand.id,
+        piTaskId: browserAgentCommand.piTaskId,
+        status: browserAgentCommand.status,
+        errorCode: browserAgentCommand.errorCode,
+      })
       .from(browserAgentCommand)
       .where(
         and(
@@ -5016,7 +5021,13 @@ export async function listSettledPurchaseRepairSignals(
       )
       .orderBy(asc(browserAgentCommand.createdAt)),
     q
-      .select()
+      .select({
+        id: browserRepairProposal.id,
+        piTaskId: browserRepairProposal.piTaskId,
+        status: browserRepairProposal.status,
+        approvedActionIds: browserRepairProposal.approvedActionIds,
+        decisionNote: browserRepairProposal.decisionNote,
+      })
       .from(browserRepairProposal)
       .where(
         and(
