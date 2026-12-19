@@ -78,6 +78,15 @@ describe("rollupCategoryMatrixCells", () => {
       divergedCount: 0,
       unmappedCount: 0,
     });
+    // Exact-column `splitsByProduct` keeps leaf SPC bookings without duplicating
+    // them into a sibling parent SPC column (`SPC-home`).
+    expect(
+      result.splitsByProduct.get("CAT-household")?.get("SPC-cleaning")
+        ?.netCents,
+    ).toBe(4250);
+    expect(result.splitsByProduct.get("CAT-household")?.has("SPC-home")).toBe(
+      false,
+    );
   });
 
   it("propagates leaf overrides and unmapped spend accurately to ancestor rows", () => {

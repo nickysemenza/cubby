@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildMatrixTsv,
+  formatSharePercent,
+  sortFlattenedMatrixRows,
+} from "./matrix-export";
+import type { FlattenedMatrixRow } from "./matrix-tree";
+
+describe("formatSharePercent", () => {
+  it("formats whole shares, tiny non-zero shares, and zero denominators", () => {
+    expect(formatSharePercent(50, 200)).toBe("25%");
+    expect(formatSharePercent(0.2, 200)).toBe("<1%");
+    expect(formatSharePercent(-0.2, 200)).toBe(">-1%");
+    expect(formatSharePercent(0, 200)).toBe("0%");
+    expect(formatSharePercent(10, 0)).toBe("—");
+  });
+});
+
+describe("buildMatrixTsv", () => {
+  it("serializes headers, indented tree rows, escaping, and footer rows", () => {
+    const tsv = buildMatrixTsv({
+      cornerLabel: "Category",
+      leadingHeaders: ["Total"],
+      columnHeaders: ["Home", "Food & Drink"],
+      rows: [
+        {
+          depth: 0,
+          label: "Household",
+          leadingValues: ["$120"],
+          cellValues: ["$100", "$20"],
+        },
+        {
+          depth: 1,
+          label: "Cleaning\tSupplies",
+          leadingValues: ["$100"],
+          cellValues: ["$100", ""],
+        },
+      ],
+      footerRows: [
+        {
+          label: "Booked spend",
+          leadingValues: ["$120"],
+          cellValues: ["$100", "$20"],
+        },
+      ],
+    });
+
+    expect(tsv).toBe(
+      [
+        "Category\tTotal\tHome\tFood & Drink",
+        "Household\t$120\t$100\t$20",
+        '"  Cleaning\tSupplies"\t$100\t$100\t',
+        "Booked spend\t$120\t$100\t$20",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("sortFlattenedMatrixRows", () => {
+  const mkRow = (
+    id: string,
+    depth: number,
+  ): FlattenedMatrixRow<{ id: string }> => ({
+    id,
+    depth,
+    hasChildren: depth === 0,
+    childCount: depth === 0 ? 1 : 0,
+    expanded: depth === 0,
+    matched: true,
+    data: { id },
+  });
+
+  it("sorts siblings by numeric score while keeping children attached to their parents", () => {
+    const rows = [
+      mkRow("p1", 0),
+      mkRow("p1-a", 1),
+      mkRow("p1-b", 1),
+      mkRow("p2", 0),
+      mkRow("p2-a", 1),
+      mkRow("p3", 0),
+    ];
+    const scores: Record<string, number | null> = {
+      p1: 100,
+      "p1-a": 20,
+      "p1-b": 80,
+      p2: 300,
+      "p2-a": 300,
+      p3: null,
+    };
+
+    expect(
+      sortFlattenedMatrixRows(rows, (r) => scores[r.id] ?? null, "desc").map(
+        (r) => r.id,
+      ),
+    ).toEqual(["p2", "p2-a", "p1", "p1-b", "p1-a", "p3"]);
+
+    expect(
+      sortFlattenedMatrixRows(rows, (r) => scores[r.id] ?? null, "asc").map(
+        (r) => r.id,
+      ),
+    ).toEqual(["p1", "p1-a", "p1-b", "p2", "p2-a", "p3"]);
+  });
+});

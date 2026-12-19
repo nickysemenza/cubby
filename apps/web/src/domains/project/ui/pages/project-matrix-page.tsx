@@ -8,12 +8,14 @@ import type {
 } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
+import { EntityIcon } from "~/entity/entities";
 import { entityListFor } from "~/entity/entity-list";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
+import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
@@ -35,8 +37,10 @@ import {
 } from "~/ui/data-ink/matrix/relational-matrix";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { TreeExpandAllButton } from "~/ui/data-ink/table/tree-node-cell";
+import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import { Picker } from "~/ui/forms/picker";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -56,6 +60,7 @@ interface ProjectMatrixColumnData {
   key: string;
   label: string;
   emoji: string | null;
+  icon: ReactNode;
   isUnassigned: boolean;
 }
 
@@ -261,10 +266,31 @@ function ProjectMatrixWorkspace() {
   );
 
   const tradeOptions = useTradeOptions();
+  const expenseMeta = useEntityMetadata("expense");
   const tradeLabels = useMemo(
     () => new Map(tradeOptions.map((opt) => [opt.value, opt.label])),
     [tradeOptions],
   );
+  const tradeIcons = useMemo(
+    () => new Map(tradeOptions.map((opt) => [opt.value, opt.icon])),
+    [tradeOptions],
+  );
+  const costTypeIcons = useMemo(() => {
+    const options =
+      expenseMeta.fields.fields.find((field) => field.key === "costType")
+        ?.control?.options ?? [];
+    return new Map<string, ReactNode>(
+      options.map((opt) => [
+        opt.value,
+        <OptionGlyph
+          key={opt.value}
+          name={optionGlyphName(opt.glyph) ?? "shapes"}
+          weight="regular"
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />,
+      ]),
+    );
+  }, [expenseMeta.fields.fields]);
 
   const projectsQuery = useAllEntityRecords("project");
   const matrixQuery = useQuery(
@@ -379,14 +405,33 @@ function ProjectMatrixWorkspace() {
           meta?.label ?? key,
           tradeLabels,
         );
+        const isUnassigned = key === UNASSIGNED_COLUMN_KEY;
+        const icon: ReactNode = isUnassigned ? (
+          <WarningIcon
+            aria-hidden="true"
+            className="size-3 shrink-0 text-warning-ink"
+          />
+        ) : axis === "trade" ? (
+          (tradeIcons.get(key) ?? null)
+        ) : axis === "costType" ? (
+          (costTypeIcons.get(key) ?? null)
+        ) : axis === "vendor" && !meta?.emoji ? (
+          <EntityIcon
+            entity="vendor"
+            size={12}
+            className="shrink-0 text-muted-foreground"
+          />
+        ) : null;
         return {
           key,
           title: label,
+          exportLabel: label,
           data: {
             key,
             label,
             emoji: meta?.emoji ?? null,
-            isUnassigned: key === UNASSIGNED_COLUMN_KEY,
+            icon,
+            isUnassigned,
           },
         };
       });
@@ -398,6 +443,8 @@ function ProjectMatrixWorkspace() {
     axis,
     showAllColumns,
     tradeLabels,
+    tradeIcons,
+    costTypeIcons,
   ]);
 
   const footer = useMemo((): CrossTabFooterRow[] => {
@@ -531,11 +578,18 @@ function ProjectMatrixWorkspace() {
           cornerLabel="Project"
           rows={rows}
           columns={columns}
+          valueModeLabel="$"
+          hasActiveFilter={queryTerm.length > 0}
+          getRowExportLabel={(row) => row.data.name}
           leadingColumns={[
             {
               key: "total",
               header: "Total",
               align: "right",
+              exportValue: (row) => {
+                const metric = rollup.projectTotals.get(row.id);
+                return metric ? formatCurrency(metric.netCents / 100, 0) : "";
+              },
               cell: (row) => {
                 const metric = rollup.projectTotals.get(row.id);
                 if (!metric || (metric.netCents === 0 && metric.count === 0)) {
@@ -565,11 +619,13 @@ function ProjectMatrixWorkspace() {
             })
           }
           renderColumnHeader={(col) => (
-            <span className="inline-flex items-center gap-1">
-              {col.data.emoji && (
+            <span className="inline-flex min-w-0 items-center gap-1">
+              {col.data.emoji ? (
                 <span aria-hidden="true">{col.data.emoji}</span>
+              ) : (
+                col.data.icon
               )}
-              <span className="max-w-28 truncate">{col.data.label}</span>
+              <span className="truncate">{col.data.label}</span>
             </span>
           )}
           getCell={(row, col) => {
@@ -583,6 +639,7 @@ function ProjectMatrixWorkspace() {
               : heatBucket(Math.abs(metric.netCents), rollup.maxAbsCellCents);
             return {
               content: amountLabel,
+              numericValue: metric.netCents / 100,
               tone: col.data.isUnassigned ? "warning" : undefined,
               heatBucket: bucket,
               title: `${row.data.name} × ${col.data.label}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses)`,
@@ -590,6 +647,7 @@ function ProjectMatrixWorkspace() {
             };
           }}
           selection={selection}
+          onClearSelection={() => setSelection(null)}
           onSelect={(next) =>
             setSelection((current) =>
               current &&
