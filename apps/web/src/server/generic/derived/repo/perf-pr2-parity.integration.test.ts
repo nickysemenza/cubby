@@ -19,6 +19,7 @@ import {
 } from "~/domains/household-contribution/server/repo/allocation";
 import { refreshExpenseContributions } from "~/domains/household-contribution/server/repo/expense-contribution-store";
 import { readConvergence } from "~/domains/observability/server/repo/purchases";
+import { readEmailMailKeysForMails } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import {
   purchaseScaffold,
   readPurchaseById,
@@ -38,6 +39,7 @@ import {
   emailTrackingRef,
   expense,
   expenseAttribution,
+  orderMail,
   purchase,
   purchaseReadSnapshot,
   runOperation,
@@ -341,7 +343,7 @@ describe("PR 2 relational projections parity", () => {
     expect(dirtyDetail?.reconciliation).toBe("mismatch");
   });
 
-  it("maintains DecisionCurrentState, RunOperation target columns, and EmailTrackingRef via triggers", async () => {
+  it("maintains DecisionCurrentState via trigger, RunOperation target columns via generated columns, and EmailTrackingRef via owning app writer", async () => {
     const db = ctx.db;
     const q = getDb(db);
 
@@ -350,19 +352,38 @@ describe("PR 2 relational projections parity", () => {
       kind: "member",
     });
 
+    const [sourceMail] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: party.id,
+        rawChecksum: "synthetic-checksum-1",
+      })
+      .returning({ id: orderMail.id });
+    if (!sourceMail) throw new Error("Expected synthetic OrderMail");
+
     const mail = await insertWithShortcode(db, "email", {
       ledgerPartyId: party.id,
+      orderMailId: sourceMail.id,
       mailboxId: "synthetic-box",
       messageId: "synthetic-msg-1",
       checksum: "synthetic-checksum-1",
       status: "pending",
-      trackingKeys: [
-        { number: "1Z-999-AA1-01-2345-6784", carrier: "UPS" },
-        { number: "short", carrier: "UPS" },
-      ],
     });
 
-    // EmailTrackingRef trigger extracts normalized >= 8-char tracking numbers.
+    // Owning app writer (readEmailMailKeysForMails) extracts normalized >= 8-char tracking numbers into EmailTrackingRef.
+    await readEmailMailKeysForMails(db, [
+      {
+        id: sourceMail.id,
+        rawChecksum: "synthetic-checksum-1",
+        subject: "Shipped via UPS",
+        content: {
+          bodyText: "Tracking number 1Z999AA10123456784 is on the way.",
+          bodyHtml: null,
+          snippet: null,
+        },
+        sender: "ship@synthetic.test",
+      },
+    ]);
     const refs = await q
       .select()
       .from(emailTrackingRef)
@@ -375,13 +396,24 @@ describe("PR 2 relational projections parity", () => {
       },
     ]);
 
-    // Updating trackingKeys replaces EmailTrackingRef rows automatically.
+    // Clearing mailKeysChecksum + re-running readEmailMailKeysForMails replaces EmailTrackingRef rows transactionally.
     await q
       .update(email)
-      .set({
-        trackingKeys: [{ number: "9400-1118-9922-3333", carrier: "USPS" }],
-      })
+      .set({ mailKeysChecksum: null })
       .where(eq(email.id, mail.id));
+    await readEmailMailKeysForMails(db, [
+      {
+        id: sourceMail.id,
+        rawChecksum: "synthetic-checksum-1",
+        subject: "Shipped via USPS",
+        content: {
+          bodyText: "USPS tracking 9400 1118 9922 3333 4444 55 is ready.",
+          bodyHtml: null,
+          snippet: null,
+        },
+        sender: "ship@synthetic.test",
+      },
+    ]);
     const updatedRefs = await q
       .select()
       .from(emailTrackingRef)
@@ -389,7 +421,7 @@ describe("PR 2 relational projections parity", () => {
     expect(updatedRefs).toEqual([
       {
         emailId: mail.id,
-        normalizedNumber: "9400111899223333",
+        normalizedNumber: "9400111899223333444455",
         carrier: "USPS",
       },
     ]);
@@ -524,7 +556,7 @@ describe("PR 2 relational projections parity", () => {
       ),
     ).toBeUndefined();
 
-    // RunOperation trigger extracts targetEntityId, targetEntityKind, hasMailOutcome.
+    // RunOperation STORED generated columns extract targetEntityId, targetEntityKind, and hasMailOutcome without a trigger.
     const runRow = await insertWithShortcode(db, "run", {
       ledgerPartyId: party.id,
       actorLedgerPartyShortcode: party.shortcode,
@@ -535,24 +567,60 @@ describe("PR 2 relational projections parity", () => {
       status: "completed",
       trigger: "manual",
     });
-    const [op] = await q
+    const insertedOps = await q
       .insert(runOperation)
-      .values({
-        runId: runRow.id,
-        operationId: "synthetic-op-1",
-        kind: "target_outcome",
-        inputFingerprint: "synthetic-fp-1",
-        state: "completed",
-        result: {
-          target: { entityKind: "email", entityId: mail.id },
-          mailOutcome: { outcome: "linked" },
+      .values([
+        {
+          runId: runRow.id,
+          operationId: "synthetic-op-1",
+          kind: "target_outcome",
+          inputFingerprint: "synthetic-fp-1",
+          state: "completed",
+          result: {
+            target: { entityKind: "email", entityId: mail.id },
+            mailOutcome: { outcome: "linked" },
+          },
         },
-      })
+        {
+          runId: runRow.id,
+          operationId: "synthetic-op-malformed",
+          kind: "target_outcome",
+          inputFingerprint: "synthetic-fp-2",
+          state: "completed",
+          result: {
+            target: { entityKind: "", entityId: "not-a-uuid" },
+            mailOutcome: null,
+          },
+        },
+        {
+          runId: runRow.id,
+          operationId: "synthetic-op-non-object",
+          kind: "target_outcome",
+          inputFingerprint: "synthetic-fp-3",
+          state: "completed",
+          result: ["non-object"],
+        },
+      ])
       .returning();
-    expect(op).toMatchObject({
-      targetEntityId: mail.id,
-      targetEntityKind: "email",
-      hasMailOutcome: true,
-    });
+    expect(insertedOps).toMatchObject([
+      {
+        operationId: "synthetic-op-1",
+        targetEntityId: mail.id,
+        targetEntityKind: "email",
+        hasMailOutcome: true,
+      },
+      {
+        operationId: "synthetic-op-malformed",
+        targetEntityId: null,
+        targetEntityKind: null,
+        hasMailOutcome: false,
+      },
+      {
+        operationId: "synthetic-op-non-object",
+        targetEntityId: null,
+        targetEntityKind: null,
+        hasMailOutcome: false,
+      },
+    ]);
   });
 });
