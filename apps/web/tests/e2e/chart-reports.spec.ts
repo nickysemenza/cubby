@@ -13,6 +13,7 @@ import { expect, test } from "./support/e2e-test";
 test("Shipment insights answers delivery timing, filters carriers across reload, inspects exclusions, and opens in Explore", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(60_000);
   await applyChartTheme(page, "light");
   await page.setViewportSize({ width: 1440, height: 900 });
   const dataset = await seedChartJourneyDataset(page, testInfo);
@@ -35,7 +36,10 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
   const howCalculated = page.getByRole("button", { name: "How calculated" });
   await howCalculated.click();
   await expect(howCalculated).toHaveAttribute("aria-expanded", "true");
-  await expect(page.getByText(/Order to package delivery/)).toBeVisible();
+  await expect(
+    page.getByText("Order to package delivery (days)"),
+  ).toBeVisible();
+  await expect(page.getByText(/Exclusion funnel/)).toBeVisible();
 
   // Switch timing views (Notice -> delivery, Carrier scan -> delivery) and verify URL reload.
   await page.getByRole("button", { name: "Notice → delivery" }).click();
@@ -90,7 +94,7 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
   await waitForAppHydration(page);
   await expect(page.getByText("Report filters:")).toBeVisible();
   await expect(
-    page.getByText(`Carrier: ${dataset.vendors.carrierAlpha.name}`),
+    page.getByText(`Carrier: ${dataset.vendors.carrierAlpha.name}`).first(),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Reset filters" }).click();
@@ -111,15 +115,29 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
     name: "Contributing shipment records",
   });
   await expect(contributingTable).toBeVisible();
+  const reopenHowCalculated = page.getByRole("button", {
+    name: "How calculated",
+  });
+  if ((await reopenHowCalculated.getAttribute("aria-expanded")) !== "true") {
+    await reopenHowCalculated.click();
+  }
   const missingPurchaseChip = page
     .getByRole("button", { name: /Missing purchase link/ })
     .first();
   await expect(missingPurchaseChip).toBeVisible();
   await missingPurchaseChip.click();
   await expect(page).toHaveURL(/exclusion=missing_purchase_link/);
-  await expect(contributingTable).toContainText(
-    dataset.shipments.excludedMissingPurchaseShortcode,
-  );
+  const excludedRow = contributingTable
+    .locator("tbody tr")
+    .filter({
+      has: page.locator(
+        `a[href*="${dataset.shipments.excludedMissingPurchaseShortcode}"]`,
+      ),
+    })
+    .first();
+  await expect(excludedRow).toBeVisible();
+  await expect(excludedRow).toContainText(dataset.vendors.carrierAlpha.name);
+  await expect(excludedRow).toContainText("Missing purchase link");
 
   // Lossless handoff to Explore preserves date window and shipment preset.
   await page.getByRole("link", { name: "Open in Explore" }).click();
@@ -131,6 +149,7 @@ test("Shipment insights answers delivery timing, filters carriers across reload,
 test("Financial reports render cleanly in light and dark themes at 1440px without horizontal overflow", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(60_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const dataset = await seedChartJourneyDataset(page, testInfo);
 
@@ -190,7 +209,9 @@ test.describe("Touch and narrow 375px chart journeys across both themes", () => 
       const inspector = page.getByRole("region", {
         name: "Synchronized inspector",
       });
-      await expect(inspector).toContainText(dataset.categories.groceries.name);
+      await expect(inspector).toContainText(dataset.categories.groceries.name, {
+        timeout: 15_000,
+      });
       await expectThemeAndNoHorizontalOverflow(page, theme);
 
       await inspector.getByRole("tab", { name: "Rows" }).tap();

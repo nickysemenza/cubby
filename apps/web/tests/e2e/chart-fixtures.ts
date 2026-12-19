@@ -1,7 +1,6 @@
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
-import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { drainDerivedRefreshFrontier } from "~/server/testing/derived-refresh";
 
@@ -141,19 +140,6 @@ export async function seedChartJourneyDataset(
     name: carrierBetaName,
   });
 
-  const orderAlpha = await insertFieldsFixture(db, "purchase", {
-    vendorId: graph.merchantAlpha.id as never,
-    orderId: uniqueName(testInfo, "SYN-ORD-A"),
-    date: "2024-01-10",
-    statedTotal: 8400n,
-  });
-  const orderBeta = await insertFieldsFixture(db, "purchase", {
-    vendorId: graph.merchantBeta.id as never,
-    orderId: uniqueName(testInfo, "SYN-ORD-B"),
-    date: "2024-02-08",
-    statedTotal: 11600n,
-  });
-
   const { actor } = await createEvidenceHarnessContext(page);
   const trackFast = uniqueName(testInfo, "SYN-TRK-FAST");
   const trackSlow = uniqueName(testInfo, "SYN-TRK-SLOW");
@@ -169,7 +155,7 @@ export async function seedChartJourneyDataset(
         capturedAt: "2024-01-15T12:00:00Z",
         content: `Synthetic carrier tracking capture ${trackFast}`,
       },
-      purchaseId: orderAlpha.shortcode,
+      purchaseId: graph.purchaseJan.id,
       shipments: [
         {
           shipmentId: null,
@@ -231,7 +217,7 @@ export async function seedChartJourneyDataset(
         capturedAt: "2024-02-15T12:00:00Z",
         content: `Synthetic carrier tracking capture ${trackSlow}`,
       },
-      purchaseId: orderBeta.shortcode,
+      purchaseId: graph.purchaseFeb.id,
       shipments: [
         {
           shipmentId: null,
