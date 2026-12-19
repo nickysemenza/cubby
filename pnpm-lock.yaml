@@ -294,9 +294,15 @@ importers:
       '@types/node':
         specifier: ^26.6.5
         version: 26.6.5
+      '@types/ws':
+        specifier: 8.5.10
+        version: 8.5.10
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      ws:
+        specifier: 8.23.1
+        version: 8.23.1
 
   apps/web:
     dependencies:

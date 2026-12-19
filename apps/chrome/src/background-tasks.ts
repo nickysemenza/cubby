@@ -98,6 +98,7 @@ import {
   type Connection,
   type ExtensionState,
 } from "./state.ts";
+import { isUpdateActivating } from "./updater.ts";
 
 const LOAD_TIMEOUT = 15_000;
 // Reserve one slot for an explicit check or retry even while both unattended
@@ -3133,10 +3134,12 @@ export async function runAgentCommands(
   maxCommands = BROWSER_TARGET === "safari" ? 1 : 5,
   requested?: Extract<WorkerRequest, { type: "check-now" }>,
   poll: "normal" | "interactive" | "continuation" = "normal",
+  notifiedGrant?: string,
 ): Promise<number> {
   const { grantId: requestedGrant, resumeParcel, history } = requested ?? {};
   if (history && resumeParcel) return 0;
   const selectedEvidence = Boolean(history || resumeParcel);
+  const expectedGrant = requestedGrant ?? notifiedGrant;
   await recoverEvidenceTabs();
   const limit =
     BROWSER_TARGET === "safari"
@@ -3148,7 +3151,7 @@ export async function runAgentCommands(
   const connection = state.connection;
   if (!connection) return 0;
   const grantId = resolveActiveAgentGrantId(connection, state);
-  if (!grantId || (requestedGrant && requestedGrant !== grantId)) return 0;
+  if (!grantId || (expectedGrant && expectedGrant !== grantId)) return 0;
 
   const lastKey = "lastTracking:" + grantId;
   const discoveryDue =
@@ -3162,13 +3165,14 @@ export async function runAgentCommands(
   let resumeHistory: BrowserEvidenceClaim["run"] | undefined;
 
   for (let i = 0; i < limit; i += 1) {
+    if (isUpdateActivating()) break;
     const next = await navigator.locks.request(
       RUNNER_LOCK,
-      selectedEvidence
+      selectedEvidence || notifiedGrant
         ? { signal: AbortSignal.timeout(5000) }
         : { ifAvailable: true },
       async (lock) => {
-        if (!lock) return;
+        if (!lock || isUpdateActivating()) return;
         const current = await readState();
         if (resolveActiveAgentGrantId(connection, current) !== grantId) return;
 
@@ -3286,7 +3290,7 @@ export async function runAgentCommands(
     if (next.kind === "command") {
       if (next.acknowledged) {
         reported += 1;
-        // Commands started by MCP arrive via the alarm, without a web wake.
+        // The alarm also handles servers without command notifications.
         // Stay responsive while Pi interprets the page and chooses the next.
         if (BROWSER_TARGET !== "safari") {
           if (burstUntil <= Date.now())

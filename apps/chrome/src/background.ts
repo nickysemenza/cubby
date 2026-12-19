@@ -59,6 +59,10 @@ import {
   usableConnection,
   type ClipTargets,
 } from "./clip.ts";
+import {
+  disconnectCommandDoorbell,
+  syncCommandDoorbell,
+} from "./command-doorbell.ts";
 import { waitForStableDom } from "./compact-bundle.ts";
 import {
   carrierEligibility,
@@ -112,6 +116,7 @@ import {
   retryDeferredUpdate,
   getUpdaterStatus,
   isUpdateActivating,
+  onUpdateActivatingChange,
   tryActivateStagedUpdate,
 } from "./updater.ts";
 
@@ -217,6 +222,7 @@ async function startup() {
   if (!isQuietHoursNow(state.config?.config.quietHours))
     await refreshConfig({ waitForCommands: UPDATER_ENABLED });
   connectNativeHost();
+  void syncCommandDoorbell().catch(() => {});
   void checkAndMaybeActivateUpdate(isUpdaterBusy).catch(() => {});
 }
 
@@ -229,6 +235,8 @@ async function refreshConfig({
   if (!connection || connection.refusedAt) return false;
   const sync = await syncConfig(connection, { force: true });
   if (sync.status !== "ok") return false;
+  if (BROWSER_TARGET === "chrome")
+    void syncCommandDoorbell({ retryUnsupported: true }).catch(() => {});
   await sendHeartbeat(connection);
   const state = await readState();
   if (!isQuietHoursNow(state.config?.config.quietHours)) {
@@ -277,8 +285,12 @@ async function refreshCarrierBadge() {
 if (BROWSER_TARGET === "chrome") {
   void refreshCarrierBadge().catch(() => {});
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if ("connection" in changes || "config" in changes || "paused" in changes) {
+      if (changes["paused"]?.newValue === true) disconnectCommandDoorbell();
+      else void syncCommandDoorbell().catch(() => {});
+    }
     if (
-      area === "local" &&
       Object.keys(changes).some(
         (key) =>
           key === "connection" ||
@@ -290,11 +302,24 @@ if (BROWSER_TARGET === "chrome") {
     )
       void refreshCarrierBadge().catch(() => {});
   });
+  onUpdateActivatingChange((activating) => {
+    if (activating) disconnectCommandDoorbell();
+    else void syncCommandDoorbell().catch(() => {});
+  });
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("online", () => {
+      void syncCommandDoorbell({
+        retryUnsupported: true,
+        immediate: true,
+      }).catch(() => {});
+    });
+  }
 }
 
 void runnerReady
   .then(() => {
     connectNativeHost();
+    return syncCommandDoorbell();
   })
   .catch(() => {});
 
@@ -319,6 +344,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     }
     if (alarm.name === TASKS_ALARM) {
       await runnerReady;
+      void syncCommandDoorbell().catch(() => {});
       try {
         await runAgentCommands();
       } finally {

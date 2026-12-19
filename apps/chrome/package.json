@@ -21,6 +21,8 @@
     "@cubby/schemas": "workspace:*",
     "@playwright/test": "1.65.1",
     "@types/node": "^26.6.5",
-    "esbuild": "^0.28.2"
+    "@types/ws": "8.5.10",
+    "esbuild": "^0.28.2",
+    "ws": "8.23.1"
   }
 }

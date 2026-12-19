@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { WebSocketServer, WebSocket } from "ws";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 
 import {
@@ -62,6 +63,36 @@ export type ContractViolation = {
   issues: unknown;
 };
 
+type MockDoorbellAttempt = {
+  url: string;
+  path: string;
+  topic: string | null;
+  since: string | null;
+  queryKeys: string[];
+  origin: string;
+  hasTicket: boolean;
+  accepted: boolean;
+};
+
+type MockDoorbellSocket = {
+  since: string | null;
+  readonly closed: boolean;
+  send(frame: unknown): void;
+  close(code?: number, reason?: string): void;
+  destroy(): void;
+};
+
+type MockDoorbell = {
+  attempts: MockDoorbellAttempt[];
+  connections: MockDoorbellSocket[];
+  readonly revision: string;
+  readonly pings: number;
+  receivedMessages: string[];
+  ring(revision?: string): number;
+  advanceRevision(revision?: string): string;
+  setRejectStatus(status: number | null): void;
+};
+
 export type MockCubby = {
   origin: string;
   sessionCookieName: string;
@@ -92,6 +123,7 @@ export type MockCubby = {
   runStatuses: Map<string, BrowserRunStatusOut>;
   configResponses: number[];
   violations: ContractViolation[];
+  doorbell: MockDoorbell;
   revoke(): void;
   revokedBy: "member_web" | "extension" | null;
   close(): Promise<void>;
@@ -573,6 +605,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     return send(404, { error: "not_found", message: "Not found." });
   };
 
+  const tickets = new Set<string>();
   const server: Server = createServer((request, response) => {
     void (async () => {
       const requestOrigin = request.headers.origin ?? "";
@@ -602,6 +635,20 @@ export async function startMockCubby(): Promise<MockCubby> {
 
       const url = new URL(request.url ?? "/", "http://mock");
       const path = url.pathname;
+      if (path === "/api/doorbell" && request.method === "POST") {
+        if (
+          !requestOrigin.startsWith("chrome-extension://") ||
+          url.searchParams.get("topic") !== "capture.commands" ||
+          !request.headers.cookie?.includes(
+            `${sessionCookieName}=${sessionCookieValue}`,
+          ) ||
+          state.revokedBy
+        )
+          return send(403);
+        const ticket = randomUUID();
+        tickets.add("cubby.capture." + ticket);
+        return send(200, { ticket });
+      }
       if (path.startsWith("/upload/") && request.method === "PUT") {
         const bytes = await readBody(request);
         state.uploads.set(decodeURIComponent(path.slice("/upload/".length)), {
@@ -689,6 +736,96 @@ export async function startMockCubby(): Promise<MockCubby> {
       );
     })();
   });
+  let doorbellRevision: string = randomUUID();
+  let doorbellRejectStatus: number | null = null;
+  const doorbellAttempts: MockDoorbellAttempt[] = [];
+  const doorbellConnections: MockDoorbellSocket[] = [];
+  const doorbellReceivedMessages: string[] = [];
+
+  const subscriptions = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (request, socket, head) => {
+    const url = new URL(request.url ?? "/", "http://mock");
+    if (url.pathname !== "/api/doorbell") {
+      socket.write(
+        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+      );
+      socket.destroy();
+      return;
+    }
+    const requestOrigin = request.headers.origin ?? "";
+    const protocol = request.headers["sec-websocket-protocol"] ?? "";
+    const hasTicket = tickets.delete(protocol);
+    const topic = url.searchParams.get("topic");
+    const since = url.searchParams.get("since");
+    const attempt: MockDoorbellAttempt = {
+      url: request.url ?? "",
+      path: url.pathname,
+      topic,
+      since,
+      queryKeys: [...url.searchParams.keys()],
+      origin: requestOrigin,
+      hasTicket,
+      accepted: false,
+    };
+    doorbellAttempts.push(attempt);
+
+    const reject = (status: number) => {
+      socket.write(
+        `HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      );
+      socket.destroy();
+    };
+
+    if (doorbellRejectStatus !== null) return reject(doorbellRejectStatus);
+    if (request.method !== "GET") return reject(405);
+    if (topic !== "capture.commands") return reject(400);
+    if (
+      requestOrigin &&
+      !requestOrigin.startsWith("chrome-extension://") &&
+      requestOrigin !== origin
+    ) {
+      return reject(403);
+    }
+    if (!hasTicket) return reject(401);
+    if (state.revokedBy) return reject(403);
+    subscriptions.handleUpgrade(request, socket, head, (ws) => {
+      attempt.accepted = true;
+      const conn: MockDoorbellSocket = {
+        since,
+        get closed() {
+          return ws.readyState !== WebSocket.OPEN;
+        },
+        send(frame) {
+          ws.send(typeof frame === "string" ? frame : JSON.stringify(frame));
+        },
+        close(code, reason) {
+          ws.close(code, reason);
+        },
+        destroy() {
+          ws.terminate();
+        },
+      };
+      doorbellConnections.push(conn);
+      ws.on("close", () => {
+        const index = doorbellConnections.indexOf(conn);
+        if (index !== -1) doorbellConnections.splice(index, 1);
+      });
+      ws.on("error", () => ws.terminate());
+      ws.on("message", (payload) => {
+        const text = payload.toString();
+        doorbellReceivedMessages.push(text);
+        if (text !== "ping")
+          return conn.close(1008, "This subscription is read-only");
+        conn.send("pong");
+      });
+      conn.send({
+        type: since !== null && since !== doorbellRevision ? "ring" : "ready",
+        topic: "capture.commands",
+        revision: doorbellRevision,
+      });
+    });
+  });
+
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no port");
@@ -744,6 +881,38 @@ export async function startMockCubby(): Promise<MockCubby> {
     get violations() {
       return state.violations;
     },
+    doorbell: {
+      attempts: doorbellAttempts,
+      connections: doorbellConnections,
+      get revision() {
+        return doorbellRevision;
+      },
+      get pings() {
+        return doorbellReceivedMessages.filter((message) => message === "ping")
+          .length;
+      },
+      receivedMessages: doorbellReceivedMessages,
+      ring(revision = randomUUID()) {
+        doorbellRevision = revision;
+        let reached = 0;
+        for (const conn of doorbellConnections) {
+          conn.send({
+            type: "ring",
+            topic: "capture.commands",
+            revision: doorbellRevision,
+          });
+          reached += 1;
+        }
+        return reached;
+      },
+      advanceRevision(revision = randomUUID()) {
+        doorbellRevision = revision;
+        return doorbellRevision;
+      },
+      setRejectStatus(status) {
+        doorbellRejectStatus = status;
+      },
+    },
     get revokedBy() {
       return state.revokedBy;
     },
@@ -752,6 +921,7 @@ export async function startMockCubby(): Promise<MockCubby> {
     },
     close: () =>
       new Promise<void>((resolve) => {
+        for (const conn of doorbellConnections) conn.destroy();
         server.closeAllConnections();
         server.close(() => resolve());
       }),
