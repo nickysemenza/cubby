@@ -204,13 +204,14 @@ export async function admissionRead<T>(
 /**
  * Wake the Run actor for a durable coordinator alarm or member prompt. A
  * member's prompt or abort promotes it: a routine Run's dispatch runs now.
+ * Returns false when the Run is no longer running or live.
  */
 export function wakeWaitingDispatch(
   env: Env,
   ctx: HostContext,
   rawRunId: string,
   options: { memberRequested?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   return withHostDatabase(env, ctx, async (db) => {
     const current = await readRun(db, runEntityId.parse(rawRunId));
     if (
@@ -219,10 +220,10 @@ export function wakeWaitingDispatch(
       current.deletedAt ||
       current.retiredAt
     ) {
-      return;
+      return false;
     }
     const parsedPurpose = agentImportRunPurpose.safeParse(current.purpose);
-    if (!parsedPurpose.success) return;
+    if (!parsedPurpose.success) return false;
     const reason = options.memberRequested ? "member_prompt" : "agent_alarm";
     const initialEvent =
       current.coordinatorStartedAt === null && current.dispatchEventId !== null
@@ -247,6 +248,7 @@ export function wakeWaitingDispatch(
       preferStart: true,
       reason,
     });
+    return true;
   });
 }
 
