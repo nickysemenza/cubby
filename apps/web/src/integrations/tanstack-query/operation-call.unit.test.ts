@@ -890,4 +890,144 @@ describe("operation call", () => {
     expect(seenKeys[3]).toBe(originalKey);
     expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
   });
+
+  it("keeps shared attemptId intact when sibling #1 receives 401 first while sibling #2 is still in flight and later loses its ack", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "401-before-uncertain" },
+    };
+    const seenKeys: (string | null)[] = [];
+    let markSecondEntered!: () => void;
+    const secondEntered = new Promise<void>((resolve) => {
+      markSecondEntered = resolve;
+    });
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let dispatchCount = 0;
+
+    restore = overrideOperationDispatch(async (_op, _input, transport) => {
+      dispatchCount += 1;
+      const callIndex = dispatchCount;
+      seenKeys.push(new Headers(transport.headers).get("idempotency-key"));
+      if (callIndex === 1) {
+        // Wait until sibling #2 is also acquired & in flight, then fail with 401 FIRST.
+        await secondEntered;
+        return {
+          ok: false,
+          error: { code: "UNAUTHORIZED", message: "Session expired" },
+        };
+      }
+      if (callIndex === 2) {
+        markSecondEntered();
+        // Sibling #2 stays in flight while #1 settles 401, then loses its ack.
+        await secondGate;
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      if (callIndex === 3) {
+        // Sibling #2's automatic replay also loses its ack.
+        throw new OperationError({
+          code: "NETWORK_ERROR",
+          message: "Failed to fetch",
+        });
+      }
+      // Subsequent manual retry succeeds.
+      return ok({ id: "TSK-ORDER" });
+    });
+
+    const mutation = operationCall<typeof payload, { id: string }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ id: z.string() }).parse(result),
+    });
+
+    const handle1 = mutation.call(payload, { uncertainAckRetryDelayMs: 0 });
+    await vi.waitFor(() => expect(dispatchCount).toBe(1));
+    const handle2 = mutation.call(payload, { uncertainAckRetryDelayMs: 0 });
+
+    // Handle #1 fails with 401 FIRST while handle #2 is still in flight -> must NOT delete K1.
+    await expect(handle1).rejects.toMatchObject({
+      data: { code: "UNAUTHORIZED" },
+    });
+    const key1 = seenKeys[0];
+    expect(key1).toBeTruthy();
+    expect(seenKeys[1]).toBe(key1);
+    expect(getMutationAttempt("entity.mutate", payload)?.attemptId).toBe(key1);
+
+    // Now handle #2 loses its ack and marks K1 uncertain.
+    releaseSecond();
+    await expect(handle2).rejects.toMatchObject({
+      data: { code: "NETWORK_ERROR" },
+    });
+    expect(getMutationAttempt("entity.mutate", payload)).toMatchObject({
+      attemptId: key1,
+      status: "uncertain",
+    });
+
+    // Subsequent manual retry still reuses K1 and clears on ok: true.
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).resolves.toEqual({ id: "TSK-ORDER" });
+    expect(seenKeys[3]).toBe(key1);
+    expect(getMutationAttempt("entity.mutate", payload)).toBeNull();
+  });
+
+  it("aborts automatic replay with zero replay dispatch if the actor switches while queued on noteRetry()'s Web Lock", async () => {
+    const storage = createMemoryStorage();
+    let lockCallCount = 0;
+    const mockLocks = {
+      async request<T>(
+        _name: string,
+        callback: () => Promise<T> | T,
+      ): Promise<T> {
+        lockCallCount += 1;
+        // Lock call #1 = acquire, #2 = pauseForRetry, #3 = noteRetry -> switch actor while queued.
+        if (lockCallCount === 3) {
+          setMutationAttemptActorScope("user-beta");
+        }
+        return await callback();
+      },
+    };
+    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("navigator", { locks: mockLocks });
+    setMutationAttemptActorScope("user-alpha");
+
+    const dispatch = vi.fn(async () => {
+      throw new OperationError({
+        code: "NETWORK_ERROR",
+        message: "Failed to fetch",
+      });
+    });
+    restore = overrideOperationDispatch(dispatch);
+
+    const payload = {
+      action: "create",
+      entity: "task",
+      data: { title: "Switch during noteRetry lock" },
+    };
+    const mutation = operationCall<typeof payload, { ok: boolean }>({
+      operation: "entity.mutate",
+      kind: "mutation",
+      parse: (result) => z.object({ ok: z.boolean() }).parse(result),
+    });
+
+    await expect(
+      mutation.call(payload, { uncertainAckRetryDelayMs: 0 }),
+    ).rejects.toMatchObject({ data: { code: "NETWORK_ERROR" } });
+    // Only the initial dispatch ran; replay was aborted immediately after noteRetry() saw actor switch.
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    setMutationAttemptActorScope("user-alpha");
+    expect(getMutationAttempt("entity.mutate", payload)?.status).toBe(
+      "uncertain",
+    );
+  });
 });

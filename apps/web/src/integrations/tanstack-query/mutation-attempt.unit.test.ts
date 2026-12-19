@@ -655,9 +655,19 @@ describe("mutation-attempt", () => {
       attemptId: "ser-2",
       status: "pending",
     });
-    // Every acquire/confirm/markUncertain/clear serialized through the same lock name.
+    // Every acquire/confirm/markUncertain/clear serialized through the single store-wide lock.
     expect(lockCalls.length).toBeGreaterThanOrEqual(7);
-    expect(new Set(lockCalls).size).toBe(1);
+    expect([...new Set(lockCalls)]).toEqual(["cubby:mutation-attempt:store"]);
+
+    // noteRetry() must NEVER downgrade `"uncertain"` back to `"pending"`.
+    await a2.pauseForRetry();
+    expect(tabA.get("entity.mutate", input)?.status).toBe("uncertain");
+    await a2.noteRetry();
+    expect(tabA.get("entity.mutate", input)).toMatchObject({
+      attemptId: "ser-2",
+      status: "uncertain",
+      dispatchCount: 2,
+    });
     await a2.confirm();
   });
 });

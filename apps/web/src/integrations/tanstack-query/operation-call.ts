@@ -159,6 +159,15 @@ async function dispatchWithUncertainAckRecovery(options: {
 }): Promise<OperationWireValue> {
   const { dispatchOnce, attempt, canRetry, isSameActor, retryDelayMs, signal } =
     options;
+  if (!isSameActor()) {
+    await attempt?.clear();
+    throw new OperationError({
+      code: "FORBIDDEN",
+      reason: "RUN_OPERATION_ACTOR_MISMATCH",
+      message:
+        "The active signed-in member changed before this mutation attempt could start.",
+    });
+  }
   try {
     const value = await dispatchOnce();
     await attempt?.confirm();
@@ -192,6 +201,10 @@ async function dispatchWithUncertainAckRecovery(options: {
       throw error;
     }
     await attempt?.noteRetry();
+    if (!isSameActor()) {
+      await attempt?.markUncertain();
+      throw error;
+    }
     try {
       const replayed = await dispatchOnce();
       await attempt?.confirm();

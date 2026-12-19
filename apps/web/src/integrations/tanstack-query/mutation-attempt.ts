@@ -7,6 +7,7 @@ import {
 } from "~/lib/operation-result";
 
 export const MUTATION_ATTEMPT_STORAGE_PREFIX = "cubby:mutation-attempt:v1:";
+const STORE_LOCK_NAME = "cubby:mutation-attempt:store";
 const DEFAULT_MUTATION_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_MUTATION_ATTEMPTS = 64;
 const ANONYMOUS_ACTOR_SCOPE = "anonymous";
@@ -468,14 +469,11 @@ export function createMutationAttemptStore(
     return storages;
   };
 
-  const withStorageLock = async <T>(
-    storageKey: string,
-    fn: () => Promise<T> | T,
-  ): Promise<T> => {
+  const withStorageLock = async <T>(fn: () => Promise<T> | T): Promise<T> => {
     const locks =
       options.locks !== undefined ? options.locks : getNavigatorLocks();
     if (!locks) return await fn();
-    return await locks.request(`cubby:mutation-attempt:${storageKey}`, fn);
+    return await locks.request(STORE_LOCK_NAME, fn);
   };
 
   const assertActorScope = (expectedActorScope: string): void => {
@@ -733,18 +731,27 @@ export function createMutationAttemptStore(
       async pauseForRetry() {
         if (released) return;
         sharedState.uncertain = true;
-        await withStorageLock(storageKey, () => {
+        await withStorageLock(() => {
           persistUncertainLocked();
         });
       },
       async noteRetry() {
         if (released || sharedState.settled) return;
-        await withStorageLock(storageKey, () => {
+        await withStorageLock(() => {
           if (sharedState.settled) return;
           const retryTime = now();
+          const live = findRecord(storageKey, retryTime);
+          // Never downgrade `"uncertain"` back to `"pending"` once uncertainty is recorded.
+          const nextStatus: MutationAttemptRecord["status"] =
+            sharedState.uncertain ||
+            current.status === "uncertain" ||
+            (live?.attemptId === current.attemptId &&
+              live.status === "uncertain")
+              ? "uncertain"
+              : "pending";
           const next: MutationAttemptRecord = {
             ...current,
-            status: "pending",
+            status: nextStatus,
             updatedAt: retryTime,
             dispatchCount: current.dispatchCount + 1,
           };
@@ -760,7 +767,7 @@ export function createMutationAttemptStore(
         released = true;
         sharedState.uncertain = true;
         try {
-          await withStorageLock(storageKey, () => {
+          await withStorageLock(() => {
             persistUncertainLocked();
           });
         } finally {
@@ -772,7 +779,7 @@ export function createMutationAttemptStore(
         released = true;
         sharedState.settled = true;
         try {
-          await withStorageLock(storageKey, () => {
+          await withStorageLock(() => {
             removeIfAttemptMatches(storageKey, current.attemptId);
           });
         } finally {
@@ -782,8 +789,11 @@ export function createMutationAttemptStore(
       async clear() {
         if (released) return;
         released = true;
+        let decremented = false;
         try {
-          await withStorageLock(storageKey, () => {
+          await withStorageLock(() => {
+            const remaining = decrementInFlight(current.attemptId);
+            decremented = true;
             if (sharedState.settled) return;
             const live = findRecord(storageKey, now());
             const storedUncertain =
@@ -794,11 +804,13 @@ export function createMutationAttemptStore(
               persistUncertainLocked();
               return;
             }
+            // Leave storage untouched while a sibling handle sharing this attemptId is still in flight.
+            if (remaining > 0) return;
             sharedState.settled = true;
             removeIfAttemptMatches(storageKey, current.attemptId);
           });
         } finally {
-          decrementInFlight(current.attemptId);
+          if (!decremented) decrementInFlight(current.attemptId);
         }
       },
       release() {
@@ -821,13 +833,10 @@ export function createMutationAttemptStore(
       const locks =
         options.locks !== undefined ? options.locks : getNavigatorLocks();
       if (locks) {
-        return await locks.request(
-          `cubby:mutation-attempt:${storageKey}`,
-          () => {
-            assertActorScope(boundActorScope);
-            return beginSynchronized(operation, input, boundActorScope);
-          },
-        );
+        return await withStorageLock(() => {
+          assertActorScope(boundActorScope);
+          return beginSynchronized(operation, input, boundActorScope);
+        });
       }
       // Lockless fallback: write our record, yield to let a concurrent writer
       // settle, then re-read and adopt the winning attemptId if another tab won.
