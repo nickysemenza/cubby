@@ -44,6 +44,7 @@ import { PhotosIcon } from "~/ui/icons/photos.gen";
 import { SearchIcon } from "~/ui/icons/search.gen";
 import { ThinkingIcon } from "~/ui/icons/thinking.gen";
 import { ToolsIcon } from "~/ui/icons/tools.gen";
+import { WarningIcon } from "~/ui/icons/warning.gen";
 import { WebIcon } from "~/ui/icons/web.gen";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -1035,10 +1036,10 @@ function ToolStep({
   const highlighted = refs.some((ref) => highlightedEntityIds?.has(ref.id));
   const failed = part.state === "output-error";
   const pending = part.state === "input-available";
-  const rendered =
-    part.state === "output-available"
-      ? (toolRenderer(call.name)?.render?.(call) ?? null)
-      : null;
+  const renderer =
+    part.state === "output-available" ? toolRenderer(call.name) : undefined;
+  const attention = renderer?.attention?.(call);
+  const rendered = renderer?.render?.(call);
   const nested =
     call.name === "codemode"
       ? codeDetails.safeParse(part.output).data?.details.calls
@@ -1048,11 +1049,12 @@ function ToolStep({
     ? `${nested.length} nested ${nested.length === 1 ? "call" : "calls"}`
     : toolSummary(call);
   const headline =
-    pending && live ? presentation.activeVerb : presentation.verb;
+    attention ??
+    (pending && live ? presentation.activeVerb : presentation.verb);
   const showRawToolName = headline !== call.name;
 
   return (
-    <TraceCollapsible defaultOpen={failed}>
+    <TraceCollapsible defaultOpen={failed || !!attention}>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <TraceCollapsibleTrigger className="min-w-0">
           <TraceLine
@@ -1070,6 +1072,8 @@ function ToolStep({
             <TraceIcon>
               {failed ? (
                 <CloseIcon />
+              ) : attention ? (
+                <WarningIcon className="text-warning" />
               ) : pending && live ? (
                 <Spinner size="sm" aria-label="Running" />
               ) : pending ? (
