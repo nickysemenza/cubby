@@ -9,7 +9,7 @@ import type {
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
@@ -181,6 +181,13 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         economicRole: expense.economicRole,
         sourceCurrency: expense.sourceCurrency,
         sourceCostMinor: expense.sourceCostMinor,
+        claimDates: sql<string[]>`coalesce((
+          SELECT array_agg(claim."normalizedEvidence"->>'occurredOn')
+          FROM "LedgerSourceClaim" claim
+          WHERE claim."expenseId" = ${expense.id}
+            AND ${notDeleted("claim")}
+            AND (claim."normalizedEvidence"->>'occurredOn') IS NOT NULL
+        ), ARRAY[]::text[])`,
         future: expense.future,
       })
       .from(expense)
@@ -232,6 +239,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     sourceCostMinor: line.sourceCostMinor,
     bookingTransactionCode: line.booking,
     bookingTransactionKind: line.bookingTransactionKind,
+    claimDates: line.claimDates ?? [],
   }));
   const sides = classifyPurchaseExpenseSides({
     purchase: {

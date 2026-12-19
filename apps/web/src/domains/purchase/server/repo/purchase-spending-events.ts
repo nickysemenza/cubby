@@ -152,6 +152,13 @@ function partitionPurchaseSpendingLines<
 const isRefundAllocation = (allocation: PurchaseSpendingAllocationInput) =>
   allocation.kind === "refund";
 
+/** Negative `refund` or `adjustment` credit eligible for explicit `bookingTransactionCode` reservation. */
+const isBookableCreditAllocation = (
+  allocation: PurchaseSpendingAllocationInput,
+) =>
+  isRefundAllocation(allocation) ||
+  (allocation.kind === "adjustment" && allocation.amount < 0);
+
 const isOriginalAllocation = (allocation: PurchaseSpendingAllocationInput) =>
   !isRefundAllocation(allocation) && allocation.amount > 0;
 
@@ -257,21 +264,36 @@ function buildRefundPurchaseEvents<
     a.id.localeCompare(b.id),
   );
   // An undated refund allocation falls back to the Purchase date; with
-  // neither it has no calendar position and is omitted.
-  const refundAllocations = allocations
-    .filter(isRefundAllocation)
-    .flatMap((allocation) => {
-      const date = allocationDate(allocation) ?? purchase.date;
-      return date === null ? [] : [{ allocation, date }];
-    })
-    .sort(
-      (a, b) =>
-        a.date.localeCompare(b.date) ||
-        a.allocation.id.localeCompare(b.allocation.id),
-    );
+  // neither it has no calendar position and is omitted. Negative `adjustment`
+  // allocations enter the explicit-booking pool (Pass 1) so a line booked to a
+  // negative adjustment reserves its own settlement instead of stealing a
+  // separate `refund` allocation, while unlinked negative adjustments stay out
+  // of standalone unconsumed refund events.
+  const toDatedAllocations = (
+    predicate: (allocation: PurchaseSpendingAllocationInput) => boolean,
+  ) =>
+    allocations
+      .filter(predicate)
+      .flatMap((allocation) => {
+        const date = allocationDate(allocation) ?? purchase.date;
+        return date === null ? [] : [{ allocation, date }];
+      })
+      .sort(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          a.allocation.id.localeCompare(b.allocation.id),
+      );
+  const bookableCreditAllocations = toDatedAllocations(
+    isBookableCreditAllocation,
+  );
+  const refundAllocations = toDatedAllocations(isRefundAllocation);
   const consumed = new Set<PurchaseSpendingAllocationInput>();
   const unconsumed = () =>
     refundAllocations.filter(({ allocation }) => !consumed.has(allocation));
+  const unconsumedBookableCredits = () =>
+    bookableCreditAllocations.filter(
+      ({ allocation }) => !consumed.has(allocation),
+    );
   const placements = new Map<L, RefundPlacement<L>>();
   const evidence = new Map(
     refundLines.map((line) => [line, refundEvidenceDate(line, purchase.date)]),
@@ -309,7 +331,7 @@ function buildRefundPurchaseEvents<
   }
   for (const [bookingCode, bookedLines] of linesByBookingCode) {
     if (bookedLines.some((line) => line.cost === null)) continue;
-    const match = unconsumed().find(
+    const match = unconsumedBookableCredits().find(
       ({ allocation }) => allocation.id === bookingCode,
     );
     if (!match) continue;

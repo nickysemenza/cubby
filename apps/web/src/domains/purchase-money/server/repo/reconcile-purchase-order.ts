@@ -1045,6 +1045,38 @@ async function buildPurchaseCapacities(
     purchaseRows.map((p) => p.vendorAccountId),
   );
 
+  const negativeExpenseIds = expenses
+    .filter(
+      (e) =>
+        (e.cost !== null && e.cost < 0n) ||
+        (e.sourceCostMinor !== null && e.sourceCostMinor < 0),
+    )
+    .map((e) => e.id);
+  const claimDatesByExpenseId = new Map<string, string[]>();
+  if (negativeExpenseIds.length > 0) {
+    const claimRows = await q
+      .select({
+        expenseId: ledgerSourceClaim.expenseId,
+        occurredOn: sql<
+          string | null
+        >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+      })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          inArray(ledgerSourceClaim.expenseId, negativeExpenseIds),
+          notDeleted(ledgerSourceClaim),
+          sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+        ),
+      );
+    for (const claim of claimRows) {
+      if (!claim.expenseId || !claim.occurredOn) continue;
+      const existing = claimDatesByExpenseId.get(claim.expenseId);
+      if (existing) existing.push(claim.occurredOn);
+      else claimDatesByExpenseId.set(claim.expenseId, [claim.occurredOn]);
+    }
+  }
+
   for (const row of purchaseRows) {
     const pExpenses = expenses.filter((e) => e.purchaseId === row.id);
     const pAllocs = allocations.filter((a) => a.purchaseId === row.id);
@@ -1063,6 +1095,10 @@ async function buildPurchaseCapacities(
       future: e.future,
       economicRole: e.economicRole,
       bookingTransactionCode: e.bookingTransactionCode,
+      date: e.date,
+      sourceCurrency: e.sourceCurrency,
+      sourceCostMinor: e.sourceCostMinor,
+      claimDates: claimDatesByExpenseId.get(e.id) ?? [],
     }));
     const settlements = pAllocs.map((a) => {
       const linked = txById.get(a.transactionId);
@@ -1100,7 +1136,14 @@ async function buildPurchaseCapacities(
           : null),
       lifecycleDisposition: canRestore ? "active" : row.lifecycleDisposition,
       direction: purchaseSettlementDirection(lines),
-      capacity: { lines, settlements },
+      capacity: {
+        purchaseDate: row.date,
+        statedTotalMinor: row.statedTotal,
+        sourceCurrency: row.sourceCurrency,
+        sourceStatedTotalMinor: row.sourceStatedTotalMinor,
+        lines,
+        settlements,
+      },
       previouslySettledSameDirectionMinor,
     });
   }

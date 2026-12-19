@@ -61,7 +61,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, financialTransaction, purchase } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
 import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
@@ -790,7 +790,10 @@ async function loadRefundPurchaseCandidates(
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
   const voidStatus = sqlEnumConstant(financialTransactionStatus, "void");
-  const refundKind = sqlEnumConstant(financialTransactionKind, "refund");
+  const refundCreditKinds = sqlEnumList(financialTransactionKind, [
+    "refund",
+    "adjustment",
+  ]);
   const activeDisposition = sqlEnumConstant(
     purchaseLifecycleDisposition,
     "active",
@@ -874,7 +877,7 @@ async function loadRefundPurchaseCandidates(
           AND ref_ft.status <> ${voidStatus}
           AND ref_ft."ledgerTransferId" IS NULL
           AND ref_fta."amountMinor" < 0
-          AND ref_ft.kind = ${refundKind}
+          AND ref_ft.kind IN (${refundCreditKinds})
       ), 0)::text AS existing_refund_minor
     FROM posted_charges pc
   `);

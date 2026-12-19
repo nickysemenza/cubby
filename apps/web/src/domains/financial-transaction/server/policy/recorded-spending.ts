@@ -6,6 +6,8 @@ import {
 export type CapacityRead = {
   purchaseDate?: string | null;
   statedTotalMinor?: bigint | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
   lines: readonly {
     costMinor: bigint | null;
     lineKind: string;
@@ -14,6 +16,9 @@ export type CapacityRead = {
     bookingTransactionCode: string | null;
     bookingTransactionKind?: string | null;
     date?: string | null;
+    sourceCurrency?: string | null;
+    sourceCostMinor?: number | null;
+    claimDates?: readonly string[];
   }[];
   settlements: readonly {
     transactionId: string;
@@ -52,17 +57,22 @@ function classifyCapacityLines(graph: CapacityRead) {
     lineKind: line.lineKind,
     date: line.date ?? null,
     costMinor: line.costMinor,
+    sourceCurrency: line.sourceCurrency ?? null,
+    sourceCostMinor: line.sourceCostMinor ?? null,
     bookingTransactionCode: line.bookingTransactionCode,
     bookingTransactionKind:
       line.bookingTransactionKind ??
       (line.bookingTransactionCode
         ? (liveBookingKind.get(line.bookingTransactionCode) ?? null)
         : null),
+    claimDates: line.claimDates,
   }));
   const rawSides = classifyPurchaseExpenseSides({
     purchase: {
       date: graph.purchaseDate ?? null,
       statedTotalMinor: graph.statedTotalMinor ?? null,
+      sourceCurrency: graph.sourceCurrency ?? null,
+      sourceStatedTotalMinor: graph.sourceStatedTotalMinor ?? null,
     },
     expenses: adapted,
     allocations: graph.settlements.map((entry) => ({

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { bookingAction } from "./booking-action";
 import {
   availableSpendingMinor,
   computeAuthoritativeOrderCapacity,
@@ -164,5 +165,65 @@ describe("recorded-spending capacity validation", () => {
     };
     expect(computeAuthoritativeOrderCapacity(graphWithClawback)).toBeNull();
     expect(availableSpendingMinor(graphWithClawback, 10_000n)).toBe(10_000n);
+  });
+
+  it("recognizes a later-claimed negative adjustment as refund-side in availableSpendingMinor and bookingAction", () => {
+    const graphWithLaterClaimedAdj = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 10_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15" }),
+        vendorLine(-2_000n, {
+          date: "2026-01-15",
+          lineKind: "other_adjustment",
+          claimDates: ["2026-02-10"],
+        }),
+      ],
+      settlements: [],
+    };
+
+    // Charge capacity sees full $100 gross; refund capacity sees existing -$20 adjustment.
+    expect(availableSpendingMinor(graphWithLaterClaimedAdj, 10_000n)).toBe(
+      10_000n,
+    );
+    expect(availableSpendingMinor(graphWithLaterClaimedAdj, -2_000n)).toBe(
+      -2_000n,
+    );
+
+    const expensesForBooking = graphWithLaterClaimedAdj.lines.map((line) => ({
+      ...line,
+      carriedElsewhere: false,
+      refundPaired: false,
+    }));
+    // Charge links against full $100 gross; refund links against existing -$20 credit
+    // instead of triggering create_aggregate and duplicating the Expense.
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: 10_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        expenses: expensesForBooking,
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: 10_000n,
+      remainingBookedMinor: 10_000n,
+    });
+    expect(
+      bookingAction({
+        economicRole: "vendor",
+        transactionAmountMinor: -2_000n,
+        purchase: { date: "2026-01-15", statedTotalMinor: 10_000n },
+        expenses: expensesForBooking,
+        previouslySettledMinor: 0n,
+      }),
+    ).toMatchObject({
+      kind: "ready",
+      action: "link_existing",
+      existingBookedMinor: -2_000n,
+      remainingBookedMinor: -2_000n,
+    });
   });
 });
