@@ -109,7 +109,9 @@ type StoredPageRecord = {
   title: string;
   kind: string;
   links: Record<string, BrowserCommandLink>;
-  orderLinkRefs?: string[];
+  orderLinkRefs?: string[]; // Earlier snapshots have no printed numbers.
+  visibleOrders?: BrowserCommandObservation["visibleOrders"];
+  orderHeading?: string;
   openedOrder?: true;
   images: Record<string, BrowserCommandImage>;
 };
@@ -188,7 +190,8 @@ export function projectSavedOrders(
   if (!saved) return;
   // A detail can be visited before the history page or appear on multiple
   // pages. Only join exact destinations from the same dispatch.
-  const destinations = new Set<string>();
+  const destinations = new Map<string, string | undefined>();
+  const headings = new Map<string, string>();
   const visited = new Set<string>();
   const latest = doc.pageOrder.at(-1);
   const generation = latest && doc.pages[latest]?.generation;
@@ -196,13 +199,29 @@ export function projectSavedOrders(
     const page = doc.pages[ref];
     if (!generation || page?.generation !== generation) continue;
     if (page.openedOrder) visited.add(page.url);
+    if (page.orderHeading) headings.set(page.url, page.orderHeading);
+    for (const { linkRef, orderId } of page.visibleOrders ?? []) {
+      const href = page.links[linkRef]?.href;
+      if (!href) continue;
+      const id = orderId.replace(/^#\s*/u, "");
+      destinations.set(
+        href,
+        destinations.has(href) && destinations.get(href) !== id
+          ? undefined
+          : id,
+      );
+    }
     for (const key of page.orderLinkRefs ?? []) {
       const href = page.links[key]?.href;
-      if (href) destinations.add(href);
+      if (href) destinations.set(href, undefined);
     }
   }
   if (!destinations.size) return saved;
-  const opened = [...destinations].filter((url) => visited.has(url)).length;
+  // An exchange can mention its original order and look like a listing.
+  // Count navigation only. This never establishes purchase identity.
+  const opened = [...destinations].filter(
+    ([url, id]) => visited.has(url) || (id && headings.get(url) === id),
+  ).length;
   return { ...saved, storeDetails: { opened, total: destinations.size } };
 }
 
@@ -347,6 +366,14 @@ function registerPage(
   for (const img of observation.images) {
     images[img.ref] = img;
   }
+  const heading =
+    observation.kind === "order_list" &&
+    !observation.visibleOrders?.length &&
+    observation.url === observation.finalUrl
+      ? /^order\s+#([^\s#]{1,64})$/iu.exec(
+          observation.headings?.[0]?.trim() ?? "",
+        )?.[1]
+      : undefined;
   doc.pages[pageRef] = {
     evidenceRef,
     generation,
@@ -360,12 +387,9 @@ function registerPage(
       !observation.incomplete && {
         ...(observation.kind === "order_list" &&
         observation.visibleOrders?.length
-          ? {
-              orderLinkRefs: observation.visibleOrders.map(
-                (row) => row.linkRef,
-              ),
-            }
+          ? { visibleOrders: observation.visibleOrders }
           : {}),
+        ...(heading ? { orderHeading: heading } : {}),
         ...(observation.kind === "order" &&
         observation.url === observation.finalUrl
           ? { openedOrder: true as const }
