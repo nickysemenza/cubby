@@ -166,32 +166,51 @@ function hasEligibleUnsettledRefundLineInWindow(
   }
   if (remainingUnbookedLines.length === 0) return false;
 
-  // Consume dated live unbooked refund settlements against closest matching-amount
-  // unbooked refund lines inside their posting window.
+  // Order-independent pairing of dated live unbooked refund settlements against
+  // unbooked refund lines: only a strictly unique closest line claimed by a
+  // strictly unique settlement is consumed; ties or multi-settlement collisions
+  // stay unattributed so array order can never flip eligibility.
   const remainingSettlements = liveRefundSettlements.filter(
     (entry) => !consumedSettlementIds.has(entry.transactionId),
   );
-  const settledLineIndexes = new Set<number>();
+  const claimantsByLineIndex = new Map<number, typeof remainingSettlements>();
   let unattributedSettledMinor = 0n;
   for (const entry of remainingSettlements) {
-    if (entry.date) {
-      let bestIndex = -1;
-      let bestDays = Number.POSITIVE_INFINITY;
-      for (const [index, line] of remainingUnbookedLines.entries()) {
-        if (settledLineIndexes.has(index)) continue;
-        if (line.costMinor !== entry.amountMinor || line.date == null) continue;
-        const days = Math.abs(plainDateDaysBetween(line.date, entry.date));
-        if (days <= windowDays && days < bestDays) {
-          bestDays = days;
-          bestIndex = index;
-        }
-      }
-      if (bestIndex !== -1) {
-        settledLineIndexes.add(bestIndex);
-        continue;
+    if (!entry.date) {
+      unattributedSettledMinor += entry.amountMinor;
+      continue;
+    }
+    let bestDays = Number.POSITIVE_INFINITY;
+    let bestIndexes: number[] = [];
+    for (const [index, line] of remainingUnbookedLines.entries()) {
+      if (line.costMinor !== entry.amountMinor || line.date == null) continue;
+      const days = Math.abs(plainDateDaysBetween(line.date, entry.date));
+      if (days > windowDays) continue;
+      if (days < bestDays) {
+        bestDays = days;
+        bestIndexes = [index];
+      } else if (days === bestDays) {
+        bestIndexes.push(index);
       }
     }
-    unattributedSettledMinor += entry.amountMinor;
+    if (bestIndexes.length === 1) {
+      const targetIndex = bestIndexes[0]!;
+      const claimants = claimantsByLineIndex.get(targetIndex) ?? [];
+      claimants.push(entry);
+      claimantsByLineIndex.set(targetIndex, claimants);
+    } else {
+      unattributedSettledMinor += entry.amountMinor;
+    }
+  }
+  const settledLineIndexes = new Set<number>();
+  for (const [lineIndex, claimants] of claimantsByLineIndex) {
+    if (claimants.length === 1) {
+      settledLineIndexes.add(lineIndex);
+    } else {
+      for (const entry of claimants) {
+        unattributedSettledMinor += entry.amountMinor;
+      }
+    }
   }
 
   const inWindowMinor = remainingUnbookedLines.reduce((sum, line, index) => {
@@ -205,7 +224,10 @@ function hasEligibleUnsettledRefundLineInWindow(
     return sum;
   }, 0n);
 
-  return inWindowMinor < unattributedSettledMinor;
+  // Remaining guaranteed unsettled capacity inside ±windowDays must be large
+  // enough to cover the incoming credit (`<= txInput.amountMinor`, both negative).
+  const remainingInWindowMinor = inWindowMinor - unattributedSettledMinor;
+  return remainingInWindowMinor <= txInput.amountMinor;
 }
 
 /**

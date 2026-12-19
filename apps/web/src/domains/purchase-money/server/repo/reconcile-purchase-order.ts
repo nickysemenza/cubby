@@ -15946,8 +15946,14 @@ function paymentMatchesAccountTender(
   evidencedDate: string,
 ): boolean {
   const isStoredValue = account.identity.kind === "stored_value";
-  if (payment.tender === "stored_value") return isStoredValue;
-  if (payment.tender === "card") {
+  const effectiveTender =
+    payment.tender === "stored_value"
+      ? "stored_value"
+      : payment.tender === "card" || payment.cardLastFour !== undefined
+        ? "card"
+        : "unknown";
+  if (effectiveTender === "stored_value") return isStoredValue;
+  if (effectiveTender === "card") {
     if (isStoredValue) return false;
     if (payment.cardLastFour) {
       const lastFours = cardLastFoursOn(account.cardNumbers, evidencedDate);
@@ -16084,6 +16090,27 @@ async function tryConvergeStatementFirstRefundDate(
   const linkedTx = soleMatch.linkedTx;
   const evidencedDate = [...soleMatch.evidencedDates][0]!;
   if (target.date === evidencedDate) {
+    // Equal-date confirmation on a statement-first allocation aggregate records
+    // explicit date provenance so a subsequent conflicting observation cannot
+    // rewrite this already-accepted date.
+    if (
+      target.lineBasis === "allocation" &&
+      !(await hasProtectedRefundExpenseDate(tx, target.id))
+    ) {
+      await withKernelApply(provenance, () =>
+        logAuditEntry(tx, actor, {
+          entityKind: "expense",
+          entityId: target.id,
+          action: "update",
+          changes: {
+            date: {
+              from: target.date,
+              to: evidencedDate,
+            },
+          },
+        }),
+      );
+    }
     await linkObservationToPurchase(
       tx,
       observation,
@@ -16202,7 +16229,6 @@ async function tryHandleFutureEstimateFinalization(
     eventKey,
     scopeDecisions,
     existingRow,
-    priorAcceptedObs,
     booking,
     candidate,
     enrichment,
@@ -16220,8 +16246,7 @@ async function tryHandleFutureEstimateFinalization(
     booking.policy.unpriced ||
     booking.lines.length === 0 ||
     existingFutureItemLines.length === 0 ||
-    orderTotalMinor === null ||
-    priorAcceptedObs.some((p) => p.id === observation.id)
+    orderTotalMinor === null
   ) {
     return null;
   }
@@ -16265,6 +16290,7 @@ async function tryHandleFutureEstimateFinalization(
     if (
       !bankProof ||
       bankProof.length === 0 ||
+      bankProof.some((leg) => leg.tx.status !== "posted") ||
       sumMinor(bankProof.map((leg) => leg.amountMinor)) !== orderTotalMinor
     ) {
       return null;
@@ -16391,6 +16417,46 @@ async function handleExistingOrderPurchase(
     return handleCancelledExistingOrderPurchase(tx, input, incomplete);
   }
 
+  // Case A0: Already superseded by a newer source-head observation on this Purchase.
+  const supersedingObsId = scopeDecisions.supersededByObservationId.get(
+    observation.id,
+  );
+  if (
+    supersedingObsId &&
+    priorAcceptedObs.some((o) => o.id === supersedingObsId)
+  ) {
+    await linkObservationToPurchase(
+      tx,
+      observation,
+      existingRow.id,
+      effectiveVendorId,
+    );
+    return {
+      kind: "noop",
+      reason: "superseded_by_source_head",
+      purchaseId: existingRow.id,
+      purchaseShortcode: existingRow.shortcode,
+    };
+  }
+
+  // Refunded observation carrying independent negative payment `chargedAt`
+  // evidence may omit `orderedAt` (valid per schema): run refund effective-date
+  // convergence BEFORE the `incomplete` early return so `missing_date` does not
+  // block convergence.
+  if (booking.refund && existingExpenses.length > 0) {
+    const { expenseIds: refundPairedIds } = await refundPairedGraphIds(
+      tx,
+      existingExpenses,
+      existingAllocs,
+    );
+    const refundDateResult = await tryConvergeStatementFirstRefundDate(
+      tx,
+      input,
+      { provenance, refundPairedIds },
+    );
+    if (refundDateResult) return refundDateResult;
+  }
+
   // Incomplete / identity-only observation onto an existing Purchase:
   // enrich missing header metadata only, never touch existing expenses.
   if (incomplete) {
@@ -16418,28 +16484,6 @@ async function handleExistingOrderPurchase(
     return {
       kind: "noop",
       reason: "incomplete_order_linked",
-      purchaseId: existingRow.id,
-      purchaseShortcode: existingRow.shortcode,
-    };
-  }
-
-  // Case A0: Already superseded by a newer source-head observation on this Purchase.
-  const supersedingObsId = scopeDecisions.supersededByObservationId.get(
-    observation.id,
-  );
-  if (
-    supersedingObsId &&
-    priorAcceptedObs.some((o) => o.id === supersedingObsId)
-  ) {
-    await linkObservationToPurchase(
-      tx,
-      observation,
-      existingRow.id,
-      effectiveVendorId,
-    );
-    return {
-      kind: "noop",
-      reason: "superseded_by_source_head",
       purchaseId: existingRow.id,
       purchaseShortcode: existingRow.shortcode,
     };
@@ -16487,15 +16531,6 @@ async function handleExistingOrderPurchase(
   const { expenseIds: refundPairedIds, allocationIds: refundPairedAllocIds } =
     await refundPairedGraphIds(tx, existingExpenses, existingAllocs);
 
-  if (booking.refund) {
-    const refundDateResult = await tryConvergeStatementFirstRefundDate(
-      tx,
-      input,
-      { provenance, refundPairedIds },
-    );
-    if (refundDateResult) return refundDateResult;
-  }
-
   // Case D: Existing Purchase holds a recorded allocation aggregate (bank lump or total-only).
   const grossExpenses = existingExpenses.filter(
     (e) => !refundPairedIds.has(e.id),
@@ -16536,6 +16571,9 @@ async function handleExistingOrderPurchase(
   }
 
   // Case D2: Existing Purchase holds only prospective estimated (`future: true`) item lines.
+  // Short-circuit to conflict on refusal so we never fall through to replay
+  // (`accepted_history_preserved`) or `tryHandleBankProvenOrderRevision` (which
+  // would insert duplicate actual lines alongside protected future estimates).
   if (
     !recordedLump &&
     existingItemLines.length === 0 &&
@@ -16553,6 +16591,7 @@ async function handleExistingOrderPurchase(
       },
     );
     if (finalizedResult) return finalizedResult;
+    return linkConflictingOrderSource(tx, input);
   }
 
   // Case E1 & E1b: Exact replay or cosmetic source update / order-id adoption.

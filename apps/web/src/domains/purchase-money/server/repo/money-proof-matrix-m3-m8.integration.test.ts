@@ -1099,6 +1099,355 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         .from(expense)
         .where(eq(expense.id, rfSameDayLine.id));
       expect(afterRfSameDayLine?.date).toBe(bankPostDate);
+
+      // Part E (Item 1): `orderedAt: null` on a refunded observation carrying
+      // independent negative payment `chargedAt` converges cleanly; omitted
+      // `tender` + `cardLastFour` refuses to match a `stored_value` refund.
+      const nullOrderedOrderId = "SYN-M3-NULL-ORDEREDAT";
+      const nullOrderedPurchase = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        {
+          vendorId,
+          vendorAccountId,
+          purchaserOverrideId: memberId,
+          orderId: nullOrderedOrderId,
+          date: orderDate,
+          statedTotal: 10_000n,
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: nullOrderedPurchase.id,
+          name: "Synthetic parka",
+          cost: 10_000n,
+          date: orderDate,
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      const nullOrderedRefundTx = await seedBankTransaction(ctx.db, {
+        accountId: cardId,
+        kind: "refund",
+        status: "posted",
+        amount: -2000n,
+        transactionDate: bankPostDate,
+        postedDate: bankPostDate,
+        merchant,
+      });
+      await commitFinancialBooking(
+        ctx.db,
+        await previewFinancialBooking(
+          ctx.db,
+          financialBookingInput.parse({
+            transactionId: nullOrderedRefundTx.shortcode,
+            purchaseId: nullOrderedPurchase.shortcode,
+          }),
+        ),
+        ctx.actor,
+      );
+      const nullOrderedObs = await saveOrderObservation({
+        vendorId,
+        ledgerPartyId: memberId,
+        orderKey: nullOrderedOrderId,
+        purchaseId: null,
+        sourceKind: "mail_message",
+        sourceExternalKey: "synthetic:m3-null-orderedat-feb28",
+        checksumSeed: "m3-null-orderedat-feb28",
+        candidate: {
+          orderId: nullOrderedOrderId,
+          merchant,
+          orderedAt: null,
+          sourceEvent: "refunded",
+          currency: "USD",
+          printedGrandTotal: -20,
+          lines: [
+            {
+              title: "Synthetic parka refund",
+              amount: -20,
+              lineKind: "principal",
+            },
+          ],
+          payments: [
+            {
+              amount: -20,
+              tender: "card",
+              chargedAt: `${refundIssuedDate}T15:00:00.000Z`,
+            },
+          ],
+        },
+      });
+      const [nullOrderedOutcome] = await settleOrderEvidence(
+        ctx.db,
+        [nullOrderedObs],
+        { actor: ctx.actor },
+      );
+      expect(nullOrderedOutcome?.result).toMatchObject({
+        kind: "noop",
+        reason: "refund_effective_date_converged",
+        purchaseId: nullOrderedPurchase.id,
+      });
+      const [afterNullOrderedLine] = await db
+        .select()
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, nullOrderedPurchase.id),
+            eq(expense.bookingTransactionCode, nullOrderedRefundTx.shortcode),
+            notDeleted(expense),
+          ),
+        );
+      expect(afterNullOrderedLine?.date).toBe(refundIssuedDate);
+
+      // Omitted `tender` + `cardLastFour` must NEVER match a `stored_value` refund.
+      const svCardLast4OrderId = "SYN-M3-SV-LAST4-REJECT";
+      const svCardLast4Purchase = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        {
+          vendorId,
+          vendorAccountId,
+          purchaserOverrideId: memberId,
+          orderId: svCardLast4OrderId,
+          date: orderDate,
+          statedTotal: 10_000n,
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: svCardLast4Purchase.id,
+          name: "Synthetic sweater",
+          cost: 10_000n,
+          date: orderDate,
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      const svOnlyRefundTx = await seedBankTransaction(ctx.db, {
+        accountId: storedValueId,
+        kind: "refund",
+        status: "posted",
+        amount: -2000n,
+        transactionDate: bankPostDate,
+        postedDate: bankPostDate,
+        merchant,
+      });
+      await commitFinancialBooking(
+        ctx.db,
+        await previewFinancialBooking(
+          ctx.db,
+          financialBookingInput.parse({
+            transactionId: svOnlyRefundTx.shortcode,
+            purchaseId: svCardLast4Purchase.shortcode,
+          }),
+        ),
+        ctx.actor,
+      );
+      const cardLast4OmittedTenderObs = await saveOrderObservation({
+        vendorId,
+        ledgerPartyId: memberId,
+        orderKey: svCardLast4OrderId,
+        purchaseId: null,
+        sourceKind: "mail_message",
+        sourceExternalKey: "synthetic:m3-sv-last4-reject",
+        checksumSeed: "m3-sv-last4-reject",
+        candidate: {
+          orderId: svCardLast4OrderId,
+          merchant,
+          orderedAt: orderDate,
+          sourceEvent: "refunded",
+          currency: "USD",
+          printedGrandTotal: -20,
+          lines: [
+            {
+              title: "Synthetic sweater refund",
+              amount: -20,
+              lineKind: "principal",
+            },
+          ],
+          payments: [
+            {
+              amount: -20,
+              cardLastFour: "4242",
+              chargedAt: `${refundIssuedDate}T15:00:00.000Z`,
+            },
+          ],
+        },
+      });
+      await settleOrderEvidence(ctx.db, [cardLast4OmittedTenderObs], {
+        actor: ctx.actor,
+      });
+      const [afterSvCardLast4Line] = await db
+        .select()
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, svCardLast4Purchase.id),
+            eq(expense.bookingTransactionCode, svOnlyRefundTx.shortcode),
+            notDeleted(expense),
+          ),
+        );
+      expect(afterSvCardLast4Line?.date).toBe(bankPostDate);
+
+      // Part F (Item 2): Equal-date confirmation records accepted date provenance
+      // so a subsequent conflicting observation cannot rewrite Mar 2 -> Feb 28.
+      const eqDateOrderId = "SYN-M3-EQ-DATE-CONFIRM";
+      const eqDatePurchase = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        {
+          vendorId,
+          vendorAccountId,
+          purchaserOverrideId: memberId,
+          orderId: eqDateOrderId,
+          date: orderDate,
+          statedTotal: 10_000n,
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: eqDatePurchase.id,
+          name: "Synthetic hat",
+          cost: 10_000n,
+          date: orderDate,
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      const eqDateRefundTx = await seedBankTransaction(ctx.db, {
+        accountId: cardId,
+        kind: "refund",
+        status: "posted",
+        amount: -2000n,
+        transactionDate: bankPostDate,
+        postedDate: bankPostDate,
+        merchant,
+      });
+      await commitFinancialBooking(
+        ctx.db,
+        await previewFinancialBooking(
+          ctx.db,
+          financialBookingInput.parse({
+            transactionId: eqDateRefundTx.shortcode,
+            purchaseId: eqDatePurchase.shortcode,
+          }),
+        ),
+        ctx.actor,
+      );
+      const confirmMar2Obs = await saveOrderObservation({
+        vendorId,
+        ledgerPartyId: memberId,
+        orderKey: eqDateOrderId,
+        purchaseId: null,
+        sourceKind: "mail_message",
+        sourceExternalKey: "synthetic:m3-eq-confirm-mar2",
+        checksumSeed: "m3-eq-confirm-mar2",
+        candidate: {
+          orderId: eqDateOrderId,
+          merchant,
+          orderedAt: orderDate,
+          sourceEvent: "refunded",
+          currency: "USD",
+          printedGrandTotal: -20,
+          lines: [
+            {
+              title: "Synthetic hat refund",
+              amount: -20,
+              lineKind: "principal",
+            },
+          ],
+          payments: [
+            {
+              amount: -20,
+              tender: "card",
+              chargedAt: `${bankPostDate}T15:00:00.000Z`,
+            },
+          ],
+        },
+      });
+      const [confirmOutcome] = await settleOrderEvidence(
+        ctx.db,
+        [confirmMar2Obs],
+        { actor: ctx.actor },
+      );
+      expect(confirmOutcome?.result).toMatchObject({
+        kind: "noop",
+        reason: "refund_effective_date_converged",
+        purchaseId: eqDatePurchase.id,
+      });
+      const conflictingFeb28Obs = await saveOrderObservation({
+        vendorId,
+        ledgerPartyId: memberId,
+        orderKey: eqDateOrderId,
+        purchaseId: null,
+        sourceKind: "mail_message",
+        sourceExternalKey: "synthetic:m3-eq-conflict-feb28",
+        checksumSeed: "m3-eq-conflict-feb28",
+        candidate: {
+          orderId: eqDateOrderId,
+          merchant,
+          orderedAt: orderDate,
+          sourceEvent: "refunded",
+          currency: "USD",
+          printedGrandTotal: -20,
+          lines: [
+            {
+              title: "Synthetic hat refund",
+              amount: -20,
+              lineKind: "principal",
+            },
+          ],
+          payments: [
+            {
+              amount: -20,
+              tender: "card",
+              chargedAt: `${refundIssuedDate}T15:00:00.000Z`,
+            },
+          ],
+        },
+      });
+      const [conflictAfterConfirm] = await settleOrderEvidence(
+        ctx.db,
+        [conflictingFeb28Obs],
+        { actor: ctx.actor },
+      );
+      expect(conflictAfterConfirm?.result).toMatchObject({
+        kind: "noop",
+        reason: "refund_effective_date_preserved",
+        purchaseId: eqDatePurchase.id,
+      });
+      const [afterEqDateLine] = await db
+        .select()
+        .from(expense)
+        .where(
+          and(
+            eq(expense.purchaseId, eqDatePurchase.id),
+            eq(expense.bookingTransactionCode, eqDateRefundTx.shortcode),
+            notDeleted(expense),
+          ),
+        );
+      expect(afterEqDateLine?.date).toBe(bankPostDate);
     });
   });
 
@@ -2265,6 +2614,132 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       expect(ledger.unattributed.funding).toBe(-40);
       expect(ledger.checks.expenseTotal).toBe(60);
       expect(memberBId).not.toBeNull();
+
+      // Conservation check (Item 4): one $25 refund allocation to Member B + TWO
+      // unbooked refund lines (-$25 and -$15) -> -$25 funded by Member B, -$15
+      // stays in unattributed.funding (never reusing Member B's $25 allocation!).
+      const conservationPurchase = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        {
+          vendorId,
+          purchaserOverrideId: memberAId,
+          orderId: "SYN-M7-CONSERVE-01",
+          date: "2026-06-26",
+          statedTotal: 10_000n,
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: conservationPurchase.id,
+          name: "Synthetic chair",
+          cost: 10_000n,
+          date: "2026-06-26",
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: conservationPurchase.id,
+          name: "Synthetic backed -$25 refund",
+          cost: -2500n,
+          date: "2026-06-27",
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: conservationPurchase.id,
+          name: "Synthetic unbacked -$15 refund",
+          cost: -1500n,
+          date: "2026-06-28",
+          costType: "materials",
+          trade: "other",
+          lineBasis: "item_line",
+          lineKind: "principal",
+          economicRole: "vendor",
+        },
+        ctx.actor,
+      );
+      const consOrigTx = await seedBankTransaction(ctx.db, {
+        accountId: cardAId,
+        kind: "purchase",
+        status: "posted",
+        amount: 10_000n,
+        transactionDate: "2026-06-26",
+        postedDate: "2026-06-26",
+        merchant,
+      });
+      await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: consOrigTx.id },
+        { actor: ctx.actor },
+      );
+      const consRefundBTx = await seedBankTransaction(ctx.db, {
+        accountId: cardBId,
+        kind: "refund",
+        status: "posted",
+        amount: -2500n,
+        transactionDate: "2026-06-27",
+        postedDate: "2026-06-27",
+        merchant,
+      });
+      await applyFinancialSettlementAllocation(
+        ctx.db,
+        {
+          transactionId: parseShortcodeFor(
+            "financialTransaction",
+            consRefundBTx.shortcode,
+          ),
+          priorAllocations: [],
+          allocations: [
+            {
+              purchaseId: parseShortcodeFor(
+                "purchase",
+                conservationPurchase.shortcode,
+              ),
+              amount: -25,
+              confirmsMerchant: true,
+            },
+          ],
+          acknowledgeConflicts: {
+            note: "Synthetic single -$25 refund to Member B",
+          },
+        },
+        ctx.actor,
+      );
+
+      const consLedger = await householdContributionLedger(ctx.db, {
+        since: "2026-06-26",
+        asOf: "2026-06-29",
+      });
+      expect(
+        consLedger.parties.find((p) => p.party.id === memberA.id)
+          ?.initiallyOutlaid,
+      ).toBe(100);
+      expect(
+        consLedger.parties.find((p) => p.party.id === memberB.id)
+          ?.initiallyOutlaid,
+      ).toBe(-25);
+      expect(consLedger.unattributed.funding).toBe(-15);
+      expect(consLedger.checks.expenseTotal).toBe(60);
     });
 
     it("surfaces an overdue unposted refund leg in the Work queue and clears it once the refund posts", async () => {
@@ -2589,24 +3064,16 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         { actor: ctx.actor },
       );
       expect(unprovedOutcome?.result.kind).toBe("conflict");
-      const stillFuture = await db
-        .select()
-        .from(expense)
-        .where(
-          and(eq(expense.purchaseId, estPurchase.id), notDeleted(expense)),
-        );
-      expect(stillFuture.every((r) => r.future)).toBe(true);
 
-      // (b) Once the matching $52.00 bank charge posts and a bank-proven final receipt arrives,
-      // settleOrderEvidence auto-finalizes the `future: true` lines IN PLACE, commits the $52
-      // allocation atomically, and preserves creation-time category/notes/ExpenseAttribution.
-      const finalBankTx = await seedBankTransaction(ctx.db, {
+      // (a2 / Item 5a) A PENDING bank transaction MUST NOT qualify as verified
+      // final proof for `future: true` finalization, even when payment details match.
+      const pendingBankTx = await seedBankTransaction(ctx.db, {
         accountId: card.id,
         kind: "purchase",
-        status: "posted",
+        status: "pending",
         amount: 5200n,
         transactionDate: orderDate,
-        postedDate: "2026-07-11",
+        postedDate: null,
         merchant,
       });
       const finalObs = await saveOrderObservation({
@@ -2645,9 +3112,37 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
           ],
         },
       });
-      const [reconcileOutcome] = await settleOrderEvidence(ctx.db, [finalObs], {
+      const [pendingOutcome] = await settleOrderEvidence(ctx.db, [finalObs], {
         actor: ctx.actor,
       });
+      expect(pendingOutcome?.result.kind).toBe("conflict");
+      const stillFuture = await db
+        .select()
+        .from(expense)
+        .where(
+          and(eq(expense.purchaseId, estPurchase.id), notDeleted(expense)),
+        );
+      expect(stillFuture.every((r) => r.future)).toBe(true);
+
+      // (b / Item 5b) Once that bank charge posts (transitioning pending -> posted),
+      // retrying the SAME previously linked `finalObs` auto-finalizes the `future: true`
+      // lines IN PLACE, commits the $52 allocation atomically, and preserves
+      // creation-time category/notes/ExpenseAttribution.
+      await db
+        .update(financialTransaction)
+        .set({ status: "posted", postedDate: "2026-07-11" })
+        .where(eq(financialTransaction.id, pendingBankTx.id));
+      const finalBankTx = pendingBankTx;
+      const [reloadedFinalObs] = await db
+        .select()
+        .from(sourceOrderObservation)
+        .where(eq(sourceOrderObservation.id, finalObs.id));
+      expect(reloadedFinalObs?.purchaseId).toBe(estPurchase.id);
+      const [reconcileOutcome] = await settleOrderEvidence(
+        ctx.db,
+        [reloadedFinalObs!],
+        { actor: ctx.actor },
+      );
       expect(reconcileOutcome?.status).toBe("settled");
       expect(reconcileOutcome?.result).toMatchObject({
         kind: "noop",
@@ -2747,9 +3242,10 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         ledgerAmount: 52,
       });
 
-      // (c) A `future: true` line carrying creation-time metadata/attributions MUST
-      // refuse silent soft-deletion when a substitution observation removes it,
-      // even when bank proof matches!
+      // (c / Item 5c) A `future: true` line carrying creation-time metadata/attributions
+      // WITH a prior same-source observation MUST refuse silent soft-deletion when a
+      // substitution arrives AND MUST NOT fall through to `tryHandleBankProvenOrderRevision`
+      // (which would insert a duplicate actual line alongside the protected future line!).
       const subPurchase = await createPurchaseEventRecord(
         ctx.db,
         "purchase",
@@ -2762,6 +3258,30 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         },
         ctx.actor,
       );
+      await saveOrderObservation({
+        vendorId: vendor.id,
+        ledgerPartyId: member.id,
+        orderKey: "SYN-M8-FUTURE-SUB",
+        purchaseId: subPurchase.id,
+        sourceKind: "mail_message",
+        sourceExternalKey: "synthetic:m8-future-sub-initial-est",
+        checksumSeed: "m8-future-sub-initial-est",
+        candidate: {
+          orderId: "SYN-M8-FUTURE-SUB",
+          merchant,
+          orderedAt: "2026-07-11",
+          currency: "USD",
+          printedGrandTotal: 30,
+          lines: [
+            {
+              title: "Synthetic gala apples estimate",
+              amount: 30,
+              lineKind: "principal",
+            },
+          ],
+          payments: [],
+        },
+      });
       const subProtectedLine = await createPurchaseEventRecord(
         ctx.db,
         "expense",
@@ -2831,11 +3351,15 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         actor: ctx.actor,
       });
       expect(subOutcome?.result.kind).toBe("conflict");
-      const [stillProtectedSubLine] = await db
+      const allSubLines = await db
         .select()
         .from(expense)
-        .where(and(eq(expense.id, subProtectedLine.id), notDeleted(expense)));
-      expect(stillProtectedSubLine).toMatchObject({
+        .where(
+          and(eq(expense.purchaseId, subPurchase.id), notDeleted(expense)),
+        );
+      // Zero duplicate actual lines inserted alongside the protected future estimate!
+      expect(allSubLines).toHaveLength(1);
+      expect(allSubLines[0]).toMatchObject({
         id: subProtectedLine.id,
         cost: 3000n,
         future: true,

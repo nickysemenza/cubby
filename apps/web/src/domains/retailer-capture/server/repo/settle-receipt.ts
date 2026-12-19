@@ -816,30 +816,42 @@ async function settleGiftCardRefund(
     if (
       target &&
       target.lineBasis === "allocation" &&
-      target.date !== creditedOn &&
       (target.date === null ||
         target.date === bankFallbackDate ||
         target.date === target.postedDate) &&
       !(await hasProtectedRefundExpenseDate(db, target.id))
     ) {
-      await repositoryQueries(db)
-        .update(expense)
-        .set({ date: creditedOn, updatedAt: new Date() })
-        .where(eq(expense.id, target.id));
-      const changes = computeChanges(
-        { date: target.date },
-        { date: creditedOn },
-        ["date"],
-      );
-      if (changes) {
+      if (target.date !== creditedOn) {
+        await repositoryQueries(db)
+          .update(expense)
+          .set({ date: creditedOn, updatedAt: new Date() })
+          .where(eq(expense.id, target.id));
+        const changes = computeChanges(
+          { date: target.date },
+          { date: creditedOn },
+          ["date"],
+        );
+        if (changes) {
+          await logAuditEntry(db, actor, {
+            entityKind: "expense",
+            entityId: target.id,
+            action: "update",
+            changes,
+          });
+        }
+        target.date = creditedOn;
+      } else {
+        // Equal-date confirmation: record explicit date provenance so a
+        // subsequent conflicting observation cannot rewrite this accepted date.
         await logAuditEntry(db, actor, {
           entityKind: "expense",
           entityId: target.id,
           action: "update",
-          changes,
+          changes: {
+            date: { from: target.date, to: creditedOn },
+          },
         });
       }
-      target.date = creditedOn;
     }
   }
   if (

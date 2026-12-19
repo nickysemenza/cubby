@@ -355,9 +355,106 @@ export const expenseAllocationSeedsSql = (
       -- includes-deleted: keep soft-deleted party identity distinct from intentional null.
       LEFT JOIN ${ledgerParty} p
         ON p.id = a."ledgerPartyId"
+    ), purchase_unbooked_refund_expenses AS MATERIALIZED (
+      -- Evaluated Purchase-wide so date/project slices never drop sibling
+      -- unbooked refund Expenses and violate refund allocation conservation.
+      SELECT
+        pe.id AS "expenseId",
+        pe."purchaseId",
+        pe."costMinor" AS cost_cents,
+        count(*) OVER (PARTITION BY pe."purchaseId", pe."costMinor") AS same_cost_expense_count
+      FROM ${expense} pe
+      WHERE pe."purchaseId" IN (
+          SELECT DISTINCT "purchaseId" FROM scoped_expense WHERE "purchaseId" IS NOT NULL
+        )
+        AND ${notDeleted("pe")}
+        AND NOT pe.future
+        AND pe."costMinor" IS NOT NULL
+        AND pe."costMinor" < 0
+        AND pe."bookingTransactionCode" IS NULL
+        AND pe."economicRole" = ${econVendor}
+        AND pe."lineKind" <> ${lineDiscount}
+    ), purchase_unclaimed_refund_allocs AS MATERIALIZED (
+      SELECT
+        fta.id AS "allocationId",
+        fta."purchaseId",
+        fta."amountMinor" AS amount_minor,
+        ${paymentFundingPartySql(sql`fa`, sql`ft`)} AS owner_party_id,
+        count(*) OVER (PARTITION BY fta."purchaseId", fta."amountMinor") AS same_amount_alloc_count
+      FROM ${financialTransactionAllocation} fta
+      JOIN ${financialTransaction} ft
+        ON ft.id = fta."transactionId"
+       AND ${notDeleted("ft")}
+       AND ft.kind IN (${settlementKinds})
+       AND ft.status <> ${txStatusVoid}
+      JOIN ${financialAccount} fa
+        ON fa.id = ft."accountId" AND ${notDeleted("fa")}
+      WHERE ${notDeleted("fta")}
+        AND fta."amountMinor" < 0
+        AND fta."purchaseId" IN (
+          SELECT DISTINCT "purchaseId" FROM purchase_unbooked_refund_expenses
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ${expense} ce
+          WHERE ce."purchaseId" = fta."purchaseId"
+            AND ${notDeleted("ce")}
+            AND ce."bookingTransactionCode" = ft.shortcode
+        )
+    ), refund_exact_pair AS MATERIALIZED (
+      -- 1-to-1 exact-amount pairing ONLY when both the unbooked refund Expense
+      -- and the unclaimed refund allocation are unique for that amount on the Purchase.
+      SELECT
+        e."expenseId",
+        a."allocationId",
+        e."purchaseId",
+        a.owner_party_id,
+        (-a.amount_minor)::bigint AS weight_cents
+      FROM purchase_unbooked_refund_expenses e
+      JOIN purchase_unclaimed_refund_allocs a
+        ON a."purchaseId" = e."purchaseId"
+       AND a.amount_minor = e.cost_cents
+      WHERE e.same_cost_expense_count = 1
+        AND a.same_amount_alloc_count = 1
+    ), refund_residual_pool AS MATERIALIZED (
+      -- Remaining unpaired unbooked refund Expenses may draw ONLY from
+      -- remaining unconsumed refund allocations when total unconsumed refund
+      -- money covers all remaining unbooked refund Expenses under a single party.
+      SELECT
+        rem_e."purchaseId",
+        rem_e.residual_expense_cents,
+        coalesce(rem_a.residual_alloc_cents, 0)::bigint AS residual_alloc_cents,
+        coalesce(rem_a.residual_party_count, 0) AS residual_party_count,
+        rem_a.sole_owner_party_id
+      FROM (
+        SELECT
+          e."purchaseId",
+          sum(-e.cost_cents)::bigint AS residual_expense_cents
+        FROM purchase_unbooked_refund_expenses e
+        WHERE NOT EXISTS (
+          SELECT 1 FROM refund_exact_pair p WHERE p."expenseId" = e."expenseId"
+        )
+        GROUP BY e."purchaseId"
+      ) rem_e
+      LEFT JOIN (
+        SELECT
+          a."purchaseId",
+          sum(-a.amount_minor)::bigint AS residual_alloc_cents,
+          count(DISTINCT coalesce(a.owner_party_id::text, '~null')) AS residual_party_count,
+          CASE
+            WHEN count(DISTINCT coalesce(a.owner_party_id::text, '~null')) = 1
+              THEN (array_agg(a.owner_party_id))[1]
+            ELSE NULL::uuid
+          END AS sole_owner_party_id
+        FROM purchase_unclaimed_refund_allocs a
+        WHERE NOT EXISTS (
+          SELECT 1 FROM refund_exact_pair p WHERE p."allocationId" = a."allocationId"
+        )
+        GROUP BY a."purchaseId"
+      ) rem_a ON rem_a."purchaseId" = rem_e."purchaseId"
     ), payment_party_flow AS (
       SELECT
         e."expenseId",
+        e."purchaseId",
         party_source.role,
         party_source.owner_party_id,
         coalesce(sum(fta."amountMinor")
@@ -370,36 +467,7 @@ export const expenseAllocationSeedsSql = (
               AND e.cost_cents < 0
               AND e."bookingTransactionCode" IS NOT NULL
               AND ft.shortcode = e."bookingTransactionCode"
-          ), 0)::bigint AS booked_refund_inflow_cents,
-        coalesce(sum(-fta."amountMinor")
-          FILTER (
-            WHERE fta."amountMinor" < 0
-              AND e.cost_cents < 0
-              AND e."bookingTransactionCode" IS NULL
-              AND e."economicRole" = ${econVendor}
-              AND e."lineKind" <> ${lineDiscount}
-              AND fta."amountMinor" = e.cost_cents
-              AND NOT EXISTS (
-                SELECT 1 FROM ${expense} ce
-                WHERE ce."purchaseId" = e."purchaseId"
-                  AND ${notDeleted("ce")}
-                  AND ce."bookingTransactionCode" = ft.shortcode
-              )
-          ), 0)::bigint AS exact_unclaimed_refund_cents,
-        coalesce(sum(-fta."amountMinor")
-          FILTER (
-            WHERE fta."amountMinor" < 0
-              AND e.cost_cents < 0
-              AND e."bookingTransactionCode" IS NULL
-              AND e."economicRole" = ${econVendor}
-              AND e."lineKind" <> ${lineDiscount}
-              AND NOT EXISTS (
-                SELECT 1 FROM ${expense} ce
-                WHERE ce."purchaseId" = e."purchaseId"
-                  AND ${notDeleted("ce")}
-                  AND ce."bookingTransactionCode" = ft.shortcode
-              )
-          ), 0)::bigint AS unclaimed_refund_cents
+          ), 0)::bigint AS booked_refund_inflow_cents
       FROM scoped_expense e
       JOIN ${financialTransactionAllocation} fta
         ON fta."purchaseId" = e."purchaseId" AND ${notDeleted("fta")}
@@ -416,7 +484,7 @@ export const expenseAllocationSeedsSql = (
         (${roleFunder}::text, ${paymentFundingPartySql(sql`fa`, sql`ft`)}),
         (${roleBeneficiary}::text, account_owner.id)
       ) party_source(role, owner_party_id)
-      GROUP BY e."expenseId", party_source.role, party_source.owner_party_id
+      GROUP BY e."expenseId", e."purchaseId", party_source.role, party_source.owner_party_id
     ), payment_weight AS (
       SELECT
         f."expenseId",
@@ -427,14 +495,21 @@ export const expenseAllocationSeedsSql = (
             AND bool_or(f.booked_refund_inflow_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
             THEN f.booked_refund_inflow_cents
           WHEN f.role = ${roleFunder}
-            AND bool_or(f.unclaimed_refund_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
+            AND ure."expenseId" IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM purchase_unclaimed_refund_allocs a
+              WHERE a."purchaseId" = f."purchaseId"
+            )
             THEN CASE
-              WHEN sum(CASE WHEN f.exact_unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) = 1
-                THEN f.exact_unclaimed_refund_cents
-              WHEN sum(CASE WHEN f.exact_unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) > 1
-                THEN 0::bigint
-              WHEN sum(CASE WHEN f.unclaimed_refund_cents > 0 THEN 1 ELSE 0 END) OVER (PARTITION BY f."expenseId", f.role) = 1
-                THEN f.unclaimed_refund_cents
+              WHEN ep."expenseId" IS NOT NULL THEN
+                CASE WHEN f.owner_party_id IS NOT DISTINCT FROM ep.owner_party_id
+                  THEN ep.weight_cents ELSE 0::bigint END
+              WHEN rp."purchaseId" IS NOT NULL
+                AND rp.residual_alloc_cents >= rp.residual_expense_cents
+                AND rp.residual_alloc_cents > 0
+                AND rp.residual_party_count = 1 THEN
+                CASE WHEN f.owner_party_id IS NOT DISTINCT FROM rp.sole_owner_party_id
+                  THEN rp.residual_alloc_cents ELSE 0::bigint END
               ELSE 0::bigint
             END
           WHEN bool_or(f.gross_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
@@ -442,6 +517,12 @@ export const expenseAllocationSeedsSql = (
           ELSE f.inflow_cents
         END AS weight_cents
       FROM payment_party_flow f
+      LEFT JOIN purchase_unbooked_refund_expenses ure
+        ON ure."expenseId" = f."expenseId"
+      LEFT JOIN refund_exact_pair ep
+        ON ep."expenseId" = f."expenseId"
+      LEFT JOIN refund_residual_pool rp
+        ON rp."purchaseId" = f."purchaseId"
     ), funder_weight AS (
       SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${roleFunder}
     ), funder_derived AS (
