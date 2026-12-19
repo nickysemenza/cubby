@@ -32,6 +32,7 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
+  expense,
   externalSource,
   financialTransactionAllocation,
   purchase,
@@ -995,6 +996,180 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
         to: [],
       },
     );
+    expect(await allocationDefects()).toEqual([]);
+  });
+
+  it("keeps grouped undo valid when settling an estimated foreign-currency order triggers FX snap", async () => {
+    const db = getDb(ctx.db);
+    const { member, account } = await seedMemberAndCard("ForeignGrouped");
+    const store = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Alpine Atelier",
+    });
+
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-04-10",
+        orderId: "SYN-EUR-GRP-1",
+        statedTotal: 5500n,
+        sourceCurrency: "EUR",
+        sourceStatedTotalMinor: 5000,
+        fxStatus: "estimated",
+        fxRate: 1.09,
+        fxRateDate: "2026-04-10",
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    const orderExpense = await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: order.id,
+        name: "Synthetic wool throw",
+        cost: 5500n,
+        sourceCurrency: "EUR",
+        sourceCostMinor: 5000,
+        date: "2026-04-10",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "item_line",
+        economicRole: "vendor",
+      },
+      ctx.actor,
+    );
+
+    const lumpTx = await insertFieldsFixture(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-04-11",
+      postedDate: "2026-04-11",
+      amount: 5500n,
+      merchant: store.name,
+      rawDescription: "SYNTHETIC ALPINE ATELIER #EU",
+    });
+    const lump = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-04-11",
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    await createPurchaseEventRecord(
+      ctx.db,
+      "expense",
+      {
+        purchaseId: lump.id,
+        name: store.name,
+        cost: 5500n,
+        date: "2026-04-11",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+        lineBasis: "allocation",
+        economicRole: "vendor",
+        bookingTransactionCode: lumpTx.shortcode,
+      },
+      ctx.actor,
+    );
+    const seeded = await commitSettlementAllocations(
+      ctx.db,
+      [
+        {
+          transactionId: lumpTx.id,
+          next: [
+            {
+              purchaseId: lump.id,
+              amountMinor: 5500n,
+              confirmsMerchant: false,
+            },
+          ],
+        },
+      ],
+      ctx.actor,
+      { merchantConfirmation: "explicit" },
+    );
+    const origAllocId = seeded.allocationsByTransaction.get(lumpTx.id)![0]!.id;
+
+    const [group] = await findUnsettledOrdersWithBankDuplicatesDetailed(
+      ctx.db,
+      { orderPurchaseId: order.id },
+    );
+    expect(group).toBeDefined();
+
+    const reconciled = await applyGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        candidateKey: group!.item.candidates[0]!.candidateKey,
+        expectedReviewDigest: group!.item.reviewDigest,
+      },
+    );
+
+    // FX snap ran inside the fold transaction before sealing `afterDigest`.
+    const [orderAfterFold] = await db
+      .select({
+        fxStatus: purchase.fxStatus,
+        fxRate: purchase.fxRate,
+        fxRateDate: purchase.fxRateDate,
+        statedTotal: purchase.statedTotal,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, order.id));
+    expect(orderAfterFold).toMatchObject({
+      fxStatus: "settled",
+      fxRate: 1.1,
+      fxRateDate: null,
+      statedTotal: 5500n,
+    });
+
+    // Grouped undo succeeds without RECORD_WORK_STALE and restores pre-fold FX state + allocation ID.
+    const undone = await undoGroupedDuplicateSettlementReconcile(
+      ctx.db,
+      ctx.actor,
+      {
+        orderPurchaseId: order.id,
+        reconcileId: reconciled.reconcileId,
+      },
+    );
+    expect(undone.restoredAllocations).toBe(1);
+
+    const [orderAfterUndo] = await db
+      .select({
+        fxStatus: purchase.fxStatus,
+        fxRate: purchase.fxRate,
+        fxRateDate: purchase.fxRateDate,
+        statedTotal: purchase.statedTotal,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, order.id));
+    expect(orderAfterUndo).toMatchObject({
+      fxStatus: "estimated",
+      fxRate: 1.09,
+      fxRateDate: "2026-04-10",
+      statedTotal: 5500n,
+    });
+
+    const [expenseAfterUndo] = await db
+      .select({ cost: expense.cost })
+      .from(expense)
+      .where(eq(expense.id, orderExpense.id));
+    expect(expenseAfterUndo?.cost).toBe(5500n);
+
+    const [allocAfterUndo] = await db
+      .select()
+      .from(financialTransactionAllocation)
+      .where(eq(financialTransactionAllocation.id, origAllocId));
+    expect(allocAfterUndo?.purchaseId).toBe(lump.id);
+    expect(allocAfterUndo?.deletedAt).toBeNull();
     expect(await allocationDefects()).toEqual([]);
   });
 });
