@@ -2050,3 +2050,48 @@ test("repair keeps visible columns, blank cells and same-row product and image r
     await harness.cleanup();
   }
 });
+
+test("product reads keep the visible label with its exact image variant", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/products/cup";
+    await harness.serve(
+      url,
+      `<title>Stoneware cup</title>
+      <meta property="og:type" content="product">
+      <meta property="og:image" content="https://cdn.shop.example/cup.png?color=red">
+      <main><h1>Stoneware cup</h1><p>Choose a glaze</p>
+      <img src="https://cdn.shop.example/cup.png?color=blue" alt="Blue cup" width="240" height="240">
+      </main>`,
+    );
+    mock.commands.push({
+      id: crypto.randomUUID(),
+      claimToken: crypto.randomUUID(),
+      runShortcode: "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"],
+      kind: "read",
+      url,
+      expectedHost: "store.example",
+      sectionHint: null,
+      claimExpiresAt: new Date(Date.now() + 90000).toISOString(),
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    const result = mock.results[0];
+    if (result?.outcome !== "completed") throw new Error("Missing detail");
+    expect(
+      result.observation.images.map(({ alt, width }) => ({ alt, width })),
+    ).toEqual([
+      { alt: "", width: 0 },
+      { alt: "Blue cup", width: 240 },
+    ]);
+    expect(
+      result.observation.images.every((image) => !image.src.includes("?")),
+    ).toBe(true);
+  } finally {
+    await harness.cleanup();
+  }
+});
