@@ -294,4 +294,23 @@ describe("recorded-spending capacity validation", () => {
       ledgerAmount: 80,
     });
   });
+
+  it("refuses grouped duplicate reconciliation on a Jan $100 item with a Feb -$20 principal while retaining $100 gross", () => {
+    const janOrderWithFebReturn: AuthoritativeCapacityGraph = {
+      purchaseDate: "2026-01-15",
+      statedTotalMinor: 10_000n,
+      lines: [
+        vendorLine(10_000n, { date: "2026-01-15", lineKind: "principal" }),
+        vendorLine(-2_000n, { date: "2026-02-10", lineKind: "principal" }),
+      ],
+      settlements: [],
+    };
+
+    // Refund-side Feb line must NOT reduce charge capacity to $80; authoritative
+    // charge-only duplicate reconciliation refuses the unsupported refund graph.
+    expect(availableSpendingMinor(janOrderWithFebReturn, 10_000n)).toBe(
+      10_000n,
+    );
+    expect(computeAuthoritativeOrderCapacity(janOrderWithFebReturn)).toBeNull();
+  });
 });

@@ -5144,14 +5144,54 @@ export async function applyGroupedDuplicateSettlementReconcile(
       txAllocStats.set(alloc.transactionId, stats);
     }
 
+    const negativeOrderExpenseIds = orderExpenses
+      .filter(
+        (row) =>
+          (row.cost !== null && row.cost < 0n) ||
+          (row.sourceCostMinor !== null && row.sourceCostMinor < 0),
+      )
+      .map((row) => row.id);
+    const orderClaimDates = new Map<string, string[]>();
+    if (negativeOrderExpenseIds.length > 0) {
+      const claimRows = await q
+        .select({
+          expenseId: ledgerSourceClaim.expenseId,
+          occurredOn: sql<
+            string | null
+          >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+        })
+        .from(ledgerSourceClaim)
+        .where(
+          and(
+            inArray(ledgerSourceClaim.expenseId, negativeOrderExpenseIds),
+            notDeleted(ledgerSourceClaim),
+            sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+          ),
+        );
+      for (const claim of claimRows) {
+        if (!claim.expenseId || !claim.occurredOn) continue;
+        const list = orderClaimDates.get(claim.expenseId) ?? [];
+        list.push(claim.occurredOn);
+        orderClaimDates.set(claim.expenseId, list);
+      }
+    }
+
     // Recompute authoritative survivor capacity under the money lock.
     const liveCapacity = computeAuthoritativeOrderCapacity({
+      purchaseDate: orderRow.date,
+      statedTotalMinor: orderRow.statedTotal,
+      sourceCurrency: orderRow.sourceCurrency,
+      sourceStatedTotalMinor: orderRow.sourceStatedTotalMinor,
       lines: orderExpenses.map((row) => ({
         costMinor: row.cost,
         lineKind: row.lineKind,
         future: row.future,
         economicRole: row.economicRole,
         bookingTransactionCode: row.bookingTransactionCode,
+        date: row.date,
+        sourceCurrency: row.sourceCurrency,
+        sourceCostMinor: row.sourceCostMinor,
+        claimDates: orderClaimDates.get(row.id) ?? [],
         offsetsExpenseId: row.offsetsExpenseId,
       })),
       settlements: orderAllocs.map((alloc) => {

@@ -20,6 +20,7 @@ import {
   financialTransaction,
   ledgerSourceClaim,
 } from "~/server/db/schema";
+import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { loadPurchaseSpending } from "./purchase-spending";
@@ -669,5 +670,113 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
         { id: claimedAdjustment.id, cost: -2_000n },
       ]),
     );
+  });
+
+  it("refuses grouped duplicate reconciliation for a Jan $100 order with a Feb -$20 principal instead of matching an $80 bank lump", async () => {
+    const account = await createRepoIdentity(ctx, "financialAccount", {
+      name: "Synthetic Grouped Card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic Ridge Goods",
+    });
+
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-15",
+      orderId: "SYN-JAN-FEB-1",
+      statedTotal: 10_000n,
+    });
+    const itemLine = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-01-15",
+      name: "Synthetic jacket",
+      cost: 10_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+    const febReturnLine = await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-02-10",
+      name: "Synthetic return credit",
+      cost: -2_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      trade: "other",
+    });
+
+    // A competing $80 bank lump on Jan 16 must NOT match the Jan $100 order as
+    // an $80 net grouped duplicate when the -$20 line is a Feb refund.
+    const lump = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-01-16",
+      statedTotal: 8_000n,
+    });
+    const lumpTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      amount: 8_000n,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: "2026-01-16",
+      postedDate: "2026-01-17",
+      merchant: "Synthetic Ridge Goods",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: lumpTx.id,
+      purchaseId: lump.id,
+      amountMinor: 8_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: lump.id,
+      date: "2026-01-16",
+      name: "Synthetic Ridge Goods",
+      cost: 8_000n,
+      costType: "materials",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "allocation",
+      trade: "other",
+      bookingTransactionCode: lumpTx.shortcode,
+    });
+
+    const groups = await findUnsettledOrdersWithBankDuplicatesDetailed(ctx.db, {
+      orderPurchaseId: order.id,
+    });
+    expect(groups).toEqual([]);
+
+    // Calendar retains $100 gross on Jan 15 and -$20 refund on Feb 10.
+    const calEvents = await loadPurchaseSpending(ctx.db, {
+      startDate: "2026-01-01",
+      endDateExclusive: "2026-03-01",
+    });
+    const orderEvents = calEvents.filter(
+      (event) => event.purchase.id === order.shortcode,
+    );
+    expect(
+      orderEvents.map((event) => ({
+        occurrence: event.occurrence,
+        date: event.date,
+        ledgerAmount: event.ledgerAmount,
+        lines: event.lines.map(({ line }) => line.id),
+      })),
+    ).toEqual([
+      {
+        occurrence: "original",
+        date: "2026-01-15",
+        ledgerAmount: 100,
+        lines: [itemLine.shortcode],
+      },
+      {
+        occurrence: "refund",
+        date: "2026-02-10",
+        ledgerAmount: -20,
+        lines: [febReturnLine.shortcode],
+      },
+    ]);
   });
 });

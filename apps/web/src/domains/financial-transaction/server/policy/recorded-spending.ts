@@ -152,6 +152,10 @@ export function availableSpendingMinor(
 }
 
 export type AuthoritativeCapacityGraph = {
+  purchaseDate?: string | null;
+  statedTotalMinor?: bigint | null;
+  sourceCurrency?: string | null;
+  sourceStatedTotalMinor?: number | null;
   lines: readonly (CapacityRead["lines"][number] & {
     offsetsExpenseId: string | null;
   })[];

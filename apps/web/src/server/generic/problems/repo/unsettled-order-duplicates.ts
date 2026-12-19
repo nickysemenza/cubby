@@ -1014,6 +1014,8 @@ type CandidateOrderHeaderRow = {
   effectivePurchaserId: string | null;
   lifecycleDisposition: string;
   statedTotalMinor: string | number | null;
+  sourceCurrency: string | null;
+  sourceStatedTotalMinor: number | null;
   orderId: string | null;
   updatedAt: Date | string;
 };
@@ -1040,6 +1042,9 @@ const DUPLICATE_EXPENSE_FIELDS = {
   id: expense.id,
   purchaseId: expense.purchaseId,
   cost: expense.cost,
+  date: expense.date,
+  sourceCurrency: expense.sourceCurrency,
+  sourceCostMinor: expense.sourceCostMinor,
   economicRole: expense.economicRole,
   lineKind: expense.lineKind,
   lineBasis: expense.lineBasis,
@@ -1189,6 +1194,8 @@ async function loadAuthoritativeUnsettledOrders(
       coalesce(p."purchaserOverrideId", va."ledgerPartyId")::text AS "effectivePurchaserId",
       p."lifecycleDisposition" AS "lifecycleDisposition",
       p."statedTotalMinor" AS "statedTotalMinor",
+      p."sourceCurrency" AS "sourceCurrency",
+      p."sourceStatedTotalMinor" AS "sourceStatedTotalMinor",
       p."orderId" AS "orderId",
       p."updatedAt" AS "updatedAt"
     FROM "Purchase" p
@@ -1341,18 +1348,59 @@ async function loadAuthoritativeUnsettledOrders(
     orderAccountsByPurchase.set(row.purchaseId, accounts);
   }
 
+  const negativeOrderExpenseIds = orderExpenses
+    .filter(
+      (e) =>
+        (e.cost !== null && e.cost < 0n) ||
+        (e.sourceCostMinor !== null && e.sourceCostMinor < 0),
+    )
+    .map((e) => e.id);
+  const orderClaimDatesByExpenseId = new Map<string, string[]>();
+  if (negativeOrderExpenseIds.length > 0) {
+    const claimRows = await q
+      .select({
+        expenseId: ledgerSourceClaim.expenseId,
+        occurredOn: sql<
+          string | null
+        >`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn')`,
+      })
+      .from(ledgerSourceClaim)
+      .where(
+        and(
+          sql`${ledgerSourceClaim.expenseId} = ANY(${columnArrayParam(negativeOrderExpenseIds)})`,
+          notDeleted(ledgerSourceClaim),
+          sql`(${ledgerSourceClaim.normalizedEvidence}->>'occurredOn') IS NOT NULL`,
+        ),
+      );
+    for (const claim of claimRows) {
+      if (!claim.expenseId || !claim.occurredOn) continue;
+      const list = orderClaimDatesByExpenseId.get(claim.expenseId) ?? [];
+      list.push(claim.occurredOn);
+      orderClaimDatesByExpenseId.set(claim.expenseId, list);
+    }
+  }
+
   const orders: DuplicateSettlementOrderInput[] = [];
   for (const row of orderHeaderResult.rows) {
     const pExpenses = orderExpensesByPurchase.get(row.id) ?? [];
     const pAllocs = orderAllocsByPurchase.get(row.id) ?? [];
 
     const capacity = hooks.computeAuthoritativeOrderCapacity({
+      purchaseDate: row.orderDate,
+      statedTotalMinor:
+        row.statedTotalMinor === null ? null : BigInt(row.statedTotalMinor),
+      sourceCurrency: row.sourceCurrency,
+      sourceStatedTotalMinor: row.sourceStatedTotalMinor,
       lines: pExpenses.map((e) => ({
         costMinor: e.cost,
         lineKind: e.lineKind,
         future: e.future,
         economicRole: e.economicRole,
         bookingTransactionCode: e.bookingTransactionCode,
+        date: e.date,
+        sourceCurrency: e.sourceCurrency,
+        sourceCostMinor: e.sourceCostMinor,
+        claimDates: orderClaimDatesByExpenseId.get(e.id) ?? [],
         offsetsExpenseId: e.offsetsExpenseId,
       })),
       settlements: pAllocs.map((a) => {
