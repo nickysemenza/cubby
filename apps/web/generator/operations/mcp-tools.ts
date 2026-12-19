@@ -41,6 +41,7 @@ type ResolvedAction =
       contractModule: string;
       contractExportName: string;
       contractMember: string;
+      override: boolean;
       destructive?: boolean;
       openWorld?: boolean;
     };
@@ -259,6 +260,7 @@ const resolveMcpTools = async (): Promise<ResolvedTool[]> => {
         contractModule: module,
         contractExportName: exportName,
         contractMember: member,
+        override: Object.hasOwn(overrides, operation),
         destructive: definition.destructive === true,
         openWorld: definition.openWorld === true,
       });
@@ -424,6 +426,7 @@ const renderServerBindings = (tools: ResolvedTool[]): string =>
                         operation: action.operation,
                         contract: action.contractExportName,
                         member: action.contractMember,
+                        ...(action.override ? { override: true } : {}),
                       },
                 ]),
               ),

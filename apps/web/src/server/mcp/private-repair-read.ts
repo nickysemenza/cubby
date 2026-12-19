@@ -6,17 +6,17 @@ import { recordMcpToolCall } from "~/server/observability/analytics-engine";
 
 import { purchaseRepairReadBinding } from "./agent-tool-catalog.scope";
 import { withMcpPrincipal } from "./principal-context";
-import { MCP_TOOL_SOURCES } from "./tool-binding";
+import { mcpToolSource } from "./tool-binding";
 import { observeToolCall } from "./tools/tool-call-telemetry";
 import { compiledMcpTools, invokeRepairRead } from "./tools/tool-registration";
 
-const repairReadSource = MCP_TOOL_SOURCES.run_read!;
+const repairReadSource = mcpToolSource(
+  "run_read",
+  PURCHASE_REPAIR_READ_ACTIONS,
+);
 const purchaseRepairSources = {
   run_read: {
     ...repairReadSource,
-    actionNames: repairReadSource.actionNames.filter((name) =>
-      PURCHASE_REPAIR_READ_ACTIONS.has(name),
-    ),
     load: async () =>
       purchaseRepairReadBinding(await repairReadSource.load(), "transport"),
   },

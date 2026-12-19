@@ -6,9 +6,22 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { purchaseAgentToolCatalog } from "./agent-tool-catalog";
 import { listMcpToolCatalog } from "./server";
+import { mcpToolSource, MCP_TOOL_SOURCES } from "./tool-binding";
 import { MCP_TOOL_BINDINGS } from "./tool-bindings";
 
 describe("household action catalog", () => {
+  it("loads only the selected actions and keeps the full catalog's overrides", async () => {
+    const subset = mcpToolSource("run_read", new Set(["repair_context"]));
+    const selected = await subset.load();
+    expect(Object.keys(selected.actions)).toEqual(["repair_context"]);
+    expect(await subset.load()).toBe(selected);
+    for (const [name, expected] of Object.entries(MCP_TOOL_BINDINGS)) {
+      expect(await MCP_TOOL_SOURCES[name]?.load()).toEqual(expected);
+    }
+    expect(selected.actions.repair_context).toEqual(
+      MCP_TOOL_BINDINGS.run_read.actions.repair_context,
+    );
+  });
   it("publishes only the member order reads, sync and exact-identifier enrichment for Shop", () => {
     const shopRead = MCP_TOOL_BINDINGS.shop_read;
     expect(shopRead).toMatchObject({ readOnly: true, openWorld: true });
