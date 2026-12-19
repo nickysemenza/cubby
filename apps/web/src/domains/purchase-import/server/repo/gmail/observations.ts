@@ -13,7 +13,7 @@ import type { RunId } from "@cubby/schemas/identifiers";
 import type { EmailId } from "@cubby/schemas/identifiers";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { isEqual } from "es-toolkit";
 import { z } from "zod";
 
@@ -522,6 +522,19 @@ export async function recordEmailCandidateObservation(
       .returning();
     if (!record)
       throw new Error("Email candidate observation insert returned no row");
+    await tx
+      .update(emailTable)
+      .set({
+        funnelPreviewState: preview.status,
+        updatedAt: sql`${emailTable.updatedAt}`,
+      })
+      .where(
+        and(
+          eq(emailTable.id, email.id),
+          eq(emailTable.checksum, preview.checksum),
+          sql`${emailTable.funnelPreviewState} IS DISTINCT FROM ${preview.status}`,
+        ),
+      );
     await recordChange(tx, { kind: "source", categories: ["email"] });
     return record;
   });

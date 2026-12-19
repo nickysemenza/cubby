@@ -46,9 +46,8 @@ export const nameMatchesAnySql = (
 /**
  * Exact element match on a `text[]` column: true when any lowercased element
  * equals a request key, as `textArraySomeSql` with `nameMatchesAnySql` does.
- * The overlap form is served by a `name_match_keys(column)` GIN index where
- * one is declared (Vendor), so a serializable read locks key pages instead of
- * the relation.
+ * Uses inline `ARRAY(SELECT lower(v) FROM unnest(...) AS t(v))` instead of
+ * the `name_match_keys()` SQL function.
  */
 export const textArrayMatchesAnySql = (
   values: SQLWrapper,
@@ -56,7 +55,10 @@ export const textArrayMatchesAnySql = (
 ): SQL => {
   const keys = [...new Set(names.map(nameMatchKey).filter(Boolean))];
   return keys.length
-    ? arrayOverlaps(sql`name_match_keys(${values})`, keys)
+    ? arrayOverlaps(
+        sql`CASE WHEN ${values} IS NULL THEN NULL ELSE ARRAY(SELECT lower(v) FROM unnest(${values}) AS t(v)) END`,
+        keys,
+      )
     : sql`false`;
 };
 
