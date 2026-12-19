@@ -44,6 +44,7 @@ export const repairSelection = z.strictObject({
   selected: z.array(productShortcode).optional(),
 });
 const packageCoverage = z.object({
+  weights: z.number(),
   calories: z.number(),
   servings: z.number(),
   total: z.number(),
@@ -55,6 +56,7 @@ export const repairPreview = z.object({
     z.object({
       id: productShortcode,
       name: z.string(),
+      fdcDescription: z.string().optional(),
       genericReference: z.string().optional(),
       deliberateSelection: z.boolean().optional(),
       change: repairProduct,
