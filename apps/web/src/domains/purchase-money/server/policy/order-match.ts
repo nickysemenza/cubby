@@ -95,8 +95,20 @@ export function matchBankTransactionToPurchases(
     const withinOrderWindow =
       Math.abs(plainDateDaysBetween(candidate.date, txInput.date)) <=
       windowDays;
+    const withinNegativeExpenseWindow =
+      (txInput.amountMinor < 0n || txInput.kind === "refund") &&
+      candidate.capacity.lines.some(
+        (line) =>
+          !line.future &&
+          line.economicRole === "vendor" &&
+          line.costMinor !== null &&
+          line.costMinor < 0n &&
+          line.date != null &&
+          Math.abs(plainDateDaysBetween(line.date, txInput.date)) <= windowDays,
+      );
     if (
       !withinOrderWindow &&
+      !withinNegativeExpenseWindow &&
       !txInput.provedAnchorPurchaseIds?.has(candidate.id)
     ) {
       return false;

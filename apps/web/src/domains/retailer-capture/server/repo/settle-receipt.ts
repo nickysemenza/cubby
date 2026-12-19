@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type {
+  ExpenseId,
   FinancialAccountId,
   LedgerPartyId,
   PurchaseId,
@@ -9,7 +10,7 @@ import type {
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import { classifyPurchaseExpenseSides } from "~/domains/financial-transaction/server/policy/expense-side";
 import { orderEventKey } from "~/domains/purchase-money/server/policy/payment-keys";
@@ -38,6 +39,8 @@ import {
   repositoryTransaction,
 } from "~/server/db/repository-access.boundary";
 import {
+  auditLog,
+  decisionCurrentState,
   expense,
   financialTransaction,
   financialTransactionAllocation,
@@ -173,10 +176,13 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
   const [expenses, allocations] = await Promise.all([
     q
       .select({
+        id: expense.id,
         cost: expense.cost,
         date: expense.date,
         booking: expense.bookingTransactionCode,
         bookingTransactionKind: financialTransaction.kind,
+        bookingPostedDate: financialTransaction.postedDate,
+        bookingTransactionDate: financialTransaction.transactionDate,
         lineKind: expense.lineKind,
         economicRole: expense.economicRole,
         sourceCurrency: expense.sourceCurrency,
@@ -259,6 +265,28 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
   const live = adapted
     .filter((entry) => sides.get(entry) === "charge")
     .map((entry) => entry.line);
+  const bookedExpensesByCode = new Map<
+    string,
+    Array<{
+      id: ExpenseId;
+      date: string | null;
+      cost: bigint | null;
+      postedDate: string | null;
+      transactionDate: string | null;
+    }>
+  >();
+  for (const line of expenses) {
+    if (!line.booking) continue;
+    const list = bookedExpensesByCode.get(line.booking) ?? [];
+    list.push({
+      id: line.id,
+      date: line.date,
+      cost: line.cost,
+      postedDate: line.bookingPostedDate,
+      transactionDate: line.bookingTransactionDate,
+    });
+    bookedExpensesByCode.set(line.booking, list);
+  }
   return {
     ...row,
     expenseTotalMinor: live.some((line) => line.cost === null)
@@ -270,6 +298,7 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
     expenseBookings: new Set(
       expenses.flatMap((line) => (line.booking ? [line.booking] : [])),
     ),
+    bookedExpensesByCode,
     // Live (non-void) allocations — including pending/observed — count toward
     // settled capacity and duplicate prevention.
     allocations: allocations
@@ -280,6 +309,53 @@ async function readPurchaseBooks(db: Database, purchaseId: PurchaseId) {
         accountId,
       })),
   };
+}
+
+async function hasMemberExpenseDateOverride(
+  db: Database,
+  expenseId: ExpenseId,
+): Promise<boolean> {
+  const q = repositoryQueries(db);
+  const [auditRows, decisionRows] = await Promise.all([
+    q
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "expense"),
+          eq(auditLog.entityId, expenseId),
+          eq(auditLog.action, "update"),
+          ne(auditLog.channel, "system"),
+          isNull(auditLog.provenance),
+        ),
+      ),
+    q
+      .select({ decisionId: decisionCurrentState.decisionId })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.channel, "assignment"),
+          eq(decisionCurrentState.subject, `expense:${expenseId}`),
+          ne(decisionCurrentState.kind, "release"),
+          or(
+            eq(decisionCurrentState.field, "date"),
+            eq(decisionCurrentState.slot, "date"),
+          ),
+        ),
+      )
+      .limit(1),
+  ]);
+  if (decisionRows.length > 0) return true;
+  return auditRows.some((row) => {
+    if (
+      !row.changes ||
+      typeof row.changes !== "object" ||
+      Array.isArray(row.changes)
+    ) {
+      return true;
+    }
+    return "date" in row.changes;
+  });
 }
 
 /**
@@ -673,9 +749,10 @@ async function settleGiftCardRefund(
     description: `Gift card refund ${refund.reference} for order ${input.orderId}`,
   });
   // Receipt-first (`created`) and statement-first (`adopted`) converge on the
-  // same books: one refund-paired Expense booked to the credit. An adopted row
-  // that already carries a booked Expense keeps it; a replay
-  // (`already_settled`) never rewrites historical books.
+  // same books: one refund-paired Expense booked to the credit dated to the
+  // evidenced merchant issuance date (`creditedOn`), while never duplicating
+  // the Expense or overwriting a deliberate member-edited Expense date. A
+  // replay (`already_settled`) never rewrites historical books.
   if (
     outcome.status === "created" ||
     (outcome.status === "adopted" &&
@@ -713,6 +790,41 @@ async function settleGiftCardRefund(
         ["purchaseId", "cost", "date", "bookingTransactionCode"],
       ),
     });
+  } else if (
+    outcome.status === "adopted" &&
+    books.expenseBookings.has(outcome.transactionShortcode)
+  ) {
+    const matching = (
+      books.bookedExpensesByCode.get(outcome.transactionShortcode) ?? []
+    ).filter((line) => line.cost === -amountMinor);
+    const target = matching.length === 1 ? matching[0] : undefined;
+    if (
+      target &&
+      target.date !== creditedOn &&
+      (target.date === null ||
+        target.date === target.postedDate ||
+        target.date === target.transactionDate) &&
+      !(await hasMemberExpenseDateOverride(db, target.id))
+    ) {
+      await repositoryQueries(db)
+        .update(expense)
+        .set({ date: creditedOn, updatedAt: new Date() })
+        .where(eq(expense.id, target.id));
+      const changes = computeChanges(
+        { date: target.date },
+        { date: creditedOn },
+        ["date"],
+      );
+      if (changes) {
+        await logAuditEntry(db, actor, {
+          entityKind: "expense",
+          entityId: target.id,
+          action: "update",
+          changes,
+        });
+      }
+      target.date = creditedOn;
+    }
   }
   if (
     outcome.status !== "held" &&

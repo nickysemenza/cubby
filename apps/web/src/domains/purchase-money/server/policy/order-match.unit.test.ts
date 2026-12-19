@@ -363,6 +363,76 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
       kind: "none",
     });
   });
+
+  it("matches a late refund (>14 days after original Purchase) via its negative refund line date and still holds ambiguous pairs", () => {
+    const makeLateRefundPurchase = (id: string, shortcode: string) =>
+      makePurchaseCandidate(id, shortcode, {
+        date: "2026-01-15",
+        statedTotal: 10_000n,
+        capacity: {
+          purchaseDate: "2026-01-15",
+          statedTotalMinor: 10_000n,
+          lines: [
+            {
+              costMinor: 10_000n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-01-15",
+              bookingTransactionCode: null,
+            },
+            {
+              costMinor: -2000n,
+              lineKind: "principal",
+              future: false,
+              economicRole: "vendor",
+              date: "2026-02-28",
+              bookingTransactionCode: null,
+            },
+          ],
+          settlements: [
+            {
+              transactionId: "00000000-0000-4000-8000-000000004098",
+              transactionCode: "TXN-CHG98",
+              amountMinor: 10_000n,
+              transactionAmountMinor: 10_000n,
+              allocatedMinor: 10_000n,
+              deleted: false,
+              accountDeleted: false,
+              status: "posted",
+              ledgerTransferId: null,
+              kind: "purchase",
+            },
+          ],
+        },
+        previouslySettledSameDirectionMinor: 0n,
+      });
+
+    const p1 = makeLateRefundPurchase(
+      "00000000-0000-4000-8000-000000005011",
+      "PUR-RFD11",
+    );
+    const p2 = makeLateRefundPurchase(
+      "00000000-0000-4000-8000-000000005012",
+      "PUR-RFD12",
+    );
+    const refundTxInput = {
+      ...txInput,
+      id: "00000000-0000-4000-8000-000000004011",
+      kind: "refund" as const,
+      amountMinor: -2000n,
+      date: "2026-03-02",
+    };
+
+    expect(matchBankTransactionToPurchases(refundTxInput, [p1])).toEqual({
+      kind: "unique",
+      purchase: p1,
+    });
+    expect(matchBankTransactionToPurchases(refundTxInput, [p1, p2])).toEqual({
+      kind: "ambiguous",
+      purchases: [p1, p2],
+    });
+  });
 });
 
 describe("matchOrderToExistingPurchases (order-first, order-after-bank, and itemized dedup)", () => {

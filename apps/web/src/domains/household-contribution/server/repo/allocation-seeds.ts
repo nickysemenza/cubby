@@ -170,6 +170,7 @@ export const expenseAllocationSeedsSql = (
         ${expense.purchaseId} AS "purchaseId",
         ${expense.date} AS expense_date,
         ${expense.future} AS future,
+        ${expense.bookingTransactionCode} AS "bookingTransactionCode",
         ${scope.projectIds ? sql`derived_cost."costCents"` : sql`${expense.cost}`} AS cost_cents
       FROM ${expense}
       ${scope.projectIds ? sql`JOIN (${expenseDerivedCostsSql({ projectIds: scope.projectIds }, scope.expenseIds)}) derived_cost ON derived_cost."expenseId" = ${expense.id}` : sql``}
@@ -360,7 +361,14 @@ export const expenseAllocationSeedsSql = (
         coalesce(sum(fta."amountMinor")
           FILTER (WHERE fta."amountMinor" > 0), 0)::bigint AS gross_cents,
         coalesce(sum(-fta."amountMinor")
-          FILTER (WHERE fta."amountMinor" < 0), 0)::bigint AS inflow_cents
+          FILTER (WHERE fta."amountMinor" < 0), 0)::bigint AS inflow_cents,
+        coalesce(sum(-fta."amountMinor")
+          FILTER (
+            WHERE fta."amountMinor" < 0
+              AND e.cost_cents < 0
+              AND e."bookingTransactionCode" IS NOT NULL
+              AND ft.shortcode = e."bookingTransactionCode"
+          ), 0)::bigint AS booked_refund_inflow_cents
       FROM scoped_expense e
       JOIN ${financialTransactionAllocation} fta
         ON fta."purchaseId" = e."purchaseId" AND ${notDeleted("fta")}
@@ -383,8 +391,14 @@ export const expenseAllocationSeedsSql = (
         f."expenseId",
         f.role,
         f.owner_party_id,
-        CASE WHEN bool_or(f.gross_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
-          THEN f.gross_cents ELSE f.inflow_cents END AS weight_cents
+        CASE
+          WHEN f.role = ${roleFunder}
+            AND bool_or(f.booked_refund_inflow_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
+            THEN f.booked_refund_inflow_cents
+          WHEN bool_or(f.gross_cents > 0) OVER (PARTITION BY f."expenseId", f.role)
+            THEN f.gross_cents
+          ELSE f.inflow_cents
+        END AS weight_cents
       FROM payment_party_flow f
     ), funder_weight AS (
       SELECT "expenseId", owner_party_id, weight_cents FROM payment_weight WHERE role = ${roleFunder}
