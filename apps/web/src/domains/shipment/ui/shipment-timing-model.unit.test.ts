@@ -1384,6 +1384,43 @@ describe("shipment-timing-model", () => {
       }).status,
     ).toBe("error");
 
+    // When exact-pivot timing settled with >20 named carriers and NO Other bucket,
+    // delivery Other is provably empty (never silently truncated to 20).
+    const manyCarriers = Array.from({ length: 25 }, (_, i) =>
+      testShortcode("vendor", `VND-M${i + 1}`),
+    );
+    expect(
+      resolveOtherExcludeCarriers(
+        new Map(),
+        manyCarriers.map((key) => ({ key, role: "named" as const })),
+      ),
+    ).toEqual(manyCarriers);
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: manyCarriers,
+        timingSettled: true,
+        volumeSettled: true,
+        timingHasOther: false,
+        timingError: null,
+        volumeError: null,
+      }),
+    ).toEqual({ status: "expected_empty" });
+
+    // When timing has Other with >20 named siblings, fail closed instead of
+    // silently truncating excludeCarriers at the server cap.
+    expect(
+      resolveOtherComplementState({
+        appliedCarrier: OTHER_CARRIER_KEY,
+        excludeCarriers: manyCarriers,
+        timingSettled: true,
+        volumeSettled: true,
+        timingHasOther: true,
+        timingError: null,
+        volumeError: null,
+      }).status,
+    ).toBe("error");
+
     const emptyOutput = buildEmptyShipmentRowsOutput({
       dateFrom: "2026-04-01",
       dateTo: "2026-04-30",

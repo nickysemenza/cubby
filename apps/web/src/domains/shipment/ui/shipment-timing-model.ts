@@ -754,7 +754,6 @@ export function resolveOtherExcludeCarriers(
     if (seen.has(entry.key)) continue;
     seen.add(entry.key);
     excluded.push(entry.key);
-    if (excluded.length >= 20) break;
   }
   return excluded;
 }
@@ -805,15 +804,17 @@ export function resolveOtherComplementState(params: {
   }
 
   // When delivery timing itself folds into Other, use fresh timing siblings as
-  // soon as timing settles so exclusions match the delivery cohort.
+  // soon as timing settles so exclusions match the delivery cohort, failing
+  // closed if the sibling set exceeds the server exclusion cap.
   if (params.timingSettled && params.timingHasOther) {
-    if (params.excludeCarriers.length > 0) {
-      return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
+    const validated = normalizeValidatedExcludeCarriers(params.excludeCarriers);
+    if (validated) {
+      return { status: "proven", excludeCarriers: validated };
     }
     return {
       status: "error",
       error: new Error(
-        "Cannot prove Other carrier complement without named sibling carriers.",
+        "Cannot prove Other carrier complement from available named sibling carriers.",
       ),
     };
   }
@@ -824,7 +825,14 @@ export function resolveOtherComplementState(params: {
   }
 
   if (params.excludeCarriers.length > 0) {
-    return { status: "proven", excludeCarriers: [...params.excludeCarriers] };
+    const validated = normalizeValidatedExcludeCarriers(params.excludeCarriers);
+    if (validated) {
+      return { status: "proven", excludeCarriers: validated };
+    }
+    // Exact-pivot timing settled with no Other bucket and >20 named carriers:
+    // never truncate exclusions to 20 (which would silently leak carriers #21+
+    // into Other); delivery Other is provably empty.
+    return { status: "expected_empty" };
   }
 
   if (params.volumeError) {
@@ -900,7 +908,7 @@ export function buildShipmentRowsQueryInput(params: {
       params.excludeCarriers &&
       params.excludeCarriers.length > 0
     ) {
-      input.excludeCarriers = [...params.excludeCarriers].slice(0, 20);
+      input.excludeCarriers = [...params.excludeCarriers];
     }
   }
   if (params.exclusionReason) {

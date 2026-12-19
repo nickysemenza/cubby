@@ -1400,8 +1400,12 @@ export function ShipmentsInsights({
     hasActivityFilter: Boolean(clampedAppliedActivityRange),
   });
 
+  const timingHasOther = timingSummary.byCarrier.has(OTHER_CARRIER_KEY);
   const canApplyHighlightedOther =
-    !isOtherCarrierKey(highlightedCarrier) || otherExcludeCarriers.length > 0;
+    !isOtherCarrierKey(highlightedCarrier) ||
+    (timingHasOther
+      ? otherExcludeCarriers.length > 0 && otherExcludeCarriers.length <= 20
+      : Boolean(matchedTimingData && !timingQuery.isPlaceholderData));
   const canApplyHighlightedFilter =
     canApplyHighlightedOther || Boolean(highlightedBucket);
 
@@ -1411,8 +1415,10 @@ export function ShipmentsInsights({
       mergeHighlightIntoSearch({
         prev,
         highlightedCarrier,
-        canApplyOtherCarrier: otherExcludeCarriers.length > 0,
-        highlightedOtherExcludeCarriers: otherExcludeCarriers,
+        canApplyOtherCarrier: canApplyHighlightedOther,
+        highlightedOtherExcludeCarriers: timingHasOther
+          ? otherExcludeCarriers
+          : [],
         highlightedBucket,
         deliveryBounds: {
           from: displayedDeliveryFrom,
