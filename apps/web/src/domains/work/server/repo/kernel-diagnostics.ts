@@ -46,6 +46,7 @@ import {
   readCronGateStatus,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
+import { readExecutionMetrics } from "~/server/observability/execution-metrics";
 
 import { readCronGate } from "./read-cron-gate";
 
@@ -379,6 +380,20 @@ export function summarizeDerivedRecompute(
   };
 }
 
+/** Read known derived drain / sweep / rebuild failures from telemetry when bound. */
+async function readKnownDerivedFailures(now?: Date): Promise<number> {
+  try {
+    const metrics = await readExecutionMetrics(now);
+    const drainFailures = metrics.derivedDrains?.failures ?? 0;
+    const passFailures = metrics.passes
+      .filter((pass) => pass.name.startsWith("derived."))
+      .reduce((sum, pass) => sum + pass.errors, 0);
+    return drainFailures + passFailures;
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * Lightweight, strictly read-only derived projection freshness snapshot for
  * Quality Lineage. Checks quiet hours BEFORE touching Neon or CronGate.
@@ -396,15 +411,16 @@ export async function readProjectionFreshness(
       recompute: null,
     });
   }
-  const [queue, gate] = await Promise.all([
+  const [queue, gate, knownFailures] = await Promise.all([
     tryRunRead(db, (source) => readDerivedQueue(source)),
     readCronGate(),
+    readKnownDerivedFailures(now),
   ]);
   return projectionFreshness.parse({
     observedAt: now.toISOString(),
     skippedQuietHours: false,
     quietHoursUntil: null,
-    recompute: summarizeDerivedRecompute(queue, gate),
+    recompute: summarizeDerivedRecompute(queue, gate, knownFailures),
   });
 }
 
@@ -464,6 +480,7 @@ export async function readKernelDiagnostics(
   const nowMs = now.getTime();
   const quietUntil = quietHoursEnd(now);
   const gateRead = readCronGate();
+  const knownDerivedFailuresRead = readKnownDerivedFailures(now);
   const runRead = tryRunRead(db, async (source) => {
     const result = await repositoryQueries(source).execute<{
       groups: RunGroup[];
@@ -513,12 +530,14 @@ export async function readKernelDiagnostics(
   if (boundTransaction(db)) await runRead;
   const derivedRead = tryRunRead(db, (source) => readDerivedQueue(source));
   if (boundTransaction(db)) await derivedRead;
-  const [runs, gate, integrity, derivedQueue] = await Promise.all([
-    runRead,
-    gateRead,
-    readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
-    derivedRead,
-  ]);
+  const [runs, gate, integrity, derivedQueue, knownDerivedFailures] =
+    await Promise.all([
+      runRead,
+      gateRead,
+      readIntegrityGroups(db, nowMs + LIVE_DIAGNOSTIC_BUDGET_MS),
+      derivedRead,
+      knownDerivedFailuresRead,
+    ]);
 
   const runFailures = (runs?.failures ?? []).map((row): Failure => {
     const reason = runFailureReason(row.status, row.failureCode);
@@ -584,7 +603,11 @@ export async function readKernelDiagnostics(
       providersAvailable: gate !== null,
       unavailableIntegrityChecks: integrity.unavailable,
     },
-    derivedRecompute: summarizeDerivedRecompute(derivedQueue, gate),
+    derivedRecompute: summarizeDerivedRecompute(
+      derivedQueue,
+      gate,
+      knownDerivedFailures,
+    ),
     otherMemberStuckWork: runs?.otherMemberStuckWork ?? false,
     groups: [
       ...stuckGroupsOf(runs?.groups ?? [], gate, nowMs),

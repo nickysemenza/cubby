@@ -164,12 +164,70 @@ export type CapturedSourceRow = Pick<
 >;
 
 /**
- * Thrown inside a publish transaction when a post-write source-revision check
- * detects a concurrent commit, rolling back the publish savepoint cleanly.
+ * Thrown inside a publish transaction when a source-revision check or
+ * non-blocking source-table advisory lock detects a concurrent write, rolling
+ * back the publish savepoint cleanly with zero deadlock risk.
  */
 export class StaleSourceRevision extends Error {
   constructor() {
     super("Derived source revision advanced before publication committed");
+  }
+}
+
+/**
+ * Advisory lock namespace shared with `derived_capture` SQL triggers:
+ * triggers take `pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:' || TG_TABLE_NAME))`
+ * and publishers take non-blocking `pg_try_advisory_xact_lock(...)` in sorted
+ * table order right before commit.
+ */
+export const DERIVED_SOURCE_LOCK_PREFIX = "cubby:derived-src:" as const;
+
+/**
+ * Acquire non-blocking exclusive transaction-scoped advisory locks for every
+ * contributing source table in deterministic sorted order. Returns `false`
+ * immediately (never blocking / never deadlocking) if any concurrent writer
+ * holds the shared source-table advisory lock.
+ */
+export async function tryLockContributingSourceTables(
+  tx: RepositoryQueryInput,
+  fence: SourceRevisionFence,
+): Promise<boolean> {
+  const tables = fence.tableComputes
+    .map((compute) =>
+      compute.startsWith(TABLE_PREFIX)
+        ? compute.slice(TABLE_PREFIX.length)
+        : compute,
+    )
+    .sort();
+  if (!tables.length) return true;
+  const { rows } = await getDb(tx).execute<{ allAcquired: boolean }>(sql`
+    SELECT bool_and(acquired) AS "allAcquired"
+    FROM (
+      SELECT pg_try_advisory_xact_lock(
+        hashtext(${DERIVED_SOURCE_LOCK_PREFIX} || t.name)
+      ) AS acquired
+      FROM unnest(${textArrayParam(tables)}) WITH ORDINALITY AS t(name, ord)
+      ORDER BY t.ord
+    ) locked`);
+  return rows[0]?.allAcquired === true;
+}
+
+/**
+ * Post-write commit fence inside a publish transaction: acquires non-blocking
+ * exclusive xact advisory locks on every contributing source table (holding off
+ * concurrent source commits until this TX commits, with zero deadlock risk) and
+ * re-verifies `isSourceRevisionFresh` while holding them. Throws
+ * `StaleSourceRevision` to roll back the publish savepoint if any check fails.
+ */
+export async function assertSourceRevisionCommitFence(
+  tx: RepositoryQueryInput,
+  fence: SourceRevisionFence,
+): Promise<void> {
+  if (!(await tryLockContributingSourceTables(tx, fence))) {
+    throw new StaleSourceRevision();
+  }
+  if (!(await isSourceRevisionFresh(tx, fence))) {
+    throw new StaleSourceRevision();
   }
 }
 

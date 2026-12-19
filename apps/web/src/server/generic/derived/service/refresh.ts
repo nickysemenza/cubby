@@ -16,6 +16,7 @@ import {
 } from "~/server/generic/derived/repo/rebuild";
 import { SNAPSHOT_FOLLOW_UP_LIMIT } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  assertSourceRevisionCommitFence,
   captureSourceRevisionFence,
   isSourceRevisionFresh,
   latestSweepMarker,
@@ -90,12 +91,9 @@ async function refreshDeclaration(
           await fence?.(tx);
           if (!(await isSourceRevisionFresh(tx, revisionFence))) return false;
           await compute.publish(tx, chunk, prepared, SNAPSHOT_FOLLOW_UP_LIMIT);
-          // Re-check after sink writes (which may have waited on source-table
-          // locks such as `Recipe FOR NO KEY UPDATE`) so any concurrent commit
-          // rolls back this savepoint without lock inversion.
-          if (!(await isSourceRevisionFresh(tx, revisionFence))) {
-            throw new StaleSourceRevision();
-          }
+          // Acquire non-blocking exclusive source-table advisory locks and
+          // re-verify freshness right before commit (zero deadlock risk).
+          await assertSourceRevisionCommitFence(tx, revisionFence);
           return true;
         });
       } catch (error) {
@@ -342,8 +340,13 @@ const targetSweepCursor = z
     upTo: z.number().int().nullable().default(null),
     /** Records refreshed so far, for the chain's progress. */
     processed: z.number().int().nonnegative().default(0),
+    /** Consecutive source-revision fence retries on the current page. */
+    fenceRetries: z.number().int().nonnegative().default(0),
   })
-  .catch({ afterId: null, upTo: null, processed: 0 });
+  .catch({ afterId: null, upTo: null, processed: 0, fenceRetries: 0 });
+
+const SWEEP_FENCE_BACKOFF_BASE_MS = 1_000;
+const SWEEP_FENCE_BACKOFF_MAX_MS = 30_000;
 
 /**
  * One keyset page of a single declaration: the bounded fallback for a write
@@ -380,11 +383,18 @@ export async function sweepDerivedTargetPage(
       { trackDrainXmin: true },
     );
     if (result.fenced) {
+      const nextFenceRetries = cursor.fenceRetries + 1;
+      const backoffMs = Math.min(
+        SWEEP_FENCE_BACKOFF_MAX_MS,
+        SWEEP_FENCE_BACKOFF_BASE_MS * 2 ** Math.min(cursor.fenceRetries, 5),
+      );
       log.info(
         "retrying derived target sweep page after source revision advanced",
         {
           target,
           afterId: cursor.afterId,
+          fenceRetries: nextFenceRetries,
+          backoffMs,
         },
       );
       return {
@@ -392,7 +402,9 @@ export async function sweepDerivedTargetPage(
           afterId: cursor.afterId,
           upTo,
           processed: cursor.processed,
+          fenceRetries: nextFenceRetries,
         },
+        availableAt: new Date(Date.now() + backoffMs),
         done: false,
       };
     }
@@ -400,7 +412,10 @@ export async function sweepDerivedTargetPage(
   const last = ids.at(-1);
   const processed = cursor.processed + ids.length;
   if (ids.length === size && last)
-    return { cursor: { afterId: last, upTo, processed }, done: false };
+    return {
+      cursor: { afterId: last, upTo, processed, fenceRetries: 0 },
+      done: false,
+    };
   // A sweep publishes without capture, so the values that depend on this one
   // sweep after it; their markers land before this one settles, so they never
   // read fresh in between.

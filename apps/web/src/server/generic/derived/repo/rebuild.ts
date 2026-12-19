@@ -31,6 +31,7 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  assertSourceRevisionCommitFence,
   isSourceRevisionFresh,
   StaleSourceRevision,
   withoutDerivedCapture,
@@ -305,7 +306,7 @@ export async function publishRebuiltValues(
     !(await isSourceRevisionFresh(db, options.sourceRevisionFence))
   ) {
     options.onFenced?.();
-    return;
+    throw new StaleSourceRevision();
   }
   const rows = ids.flatMap((id) => {
     const raw = values.get(id);
@@ -362,12 +363,13 @@ export async function publishRebuiltValues(
       await getDb(db)
         .execute(sql`UPDATE ${table} SET ${valueColumn} = NULL, ${decisionColumn} = NULL, ${sortColumn} = NULL, ${computedColumn} = NULL
       WHERE "entityId" = ANY(${uuidArrayParam(missing)})`);
-    if (
-      options?.sourceRevisionFence &&
-      !(await isSourceRevisionFresh(db, options.sourceRevisionFence))
-    ) {
-      options.onFenced?.();
-      throw new StaleSourceRevision();
+    if (options?.sourceRevisionFence) {
+      try {
+        await assertSourceRevisionCommitFence(db, options.sourceRevisionFence);
+      } catch (error) {
+        if (error instanceof StaleSourceRevision) options.onFenced?.();
+        throw error;
+      }
     }
     return;
   }

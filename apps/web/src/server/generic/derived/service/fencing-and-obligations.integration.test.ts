@@ -25,6 +25,7 @@ import {
 } from "~/server/generic/derived/repo/compute";
 import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import {
+  DERIVED_SOURCE_LOCK_PREFIX,
   readCapturedWrites,
   requestDerivedRefresh,
   requestTargetSweep,
@@ -33,6 +34,7 @@ import {
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
+import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   executeBackgroundJobV4,
@@ -416,7 +418,13 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
           return result;
         },
       },
-      { target: "project.rollups", afterId: null },
+      {
+        target: "project.rollups",
+        afterId: null,
+        pages: 4,
+        processedRecords: 12,
+        cleanAt: "2026-10-01T00:00:00.000Z",
+      },
       claim,
     );
 
@@ -442,16 +450,166 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       page = await rebuildPromise;
     }
 
-    // Running page.publish MUST refuse the stale 100 result and keep cursor on project.rollups!
+    // Running page.publish MUST refuse the stale 100 result and restore complete pre-advance cursor state!
     await page.publish?.(ctx.db);
     expect(await readEstimate(item.id)).toEqual({
       estimate: 250,
       stale: false,
     });
     expect(page.done).toBe(false);
+    expect(page.availableAt).toBeInstanceOf(Date);
     expect(page.cursor).toEqual(
-      expect.objectContaining({ target: "project.rollups", afterId: null }),
+      expect.objectContaining({
+        target: "project.rollups",
+        afterId: null,
+        pages: 4,
+        processedRecords: 12,
+        cleanAt: "2026-10-01T00:00:00.000Z",
+        finishedAt: null,
+      }),
     );
+  });
+
+  it("closes the post-read/pre-commit race via non-blocking source advisory locks without deadlocking", async () => {
+    const item = await project("advisory commit fence");
+    await drainAll();
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 100,
+      stale: false,
+    });
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    await updateProjectCost(item.id, 200);
+
+    const pool = new Pool({ connectionString: ctx.databaseUrl });
+    const client = await pool.connect();
+    try {
+      const computedV1 = Promise.withResolvers<void>();
+      const releaseV1 = Promise.withResolvers<void>();
+
+      const drainV1 = drainDerivedWrites(ctx.db, {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          computedV1.resolve();
+          await releaseV1.promise;
+          return result;
+        },
+      });
+
+      let outcomeV1: Awaited<ReturnType<typeof drainDerivedWrites>>;
+      try {
+        await Promise.race([
+          computedV1.promise,
+          drainV1.then(() => {
+            throw new Error("Drain finished before pausing");
+          }),
+        ]);
+
+        // Hold the exact shared xact advisory lock that derived_capture triggers take
+        // for an uncommitted source write on Project.
+        await client.query("BEGIN");
+        await client.query(
+          `SELECT pg_advisory_xact_lock_shared(hashtext($1))`,
+          [`${DERIVED_SOURCE_LOCK_PREFIX}Project`],
+        );
+      } finally {
+        releaseV1.resolve();
+        outcomeV1 = await drainV1;
+      }
+
+      // Non-blocking pg_try_advisory_xact_lock MUST fail fast with zero deadlock,
+      // rolling back obsolete 200 and leaving the dirty row queued.
+      expect(outcomeV1.skipped).toBe(false);
+      expect(outcomeV1.fenced).toContain("project.rollups");
+      expect(outcomeV1.more).toBe(true);
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 100,
+        stale: true,
+      });
+
+      // Concurrent writer commits v2 (350) and releases the shared advisory lock.
+      await client.query(
+        `UPDATE "Project" SET "costEstimate" = 350 WHERE id = $1::uuid`,
+        [item.id],
+      );
+      await client.query("COMMIT");
+
+      const outcomeV2 = await drainDerivedWrites(ctx.db, testComputes);
+      expect(outcomeV2.fenced).toEqual([]);
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: 350,
+        stale: false,
+      });
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      client.release();
+      await pool.end();
+    }
+  });
+
+  it("applies bounded backoff when a target sweep page is fenced by concurrent drain activity", async () => {
+    const item = await project("sweep backoff");
+    await drainAll();
+
+    const baseCompute = derivedComputes["project.rollups"];
+    if (typeof baseCompute !== "function")
+      throw new Error("Expected project.rollups compute");
+
+    const sweepComputed = Promise.withResolvers<void>();
+    const sweepResume = Promise.withResolvers<void>();
+    const beforeMs = Date.now();
+
+    const sweepPromise = sweepDerivedTargetPage(
+      ctx.db,
+      {
+        ...testComputes,
+        "project.rollups": async (db, ids) => {
+          const result = await baseCompute(db, ids);
+          sweepComputed.resolve();
+          await sweepResume.promise;
+          return result;
+        },
+      },
+      "project.rollups",
+      { afterId: null, upTo: 1, processed: 0, fenceRetries: 1 },
+    );
+
+    let result: Awaited<ReturnType<typeof sweepDerivedTargetPage>>;
+    try {
+      await Promise.race([
+        sweepComputed.promise,
+        sweepPromise.then(() => {
+          throw new Error("Sweep finished before pausing");
+        }),
+      ]);
+      // Concurrent drain updates DerivedDrain.xmin while sweep compute is in flight.
+      await updateProjectCost(item.id, 450);
+      await drainDerivedWrites(ctx.db, testComputes);
+    } finally {
+      sweepResume.resolve();
+      result = await sweepPromise;
+    }
+
+    expect(result.done).toBe(false);
+    expect(result.cursor).toEqual(
+      expect.objectContaining({
+        afterId: null,
+        processed: 0,
+        fenceRetries: 2,
+      }),
+    );
+    expect(result.availableAt).toBeInstanceOf(Date);
+    expect(result.availableAt!.getTime()).toBeGreaterThanOrEqual(
+      beforeMs + 1_500,
+    );
+    expect(await readEstimate(item.id)).toEqual({
+      estimate: 450,
+      stale: false,
+    });
   });
 
   it("avoids lock inversion and rolls back stale Recipe totals on concurrent Recipe UPDATE vs recipe.totals publish", async () => {

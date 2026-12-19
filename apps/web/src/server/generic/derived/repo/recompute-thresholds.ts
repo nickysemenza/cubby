@@ -135,7 +135,9 @@ export function countFailedDerivedJobs(
   if (!jobs?.length) return 0;
   return jobs.filter(
     (job) =>
-      DERIVED_CRON_JOB_KEYS.has(job.jobKey) && job.lastStatus === "error",
+      (DERIVED_CRON_JOB_KEYS.has(job.jobKey) ||
+        job.jobKey.startsWith("derived-")) &&
+      job.lastStatus === "error",
   ).length;
 }
 

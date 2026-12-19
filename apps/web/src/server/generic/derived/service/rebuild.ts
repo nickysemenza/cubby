@@ -27,6 +27,7 @@ import {
   type SnapshotCursor,
 } from "~/server/generic/derived/repo/snapshot-state";
 import {
+  assertSourceRevisionCommitFence,
   captureSourceRevisionFence,
   isSourceRevisionFresh,
   StaleSourceRevision,
@@ -225,11 +226,8 @@ export async function rebuildSnapshotPage(
           const started = revisions
             ? await publishEditedResearch(tx, declaration, revisions, apply)
             : await apply(ids);
-          if (
-            revisionFence &&
-            !(await isSourceRevisionFresh(tx, revisionFence))
-          ) {
-            throw new StaleSourceRevision();
+          if (revisionFence) {
+            await assertSourceRevisionCommitFence(tx, revisionFence);
           }
           return started;
         };
@@ -285,12 +283,20 @@ export async function rebuildSnapshotPage(
           output.followUps += started ?? 0;
         } catch (error) {
           if (error instanceof StaleSourceRevision) {
-            // Re-read this page on the next step instead of publishing stale values or dropping siblings.
-            output.target = normal.target;
-            output.afterId = attempted.afterId;
-            if (catchUp) output.workInputCatchUp = catchUp;
-            output.finishedAt = null;
+            // Restore the complete pre-advance cursor state (including counters,
+            // history, and cleanAt) and yield briefly so the next page re-reads
+            // fresh state without dropping siblings or spin-looping.
+            Object.assign(output, {
+              ...cursor,
+              target: normal.target,
+              afterId: attempted.afterId,
+              startedAt: attempted.startedAt,
+              finishedAt: null,
+              cursorAttempts: 0,
+              ...(catchUp ? { workInputCatchUp: catchUp } : {}),
+            });
             pageResult.done = false;
+            pageResult.availableAt = new Date(Date.now() + 2_000);
             return;
           }
           if (isTransientWorkFailure(error)) throw error;
