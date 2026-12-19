@@ -1567,7 +1567,7 @@ async function loadVendorAccountContextPurchases(
 async function loadAccountRepairContextBranch(
   db: Database,
   runId: RunId,
-  generation: string | null,
+  run: { dispatchEventId: string | null; status: string },
   input: Extract<PurchaseRepairRunInput, { targetKind: "vendor_account" }>,
   member: NonNullable<
     Awaited<ReturnType<typeof loadActivePurchaseRepairRun>>
@@ -1579,6 +1579,7 @@ async function loadAccountRepairContextBranch(
   const q = repositoryQueries(db);
   const vendorId = parseEntityId("vendor", input.vendorId);
   const vendorAccountId = parseEntityId("vendorAccount", input.vendorAccountId);
+  const generation = run.dispatchEventId;
   const { orderNumbers } = selection;
   const window =
     !orderNumbers && !selection.afterPurchase
@@ -1690,7 +1691,9 @@ async function loadAccountRepairContextBranch(
     ),
   ];
   const [settlements, items, financialAggregates] = await Promise.all([
-    verifiedRepairSettlements(db, member, purchaseIds),
+    run.status === "running"
+      ? verifiedRepairSettlements(db, member, purchaseIds)
+      : undefined,
     repairPurchaseEvidence(db, member, purchaseIds),
     loadPurchaseFinancialAggregates(db, purchaseIds, {
       tenderOwner: member.ledgerPartyId,
@@ -1710,7 +1713,7 @@ async function loadAccountRepairContextBranch(
         orderUrl: row.orderUrl,
         shipments: lines.evidence.shipments,
         expenses: lines.forGaps,
-        verifiedSettlement: settlements.has(row.id),
+        verifiedSettlement: settlements?.has(row.id) ?? false,
         financialAggregate:
           financialAggregates.get(row.id) ?? emptyPurchaseFinancialAggregate(),
       }),
@@ -1807,7 +1810,7 @@ export async function loadPurchaseRepairContext(
     return loadAccountRepairContextBranch(
       db,
       runId,
-      loaded.run.dispatchEventId,
+      loaded.run,
       input,
       member,
       verifiedInitialUrl,
@@ -1822,7 +1825,11 @@ export async function loadPurchaseRepairContext(
   return loadOrderContext(
     db,
     member,
-    { kind: "private_run", id: parseEntityId("purchase", input.purchaseId) },
+    {
+      kind: "private_run",
+      running: loaded.run.status === "running",
+      id: parseEntityId("purchase", input.purchaseId),
+    },
     {
       mode: input.mode,
       reconciliation: input.reconciliation,
@@ -1845,7 +1852,7 @@ async function loadOrderContext(
   db: Database,
   member: CaptureMember,
   target:
-    | { kind: "private_run"; id: PurchaseId }
+    | { kind: "private_run"; running: boolean; id: PurchaseId }
     | { kind: "saved"; shortcode: PurchaseShortcode },
   options: Pick<
     PurchaseRepairContextResult,
@@ -1918,7 +1925,7 @@ async function loadOrderContext(
     : [];
 
   const [settlements, pages, items, financialAggregates] = await Promise.all([
-    target.kind === "private_run"
+    target.kind === "private_run" && target.running
       ? verifiedRepairSettlements(db, member, [purchaseId])
       : undefined,
     repairOrderPages(db, member, [purchaseId]),

@@ -5880,7 +5880,7 @@ describe("non-agent host service authority", () => {
         purchaseId: order.id,
         name: "Paid order",
         lineKind: "principal",
-        cost: order === unpriced ? null : 1200n,
+        cost: order === unpriced ? null : order === shared ? 1999n : 1200n,
         date: "2026-10-01",
         costType: "materials",
         trade: "other",
@@ -6029,7 +6029,8 @@ describe("non-agent host service authority", () => {
       for (const order of owner.id === party.id
         ? [shared]
         : [shared, hidden, pending, unpriced]) {
-        const amount = order === shared ? 600n : 1200n;
+        const amount =
+          order === shared ? (owner.id === party.id ? 600n : 1399n) : 1200n;
         const payment = await seedBankTransaction(ctx.db, {
           accountId: bank.id,
           kind: "purchase",
@@ -6371,15 +6372,15 @@ describe("non-agent host service authority", () => {
       purchase: { settlementStatus: "unknown", linkedTransactions: [] },
     });
     for (const order of [pending, unpriced, hidden, shared]) {
-      expect(
-        traversed.find((row) => row.shortcode === order.shortcode),
-      ).toMatchObject({
-        settlementStatus:
-          order === hidden || order === shared ? "match" : "unknown",
-        linkedTransactions:
-          order === shared ? [{ merchant: "Visible split" }] : [],
-        gaps: expect.not.arrayContaining(["settlement_mismatch"]),
-      });
+      expect
+        .soft(traversed.find((row) => row.shortcode === order.shortcode))
+        .toMatchObject({
+          settlementStatus:
+            order === hidden || order === shared ? "match" : "unknown",
+          linkedTransactions:
+            order === shared ? [{ merchant: "Visible split" }] : [],
+          gaps: expect.not.arrayContaining(["settlement_mismatch"]),
+        });
     }
     expect(first.knownOrderIds).toHaveLength(25);
     expect(last.knownOrderIds).toHaveLength(2);
@@ -6496,6 +6497,26 @@ describe("non-agent host service authority", () => {
     expect(busy.isError).toBe(true);
     expect(JSON.stringify(busy.content)).toContain("Another Run is active");
     await finish(read.input.runId);
+    expect
+      .soft(
+        (
+          await invoke("run_read", {
+            ...read,
+            input: { ...read.input, orderNumbers: ["SYN-4"] },
+          })
+        ).structuredContent,
+      )
+      .toMatchObject({
+        vendorAccount: {
+          purchases: [
+            {
+              shortcode: hidden.shortcode,
+              settlementStatus: "unknown",
+              linkedTransactions: [],
+            },
+          ],
+        },
+      });
     const single = await withCfEnv(bindings, () =>
       invoke("run", {
         action: "start_repair",
@@ -6512,6 +6533,16 @@ describe("non-agent host service authority", () => {
     });
     expect(JSON.stringify(result)).not.toContain("Unrelated payment");
     await finish(singleId);
+    expect(
+      (
+        await invoke("run_read", {
+          action: "repair_context",
+          input: { runId: singleId },
+        })
+      ).structuredContent,
+    ).toMatchObject({
+      purchase: { settlementStatus: "unknown", linkedTransactions: [] },
+    });
     const response = await startWindow("fill_gaps");
     expect(response.isError).not.toBe(true);
     const fill = started.parse(response.structuredContent);
