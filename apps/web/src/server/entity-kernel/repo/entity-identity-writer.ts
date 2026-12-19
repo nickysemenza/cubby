@@ -22,14 +22,6 @@ import {
 } from "~/server/errors/db-errors";
 import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
-/**
- * Transaction-local GUC set by every app-owned `"Entity"` write helper during
- * the C2d-1 online cutover so legacy `Entity_kind_count_*` triggers no-op
- * instead of double-counting while predecessor Workers continue relying on
- * those triggers.
- */
-export const APP_ENTITY_KIND_COUNT_GUC = "cubby.app_entity_kind_count";
-
 export type EntityPayloadValues<T extends PgTable> = InferInsertModel<T> & {
   shortcode: string;
   id?: string;
@@ -79,10 +71,9 @@ export type EntityIdentityWriteClient =
     });
 
 /**
- * Ensure `set_config(APP_ENTITY_KIND_COUNT_GUC, 'on', true)`, the `"Entity"`
- * write, and the `"EntityKindCountDelta"` append execute strictly inside one
- * transaction. Existing transactions are joined directly with zero extra
- * round trips; bare pool handles are wrapped in a transaction.
+ * Ensure the `"Entity"` write and its `"EntityKindCountDelta"` append execute
+ * strictly inside one transaction. Existing transactions are joined directly
+ * with zero extra round trips; bare pool handles are wrapped in a transaction.
  */
 async function inEntityWriteTransaction<T>(
   db: EntityIdentityWriteClient,
@@ -131,10 +122,7 @@ export async function insertEntityIdentities(
 
   return inEntityWriteTransaction(db, async (tx) => {
     const res = await tx.execute<EntityIdentityRowRef>(sql`
-      WITH guc AS MATERIALIZED (
-        SELECT set_config(${APP_ENTITY_KIND_COUNT_GUC}, 'on', true) AS enabled
-      ),
-      inserted AS (
+      WITH inserted AS (
         INSERT INTO "Entity" ("id", "kind", "shortcode", "createdAt", "deletedAt", "mergedIntoId")
         SELECT
           v."id",
@@ -152,7 +140,6 @@ export async function insertEntityIdentities(
             "deletedAt" timestamp,
             "mergedIntoId" uuid
           )
-        CROSS JOIN guc
         ${conflictClause}
         RETURNING "id", "kind", "shortcode", "deletedAt"
       ),
@@ -260,13 +247,9 @@ export async function tombstoneEntityIdentities(
         );
     }
     const res = await tx.execute<EntityIdentityRowRef>(sql`
-      WITH guc AS MATERIALIZED (
-        SELECT set_config(${APP_ENTITY_KIND_COUNT_GUC}, 'on', true) AS enabled
-      ),
-      tombstoned AS (
+      WITH tombstoned AS (
         UPDATE "Entity" e
         SET "deletedAt" = ${at.toISOString()}::timestamp
-        FROM guc
         WHERE e."id" = ANY(${uuidArrayParam(ids)})
           AND ${liveAliasSql("e")}
         RETURNING e."id", e."kind", e."shortcode"
@@ -299,13 +282,9 @@ export async function restoreEntityIdentities(
     : sql``;
   return inEntityWriteTransaction(db, async (tx) => {
     const res = await tx.execute<EntityIdentityRowRef>(sql`
-      WITH guc AS MATERIALIZED (
-        SELECT set_config(${APP_ENTITY_KIND_COUNT_GUC}, 'on', true) AS enabled
-      ),
-      restored AS (
+      WITH restored AS (
         UPDATE "Entity" e
         SET "deletedAt" = NULL${clearMergedClause}
-        FROM guc
         WHERE e."id" = ANY(${uuidArrayParam(ids)})
           AND e."deletedAt" IS NOT NULL
         RETURNING e."id", e."kind", e."shortcode"
@@ -341,13 +320,9 @@ export async function redirectAndTombstoneEntityIdentities(
   const deletedAtExpr = at ? sql`${at.toISOString()}::timestamp` : sql`now()`;
   return inEntityWriteTransaction(db, async (tx) => {
     const res = await tx.execute<EntityIdentityRowRef>(sql`
-      WITH guc AS MATERIALIZED (
-        SELECT set_config(${APP_ENTITY_KIND_COUNT_GUC}, 'on', true) AS enabled
-      ),
-      before AS (
+      WITH before AS (
         SELECT e."id", e."kind", (${liveAliasSql("e")}) AS was_live
         FROM "Entity" e
-        CROSS JOIN guc
         WHERE e."id" = ANY(${uuidArrayParam(loserIds)})
            OR e."mergedIntoId" = ANY(${uuidArrayParam(loserIds)})
         ORDER BY e."id"
@@ -388,12 +363,8 @@ export async function repointEntityMergeRedirects(
   if (ids.length === 0) return [];
   return inEntityWriteTransaction(db, async (tx) => {
     const res = await tx.execute<EntityIdentityRowRef>(sql`
-      WITH guc AS MATERIALIZED (
-        SELECT set_config(${APP_ENTITY_KIND_COUNT_GUC}, 'on', true) AS enabled
-      )
       UPDATE "Entity" e
       SET "mergedIntoId" = ${mergedIntoId}::uuid
-      FROM guc
       WHERE e."id" = ANY(${uuidArrayParam(ids)})
       RETURNING e."id", e."kind", e."shortcode"
     `);

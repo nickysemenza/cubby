@@ -5,6 +5,12 @@ import { join, resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 
+import {
+  insertEntityIdentities,
+  restoreEntityIdentities,
+  tombstoneEntityIdentities,
+} from "~/server/entity-kernel/repo/entity-identity-writer";
+
 import { migrateDatabase } from "./db-migrate";
 import { withMigrationDatabase } from "../test/test-database-lease";
 
@@ -147,8 +153,21 @@ it("migrates populated synthetic predecessor data into PR 3 projections and trig
         "Shipment_unlinked_unreviewed_idx",
       ]);
 
-      // 5. Verify EntityKindCount backfill matches live Entity counts exactly (excluding soft-deleted rows)
-      // and lock-free EntityKindCountDelta triggers stay exact across insert / soft-delete / restore / delete.
+      // 5. Verify EntityKindCount backfill matches live Entity counts exactly (excluding soft-deleted rows),
+      // legacy Entity_kind_count_* triggers/functions are retired, and app-owned EntityKindCountDelta
+      // maintenance stays exact across insert / soft-delete / restore.
+      const retiredTriggers = await client.query<{ tgname: string }>(
+        `SELECT tgname FROM pg_trigger
+         WHERE tgrelid = '"Entity"'::regclass AND NOT tgisinternal
+           AND tgname LIKE 'Entity_kind_count_%'`,
+      );
+      expect(retiredTriggers.rows).toHaveLength(0);
+      const retiredFunctions = await client.query<{ proname: string }>(
+        `SELECT proname FROM pg_proc
+         WHERE proname LIKE 'entity_kind_count_on_%'`,
+      );
+      expect(retiredFunctions.rows).toHaveLength(0);
+
       const readEffectiveProductCount = async () => {
         const res = await client.query<{ liveCount: number }>(`
           SELECT GREATEST(0, (
@@ -173,22 +192,22 @@ it("migrates populated synthetic predecessor data into PR 3 projections and trig
       );
 
       const extraProductId = "66666666-6666-4666-8666-666666666668";
-      await client.query(
-        `INSERT INTO "Entity" (id, kind, shortcode) VALUES ('${extraProductId}', 'product', 'PRD-SYN5')`,
-      );
+      await insertEntityIdentities(db, [
+        { id: extraProductId, kind: "product", shortcode: "PRD-SYN5" },
+      ]);
       expect(await readEffectiveProductCount()).toBe(2);
 
-      await client.query(
-        `UPDATE "Entity" SET "deletedAt" = now() WHERE id = '${extraProductId}'`,
-      );
+      await tombstoneEntityIdentities(db, [extraProductId], new Date(), {
+        pruneSnapshots: false,
+      });
       expect(await readEffectiveProductCount()).toBe(1);
 
-      await client.query(
-        `UPDATE "Entity" SET "deletedAt" = NULL WHERE id = '${extraProductId}'`,
-      );
+      await restoreEntityIdentities(db, [extraProductId]);
       expect(await readEffectiveProductCount()).toBe(2);
 
-      await client.query(`DELETE FROM "Entity" WHERE id = '${extraProductId}'`);
+      await tombstoneEntityIdentities(db, [extraProductId], new Date(), {
+        pruneSnapshots: false,
+      });
       expect(await readEffectiveProductCount()).toBe(1);
 
       // Verify inverted HealthReading intervals do not break HealthReading_stream_range_gist_idx.

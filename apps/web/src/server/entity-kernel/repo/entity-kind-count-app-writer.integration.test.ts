@@ -1,4 +1,3 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import {
   generateShortcode,
   type ShortcodeType,
@@ -19,10 +18,8 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db/database";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityIdentity } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import {
-  APP_ENTITY_KIND_COUNT_GUC,
   insertEntityIdentities,
   redirectAndTombstoneEntityIdentities,
   repointEntityMergeRedirects,
@@ -48,19 +45,6 @@ async function reconcileBaselineCounts(db: Database): Promise<void> {
       GROUP BY "kind"
     `);
   });
-}
-
-async function dropEntityKindCountTriggers(db: Database): Promise<void> {
-  await getDb(db).execute(
-    sql.raw(`
-    DROP TRIGGER IF EXISTS "Entity_kind_count_insert" ON "Entity";
-    DROP TRIGGER IF EXISTS "Entity_kind_count_delete" ON "Entity";
-    DROP TRIGGER IF EXISTS "Entity_kind_count_update" ON "Entity";
-    DROP FUNCTION IF EXISTS entity_kind_count_on_insert();
-    DROP FUNCTION IF EXISTS entity_kind_count_on_delete();
-    DROP FUNCTION IF EXISTS entity_kind_count_on_update();
-  `),
-  );
 }
 
 async function readKindCountComparison(db: Database) {
@@ -119,29 +103,32 @@ async function assertExactEntityKindCountParity(db: Database): Promise<void> {
 describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
   const ctx = withTestDb();
 
-  it("maintains exact parity under the migrated C2d-1 guarded triggers with zero double-counting and preserves predecessor raw-SQL trigger compatibility", async () => {
-    // Exercise the actual migrated catalog directly without substituting DDL or
-    // resetting baseline counts.
-    const fnDefs = await getDb(ctx.db).execute<{
-      proname: string;
-      prosrc: string;
-    }>(sql`
-      SELECT proname, prosrc
+  it("confirms all three Entity_kind_count_* triggers and functions are retired in the migrated catalog and app writers keep exact parity", async () => {
+    const triggerRows = await getDb(ctx.db).execute<{ tgname: string }>(sql`
+      SELECT tgname
+      FROM pg_trigger
+      WHERE tgrelid = '"Entity"'::regclass
+        AND NOT tgisinternal
+        AND tgname IN (
+          'Entity_kind_count_insert',
+          'Entity_kind_count_update',
+          'Entity_kind_count_delete'
+        )
+    `);
+    expect(triggerRows.rows).toHaveLength(0);
+
+    const fnRows = await getDb(ctx.db).execute<{ proname: string }>(sql`
+      SELECT proname
       FROM pg_proc
       WHERE proname IN (
         'entity_kind_count_on_insert',
         'entity_kind_count_on_update',
         'entity_kind_count_on_delete'
       )
-      ORDER BY proname
     `);
-    expect(fnDefs.rows).toHaveLength(3);
-    for (const fn of fnDefs.rows) {
-      expect(fn.prosrc).toContain(APP_ENTITY_KIND_COUNT_GUC);
-    }
+    expect(fnRows.rows).toHaveLength(0);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // 1. App-owned writers set GUC='on' so guarded triggers no-op (zero +2/-2 double counting).
     const keeperId = crypto.randomUUID();
     const loserId = crypto.randomUUID();
     const preDeletedId = crypto.randomUUID();
@@ -165,7 +152,6 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     ]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // Tombstone + restore + redirect + repoint via app writers.
     await tombstoneEntityIdentities(ctx.db, [loserId], new Date(), {
       pruneSnapshots: false,
     });
@@ -180,39 +166,12 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     ]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // 2. Simulated predecessor Worker issuing raw SQL without setting GUC:
-    // triggers remain active and maintain exact +1 / -1 / +1 / -1 parity.
-    const legacyId = crypto.randomUUID();
-    const legacyCode = generateShortcode("vendor");
-    const vendorKind = sqlEnumConstant(entitySchema, entitySchema.enum.vendor);
-    await getDb(ctx.db).execute(sql`
-      INSERT INTO "Entity" ("id", "kind", "shortcode")
-      VALUES (${legacyId}::uuid, ${vendorKind}, ${legacyCode})
-    `);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await getDb(ctx.db).execute(sql`
-      UPDATE "Entity" SET "deletedAt" = now() WHERE "id" = ${legacyId}::uuid
-    `);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await getDb(ctx.db).execute(sql`
-      UPDATE "Entity" SET "deletedAt" = NULL WHERE "id" = ${legacyId}::uuid
-    `);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await getDb(ctx.db).execute(sql`
-      DELETE FROM "Entity" WHERE "id" = ${legacyId}::uuid
-    `);
-    await assertExactEntityKindCountParity(ctx.db);
-
     const compacted = await compactEntityKindCounts(ctx.db);
     expect(compacted).toBeGreaterThan(0);
     await assertExactEntityKindCountParity(ctx.db);
   });
 
-  it("maintains exact parity with triggers dropped (C2d-2) across inserts, ON CONFLICT DO NOTHING, EntityInsertLayer retries, tombstones, restores, mixed redirects, and repoints", async () => {
-    await dropEntityKindCountTriggers(ctx.db);
+  it("maintains exact parity across inserts, ON CONFLICT DO NOTHING, EntityInsertLayer retries, tombstones, restores, mixed redirects, and repoints", async () => {
     await reconcileBaselineCounts(ctx.db);
     await assertExactEntityKindCountParity(ctx.db);
 
@@ -392,8 +351,7 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await assertExactEntityKindCountParity(ctx.db);
   });
 
-  it("stays exact under concurrent multi-kind writes and concurrent compactEntityKindCounts with triggers dropped", async () => {
-    await dropEntityKindCountTriggers(ctx.db);
+  it("stays exact under concurrent multi-kind writes and concurrent compactEntityKindCounts", async () => {
     await reconcileBaselineCounts(ctx.db);
     await assertExactEntityKindCountParity(ctx.db);
 
@@ -495,8 +453,7 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     expect(comparison.signedObj).toEqual(comparison.actualObj);
   });
 
-  it("keeps exact EntityKindCount parity across grouped purchase fold with transitive redirect and undo (triggers dropped)", async () => {
-    await dropEntityKindCountTriggers(ctx.db);
+  it("keeps exact EntityKindCount parity across grouped purchase fold with transitive redirect and undo", async () => {
     await reconcileBaselineCounts(ctx.db);
     await assertExactEntityKindCountParity(ctx.db);
 
