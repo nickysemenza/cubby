@@ -496,10 +496,6 @@ export const expenseAllocationSeedsSql = (
             THEN f.booked_refund_inflow_cents
           WHEN f.role = ${roleFunder}
             AND ure."expenseId" IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM purchase_unclaimed_refund_allocs a
-              WHERE a."purchaseId" = f."purchaseId"
-            )
             THEN CASE
               WHEN ep."expenseId" IS NOT NULL THEN
                 CASE WHEN f.owner_party_id IS NOT DISTINCT FROM ep.owner_party_id

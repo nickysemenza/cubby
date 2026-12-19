@@ -2646,7 +2646,7 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
         },
         ctx.actor,
       );
-      await createPurchaseEventRecord(
+      const consBackedRefund = await createPurchaseEventRecord(
         ctx.db,
         "expense",
         {
@@ -2740,6 +2740,29 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       ).toBe(-25);
       expect(consLedger.unattributed.funding).toBe(-15);
       expect(consLedger.checks.expenseTotal).toBe(60);
+
+      // Explicitly booking the -$25 refund line (so zero unclaimed refund
+      // allocations remain) must NOT cause the unbacked -$15 line to fall
+      // back onto Member A's original gross_cents.
+      await getDb(ctx.db)
+        .update(expense)
+        .set({ bookingTransactionCode: consRefundBTx.shortcode })
+        .where(eq(expense.id, consBackedRefund.id));
+
+      const bookedConsLedger = await householdContributionLedger(ctx.db, {
+        since: "2026-06-26",
+        asOf: "2026-06-29",
+      });
+      expect(
+        bookedConsLedger.parties.find((p) => p.party.id === memberA.id)
+          ?.initiallyOutlaid,
+      ).toBe(100);
+      expect(
+        bookedConsLedger.parties.find((p) => p.party.id === memberB.id)
+          ?.initiallyOutlaid,
+      ).toBe(-25);
+      expect(bookedConsLedger.unattributed.funding).toBe(-15);
+      expect(bookedConsLedger.checks.expenseTotal).toBe(60);
     });
 
     it("surfaces an overdue unposted refund leg in the Work queue and clears it once the refund posts", async () => {
