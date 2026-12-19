@@ -1129,7 +1129,10 @@ export function compactPageBundle(limits: {
       if (!path) return "unsafeUrl";
       const printed = clean(walkText(anchor, false, navigationVisible));
       const referenced =
-        parsed.origin === location.origin ? "" : referencedLabel(anchor);
+        parsed.origin !== location.origin ||
+        (historyChild(parsed) && pairedDetails.has(href))
+          ? referencedLabel(anchor)
+          : "";
       if (LINK_ACTION.test(printed) || LINK_ACTION.test(referenced))
         return "action";
       return { href, parsed, path, printed: printed || referenced };
@@ -2984,7 +2987,7 @@ export function compactPageBundle(limits: {
     }
     if (
       historyChild(url) &&
-      /\/orders\/[a-f0-9]{32}$/iu.test(url.pathname) &&
+      /\/orders\/(?:[a-f0-9]{32}|\d{3,19})$/iu.test(url.pathname) &&
       /^\?region_country=[A-Za-z]{2}$/u.test(url.search) &&
       anchor.href === url.href
     ) {
@@ -3018,7 +3021,12 @@ export function compactPageBundle(limits: {
       if (!candidate) continue;
       const { url, sibling, label } = candidate;
       const isDetailPath = isOrderDetailUrl(url);
-      const pathId = onListPath && !sibling ? detailPathOrderId(url) : null;
+      // A shared store's numeric routing key can differ from the printed
+      // order number. Never use that key as evidence for its own link.
+      const pathId =
+        onListPath && !sibling && !historyChild(url)
+          ? detailPathOrderId(url)
+          : null;
       let matched = false;
       let row: Element | null = anchor;
       const depthLimit = sibling ? Infinity : 9;

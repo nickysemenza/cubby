@@ -823,9 +823,11 @@ Neither lead should increase the account count or authorize a merge.
 
 On a shared storefront, compare the printed order count with the number
 of usable detail links. Verify that a same-store detail opens from its
-printed row. A direct child with an opaque order key may drop a single
+printed row, including a link labeled by the row heading. A direct child
+with a numeric or hexadecimal routing key may drop a single
 two-letter `region_country` hint. Verify that the resulting URL still pairs
-with just one printed number. Reject conflicting numbers, other tenants,
+with just one printed number. The routing key alone cannot establish
+that number. Reject conflicting numbers, other tenants,
 redirected indexes and links that would lose any other non-tracking query
 parameter. Record which details Pi actually visited before counting the
 scan as complete.
