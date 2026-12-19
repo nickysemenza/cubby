@@ -103,14 +103,27 @@ export async function addTrackingFindings(
   for (const { key, url, quote, number } of labels.values()) {
     if (findings.length >= 25) break;
     if (!eligible.has(key)) continue;
-    if (
-      findings.some(
-        (f) =>
-          f.sourceUrl === url &&
-          [f.detail, f.evidenceQuote, f.title].some((s) => s?.includes(number)),
-      )
-    )
+    // A mention is not a citation. Bind the observed label to Pi's note
+    // without replacing an existing quote or weakening a warning.
+    const indexOfNote = findings.findIndex(
+      (f) =>
+        f.sourceUrl === url &&
+        [f.detail, f.evidenceQuote, f.title].some((s) =>
+          s
+            ?.toUpperCase()
+            .split(/[^\p{L}\p{N}\p{M}_-]+/u)
+            .includes(number),
+        ),
+    );
+    const note = findings[indexOfNote];
+    if (note) {
+      findings[indexOfNote] = {
+        ...note,
+        severity: note.severity === "info" ? "gap" : note.severity,
+        evidenceQuote: note.evidenceQuote || quote,
+      };
       continue;
+    }
     let id: string;
     do {
       id = "tracking-" + ++index;
