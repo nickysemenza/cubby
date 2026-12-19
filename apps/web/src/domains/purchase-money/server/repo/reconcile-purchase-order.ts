@@ -4092,20 +4092,38 @@ export type GroupedDuplicateSettlementReviewResult =
       subsetSearchOverflow: boolean;
     };
 
-async function dismissOpenGroupedDuplicateReviewsForOrder(
-  tx: Database,
-  orderPurchaseId: string,
-  keepDedupeKey?: string,
-): Promise<number> {
+function openGroupedReviewForOrder(orderPurchaseId: string) {
   const legacyKey = `${GROUPED_DUPLICATE_DEDUPE_PREFIX}${orderPurchaseId}`;
   const versionedPrefix = `${GROUPED_DUPLICATE_DEDUPE_PREFIX}${orderPurchaseId}:%`;
-  const conditions = [
+  return and(
     eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
     or(
       eq(needsYouQuestion.dedupeKey, legacyKey),
       like(needsYouQuestion.dedupeKey, versionedPrefix),
     ),
-  ];
+  );
+}
+
+// A bank allocation changes the remaining order balance. Recompute an open
+// review under the money lock so partial payments retain valid choices.
+async function refreshAllocatedOrderReview(
+  tx: Database,
+  orderPurchaseId: string,
+) {
+  const [open] = await repositoryQueries(tx)
+    .select({ id: needsYouQuestion.id })
+    .from(needsYouQuestion)
+    .where(openGroupedReviewForOrder(orderPurchaseId))
+    .limit(1);
+  if (open) await openGroupedDuplicateSettlementReview(tx, orderPurchaseId);
+}
+
+async function dismissOpenGroupedDuplicateReviewsForOrder(
+  tx: Database,
+  orderPurchaseId: string,
+  keepDedupeKey?: string,
+): Promise<number> {
+  const conditions = [openGroupedReviewForOrder(orderPurchaseId)];
   if (keepDedupeKey) {
     conditions.push(ne(needsYouQuestion.dedupeKey, keepDedupeKey));
   }
@@ -17559,6 +17577,11 @@ export async function reconcilePurchaseOrder(
         result.kind === "created_from_transaction"
       ) {
         await materializeGroupedDuplicateReviewsForLump(tx, result.purchaseId);
+      } else if (
+        result.kind === "allocated_existing" &&
+        !options?.settlementReview?.probe
+      ) {
+        await refreshAllocatedOrderReview(tx, result.purchaseId);
       }
       return result;
     }
@@ -17576,6 +17599,8 @@ export async function reconcilePurchaseOrder(
         result.kind === "noop")
     ) {
       await openGroupedDuplicateSettlementReview(tx, result.purchaseId);
+    } else if (result.kind === "allocated_existing") {
+      await refreshAllocatedOrderReview(tx, result.purchaseId);
     }
     return result;
   });

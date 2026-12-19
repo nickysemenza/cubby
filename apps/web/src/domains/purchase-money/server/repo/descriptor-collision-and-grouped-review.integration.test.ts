@@ -1291,6 +1291,57 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     expect(portalVendor.id).toBeTruthy();
   });
 
+  it("refreshes duplicate review when a posted charge settles an existing order", async () => {
+    const { member, account } = await seedMemberAndCard();
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Market",
+    });
+    const date = "2026-11-17";
+    const { order } = await seedItemizedOrder({
+      vendorId: vendor.id,
+      memberId: member.id,
+      orderId: "TEST-ORD-47",
+      date,
+      totalMinor: 5000n,
+    });
+    await seedBankLump({
+      accountId: account.id,
+      vendorId: vendor.id,
+      memberId: member.id,
+      merchant: vendor.name,
+      date,
+      amountMinor: 5001n,
+    });
+    const review = await openGroupedDuplicateSettlementReview(ctx.db, order.id);
+    if (review.kind !== "review_opened")
+      throw new Error("Expected a duplicate review");
+    const status = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ status: needsYouQuestion.status })
+          .from(needsYouQuestion)
+          .where(eq(needsYouQuestion.dedupeKey, review.dedupeKey))
+      )[0]?.status;
+    expect(await status()).toBe("open");
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      merchant: vendor.name,
+      kind: "purchase",
+      status: "posted",
+      transactionDate: date,
+      postedDate: date,
+      amount: 5000n,
+    });
+    expect(
+      await reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: charge.id },
+        { actor: ctx.actor },
+      ),
+    ).toMatchObject({ kind: "allocated_existing", purchaseId: order.id });
+    expect(await status()).toBe("dismissed");
+  });
+
   it("materializes grouped duplicate-settlement cards in Work from ordinary reconciliation and catch-up without manual open calls (P1 #5, P2 #1, P2 #5)", async () => {
     const db = getDb(ctx.db);
     const { member, account } = await seedMemberAndCard();
