@@ -248,11 +248,11 @@ export const completedShipmentEmailSql = () => sql<boolean>`
       AND capture.checksum = "Email".checksum
     JOIN LATERAL (
       SELECT obs."shipmentId" FROM "ShipmentObservation" obs
-      WHERE obs."sourceCaptureId" = capture.id
+      WHERE obs."sourceCaptureId" = capture.id AND obs."supersededById" IS NULL
       UNION ALL
       SELECT obs."shipmentId" FROM "ShipmentObservationCapture" bridge
       JOIN "ShipmentObservation" obs ON obs.id = bridge."observationId"
-      WHERE bridge."captureId" = capture.id
+      WHERE bridge."captureId" = capture.id AND obs."supersededById" IS NULL
     ) evidence ON true
     JOIN "Shipment" parcel ON parcel.id = evidence."shipmentId"
       AND parcel."purchaseId" = p.id AND ${notDeleted("parcel")}

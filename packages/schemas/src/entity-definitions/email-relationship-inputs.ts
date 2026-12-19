@@ -124,3 +124,65 @@ export const EMAIL_RELATIONSHIP_INPUTS: DerivedStoredInput[] = [
     columns: ["canonicalClaimId", "ledgerPartyId", "kind", "externalKey"],
   },
 ];
+
+// Shipment notices can settle without an imported order. Follow both the
+// original capture and subsequent captures of the same observation.
+const emailViaCapture = {
+  table: "ShipmentSourceCapture",
+  from: "id",
+  to: "emailId",
+} as const;
+export const EMAIL_SHIPMENT_QUALITY_INPUTS: DerivedStoredInput[] = [
+  { table: "EmailPurchaseLink", match: { emailId: "id" } },
+  {
+    table: "Purchase",
+    match: { id: "id" },
+    columns: ["purchaserOverrideId", "vendorAccountId", "deletedAt"],
+    path: [EMAIL_VIA_PURCHASE],
+  },
+  {
+    table: "VendorAccount",
+    match: { id: "id" },
+    columns: ["ledgerPartyId", "deletedAt"],
+    path: [
+      { table: "Purchase", from: "vendorAccountId", to: "id" },
+      EMAIL_VIA_PURCHASE,
+    ],
+  },
+  {
+    table: "Shipment",
+    match: { purchaseId: "id" },
+    columns: ["purchaseId", "deletedAt"],
+    path: [EMAIL_VIA_PURCHASE],
+  },
+  {
+    table: "ShipmentSourceCapture",
+    match: { emailId: "id" },
+    columns: ["emailId", "checksum"],
+  },
+  {
+    table: "ShipmentObservation",
+    match: { sourceCaptureId: "id" },
+    columns: ["sourceCaptureId", "shipmentId", "supersededById"],
+    path: [emailViaCapture],
+  },
+  {
+    table: "ShipmentObservation",
+    match: { id: "id" },
+    columns: ["shipmentId", "supersededById"],
+    path: [
+      {
+        table: "ShipmentObservationCapture",
+        from: "observationId",
+        to: "captureId",
+      },
+      emailViaCapture,
+    ],
+  },
+  {
+    table: "ShipmentObservationCapture",
+    match: { captureId: "id" },
+    columns: ["observationId", "captureId"],
+    path: [emailViaCapture],
+  },
+];
