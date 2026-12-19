@@ -523,16 +523,23 @@ describe("mail_import immediate idle settlement", () => {
     return reached.promise;
   }
 
-  function observeNextInputAdmission(host: HostInternals): Promise<void> {
+  function observeNextInputAdmission(host: HostInternals): {
+    queued: Promise<void>;
+    workStarted: () => boolean;
+  } {
     const queued = Promise.withResolvers<void>();
+    let started = false;
     const original = host.admitBufferedInput.bind(host);
     host.admitBufferedInput = (work) => {
       host.admitBufferedInput = original;
-      const result = original(work);
+      const result = original(() => {
+        started = true;
+        return work();
+      });
       queued.resolve();
       return result;
     };
-    return queued.promise;
+    return { queued: queued.promise, workStarted: () => started };
   }
 
   type AgentInternals = {
@@ -1101,11 +1108,13 @@ describe("mail_import immediate idle settlement", () => {
 
       const firstPromise = postSignal();
       await enteredWakeA.promise;
-      const queuedBehindA = observeNextInputAdmission(host);
+      const admissionB = observeNextInputAdmission(host);
       const secondPromise = postSignal();
 
-      // Confirm Admission B has entered admitBufferedInput and parked behind A.
-      await queuedBehindA;
+      // Confirm Admission B has entered admitBufferedInput and its work callback stays parked behind A.
+      await admissionB.queued;
+      await Promise.resolve();
+      expect(admissionB.workStarted()).toBe(false);
       expect(wake).toHaveBeenCalledTimes(1);
 
       releaseWakeA.resolve();
@@ -1116,6 +1125,8 @@ describe("mail_import immediate idle settlement", () => {
         ),
         secondPromise,
       ]);
+
+      expect(admissionB.workStarted()).toBe(true);
 
       expect(firstOutcome.ok).toBe(false);
       expect(secondResponse.status).toBe(202);
