@@ -96,10 +96,6 @@ export const USPS_ROUTING_PREFIX_PATTERN = new RegExp(
   "u",
 );
 
-/** SQL body for shipment_tracking_key; kept byte-for-byte compatible with the
- * installed desired definition unless this grammar itself changes. */
-export const SHIPMENT_TRACKING_KEY_SQL = `SELECT regexp_replace(upper(regexp_replace(value, '[[:space:]]', '', 'g')),\n    '^${SHIPMENT_TRACKING_GRAMMAR.usps.routingPrefix}(${SHIPMENT_TRACKING_GRAMMAR.usps.suffix})$', '\\1')`;
-
 export const normalizeShipmentTrackingNumber = (value: string) =>
   value.replaceAll(/\s/gu, "").toUpperCase();
 

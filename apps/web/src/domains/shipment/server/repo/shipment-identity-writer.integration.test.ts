@@ -66,28 +66,6 @@ import {
 import { findShipmentFulfillmentAnomalies } from "~/server/generic/problems/repo/detectors-integrity";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 
-const SHIPMENT_IDENTITY_TRIGGER_NAMES = [
-  "Shipment_identity_lock_stmt",
-  "ShipmentObservation_identity_lock_stmt",
-  "Shipment_identity_lock",
-  "ShipmentObservation_identity_lock",
-  "Shipment_tracking_key_sync",
-  "Shipment_tracking_period_unique",
-  "ShipmentObservation_tracking_period_unique",
-] as const;
-
-const SHIPMENT_IDENTITY_FUNCTION_NAMES = [
-  "shipment_event_day",
-  "shipment_carrier_key",
-  "shipment_tracking_key",
-  "shipment_tracking_refs",
-  "shipment_identity_window",
-  "shipment_identity_candidates",
-  "shipment_tracking_key_sync_trigger",
-  "shipment_identity_lock",
-  "shipment_identity_check",
-] as const;
-
 async function countShipmentTriggersAndFunctions(db: Database): Promise<{
   triggers: number;
   functions: number;
@@ -127,30 +105,6 @@ async function countShipmentTriggersAndFunctions(db: Database): Promise<{
     triggers: trigRes.rows[0]?.count ?? 0,
     functions: fnRes.rows[0]?.count ?? 0,
   };
-}
-
-async function dropAllShipmentIdentityTriggersAndFunctions(
-  db: Database,
-): Promise<void> {
-  const q = getDb(db);
-  await q.execute(sql`
-    DROP TRIGGER IF EXISTS "Shipment_identity_lock_stmt" ON "Shipment";
-    DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock_stmt" ON "ShipmentObservation";
-    DROP TRIGGER IF EXISTS "Shipment_identity_lock" ON "Shipment";
-    DROP TRIGGER IF EXISTS "ShipmentObservation_identity_lock" ON "ShipmentObservation";
-    DROP TRIGGER IF EXISTS "Shipment_tracking_key_sync" ON "Shipment";
-    DROP TRIGGER IF EXISTS "Shipment_tracking_period_unique" ON "Shipment";
-    DROP TRIGGER IF EXISTS "ShipmentObservation_tracking_period_unique" ON "ShipmentObservation";
-    DROP FUNCTION IF EXISTS shipment_identity_check();
-    DROP FUNCTION IF EXISTS shipment_identity_lock();
-    DROP FUNCTION IF EXISTS shipment_tracking_key_sync_trigger();
-    DROP FUNCTION IF EXISTS shipment_identity_candidates(jsonb, date, date);
-    DROP FUNCTION IF EXISTS shipment_identity_window(uuid);
-    DROP FUNCTION IF EXISTS shipment_tracking_refs(uuid);
-    DROP FUNCTION IF EXISTS shipment_tracking_key(text);
-    DROP FUNCTION IF EXISTS shipment_carrier_key(text);
-    DROP FUNCTION IF EXISTS shipment_event_day(jsonb);
-  `);
 }
 
 async function withRawPg<T>(
@@ -323,24 +277,29 @@ function makeObservationInsert(args: {
   };
 }
 
-describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functions", () => {
+describe("Wave C2g-2 inline shipment identity SQL helpers (retired triggers & functions)", () => {
   const ctx = withTestDb();
 
-  it("matches all 6 legacy shipment_* SQL functions across edge cases and preserves ShipmentTrackingKey btree plan", async () => {
+  it("evaluates all 6 inline shipment identity SQL helpers accurately, preserves error codes (22009/22023), and uses the ShipmentTrackingKey btree plan", async () => {
     expect(await countShipmentTriggersAndFunctions(ctx.db)).toEqual({
-      triggers: SHIPMENT_IDENTITY_TRIGGER_NAMES.length,
-      functions: SHIPMENT_IDENTITY_FUNCTION_NAMES.length,
+      triggers: 0,
+      functions: 0,
     });
     const q = getDb(ctx.db);
 
-    // 1. shipment_event_day parity across timezones, date/local, estimate, malformed & overflow values.
-    const eventSamples: Array<{ label: string; event: unknown }> = [
+    // 1. shipmentEventDaySql across timezones, date/local, estimate, malformed & overflow values.
+    const eventSamples: Array<{
+      label: string;
+      event: unknown;
+      expected: string | null;
+    }> = [
       {
         label: "estimate",
         event: {
           timeBasis: "estimate",
           time: { kind: "date", value: "2026-02-05" },
         },
+        expected: null,
       },
       {
         label: "instant_before_midnight_la",
@@ -348,6 +307,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "instant", value: "2026-02-02T07:59:59Z" },
         },
+        expected: "2026-02-01",
       },
       {
         label: "instant_at_midnight_la",
@@ -355,6 +315,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "instant", value: "2026-02-02T08:00:00Z" },
         },
+        expected: "2026-02-02",
       },
       {
         label: "instant_dst_summer",
@@ -362,6 +323,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "instant", value: "2026-07-02T06:59:59Z" },
         },
+        expected: "2026-07-01",
       },
       {
         label: "date_valid",
@@ -369,6 +331,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "date", value: "2026-02-15" },
         },
+        expected: "2026-02-15",
       },
       {
         label: "local_with_time",
@@ -376,6 +339,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "local", value: "2026-03-10T14:30:00" },
         },
+        expected: "2026-03-10",
       },
       {
         label: "invalid_instant",
@@ -383,6 +347,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "instant", value: "not-a-timestamp" },
         },
+        expected: null,
       },
       {
         label: "overflow_calendar_date",
@@ -390,6 +355,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "date", value: "2026-02-31" },
         },
+        expected: null,
       },
       {
         label: "bad_date_format",
@@ -397,51 +363,45 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           timeBasis: "stated_event",
           time: { kind: "date", value: "02/15/2026" },
         },
+        expected: null,
       },
-      { label: "empty_obj", event: {} },
-      { label: "null_event", event: null },
+      { label: "empty_obj", event: {}, expected: null },
+      { label: "null_event", event: null, expected: null },
     ];
     for (const sample of eventSamples) {
       const jsonParam =
         sample.event === null ? null : JSON.stringify(sample.event);
-      const res = await q.execute<{
-        legacy: string | null;
-        inline: string | null;
-      }>(sql`
-        SELECT
-          shipment_event_day(${jsonParam}::jsonb)::text AS legacy,
-          (${shipmentEventDaySql(sql`${jsonParam}::jsonb`)})::text AS inline
+      const res = await q.execute<{ inline: string | null }>(sql`
+        SELECT (${shipmentEventDaySql(sql`${jsonParam}::jsonb`)})::text AS inline
       `);
       expect(res.rows[0]?.inline, `event sample ${sample.label}`).toBe(
-        res.rows[0]?.legacy,
+        sample.expected,
       );
     }
 
-    // 2. shipment_tracking_key parity across USPS 5/9-digit prefixes, whitespace, casing, and NULL.
+    // 2. shipmentTrackingKeySql across USPS 5/9-digit prefixes, whitespace, casing, and NULL.
     const uspsCore = "9400111899223344556677";
-    const trackingSamples = [
-      ` 42094107 ${uspsCore} `,
-      `420941071234${uspsCore}`,
-      "1z 999 aa1 0123 4567 84",
-      "   ",
-      "",
-      null,
+    const trackingSamples: Array<{
+      raw: string | null;
+      expected: string | null;
+    }> = [
+      { raw: ` 42094107 ${uspsCore} `, expected: uspsCore },
+      { raw: `420941071234${uspsCore}`, expected: uspsCore },
+      { raw: "1z 999 aa1 0123 4567 84", expected: "1Z999AA10123456784" },
+      { raw: "   ", expected: "" },
+      { raw: "", expected: "" },
+      { raw: null, expected: null },
     ];
-    for (const raw of trackingSamples) {
-      const res = await q.execute<{
-        legacy: string | null;
-        inline: string | null;
-      }>(sql`
-        SELECT
-          shipment_tracking_key(${raw}::text) AS legacy,
-          ${shipmentTrackingKeySql(sql`${raw}::text`)} AS inline
+    for (const sample of trackingSamples) {
+      const res = await q.execute<{ inline: string | null }>(sql`
+        SELECT ${shipmentTrackingKeySql(sql`${sample.raw}::text`)} AS inline
       `);
-      expect(res.rows[0]?.inline, `tracking sample ${String(raw)}`).toBe(
-        res.rows[0]?.legacy,
+      expect(res.rows[0]?.inline, `tracking sample ${String(sample.raw)}`).toBe(
+        sample.expected,
       );
     }
 
-    // 3. shipment_carrier_key parity including 2-hop Entity.mergedIntoId chain.
+    // 3. shipmentCarrierKeySql including 2-hop Entity.mergedIntoId chain.
     const vA = await seedVendorRow(
       ctx.db,
       "00000000-0000-4000-8000-00000000c1a1",
@@ -477,25 +437,27 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
       },
       ctx.actor,
     );
-    const carrierResults = new Map<string | null, string | null>();
-    for (const code of ["VEN-C2GA", "VEN-C2GB", "VEN-C2GC", "VEN-NOPE", null]) {
-      const res = await q.execute<{
-        legacy: string | null;
-        inline: string | null;
-      }>(sql`
-        SELECT
-          shipment_carrier_key(${code}::text) AS legacy,
-          ${shipmentCarrierKeySql(sql`${code}::text`)} AS inline
+    const expectedCarriers: Array<{
+      code: string | null;
+      expected: string | null;
+    }> = [
+      { code: "VEN-C2GA", expected: vA },
+      { code: "VEN-C2GB", expected: vA },
+      { code: "VEN-C2GC", expected: vA },
+      { code: "VEN-NOPE", expected: null },
+      { code: null, expected: null },
+    ];
+    for (const { code, expected } of expectedCarriers) {
+      const res = await q.execute<{ inline: string | null }>(sql`
+        SELECT ${shipmentCarrierKeySql(sql`${code}::text`)} AS inline
       `);
       expect(res.rows[0]?.inline, `carrier code ${String(code)}`).toBe(
-        res.rows[0]?.legacy,
+        expected,
       );
-      carrierResults.set(code, res.rows[0]?.inline ?? null);
     }
-    expect(carrierResults.get("VEN-C2GC")).toBe(vA);
 
-    // 4. shipment_tracking_refs, shipment_identity_window (Email + SMS fallbacks),
-    //    and shipment_identity_candidates parity.
+    // 4. shipmentTrackingRefsSql, shipmentIdentityWindowSql (Email + SMS fallbacks),
+    //    and shipmentIdentityCandidatesSql.
     const vOther = await seedVendorRow(
       ctx.db,
       "00000000-0000-4000-8000-00000000c1d4",
@@ -634,96 +596,146 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
       );
     });
 
-    for (const sid of [shipEmailId, shipSmsId]) {
-      const refsRes = await q.execute<{ legacy: unknown; inline: unknown }>(sql`
-        SELECT
-          shipment_tracking_refs(${sid}::uuid) AS legacy,
-          ${shipmentTrackingRefsSql(sql`${sid}::uuid`)} AS inline
+    const expectedRefsAndWindows: Array<{
+      sid: string;
+      refs: Array<{ trackingNumber: string; carrier: string | null }>;
+      firstDay: string;
+      lastDay: string;
+    }> = [
+      {
+        sid: shipEmailId,
+        refs: [
+          { trackingNumber: uspsCore, carrier: vA },
+          { trackingNumber: "ALT-C2G-1", carrier: vOther },
+        ],
+        firstDay: "2026-02-01",
+        lastDay: "2026-02-01",
+      },
+      {
+        sid: shipSmsId,
+        refs: [{ trackingNumber: "SMS-C2G-KEY", carrier: vA }],
+        firstDay: "2026-02-05",
+        lastDay: "2026-02-05",
+      },
+    ];
+    for (const expected of expectedRefsAndWindows) {
+      const refsRes = await q.execute<{ inline: unknown }>(sql`
+        SELECT ${shipmentTrackingRefsSql(sql`${expected.sid}::uuid`)} AS inline
       `);
-      expect(refsRes.rows[0]?.inline).toEqual(refsRes.rows[0]?.legacy);
+      expect(refsRes.rows[0]?.inline).toEqual(expected.refs);
 
       const winRes = await q.execute<{
-        lFirst: string | null;
-        lLast: string | null;
         iFirst: string | null;
         iLast: string | null;
       }>(sql`
         SELECT
-          lw.first_day::text AS "lFirst",
-          lw.last_day::text AS "lLast",
           iw.first_day::text AS "iFirst",
           iw.last_day::text AS "iLast"
-        FROM shipment_identity_window(${sid}::uuid) lw
-        CROSS JOIN ${shipmentIdentityWindowSql(sql`${sid}::uuid`)} iw
+        FROM ${shipmentIdentityWindowSql(sql`${expected.sid}::uuid`)} iw
       `);
-      expect(winRes.rows[0]?.iFirst).toBe(winRes.rows[0]?.lFirst);
-      expect(winRes.rows[0]?.iLast).toBe(winRes.rows[0]?.lLast);
+      expect(winRes.rows[0]?.iFirst).toBe(expected.firstDay);
+      expect(winRes.rows[0]?.iLast).toBe(expected.lastDay);
     }
 
-    // Compare shipmentIdentityCandidatesSql vs shipment_identity_candidates across
-    // matching carrier, conflicting carrier, null carrier, 60-day boundary, and 61-day boundary.
+    // Verify shipmentIdentityCandidatesSql across matching carrier, conflicting carrier,
+    // null carrier, 60-day boundary, and 61-day boundary.
     const candidateProbes: Array<{
       refs: Array<{ trackingNumber: string; carrier: string | null }>;
       first: string | null;
       last: string | null;
+      expected: Array<{
+        id: string;
+        shortcode: string;
+        purchase_id: string | null;
+        first_day: string | null;
+        last_day: string | null;
+        carrier_conflict: boolean;
+      }>;
     }> = [
       {
         refs: [{ trackingNumber: uspsCore, carrier: vA }],
         first: "2026-02-01",
         last: "2026-02-01",
+        expected: [
+          {
+            id: shipEmailId,
+            shortcode: "SHIP-C2GE",
+            purchase_id: null,
+            first_day: "2026-02-01",
+            last_day: "2026-02-01",
+            carrier_conflict: false,
+          },
+        ],
       },
       {
         refs: [{ trackingNumber: uspsCore, carrier: vOther }],
         first: "2026-02-01",
         last: "2026-02-01",
+        expected: [
+          {
+            id: shipEmailId,
+            shortcode: "SHIP-C2GE",
+            purchase_id: null,
+            first_day: "2026-02-01",
+            last_day: "2026-02-01",
+            carrier_conflict: true,
+          },
+        ],
       },
       {
         refs: [{ trackingNumber: "ALT-C2G-1", carrier: vOther }],
         first: "2026-04-02",
         last: "2026-04-02",
+        expected: [
+          {
+            id: shipEmailId,
+            shortcode: "SHIP-C2GE",
+            purchase_id: null,
+            first_day: "2026-02-01",
+            last_day: "2026-02-01",
+            carrier_conflict: false,
+          },
+        ],
       },
       {
         refs: [{ trackingNumber: "ALT-C2G-1", carrier: vOther }],
         first: "2026-04-03",
         last: "2026-04-03",
+        expected: [],
       },
       {
         refs: [{ trackingNumber: "SMS-C2G-KEY", carrier: null }],
         first: null,
         last: null,
+        expected: [
+          {
+            id: shipSmsId,
+            shortcode: "SHIP-C2GS",
+            purchase_id: null,
+            first_day: "2026-02-05",
+            last_day: "2026-02-05",
+            carrier_conflict: false,
+          },
+        ],
       },
     ];
     for (const probe of candidateProbes) {
       const refsJson = JSON.stringify(probe.refs);
-      const [legacy, inline] = await Promise.all([
-        q.execute(
-          sql`SELECT id, shortcode, purchase_id, first_day::text, last_day::text, carrier_conflict
-              FROM shipment_identity_candidates(${refsJson}::jsonb, ${probe.first}::date, ${probe.last}::date)
-              ORDER BY id`,
-          "objects",
-        ),
-        q.execute(
-          sql`SELECT id, shortcode, purchase_id, first_day::text, last_day::text, carrier_conflict
-              FROM ${shipmentIdentityCandidatesSql(sql`${refsJson}::jsonb`, sql`${probe.first}::date`, sql`${probe.last}::date`)} c
-              ORDER BY id`,
-          "objects",
-        ),
-      ]);
-      expect(inline).toEqual(legacy);
+      const inline = await q.execute(
+        sql`SELECT id, shortcode, purchase_id, first_day::text, last_day::text, carrier_conflict
+            FROM ${shipmentIdentityCandidatesSql(sql`${refsJson}::jsonb`, sql`${probe.first}::date`, sql`${probe.last}::date`)} c
+            ORDER BY id`,
+        "objects",
+      );
+      expect(inline).toEqual(probe.expected);
     }
 
-    // Malformed-input error-code parity against legacy DDL:
-    // 1. Invalid timezone offset (+16:00) MUST raise 22009 (not silently return NULL) in both.
+    // Malformed-input error-code checks:
+    // 1. Invalid timezone offset (+16:00) MUST raise 22009 (not silently return NULL).
     const invalidTzEvent = JSON.stringify({
       timeBasis: "stated_event",
       time: { kind: "instant", value: "2026-03-01T12:00:00+16:00" },
     });
-    const legacyTzErr = await q
-      .execute(sql`SELECT shipment_event_day(${invalidTzEvent}::jsonb)`)
-      .then(
-        () => null,
-        (err: unknown) => findPgError(err)?.code ?? null,
-      );
     const inlineTzErr = await q
       .execute(
         sql`SELECT ${shipmentEventDaySql(sql`${invalidTzEvent}::jsonb`)}`,
@@ -732,19 +744,10 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
         () => null,
         (err: unknown) => findPgError(err)?.code ?? null,
       );
-    expect(legacyTzErr).toBe("22009");
-    expect(inlineTzErr).toBe(legacyTzErr);
+    expect(inlineTzErr).toBe("22009");
 
-    // 2. Non-array JSONB passed to shipment_identity_candidates MUST raise 22023 in both.
+    // 2. Non-array JSONB passed to shipmentIdentityCandidatesSql MUST raise 22023.
     for (const badRefs of ["{}", "null"]) {
-      const legacyCandErr = await q
-        .execute(
-          sql`SELECT * FROM shipment_identity_candidates(${badRefs}::jsonb, NULL::date, NULL::date)`,
-        )
-        .then(
-          () => null,
-          (err: unknown) => findPgError(err)?.code ?? null,
-        );
       const inlineCandErr = await q
         .execute(
           sql`SELECT * FROM ${shipmentIdentityCandidatesSql(sql`${badRefs}::jsonb`, sql`NULL::date`, sql`NULL::date`)} c`,
@@ -753,14 +756,12 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           () => null,
           (err: unknown) => findPgError(err)?.code ?? null,
         );
-      expect(legacyCandErr).toBe("22023");
-      expect(inlineCandErr).toBe(legacyCandErr);
+      expect(inlineCandErr).toBe("22023");
     }
 
-    // 3. Non-array extraTrackingNumbers on a Shipment row MUST raise 22023 in both shipment_tracking_refs and inline SQL.
+    // 3. Non-array extraTrackingNumbers on a Shipment row MUST raise 22023 in shipmentTrackingRefsSql.
     for (const badExtras of ["{}", "null"]) {
       const sentinelRollback = new Error("rollback-bad-extras");
-      let legacyRefsErr: string | null = null;
       let inlineRefsErr: string | null = null;
       await expect(
         withTransaction(ctx.db, async (tx) => {
@@ -770,14 +771,6 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
             SET "extraTrackingNumbers" = ${badExtras}::jsonb
             WHERE id = ${shipEmailId}::uuid
           `);
-          legacyRefsErr = await repositorySavepoint(tx, (sp) =>
-            sp.execute(
-              sql`SELECT shipment_tracking_refs(${shipEmailId}::uuid)`,
-            ),
-          ).then(
-            () => null,
-            (err: unknown) => findPgError(err)?.code ?? null,
-          );
           inlineRefsErr = await repositorySavepoint(tx, (sp) =>
             sp.execute(
               sql`SELECT ${shipmentTrackingRefsSql(sql`${shipEmailId}::uuid`)}`,
@@ -789,8 +782,7 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
           throw sentinelRollback;
         }),
       ).rejects.toBe(sentinelRollback);
-      expect(legacyRefsErr).toBe("22023");
-      expect(inlineRefsErr).toBe(legacyRefsErr);
+      expect(inlineRefsErr).toBe("22023");
     }
 
     // 4. Verify the inline candidate query plan uses the ShipmentTrackingKey btree index.
@@ -810,24 +802,14 @@ describe("Wave C2g-1 inline SQL helpers parity against legacy PostgreSQL functio
   });
 });
 
-describe.each([
-  { mode: "C2g-1 (7 triggers & 9 functions active)", dropAll: false },
-  { mode: "C2g-2 (all 7 triggers & 9 functions dropped)", dropAll: true },
-])("App-owned Shipment identity writer — $mode", ({ dropAll }) => {
+describe("App-owned Shipment identity writer — Wave C2g-2 (0 triggers & 0 functions)", () => {
   const ctx = withTestDb();
 
   async function setupMode() {
-    if (dropAll) {
-      await dropAllShipmentIdentityTriggersAndFunctions(ctx.db);
-    }
-    expect(await countShipmentTriggersAndFunctions(ctx.db)).toEqual(
-      dropAll
-        ? { triggers: 0, functions: 0 }
-        : {
-            triggers: SHIPMENT_IDENTITY_TRIGGER_NAMES.length,
-            functions: SHIPMENT_IDENTITY_FUNCTION_NAMES.length,
-          },
-    );
+    expect(await countShipmentTriggersAndFunctions(ctx.db)).toEqual({
+      triggers: 0,
+      functions: 0,
+    });
   }
 
   it("keeps ShipmentTrackingKey in sync across insert, update, non-identity update, soft-delete, restore, deleteByPolicy, and mergeShipment", async () => {

@@ -18,6 +18,7 @@ import { ingredientScaffold } from "~/domains/ingredient/server/repo/search";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { refreshProductListFacts } from "~/domains/product/server/repo/list-facts";
 import { listEmailDecisions } from "~/domains/purchase-import/server/repo/email-decisions";
+import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { refreshVendorReadSnapshots } from "~/domains/vendor/server/repo/read-snapshot";
 import { vendorScaffold } from "~/domains/vendor/server/repo/vendor";
@@ -169,9 +170,13 @@ describe("PR 3 non-money projections parity", () => {
           now(),
           now()
         FROM cap, pkg
+        RETURNING id
       )
-      UPDATE "Shipment" SET "trackingNumber" = '1Z999AA10123456784' WHERE id = ${ship.id}
+      SELECT id FROM obs
     `);
+    await updateShipmentRowWithIdentity(db, ship.id, {
+      trackingNumber: "1Z999AA10123456784",
+    });
 
     // Live SQL reads (snapshots not materialized yet).
     const ingLive = await ingredientScaffold.get(
@@ -237,7 +242,7 @@ describe("PR 3 non-money projections parity", () => {
     expect(vendorSnap.data).toEqual(vendorLive.data);
     expect(prodSnap.data).toEqual(prodLive.data);
 
-    // Verify Shipment resolvedSellerVendorId + ShipmentTrackingKey sync trigger.
+    // Verify Shipment resolvedSellerVendorId + app-owned ShipmentTrackingKey sync.
     const shipRes = await q.execute<{ resolvedSellerVendorId: string | null }>(
       sql`SELECT "resolvedSellerVendorId" FROM "Shipment" WHERE id = ${ship.id}`,
     );

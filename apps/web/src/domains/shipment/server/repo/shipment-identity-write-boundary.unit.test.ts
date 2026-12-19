@@ -2902,7 +2902,7 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
     }
 
     // Verify zero runtime calls to legacy shipment_* SQL functions across
-    // apps/, packages/, and tools/ (excluding migrations & shipment-identity-ddl.ts).
+    // apps/, packages/, and tools/ (excluding migrations).
     const repoSqlScanFiles = globSync(
       "{apps,packages,tools}/**/*.{ts,tsx,mts,cts,js,mjs,cjs,sql}",
       {
@@ -2922,7 +2922,6 @@ describe('Shipment ("Shipment" / "ShipmentObservation") identity write boundary'
       .map((file) => file.replaceAll("\\", "/"))
       .filter(
         (file) =>
-          file !== "apps/web/tooling/db-ddl/shipment-identity-ddl.ts" &&
           !/\.(?:test|spec|fixtures|live-eval)\.[cm]?[jt]sx?$/u.test(file) &&
           !file.endsWith(".d.ts") &&
           !file.startsWith("apps/web/src/server/testing/") &&
