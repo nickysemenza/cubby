@@ -475,6 +475,14 @@ describe("composed Work queue engine", () => {
       "shared",
     ]);
     expect(fenced.meta.incompleteSources?.[0]?.count).toBe(3);
+    const memberPage = await readWorkCausesWith(ctx.db, composition, {
+      input: { cause: "owners///agent_work", limit: 1 },
+      memberPartyId: first.id,
+      memberOnly: true,
+    });
+    expect(memberPage.coverage.incompleteSources).toEqual(
+      fenced.meta.incompleteSources,
+    );
     const fencedSummary = await readWorkQueueWith(ctx.db, composition, {
       input: { pageSize: 0 },
       memberPartyId: first.id,
