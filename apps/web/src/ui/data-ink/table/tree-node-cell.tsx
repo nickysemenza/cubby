@@ -48,12 +48,13 @@ export function TreeNodeCell({
   children,
 }: TreeNodeCellProps) {
   const safeDepth = Math.max(0, Math.min(depth, 8));
+  const hasDisclosureSlot = canExpand || safeDepth > 0 || alignTopLevelLeaves;
   return (
     <div
       data-slot="tree-node-cell"
       data-tree-depth={safeDepth}
       className={cn(
-        "flex min-w-0 items-center gap-1.5",
+        "flex min-w-0 items-center",
         dimmed && "opacity-55",
         className,
       )}
@@ -64,7 +65,10 @@ export function TreeNodeCell({
           className="flex shrink-0 items-stretch self-stretch"
         >
           {Array.from({ length: safeDepth }, (_, index) => (
-            <span key={index} className="cubby-tree-guide" />
+            <span
+              key={index}
+              className="relative inline-block w-4 shrink-0 before:absolute before:-inset-y-2 before:left-3 before:w-px before:bg-hairline-soft before:content-['']"
+            />
           ))}
         </span>
       )}
@@ -90,23 +94,33 @@ export function TreeNodeCell({
           />
         </Button>
       ) : safeDepth > 0 ? (
-        <span aria-hidden="true" className="cubby-tree-leaf-dot" />
+        <span
+          aria-hidden="true"
+          className="inline-flex size-6 shrink-0 items-center justify-center after:size-1 after:rounded-full after:bg-hairline-strong after:content-['']"
+        />
       ) : alignTopLevelLeaves ? (
         <span aria-hidden="true" className="size-6 shrink-0" />
       ) : null}
-      {leading}
-      <div data-cell-value="" className="min-w-0 flex-1">
-        {children}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1.5",
+          hasDisclosureSlot && "ml-1.5",
+        )}
+      >
+        {leading}
+        <div data-cell-value="" className="min-w-0 flex-1">
+          {children}
+        </div>
+        {trailing}
+        {childCount != null && childCount > 0 ? (
+          <span
+            className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
+            aria-label={`${childCount} nested`}
+          >
+            {childCount}
+          </span>
+        ) : null}
       </div>
-      {trailing}
-      {childCount != null && childCount > 0 ? (
-        <span
-          className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
-          aria-label={`${childCount} nested`}
-        >
-          {childCount}
-        </span>
-      ) : null}
     </div>
   );
 }

@@ -301,6 +301,7 @@ function UnifiedCategoryTreeSheet() {
     () =>
       flattenMatrixTree(nodes, {
         expandedIds,
+        expandMatchingAncestors: queryTerm.length > 0,
         predicate: hasActiveFilter
           ? (node) => {
               const name =
@@ -539,11 +540,11 @@ function UnifiedCategoryTreeSheet() {
           type="button"
           size="xs"
           variant={filter === "overrides" ? "default" : "outline"}
-          onClick={() =>
-            setFilter((current) =>
-              current === "overrides" ? "all" : "overrides",
-            )
-          }
+          onClick={() => {
+            const next = filter === "overrides" ? "all" : "overrides";
+            setFilter(next);
+            if (next !== "all") setExpandedIds(new Set(branchIds));
+          }}
         >
           Spend overrides ({formatCount(filterCounts.overrides)})
         </Button>
@@ -551,9 +552,11 @@ function UnifiedCategoryTreeSheet() {
           type="button"
           size="xs"
           variant={filter === "gaps" ? "default" : "outline"}
-          onClick={() =>
-            setFilter((current) => (current === "gaps" ? "all" : "gaps"))
-          }
+          onClick={() => {
+            const next = filter === "gaps" ? "all" : "gaps";
+            setFilter(next);
+            if (next !== "all") setExpandedIds(new Set(branchIds));
+          }}
         >
           Policy &amp; map gaps ({formatCount(filterCounts.gaps)})
         </Button>
@@ -561,9 +564,11 @@ function UnifiedCategoryTreeSheet() {
           type="button"
           size="xs"
           variant={filter === "empty" ? "default" : "outline"}
-          onClick={() =>
-            setFilter((current) => (current === "empty" ? "all" : "empty"))
-          }
+          onClick={() => {
+            const next = filter === "empty" ? "all" : "empty";
+            setFilter(next);
+            if (next !== "all") setExpandedIds(new Set(branchIds));
+          }}
         >
           Empty ({formatCount(filterCounts.empty)})
         </Button>

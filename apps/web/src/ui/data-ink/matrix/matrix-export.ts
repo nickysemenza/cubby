@@ -20,6 +20,33 @@ export function formatSharePercent(value: number, total: number): string {
   return `${Math.round(pct)}%`;
 }
 
+/**
+ * Compact whole-dollar currency for dense matrix cells so angled columns stay
+ * ~44px wide without losing exact values in tooltips and TSV exports.
+ */
+export function formatCompactMatrixCurrency(amount: number): string {
+  if (!Number.isFinite(amount)) return "—";
+  const abs = Math.abs(amount);
+  if (Math.round(abs) === 0) return "$0";
+  const sign = amount < 0 ? "−" : "";
+  if (abs >= 999_500) {
+    const tenthsM = Math.round(abs / 100_000);
+    const label =
+      tenthsM >= 100
+        ? Math.round(abs / 1_000_000).toString()
+        : (tenthsM / 10).toFixed(1).replace(/\.0$/, "");
+    return `${sign}$${label}M`;
+  }
+  if (abs >= 9_950) {
+    return `${sign}$${Math.round(abs / 1_000)}k`;
+  }
+  if (abs >= 999.5) {
+    const tenthsK = Math.round(abs / 100);
+    return `${sign}$${(tenthsK / 10).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return `${sign}$${Math.round(abs)}`;
+}
+
 function escapeTsvField(value: string): string {
   if (/[\t\r\n"]/.test(value)) {
     return `"${value.replaceAll('"', '""')}"`;
