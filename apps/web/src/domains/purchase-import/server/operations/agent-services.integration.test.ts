@@ -1733,7 +1733,7 @@ describe("non-agent host service authority", () => {
     };
   }
 
-  it("rechecks saved import offers against only the cited generation in Chrome and Run detail", async () => {
+  it("rechecks saved import offers against only the cited generation in Chrome, Run detail and MCP", async () => {
     const { url, owned, db, order, member, generation } =
       await reviewedParcelFixture("primary");
     const text = "Order #TEST-495\nTotal: $0.00\nPaid $15.20";
@@ -1769,6 +1769,21 @@ describe("non-agent host service authority", () => {
       },
       proposalHash: "a".repeat(64),
     });
+    const snapshot = async () => {
+      const result = await memberClient()("run_read", {
+        action: "work_snapshot",
+        input: { runId: owned.shortcode },
+      });
+      expect(result.isError).not.toBe(true);
+      return z
+        .object({ repair: z.unknown().optional() })
+        .parse(result.structuredContent).repair;
+    };
+    await db
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, owned.id));
+
     const read = async () => {
       const web = await overlayLiveBrowserRepairState(ctx.db, owned.id, {
         observationsUsed: 1,
@@ -1792,7 +1807,20 @@ describe("non-agent host service authority", () => {
         chrome?.pendingProposal?.findings[0],
       ];
     };
-    expect(await read()).toMatchObject([
+    const reviewed = await read();
+    const [webFinding] = reviewed;
+    expect(await snapshot()).toEqual({
+      status: "findings_only",
+      summary: expect.stringContaining("No import offers remain"),
+      findings: [
+        {
+          severity: "warning",
+          title: webFinding?.title,
+          detail: webFinding?.detail,
+        },
+      ],
+    });
+    expect(reviewed).toMatchObject([
       { severity: "warning" },
       { severity: "warning", missingOrderId: null },
     ]);
@@ -1804,6 +1832,34 @@ describe("non-agent host service authority", () => {
       { missingOrder: { orderId: "TEST-495" } },
       { missingOrderId: "TEST-495" },
     ]);
+    expect(await snapshot()).toMatchObject({ findings: [{ severity: "gap" }] });
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "guest",
+      name: "Other member",
+    });
+    await db
+      .update(browserRepairProposal)
+      .set({ ledgerPartyId: other.id })
+      .where(eq(browserRepairProposal.id, proposalId));
+    expect(await snapshot()).toBeUndefined();
+    await db
+      .update(browserRepairProposal)
+      .set({ ledgerPartyId: member.id })
+      .where(eq(browserRepairProposal.id, proposalId));
+    await db
+      .update(run)
+      .set({ dispatchEventId: crypto.randomUUID() })
+      .where(eq(run.id, owned.id));
+    expect(await snapshot()).toBeUndefined();
+    await db
+      .update(run)
+      .set({ dispatchEventId: generation })
+      .where(eq(run.id, owned.id));
+    await db
+      .update(purchase)
+      .set({ deletedAt: new Date() })
+      .where(eq(purchase.id, order.id));
+    expect(await snapshot()).toBeUndefined();
   });
 
   it.each([

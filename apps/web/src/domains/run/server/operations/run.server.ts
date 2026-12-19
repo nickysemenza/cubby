@@ -28,6 +28,7 @@ import {
   requestMemberPage,
   readMemberPage,
 } from "~/domains/retailer-capture/server/operations/member-browser";
+import { readRepairFindings } from "~/domains/retailer-capture/server/repo/browser-repair-state";
 import {
   repairReceiptSource,
   readRepairReceipt,
@@ -499,6 +500,13 @@ export const runHandlers = implementOperationDomain(runContract, {
         })),
       mailDiscovery,
       mailReclassification,
+      repair:
+        party && run.purpose === "purchase_repair"
+          ? await readRepairFindings(context.db, runId, {
+              userId: context.auth.userId,
+              ledgerPartyId: party.id,
+            })
+          : undefined,
       publicManual:
         party && run.purpose === "background"
           ? await readPublicManualCase(context.db, context.auth.userId, runId)
