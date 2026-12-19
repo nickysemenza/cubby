@@ -307,3 +307,116 @@ it("skips entityMedia.displayImages RPCs for media-less entities, explicit null 
     client.clear();
   }
 });
+
+it("propagates cover updates from a seeded provider to sibling displayImages queries that cached null", async () => {
+  const ref = { entityKind: "product", entityId: "PRD-COVER" } as const;
+  const key = entityDisplayImageKey(ref);
+  const siblingRefs = [ref];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const dispatched: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    dispatched.push({ operation, input });
+    return { ok: true, data: {} };
+  });
+  function Harness({ seeded }: { seeded: EntityDisplayImageMap }) {
+    return (
+      <QueryClientProvider client={client}>
+        <EntityDisplayImagesProvider refs={emptyRefs} seeded={seeded}>
+          <Thumbnail record={ref} />
+        </EntityDisplayImagesProvider>
+        <EntityDisplayImagesProvider refs={siblingRefs}>
+          <output aria-label="sibling-wrap">
+            <Thumbnail record={ref} />
+          </output>
+        </EntityDisplayImagesProvider>
+      </QueryClientProvider>
+    );
+  }
+  try {
+    const view = render(<Harness seeded={{ [key]: null }} />);
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.getByLabelText("sibling-wrap")).toHaveTextContent("empty");
+    expect(dispatched).toEqual([]);
+
+    // Detail record reloads after uploading a cover; sibling query must receive
+    // the new cover immediately without waiting for a second invalidation.
+    view.rerender(
+      <Harness
+        seeded={{
+          [key]: { url: "https://images.example/new-cover.jpg" },
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("sibling-wrap")).toHaveTextContent(
+      "https://images.example/new-cover.jpg",
+    );
+    expect(dispatched).toEqual([]);
+    view.unmount();
+  } finally {
+    restore();
+    client.clear();
+  }
+});
+
+it("skips stale null seeds when an existing displayImages query for that ref is invalidated", async () => {
+  const ref = { entityKind: "product", entityId: "PRD-INVAL" } as const;
+  const key = entityDisplayImageKey(ref);
+  const otherRef = { entityKind: "location", entityId: "LOC-INVAL" } as const;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const dispatched: unknown[] = [];
+  const restore = overrideOperationDispatch(async (operation, input) => {
+    dispatched.push({ operation, input });
+    return {
+      ok: true,
+      data: {
+        [key]: { url: "https://images.example/fresh-after-invalidation.jpg" },
+        [entityDisplayImageKey(otherRef)]: null,
+      },
+    };
+  });
+  try {
+    // Pre-populate and invalidate an inactive displayImages query for `ref`.
+    const existingOpts = entityMedia.displayImages.queryOptions({
+      refs: [ref],
+    });
+    client.setQueryDefaults(existingOpts.queryKey, {
+      meta: existingOpts.meta,
+    });
+    client.setQueryData(existingOpts.queryKey, { [key]: null });
+    // oxlint-disable-next-line eslint/no-restricted-properties -- test simulates a cover invalidation marking the cached query stale.
+    await client.invalidateQueries({
+      queryKey: existingOpts.queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+
+    const view = render(
+      <QueryClientProvider client={client}>
+        <EntityDisplayImagesProvider refs={emptyRefs} seeded={{ [key]: null }}>
+          <span />
+        </EntityDisplayImagesProvider>
+        <EntityDisplayImagesProvider refs={[ref, otherRef]}>
+          <Thumbnail record={ref} />
+        </EntityDisplayImagesProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(
+      "https://images.example/fresh-after-invalidation.jpg",
+    );
+    expect(dispatched).toHaveLength(1);
+    view.unmount();
+  } finally {
+    restore();
+    client.clear();
+  }
+});

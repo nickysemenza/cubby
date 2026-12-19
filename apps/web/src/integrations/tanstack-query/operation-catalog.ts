@@ -27,6 +27,8 @@ import {
 } from "~/lib/operation-observability";
 import { operationWireValueSchema } from "~/lib/operation-result";
 import {
+  beginShellBadgeSnapshot,
+  commitShellBadgeSnapshot,
   isShellBadgeRead,
   noteBadgeRead,
   observeBadgeWriteCookie,
@@ -547,6 +549,9 @@ function buildQueryDescriptor<
           const badge = isShellBadgeRead(id, input);
           if (badge) observeBadgeWriteCookie();
           const startedAt = Date.now();
+          const badgeSnapshotAttempt = badge
+            ? beginShellBadgeSnapshot(id, input, startedAt)
+            : null;
           const data = await operation.call(input, {
             signal,
             ...(!badge && client.getQueryState(queryKey)?.isInvalidated
@@ -556,6 +561,9 @@ function buildQueryDescriptor<
           if (badge && typeof window !== "undefined" && !signal.aborted) {
             const query = client.getQueryCache().get(hashKey(queryKey));
             if (query) noteBadgeRead(query, startedAt);
+            if (badgeSnapshotAttempt) {
+              commitShellBadgeSnapshot(badgeSnapshotAttempt, data);
+            }
           }
           return data;
         },

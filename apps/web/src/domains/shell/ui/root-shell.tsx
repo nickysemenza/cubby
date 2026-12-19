@@ -25,6 +25,7 @@ import {
   NativeWorkspaceBridge,
 } from "~/lib/native-workspace";
 import { PerfProfiler } from "~/lib/perf/perf-profiler";
+import { setShellBadgeActorScope } from "~/lib/read-consistency";
 import { seedClientSession, type SessionSeed } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { IconProvider } from "~/ui/icon";
@@ -102,10 +103,12 @@ export function RootComponent() {
       ? seededUserId
       : (sessionUserId ?? null);
     setMutationAttemptActorScope(activeUserId);
+    setShellBadgeActorScope(activeUserId);
   }
   React.useEffect(() => {
     if (session.isPending) return;
     setMutationAttemptActorScope(sessionUserId ?? null);
+    setShellBadgeActorScope(sessionUserId ?? null);
     Sentry.setUser(
       sessionUserId
         ? {

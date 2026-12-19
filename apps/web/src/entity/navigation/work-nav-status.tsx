@@ -3,16 +3,13 @@ import { workStatus } from "@cubby/schemas/work-status";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
-import {
-  readShellBadgeSnapshot,
-  writeShellBadgeSnapshot,
-} from "~/lib/read-consistency";
+import { readShellBadgeSnapshot } from "~/lib/read-consistency";
 import { StageGlyph } from "~/ui/domain/state-badge";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
@@ -53,15 +50,6 @@ function useWorkNavStatus(useSessionSnapshot = false) {
         }
       : {}),
   });
-  useEffect(() => {
-    if (useSessionSnapshot && status.data && status.dataUpdatedAt > 0) {
-      writeShellBadgeSnapshot(
-        "workQueue.status",
-        status.data,
-        status.dataUpdatedAt,
-      );
-    }
-  }, [useSessionSnapshot, status.data, status.dataUpdatedAt]);
   // The count is the last good publication; Home and Work say how old.
   if (!hydrated)
     return {
@@ -141,15 +129,6 @@ function useShellWork(): ShellWork {
         : false,
     refetchIntervalInBackground: false,
   });
-  useEffect(() => {
-    if (work.data && work.dataUpdatedAt > 0) {
-      writeShellBadgeSnapshot(
-        "machinery.backgroundWork",
-        work.data,
-        work.dataUpdatedAt,
-      );
-    }
-  }, [work.data, work.dataUpdatedAt]);
   const groups =
     hydrated && !work.isError && work.data?.sources?.runsAvailable
       ? work.data.groups

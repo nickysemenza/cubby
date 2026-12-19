@@ -6,14 +6,11 @@ import {
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { dashboard } from "~/integrations/tanstack-query/generated/domains/dashboard.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import {
-  readShellBadgeSnapshot,
-  writeShellBadgeSnapshot,
-} from "~/lib/read-consistency";
+import { readShellBadgeSnapshot } from "~/lib/read-consistency";
 
 import {
   BadgeCount,
@@ -48,7 +45,7 @@ export function useNavigationCounts(): NavigationCountFor {
     () => readShellBadgeSnapshot("dashboard.counts", dashboardCountsOut),
     [],
   );
-  const { data, isError, dataUpdatedAt } = useQuery({
+  const { data, isError } = useQuery({
     ...options,
     enabled: hydrated,
     ...(snapshot
@@ -58,11 +55,6 @@ export function useNavigationCounts(): NavigationCountFor {
         }
       : {}),
   });
-  useEffect(() => {
-    if (data && dataUpdatedAt > 0) {
-      writeShellBadgeSnapshot("dashboard.counts", data, dataUpdatedAt);
-    }
-  }, [data, dataUpdatedAt]);
   const behind = useBadgeMayBeStale(options.queryKey);
   return useCallback(
     (item) => {

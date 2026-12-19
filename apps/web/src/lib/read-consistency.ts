@@ -2,10 +2,26 @@ import { z } from "zod";
 
 import { HYPERDRIVE_CACHE_POLICY } from "./hyperdrive-cache-policy";
 
+function isShellBackgroundWorkInput(input: unknown): boolean {
+  if (input === undefined || input === null) return true;
+  if (typeof input !== "object") return false;
+  const record = input as Record<string, unknown>;
+  if (
+    record.groupKey !== undefined ||
+    record.itemId !== undefined ||
+    record.cursor !== undefined
+  ) {
+    return false;
+  }
+  return record.limit === undefined || record.limit === 50;
+}
+
 export function isShellBadgeRead(operation: string, input: unknown) {
   return (
     operation === "dashboard.counts" ||
     operation === "workQueue.status" ||
+    (operation === "machinery.backgroundWork" &&
+      isShellBackgroundWorkInput(input)) ||
     (operation === "machinery.needsYou" &&
       input !== null &&
       typeof input === "object" &&
@@ -13,6 +29,21 @@ export function isShellBadgeRead(operation: string, input: unknown) {
       input.summary === true &&
       Object.keys(input).length === 1)
   );
+}
+
+function shellBadgeSnapshotKey(
+  operation: string,
+  input: unknown,
+): string | null {
+  if (operation === "dashboard.counts") return "dashboard.counts";
+  if (operation === "workQueue.status") return "workQueue.status";
+  if (
+    operation === "machinery.backgroundWork" &&
+    isShellBackgroundWorkInput(input)
+  ) {
+    return "machinery.backgroundWork";
+  }
+  return null;
 }
 
 export function isShellBadgeKey(key: readonly unknown[]) {
@@ -36,11 +67,25 @@ const cacheWindowMs =
   1000;
 let freshReadAfter = 0;
 let observedWriteCookie: string | undefined;
+let currentActorScope: string | null = null;
 const listeners = new Set<() => void>();
 const badgeReads = new WeakMap<object, number>();
 
-const SHELL_BADGE_STORAGE_PREFIX = "cubby:shell-badge:v1:";
+const SHELL_BADGE_STORAGE_ROOT = "cubby:shell-badge:";
+const SHELL_BADGE_STORAGE_PREFIX = "cubby:shell-badge:v2:";
 const SHELL_BADGE_SESSION_TTL_MS = 60_000;
+
+function actorPrefix(actorScope: string): string {
+  return `${SHELL_BADGE_STORAGE_PREFIX}${encodeURIComponent(actorScope)}:`;
+}
+
+function snapshotStorageKey(actorScope: string, key: string): string {
+  return `${actorPrefix(actorScope)}data:${key}`;
+}
+
+function barrierStorageKey(actorScope: string): string {
+  return `${actorPrefix(actorScope)}barrier`;
+}
 
 function currentMemberWriteCookie(): string {
   if (typeof document === "undefined") return "";
@@ -52,14 +97,23 @@ function currentMemberWriteCookie(): string {
   );
 }
 
-function clearShellBadgeSnapshots() {
+function clearShellBadgeStorage(options?: {
+  keepActorPrefix?: string;
+  keepBarriers?: boolean;
+}) {
   if (typeof window === "undefined") return;
   try {
     const storage = window.sessionStorage;
     const keys: string[] = [];
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
-      if (key?.startsWith(SHELL_BADGE_STORAGE_PREFIX)) keys.push(key);
+      if (!key?.startsWith(SHELL_BADGE_STORAGE_ROOT)) continue;
+      if (options?.keepActorPrefix && key.startsWith(options.keepActorPrefix)) {
+        if (options.keepBarriers && key.endsWith(":barrier")) continue;
+        if (!options.keepBarriers) continue;
+      }
+      if (options?.keepBarriers && key.endsWith(":barrier")) continue;
+      keys.push(key);
     }
     for (const key of keys) storage.removeItem(key);
   } catch {
@@ -67,9 +121,83 @@ function clearShellBadgeSnapshots() {
   }
 }
 
+const storedWriteBarrierSchema = z.object({
+  actorScope: z.string().min(1),
+  barrierMs: z.number().finite().nonnegative(),
+});
+
+function readPersistedWriteBarrier(actorScope: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = window.sessionStorage.getItem(barrierStorageKey(actorScope));
+    if (!raw) return 0;
+    const parsed = storedWriteBarrierSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success || parsed.data.actorScope !== actorScope) return 0;
+    return parsed.data.barrierMs;
+  } catch {
+    return 0;
+  }
+}
+
+function persistWriteBarrier(actorScope: string, barrierMs: number) {
+  if (typeof window === "undefined" || barrierMs <= 0) return;
+  try {
+    const nextBarrier = Math.max(
+      readPersistedWriteBarrier(actorScope),
+      barrierMs,
+    );
+    window.sessionStorage.setItem(
+      barrierStorageKey(actorScope),
+      JSON.stringify({
+        actorScope,
+        barrierMs: nextBarrier,
+      }),
+    );
+  } catch {
+    // SILENT: quota or restricted storage never blocks live reads.
+  }
+}
+
+function effectiveWriteBarrier(actorScope: string): number {
+  return Math.max(freshReadAfter, readPersistedWriteBarrier(actorScope));
+}
+
+/**
+ * Scope shell badge persistence to the authenticated user identity. Fails
+ * closed (`null`) until authenticated and clears cross-actor storage on
+ * sign-out or account switches in the same tab.
+ */
+export function setShellBadgeActorScope(actorScope: string | null | undefined) {
+  const next =
+    actorScope && actorScope.trim().length > 0 ? actorScope.trim() : null;
+  if (next === null) {
+    const changed = currentActorScope !== null;
+    currentActorScope = null;
+    clearShellBadgeStorage();
+    if (changed) {
+      freshReadAfter = 0;
+      observedWriteCookie = undefined;
+    }
+    return;
+  }
+  const switchingActors =
+    currentActorScope !== null && currentActorScope !== next;
+  currentActorScope = next;
+  // Purge any entries belonging to another actor (or legacy unscoped keys).
+  clearShellBadgeStorage({ keepActorPrefix: actorPrefix(next) });
+  if (switchingActors) {
+    freshReadAfter = 0;
+    observedWriteCookie = undefined;
+  } else if (freshReadAfter > 0) {
+    persistWriteBarrier(next, freshReadAfter);
+  }
+}
+
 const storedShellBadgeEnvelopeSchema = z.object({
+  actorScope: z.string().min(1),
   writeCookie: z.string(),
-  savedAt: z.number(),
+  fetchedAt: z.number().finite(),
+  savedAt: z.number().finite(),
   data: z.unknown(),
 });
 
@@ -78,20 +206,30 @@ export function readShellBadgeSnapshot<T>(
   schema: z.ZodType<T>,
   maxAgeMs?: number | ((data: T) => number),
 ): { data: T; updatedAt: number } | undefined {
-  if (typeof window === "undefined") return undefined;
+  if (typeof window === "undefined" || currentActorScope === null)
+    return undefined;
+  const actorScope = currentActorScope;
   observeBadgeWriteCookie();
   try {
     const raw = window.sessionStorage.getItem(
-      `${SHELL_BADGE_STORAGE_PREFIX}${key}`,
+      snapshotStorageKey(actorScope, key),
     );
     if (!raw) return undefined;
     const envelope = storedShellBadgeEnvelopeSchema.safeParse(JSON.parse(raw));
     if (!envelope.success) return undefined;
-    const { writeCookie, savedAt, data: rawData } = envelope.data;
+    const {
+      actorScope: storedActor,
+      writeCookie,
+      fetchedAt,
+      savedAt,
+      data: rawData,
+    } = envelope.data;
+    if (storedActor !== actorScope) return undefined;
     if (writeCookie !== currentMemberWriteCookie()) return undefined;
+    const barrier = effectiveWriteBarrier(actorScope);
+    if (fetchedAt < barrier || savedAt < barrier) return undefined;
     const ageMs = Date.now() - savedAt;
     if (ageMs < 0 || ageMs > SHELL_BADGE_SESSION_TTL_MS) return undefined;
-    if (freshReadAfter > savedAt) return undefined;
     const parsed = schema.safeParse(rawData);
     if (!parsed.success) return undefined;
     const limitMs =
@@ -105,19 +243,60 @@ export function readShellBadgeSnapshot<T>(
   }
 }
 
-export function writeShellBadgeSnapshot(
-  key: string,
+type ShellBadgeSnapshotAttempt = {
+  readonly key: string;
+  readonly actorScope: string;
+  readonly writeCookie: string;
+  readonly fetchedAt: number;
+};
+
+/** Capture actor, write cookie, and dispatch timestamp before a live badge read. */
+export function beginShellBadgeSnapshot(
+  operation: string,
+  input: unknown,
+  startedAt: number,
+): ShellBadgeSnapshotAttempt | null {
+  if (typeof window === "undefined" || currentActorScope === null) return null;
+  const key = shellBadgeSnapshotKey(operation, input);
+  if (!key) return null;
+  return {
+    key,
+    actorScope: currentActorScope,
+    writeCookie: currentMemberWriteCookie(),
+    fetchedAt: startedAt,
+  };
+}
+
+/**
+ * Persist a badge snapshot only from a live fetch that started at or after the
+ * active write barrier for the still-current actor and write cookie.
+ */
+export function commitShellBadgeSnapshot(
+  attempt: ShellBadgeSnapshotAttempt,
   data: unknown,
-  updatedAt: number,
 ) {
-  if (typeof window === "undefined" || updatedAt <= 0 || data === undefined)
+  if (
+    typeof window === "undefined" ||
+    currentActorScope === null ||
+    attempt.actorScope !== currentActorScope ||
+    data === undefined
+  ) {
     return;
+  }
+  observeBadgeWriteCookie();
+  if (attempt.writeCookie !== currentMemberWriteCookie()) return;
+  const barrier = effectiveWriteBarrier(attempt.actorScope);
+  if (attempt.fetchedAt < barrier) return;
+  const savedAt = Date.now();
+  if (savedAt < barrier) return;
   try {
     window.sessionStorage.setItem(
-      `${SHELL_BADGE_STORAGE_PREFIX}${key}`,
+      snapshotStorageKey(attempt.actorScope, attempt.key),
       JSON.stringify({
-        writeCookie: currentMemberWriteCookie(),
-        savedAt: updatedAt,
+        actorScope: attempt.actorScope,
+        writeCookie: attempt.writeCookie,
+        fetchedAt: attempt.fetchedAt,
+        savedAt,
         data,
       }),
     );
@@ -127,8 +306,12 @@ export function writeShellBadgeSnapshot(
 }
 
 export function noteBadgeWrite() {
-  freshReadAfter = Date.now() + cacheWindowMs;
-  clearShellBadgeSnapshots();
+  const nextBarrier = Math.max(freshReadAfter, Date.now() + cacheWindowMs);
+  freshReadAfter = nextBarrier;
+  clearShellBadgeStorage({ keepBarriers: true });
+  if (currentActorScope !== null) {
+    persistWriteBarrier(currentActorScope, nextBarrier);
+  }
   for (const listener of listeners) listener();
 }
 
