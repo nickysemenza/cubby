@@ -481,55 +481,63 @@ export const REFUND_MATCH_WINDOW = {
   daysAfter: 3,
 } as const;
 
-/** Candidate paid Purchase on the same account for automatic refund linking. */
+/** Merchant/raw-description evidence carried by one posted charge leg. */
+type RefundChargeDescriptor = {
+  merchant: string | null;
+  rawDescription: string | null;
+};
+
+/** Candidate paid Purchase across all accounts for automatic refund linking. */
 export type RefundPurchaseCandidate = {
   purchaseId: string;
   purchaseShortcode: string;
-  accountId: string;
-  /** Date of the original paid charge on this account. */
+  /** Accounts that carry posted charge legs on this Purchase (informational). */
+  accountIds: readonly string[];
+  /** Earliest posted charge date on this Purchase. */
   chargeDate: string;
-  /** Original positive charge allocation amount (minor units). */
+  /** Latest posted charge date on this Purchase (defaults to `chargeDate`). */
+  latestChargeDate?: string;
+  /** Total posted positive charge allocations across all legs/accounts (minor units). */
   chargeAmountMinor: bigint;
-  /** Remaining un-refunded net charge on this Purchase (minor units). */
+  /** Remaining un-refunded posted charge capacity on this Purchase (minor units). */
   remainingChargeMinor: bigint;
   vendorName: string | null;
-  chargeMerchant: string | null;
-  chargeRawDescription: string | null;
+  /** Merchant/raw-description pairs from the Purchase's posted charge legs. */
+  chargeDescriptors: readonly RefundChargeDescriptor[];
 };
 
 function refundMatchesPurchaseMerchant(
   refund: { merchant: string | null; rawDescription: string | null },
-  candidate: Pick<
-    RefundPurchaseCandidate,
-    "vendorName" | "chargeMerchant" | "chargeRawDescription"
-  >,
+  candidate: Pick<RefundPurchaseCandidate, "vendorName" | "chargeDescriptors">,
 ): boolean {
-  const refundKey = fungibleMerchantKey(refund.merchant, refund.rawDescription);
-  const chargeKey = fungibleMerchantKey(
-    candidate.chargeMerchant,
-    candidate.chargeRawDescription,
-  );
-  if (refundKey && chargeKey && refundKey === chargeKey) return true;
   if (vendorNamesMatch(refund.merchant, candidate.vendorName)) return true;
   if (vendorNamesMatch(refund.rawDescription, candidate.vendorName))
     return true;
-  if (vendorNamesMatch(refund.merchant, candidate.chargeMerchant)) return true;
+  const refundKey = fungibleMerchantKey(refund.merchant, refund.rawDescription);
+  for (const descriptor of candidate.chargeDescriptors) {
+    const chargeKey = fungibleMerchantKey(
+      descriptor.merchant,
+      descriptor.rawDescription,
+    );
+    if (refundKey && chargeKey && refundKey === chargeKey) return true;
+    if (vendorNamesMatch(refund.merchant, descriptor.merchant)) return true;
+  }
   return false;
 }
 
 /**
- * Matches one unallocated posted `refund` to a paid Purchase on the same
- * account within `REFUND_MATCH_WINDOW` whose merchant/vendor matches and whose
- * remaining un-refunded charge covers the refund.
+ * Matches one unallocated posted `refund` to a paid Purchase across all
+ * accounts within `REFUND_MATCH_WINDOW` whose merchant/vendor matches and
+ * whose remaining un-refunded posted charge capacity covers the refund.
  *
- * Returns a match only when identity is unambiguous:
- * 1. Exactly one matching Purchase has an exact-amount charge (full return).
- * 2. Otherwise, exactly one matching Purchase exists in the window (unique
- *    partial return).
+ * Locked attribution-ambiguity rule: returns a match ONLY when exactly one
+ * candidate Purchase fits. An exact amount alone cannot pick one order while
+ * another plausible partial return remains — both stay held as unallocated
+ * until independent evidence or member review resolves the match.
  */
 export function matchRefundToPurchase(
   refund: {
-    accountId: string;
+    accountId?: string;
     /** Negative minor units (inflow). */
     amountMinor: bigint;
     date: string;
@@ -543,37 +551,25 @@ export function matchRefundToPurchase(
   if (absAmount < 100n) return null;
 
   const matching = candidates.filter((candidate) => {
-    if (candidate.accountId !== refund.accountId) return false;
     if (candidate.remainingChargeMinor < absAmount) return false;
-    const daysAfterCharge = plainDateDaysBetween(
+    const latestChargeDate = candidate.latestChargeDate ?? candidate.chargeDate;
+    const daysAfterEarliest = plainDateDaysBetween(
       candidate.chargeDate,
       refund.date,
     );
+    const daysAfterLatest = plainDateDaysBetween(latestChargeDate, refund.date);
     if (
-      daysAfterCharge < -REFUND_MATCH_WINDOW.daysAfter ||
-      daysAfterCharge > REFUND_MATCH_WINDOW.daysBefore
+      daysAfterEarliest < -REFUND_MATCH_WINDOW.daysAfter ||
+      daysAfterLatest > REFUND_MATCH_WINDOW.daysBefore
     ) {
       return false;
     }
     return refundMatchesPurchaseMerchant(refund, candidate);
   });
 
-  if (matching.length === 0) return null;
-  const exact = matching.filter(
-    (candidate) => candidate.chargeAmountMinor === absAmount,
-  );
-  if (exact.length === 1) {
-    return {
-      purchaseId: exact[0]!.purchaseId,
-      purchaseShortcode: exact[0]!.purchaseShortcode,
-    };
-  }
-  if (exact.length > 1) return null;
-  if (matching.length === 1) {
-    return {
-      purchaseId: matching[0]!.purchaseId,
-      purchaseShortcode: matching[0]!.purchaseShortcode,
-    };
-  }
-  return null;
+  if (matching.length !== 1) return null;
+  return {
+    purchaseId: matching[0]!.purchaseId,
+    purchaseShortcode: matching[0]!.purchaseShortcode,
+  };
 }

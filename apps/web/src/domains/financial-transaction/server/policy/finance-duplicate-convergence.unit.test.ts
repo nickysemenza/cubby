@@ -683,42 +683,101 @@ describe("matchRefundToPurchase", () => {
   ): RefundPurchaseCandidate => ({
     purchaseId: id,
     purchaseShortcode: `PUR-${id}`,
-    accountId: "card-1",
+    accountIds: ["card-1"],
     chargeDate: "2026-03-01",
     chargeAmountMinor: 25_000n,
     remainingChargeMinor: 25_000n,
     vendorName: "Harbor Outfitters",
-    chargeMerchant: "Harbor Outfitters",
-    chargeRawDescription: "SP HARBOR OUTFITTERS NYC",
+    chargeDescriptors: [
+      {
+        merchant: "Harbor Outfitters",
+        rawDescription: "SP HARBOR OUTFITTERS NYC",
+      },
+    ],
     ...overrides,
   });
 
-  it("links an exact-amount full return even when another same-vendor order exists", () => {
+  it("holds ambiguous refunds when an exact-amount order competes with another plausible partial return (locked policy)", () => {
+    // Locked attribution-ambiguity rule: an exact amount alone ($60 vs $60 order)
+    // cannot pick one order while another plausible partial return ($80 order)
+    // remains in the window. Both stay held as unallocated.
     const exact = paidPurchase("EXACT", {
       chargeDate: "2026-03-02",
-      chargeAmountMinor: 12_000n,
-      remainingChargeMinor: 12_000n,
+      chargeAmountMinor: 6_000n,
+      remainingChargeMinor: 6_000n,
     });
-    const other = paidPurchase("OTHER", {
+    const larger = paidPurchase("LARGER", {
       chargeDate: "2026-03-05",
-      chargeAmountMinor: 30_000n,
-      remainingChargeMinor: 30_000n,
+      chargeAmountMinor: 8_000n,
+      remainingChargeMinor: 8_000n,
     });
     expect(
       matchRefundToPurchase(
         {
           accountId: "card-1",
-          amountMinor: -12_000n,
+          amountMinor: -6_000n,
           date: "2026-03-14",
           merchant: "Harbor Outfitters",
           rawDescription: "SP HARBOR OUTFITTERS NYC",
         },
-        [exact, other],
+        [exact, larger],
+      ),
+    ).toBeNull();
+
+    // When the other order cannot cover the refund ($40 < $60), only one
+    // plausible candidate remains so the match is unique.
+    const tooSmall = paidPurchase("SMALL", {
+      chargeDate: "2026-03-05",
+      chargeAmountMinor: 4_000n,
+      remainingChargeMinor: 4_000n,
+    });
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-1",
+          amountMinor: -6_000n,
+          date: "2026-03-14",
+          merchant: "Harbor Outfitters",
+          rawDescription: "SP HARBOR OUTFITTERS NYC",
+        },
+        [exact, tooSmall],
       ),
     ).toEqual({ purchaseId: "EXACT", purchaseShortcode: "PUR-EXACT" });
   });
 
-  it("links a unique partial return on the same card and refuses ambiguous or over-capacity matches", () => {
+  it("matches split-payment and cross-account refunds identically to single-account orders", () => {
+    // $100 order settled by two $50 charges across card-1 and gift-card-2.
+    const splitOrder = paidPurchase("SPLIT", {
+      accountIds: ["card-1", "gift-card-2"],
+      chargeDate: "2026-03-01",
+      latestChargeDate: "2026-03-04",
+      chargeAmountMinor: 10_000n,
+      remainingChargeMinor: 10_000n,
+      vendorName: null,
+      chargeDescriptors: [
+        { merchant: null, rawDescription: "GIFT CARD REDEMPTION" },
+        {
+          merchant: "Harbor Outfitters",
+          rawDescription: "SP HARBOR OUTFITTERS NYC",
+        },
+      ],
+    });
+    // Refund lands on a different card or gift-card account for $60 (exceeds either $50 leg, fits $100 Purchase).
+    expect(
+      matchRefundToPurchase(
+        {
+          accountId: "card-3",
+          amountMinor: -6_000n,
+          date: "2026-03-18",
+          merchant: "Harbor Outfitters",
+          rawDescription: "HARBOR OUTFITTERS RETURN",
+        },
+        [splitOrder],
+      ),
+    ).toEqual({ purchaseId: "SPLIT", purchaseShortcode: "PUR-SPLIT" });
+  });
+
+  it("links a unique partial return and refuses ambiguous or over-capacity matches", () => {
     const only = paidPurchase("ONLY", {
       chargeAmountMinor: 40_000n,
       remainingChargeMinor: 40_000n,

@@ -87,8 +87,9 @@ export const vendorExpenseTotal = (purchaseId: SQL) =>
     .sum((line) => vendorExpenseCost(line.cost));
 
 /**
- * Classify charge and refund lines as in partitionExpensesBySide in
- * fx-snap-policy.ts. Each window is scoped to one requested purchase.
+ * Classify charge and refund lines in exact parity with
+ * `classifyPurchaseExpenseSides` in `expense-side.ts`. Each window is scoped
+ * to one requested purchase.
  */
 export const vendorExpenseAggregate = (
   requested: (purchaseId: SQL) => SQL,
@@ -115,22 +116,39 @@ export const vendorExpenseAggregate = (
       SELECT line."purchaseId", line.date, line."costMinor", line."sourceCostMinor",
         line."sourceCurrency", line."economicRole", line."lineKind", line.future,
         order_row.date AS "purchaseDate",
-        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN order_row."statedTotalMinor"
-             ELSE order_row."sourceStatedTotalMinor" END AS "statedMinor",
-        CASE WHEN line."sourceCurrency" = order_row."sourceCurrency"
+        CASE WHEN order_row."sourceCurrency" IS NULL THEN order_row."statedTotalMinor"
+             WHEN order_row."sourceStatedTotalMinor" IS NOT NULL THEN order_row."sourceStatedTotalMinor"
+             ELSE NULL END AS "statedMinor",
+        CASE WHEN order_row."sourceCurrency" IS NOT NULL AND line."sourceCurrency" = order_row."sourceCurrency"
              THEN line."sourceCostMinor" END AS "orderCurrencyCost",
-        CASE WHEN order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL THEN line."costMinor"
-             WHEN line."sourceCurrency" = order_row."sourceCurrency"
+        CASE WHEN order_row."sourceCurrency" IS NOT NULL
+                  AND line."sourceCurrency" = order_row."sourceCurrency"
                   AND line."sourceCostMinor" IS NOT NULL THEN line."sourceCostMinor"
              ELSE line."costMinor" END AS amount,
-        (order_row."sourceCurrency" IS NULL OR order_row."sourceStatedTotalMinor" IS NULL) AS domestic,
+        (order_row."sourceCurrency" IS NULL) AS domestic,
+        (order_row."sourceCurrency" IS NOT NULL AND order_row."sourceStatedTotalMinor" IS NOT NULL) AS "foreignStated",
         booking.kind AS "bookingKind",
+        EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" paired_alloc
+          WHERE paired_alloc."purchaseId" = order_row.id
+            AND paired_alloc."transactionId" = booking.id
+            AND ${notDeleted("paired_alloc")}
+            AND line."costMinor" < 0
+            AND paired_alloc."amountMinor" = line."costMinor"
+        ) AS "isRefundPaired",
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" allocation
           JOIN "FinancialTransaction" refund ON refund.id = allocation."transactionId"
             AND ${notDeleted("refund")} AND refund.kind = ${refundKind} AND refund.status <> ${voidStatus}
           WHERE allocation."purchaseId" = order_row.id AND ${notDeleted("allocation")}
-        ) AS "hasRefundAllocation"
+        ) AS "hasRefundAllocation",
+        EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" charge_alloc
+          JOIN "FinancialTransaction" charge_tx ON charge_tx.id = charge_alloc."transactionId"
+            AND ${notDeleted("charge_tx")} AND charge_tx.kind IN (${chargeKinds}) AND charge_tx.status <> ${voidStatus}
+          WHERE charge_alloc."purchaseId" = order_row.id AND ${notDeleted("charge_alloc")}
+            AND charge_alloc."amountMinor" > 0
+        ) AS "hasPositiveChargeAllocation"
       FROM "Expense" line
       JOIN "Purchase" order_row ON order_row.id = line."purchaseId" AND ${notDeleted("order_row")}
       LEFT JOIN "FinancialTransaction" booking ON booking.shortcode = line."bookingTransactionCode"
@@ -139,7 +157,7 @@ export const vendorExpenseAggregate = (
     ), initial_sides AS (
       SELECT lines.*, CASE
         WHEN NOT (${vendor}) THEN 'out_of_scope'
-        WHEN lines."bookingKind" = ${refundKind} THEN 'refund_side'
+        WHEN lines."bookingKind" = ${refundKind} OR lines."isRefundPaired" THEN 'refund_side'
         WHEN lines."bookingKind" IN (${chargeKinds}) THEN 'charge'
         WHEN lines."bookingKind" IS NOT NULL THEN 'out_of_scope'
         WHEN lines.amount < 0 AND lines."lineKind" <> ${discountLine} THEN 'deferred_negative'
@@ -147,17 +165,26 @@ export const vendorExpenseAggregate = (
         WHEN lines.amount > 0 AND lines."lineKind" = ${feeLine} THEN 'deferred_fee'
         ELSE 'charge'
       END AS side,
-      CASE WHEN lines.domestic THEN lines.amount ELSE lines."orderCurrencyCost" END AS "receiptCost"
+      CASE WHEN lines.domestic THEN lines."costMinor"
+           WHEN lines."foreignStated" THEN lines."orderCurrencyCost"
+           ELSE NULL END AS "receiptCost"
       FROM expense_lines lines
     ), initial_totals AS (
-      SELECT lines.*, coalesce(sum(lines."receiptCost") FILTER (WHERE ${charge})
-        OVER (PARTITION BY lines."purchaseId"), 0) AS "initialChargeMinor"
+      SELECT lines.*,
+        coalesce(sum(lines."receiptCost") FILTER (WHERE ${charge})
+          OVER (PARTITION BY lines."purchaseId"), 0) AS "initialChargeMinor",
+        coalesce(bool_or(${charge}) OVER (PARTITION BY lines."purchaseId"), false) AS "hasInitialChargeLine"
       FROM initial_sides lines
     ), refund_sides AS (
       SELECT lines.*, CASE
         WHEN lines.side <> 'deferred_negative' THEN lines.side
         WHEN lines."hasRefundAllocation" OR ${datedAfterPurchase}
-          OR (lines."receiptCost" IS NOT NULL AND ${covered}) THEN 'refund_side'
+          OR (lines."receiptCost" IS NOT NULL AND ${covered})
+          OR NOT (
+            lines."hasInitialChargeLine"
+            OR lines."hasPositiveChargeAllocation"
+            OR (lines."statedMinor" IS NOT NULL AND lines."statedMinor" > 0)
+          ) THEN 'refund_side'
         ELSE 'charge'
       END AS "resolvedSide"
       FROM initial_totals lines

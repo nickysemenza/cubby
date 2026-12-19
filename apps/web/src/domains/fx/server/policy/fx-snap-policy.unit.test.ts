@@ -6,6 +6,7 @@ import {
   type FxSnapInput,
   type FxSnapPurchase,
   isWithinSanityBand,
+  partitionExpensesBySide,
   planForeignPurchaseFxSnap,
 } from "./fx-snap-policy";
 
@@ -709,6 +710,24 @@ describe("planForeignPurchaseFxSnap", () => {
         allocations: [charge(65518n)],
       }),
     ).toBeNull();
+  });
+
+  it("partitions other_adjustment lines booked to a refund transaction onto the refund side", () => {
+    const item = foreignLine("item", 10_000, "EUR");
+    const refundAdj = foreignLine("refund-adj", -2_000, "EUR", {
+      lineKind: "other_adjustment",
+      bookingTransactionKind: "refund",
+    });
+    const split = partitionExpensesBySide(
+      purchase({ date: "2026-01-15", sourceStatedTotalMinor: 10_000 }),
+      "EUR",
+      [item, refundAdj],
+      [
+        charge(11_000n, "posted", "purchase"),
+        charge(-2_200n, "posted", "refund"),
+      ],
+    );
+    expect(split).toEqual({ charge: [item], refund: [refundAdj] });
   });
 });
 

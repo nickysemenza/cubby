@@ -268,4 +268,104 @@ describe("buildPurchaseSpendingEvents refunds", () => {
       expect.objectContaining({ occurrence: "refund", amount: -8 }),
     ]);
   });
+
+  it("classifies a receipt-first other_adjustment refund booked to a refund transaction as a refund event", () => {
+    const events = buildPurchaseSpendingEvents(
+      purchase({ date: "2026-01-15", statedTotal: 100 }),
+      [
+        line("item", 100, { date: "2026-01-15" }),
+        line("refund-adj", -20, {
+          date: "2026-02-28",
+          lineKind: "other_adjustment",
+          bookingTransactionCode: "FTX-REFUND",
+          bookingTransactionKind: "refund",
+        }),
+      ],
+      [
+        allocation("FTX-CHARGE", "purchase", 100, "2026-01-15"),
+        {
+          id: "FTX-REFUND",
+          kind: "refund",
+          amount: -20,
+          transactionDate: null,
+          postedDate: "2026-03-02",
+        },
+      ],
+    );
+
+    expect(summary(events)).toEqual([
+      {
+        occurrence: "original",
+        date: "2026-01-15",
+        amount: 100,
+        basis: "stated_total",
+        ledgerAmount: 100,
+        lines: ["item"],
+        settlements: [],
+      },
+      {
+        occurrence: "refund",
+        date: "2026-02-28",
+        amount: -20,
+        basis: "expense_lines",
+        ledgerAmount: -20,
+        lines: ["refund-adj"],
+        settlements: [],
+      },
+    ]);
+    expect(events[1]?.ambiguities).toEqual([]);
+  });
+
+  it("excludes non-vendor reimbursement lines and uses bookingTransactionCode to disambiguate same-amount settlements", () => {
+    const events = buildPurchaseSpendingEvents(
+      purchase({ date: "2026-03-01", statedTotal: 100 }),
+      [
+        line("item", 100, { date: "2026-03-01" }),
+        line("reimb", -50, {
+          date: "2026-03-03",
+          economicRole: "reimbursement",
+        }),
+        line("r1", -10, {
+          date: "2026-03-01",
+          lineKind: "other_adjustment",
+          bookingTransactionCode: "FTX-B",
+        }),
+      ],
+      [
+        allocation("FTX-A", "refund", -10, "2026-03-05"),
+        allocation("FTX-B", "refund", -10, "2026-03-08"),
+      ],
+    );
+
+    expect(summary(events)).toEqual([
+      {
+        occurrence: "original",
+        date: "2026-03-01",
+        amount: 100,
+        basis: "stated_total",
+        ledgerAmount: 100,
+        lines: ["item"],
+        settlements: [],
+      },
+      {
+        occurrence: "refund",
+        date: "2026-03-05",
+        amount: -10,
+        basis: "settlement",
+        ledgerAmount: 0,
+        lines: [],
+        settlements: ["FTX-A"],
+      },
+      {
+        occurrence: "refund",
+        date: "2026-03-08",
+        amount: -10,
+        basis: "expense_lines",
+        ledgerAmount: -10,
+        lines: ["r1"],
+        settlements: [],
+      },
+    ]);
+    expect(events[2]?.ambiguities).toEqual([]);
+  });
 });
