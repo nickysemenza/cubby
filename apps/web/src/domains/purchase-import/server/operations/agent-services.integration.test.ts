@@ -3360,6 +3360,60 @@ describe("non-agent host service authority", () => {
       );
   }
 
+  async function runRepairScript(
+    dir: string,
+    runId: string,
+    generation: string,
+    invoke: ReturnType<typeof runMcpClient>,
+    code: string,
+  ) {
+    const context = BACKGROUND_CONTEXT;
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const registry = createRegistry();
+    installRepairReads(registry, runId, generation, invoke, true);
+    const pi = await Harness.open(
+      await openNodeSqliteStorage(join(dir, "session.sqlite")),
+      { models, registry },
+      context,
+    );
+    try {
+      const root = await pi.root(context);
+      await root.configure(
+        {
+          model: { provider: faux.provider.id, modelId: faux.getModel().id },
+        },
+        context,
+      );
+      expect(
+        (await root.agent(context)).tools.map((tool) => tool.name),
+      ).toEqual(expect.arrayContaining(["codemode", "mcp__cubby__run_read"]));
+      let last = "";
+      faux.setResponses([
+        () =>
+          fauxAssistantMessage(
+            fauxToolCall("codemode", {
+              code,
+            }),
+            { stopReason: "toolUse" },
+          ),
+        (request) => {
+          last = JSON.stringify(request.messages.at(-1));
+          return fauxAssistantMessage("Done");
+        },
+      ]);
+      const submission = await root.submit(
+        { type: "input", content: "Read saved orders" },
+        context,
+      );
+      expect((await submission.wait(context)).status).toBe("done");
+      return last;
+    } finally {
+      await pi.close(context);
+    }
+  }
+
   it("resumes a Code Mode account scan across SQLite restarts", async () => {
     const { party, vendor, account, owned, host, seed } = await paperAccount();
     await seed();
@@ -3419,17 +3473,12 @@ describe("non-agent host service authority", () => {
       () => host,
       () => "synthetic-model",
     );
-    const context = BACKGROUND_CONTEXT;
     const observedUrls: string[] = [];
     const offsets: number[] = [];
     const orders: string[] = [];
-    async function scan() {
-      const faux = fauxProvider();
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const registry = createRegistry();
-      installRepairReads(
-        registry,
+    const scan = () =>
+      runRepairScript(
+        dir,
         owned.id,
         generation,
         async (...args) => {
@@ -3450,30 +3499,7 @@ describe("non-agent host service authority", () => {
           }
           return result;
         },
-        true,
-      );
-      const pi = await Harness.open(
-        await openNodeSqliteStorage(join(dir, "session.sqlite")),
-        { models, registry },
-        context,
-      );
-      try {
-        const root = await pi.root(context);
-        await root.configure(
-          {
-            model: { provider: faux.provider.id, modelId: faux.getModel().id },
-          },
-          context,
-        );
-        expect(
-          (await root.agent(context)).tools.map((tool) => tool.name),
-        ).toEqual(expect.arrayContaining(["codemode", "mcp__cubby__run_read"]));
-        let last = "";
-        faux.setResponses([
-          () =>
-            fauxAssistantMessage(
-              fauxToolCall("codemode", {
-                code: `
+        `
                   const scan = load("accountScan");
                   text("start=" + (scan?.loaded ?? 0));
                   let input = scan ? scan.nextSelection : {};
@@ -3490,24 +3516,7 @@ describe("non-agent host service authority", () => {
                   }
                   store("accountScan", { loaded: 999 });
                 `,
-              }),
-              { stopReason: "toolUse" },
-            ),
-          (request) => {
-            last = JSON.stringify(request.messages.at(-1));
-            return fauxAssistantMessage("Done");
-          },
-        ]);
-        const submission = await root.submit(
-          { type: "input", content: "Read saved orders" },
-          context,
-        );
-        expect((await submission.wait(context)).status).toBe("done");
-        return last;
-      } finally {
-        await pi.close(context);
-      }
-    }
+      );
     try {
       expect(await scan()).toContain("start=0");
       expect(offsets).toEqual([0, 25, 50, 75]);
@@ -4562,6 +4571,24 @@ describe("non-agent host service authority", () => {
     expect((await read({ purchaseShortcode: order.shortcode })).isError).toBe(
       true,
     );
+    const dir = await mkdtemp(join(tmpdir(), "pi-unlinked-"));
+    try {
+      const result = await runRepairScript(
+        dir,
+        owned.id,
+        generation,
+        invoke,
+        `
+        const page = await tools.mcp__cubby__run_read({action:"repair_context",input:{}});
+        const [pair] = page.vendorAccount.unlinkedReceipts;
+        const receipt = await tools.mcp__cubby__run_read({action:"repair_receipt",input:pair});
+        text(receipt.text);
+      `,
+      );
+      expect(result).toContain("Synthetic missing item");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
     const replaceScope = (
       input: PurchaseRepairRunInput,
       dispatchEventId = generation,
