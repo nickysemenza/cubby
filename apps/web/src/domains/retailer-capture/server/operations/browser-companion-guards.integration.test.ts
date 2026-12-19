@@ -106,13 +106,14 @@ type Handler<P> = {
 };
 
 /** An in-memory R2 bucket: the extension's PUT is the test writing bytes. */
-function memoryBucket() {
+function memoryBucket(beforeGet?: () => Promise<void>) {
   const objects = new Map<string, Uint8Array<ArrayBuffer>>();
   setCfEnv(
     fromPartial<Env>({
       BETTER_AUTH_SECRET: "synthetic-signing-secret-for-browser-guards",
       MEDIA_BUCKET: {
         get: async (key: string) => {
+          await beforeGet?.();
           const bytes = objects.get(key);
           return bytes
             ? {
@@ -1501,6 +1502,128 @@ describe("Browser Companion guards", () => {
         entity: { kind: "purchase", shortcode },
       });
       expect(await observations()).toHaveLength(before);
+    });
+
+    it.each(["manual", "passive"])(
+      "holds a conflicting linked variant before saving a listing or cover (%s)",
+      async (trigger) => {
+        const t = await setup();
+        const { db, first: a } = t;
+        const objects = memoryBucket();
+        const jar = await insert(db, "product", {
+          name: "Synthetic blend half cup jar",
+        });
+        const order = await a.ownPurchase("SYN-7222");
+        const title = "Synthetic blend half cup bag";
+        await createPurchaseEventRecord(db, "expense", {
+          lineKind: "principal",
+          name: title,
+          cost: 1200n,
+          date: "2026-04-02",
+          costType: "materials",
+          purchaseId: order.id,
+          productId: jar.id,
+        });
+        const staged = await stagedUpload(t, a, objects);
+        const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+          destination: "order",
+          intent: "enrich",
+          trigger,
+          orderId: "SYN-7222",
+          pageUrl: `https://${SHOP_HOST}/account/orders/5550007222`,
+          title: "Order SYN-7222",
+          lineEvidence: [
+            {
+              title,
+              amount: 12,
+              productUrl: `https://${SHOP_HOST}/products/blend`,
+              sku: "BAG-1",
+              imageUrl: `https://${SHOP_HOST}/img/bag.png`,
+              stagedMediaKey: staged,
+            },
+          ],
+        });
+        expect(out.status).toBe(200);
+        expect((out.body as BrowserClipOut).enrichment).toMatchObject({
+          matchedLineCount: 0,
+          ambiguousLineCount: 1,
+          enrichedProductsCount: 0,
+          attachedCoversCount: 0,
+          queuedEnrichmentCount: 0,
+        });
+        expect(await productEvidenceUrls(db, a.key, [jar.id])).toEqual(
+          new Map(),
+        );
+        const q = repositoryQueries(db);
+        expect(
+          await q
+            .select({ productId: expense.productId, cost: expense.cost })
+            .from(expense)
+            .where(eq(expense.purchaseId, order.id as never)),
+        ).toEqual([{ productId: jar.id, cost: 1200n }]);
+        expect(
+          await q
+            .select()
+            .from(entityAttachment)
+            .where(
+              eq(entityAttachment.entityId, parseEntityId("product", jar.id)),
+            ),
+        ).toHaveLength(0);
+      },
+    );
+
+    it("rolls back a cover when the Expense changes while reading the staged upload", async () => {
+      const t = await setup();
+      const { db, first: a } = t;
+      const name = "Synthetic blue bowl";
+      const bowl = await insert(db, "product", { name });
+      const order = await a.ownPurchase("SYN-7223");
+      const q = repositoryQueries(db);
+      await createPurchaseEventRecord(db, "expense", {
+        lineKind: "principal",
+        name,
+        cost: 1200n,
+        date: "2026-04-02",
+        costType: "materials",
+        purchaseId: order.id,
+        productId: bowl.id,
+      });
+      const objects = memoryBucket(async () => {
+        await q
+          .update(expense)
+          .set({ name: "Synthetic red bowl" })
+          .where(eq(expense.purchaseId, order.id as never));
+      });
+      const staged = await stagedUpload(t, a, objects);
+      const out = await a.post(t.endpoint.clip, "/api/capture/clip", {
+        destination: "order",
+        intent: "enrich",
+        trigger: "manual",
+        orderId: "SYN-7223",
+        pageUrl: `https://${SHOP_HOST}/account/orders/5550007223`,
+        title: "Order SYN-7223",
+        lineEvidence: [
+          {
+            title: name,
+            amount: 12,
+            imageUrl: `https://${SHOP_HOST}/img/bowl.png`,
+            stagedMediaKey: staged,
+          },
+        ],
+      });
+      expect(out.status).toBe(409);
+      expect(
+        await q
+          .select({ name: expense.name })
+          .from(expense)
+          .where(eq(expense.purchaseId, order.id as never)),
+      ).toEqual([{ name: "Synthetic red bowl" }]);
+      expect(
+        await q
+          .select()
+          .from(entityAttachment)
+          .where(eq(entityAttachment.entityId, bowl.id)),
+      ).toHaveLength(0);
     });
 
     it("enriches an itemized order's lines and covers without touching money", async () => {
