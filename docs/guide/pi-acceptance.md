@@ -885,6 +885,14 @@ three-receipt time to 16.7 seconds. All three trials passed without a browser
 visit. Check the initial tool names and repeat the scan after a SQLite restart
 to catch regressions in tool availability.
 
+The long batch places the order number and payment between item lists.
+The combined receipts exceed the script output limit. Verify each paid
+amount, order number and source, with one successful read per Email.
+On local Astra, the original prompt read one receipt twice and took 20.2
+seconds. Asking for short excerpts inside the script took 13.4 and 13.6
+seconds in two trials. Both returned the exact answers in one script.
+These timings exclude fixture setup and do not measure hosted performance.
+
 ### Mail links on a claimed original
 
 Check `known.linkablePurchaseIds` before proposing a link. An empty list
