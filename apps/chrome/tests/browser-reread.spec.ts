@@ -1440,6 +1440,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
   const key = (suffix: string) => suffix.padStart(32, "a");
   const paired = url + "/" + key("1234");
   const regional = url + "/" + key("1240");
+  const numeric = url + "/5000000000004";
   const otherTenant =
     "https://" + host + "/654321/account/orders/" + key("1235");
   const unscopedDetail = "https://" + host + "/orders/" + key("1236");
@@ -1457,6 +1458,7 @@ test("commanded shared commerce history scopes opaque detail keys to the request
       `<title>Account</title><main><h1>Order History</h1><table>
    <tr><td><a href="${paired}">#SYN-1234</a></td><td>Paid Fulfilled $12.00</td></tr>
    <tr><td><a href="${regional}?region_country=US">#SYN-1240</a></td><td>Paid Fulfilled $13.00</td></tr>
+   <tr><td><h2 id="order">Order #65004</h2><a href="${numeric}?region_country=US" aria-labelledby="order"></a></td><td>Delivered $10.00</td></tr>
    <tr><td><a href="${otherTenant}">#SYN-1235</a></td><td>Paid Fulfilled $14.00</td></tr>
    <tr><td><a href="${unscopedDetail}">#SYN-1236</a></td><td>Paid Fulfilled $16.00</td></tr>
    <tr><td><a href="${withQuery}">#SYN-1237</a></td><td>Paid Fulfilled $18.00</td></tr>
@@ -1488,10 +1490,12 @@ test("commanded shared commerce history scopes opaque detail keys to the request
     expect(result.observation.links.map((link) => link.href)).toEqual([
       paired,
       regional,
+      numeric,
     ]);
     expect(result.observation.visibleOrders).toEqual([
       { orderId: "SYN-1234", linkRef: "l1" },
       { orderId: "SYN-1240", linkRef: "l2" },
+      { orderId: "65004", linkRef: "l3" },
     ]);
     const unscopedResult = mock.results[1];
     if (unscopedResult?.outcome !== "completed")
@@ -1524,6 +1528,9 @@ test("shared history strips only a single region hint from a paired child", asyn
       body: `<main><h1>Order history</h1>${queries.map((query, i) => `<article><a href="${detail(i)}?${query}">Order #6000${i}</a></article>`).join("")}
     <article><a href="${detail(8).replace("123456", "654321")}?region_country=CA">Order #60008</a></article>
     <article><a href="${detail(9)}?region_country=CA">Help</a></article>
+    <article><h2>Order #65001</h2><a aria-label="View order #65001, Delivered Apr 1, $12.00 USD" href="${url}/5000000000001?region_country=US">View order</a><button>Buy again</button></article>
+    <article><a href="${url}/5000000000002?region_country=US">Help</a></article>
+    <article><a href="${url}/5000000000003?region_country=US&return=home">Order #65003</a></article>
     <article><a href="${detail(10)}?region_country=US">Order #60010</a></article>
     <article><a href="${detail(10)}">Order #60011</a></article></main>`,
     }),
@@ -1538,7 +1545,17 @@ test("shared history strips only a single region hint from a paired child", asyn
       jsonLdSchema: { fields: {}, aliases: {}, implied: {} },
     });
   const result = await read(url);
-  expect(result.links?.map((link) => link.href)).toEqual([detail(0)]);
+  const numeric = url + "/5000000000001";
+  expect(result.links?.map((link) => link.href).sort()).toEqual([
+    numeric,
+    detail(0),
+  ]);
+  expect(
+    result.orderRows?.find((row) => row.orderId === "65001")?.detailUrl,
+  ).toBe(numeric);
+  expect(
+    result.orderRows?.some((row) => row.orderId === "5000000000002"),
+  ).toBeFalsy();
   expect(
     result.orderRows?.find((row) => row.orderId === "60000")?.detailUrl,
   ).toBe(detail(0));
